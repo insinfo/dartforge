@@ -9,8 +9,9 @@
 #       pwsh scripts/ci.ps1 -Front native        # git push origin HEAD:ci/native
 #   * workflow_dispatch, choosing the suite and the number of shards:
 #       gh workflow run heavy.yml --ref <branch> -f suite=native -f shards=8
-#   * the daily schedule runs `all` on main at night — it is also what keeps
-#     the caches in main's scope, which every ci/** branch can read.
+#   * there is NO schedule: the nightly run was removed (2026-11-28) because it
+#     consumed the account's Actions minutes. Caches in main's scope are no
+#     longer refreshed by it; dispatch on main (--ref main) to refresh them.
 #
 # Jobs of an `all` run with N shards: build; then, IN PARALLEL, js,
 # production, modern, macros, determinism (production), determinism (native),
@@ -42,9 +43,6 @@ on:
         default: 2
   push:
     branches: ['ci/**']
-  schedule:
-    # 06:17 UTC = 03:17 in Brasília.
-    - cron: '17 6 * * *'
 permissions:
   contents: read
 # A new run cancels the previous one OF THE SAME branch; different branches

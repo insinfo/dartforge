@@ -108,7 +108,7 @@ if ($Scoreboard) {
 
 if ($List) {
     $runs = gh run list --workflow $workflow -L 60 --json databaseId,headBranch,status,conclusion,createdAt,event,headSha | ConvertFrom-Json
-    # The latest of each ci/** branch (and of main, which is the schedule).
+    # The latest of each ci/** branch (and of main, when dispatched there).
     $latest = $runs | Where-Object { $_.headBranch -like 'ci/*' -or $_.headBranch -eq 'main' } |
         Group-Object headBranch | ForEach-Object { $_.Group | Sort-Object createdAt -Descending | Select-Object -First 1 }
     foreach ($r in $latest | Sort-Object createdAt -Descending) {
