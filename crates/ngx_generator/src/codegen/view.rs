@@ -21,15 +21,17 @@ use crate::emit::{CompilationScope, Compiler, HostDirectiveEntry, ScopeEntry};
 use crate::expr::{Ast, Literal, Name, Position};
 use crate::extended_diagnostics::{Category, Check, CheckOptions};
 use crate::host_directives::{HostDirectiveUse, dedupe};
-use crate::member_types::{MemberType, SourceType, member_of, member_of_type};
+use crate::member_types::{
+    MemberType, SourceType, is_alias, is_immutable, is_immutable_of, member_of, member_of_type,
+};
 use crate::metadata::{
-    DirectiveMeta, HostMeta, InputKind, InputMeta, OrderedMap, OutputKind, OutputMeta, Predicate,
-    QueryMeta, Schemas, TemplateGuardKind, is_framework_library,
+    DirectiveMeta, HostEntry, HostMeta, InputKind, InputMeta, OrderedMap, OutputKind, OutputMeta,
+    Predicate, QueryMeta, Schemas, TemplateGuardKind, is_framework_library,
 };
 use crate::names::{is_identifier, mentions, parse_type_parameters, trim};
 use crate::paths;
 use crate::program::{DeclarationKind, Library};
-use crate::scanner::{ConstExpr, ExprKind, MethodKind, scan_dart_library};
+use crate::scanner::{ConstExpr, ExprKind, scan_dart_library};
 use crate::selector::{CssSelector, matches_in_order, split_ns_name};
 use crate::source_names::SourceNames;
 use crate::template::ast::{
@@ -506,7 +508,7 @@ impl<'s> StylingSource<'s> {
             fixed: host.attributes.get(name).is_some(),
             ..StylingSource::default()
         });
-        for (name, _) in &host.properties.0 {
+        for HostEntry { name, .. } in &host.properties.0 {
             if name == "class" {
                 sources[0].map = true;
             } else if name == "style" {
@@ -3382,8 +3384,12 @@ impl<'a> Component<'a> {
         }
         let m = &self.directive(d).meta;
         let input = m.input_by_binding(&b.name)?;
+        let says_nothing = |ty: &str| members::is_top_type(ty) || members::has_private_name(ty);
+        if let Some(ty) = &input.transform_parameter {
+            return (!says_nothing(&ty.text)).then(|| ty.clone());
+        }
         let ty = m.input_write_type(input)?;
-        if members::is_top_type(&ty) || members::has_private_name(&ty) {
+        if says_nothing(&ty) {
             return None;
         }
         let own = parse_type_parameters(m.class.info().type_parameters.as_deref());
@@ -3832,6 +3838,23 @@ impl<'a> Component<'a> {
             Ast::Binary { operands, .. } => {
                 self.is_immutable(v, &operands.0) && self.is_immutable(v, &operands.1)
             }
+            Ast::PropertyRead(receiver, member) if a.unwrapped().implicit_name().is_none() => {
+                let class = match receiver.unwrapped() {
+                    Ast::PropertyRead(r, name) if matches!(**r, Ast::ImplicitReceiver) => {
+                        self.is_export(name).then(|| name.to_string())
+                    }
+                    // `prefix.Class.member`.
+                    Ast::PropertyRead(r, name) => r
+                        .implicit_name()
+                        .filter(|prefix| self.is_export(prefix))
+                        .map(|prefix| format!("{prefix}.{name}")),
+                    _ => None,
+                };
+                class.is_some_and(|class| {
+                    let class = SourceType::new(class, self.meta.class.unit());
+                    is_immutable_of(&self.compiler.program, &class, member).unwrap_or(false)
+                })
+            }
             a => {
                 let Some(name) = a.implicit_name() else {
                     return false;
@@ -3842,14 +3865,9 @@ impl<'a> Component<'a> {
                 if self.lookup(v, name).is_some() {
                     return false;
                 }
-                let info = self.meta.class.info();
-                match info.fields.iter().find(|f| f.name == name) {
-                    Some(f) => f.is_final || f.is_const,
-                    None => info
-                        .methods
-                        .iter()
-                        .any(|m| m.name == name && m.kind == MethodKind::Method),
-                }
+                // Methods are torn off once per view; getters are not immutable.
+                let class = &self.meta.class.class;
+                is_immutable(&self.compiler.program, &class.unit, class, name).unwrap_or(false)
             }
         }
     }
@@ -4071,7 +4089,15 @@ impl<'a> Component<'a> {
             TwoWayTarget::Signal => format!("{code}()"),
             TwoWayTarget::Plain => code,
             TwoWayTarget::Local => format!("ngx.twoWayLocal({code})"),
-            TwoWayTarget::Unknown => return (format!("ngx.twoWayValue({code})"), None),
+            TwoWayTarget::Unknown => {
+                let program = &self.compiler.program;
+                let member = self.member_type(v, ast).filter(|m| !m.is_method);
+                match member.and_then(|m| m.ty).filter(|t| !is_alias(program, t)) {
+                    Some(t) if t.is_writable_signal() && !t.is_nullable() => format!("{code}()"),
+                    Some(t) if !t.is_signal() && !matches!(t.name(), "dynamic" | "Object") => code,
+                    _ => return (format!("ngx.twoWayValue({code})"), None),
+                }
+            }
         };
         (typed.clone(), Some(typed))
     }
@@ -4340,7 +4366,11 @@ impl<'a> Component<'a> {
                 // A property without a setter can only hold a writable signal, which
                 // the type of the parameter checks.
                 TwoWayTarget::Unknown => match self.member_type(v, &e.handler) {
-                    Some(m) if m.ty.as_ref().is_some_and(SourceType::is_writable_signal) => {
+                    Some(m)
+                        if m.ty
+                            .as_ref()
+                            .is_some_and(|t| t.is_writable_signal() && !t.is_nullable()) =>
+                    {
                         format!(" {code}.set(ngx.typedValue($event)); ")
                     }
                     Some(m) if m.is_read_only => {

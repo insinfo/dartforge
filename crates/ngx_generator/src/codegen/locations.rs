@@ -87,6 +87,19 @@ fn inline_offsets(file: &str, template: &str, literal: &Literal) -> Vec<usize> {
     }
 }
 
+/// Whether `source`, an expression of a Dart file, is a string literal with the
+/// value `text`.
+pub(super) fn is_literal_of(source: &str, text: &str) -> bool {
+    source
+        .strip_prefix('r')
+        .unwrap_or(source)
+        .starts_with(['\'', '"'])
+        && decode(&source.encode_utf16().collect::<Vec<_>>())
+            .0
+            .into_iter()
+            .eq(text.encode_utf16())
+}
+
 const QUOTE: u16 = b'\'' as u16;
 const DOUBLE_QUOTE: u16 = b'"' as u16;
 const BACKSLASH: u16 = b'\\' as u16;

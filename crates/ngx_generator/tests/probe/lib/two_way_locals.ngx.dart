@@ -127,11 +127,11 @@ final class _TwoWayLocalsView extends ngx.ComponentView<TwoWayLocals> {
       }
       _b13 = v14;
     }
-    final v20 = ngx.twoWayValue(ctx.s);
+    final v20 = ctx.s();
     if (ngx.bindingUpdated(_b19, v20, 'two')) {
       final cv20 = ngx.setActiveConsumer(null);
       try {
-        _d18.two = ngx.typedValue(v20);
+        _d18.two = v20;
       } finally {
         ngx.setActiveConsumer(cv20);
       }

@@ -3,12 +3,13 @@
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use regex::Regex;
+use rustc_hash::FxHashSet;
 
 use crate::compat::is_host_element_type;
 use crate::constants::{ListElement, constant_string, list_elements};
 use crate::diagnostics::{Problem, private_member_message};
 use crate::initializer_checks::{early_reads, misplaced_calls};
-use crate::member_types::{initializer_callee_of, member_of};
+use crate::member_types::{SourceType, hierarchy, initializer_callee_of, member_of, parameter_of};
 use crate::names::{
     self, TypeParameter, instantiate_to_bounds, is_word, mentions, parse_type_parameters,
     regular_bounded_arguments, split_type_arguments, split_type_name, substitute_type_parameters,
@@ -97,6 +98,9 @@ pub struct InputMeta {
     /// The file whose source `transform_source` is: that of the class that
     /// declares the input, which may be a superclass of another library.
     pub transform_unit: Option<Arc<Library>>,
+    /// The type of the parameter of the `transform:` function of an annotation,
+    /// when it is known.
+    pub(crate) transform_parameter: Option<SourceType>,
     pub transform_input_type: Option<String>,
     /// Where the types are written, for an input that a superclass declares.
     pub type_scope: Option<Arc<InheritedTypeScope>>,
@@ -192,12 +196,57 @@ impl OrderedMap {
     }
 }
 
+/// Where a host binding or listener is declared: an entry of `host:` or an
+/// annotation of a member.
+#[derive(Clone, Debug)]
+pub struct HostSource {
+    /// The file that declares it, which may be that of a superclass.
+    pub unit: Arc<Library>,
+    /// Where its name is.
+    pub name: usize,
+    /// Where its expression is.
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A host binding or listener.
+#[derive(Clone, Debug)]
+pub struct HostEntry {
+    pub name: String,
+    pub expression: String,
+    pub source: HostSource,
+}
+
+/// The host bindings or listeners in the order of their declarations; setting
+/// one again keeps its place.
+#[derive(Clone, Debug, Default)]
+pub struct HostEntries(pub Vec<HostEntry>);
+
+impl HostEntries {
+    fn set(&mut self, name: &str, expression: String, source: HostSource) {
+        let entry = HostEntry {
+            name: name.to_string(),
+            expression,
+            source,
+        };
+        match self.0.iter_mut().find(|e| e.name == name) {
+            Some(e) => *e = entry,
+            None => self.0.push(entry),
+        }
+    }
+
+    /// Whether one is called `name`.
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|e| e.name == name)
+    }
+}
+
 /// The host bindings of a directive.
 #[derive(Clone, Debug, Default)]
 pub struct HostMeta {
     pub attributes: OrderedMap,
-    pub properties: OrderedMap,
-    pub listeners: OrderedMap,
+    pub properties: HostEntries,
+    pub listeners: HostEntries,
 }
 
 impl HostMeta {
@@ -208,15 +257,15 @@ impl HostMeta {
 
     /// Adds an entry of `host`. The classes and styles of a superclass are kept
     /// when `merges`; later styles win.
-    fn add(&mut self, key: &str, value: &str, merges: bool) {
+    fn add(&mut self, key: &str, value: &str, source: HostSource, merges: bool) {
         let bracketed = |open, close| {
             key.strip_prefix(open)
                 .and_then(|k: &str| k.strip_suffix(close))
         };
         if let Some(k) = bracketed('[', ']') {
-            self.properties.set(k, value.to_string());
+            self.properties.set(k, value.to_string(), source);
         } else if let Some(k) = bracketed('(', ')') {
-            self.listeners.set(k, value.to_string());
+            self.listeners.set(k, value.to_string(), source);
         } else {
             let inherited = self
                 .attributes
@@ -557,6 +606,8 @@ pub struct DirectiveMeta {
     /// The fields and getters that hold a signal, as far as their
     /// declarations tell.
     pub signal_members: Vec<String>,
+    /// The fields and getters of the class, its superclasses and mixins.
+    pub readable_members: FxHashSet<String>,
     pub lifecycle: Lifecycle,
     pub is_control_directive: bool,
     pub control_pass_through_input: Option<String>,
@@ -587,6 +638,7 @@ impl DirectiveMeta {
             animated_superclass: None,
             instance_methods: Vec::new(),
             signal_members: Vec::new(),
+            readable_members: FxHashSet::default(),
             lifecycle: Lifecycle::default(),
             is_control_directive: false,
             control_pass_through_input: None,
@@ -755,13 +807,7 @@ impl DirectiveMeta {
 
     /// Whether the value of an input can be read back: not a setter alone.
     pub fn is_readable(&self, i: &InputMeta) -> bool {
-        let info = self.class.info();
-        i.kind != InputKind::Setter
-            || info
-                .methods
-                .iter()
-                .any(|m| m.name == i.class_property_name && m.kind == MethodKind::Getter)
-            || info.fields.iter().any(|f| f.name == i.class_property_name)
+        i.kind != InputKind::Setter || self.readable_members.contains(&i.class_property_name)
     }
 
     /// This directive as applied by a host that exposes only `inputs` and
@@ -779,6 +825,7 @@ impl DirectiveMeta {
             host_directives: self.host_directives.clone(),
             instance_methods: self.instance_methods.clone(),
             signal_members: self.signal_members.clone(),
+            readable_members: self.readable_members.clone(),
             lifecycle: self.lifecycle,
             is_control_directive: self.is_control_directive,
             control_pass_through_input: self.control_pass_through_input.clone(),
@@ -904,6 +951,8 @@ static SIGNAL_FUNCTION: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The annotations of which a class can have only one.
 const PRIMARY_ANNOTATIONS: [&str; 3] = ["Component", "Directive", "Pipe"];
+/// The annotations of the classes that dependency injection creates.
+const INJECTABLE_ANNOTATIONS: [&str; 2] = ["Injectable", "Service"];
 const QUERY_ANNOTATIONS: [&str; 4] = [
     "ViewChild",
     "ViewChildren",
@@ -1148,6 +1197,16 @@ fn set_template_guard(m: &mut DirectiveMeta, input: &str, kind: TemplateGuardKin
     }
 }
 
+/// Where the binding of the member annotated with `a` is declared.
+fn annotation_source(lib: &Arc<Library>, a: &Annotation) -> HostSource {
+    HostSource {
+        unit: Arc::clone(lib),
+        name: a.offset,
+        start: a.offset,
+        end: a.end,
+    }
+}
+
 /// Records whether a field or getter holds a signal.
 fn signal_member(m: &mut DirectiveMeta, name: &str, ty: Option<&str>, callee: Option<&str>) {
     m.signal_members.retain(|n| n != name);
@@ -1288,7 +1347,8 @@ impl Extractor<'_> {
     /// (TypeScript only accepts decorators on classes.)
     fn report_not_a_class(&mut self, lib: &Arc<Library>, c: &ClassInfo) {
         for a in &c.annotations {
-            let is_known = a.name == "Injectable" || PRIMARY_ANNOTATIONS.contains(&&*a.name);
+            let is_known = INJECTABLE_ANNOTATIONS.contains(&&*a.name)
+                || PRIMARY_ANNOTATIONS.contains(&&*a.name);
             if !is_known || !self.is_framework(lib, a, &a.name) {
                 continue;
             }
@@ -1378,7 +1438,20 @@ impl Extractor<'_> {
             });
             if let (Some(_), Some(second)) = (primary.next(), primary.next()) {
                 let message = format!("Two incompatible decorators on class {}", c.name);
-                self.error(lib, second.offset, message);
+                self.coded(lib, second.offset, "NG1006", message);
+            }
+            if let Some(service) = self.find(lib, &c.annotations, "Service") {
+                for a in &c.annotations {
+                    let mut others = PRIMARY_ANNOTATIONS.iter().chain(&["Injectable"]);
+                    if others.any(|n| self.is_framework(lib, a, n)) {
+                        let message =
+                            "Cannot apply more than one Angular decorator on an @Service class.";
+                        self.coded(lib, a.offset, "NG1006", message);
+                    }
+                }
+                let m = self.service(lib, c, index, service);
+                self.meta.injectables.push(m);
+                continue;
             }
             if let Some(a) = cmp.or(dir) {
                 let compat = self.is_compat(lib, a);
@@ -1457,6 +1530,48 @@ impl Extractor<'_> {
                 });
             }
         }
+    }
+
+    /// The `@Service` class `c`.
+    fn service(
+        &mut self,
+        lib: &Arc<Library>,
+        c: &ClassInfo,
+        index: usize,
+        a: &Annotation,
+    ) -> InjectableMeta {
+        let mut m = InjectableMeta {
+            class: ClassMeta::new(lib, index),
+            provided_in: Some("root".to_string()),
+            is_compat: false,
+            use_source: None,
+        };
+        if let Some(e) = a.named("autoProvided") {
+            match e.as_bool() {
+                Some(true) => {}
+                Some(false) => m.provided_in = None,
+                None => {
+                    let message = "`autoProvided` property must be a boolean literal";
+                    self.coded(lib, e.offset, "NG1010", message);
+                }
+            }
+        }
+        // The classes of Dart do not inherit constructors.
+        let takes_dependencies = |k: &Constructor| k.name.is_none() && !k.parameters.is_empty();
+        if c.constructors.iter().any(takes_dependencies) {
+            let message = "@Service class cannot use constructor dependency injection. Use the \
+                           `inject` function instead.";
+            self.coded(lib, c.name_offset, "NG2028", message);
+            return m;
+        }
+        match a.named("factory") {
+            Some(e) if !matches!(e.kind, ExprKind::Null) => {
+                let source = self.exported(lib, e, &c.name, "factory");
+                m.use_source = Some(("useFactory", source));
+            }
+            _ => m.class.deps = self.deps(lib, c, false),
+        }
+        m
     }
 
     fn check_initializers(&mut self, lib: &Arc<Library>) {
@@ -2217,6 +2332,7 @@ impl Extractor<'_> {
                 transform_source: None,
                 transform_input_type: None,
                 transform_unit: None,
+                transform_parameter: None,
                 type_scope: None,
             });
         }
@@ -2241,8 +2357,14 @@ impl Extractor<'_> {
         {
             for (k, v) in entries {
                 let [key, value] = [k, v].map(|e| constant_string(self.program, lib, e));
+                let source = HostSource {
+                    unit: Arc::clone(lib),
+                    name: k.offset,
+                    start: v.offset,
+                    end: v.end,
+                };
                 match (key, value) {
-                    (Some(k), Some(v)) => m.host.add(&k, &v, !m.is_compat),
+                    (Some(k), Some(v)) => m.host.add(&k, &v, source, !m.is_compat),
                     _ => self.error(lib, k.offset, "host bindings must be string literals"),
                 }
             }
@@ -2348,25 +2470,35 @@ impl Extractor<'_> {
         name = name.strip_suffix('?').unwrap_or(name);
         name = name.split('<').next().unwrap_or("");
         let r = self.program.resolve_dotted(lib, name);
-        let Some(class) = self.resolved(lib, r).and_then(|d| d.class) else {
+        let declaration = self.resolved(lib, r);
+        let Some((library, class)) = declaration.and_then(|d| Some((d.library, d.class?))) else {
             return Vec::new();
         };
         let marked = |t: &Option<String>| {
             t.as_deref()
                 .is_some_and(|t| NON_NULL_MEMBER.is_match(trim(t)))
         };
-        let info = class.info();
-        let fields = info
-            .fields
-            .iter()
-            .filter(|f| !f.is_static && marked(&f.ty))
-            .map(|f| f.name.clone());
-        let getters = info
-            .methods
-            .iter()
-            .filter(|g| !g.is_static && g.kind == MethodKind::Getter && marked(&g.return_type))
-            .map(|g| g.name.clone());
-        fields.chain(getters).collect()
+        let hierarchy = hierarchy(self.program, &library, &class);
+        // The most derived declaration of each member tells.
+        let mut seen = FxHashSet::default();
+        let mut out = Vec::new();
+        for (_, class) in &hierarchy {
+            let info = class.info();
+            let fields = info.fields.iter().filter(|f| !f.is_static);
+            let getters = info
+                .methods
+                .iter()
+                .filter(|g| !g.is_static && g.kind == MethodKind::Getter);
+            let members = fields
+                .map(|f| (&f.name, &f.ty))
+                .chain(getters.map(|g| (&g.name, &g.return_type)));
+            for (name, ty) in members {
+                if seen.insert(name) && marked(ty) {
+                    out.push(name.clone());
+                }
+            }
+        }
+        out
     }
 
     fn inherited_members(
@@ -2465,6 +2597,7 @@ impl Extractor<'_> {
                 }
                 continue;
             }
+            m.readable_members.insert(f.name.clone());
             let call = self.initializer_call(lib, f);
             signal_member(
                 m,
@@ -2496,6 +2629,7 @@ impl Extractor<'_> {
                             ty: type_args.first().cloned(),
                             transform_source,
                             transform_unit: None,
+                            transform_parameter: None,
                             transform_input_type: type_args.get(1).cloned(),
                             type_scope: scope.cloned(),
                         });
@@ -2517,6 +2651,7 @@ impl Extractor<'_> {
                             ty: type_args.first().cloned(),
                             transform_source: None,
                             transform_unit: None,
+                            transform_parameter: None,
                             transform_input_type: None,
                             type_scope: scope.cloned(),
                         });
@@ -2598,6 +2733,7 @@ impl Extractor<'_> {
                 });
             }
             if method.kind == MethodKind::Getter {
+                m.readable_members.insert(method.name.clone());
                 signal_member(m, &method.name, method.return_type.as_deref(), None);
             }
             let is_setter = method.kind == MethodKind::Setter;
@@ -2705,6 +2841,9 @@ impl Extractor<'_> {
                         ty: ty.map(str::to_string),
                         transform_source,
                         transform_unit: Some(Arc::clone(lib)),
+                        transform_parameter: pos
+                            .get(2)
+                            .and_then(|t| parameter_of(self.program, lib, t)),
                         transform_input_type: None,
                         type_scope: scope.cloned(),
                     });
@@ -2721,7 +2860,9 @@ impl Extractor<'_> {
                 "HostBinding" if self.is_framework(lib, a, "HostBinding") => {
                     let message = "@HostBinding's argument must be a string";
                     if let Some(target) = self.alias(lib, a, name, message) {
-                        m.host.properties.set(&target, name.to_string());
+                        m.host
+                            .properties
+                            .set(&target, name.to_string(), annotation_source(lib, a));
                     }
                 }
                 "HostListener" if self.is_framework(lib, a, "HostListener") => {
@@ -2740,9 +2881,10 @@ impl Extractor<'_> {
                     {
                         args = vec!["$event".to_string()];
                     }
+                    let handler = format!("{name}({})", args.join(", "));
                     m.host
                         .listeners
-                        .set(&event, format!("{name}({})", args.join(", ")));
+                        .set(&event, handler, annotation_source(lib, a));
                 }
                 q @ ("ViewChild" | "ViewChildren" | "ContentChild" | "ContentChildren") => {
                     let Some(pred) = pos.first().filter(|_| self.is_framework(lib, a, q)) else {

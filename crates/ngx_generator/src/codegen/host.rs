@@ -1,15 +1,19 @@
 //! The host bindings class of a directive.
 
+use std::cell::{Cell, RefCell};
+
 use super::expression::{COMPAT_DOM_EVENT, Scope, Translator, pure_call};
+use super::locations::{Locations, is_literal_of};
 use super::view::raw_body;
 use super::writer::{CodeWriter, dart_string};
 use super::{HostBindings, members};
 use crate::certain_types::CertainTypes;
 use crate::diagnostics::{Problem, missing_member_message, private_member_message};
 use crate::emit::Compiler;
-use crate::expr::{Ast, Name};
-use crate::metadata::{DirectiveMeta, Schemas};
+use crate::expr::{Ast, Name, Position};
+use crate::metadata::{DirectiveMeta, HostEntry, Literal, Schemas};
 use crate::names::trim;
+use crate::program::Library;
 use crate::selector::{CssSelector, split_ns_name};
 use crate::template::ast::{BindingKind, EventKind};
 use crate::template::schema::{
@@ -17,36 +21,114 @@ use crate::template::schema::{
 };
 use crate::template::{host_property, parse_event};
 
-/// The messages of the errors and their codes.
-#[derive(Default)]
-struct Errors(Vec<(Option<&'static str>, String)>);
+/// Reports the errors of the bindings where they are declared.
+struct Reporter<'a> {
+    meta: &'a DirectiveMeta,
+    /// The binding being compiled. `None` for one that a class of another library
+    /// declares, whose changes may not compile this library again.
+    entry: Cell<Option<&'a HostEntry>>,
+    problems: RefCell<Vec<Problem>>,
+}
 
-impl Errors {
-    fn push(&mut self, message: String) {
-        self.0.push((None, message));
+impl<'a> Reporter<'a> {
+    fn new(meta: &'a DirectiveMeta) -> Self {
+        Reporter {
+            meta,
+            entry: Cell::new(None),
+            problems: RefCell::default(),
+        }
     }
 
-    fn append(&mut self, other: &mut Errors) {
-        self.0.append(&mut other.0);
+    fn enter(&self, entry: &'a HostEntry) {
+        let is_own = entry.source.unit.owner().uri == self.meta.class.library.uri;
+        self.entry.set(is_own.then_some(entry));
+    }
+
+    /// An error of the whole expression.
+    fn error(&self, message: String) {
+        self.error_at(0.into(), None, message);
+    }
+
+    /// An error at a place of the expression.
+    fn error_at(&self, at: Position, code: Option<&'static str>, message: String) {
+        let Some(entry) = self.entry.get() else {
+            return self.push(
+                self.meta.class.unit(),
+                self.meta.class.info().offset,
+                code,
+                message,
+            );
+        };
+        let (source, text) = (&entry.source, entry.expression.as_str());
+        let unit = &source.unit;
+        let written = &unit.source[source.start..source.end];
+        if source.start == source.name || !is_literal_of(written, text) {
+            return self.push(unit, source.start, code, message);
+        }
+        let literal = Literal {
+            value: text.to_string(),
+            offset: source.start,
+            end: source.end,
+        };
+        let location = Locations::new(&unit.source, text, Some(&literal)).of(text, at);
+        self.problems.borrow_mut().push(Problem {
+            line: location.line + 1,
+            column: location.column + 1,
+            code,
+            ..Problem::error(unit, source.start, self.described(&message))
+        });
+    }
+
+    /// An error of the name of the binding.
+    fn error_of_name(&self, code: Option<&'static str>, message: String) {
+        match self.entry.get() {
+            Some(e) => self.push(&e.source.unit, e.source.name, code, message),
+            None => self.error_at(0.into(), code, message),
+        }
+    }
+
+    fn push(&self, unit: &Library, offset: usize, code: Option<&'static str>, message: String) {
+        self.problems.borrow_mut().push(Problem {
+            code,
+            ..Problem::error(unit, offset, self.described(&message))
+        });
+    }
+
+    fn described(&self, message: &str) -> String {
+        format!("{} host: {message}", self.meta.name())
+    }
+
+    /// The function suffix of an `animate.enter` or `animate.leave`.
+    fn animation(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "animate.enter" => Some("Enter"),
+            "animate.leave" => Some("Leave"),
+            _ => {
+                self.error_of_name(None, format!(
+                    "can't bind to '{name}': only 'animate.enter' and 'animate.leave' are supported"
+                ));
+                None
+            }
+        }
     }
 }
 
 struct HostScope<'a> {
     meta: &'a DirectiveMeta,
     types: &'a CertainTypes<'a>,
+    reporter: &'a Reporter<'a>,
     fields: Vec<String>,
-    errors: Errors,
     slots: usize,
     uses_web_types: bool,
 }
 
 impl<'a> HostScope<'a> {
-    fn new(meta: &'a DirectiveMeta, types: &'a CertainTypes<'a>) -> Self {
+    fn new(reporter: &'a Reporter<'a>, types: &'a CertainTypes<'a>) -> Self {
         HostScope {
-            meta,
+            meta: reporter.meta,
             types,
+            reporter,
             fields: Vec::new(),
-            errors: Errors::default(),
             slots: 0,
             uses_web_types: false,
         }
@@ -82,7 +164,7 @@ impl Scope for HostScope<'_> {
 
     fn private_member(&mut self, name: &Name) {
         let message = private_member_message(name, "the host bindings");
-        self.errors.0.push((Some("NGX0003"), message));
+        self.reporter.error_at(name.at, Some("NGX0003"), message);
     }
 
     fn check_member(&mut self, _: &Ast, name: &Name, is_root: bool) {
@@ -96,7 +178,7 @@ impl Scope for HostScope<'_> {
             .is_missing(&m.class.library, &class.unit, class, name)
         {
             let message = missing_member_message(name, m.name());
-            self.errors.0.push((Some("NGX2339"), message));
+            self.reporter.error_at(name.at, Some("NGX2339"), message);
         }
     }
 
@@ -116,7 +198,7 @@ impl Scope for HostScope<'_> {
     }
 
     fn error(&mut self, message: String) {
-        self.errors.push(message);
+        self.reporter.error(message);
     }
 
     fn narrows(&self) -> bool {
@@ -137,24 +219,11 @@ struct Output {
     create: CodeWriter,
     update: CodeWriter,
     fields: Vec<String>,
-    errors: Errors,
     next: usize,
     is_compat: bool,
 }
 
 impl Output {
-    /// The function suffix of an `animate.enter` or `animate.leave`.
-    fn animation(&mut self, name: &str) -> Option<&'static str> {
-        match name {
-            "animate.enter" => Some("Enter"),
-            "animate.leave" => Some("Leave"),
-            _ => {
-                self.errors.push(format!("can't bind to '{name}'"));
-                None
-            }
-        }
-    }
-
     /// Applies a value when it changes. `name` is the binding in error messages.
     fn bind(&mut self, code: &str, name: &str, apply: impl FnOnce(&str) -> String) {
         let previous = format!("_b{}", self.next);
@@ -191,6 +260,24 @@ pub(super) fn compile(
         return None;
     }
     let types = CertainTypes::new(&c.program);
+    let reporter = Reporter::new(m);
+    let mut properties = Vec::new();
+    for entry in &m.host.properties.0 {
+        reporter.enter(entry);
+        match host_property(&entry.name, &entry.expression, m.is_compat) {
+            Ok((target, ast)) => properties.push((entry, target, ast)),
+            Err(e) => reporter.error(e),
+        }
+    }
+    let mut events = Vec::new();
+    for entry in &m.host.listeners.0 {
+        reporter.enter(entry);
+        match parse_event(&entry.name, &entry.expression, 0, false, m.is_compat) {
+            Ok(e) => events.push((entry, e)),
+            Err(e) => reporter.error(e),
+        }
+    }
+    reporter.entry.set(None);
     let mut uses_web_types = false;
     let mut o = Output {
         is_compat: m.is_compat,
@@ -210,7 +297,7 @@ pub(super) fn compile(
             o.create
                 .line(format!("ngx.parseStyle({text}).forEach((k, v) => ngx.setStyleProperty(r, hostElement, k, v));"));
         } else if name.starts_with("animate.") {
-            if let Some(kind) = o.animation(name) {
+            if let Some(kind) = reporter.animation(name) {
                 o.create
                     .line(format!("ngx.animate{kind}(view, hostElement, {text});"));
             }
@@ -221,15 +308,9 @@ pub(super) fn compile(
             ));
         }
     }
-    for (name, handler) in &m.host.listeners.0 {
-        let event = match parse_event(name, handler, 0, false, m.is_compat) {
-            Ok(e) => e,
-            Err(e) => {
-                o.errors.push(e);
-                continue;
-            }
-        };
-        let mut scope = HostScope::new(m, &types);
+    for (entry, event) in events {
+        reporter.enter(entry);
+        let mut scope = HostScope::new(&reporter, &types);
         let is_dom = matches!(event.kind, EventKind::Regular | EventKind::TwoWay);
         let event_var = if is_dom && m.is_compat {
             COMPAT_DOM_EVENT
@@ -242,7 +323,7 @@ pub(super) fn compile(
             Translator::new(&mut scope, Some(event_var)).with_event_class(event_class);
         match event.kind {
             EventKind::Animation => {
-                if let Some(kind) = o.animation(&event.name) {
+                if let Some(kind) = reporter.animation(&event.name) {
                     let body = translator.statements(&event.handler).join(" ");
                     o.create.line(format!(
                         "ngx.animate{kind}Listener(view, hostElement, ($event) {{ {body} }});"
@@ -280,10 +361,9 @@ pub(super) fn compile(
                 ));
             }
         }
-        o.errors.append(&mut scope.errors);
         uses_web_types |= scope.uses_web_types;
     }
-    let mut scope = HostScope::new(m, &types);
+    let mut scope = HostScope::new(&reporter, &types);
     let (mut has_class, mut has_style) = (false, false);
     let fixed = |name: &str| dart_string(m.host.attributes.get(name).unwrap_or(""));
     let class_styling = format!(
@@ -295,30 +375,30 @@ pub(super) fn compile(
         fixed("style")
     );
     // The map of classes or styles also applies the single ones.
-    let has_map = |name: &str| !m.is_compat && m.host.properties.get(name).is_some();
-    for (name, value) in &m.host.properties.0 {
-        let (target, ast) = match host_property(name, value, m.is_compat) {
-            Ok(x) => x,
-            Err(e) => {
-                o.errors.push(e);
-                continue;
-            }
-        };
+    let has_map = |name: &str| !m.is_compat && m.host.properties.has(name);
+    for (entry, target, ast) in properties {
+        reporter.enter(entry);
         let has_contexts = matches!(
             target.kind,
             BindingKind::Property | BindingKind::TwoWay | BindingKind::Attribute
         );
         if has_contexts && !is_plain_selector(m) {
-            o.errors.push(format!(
-                "'{}' cannot be bound with the attribute operator of the selector",
-                target.name
-            ));
+            reporter.error_of_name(
+                None,
+                format!(
+                    "'{}' cannot be bound with the attribute operator of the selector",
+                    target.name
+                ),
+            );
             continue;
         }
         let mut tr = Translator::new(&mut scope, None);
         let name = dart_string(&target.name);
         match target.kind {
             BindingKind::Property | BindingKind::TwoWay => {
+                if !matches!(target.name.as_str(), "class" | "style") {
+                    check_property(&reporter, mapped_property(&target.name));
+                }
                 let code = tr.value(&ast);
                 match target.name.as_str() {
                     "class" if m.is_compat => o.bind(&code, &target.name, |v| {
@@ -334,11 +414,9 @@ pub(super) fn compile(
                     }
                     _ => {
                         let property = mapped_property(&target.name);
-                        check_property(m, property, &mut o.errors);
-                        let mut errors = Errors::default();
-                        let mut sanitized = |code: &str| {
+                        let sanitized = |code: &str| {
                             let code = code.to_string();
-                            let code = sanitize(m, &target.name, false, code, &mut errors);
+                            let code = sanitize(&reporter, &target.name, false, code);
                             if property == "src" {
                                 format!("ngx.hostSrc({code}, view.sanitization, hostElement)")
                             } else {
@@ -359,7 +437,6 @@ pub(super) fn compile(
                                 format!("r.setProperty(hostElement, {property}, {v});")
                             }
                         });
-                        o.errors.append(&mut errors);
                     }
                 }
             }
@@ -374,9 +451,8 @@ pub(super) fn compile(
                     });
                     continue;
                 }
-                let mut errors = Errors::default();
-                let mut sanitized = |code: String| {
-                    let code = sanitize(m, &full, true, code, &mut errors);
+                let sanitized = |code: String| {
+                    let code = sanitize(&reporter, &full, true, code);
                     if target.name == "src" {
                         format!("ngx.hostSrc({code}, view.sanitization, hostElement, attribute: true)")
                     } else {
@@ -390,7 +466,6 @@ pub(super) fn compile(
                     let v = if m.is_compat { sanitized(v.to_string()) } else { v.to_string() };
                     format!("ngx.setAttributeValue(r, hostElement, {local}, {v}{ns});")
                 });
-                o.errors.append(&mut errors);
             }
             BindingKind::Class if has_map("class") => {
                 has_class = true;
@@ -420,7 +495,7 @@ pub(super) fn compile(
                 });
             }
             BindingKind::Animation => {
-                if let Some(kind) = o.animation(&target.name) {
+                if let Some(kind) = reporter.animation(&target.name) {
                     o.create
                         .line(format!("ngx.animate{kind}(view, hostElement, () => {});", tr.value(&ast)));
                 }
@@ -434,12 +509,7 @@ pub(super) fn compile(
         o.fields.push("ngx.StyleStyling? _sty;".to_string());
     }
     o.fields.append(&mut scope.fields);
-    o.errors.append(&mut scope.errors);
-    for (code, e) in o.errors.0 {
-        let message = format!("{} host: {e}", m.name());
-        let problem = Problem::error(m.class.unit(), m.class.info().offset, message);
-        problems.push(Problem { code, ..problem });
-    }
+    problems.append(&mut reporter.problems.take());
     let name = format!("_{}$HostBindings", m.name());
     let ty = m.class.type_name();
     out.open(format!("final class {name} extends ngx.HostBindings<{ty}>"));
@@ -471,7 +541,8 @@ fn is_plain_selector(m: &DirectiveMeta) -> bool {
 }
 
 /// Checks that the elements the directive can be on have a property.
-fn check_property(m: &DirectiveMeta, name: &str, errors: &mut Errors) {
+fn check_property(reporter: &Reporter<'_>, name: &str) {
+    let m = reporter.meta;
     if m.is_compat {
         return;
     }
@@ -494,9 +565,10 @@ fn check_property(m: &DirectiveMeta, name: &str, errors: &mut Errors) {
         .as_ref()
         .map_or_else(Schemas::default, |c| c.schemas);
     if let Some(tag) = tags.iter().find(|t| !has_property(t, name, schemas)) {
-        errors.push(format!(
-            "Can't bind to '{name}' since it isn't a known property of '{tag}'."
-        ));
+        reporter.error_of_name(
+            Some("NG8002"),
+            format!("Can't bind to '{name}' since it isn't a known property of '{tag}'."),
+        );
     }
 }
 
@@ -524,14 +596,9 @@ fn security_contexts(m: &DirectiveMeta, name: &str, is_attribute: bool) -> Vec<S
 }
 
 /// Wraps `code` in the sanitizer for the elements the directive can be on.
-fn sanitize(
-    m: &DirectiveMeta,
-    name: &str,
-    is_attribute: bool,
-    code: String,
-    errors: &mut Errors,
-) -> String {
+fn sanitize(reporter: &Reporter<'_>, name: &str, is_attribute: bool, code: String) -> String {
     use SecurityContext as C;
+    let m = reporter.meta;
     let contexts = security_contexts(m, name, is_attribute);
     let has = |c| contexts.contains(&c);
     let (env, name) = ("view.sanitization", dart_string(name));
@@ -549,7 +616,7 @@ fn sanitize(
     let mut guarded = contexts.iter().filter(|c| **c != C::None);
     let context = guarded.next().copied().unwrap_or(C::None);
     if guarded.next().is_some() {
-        errors.push("ambiguous security context for host binding".to_string());
+        reporter.error("ambiguous security context for host binding".to_string());
     }
     match context {
         C::None => code,

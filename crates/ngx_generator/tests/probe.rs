@@ -397,7 +397,10 @@ fn errors_of_the_official_compiler_are_refused() {
             continue;
         };
         // After another error the two may not go on with the same things.
-        let is_coded = |p: &Problem| matches!(p.code, Some("NGX0003" | "NGX2339"));
+        let is_coded = |p: &Problem| {
+            let codes = ["NGX0003", "NGX2339", "NG1006", "NG1010", "NG2028", "NG8002"];
+            p.code.is_some_and(|c| codes.contains(&c))
+        };
         if !problems.iter().all(is_coded) {
             continue;
         }
@@ -414,8 +417,8 @@ fn errors_of_the_official_compiler_are_refused() {
     );
     assert!(accepted.is_empty(), "accepted: {accepted:#?}");
 
-    // The members that the generated code cannot read: the same errors, in the
-    // same places.
+    // The members that the generated code cannot read, and the misuses that have
+    // a code of their own: the same errors, in the same places.
     let expected: BTreeMap<&str, Vec<String>> = cases["member_errors"]
         .as_object()
         .unwrap()

@@ -74,7 +74,7 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
   Object? _b37;
   Object? _b39;
   late final _tc2 = TypedNgTypeCtor(typed: false ? (ctx.list).ngxWitness : null);
-  late final _tc11 = TypedNgTypeCtor();
+  late final _tc11 = TypedNgTypeCtor(typed: false ? (ctx.name).ngxWitness : null);
 
   @override
   void createView() {
@@ -156,11 +156,11 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
       }
       _b7 = v8;
     }
-    final v15 = ngx.twoWayValue(ctx.name);
+    final v15 = ctx.name;
     if (ngxc.bindingUpdated(_b14, v15)) {
       final cv15 = ngx.setActiveConsumer(null);
       try {
-        _d13.typed = ngx.typedValue(v15);
+        _d13.typed = v15;
       } finally {
         ngx.setActiveConsumer(cv15);
       }

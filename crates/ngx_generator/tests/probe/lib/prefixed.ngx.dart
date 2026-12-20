@@ -167,9 +167,9 @@ final class _PrefixedRootView extends ngx.ComponentView<PrefixedRoot> {
       _cmp2.markInputChanged();
       _b5 = v6;
     }
-    final v8 = ngx.twoWayValue(ctx.own);
+    final v8 = ctx.own();
     if (ngx.bindingUpdated(_b7, v8, 'b')) {
-      _cmp2.instance.b.applyValueUntracked(ngx.typedValue(v8));
+      _cmp2.instance.b.applyValueUntracked(v8);
       _cmp2.markInputChanged();
       _b7 = v8;
     }

@@ -7,7 +7,7 @@ library;
 
 import 'package:ngx_next/runtime.dart' as ngx;
 import 'abstract_classes.dart';
-import 'package:ngx_next/core.dart';
+import 'package:ngx_next/core.dart' hide Service;
 export 'abstract_classes.dart';
 
 final class _AbstractParentView extends ngx.ComponentView<AbstractParent> {

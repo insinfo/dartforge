@@ -7,10 +7,10 @@ use std::sync::Arc;
 use crate::metadata::is_framework_library;
 use crate::names::{mentions, parse_type_parameters, split_type_arguments, split_type_name, trim};
 use crate::program::{ClassRef, DeclarationKind, Library, Program};
-use crate::scanner::{ClassInfo, ConstExpr, DirectiveKind, ExprKind, MethodKind};
+use crate::scanner::{ClassInfo, ConstExpr, DirectiveKind, ExprKind, Method, MethodKind};
 
 /// A type as written in the source of `unit`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct SourceType {
     pub text: String,
     pub unit: Arc<Library>,
@@ -47,6 +47,10 @@ impl SourceType {
 
     pub fn argument_count(&self) -> usize {
         self.arguments().len()
+    }
+
+    pub fn is_nullable(&self) -> bool {
+        trim(&self.text).ends_with('?')
     }
 
     pub fn is_writable_signal(&self) -> bool {
@@ -186,6 +190,114 @@ pub(crate) fn member_of(
     })
 }
 
+/// `class`, whose types are written in `unit`, and its supertypes as far as they
+/// are known, the most derived ones first.
+pub(crate) fn hierarchy(
+    program: &Program,
+    unit: &Arc<Library>,
+    class: &ClassRef,
+) -> Vec<(Arc<Library>, ClassRef)> {
+    let mut out = Vec::new();
+    linearize(program, unit, class, &mut out);
+    out
+}
+
+/// Whether `ty` names a type alias, which may stand for any type.
+pub(crate) fn is_alias(program: &Program, ty: &SourceType) -> bool {
+    let (prefix, name) = split_type_name(&ty.text);
+    match program.resolve(&ty.unit, name, prefix) {
+        Ok(declaration) => declaration.is_some_and(|d| d.kind == DeclarationKind::Typedef),
+        Err(_) => true,
+    }
+}
+
+/// Whether the member `name` of `class`, or of the superclasses and mixins that
+/// it inherits from, always has the same value: a `final` or `const` field, an
+/// enum value or a method, torn off. `None` without such a member.
+pub(crate) fn is_immutable(
+    program: &Program,
+    unit: &Arc<Library>,
+    class: &ClassRef,
+    name: &str,
+) -> Option<bool> {
+    fn find(
+        program: &Program,
+        unit: &Arc<Library>,
+        class: &ClassRef,
+        name: &str,
+        seen: &mut Vec<ClassRef>,
+    ) -> Option<bool> {
+        if seen.iter().any(|c| c.same(class)) {
+            return None;
+        }
+        seen.push(class.clone());
+        let info = class.info();
+        if info.enum_values.iter().any(|v| v == name) {
+            return Some(true);
+        }
+        if let Some(f) = info.fields.iter().find(|f| f.name == name) {
+            return Some(f.is_final || f.is_const);
+        }
+        let method = info
+            .methods
+            .iter()
+            .find(|m| m.name == name && m.kind != MethodKind::Setter);
+        if let Some(m) = method {
+            return Some(m.kind == MethodKind::Method);
+        }
+        info.mixins
+            .iter()
+            .rev()
+            .chain(&info.superclass)
+            .filter_map(|t| class_of(program, unit, t))
+            .find_map(|(unit, class)| find(program, &unit, &class, name, seen))
+    }
+    find(program, unit, class, name, &mut Vec::new())
+}
+
+/// [`is_immutable`] for the members of the class that `ty` names.
+pub(crate) fn is_immutable_of(program: &Program, ty: &SourceType, name: &str) -> Option<bool> {
+    let (library, class) = class_of(program, &ty.unit, &ty.text)?;
+    is_immutable(program, &library, &class, name)
+}
+
+/// The type of the first parameter of the function that `e` names in `unit`: a
+/// function of a library or a static method.
+pub(crate) fn parameter_of(
+    program: &Program,
+    unit: &Arc<Library>,
+    e: &ConstExpr,
+) -> Option<SourceType> {
+    let first = |library: &Arc<Library>, f: &Method| {
+        let ty = f.parameters.first()?.ty.as_ref()?;
+        f.type_parameters
+            .is_none()
+            .then(|| SourceType::new(ty, library))
+    };
+    let is_name = matches!(
+        e.kind,
+        ExprKind::Identifier { .. } | ExprKind::PropertyAccess { .. }
+    );
+    let path = unit.source.get(e.offset..e.end).filter(|_| is_name)?;
+    let dots = path.matches('.').count();
+    let (owner, name) = match path.rsplit_once('.') {
+        Some((owner, name)) => (Some(owner), name),
+        None => (None, path),
+    };
+    let declaration = if dots < 2 {
+        program.resolve(unit, name, owner).ok()?
+    } else {
+        None
+    };
+    if let Some(d) = declaration.filter(|d| d.kind == DeclarationKind::Function) {
+        let (unit, f) = function(program, &d.library, name)?;
+        return first(&unit, &unit.info.functions[f]);
+    }
+    let (library, class) = class_of(program, unit, owner.filter(|_| dots < 3)?)?;
+    let is_method = |m: &&Method| m.name == name && m.is_static && m.kind == MethodKind::Method;
+    first(&library, class.info().methods.iter().find(is_method)?)
+}
+
 /// Lists `class` and its supertypes, the most derived ones first. Returns
 /// whether all of them are known.
 fn linearize(
@@ -302,17 +414,23 @@ pub(crate) fn function_return_type(
     library: &Arc<Library>,
     name: &str,
 ) -> Option<(String, Arc<Library>)> {
-    let units = std::iter::once(Arc::clone(library)).chain(program.parts_of(library));
-    for unit in units {
-        let function = unit
-            .info
-            .functions
-            .iter()
-            .find(|f| f.name == name && f.kind == MethodKind::Method);
-        if let Some(f) = function {
-            let ty = f.return_type.clone()?;
-            return f.type_parameters.is_none().then_some((ty, unit));
-        }
-    }
-    None
+    let (unit, f) = function(program, library, name)?;
+    let f = &unit.info.functions[f];
+    let ty = f.return_type.clone()?;
+    f.type_parameters.is_none().then(|| (ty, Arc::clone(&unit)))
+}
+
+/// The file of `library` that declares the function `name`, and which of its
+/// functions it is.
+fn function(
+    program: &Program,
+    library: &Arc<Library>,
+    name: &str,
+) -> Option<(Arc<Library>, usize)> {
+    let mut units = std::iter::once(Arc::clone(library)).chain(program.parts_of(library));
+    units.find_map(|unit| {
+        let mut functions = unit.info.functions.iter();
+        let found = functions.position(|f| f.name == name && f.kind == MethodKind::Method)?;
+        Some((unit, found))
+    })
 }

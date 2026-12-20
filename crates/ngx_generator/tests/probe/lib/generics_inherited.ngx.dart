@@ -14,6 +14,8 @@ import 'generics_types.dart' as t show Box;
 import 'package:probe/generics_base.ngx.dart' as _ngx0;
 import 'package:probe/generics_types.ngx.dart' as _ngx1;
 import 'package:probe/generics_types.dart' as _ngxs0;
+import 'dart:core';
+import 'dart:core' as _ngxl0;
 export 'generics_inherited.dart';
 
 final class _InjectedCmpView extends ngx.ComponentView<InjectedCmp> {
@@ -87,7 +89,7 @@ final class _NamedCmpView extends ngx.ComponentView<NamedCmp> {
   }
 }
 
-NamedCmp _NamedCmp$factory() => (() => NamedCmp(ngx.inject(Service, optional: true), ngx.inject(_ngxs0.Missing, optional: true)))();
+NamedCmp _NamedCmp$factory() => (() => NamedCmp(ngx.inject(_ngxl0.Service, optional: true), ngx.inject(_ngxs0.Missing, optional: true)))();
 const NamedCmpNgDef = ngx.ComponentDef<NamedCmp>(
   type: NamedCmp,
   selector: 'named-cmp',

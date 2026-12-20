@@ -286,41 +286,41 @@ final class _MemberTypesView extends ngx.ComponentView<MemberTypes> {
   void updateView() {
     final r = renderer;
     final ctx = this.ctx;
-    final v4 = ngx.twoWayValue(ctx.inherited);
+    final v4 = ctx.inherited();
     if (ngx.bindingUpdated(_b3, v4, 'b')) {
       final cv4 = ngx.setActiveConsumer(null);
       try {
-        _d2.b = ngx.typedValue(v4);
+        _d2.b = v4;
       } finally {
         ngx.setActiveConsumer(cv4);
       }
       _b3 = v4;
     }
-    final v10 = ngx.twoWayValue(ctx.plain);
+    final v10 = ctx.plain;
     if (ngx.bindingUpdated(_b9, v10, 'b')) {
       final cv10 = ngx.setActiveConsumer(null);
       try {
-        _d8.b = ngx.typedValue(v10);
+        _d8.b = v10;
       } finally {
         ngx.setActiveConsumer(cv10);
       }
       _b9 = v10;
     }
-    final v16 = ngx.twoWayValue(ctx.own);
+    final v16 = ctx.own();
     if (ngx.bindingUpdated(_b15, v16, 'b')) {
       final cv16 = ngx.setActiveConsumer(null);
       try {
-        _d14.b = ngx.typedValue(v16);
+        _d14.b = v16;
       } finally {
         ngx.setActiveConsumer(cv16);
       }
       _b15 = v16;
     }
-    final v22 = ngx.twoWayValue(ctx.plain);
+    final v22 = ctx.plain;
     if (ngx.bindingUpdated(_b21, v22, 'b')) {
       final cv22 = ngx.setActiveConsumer(null);
       try {
-        _d20.b = ngx.typedValue(v22);
+        _d20.b = v22;
       } finally {
         ngx.setActiveConsumer(cv22);
       }
@@ -336,11 +336,11 @@ final class _MemberTypesView extends ngx.ComponentView<MemberTypes> {
       }
       _b27 = v28;
     }
-    final v34 = ngx.twoWayValue(ctx.mixed);
+    final v34 = ctx.mixed();
     if (ngx.bindingUpdated(_b33, v34, 'b')) {
       final cv34 = ngx.setActiveConsumer(null);
       try {
-        _d32.b = ngx.typedValue(v34);
+        _d32.b = v34;
       } finally {
         ngx.setActiveConsumer(cv34);
       }
@@ -366,41 +366,41 @@ final class _MemberTypesView extends ngx.ComponentView<MemberTypes> {
       }
       _b45 = v46;
     }
-    final v52 = ngx.twoWayValue(ctx.getterOnly);
+    final v52 = ctx.getterOnly;
     if (ngx.bindingUpdated(_b51, v52, 'b')) {
       final cv52 = ngx.setActiveConsumer(null);
       try {
-        _d50.b = ngx.typedValue(v52);
+        _d50.b = v52;
       } finally {
         ngx.setActiveConsumer(cv52);
       }
       _b51 = v52;
     }
-    final v58 = ngx.twoWayValue(ctx.state.count);
+    final v58 = ctx.state.count();
     if (ngx.bindingUpdated(_b57, v58, 'b')) {
       final cv58 = ngx.setActiveConsumer(null);
       try {
-        _d56.b = ngx.typedValue(v58);
+        _d56.b = v58;
       } finally {
         ngx.setActiveConsumer(cv58);
       }
       _b57 = v58;
     }
-    final v64 = ngx.twoWayValue(ctx.state.getter);
+    final v64 = ctx.state.getter();
     if (ngx.bindingUpdated(_b63, v64, 'b')) {
       final cv64 = ngx.setActiveConsumer(null);
       try {
-        _d62.b = ngx.typedValue(v64);
+        _d62.b = v64;
       } finally {
         ngx.setActiveConsumer(cv64);
       }
       _b63 = v64;
     }
-    final v70 = ngx.twoWayValue(ctx.state.made);
+    final v70 = ctx.state.made();
     if (ngx.bindingUpdated(_b69, v70, 'b')) {
       final cv70 = ngx.setActiveConsumer(null);
       try {
-        _d68.b = ngx.typedValue(v70);
+        _d68.b = v70;
       } finally {
         ngx.setActiveConsumer(cv70);
       }
@@ -416,31 +416,31 @@ final class _MemberTypesView extends ngx.ComponentView<MemberTypes> {
       }
       _b75 = v76;
     }
-    final v82 = ngx.twoWayValue(ctx.state.todo.done);
+    final v82 = ctx.state.todo.done();
     if (ngx.bindingUpdated(_b81, v82, 'b')) {
       final cv82 = ngx.setActiveConsumer(null);
       try {
-        _d80.b = ngx.typedValue(v82);
+        _d80.b = v82;
       } finally {
         ngx.setActiveConsumer(cv82);
       }
       _b81 = v82;
     }
-    final v88 = ngx.twoWayValue(ctx.state.todo.raw);
+    final v88 = ctx.state.todo.raw;
     if (ngx.bindingUpdated(_b87, v88, 'b')) {
       final cv88 = ngx.setActiveConsumer(null);
       try {
-        _d86.b = ngx.typedValue(v88);
+        _d86.b = v88;
       } finally {
         ngx.setActiveConsumer(cv88);
       }
       _b87 = v88;
     }
-    final v94 = ngx.twoWayValue(ctx.state.todo.assigned);
+    final v94 = ctx.state.todo.assigned;
     if (ngx.bindingUpdated(_b93, v94, 'b')) {
       final cv94 = ngx.setActiveConsumer(null);
       try {
-        _d92.b = ngx.typedValue(v94);
+        _d92.b = v94;
       } finally {
         ngx.setActiveConsumer(cv94);
       }
@@ -456,61 +456,61 @@ final class _MemberTypesView extends ngx.ComponentView<MemberTypes> {
       }
       _b99 = v100;
     }
-    final v106 = ngx.twoWayValue(ctx.state.todo.computedOnly);
+    final v106 = ctx.state.todo.computedOnly;
     if (ngx.bindingUpdated(_b105, v106, 'b')) {
       final cv106 = ngx.setActiveConsumer(null);
       try {
-        _d104.b = ngx.typedValue(v106);
+        _d104.b = v106;
       } finally {
         ngx.setActiveConsumer(cv106);
       }
       _b105 = v106;
     }
-    final v112 = ngx.twoWayValue(ctx.state.current().done);
+    final v112 = ctx.state.current().done();
     if (ngx.bindingUpdated(_b111, v112, 'b')) {
       final cv112 = ngx.setActiveConsumer(null);
       try {
-        _d110.b = ngx.typedValue(v112);
+        _d110.b = v112;
       } finally {
         ngx.setActiveConsumer(cv112);
       }
       _b111 = v112;
     }
-    final v118 = ngx.twoWayValue(ctx.state.byName['a']!.typed);
+    final v118 = ctx.state.byName['a']!.typed();
     if (ngx.bindingUpdated(_b117, v118, 'b')) {
       final cv118 = ngx.setActiveConsumer(null);
       try {
-        _d116.b = ngx.typedValue(v118);
+        _d116.b = v118;
       } finally {
         ngx.setActiveConsumer(cv118);
       }
       _b117 = v118;
     }
-    final v124 = ngx.twoWayValue(ctx.state.list()[0].typed);
+    final v124 = ctx.state.list()[0].typed();
     if (ngx.bindingUpdated(_b123, v124, 'b')) {
       final cv124 = ngx.setActiveConsumer(null);
       try {
-        _d122.b = ngx.typedValue(v124);
+        _d122.b = v124;
       } finally {
         ngx.setActiveConsumer(cv124);
       }
       _b123 = v124;
     }
-    final v130 = ngx.twoWayValue(ctx.state.maybe!.raw);
+    final v130 = ctx.state.maybe!.raw;
     if (ngx.bindingUpdated(_b129, v130, 'b')) {
       final cv130 = ngx.setActiveConsumer(null);
       try {
-        _d128.b = ngx.typedValue(v130);
+        _d128.b = v130;
       } finally {
         ngx.setActiveConsumer(cv130);
       }
       _b129 = v130;
     }
-    final v136 = ngx.twoWayValue((ctx.state.todos[0]).raw);
+    final v136 = (ctx.state.todos[0]).raw;
     if (ngx.bindingUpdated(_b135, v136, 'b')) {
       final cv136 = ngx.setActiveConsumer(null);
       try {
-        _d134.b = ngx.typedValue(v136);
+        _d134.b = v136;
       } finally {
         ngx.setActiveConsumer(cv136);
       }
@@ -618,31 +618,31 @@ final class _MemberTypesFor0 extends ngx.ForView<_MemberTypesView, Object?> {
     final r = renderer;
     final ctx = this.ctx;
     v$same = v$todo;
-    final v4 = ngx.twoWayValue(v$todo.done);
+    final v4 = v$todo.done();
     if (ngx.bindingUpdated(_b3, v4, 'b')) {
       final cv4 = ngx.setActiveConsumer(null);
       try {
-        _d2.b = ngx.typedValue(v4);
+        _d2.b = v4;
       } finally {
         ngx.setActiveConsumer(cv4);
       }
       _b3 = v4;
     }
-    final v10 = ngx.twoWayValue(v$same.raw);
+    final v10 = v$same.raw;
     if (ngx.bindingUpdated(_b9, v10, 'b')) {
       final cv10 = ngx.setActiveConsumer(null);
       try {
-        _d8.b = ngx.typedValue(v10);
+        _d8.b = v10;
       } finally {
         ngx.setActiveConsumer(cv10);
       }
       _b9 = v10;
     }
-    final v16 = ngx.twoWayValue(v$same.typed);
+    final v16 = v$same.typed();
     if (ngx.bindingUpdated(_b15, v16, 'b')) {
       final cv16 = ngx.setActiveConsumer(null);
       try {
-        _d14.b = ngx.typedValue(v16);
+        _d14.b = v16;
       } finally {
         ngx.setActiveConsumer(cv16);
       }
@@ -680,11 +680,11 @@ final class _MemberTypesFor1 extends ngx.ForView<_MemberTypesView, Object?> {
   void updateView() {
     final r = renderer;
     final ctx = this.ctx;
-    final v4 = ngx.twoWayValue(v$todo.typed);
+    final v4 = v$todo.typed();
     if (ngx.bindingUpdated(_b3, v4, 'b')) {
       final cv4 = ngx.setActiveConsumer(null);
       try {
-        _d2.b = ngx.typedValue(v4);
+        _d2.b = v4;
       } finally {
         ngx.setActiveConsumer(cv4);
       }
@@ -719,11 +719,11 @@ final class _MemberTypesIf2 extends ngx.EmbeddedView<_MemberTypesView> {
     final r = renderer;
     final ctx = this.ctx;
     v$current = declaration._ifv156!;
-    final v4 = ngx.twoWayValue(v$current.typed);
+    final v4 = v$current.typed();
     if (ngx.bindingUpdated(_b3, v4, 'b')) {
       final cv4 = ngx.setActiveConsumer(null);
       try {
-        _d2.b = ngx.typedValue(v4);
+        _d2.b = v4;
       } finally {
         ngx.setActiveConsumer(cv4);
       }

@@ -7,7 +7,7 @@ library;
 
 import 'package:ngx_next/runtime.dart' as ngx;
 import 'generics_types.dart';
-import 'package:ngx_next/core.dart';
+import 'package:ngx_next/core.dart' hide Service;
 export 'generics_types.dart';
 
 const ServiceNgInjectable = ngx.InjectableDef<Service>(

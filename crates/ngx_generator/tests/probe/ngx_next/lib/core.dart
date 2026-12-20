@@ -21,6 +21,10 @@ class Injectable {
   const Injectable([Object? a, Object? b]);
 }
 
+class Service {
+  const Service({bool? autoProvided, Function? factory});
+}
+
 class Input {
   const Input([Object? a, Object? b]);
 }

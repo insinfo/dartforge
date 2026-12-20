@@ -80,6 +80,8 @@ pub struct ClassInfo {
     pub on_types: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub constructors: Vec<Constructor>,
+    /// The names of the values of an enum.
+    pub enum_values: Vec<String>,
     pub fields: Vec<Variable>,
     pub methods: Vec<Method>,
     pub offset: usize,

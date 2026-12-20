@@ -42,8 +42,10 @@ pub(super) fn member_type(class: &ClassMeta, name: &str) -> Option<String> {
 
 /// Whether the member is known to hold a writable signal.
 pub(super) fn is_writable_signal(class: &ClassMeta, name: &str) -> bool {
-    member_type(class, name)
-        .is_some_and(|t| t.starts_with("WritableSignal") || t.starts_with("ModelSignal"))
+    member_type(class, name).is_some_and(|t| {
+        (t.starts_with("WritableSignal") || t.starts_with("ModelSignal"))
+            && !trim(&t).ends_with('?')
+    })
 }
 
 /// Whether the member is known not to hold a signal.

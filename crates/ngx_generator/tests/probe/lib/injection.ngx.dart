@@ -7,7 +7,7 @@ library;
 
 import 'package:ngx_next/runtime.dart' as ngx;
 import 'injection.dart';
-import 'package:ngx_next/core.dart';
+import 'package:ngx_next/core.dart' hide Service;
 export 'injection.dart';
 
 final class _InjectionProbeView extends ngx.ComponentView<InjectionProbe> {

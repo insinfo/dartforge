@@ -16,6 +16,8 @@ import 'package:probe/inherited_token.ngx.dart' as _ngx0;
 import 'package:probe/inherited_base.ngx.dart' as _ngx1;
 import 'package:probe/inherited_util.dart' as _ngxs0;
 import 'package:probe/inherited_base.dart' as _ngxs1;
+import 'dart:core';
+import 'dart:core' as _ngxl0;
 export 'inherited.dart';
 
 final class _SubView extends ngx.ComponentView<Sub> {
@@ -81,7 +83,7 @@ final class _SubView extends ngx.ComponentView<Sub> {
   }
 }
 
-Sub _Sub$factory() => (() => Sub(ngx.inject(_ngxs0.Service), ngx.inject(_ngxs0.Service, optional: true), ngx.inject(List, optional: true)))();
+Sub _Sub$factory() => (() => Sub(ngx.inject(_ngxl0.Service), ngx.inject(_ngxs0.Service, optional: true), ngx.inject(List, optional: true)))();
 const SubNgDef = ngx.ComponentDef<Sub>(
   type: Sub,
   selector: 'sub-cmp',
@@ -232,7 +234,7 @@ List<ngx.DebugProperty> _App$debugProps() {
   ];
 }
 
-OnlySuper _OnlySuper$factory() => (() => OnlySuper(ngx.inject(_ngxs0.Service)))();
+OnlySuper _OnlySuper$factory() => (() => OnlySuper(ngx.inject(_ngxl0.Service)))();
 const OnlySuperNgDef = ngx.DirectiveDef<OnlySuper>(
   type: OnlySuper,
   selector: '[only-super]',

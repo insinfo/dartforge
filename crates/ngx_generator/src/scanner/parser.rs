@@ -3,11 +3,12 @@
 use super::lexer::{NO_MATCH, Tk, TokenStream, is_ident_part, skip_brace_expression, tokenize};
 use super::model::*;
 
-const ANGULAR_ANNOTATIONS: [&str; 6] = [
+const ANGULAR_ANNOTATIONS: [&str; 7] = [
     "Component",
     "Directive",
     "Pipe",
     "Injectable",
+    "Service",
     "NgModule",
     "GenerateInjector",
 ];
@@ -795,6 +796,7 @@ impl<'a> Parser<'a> {
                 on_types: c.on,
                 annotations,
                 constructors: Vec::new(),
+                enum_values: Vec::new(),
                 fields: Vec::new(),
                 methods: Vec::new(),
                 offset,
@@ -855,8 +857,9 @@ impl<'a> Parser<'a> {
         };
         cls.constructors.extend(primary);
         let mut j = i + 1;
+        let mut enum_values = Vec::new();
         if kind == ClassKind::Enum {
-            j = self.enum_values(j, close);
+            j = self.enum_values(j, close, &mut enum_values);
         }
         self.class_body(j, close, &mut cls);
         let offset = self.decl_offset(decl_start, &annotations);
@@ -871,6 +874,7 @@ impl<'a> Parser<'a> {
             on_types: c.on,
             annotations,
             constructors: cls.constructors,
+            enum_values,
             fields: cls.fields,
             methods: cls.methods,
             offset,
@@ -884,7 +888,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn enum_values(&mut self, mut i: usize, close: usize) -> usize {
+    fn enum_values(&mut self, mut i: usize, close: usize, names: &mut Vec<String>) -> usize {
         while i < close {
             i = self.metadata(i, &mut Vec::new());
             if self.k(i) == Tk::Semicolon {
@@ -894,6 +898,7 @@ impl<'a> Parser<'a> {
                 return i;
             }
             if self.id(i) {
+                names.push(self.ts.lexeme(i).to_string());
                 i += 1;
                 if self.k(i) == Tk::Lt
                     && let Some(m) = self.match_type_args(i, false)
