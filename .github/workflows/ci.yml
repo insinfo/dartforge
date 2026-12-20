@@ -80,7 +80,7 @@ jobs:
       - name: test
         run: >-
           cargo test --locked --release --no-fail-fast
-          -p dartforge-intern -p dartforge-world
+          -p dartforge-allocator -p dartforge-intern -p dartforge-world
           -p dartforge-emit-js -p dartforge-emit-js-production
           -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
 
