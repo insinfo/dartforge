@@ -18,12 +18,15 @@ struct OutputDir(PathBuf);
 impl OutputDir {
     /// Reserves a unique directory even in simultaneous executions.
     fn new(label: &str) -> Self {
+        // Tests run in parallel, and may read the same time from the clock.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "dartforge-jit-{label}-{}-{stamp}",
+            "dartforge-jit-{label}-{}-{stamp}-{next}",
             std::process::id()
         ));
         std::fs::create_dir(&path).unwrap();
