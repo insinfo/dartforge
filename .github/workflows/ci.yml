@@ -53,6 +53,37 @@ jobs:
           fetch-depth: 0
       - run: sh scripts/no-ai-trailer.sh --history HEAD
 
+  # The JavaScript compiler, the development server, the ngx_next generator and
+  # Sass on Linux, long before the whole workspace ends on Windows.
+  web:
+    name: web (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Node.js runs the generated programs.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: test
+        run: >-
+          cargo test --locked --release --no-fail-fast
+          -p dartforge-intern -p dartforge-world
+          -p dartforge-emit-js -p dartforge-emit-js-production
+          -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
+
   windows:
     name: test (Windows)
     runs-on: windows-latest
