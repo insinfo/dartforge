@@ -1,14 +1,20 @@
 # CircleCI: one pipeline per commit, the crate groups in parallel jobs.
-# The same groups as .gitlab-ci.yml (analyzer and LSP, in release); Windows,
-# which is the target, stays in .github/workflows/ci.yml. Rust comes from
+# The groups of .gitlab-ci.yml (analyzer and LSP, in release) and `web`: the
+# JavaScript compiler, the ngx_next generator and Sass, which
+# .github/workflows/ci.yml only tests on Windows, with the whole workspace, in
+# about two hours. Rust comes from
 # rust-toolchain.toml (the image's rustup installs 1.98.1). sccache
 # (mozilla/sccache) keeps each crate's compilation between pipelines.
 version: 2.1
 
 executors:
   rust:
+    parameters:
+      image:
+        type: string
+        default: cimg/rust:1.86
     docker:
-      - image: cimg/rust:1.86
+      - image: << parameters.image >>
     resource_class: large
     environment:
       CARGO_INCREMENTAL: '0'
@@ -85,9 +91,28 @@ jobs:
           command: cargo test --locked --release --no-fail-fast -p dartforge-lsp
       - save
 
+  web:
+    # Node.js runs the generated programs.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - run: node --version
+      - run:
+          name: web tests
+          no_output_timeout: 60m
+          command: >-
+            cargo test --locked --release --no-fail-fast
+            -p dartforge-intern -p dartforge-world
+            -p dartforge-emit-js -p dartforge-emit-js-production
+            -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
+      - save
+
 workflows:
   tests:
     jobs:
       - messages
       - analyzer
       - lsp
+      - web
