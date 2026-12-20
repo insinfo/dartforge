@@ -1,4 +1,4 @@
-//! Two hashes per library: content and public API.
+//! The hashes of a library: content and public API.
 //!
 //! PLANO fixes the invalidation rule: the body changed and the API did not →
 //! reanalyze and reemit **only** that library; the API changed → it and
@@ -12,20 +12,35 @@
 //! what this item exists to avoid. Comments, whitespace and the order of
 //! bodies do not show up.
 //!
-//! A deliberate exception: the **value** of a `const` declaration enters the
-//! hash, because a dependent may use it in a constant context (`case`,
-//! annotation argument, literal size). It enters as the text of the
-//! initializer itself — a range that only changes when the value changes.
+//! What a dependent sees through an initializer enters as the text of the
+//! initializer itself — a range that only changes when it is edited:
 //!
-//! Private members (`_x`) do not enter: no dependent sees them.
+//! * the value of a `const` declaration: a dependent may use it in a constant
+//!   context (`case`, annotation argument, the argument of an `assert`). Not the
+//!   fields of the object: the JS of a dependent calls the constructor;
+//! * the initializer of a variable without a written type, which *is* its type;
+//! * the default values of parameters, which the forwarders of a `noSuchMethod`
+//!   class repeat.
+//!
+//! A private top-level declaration (`_x`) enters only when something that
+//! entered names it: `class C extends _Base`, `const c = _a`, `var x = _f()`. So
+//! does a private field or method of a class, named by the type or the value of
+//! another member (`final n = _m.length`, `C(this._x)`). They always enter when a
+//! dependent has them: of a class that can be mixed in, of one with a `const`
+//! constructor (the identity of a constant is made of its fields) and of what is
+//! not a class. The others only matter to who has a class under that one, which
+//! forwards them when it does not implement them: they have a digest of their
+//! own, [`LibraryHashes::private`].
 //!
 //! The short tags mixed into the API hash (`"t:nome"`, `"d:classe"`…) are
 //! only hash input; they are kept as they are so that the digests stay
 //! stable.
-use dartforge_elements::model::{LibraryId, Program};
+use dartforge_diagnostics::Span;
+use dartforge_elements::model::{LibraryId, Program, UnitId};
 use dartforge_frontend::ast::{
     self, Ast, DeclKind, FunctionBody, MemberKind, Parameter, TypeKind, TypeParameter, VariableList,
 };
+use std::collections::HashSet;
 
 /// 64-bit FNV-1a: cheap and stable across runs (Rust's `DefaultHasher`
 /// promises no stability across versions).
@@ -60,14 +75,17 @@ impl Fnv {
     }
 }
 
-/// The two hashes of a library.
+/// The hashes of a library.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LibraryHashes {
     pub content: u64,
     pub api: u64,
+    /// The private members of its classes that are not in `api`: only the
+    /// libraries with a class under one of these see them.
+    pub private: u64,
 }
 
-/// Computes the two hashes of a library (main unit, parts and patches, in
+/// Computes the hashes of a library (main unit, parts and patches, in
 /// the order they are in the `Program`).
 pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
     let mut content = Fnv::default();
@@ -81,6 +99,15 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
         h.num(u64::from(version.major) << 16 | u64::from(version.minor));
         h.sep();
     }
+    // `package:js`, `dart:js_interop`…: there an annotation changes how the
+    // dependents call the declaration.
+    let interop = program.library(lib).imports.iter().any(|i| {
+        let uri = &program.library(i.library).uri;
+        uri.starts_with("dart:") && uri.contains("js") || uri.starts_with("package:js/")
+    });
+    let mut private = Private::default();
+    // Until Dart 3.0 any class can be mixed in.
+    let mixins = version < dartforge_frontend::LanguageVersion::new(3, 0);
     for &uid in &program.library(lib).units {
         let u = program.unit(uid);
         content.bytes(u.source.as_bytes());
@@ -89,6 +116,10 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
             source: &u.source,
             ast: &u.ast,
             f: &mut api,
+            private: &mut private,
+            interop,
+            mixins,
+            unit: uid,
         };
         // Directives are part of the API: changing an import changes what the
         // library sees and what it reexports. They are short lines without a
@@ -102,10 +133,64 @@ pub fn library_hashes(program: &Program, lib: LibraryId) -> LibraryHashes {
             h.decl(decl);
         }
     }
+    // The private declarations named by what entered, then by them, and so on.
+    loop {
+        let before = (private.entered.len(), private.members.len());
+        for &uid in &program.library(lib).units {
+            let u = program.unit(uid);
+            let mut h = Hasher {
+                source: &u.source,
+                ast: &u.ast,
+                f: &mut api,
+                private: &mut private,
+                interop,
+                mixins,
+                unit: uid,
+            };
+            for &decl in &u.unit.declarations {
+                if h.waits(decl) && h.private.entered.insert((uid, decl)) {
+                    h.tag("private");
+                    h.signature(decl);
+                }
+            }
+            h.named_members();
+        }
+        if (private.entered.len(), private.members.len()) == before {
+            break;
+        }
+    }
+    // Those nobody named: each one after its class.
+    let mut alone = Fnv::default();
+    let members = std::mem::take(&mut private.members);
+    for (uid, class, member) in members {
+        let u = program.unit(uid);
+        let mut h = Hasher {
+            source: &u.source,
+            ast: &u.ast,
+            f: &mut alone,
+            private: &mut private,
+            interop,
+            mixins,
+            unit: uid,
+        };
+        h.text(class);
+        h.member(member, false, true);
+    }
     LibraryHashes {
         content: content.value(),
         api: api.value(),
+        private: alone.value(),
     }
+}
+
+/// The private names that what entered the hash mentions, and the private
+/// declarations that entered for it.
+#[derive(Default)]
+struct Private {
+    named: HashSet<String>,
+    entered: HashSet<(UnitId, ast::DeclId)>,
+    /// The private members that wait to be named, with the name of their class.
+    members: Vec<(UnitId, Span, ast::MemberId)>,
 }
 
 /// Walks the tree mixing in only what is visible from outside.
@@ -113,6 +198,12 @@ struct Hasher<'a> {
     source: &'a str,
     ast: &'a Ast,
     f: &'a mut Fnv,
+    private: &'a mut Private,
+    /// The library imports JS interop.
+    interop: bool,
+    /// Any class of the library can be mixed in.
+    mixins: bool,
+    unit: UnitId,
 }
 
 impl<'a> Hasher<'a> {
@@ -125,9 +216,32 @@ impl<'a> Hasher<'a> {
     }
 
     fn name(&mut self, n: &ast::Name) {
-        let t = self.slice(n.span.start, n.span.end);
+        self.text(n.span);
+    }
+
+    /// The text of `span`, with the private names in it.
+    fn text(&mut self, span: Span) {
+        let t = self.slice(span.start, span.end);
         self.f.bytes(t.as_bytes());
         self.f.sep();
+        for word in t.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+            if word.starts_with('_') && !self.private.named.contains(word) {
+                self.private.named.insert(word.to_string());
+            }
+        }
+    }
+
+    fn expr(&mut self, e: ast::ExprId) {
+        self.text(self.ast.expr(e).span);
+    }
+
+    /// The annotations that change how a dependent uses the declaration.
+    fn metadata(&mut self, metadata: &[ast::Annotation]) {
+        if self.interop {
+            for m in metadata {
+                self.text(m.span);
+            }
+        }
     }
 
     fn tag(&mut self, s: &str) {
@@ -200,13 +314,14 @@ impl<'a> Hasher<'a> {
         }
     }
 
-    /// Formal parameters: what a caller needs to know. The default value
-    /// does not enter — Dart evaluates it in the callee's own body, so
-    /// changing it recompiles the library that declares it, not the
-    /// callers.
+    /// Formal parameters: what a caller needs to know, and the default values,
+    /// which a `noSuchMethod` forwarder of another library repeats.
     fn params(&mut self, ps: &[Parameter]) {
         self.f.num(ps.len() as u64);
         for p in ps {
+            if let Some(d) = p.default_value {
+                self.expr(d);
+            }
             self.f.num(match p.kind {
                 ast::ParameterKind::Required => 0,
                 ast::ParameterKind::Optional => 1,
@@ -260,12 +375,14 @@ impl<'a> Hasher<'a> {
         }
     }
 
-    /// Variable/field declarations: modifiers, type and public names. For
-    /// `const`, the value enters through the text of the initializer itself.
-    fn variables(&mut self, list: &VariableList, prefix: &str) {
+    /// Variable/field declarations: modifiers, type and names. `private`: the
+    /// private ones too. The initializer enters when a dependent sees it: it
+    /// gives the type or the value of a constant.
+    fn variables(&mut self, list: &VariableList, prefix: &str, private: bool) {
+        let visible = list.ty.is_none() || list.const_;
         let mut any = false;
         for v in list.variables.iter() {
-            if self.is_private(&v.name) {
+            if !private && self.is_private(&v.name) {
                 continue;
             }
             if !any {
@@ -283,36 +400,70 @@ impl<'a> Hasher<'a> {
             }
             self.name(&v.name);
             self.f.bool(v.initializer.is_some());
-            if list.const_
-                && let Some(e) = v.initializer
-            {
-                let s = self.ast.expr(e).span;
-                let t = self.slice(s.start, s.end).to_string();
-                self.f.bytes(t.as_bytes());
-                self.f.sep();
+            if visible && let Some(e) = v.initializer {
+                self.expr(e);
             }
         }
     }
 
-    /// A top-level declaration.
+    /// The public part of a top-level declaration.
     fn decl(&mut self, decl: ast::DeclId) {
+        match (&self.ast.decl(decl).kind, self.private_name(decl)) {
+            (DeclKind::Variables(list), _) => {
+                let list: &'a VariableList = list;
+                self.metadata(&self.ast.decl(decl).metadata);
+                self.variables(list, "d:var", false);
+            }
+            (_, None) => self.signature(decl),
+            (_, Some(_)) => {}
+        }
+    }
+
+    /// The name of a private declaration; of variables, the first private one.
+    fn private_name(&self, decl: ast::DeclId) -> Option<&'a str> {
+        let name = match &self.ast.decl(decl).kind {
+            DeclKind::Function(f) => self.ast.function(*f).name?,
+            DeclKind::Variables(list) => {
+                return (list.variables.iter().map(|v| self.name_text(&v.name)))
+                    .find(|n| n.starts_with('_'));
+            }
+            DeclKind::Class(x) => x.name,
+            DeclKind::Mixin(x) => x.name,
+            DeclKind::Enum(x) => x.name,
+            // No name is written to use an extension: it always enters.
+            DeclKind::Extension(_) => return None,
+            DeclKind::ExtensionType(x) => x.name,
+            DeclKind::Typedef(x) => x.name,
+        };
+        self.is_private(&name).then(|| self.name_text(&name))
+    }
+
+    /// Is `decl` a private declaration that something in the hash names?
+    fn waits(&self, decl: ast::DeclId) -> bool {
+        match &self.ast.decl(decl).kind {
+            DeclKind::Variables(list) => (list.variables.iter())
+                .map(|v| self.name_text(&v.name))
+                .any(|n| n.starts_with('_') && self.private.named.contains(n)),
+            _ => self
+                .private_name(decl)
+                .is_some_and(|n| self.private.named.contains(n)),
+        }
+    }
+
+    /// Everything a dependent can see of a top-level declaration.
+    fn signature(&mut self, decl: ast::DeclId) {
         let d = self.ast.decl(decl);
+        self.metadata(&d.metadata);
         match &d.kind {
             DeclKind::Function(fid) => {
                 let f = self.ast.function(*fid);
                 let Some(name) = f.name else { return };
-                if self.is_private(&name) {
-                    return;
-                }
                 self.tag("d:fn");
                 self.name(&name);
                 self.function(*fid);
             }
-            DeclKind::Variables(list) => self.variables(list, "d:var"),
+            DeclKind::Variables(list) => self.variables(list, "d:var", true),
             DeclKind::Class(c) => {
-                if self.is_private(&c.name) {
-                    return;
-                }
                 self.tag("d:classe");
                 self.name(&c.name);
                 let m = c.modifiers;
@@ -331,24 +482,26 @@ impl<'a> Hasher<'a> {
                 self.opt_ty(c.extends);
                 self.types(&c.with);
                 self.types(&c.implements);
-                self.members(&c.members);
+                let mixed_in = c.modifiers.mixin;
+                let constant = (c.members.iter()).any(
+                    |&m| matches!(&self.ast.member(m).kind, MemberKind::Constructor(k) if k.const_),
+                );
+                if mixed_in || constant || self.mixins {
+                    self.members(&c.members, mixed_in);
+                } else {
+                    self.class_members(c.name.span, &c.members);
+                }
             }
             DeclKind::Mixin(mx) => {
-                if self.is_private(&mx.name) {
-                    return;
-                }
                 self.tag("d:mixin");
                 self.name(&mx.name);
                 self.f.bool(mx.base);
                 self.type_params(&mx.type_params);
                 self.types(&mx.on);
                 self.types(&mx.implements);
-                self.members(&mx.members);
+                self.members(&mx.members, true);
             }
             DeclKind::Enum(e) => {
-                if self.is_private(&e.name) {
-                    return;
-                }
                 self.tag("d:enum");
                 self.name(&e.name);
                 self.type_params(&e.type_params);
@@ -359,24 +512,18 @@ impl<'a> Hasher<'a> {
                 for c in &e.constants {
                     self.name(&c.name);
                 }
-                self.members(&e.members);
+                self.members(&e.members, false);
             }
             DeclKind::Extension(e) => {
-                if e.name.is_some_and(|n| self.is_private(&n)) {
-                    return;
-                }
                 self.tag("d:extension");
                 if let Some(n) = e.name {
                     self.name(&n);
                 }
                 self.type_params(&e.type_params);
                 self.ty(e.on);
-                self.members(&e.members);
+                self.members(&e.members, false);
             }
             DeclKind::ExtensionType(e) => {
-                if self.is_private(&e.name) {
-                    return;
-                }
                 self.tag("d:extension-type");
                 self.name(&e.name);
                 self.f.bool(e.const_);
@@ -387,12 +534,9 @@ impl<'a> Hasher<'a> {
                 self.ty(e.representation_type);
                 self.name(&e.representation_name);
                 self.types(&e.implements);
-                self.members(&e.members);
+                self.members(&e.members, false);
             }
             DeclKind::Typedef(t) => {
-                if self.is_private(&t.name) {
-                    return;
-                }
                 self.tag("d:typedef");
                 self.name(&t.name);
                 self.type_params(&t.type_params);
@@ -417,59 +561,124 @@ impl<'a> Hasher<'a> {
         }
     }
 
-    /// Public members of a class, mixin, enum, extension or extension type.
-    fn members(&mut self, members: &[ast::MemberId]) {
-        for &mid in members {
-            let m = self.ast.member(mid);
-            match &m.kind {
-                MemberKind::Method(fid) => {
-                    let f = self.ast.function(*fid);
-                    let Some(name) = f.name else { continue };
-                    if self.is_private(&name) {
-                        continue;
-                    }
-                    self.tag("m:metodo");
-                    self.name(&name);
-                    self.function(*fid);
-                }
-                MemberKind::Constructor(c) => {
-                    if c.name.is_some_and(|n| self.is_private(&n)) {
-                        continue;
-                    }
-                    self.tag("m:ctor");
-                    match &c.name {
-                        Some(n) => self.name(n),
-                        None => self.tag("m:sem-nome"),
-                    }
-                    self.f.bool(c.external);
-                    self.f.bool(c.const_);
-                    self.f.bool(c.factory);
-                    self.f.bool(c.redirect.is_some());
-                    if let Some(r) = &c.redirect {
-                        self.ty(r.ty);
-                        if let Some(n) = r.constructor {
-                            self.name(&n);
-                        }
-                    }
-                    self.params(&c.parameters);
-                    // A `const` constructor is evaluated by its callers: the
-                    // initializer list enters through the text of each one.
-                    if c.const_ {
-                        for i in c.initializers.iter() {
-                            let s = match i {
-                                ast::Initializer::Field { span, .. }
-                                | ast::Initializer::Super { span, .. }
-                                | ast::Initializer::Redirect { span, .. }
-                                | ast::Initializer::Assert { span, .. } => *span,
-                            };
-                            let t = self.slice(s.start, s.end).to_string();
-                            self.f.bytes(t.as_bytes());
-                            self.f.sep();
-                        }
-                    }
-                }
-                MemberKind::Field(list) => self.variables(list, "m:campo"),
+    /// Members of a class, mixin, enum, extension or extension type. `mixed_in`:
+    /// the bodies that call `super` enter, because whoever mixes it in must have
+    /// what they call.
+    fn members(&mut self, members: &[ast::MemberId], mixed_in: bool) {
+        for &m in members {
+            self.member(m, mixed_in, true);
+        }
+    }
+
+    /// The members of a class that is only extended or implemented: its private
+    /// fields and methods wait to be named. A constructor enters, whatever its
+    /// name: a class without one has another.
+    fn class_members(&mut self, class: Span, members: &[ast::MemberId]) {
+        for &m in members {
+            if self.private_members(m).next().is_some() {
+                self.private.members.push((self.unit, class, m));
             }
+            let public = match &self.ast.member(m).kind {
+                MemberKind::Constructor(_) => true,
+                MemberKind::Method(_) => self.private_members(m).next().is_none(),
+                MemberKind::Field(list) => {
+                    (list.variables.iter()).any(|v| !self.is_private(&v.name))
+                }
+            };
+            if public {
+                self.member(m, false, false);
+            }
+        }
+    }
+
+    /// The private names that a field or method declares.
+    fn private_members(&self, m: ast::MemberId) -> impl Iterator<Item = &'a str> {
+        let ast: &'a Ast = self.ast;
+        let (method, fields): (Option<&ast::Name>, &'a [ast::Variable]) = match &ast.member(m).kind
+        {
+            MemberKind::Method(f) => (ast.function(*f).name.as_ref(), &[]),
+            MemberKind::Field(list) => (None, &list.variables),
+            MemberKind::Constructor(_) => (None, &[]),
+        };
+        let source = self.source;
+        (method.into_iter())
+            .chain(fields.iter().map(|v| &v.name))
+            .map(move |n| source.get(n.span.start..n.span.end).unwrap_or(""))
+            .filter(|n| n.starts_with('_'))
+    }
+
+    /// The members of this unit that were waiting and that something named.
+    fn named_members(&mut self) {
+        let (named, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.private.members)
+            .into_iter()
+            .partition(|&(u, _, m)| {
+                u == self.unit
+                    && self
+                        .private_members(m)
+                        .any(|n| self.private.named.contains(n))
+            });
+        self.private.members = waiting;
+        for (_, class, m) in named {
+            self.tag("private member");
+            self.text(class);
+            self.member(m, false, true);
+        }
+    }
+
+    /// A member; of a list of fields, with the private ones when `private`.
+    fn member(&mut self, member: ast::MemberId, mixed_in: bool, private: bool) {
+        let m = self.ast.member(member);
+        self.metadata(&m.metadata);
+        match &m.kind {
+            MemberKind::Method(fid) => {
+                let f = self.ast.function(*fid);
+                let Some(name) = f.name else { return };
+                self.tag("m:metodo");
+                self.name(&name);
+                self.function(*fid);
+                let body = match f.body {
+                    FunctionBody::Block(s) => Some(self.ast.stmt(s).span),
+                    FunctionBody::Expression(e) => Some(self.ast.expr(e).span),
+                    FunctionBody::Empty | FunctionBody::Native(_) => None,
+                };
+                if let Some(body) = body.filter(|_| mixed_in)
+                    && self.slice(body.start, body.end).contains("super")
+                {
+                    self.text(body);
+                }
+            }
+            MemberKind::Constructor(c) => {
+                self.tag("m:ctor");
+                match &c.name {
+                    Some(n) => self.name(n),
+                    None => self.tag("m:sem-nome"),
+                }
+                self.f.bool(c.external);
+                self.f.bool(c.const_);
+                self.f.bool(c.factory);
+                self.f.bool(c.redirect.is_some());
+                if let Some(r) = &c.redirect {
+                    self.ty(r.ty);
+                    if let Some(n) = r.constructor {
+                        self.name(&n);
+                    }
+                }
+                self.params(&c.parameters);
+                // A `const` constructor is evaluated by its callers: the
+                // initializer list enters through the text of each one.
+                if c.const_ {
+                    for i in c.initializers.iter() {
+                        let s = match i {
+                            ast::Initializer::Field { span, .. }
+                            | ast::Initializer::Super { span, .. }
+                            | ast::Initializer::Redirect { span, .. }
+                            | ast::Initializer::Assert { span, .. } => *span,
+                        };
+                        self.text(s);
+                    }
+                }
+            }
+            MemberKind::Field(list) => self.variables(list, "m:campo", private),
         }
     }
 }

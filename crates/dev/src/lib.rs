@@ -12,19 +12,24 @@
 pub mod generation;
 pub mod hashes;
 
+pub mod protocol;
 pub mod server;
+mod world;
 pub mod ws;
 
+use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::load::load_lenient_entries;
-use dartforge_elements::model::{LibraryId, Program};
-use dartforge_elements::sdk::SdkLayout;
+use dartforge_elements::model::LibraryId;
+use dartforge_elements::sdk::{LanguageOptions, SdkLayout};
 use dartforge_elements::{AnalyzedUnitCache, SdkCache};
+use dartforge_emit_js::rejection::{self, CompileError};
 use dartforge_intern::Interner;
-use dartforge_types::table::{CoreTypes, TypeTable};
+use dartforge_types::BodyTypes;
 use hashes::{LibraryHashes, library_hashes};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use world::{Numbering, World};
 
 /// What a compilation did, in time and in work.
 #[derive(Debug, Default, Clone)]
@@ -32,6 +37,8 @@ pub struct Report {
     pub load: Duration,
     pub outline: Duration,
     pub bodies: Duration,
+    /// Looking for compile-time errors beyond inference.
+    pub errors: Duration,
     pub emit: Duration,
     pub hashes: Duration,
     pub write: Duration,
@@ -55,6 +62,12 @@ pub struct Report {
     pub emit_context: Duration,
     /// Modules written to disk (the name is read by `crates/cli`).
     pub written_modules: usize,
+    /// The modules whose text changed (all of them in the first compilation),
+    /// as paths relative to the output directory, sorted.
+    pub changed_modules: Vec<String>,
+    /// The modules of libraries that left the program, deleted from the output
+    /// directory; sorted.
+    pub removed_modules: Vec<String>,
     pub type_warnings: usize,
     /// First compilation of the session (nothing reused).
     pub first: bool,
@@ -74,7 +87,7 @@ pub struct Report {
 
 impl Report {
     pub fn total(&self) -> Duration {
-        self.load + self.outline + self.bodies + self.emit + self.hashes + self.write
+        self.load + self.outline + self.bodies + self.errors + self.emit + self.hashes + self.write
     }
 
     /// One line per phase, in the same format as `compile-js --timings`.
@@ -94,6 +107,7 @@ impl Report {
             ("  outline: supertypes", c.outline_supertypes),
             ("outline (types)", self.outline),
             ("body inference", self.bodies),
+            ("compile-time errors", self.errors),
             ("  emission: context", self.emit_context),
             ("emission", self.emit),
             ("hashes", self.hashes),
@@ -130,10 +144,53 @@ impl Report {
     }
 }
 
+/// Why a revision was refused: everything wrong with it, not only the first
+/// error. The output directory keeps the last revision that compiled, and so
+/// does the session: the next compilation costs what the edits since then cost.
+///
+/// Its `Display` is the CFE's report, one [`CompileError`] after the other and a
+/// count at the end.
+#[derive(Debug, Clone)]
+pub struct Failure {
+    /// The errors, in the order of the program's files; never empty.
+    pub errors: Vec<CompileError>,
+}
+
+impl Failure {
+    fn new(errors: Vec<CompileError>) -> Failure {
+        Failure { errors }
+    }
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::new(vec![CompileError::without_place(message)])
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for e in &self.errors {
+            writeln!(f, "{e}")?;
+        }
+        write!(f, "{} compilation error(s)", self.errors.len())
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// What [`Session::compare_hashes`] found, kept only if the revision compiles.
+struct Comparison {
+    /// The new hashes of the libraries that were hashed.
+    hashes: Vec<(LibraryId, LibraryHashes)>,
+    /// The libraries to reemit; `None`, all of them.
+    affected: Option<Vec<LibraryId>>,
+}
+
 /// Resident session: keeps alive across compilations what did not change.
 pub struct Session {
     /// Text already emitted per class and per library, reused across
-    /// compilations (see `emit_modules_with_cache`).
+    /// compilations (see `emit_modules_with_facts`).
     fragments: std::cell::RefCell<dartforge_emit_js::module::FragmentCache>,
     input: PathBuf,
     sdk: SdkLayout,
@@ -143,15 +200,24 @@ pub struct Session {
     /// Name arena: the `SymbolId`s of the stored trees belong to it.
     interner: Interner,
     units: AnalyzedUnitCache,
-    /// `library uri` → hashes of the previous compilation.
+    /// `library uri` → hashes of the last compilation that succeeded.
     hashes: HashMap<String, LibraryHashes>,
     /// JS of each module of the last compilation (path → text).
     modules: HashMap<String, String>,
-    /// `uri` → uris that it imports/exports (to propagate API changes).
-    dependents: HashMap<String, Vec<String>>,
-    /// Files invalidated since the last compilation: only the libraries that
-    /// contain them need a new hash.
+    /// The module paths of the program `modules` is of.
+    paths: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// The order of the libraries and classes of that compilation: the cached
+    /// fragments go by their ids.
+    numbering: Numbering,
+    /// The program of the last compilation that loaded, whose units are then not
+    /// in `units`. `None` with generation stages, which load in two steps.
+    world: Option<World>,
+    /// Files invalidated since the last compilation that succeeded: only the
+    /// libraries that contain them need a new hash.
     dirty: std::collections::HashSet<PathBuf>,
+    /// The emission of a revision started: an error from here on leaves
+    /// fragments and modules of a revision that was not written.
+    emitting: bool,
     first: bool,
     /// Generation stages (build engine; later, macros). Empty when the
     /// project uses none: zero cost per edit.
@@ -177,6 +243,29 @@ impl Session {
         packages: Option<&Path>,
         output: &Path,
     ) -> Result<Session, String> {
+        Self::with_language(
+            input,
+            sdk_lib,
+            packages,
+            output,
+            &LanguageOptions::default(),
+        )
+    }
+
+    /// Like [`Session::new`], with the language options of `compile-js`: the
+    /// `-D` definitions seen by `fromEnvironment`, the language version and the
+    /// experiments. They hold for the whole session.
+    ///
+    /// # Errors
+    ///
+    /// When the SDK cannot be loaded or a definition is invalid.
+    pub fn with_language(
+        input: &Path,
+        sdk_lib: Option<&Path>,
+        packages: Option<&Path>,
+        output: &Path,
+        language: &LanguageOptions,
+    ) -> Result<Session, String> {
         // The engine and the session compare paths: both work with absolute
         // ones (`dartforge serve web/main.dart` gives relative ones).
         let input = &std::path::absolute(input).map_err(|e| format!("{}: {e}", input.display()))?;
@@ -191,7 +280,7 @@ impl Session {
             Some(Ok(e)) => stages.push(Box::new(e)),
             Some(Err(e)) => eprintln!("warning: build engine disabled: {e}"),
         }
-        Self::with_stages(input, sdk_lib, packages, output, stages)
+        Self::open(input, sdk_lib, packages, output, stages, language)
     }
 
     /// Like [`Session::new`], with the given stages (no detection).
@@ -206,13 +295,40 @@ impl Session {
         output: &Path,
         stages: Vec<Box<dyn generation::GenerationStage>>,
     ) -> Result<Session, String> {
+        Self::open(
+            input,
+            sdk_lib,
+            packages,
+            output,
+            stages,
+            &LanguageOptions::default(),
+        )
+    }
+
+    fn open(
+        input: &Path,
+        sdk_lib: Option<&Path>,
+        packages: Option<&Path>,
+        output: &Path,
+        stages: Vec<Box<dyn generation::GenerationStage>>,
+        language: &LanguageOptions,
+    ) -> Result<Session, String> {
         let dir = match sdk_lib {
             Some(p) => p.to_path_buf(),
             None => {
                 SdkLayout::discover().unwrap_or_else(|| PathBuf::from("C:/tools/dartsdk-3.6.2/lib"))
             }
         };
-        let sdk = SdkLayout::load(&dir, "dartdevc")?;
+        let mut sdk = SdkLayout::load(&dir, "dartdevc")?;
+        // The same environment as `compile-js`: both must emit the same JS.
+        language.apply(&mut sdk);
+        CompilationEnvironment::new(
+            EnvironmentTarget::JavaScript,
+            &sdk,
+            false,
+            &language.defines,
+        )?
+        .install(&mut sdk);
         Ok(Session {
             fragments: Default::default(),
             input: input.to_path_buf(),
@@ -224,12 +340,25 @@ impl Session {
             units: AnalyzedUnitCache::new(),
             hashes: HashMap::new(),
             modules: HashMap::new(),
-            dependents: HashMap::new(),
+            paths: Default::default(),
+            numbering: Numbering::default(),
+            world: None,
             dirty: std::collections::HashSet::new(),
+            emitting: false,
             first: true,
             stages,
             generated: None,
         })
+    }
+
+    /// The entry point, as given.
+    pub fn input(&self) -> &Path {
+        &self.input
+    }
+
+    /// The directory the modules are written to, as given.
+    pub fn output(&self) -> &Path {
+        &self.output
     }
 
     /// Is a generation stage (build engine) turned on?
@@ -244,11 +373,18 @@ impl Session {
 
     /// Source bytes retained by the unit cache (for the plateau test).
     pub fn retained_bytes(&self) -> usize {
-        self.units.source_bytes() + self.interner.payload_bytes()
+        let kept = self.world.as_ref().map_or(0, |w| {
+            w.program
+                .units
+                .iter()
+                .map(|u| u.source.len())
+                .sum::<usize>()
+        });
+        self.units.source_bytes() + kept + self.interner.payload_bytes()
     }
 
     pub fn cached_units(&self) -> usize {
-        self.units.len()
+        self.units.len() + self.world.as_ref().map_or(0, |w| w.program.units.len())
     }
 
     /// Files whose mtime or size changed since the last analysis: it is what
@@ -265,6 +401,9 @@ impl Session {
     /// Files watched by the session.
     pub fn watched(&self) -> Vec<PathBuf> {
         let mut v = self.units.paths();
+        if let Some(w) = &self.world {
+            v.extend(w.program.units.iter().filter_map(|u| u.path.clone()));
+        }
         for e in &self.stages {
             v.extend(e.watched());
         }
@@ -273,10 +412,10 @@ impl Session {
 
     /// Notifies that a file changed: the corresponding unit leaves the cache.
     ///
-    /// It is not mandatory — the stamp (mtime and size) already detects the
-    /// change in the next compilation —, but it saves a useless `stat` and
-    /// covers the case of an edit with the same size within the clock
-    /// granularity.
+    /// The compilation itself does not look at the disk for changes: it takes the
+    /// ones told here, which [`Session::changes`] finds for who does not know
+    /// them. It may be told of a file that did not change or is not in the
+    /// program.
     pub fn file_changed(&mut self, path: &Path) {
         let p =
             dartforge_elements::config::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -290,29 +429,66 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// Load diagnostics, mandatory language or definite-assignment errors, a
-    /// failure of a generation stage, an emission error or a write error.
-    /// Mandatory errors leave the last successful emitted output on disk.
-    pub fn compile(&mut self) -> Result<Report, String> {
+    /// Everything wrong with the revision: the load errors or, when it loads,
+    /// the compile-time errors of every library it changed; a failure of a
+    /// generation stage, an emission error or a write error. The output
+    /// directory keeps the last revision that compiled.
+    pub fn compile(&mut self) -> Result<Report, Failure> {
+        self.emitting = false;
         let result = self.compile_attempt();
-        if result.is_err() {
-            // A failed attempt may have updated hashes, fragments or module text
-            // before reporting its error. None of that is a successful revision.
+        if result.is_err() && self.emitting {
+            // Fragments, module text and part of the output may be of the
+            // revision that failed: the next one starts over.
             self.hashes.clear();
-            self.dependents.clear();
             self.modules.clear();
             self.fragments.borrow_mut().clear();
         }
         result
     }
 
-    /// Performs one attempt; compile invalidates reusable state on any error.
-    fn compile_attempt(&mut self) -> Result<Report, String> {
+    /// Performs one attempt. Until the emission starts, an error leaves the
+    /// session as the last good revision did, plus the files that changed.
+    fn compile_attempt(&mut self) -> Result<Report, Failure> {
         let mut rel = Report {
             first: self.first,
             ..Default::default()
         };
+        let mut world = match self.replace_bodies(&mut rel) {
+            Some(w) => w,
+            None => self.load(&mut rel)?,
+        };
+        let result = self.compile_world(&mut world, &mut rel);
+        if self.stages.is_empty() {
+            self.world = Some(world);
+        } else {
+            self.units.reclaim(world.program);
+        }
+        result.map(|()| rel)
+    }
 
+    /// The kept program with the current text of the changed files, when the
+    /// edits since it was loaded are only of bodies. Otherwise its units go back
+    /// to the cache, for [`Session::load`].
+    fn replace_bodies(&mut self, rel: &mut Report) -> Option<World> {
+        let t = Instant::now();
+        let mut world = self.world.take()?;
+        let Some(read) = world.replace(&mut self.interner, &self.dirty, &mut self.units) else {
+            self.units.reclaim(world.program);
+            for p in &self.dirty {
+                self.units.discard(p);
+            }
+            return None;
+        };
+        rel.load = t.elapsed();
+        rel.reanalyzed_units = read.len();
+        rel.reused_units = world.program.units.len() - read.len();
+        rel.libraries = world.program.libraries.len();
+        Some(world)
+    }
+
+    /// Loads the program, from the cached units and the files that changed, and
+    /// resolves its outline.
+    fn load(&mut self, rel: &mut Report) -> Result<World, Failure> {
         let t = Instant::now();
         // The SDK comes from the artifact in `target/dartforge` on the first
         // compilation; afterwards its units are already in the session cache.
@@ -376,7 +552,7 @@ impl Session {
                     }
                     Err(e) => {
                         self.units.reclaim(program);
-                        return Err(format!("build engine: {e}"));
+                        return Err(format!("build engine: {e}").into());
                     }
                 }
             }
@@ -418,77 +594,117 @@ impl Session {
         rel.reanalyzed_units = read;
         rel.libraries = program.libraries.len();
         if !diags.is_empty() {
-            let msg = format!("{} error(s) while loading: {}", diags.len(), diags[0]);
-            // A failed load must not leave the cache with half the units.
+            let errors = rejection::load_errors(&program, &diags);
+            // A failed load must not leave the cache with half the units, nor
+            // serve the ones with errors again: the next load would not see
+            // their diagnostics.
             self.units.reclaim(program);
-            return Err(msg);
+            for place in diags.iter().filter_map(|d| d.place.as_ref()) {
+                self.units.discard(Path::new(&*place.file));
+            }
+            return Err(Failure::new(errors));
         }
 
         let t = Instant::now();
-        let mut table = TypeTable::new();
-        let core = CoreTypes::init(&mut table, &program, &self.interner);
-        let (mut outline, outline_diags) =
-            dartforge_types::resolve_outline(&program, &self.interner, &mut table, &core);
+        let world = World::new(program, &self.interner);
         rel.outline = t.elapsed();
+        Ok(world)
+    }
 
+    /// Judges, emits and writes what changed in `world` since the last revision
+    /// that compiled.
+    fn compile_world(&mut self, world: &mut World, rel: &mut Report) -> Result<(), Failure> {
         // The hashes come before body inference: they are what says what
         // needs to be reanalyzed and reemitted.
         let t = Instant::now();
-        let affected = self.compare_hashes(&program, &mut rel);
+        let Comparison { hashes, affected } = self.compare_hashes(world, rel);
         rel.hashes = t.elapsed();
 
         let t = Instant::now();
-        let (bodies, body_diags) = match &affected {
-            None => dartforge_types::infer_program_bodies(
-                &program,
-                &self.interner,
-                &mut table,
-                &core,
-                &mut outline,
-            ),
-            Some(libs) => dartforge_types::infer_library_bodies(
-                &program,
-                &self.interner,
-                &mut table,
-                &core,
-                &mut outline,
-                libs,
-            ),
+        let libraries: Vec<LibraryId> = match &affected {
+            None => (0..world.program.libraries.len() as u32)
+                .map(LibraryId)
+                .filter(|l| !world.program.library(*l).is_sdk)
+                .collect(),
+            Some(libs) => libs.clone(),
         };
+        let (mut bodies, body_diags, body_units) = world.infer(&self.interner, &libraries);
+        let mut inferred = libraries.iter().copied().collect();
+        let lent = world.lend_cited(&self.interner, &mut bodies, &mut inferred);
         rel.bodies = t.elapsed();
-        let mut compile_errors = outline_diags
-            .iter()
-            .chain(body_diags.iter())
-            .filter(|diagnostic| dartforge_types::codes::rejects_compilation(diagnostic));
-        if let Some(first_error) = compile_errors.next() {
-            let message = format!(
-                "{} compilation error(s): {first_error}",
-                1 + compile_errors.count()
-            );
-            self.units.reclaim(program);
-            return Err(message);
-        }
-        rel.type_warnings = outline_diags.len() + body_diags.len();
 
         let t = Instant::now();
+        let typed = (world.outline_diagnostics.iter().map(|(u, d)| (Some(*u), d)))
+            .chain(body_units.iter().copied().zip(&body_diags))
+            .map(|(u, d)| (u, d.clone()))
+            .collect();
+        let errors = rejection::errors(
+            &mut rejection::Analyzed {
+                program: &world.program,
+                interner: &self.interner,
+                table: &mut world.table,
+                core: &world.core,
+                outline: &world.outline,
+                bodies: &bodies,
+                libraries: &libraries,
+                inferred: &inferred,
+                bounds: Some(&world.bounds),
+            },
+            typed,
+        );
+        rel.errors = t.elapsed();
+        rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
+        let result = if errors.is_empty() {
+            self.emit(world, &bodies, hashes, affected, rel)
+        } else {
+            Err(Failure::new(errors))
+        };
+        world.return_cited(&mut bodies, &lent);
+        world.return_bodies(bodies);
+        result
+    }
+
+    /// Emits the libraries of `affected` (`None`, all of them), writes the modules
+    /// that changed and takes the revision as the last good one.
+    fn emit(
+        &mut self,
+        world: &mut World,
+        bodies: &BodyTypes,
+        hashes: Vec<(LibraryId, LibraryHashes)>,
+        affected: Option<Vec<LibraryId>>,
+        rel: &mut Report,
+    ) -> Result<(), Failure> {
+        let World {
+            program,
+            table,
+            core,
+            outline,
+            facts,
+            ..
+        } = world;
+        self.emitting = true;
+        let t = Instant::now();
+        let whole_program = affected.is_none();
+        if self.numbering != world.numbering {
+            // The fragments go by the ids of the previous program.
+            self.fragments.borrow_mut().clear();
+        }
+        self.numbering = world.numbering;
         let mut emitted = match affected {
             // First compilation (or a graph change): emit everything.
             None => {
                 self.fragments.borrow_mut().clear();
-                let e = dartforge_emit_js::emit_program_with_cache(
-                    &program,
+                let e = dartforge_emit_js::emit_program_with_facts(
+                    program,
                     &self.interner,
-                    &table,
-                    &core,
-                    &outline,
-                    &bodies,
+                    table,
+                    core,
+                    outline,
+                    bodies,
                     Some(&self.fragments),
+                    facts,
                 )
-                .map_err(|ds| {
-                    ds.first()
-                        .map(|d| d.to_string())
-                        .unwrap_or_else(|| "emission failed".into())
-                })?;
+                .map_err(|ds| Failure::new(emission_errors(&ds)))?;
                 rel.reemitted_libraries = usize::MAX;
                 e
             }
@@ -496,32 +712,19 @@ impl Session {
                 rel.reemitted_libraries = libs.len();
                 // The fragments of the changed libraries leave the cache; the
                 // rest of the module is reused as text.
-                {
-                    let ctx_tmp = dartforge_emit_js::ctx::Ctx::new(
-                        &program,
-                        &self.interner,
-                        &table,
-                        &core,
-                        &outline,
-                        &bodies,
-                    );
-                    self.fragments.borrow_mut().invalidate(&ctx_tmp, &libs);
-                }
-                let (e, context) = dartforge_emit_js::emit_modules_with_cache(
-                    &program,
+                self.fragments.borrow_mut().invalidate(program, &libs);
+                let (e, context) = dartforge_emit_js::emit_modules_with_facts(
+                    program,
                     &self.interner,
-                    &table,
-                    &core,
-                    &outline,
-                    &bodies,
+                    table,
+                    core,
+                    outline,
+                    bodies,
                     &libs,
                     Some(&self.fragments),
+                    facts,
                 )
-                .map_err(|ds| {
-                    ds.first()
-                        .map(|d| d.to_string())
-                        .unwrap_or_else(|| "emission failed".into())
-                })?;
+                .map_err(|ds| Failure::new(emission_errors(&ds)))?;
                 rel.emit_context = context;
                 e
             }
@@ -532,19 +735,25 @@ impl Session {
         // changed go to disk — the comparison is with what the session has in
         // memory, without reading the file (the module of a large package has
         // megabytes).
-        let previous = std::mem::take(&mut self.modules);
         let mut changed_modules = Vec::new();
         for (path, text) in emitted.modules.drain(..) {
-            let same = previous.get(&path).is_some_and(|t| *t == text);
-            if !same {
+            if self.modules.get(&path) != Some(&text) {
                 changed_modules.push((path.clone(), text.clone()));
+                self.modules.insert(path, text);
             }
-            self.modules.insert(path, text);
         }
-        for (path, text) in previous {
-            self.modules.entry(path).or_insert(text);
+        if !std::sync::Arc::ptr_eq(&self.paths, &emitted.paths) {
+            // Of a library that left the program, or that is now in the module
+            // of another one (an import cycle).
+            let gone = |path: &String| !emitted.paths.contains(path);
+            rel.removed_modules = self.modules.keys().filter(|p| gone(p)).cloned().collect();
+            rel.removed_modules.sort();
+            self.modules.retain(|path, _| !gone(path));
+            self.paths = emitted.paths.clone();
         }
         emitted.modules = changed_modules;
+        rel.changed_modules = emitted.modules.iter().map(|(p, _)| p.clone()).collect();
+        rel.changed_modules.sort();
         rel.emit = t.elapsed();
         rel.modules = self.modules.len();
 
@@ -564,133 +773,96 @@ impl Session {
             &self.dart_sdk_js,
             compare,
         )?;
+        for path in &rel.removed_modules {
+            let p = self.output.join(path);
+            match std::fs::remove_file(&p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(format!("{}: {e}", p.display()).into());
+                }
+                _ => {}
+            }
+        }
         rel.write = t.elapsed();
-
-        // The units go back to the cache; the rest of the compilation dies here.
-        drop(bodies);
-        drop(outline);
-        drop(table);
-        self.units.reclaim(program);
-        self.first = false;
-        Ok(rel)
-    }
-
-    /// Recomputes the two hashes of each user library, fills in the report
-    /// what changed and returns **which libraries need to be reemitted**:
-    /// those whose content changed and, through an API change, their
-    /// dependents. `None` means "emit everything" — first compilation or a
-    /// new/deleted library, where the previous set is of no use.
-    fn compare_hashes(&mut self, program: &Program, rel: &mut Report) -> Option<Vec<LibraryId>> {
-        let first = self.hashes.is_empty();
-        let mut ids: HashMap<String, LibraryId> = HashMap::with_capacity(program.libraries.len());
-        let mut new_hashes: HashMap<String, LibraryHashes> =
-            HashMap::with_capacity(program.libraries.len());
-        let mut api_changed: Vec<String> = Vec::new();
-        let mut content_changed: Vec<String> = Vec::new();
-        let mut added_or_lost = false;
-        for i in 0..program.libraries.len() {
-            let lib = LibraryId(i as u32);
-            let l = program.library(lib);
-            if l.is_sdk || l.units.is_empty() {
-                continue;
-            }
-            // Only the libraries with some dirty file need a new hash: the
-            // rest has the same trees as the previous compilation. (Rehashing
-            // everything cost 26 ms per edit on `new_sali/core`.)
-            let dirty = first
-                || l.units.iter().any(|&u| {
-                    program
-                        .unit(u)
-                        .path
-                        .as_ref()
-                        .is_some_and(|p| self.dirty.contains(p))
-                });
-            if !dirty && let Some(&old) = self.hashes.get(&l.uri) {
-                ids.insert(l.uri.clone(), lib);
-                new_hashes.insert(l.uri.clone(), old);
-                continue;
-            }
-            let h = library_hashes(program, lib);
-            match self.hashes.get(&l.uri) {
-                Some(old) => {
-                    if old.content != h.content {
-                        rel.body_changed.push(l.uri.clone());
-                        content_changed.push(l.uri.clone());
-                    }
-                    if old.api != h.api {
-                        api_changed.push(l.uri.clone());
-                    }
-                }
-                // A library that did not exist in the previous compilation.
-                None if !first => added_or_lost = true,
-                None => {}
-            }
-            ids.insert(l.uri.clone(), lib);
-            new_hashes.insert(l.uri.clone(), h);
+        if whole_program {
+            self.hashes.clear();
         }
-        if new_hashes.len() != self.hashes.len() && !first {
-            added_or_lost = true;
+        for (l, h) in hashes {
+            self.hashes.insert(program.library(l).uri.clone(), h);
         }
-        // Reverse graph: who imports/exports each library.
-        let mut dependents: HashMap<String, Vec<String>> = HashMap::new();
-        for i in 0..program.libraries.len() {
-            let l = &program.libraries[i];
-            if l.is_sdk {
-                continue;
-            }
-            for target in l
-                .imports
-                .iter()
-                .map(|x| x.library)
-                .chain(l.exports.iter().map(|x| x.library))
-            {
-                let target_uri = &program.libraries[target.0 as usize].uri;
-                if program.libraries[target.0 as usize].is_sdk {
-                    continue;
-                }
-                let e = dependents.entry(target_uri.clone()).or_default();
-                if !e.contains(&l.uri) {
-                    e.push(l.uri.clone());
-                }
-            }
-        }
-        // Transitive closure of the dependents of the libraries whose API changed.
-        let mut invalidated: Vec<String> = Vec::new();
-        let mut queue: Vec<String> = api_changed.clone();
-        while let Some(u) = queue.pop() {
-            for d in dependents.get(&u).into_iter().flatten() {
-                if !invalidated.contains(d) && !api_changed.contains(d) {
-                    invalidated.push(d.clone());
-                    queue.push(d.clone());
-                }
-            }
-        }
-        rel.invalidated_dependents = invalidated.len();
-        self.hashes = new_hashes;
         self.dirty.clear();
-        self.dependents = dependents;
+        self.first = false;
+        Ok(())
+    }
 
-        // Who needs to be reemitted: whoever changed content (the JS comes
-        // from the body) and whoever depends on a changed API. On the first
-        // compilation, or when the set of libraries changed, emit everything.
-        let decision = if first || added_or_lost || self.modules.is_empty() {
-            None
-        } else {
-            let mut libs: Vec<LibraryId> = Vec::new();
-            for uri in content_changed
-                .iter()
-                .chain(api_changed.iter())
-                .chain(invalidated.iter())
-            {
-                if let Some(&id) = ids.get(uri)
-                    && !libs.contains(&id)
-                {
-                    libs.push(id);
+    /// Hashes the libraries with a changed file, fills in the report what changed
+    /// and says **which libraries need to be reemitted**: those whose content
+    /// changed (the JS comes from the body) and, through an API change, their
+    /// dependents. `None` means "emit everything": the first compilation, or one
+    /// with other libraries, or the same ones in another order (the imports of a
+    /// module follow it). The session keeps the previous hashes until the
+    /// revision compiles.
+    fn compare_hashes(&self, world: &World, rel: &mut Report) -> Comparison {
+        let program = &world.program;
+        let whole = self.hashes.is_empty()
+            || self.modules.is_empty()
+            || self.numbering.libraries != world.numbering.libraries;
+        let mut hashed = vec![whole; program.libraries.len()];
+        if !whole {
+            for u in &program.units {
+                if u.path.as_ref().is_some_and(|p| self.dirty.contains(p)) {
+                    hashed[u.library.0 as usize] = true;
                 }
             }
-            Some(libs)
-        };
-        rel.api_changed = api_changed;
-        decision
+        }
+        let mut hashes = Vec::new();
+        let mut affected: Vec<LibraryId> = Vec::new();
+        let mut api_changed: Vec<LibraryId> = Vec::new();
+        let mut private_changed: Vec<LibraryId> = Vec::new();
+        for (i, l) in program.libraries.iter().enumerate() {
+            if !hashed[i] || l.is_sdk || l.units.is_empty() {
+                continue;
+            }
+            let lib = LibraryId(i as u32);
+            let h = library_hashes(program, lib);
+            hashes.push((lib, h));
+            let Some(old) = self.hashes.get(&l.uri) else {
+                continue;
+            };
+            if old.content != h.content {
+                rel.body_changed.push(l.uri.clone());
+            }
+            if old.api != h.api {
+                rel.api_changed.push(l.uri.clone());
+                api_changed.push(lib);
+            } else if old.private != h.private {
+                private_changed.push(lib);
+            }
+            if *old != h {
+                affected.push(lib);
+            }
+        }
+        let mut dependents = world.dependents(&api_changed);
+        dependents.extend(world.with_subclasses(&private_changed));
+        dependents.sort_unstable();
+        dependents.dedup();
+        rel.invalidated_dependents = dependents.len();
+        affected.extend(dependents);
+        affected.sort_by_key(|l| l.0);
+        affected.dedup();
+        Comparison {
+            hashes,
+            affected: (!whole).then_some(affected),
+        }
     }
+}
+
+/// The emitter's diagnostics, which name no file.
+fn emission_errors(diagnostics: &[dartforge_diagnostics::Diagnostic]) -> Vec<CompileError> {
+    if diagnostics.is_empty() {
+        return vec![CompileError::without_place("emission failed")];
+    }
+    diagnostics
+        .iter()
+        .map(|d| CompileError::without_place(d.to_string()))
+        .collect()
 }

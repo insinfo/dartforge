@@ -14,9 +14,11 @@ dartforge-intern = { path = "../intern" }
 dartforge-frontend = { path = "../frontend" }
 dartforge-elements = { path = "../elements" }
 dartforge-types = { path = "../types" }
+dartforge-analysis = { path = "../analysis" }
 dartforge-emit-js = { path = "../emit_js" }
 dartforge-build = { path = "../build" }
 blake3 = "1"
+serde_json = "1"
 
 [dev-dependencies]
 dartforge-instrument = { path = "../instrument" }

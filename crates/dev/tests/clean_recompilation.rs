@@ -15,6 +15,7 @@
 //! forwarders also arrive with their names interned in a swapped order.
 
 use dartforge_dev::Session;
+use dartforge_elements::sdk::LanguageOptions;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +36,10 @@ fn simulated_sdk(dir: &Path) -> PathBuf {
         class num extends Object {}
         class int extends num { int operator +(int o) => this; }
         class double extends num {}
-        class String extends Object { int get length => 0; }
+        class String extends Object {
+          external const factory String.fromEnvironment(String name, {String defaultValue = ""});
+          int get length => 0;
+        }
         class bool extends Object {}
         class Null extends Object {}
         class Function extends Object {}
@@ -50,6 +54,7 @@ fn simulated_sdk(dir: &Path) -> PathBuf {
         class StackTrace extends Object {}
         class Invocation extends Object {}
         class Comparable<T> extends Object {}
+        const Object override = Object();
         void print(Object? o) {}
         "#,
     )
@@ -240,7 +245,8 @@ fn rejected_revisions_preserve_output_and_fail_again_until_fixed() {
     session.file_changed(&main);
     let first_error = session
         .compile()
-        .expect_err("unassigned final must reject the revision");
+        .expect_err("unassigned final must reject the revision")
+        .to_string();
     assert!(first_error.contains("compilation error"), "{first_error}");
     assert!(
         files(&output) == last_good,
@@ -248,7 +254,8 @@ fn rejected_revisions_preserve_output_and_fail_again_until_fixed() {
     );
     let retry_error = session
         .compile()
-        .expect_err("retrying unchanged invalid source must still fail");
+        .expect_err("retrying unchanged invalid source must still fail")
+        .to_string();
     assert!(retry_error.contains("compilation error"), "{retry_error}");
     assert!(
         files(&output) == last_good,
@@ -275,19 +282,223 @@ fn rejected_revisions_preserve_output_and_fail_again_until_fixed() {
     );
 }
 
+/// A project of two libraries, for the sessions below.
+struct Project {
+    _tmp: tempfile::TempDir,
+    sdk: PathBuf,
+    main: PathBuf,
+    other: PathBuf,
+    output: PathBuf,
+}
+
+const GOOD_MAIN: &str = "import 'other.dart';\nvoid main() { print(other()); }\n";
+const GOOD_OTHER: &str = "int other() => 1;\n";
+
+impl Project {
+    fn new() -> Project {
+        let tmp = tempfile::tempdir().unwrap();
+        // Errors carry the canonical path of their file.
+        let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+        let p = Project {
+            sdk: simulated_sdk(&dir),
+            main: dir.join("main.dart"),
+            other: dir.join("other.dart"),
+            output: dir.join("out"),
+            _tmp: tmp,
+        };
+        std::fs::write(&p.main, GOOD_MAIN).unwrap();
+        std::fs::write(&p.other, GOOD_OTHER).unwrap();
+        p
+    }
+
+    fn session(&self, output: &Path) -> Session {
+        Session::new(&self.main, Some(&self.sdk), None, output).unwrap()
+    }
+
+    /// Writes `text` and tells the session.
+    fn edit(&self, session: &mut Session, file: &Path, text: &str) {
+        std::fs::write(file, text).unwrap();
+        session.file_changed(file);
+    }
+
+    /// The output of the session is what a clean compilation writes.
+    fn equals_clean(&self) -> bool {
+        let clean = self.output.with_file_name("clean");
+        std::fs::remove_dir_all(&clean).ok();
+        self.session(&clean).compile().unwrap();
+        files(&self.output) == files(&clean)
+    }
+}
+
+/// `file name:line:column code` of each error.
+fn places(failure: &dartforge_dev::Failure) -> Vec<String> {
+    failure
+        .errors
+        .iter()
+        .map(|e| {
+            let name = Path::new(&e.file).file_name().unwrap().to_string_lossy();
+            format!("{name}:{}:{} {}", e.line, e.column, e.code.unwrap_or("-"))
+        })
+        .collect()
+}
+
 #[test]
-fn ordinary_type_warnings_remain_nonfatal_in_development() {
-    let tmp = tempfile::tempdir().unwrap();
-    let sdk = simulated_sdk(tmp.path());
-    let main = tmp.path().join("main.dart");
-    let output = tmp.path().join("warnings");
-    std::fs::write(&main, "void main() { int value = 'text'; print(value); }\n").unwrap();
-    let mut session = Session::new(&main, Some(&sdk), None, &output).unwrap();
-    let report = session
+fn type_errors_refuse_the_revision_and_all_of_them_are_reported() {
+    let p = Project::new();
+    let mut session = p.session(&p.output);
+    session.compile().unwrap();
+    let last_good = files(&p.output);
+
+    p.edit(
+        &mut session,
+        &p.main,
+        "import 'other.dart';\nvoid main() {\n  int value = 'text';\n  print(value);\n  print(missing);\n}\n",
+    );
+    p.edit(
+        &mut session,
+        &p.other,
+        "int other() => 1;\nString text() => 2;\n",
+    );
+    let failure = session.compile().expect_err("type errors");
+    let mut found = places(&failure);
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            "main.dart:3:15 invalid_assignment",
+            "main.dart:5:9 undefined_identifier",
+            "other.dart:2:18 return_of_invalid_type",
+        ]
+    );
+    let text = failure.to_string();
+    let first = format!("{}:3:15: Error: ", p.main.display());
+    assert!(text.contains(&first), "{text}");
+    assert!(
+        text.contains("\n  int value = 'text';\n              ^\n"),
+        "{text}"
+    );
+    assert!(
+        files(&p.output) == last_good,
+        "a refused revision was written"
+    );
+
+    // Fixing one file leaves the errors of the other.
+    p.edit(&mut session, &p.main, GOOD_MAIN);
+    let failure = session
         .compile()
-        .expect("ordinary type warnings remain warnings");
-    assert!(report.type_warnings > 0);
-    assert!(!files(&output).is_empty());
+        .expect_err("the other file is still wrong");
+    assert_eq!(places(&failure), ["other.dart:2:18 return_of_invalid_type"]);
+
+    // The fix costs an edit, not a whole compilation, and the output is the
+    // clean one.
+    p.edit(
+        &mut session,
+        &p.other,
+        "int other() => 3;\nString text() => 'a';\n",
+    );
+    let report = session.compile().expect("fixed");
+    assert_ne!(report.reemitted_libraries, usize::MAX);
+    assert!(p.equals_clean());
+}
+
+#[test]
+fn a_broken_file_is_read_again_until_it_is_fixed() {
+    let p = Project::new();
+    let mut session = p.session(&p.output);
+    session.compile().unwrap();
+
+    p.edit(&mut session, &p.other, "int other() => ;\n");
+    let failure = session.compile().expect_err("syntax error");
+    assert!(places(&failure)[0].starts_with("other.dart:1:16"));
+    // Neither a retry nor an edit elsewhere may use the broken unit.
+    session.compile().expect_err("retry");
+    p.edit(
+        &mut session,
+        &p.main,
+        &GOOD_MAIN.replace("main()", "main( )"),
+    );
+    let failure = session.compile().expect_err("edit elsewhere");
+    assert!(places(&failure)[0].starts_with("other.dart:1:16"));
+    p.edit(&mut session, &p.other, "int other() => 2;\n");
+    session.compile().expect("fixed");
+    assert!(p.equals_clean());
+}
+
+#[test]
+fn a_missing_import_is_placed_and_watched() {
+    let p = Project::new();
+    let mut session = p.session(&p.output);
+    session.compile().unwrap();
+
+    p.edit(
+        &mut session,
+        &p.main,
+        "import 'other.dart';\nimport 'late.dart';\nvoid main() { print(other()); }\n",
+    );
+    let failure = session.compile().expect_err("missing file");
+    assert_eq!(places(&failure), ["main.dart:2:8 -"]);
+    assert!(session.changes().is_empty(), "nothing changed since");
+    let late = p.main.with_file_name("late.dart");
+    std::fs::write(&late, "int late_() => 1;\n").unwrap();
+    let changes = session.changes();
+    assert_eq!(changes, [late.as_path()]);
+    changes.iter().for_each(|f| session.file_changed(f));
+    session.compile().expect("the file exists now");
+
+    // A library that leaves the program takes its module with it.
+    p.edit(&mut session, &p.main, GOOD_MAIN);
+    let report = session.compile().unwrap();
+    assert_eq!(report.removed_modules, ["late.js"]);
+    assert!(p.equals_clean());
+}
+
+#[test]
+fn the_protocol_answers_each_request_on_one_line() {
+    let p = Project::new();
+    let mut session = p.session(&p.output);
+    let ask = |session: &mut Session, requests: &str| -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        dartforge_dev::protocol::serve(session, requests.as_bytes(), &mut out).unwrap();
+        String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let answers = ask(
+        &mut session,
+        "{\"t\":\"compile\",\"id\":1}\n\nnonsense\n{\"t\":\"compile\",\"id\":2,\"changed\":[]}\n",
+    );
+    assert_eq!(answers[0]["t"], "hello");
+    assert_eq!(answers[0]["protocol"], "dfdev/1");
+    assert_eq!(answers[1]["id"], 1);
+    assert_eq!(answers[1]["success"], true);
+    assert_eq!(
+        answers[1]["changed"],
+        serde_json::json!(["main.js", "other.js", "preambulo.js"])
+    );
+    assert_eq!(answers[2]["t"], "error");
+    assert_eq!(answers[3]["changed"], serde_json::json!([]));
+    assert_eq!(answers.len(), 4);
+
+    std::fs::write(&p.other, "int other() => 'a';\n").unwrap();
+    let other = serde_json::json!({"t": "compile", "id": 3, "changed": [&p.other]}).to_string();
+    let answers = ask(&mut session, &other);
+    assert_eq!(answers[1]["success"], false);
+    let d = &answers[1]["diagnostics"][0];
+    assert_eq!(d["file"], p.other.to_string_lossy().as_ref());
+    assert_eq!((&d["line"], &d["column"]), (&1.into(), &16.into()));
+    assert_eq!(d["code"], "return_of_invalid_type");
+
+    std::fs::write(&p.other, "int other() => 5;\n").unwrap();
+    let answers = ask(
+        &mut session,
+        &format!("{other}\n{{\"t\":\"end\"}}\n{other}\n"),
+    );
+    assert_eq!(answers.len(), 3, "nothing after the end");
+    assert_eq!(answers[2]["t"], "end");
+    assert_eq!(answers[1]["changed"], serde_json::json!(["other.js"]));
+    assert!(p.equals_clean());
 }
 
 #[test]
@@ -320,4 +531,29 @@ fn failed_output_write_is_retried_without_another_edit() {
         files(&output) == files(&clean_output),
         "recovered output differs from clean compilation"
     );
+}
+
+#[test]
+fn definitions_reach_every_revision_of_the_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sdk = simulated_sdk(tmp.path());
+    let main = tmp.path().join("main.dart");
+    let output = tmp.path().join("defines");
+    let source = |n: i32| {
+        format!("void main() {{ print(const String.fromEnvironment('flavor')); print({n}); }}\n")
+    };
+    std::fs::write(&main, source(1)).unwrap();
+    let language = LanguageOptions {
+        defines: vec!["flavor=strawberry".into()],
+        ..LanguageOptions::default()
+    };
+    let mut session = Session::with_language(&main, Some(&sdk), None, &output, &language).unwrap();
+    for n in [1, 2] {
+        std::fs::write(&main, source(n)).unwrap();
+        session.file_changed(&main);
+        session.compile().unwrap();
+        let js = std::fs::read_to_string(output.join("main.js")).unwrap();
+        assert!(js.contains("strawberry"), "revision {n}: {js}");
+        assert!(js.contains(&format!("print({n})")), "revision {n}: {js}");
+    }
 }
