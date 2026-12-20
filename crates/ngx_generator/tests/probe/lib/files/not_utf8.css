@@ -1,0 +1,2 @@
+@import "./latin1.css";
+.w::after { content: "café"; }

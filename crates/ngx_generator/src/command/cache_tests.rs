@@ -393,18 +393,37 @@ fn another_configuration_does_not_use_the_cache() {
     fs::remove_file(&options).unwrap();
     assert_eq!(app.run().unwrap().len(), 8);
     app.settle();
-    // A browserslist configuration is refused, with a cache or without one.
+    // Other browsers are another configuration, and the same ones are not.
     let before = app.files();
+    for (name, text, others) in [
+        (".browserslistrc", "chrome 100", true),
+        (
+            "package.json",
+            "{\"browserslist\": \"chrome 119, edge 119\"}",
+            true,
+        ),
+        ("browserslist", "defaults", false),
+        ("package.json", "{\"name\": \"app\"}", false),
+    ] {
+        let file = app.root.join(name);
+        fs::write(&file, text).unwrap();
+        let expected = others.then_some(8);
+        assert_eq!(app.run().map(|s| s.len()), expected, "{name}");
+        app.settle();
+        fs::remove_file(file).unwrap();
+        assert_eq!(app.run().map(|s| s.len()), expected, "{name}");
+        app.settle();
+    }
+    // One that is not valid is an error, with a cache or without one.
     for (name, text) in [
-        (".browserslistrc", "chrome 100"),
-        ("package.json", "{\"browserslist\": \"chrome 100\"}"),
-        ("ngx.json", "{\"browserslist\": \"chrome 100\"}"),
+        (".browserslistrc", "chrome 1000"),
+        ("package.json", "{\"browserslist\": {\"production\": 1}}"),
+        ("ngx.json", "{\"browserslist\": \"netscape 4\"}"),
     ] {
         let file = app.root.join(name);
         fs::write(&file, text).unwrap();
         for cache in [true, false] {
-            let error = generate(&app.command(cache)).err().unwrap().to_string();
-            assert!(error.contains("browserslist"), "{error}");
+            assert!(generate(&app.command(cache)).is_err(), "{name}");
         }
         assert_eq!(app.files(), before);
         fs::remove_file(file).unwrap();

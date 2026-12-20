@@ -21,6 +21,7 @@ pub mod command;
 pub mod compat;
 pub mod component_id;
 mod constants;
+mod css;
 mod deferred;
 pub mod diagnostics;
 pub mod emit;

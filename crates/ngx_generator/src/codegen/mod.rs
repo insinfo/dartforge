@@ -1,13 +1,12 @@
 //! Code of component views.
 
 mod checks;
-mod css_urls;
 pub(crate) mod defer_usage;
 mod expression;
 mod host;
 mod i18n;
 mod locations;
-mod lowering;
+pub(crate) mod lowering;
 mod members;
 mod node_modules;
 pub(crate) mod sass;

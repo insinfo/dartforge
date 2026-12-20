@@ -9,12 +9,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::browserslist;
 use crate::codegen::defer_usage::Used;
+use crate::codegen::lowering::LoweringFilter;
 use crate::codegen::sass::Language;
 use crate::codegen::style_resources::{Media, StyleResources};
 use crate::codegen::writer::{CodeWriter, definition_string as quoted};
 use crate::codegen::{self, CompiledTemplate, TemplateCache};
 use crate::compat::ProviderScanner;
 use crate::component_id::compute_component_id;
+use crate::css::Targets;
 use crate::deferred::{DeferredSymbolTracker, ImportRef};
 use crate::diagnostics::Problem;
 use crate::extended_diagnostics::CheckOptions;
@@ -200,6 +202,11 @@ pub struct Compiler {
     pub(crate) sass: bool,
     /// An option of `ngx.json` that changes the styles.
     pub(crate) style_option: Option<&'static str>,
+    /// The browsers that the styles are for.
+    pub(crate) targets: Targets,
+    pub(crate) lowering: LoweringFilter,
+    /// The path of the package.
+    pub(crate) root: String,
     /// The options of the checks of templates.
     pub(crate) checks: CheckOptions,
 }
@@ -236,8 +243,15 @@ fn style_options(json: &serde_json::Value) -> Result<(Language, Option<&'static 
 impl Compiler {
     /// Creates a compiler for `program`, the package at `root`.
     pub fn new(root: &Path, program: Program) -> Self {
+        Self::with(root, program, Targets::angular())
+    }
+
+    fn with(root: &Path, program: Program, targets: Targets) -> Self {
         Compiler {
             resources: StyleResources::of(root),
+            lowering: LoweringFilter::new(&targets),
+            targets,
+            root: paths::file_path(&paths::file_uri(root)).unwrap_or_default(),
             program,
             metas: Mutex::default(),
             templates: TemplateCache::default(),
@@ -248,14 +262,21 @@ impl Compiler {
         }
     }
 
-    /// Creates a compiler for the package at `root`, with the options of its `ngx.json`.
+    /// Creates a compiler for the package at `root`, with the options of its
+    /// `ngx.json` and the browsers of its browserslist configuration.
     ///
     /// # Errors
     ///
-    /// Returns an error when the package configuration or `ngx.json` is not valid.
+    /// Returns an error when one of the configurations is not valid.
     pub fn open(root: &Path) -> Result<Self, ProgramError> {
-        let mut c = Self::new(root, Program::new(PackageResolver::load(root)?));
-        let mut options = None;
+        let browsers = browserslist::load(root).map_err(ProgramError)?;
+        Self::open_for(root, browsers.targets)
+    }
+
+    /// As [`Compiler::open`], for browsers that are known.
+    pub(crate) fn open_for(root: &Path, targets: Targets) -> Result<Self, ProgramError> {
+        let program = Program::new(PackageResolver::load(root)?);
+        let mut c = Self::with(root, program, targets);
         if let Ok(text) = std::fs::read_to_string(root.join("ngx.json")) {
             let json: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| ProgramError(format!("ngx.json: invalid JSON: {e}")))?;
@@ -264,9 +285,7 @@ impl Compiler {
             c.checks =
                 CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
             c.templates.normalize_icus = c.checks.normalize_icus;
-            options = Some(json);
         }
-        browserslist::check(root, options.as_ref()).map_err(ProgramError)?;
         Ok(c)
     }
 

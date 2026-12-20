@@ -6,6 +6,7 @@
 //! use the same list.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -39,19 +40,23 @@ fn is_copy(name: &str) -> bool {
     hash_in_name(name).is_some() && !name.contains(is_reserved) && !name.contains('\0')
 }
 
-/// Whether there is a Sass sheet in `directory`. The official compiler makes a CSS
+/// Whether there is a Sass or Less sheet in `directory`. The official compiler makes a CSS
 /// file of it, which can name files too.
-fn has_sass(directory: &Path) -> bool {
+fn has_preprocessed(directory: &Path) -> bool {
     let Ok(entries) = fs::read_dir(directory) else {
         return false;
     };
     entries.flatten().any(|e| {
         let path = e.path();
         match e.file_type() {
-            Ok(ty) if ty.is_dir() => has_sass(&path),
-            _ => path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("scss") || e.eq_ignore_ascii_case("sass")),
+            Ok(ty) if ty.is_dir() => has_preprocessed(&path),
+            _ => {
+                let is_one = |e: &OsStr| {
+                    let names = ["scss", "sass", "less"];
+                    names.iter().any(|name| e.eq_ignore_ascii_case(name))
+                };
+                path.extension().is_some_and(is_one)
+            }
         }
     })
 }
@@ -93,7 +98,7 @@ impl MediaFiles {
             .filter(|name| !self.files.contains_key(*name))
             .collect();
         // Something else may need them.
-        if !unused.is_empty() && (self.is_partial || has_sass(&self.root.join("web"))) {
+        if !unused.is_empty() && (self.is_partial || has_preprocessed(&self.root.join("web"))) {
             unused.clear();
         }
         for name in &unused {
@@ -203,9 +208,11 @@ mod tests {
         assert_eq!(write(1, true), (0, 0));
         assert_eq!(list().unwrap().lines().count(), 3);
         // So may a global sheet.
-        fs::write(root.join("web/styles.scss"), "").unwrap();
-        assert_eq!(write(1, false), (0, 0));
-        fs::remove_file(root.join("web/styles.scss")).unwrap();
+        for name in ["web/styles.scss", "web/styles.less"] {
+            fs::write(root.join(name), "").unwrap();
+            assert_eq!(write(1, false), (0, 0));
+            fs::remove_file(root.join(name)).unwrap();
+        }
         assert_eq!(write(1, false), (0, 1));
         assert!(!copy(0).exists() && copy(1).exists());
         // This one is not a copy any more.

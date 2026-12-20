@@ -724,7 +724,7 @@ impl ShadowCss {
                 b'~' => b.get(i + 1) != Some(&b'='),
                 _ => false,
             };
-            if !is_separator || is_inside_parentheses(&selector[i + 1..], 4) {
+            if !is_separator || is_inside_parentheses(&selector[i + 1..], 3) {
                 i += 1;
                 continue;
             }

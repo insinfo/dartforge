@@ -1479,7 +1479,7 @@ impl<'a> Component<'a> {
     }
 
     /// The name and the content slots of the component of an element.
-    pub(super) fn component_slots(&self, n: &Element) -> Option<(String, Vec<String>)> {
+    pub(super) fn component_slots(&self, n: &Element) -> Option<(String, Vec<String>, bool)> {
         let directives = self.node_directives(Target::Element(n));
         let component = directives.iter().find(|d| d.is_component())?;
         let c = self.compiler;
@@ -1487,7 +1487,8 @@ impl<'a> Component<'a> {
             .templates
             .content_selectors(&c.program.packages, component);
         // An error of that template is one of its own library.
-        Some((component.name().to_string(), slots.unwrap_or_default()))
+        let slots = slots.unwrap_or_default();
+        Some((component.name().to_string(), slots, component.is_compat))
     }
 
     /// The entries of `imports` that name a class: where each one is, the class

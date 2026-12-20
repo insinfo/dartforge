@@ -264,10 +264,14 @@ pub(crate) fn read(path: &Path) -> (FileState, Option<Vec<u8>>) {
     (state, Some(bytes))
 }
 
-/// [`read`] as text. A file that is not UTF-8 has none.
+/// [`read`] as text. The bytes that are not UTF-8 are replaced by U+FFFD, as by
+/// the official compiler, TypeScript and esbuild.
 pub(crate) fn read_text(path: &Path) -> (FileState, Option<String>) {
     let (state, bytes) = read(path);
-    (state, bytes.and_then(|b| String::from_utf8(b).ok()))
+    let text = |b: Vec<u8>| {
+        String::from_utf8(b).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+    };
+    (state, bytes.map(text))
 }
 
 #[cfg(test)]

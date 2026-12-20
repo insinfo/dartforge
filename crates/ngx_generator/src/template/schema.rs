@@ -198,7 +198,8 @@ pub fn possible_security_contexts(
     match base {
         None => all().for_each(&mut add),
         Some(base) => {
-            for s in CssSelector::parse(base).unwrap_or_default() {
+            // Only the elements matter: the operators of AngularDart are accepted.
+            for s in CssSelector::parse_dialect(base, true).unwrap_or_default() {
                 let excluded: Vec<String> = s
                     .not_selectors
                     .iter()

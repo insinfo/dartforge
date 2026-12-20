@@ -771,14 +771,14 @@ impl<'t> Checker<'_, 't> {
         if blocks.is_empty() {
             return;
         }
-        let Some((component, slots)) = self.c.component_slots(element) else {
+        let Some((component, slots, is_compat)) = self.c.component_slots(element) else {
             return;
         };
         let slots: Vec<(String, Vec<CssSelector>)> = slots
             .into_iter()
             .filter(|s| s != "*")
             .map(|slot| {
-                let selectors = CssSelector::parse(&slot).unwrap_or_default();
+                let selectors = CssSelector::parse_dialect(&slot, is_compat).unwrap_or_default();
                 (slot, selectors)
             })
             .collect();

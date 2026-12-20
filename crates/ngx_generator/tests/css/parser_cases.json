@@ -1,0 +1,4184 @@
+[
+ {
+  "input": "a, // a\nb // b\n{}",
+  "expected": "a, // a b // b {\n}\n"
+ },
+ {
+  "input": "a, ///// a /////\n{}",
+  "expected": "a, ///// a ///// {\n}\n"
+ },
+ {
+  "input": "a { value: id\\65nt }",
+  "expected": "a {\n  value: ident;\n}\n"
+ },
+ {
+  "input": "a { value: \\69 dent }",
+  "expected": "a {\n  value: ident;\n}\n"
+ },
+ {
+  "input": "a { value: \\69dent }",
+  "expected": "a {\n  value: 槞nt;\n}\n"
+ },
+ {
+  "input": "a { value: \\2cx }",
+  "expected": "a {\n  value: \\,x;\n}\n"
+ },
+ {
+  "input": "a { value: \\,x }",
+  "expected": "a {\n  value: \\,x;\n}\n"
+ },
+ {
+  "input": "a { value: x\\2c }",
+  "expected": "a {\n  value: x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: x\\, }",
+  "expected": "a {\n  value: x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: x\\0 }",
+  "expected": "a {\n  value: x�;\n}\n"
+ },
+ {
+  "input": "a { value: x\\1 }",
+  "expected": "a {\n  value: x\\\u0001;\n}\n"
+ },
+ {
+  "input": "a { value: x\u0000 }",
+  "expected": "a {\n  value: x�;\n}\n"
+ },
+ {
+  "input": "a { value: x\u0001 }",
+  "expected": "a {\n  value: x\u0001;\n}\n"
+ },
+ {
+  "input": "a { value: #0h\\61sh }",
+  "expected": "a {\n  value: #0hash;\n}\n"
+ },
+ {
+  "input": "a { value: #\\30hash }",
+  "expected": "a {\n  value: #0hash;\n}\n"
+ },
+ {
+  "input": "a { value: #\\2cx }",
+  "expected": "a {\n  value: #\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: #\\,x }",
+  "expected": "a {\n  value: #\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: #h\\61sh }",
+  "expected": "a {\n  value: #hash;\n}\n"
+ },
+ {
+  "input": "a { value: #\\68 ash }",
+  "expected": "a {\n  value: #hash;\n}\n"
+ },
+ {
+  "input": "a { value: #\\68ash }",
+  "expected": "a {\n  value: #ڊsh;\n}\n"
+ },
+ {
+  "input": "a { value: #x\\2c }",
+  "expected": "a {\n  value: #x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: #x\\, }",
+  "expected": "a {\n  value: #x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: f\\6e() }",
+  "expected": "a {\n  value: fn();\n}\n"
+ },
+ {
+  "input": "a { value: \\66n() }",
+  "expected": "a {\n  value: fn();\n}\n"
+ },
+ {
+  "input": "a { value: \\2cx() }",
+  "expected": "a {\n  value: \\,x();\n}\n"
+ },
+ {
+  "input": "a { value: \\,x() }",
+  "expected": "a {\n  value: \\,x();\n}\n"
+ },
+ {
+  "input": "a { value: x\\2c() }",
+  "expected": "a {\n  value: x\\,();\n}\n"
+ },
+ {
+  "input": "a { value: x\\,() }",
+  "expected": "a {\n  value: x\\,();\n}\n"
+ },
+ {
+  "input": "a { value: 'a\\62 c' }",
+  "expected": "a {\n  value: \"abc\";\n}\n"
+ },
+ {
+  "input": "a { value: 'a\\62c' }",
+  "expected": "a {\n  value: \"aج\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\61 bc' }",
+  "expected": "a {\n  value: \"abc\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\61bc' }",
+  "expected": "a {\n  value: \"憼\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\2c' }",
+  "expected": "a {\n  value: \",\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\,' }",
+  "expected": "a {\n  value: \",\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\0' }",
+  "expected": "a {\n  value: \"�\";\n}\n"
+ },
+ {
+  "input": "a { value: '\\1' }",
+  "expected": "a {\n  value: \"\u0001\";\n}\n"
+ },
+ {
+  "input": "a { value: '\u0000' }",
+  "expected": "a {\n  value: \"�\";\n}\n"
+ },
+ {
+  "input": "a { value: '\u0001' }",
+  "expected": "a {\n  value: \"\u0001\";\n}\n"
+ },
+ {
+  "input": "a { value: url(a\\62 c) }",
+  "expected": "a {\n  value: url(abc);\n}\n"
+ },
+ {
+  "input": "a { value: url(a\\62c) }",
+  "expected": "a {\n  value: url(aج);\n}\n"
+ },
+ {
+  "input": "a { value: url(\\61 bc) }",
+  "expected": "a {\n  value: url(abc);\n}\n"
+ },
+ {
+  "input": "a { value: url(\\61bc) }",
+  "expected": "a {\n  value: url(憼);\n}\n"
+ },
+ {
+  "input": "a { value: url(\\2c) }",
+  "expected": "a {\n  value: url(,);\n}\n"
+ },
+ {
+  "input": "a { value: url(\\,) }",
+  "expected": "a {\n  value: url(,);\n}\n"
+ },
+ {
+  "input": "a { value: @k\\65yword }",
+  "expected": "a {\n  value: @keyword;\n}\n"
+ },
+ {
+  "input": "a { value: @\\6b eyword }",
+  "expected": "a {\n  value: @keyword;\n}\n"
+ },
+ {
+  "input": "a { value: @\\6beyword }",
+  "expected": "a {\n  value: @ھyword;\n}\n"
+ },
+ {
+  "input": "a { value: @\\2cx }",
+  "expected": "a {\n  value: @\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: @\\,x }",
+  "expected": "a {\n  value: @\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: @x\\2c }",
+  "expected": "a {\n  value: @x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: @x\\, }",
+  "expected": "a {\n  value: @x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: 10\\65m }",
+  "expected": "a {\n  value: 10em;\n}\n"
+ },
+ {
+  "input": "a { value: 10p\\32x }",
+  "expected": "a {\n  value: 10p2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e\\32x }",
+  "expected": "a {\n  value: 10\\65 2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e-\\32x }",
+  "expected": "a {\n  value: 10\\65-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E\\32x }",
+  "expected": "a {\n  value: 10\\45 2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E-\\32x }",
+  "expected": "a {\n  value: 10\\45-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e1e\\32x }",
+  "expected": "a {\n  value: 10e1e2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e1e-\\32x }",
+  "expected": "a {\n  value: 10e1e-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e1E\\32x }",
+  "expected": "a {\n  value: 10e1E2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10e1E-\\32x }",
+  "expected": "a {\n  value: 10e1E-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E1e\\32x }",
+  "expected": "a {\n  value: 10E1e2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E1e-\\32x }",
+  "expected": "a {\n  value: 10E1e-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E1E\\32x }",
+  "expected": "a {\n  value: 10E1E2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10E1E-\\32x }",
+  "expected": "a {\n  value: 10E1E-2x;\n}\n"
+ },
+ {
+  "input": "a { value: 10\\32x }",
+  "expected": "a {\n  value: 10\\32x;\n}\n"
+ },
+ {
+  "input": "a { value: 10\\2cx }",
+  "expected": "a {\n  value: 10\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: 10\\,x }",
+  "expected": "a {\n  value: 10\\,x;\n}\n"
+ },
+ {
+  "input": "a { value: 10x\\2c }",
+  "expected": "a {\n  value: 10x\\,;\n}\n"
+ },
+ {
+  "input": "a { value: 10x\\, }",
+  "expected": "a {\n  value: 10x\\,;\n}\n"
+ },
+ {
+  "input": "@font-face { unicode-range: U+0e2e-0e2f }",
+  "expected": "@font-face {\n  unicode-range: U+0e2e-0e2f;\n}\n"
+ },
+ {
+  "input": "@unknown;",
+  "expected": "@unknown;\n"
+ },
+ {
+  "input": "@u\\6eknown;",
+  "expected": "@unknown;\n"
+ },
+ {
+  "input": "@\\75nknown;",
+  "expected": "@unknown;\n"
+ },
+ {
+  "input": "@u\\2cnknown;",
+  "expected": "@u\\,nknown;\n"
+ },
+ {
+  "input": "@u\\,nknown;",
+  "expected": "@u\\,nknown;\n"
+ },
+ {
+  "input": "@\\2cunknown;",
+  "expected": "@\\,unknown;\n"
+ },
+ {
+  "input": "@\\,unknown;",
+  "expected": "@\\,unknown;\n"
+ },
+ {
+  "input": "@k\\65yframes abc { from {} }",
+  "expected": "@keyframes abc {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes \\61 bc { from {} }",
+  "expected": "@keyframes abc {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes a\\62 c { from {} }",
+  "expected": "@keyframes abc {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes abc { \\66rom {} }",
+  "expected": "@keyframes abc {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes a\\2c c { \\66rom {} }",
+  "expected": "@keyframes a\\,c {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes a\\,c { \\66rom {} }",
+  "expected": "@keyframes a\\,c {\n  from {\n  }\n}\n"
+ },
+ {
+  "input": "@n\\61mespace ns 'path';",
+  "expected": "@namespace ns \"path\";\n"
+ },
+ {
+  "input": "@namespace \\6es 'path';",
+  "expected": "@namespace ns \"path\";\n"
+ },
+ {
+  "input": "@namespace ns 'p\\61th';",
+  "expected": "@namespace ns \"path\";\n"
+ },
+ {
+  "input": "@namespace \\2cs 'p\\61th';",
+  "expected": "@namespace \\,s \"path\";\n"
+ },
+ {
+  "input": "@namespace \\,s 'p\\61th';",
+  "expected": "@namespace \\,s \"path\";\n"
+ },
+ {
+  "input": "* {}",
+  "expected": "* {\n}\n"
+ },
+ {
+  "input": "*|div {}",
+  "expected": "*|div {\n}\n"
+ },
+ {
+  "input": "\\2a {}",
+  "expected": "\\* {\n}\n"
+ },
+ {
+  "input": "\\2a|div {}",
+  "expected": "\\*|div {\n}\n"
+ },
+ {
+  "input": "\\2d {}",
+  "expected": "\\- {\n}\n"
+ },
+ {
+  "input": "\\2d- {}",
+  "expected": "-- {\n}\n"
+ },
+ {
+  "input": "-\\2d {}",
+  "expected": "-- {\n}\n"
+ },
+ {
+  "input": "\\2d 123 {}",
+  "expected": "\\-123 {\n}\n"
+ },
+ {
+  "input": "#h\\61sh {}",
+  "expected": "#hash {\n}\n"
+ },
+ {
+  "input": "#\\2chash {}",
+  "expected": "#\\,hash {\n}\n"
+ },
+ {
+  "input": "#\\,hash {}",
+  "expected": "#\\,hash {\n}\n"
+ },
+ {
+  "input": "#\\2d {}",
+  "expected": "#\\- {\n}\n"
+ },
+ {
+  "input": "#\\2d- {}",
+  "expected": "#-- {\n}\n"
+ },
+ {
+  "input": "#-\\2d {}",
+  "expected": "#-- {\n}\n"
+ },
+ {
+  "input": "#\\2d 123 {}",
+  "expected": "#\\-123 {\n}\n"
+ },
+ {
+  "input": "#\\61hash {}",
+  "expected": "#ahash {\n}\n"
+ },
+ {
+  "input": "#\\30hash {}",
+  "expected": "#\\30hash {\n}\n"
+ },
+ {
+  "input": "#0\\2chash {}",
+  "expected": "#0\\,hash {\n}\n"
+ },
+ {
+  "input": "#0\\,hash {}",
+  "expected": "#0\\,hash {\n}\n"
+ },
+ {
+  "input": ".cl\\61ss {}",
+  "expected": ".class {\n}\n"
+ },
+ {
+  "input": ".\\2c class {}",
+  "expected": ".\\,class {\n}\n"
+ },
+ {
+  "input": ".\\,class {}",
+  "expected": ".\\,class {\n}\n"
+ },
+ {
+  "input": ":pseudocl\\61ss {}",
+  "expected": ":pseudoclass {\n}\n"
+ },
+ {
+  "input": ":pseudo\\2c class {}",
+  "expected": ":pseudo\\,class {\n}\n"
+ },
+ {
+  "input": ":pseudo\\,class {}",
+  "expected": ":pseudo\\,class {\n}\n"
+ },
+ {
+  "input": ":pseudo(cl\\61ss) {}",
+  "expected": ":pseudo(class) {\n}\n"
+ },
+ {
+  "input": ":pseudo(cl\\2css) {}",
+  "expected": ":pseudo(cl\\,ss) {\n}\n"
+ },
+ {
+  "input": ":pseudo(cl\\,ss) {}",
+  "expected": ":pseudo(cl\\,ss) {\n}\n"
+ },
+ {
+  "input": "[\\61ttr] {}",
+  "expected": "[attr] {\n}\n"
+ },
+ {
+  "input": "[\\2c attr] {}",
+  "expected": "[\\,attr] {\n}\n"
+ },
+ {
+  "input": "[\\,attr] {}",
+  "expected": "[\\,attr] {\n}\n"
+ },
+ {
+  "input": "[attr\\7e=x] {}",
+  "expected": "[attr\\~=x] {\n}\n"
+ },
+ {
+  "input": "[attr\\~=x] {}",
+  "expected": "[attr\\~=x] {\n}\n"
+ },
+ {
+  "input": "[attr=\\2c] {}",
+  "expected": "[attr=\",\"] {\n}\n"
+ },
+ {
+  "input": "[attr=\\,] {}",
+  "expected": "[attr=\",\"] {\n}\n"
+ },
+ {
+  "input": "[attr=\"-\"] {}",
+  "expected": "[attr=\"-\"] {\n}\n"
+ },
+ {
+  "input": "[attr=\"--\"] {}",
+  "expected": "[attr=--] {\n}\n"
+ },
+ {
+  "input": "[attr=\"-a\"] {}",
+  "expected": "[attr=-a] {\n}\n"
+ },
+ {
+  "input": "[\\6es|attr] {}",
+  "expected": "[ns|attr] {\n}\n"
+ },
+ {
+  "input": "[ns|\\61ttr] {}",
+  "expected": "[ns|attr] {\n}\n"
+ },
+ {
+  "input": "[\\2cns|attr] {}",
+  "expected": "[\\,ns|attr] {\n}\n"
+ },
+ {
+  "input": "[ns|\\2c attr] {}",
+  "expected": "[ns|\\,attr] {\n}\n"
+ },
+ {
+  "input": "[*|attr] {}",
+  "expected": "[*|attr] {\n}\n"
+ },
+ {
+  "input": "[\\2a|attr] {}",
+  "expected": "[\\*|attr] {\n}\n"
+ },
+ {
+  "input": "a:after { content: 'a\\\rb' }",
+  "expected": "a:after {\n  content: \"ab\";\n}\n"
+ },
+ {
+  "input": "a:after { content: 'a\\\nb' }",
+  "expected": "a:after {\n  content: \"ab\";\n}\n"
+ },
+ {
+  "input": "a:after { content: 'a\\\fb' }",
+  "expected": "a:after {\n  content: \"ab\";\n}\n"
+ },
+ {
+  "input": "a:after { content: 'a\\\r\nb' }",
+  "expected": "a:after {\n  content: \"ab\";\n}\n"
+ },
+ {
+  "input": "a:after { content: 'a\\62 c' }",
+  "expected": "a:after {\n  content: \"abc\";\n}\n"
+ },
+ {
+  "input": "a:after { content: '\r' }",
+  "expected": "a:after {\n  content: '\n  ' }\n  ;\n}\n"
+ },
+ {
+  "input": "a:after { content: '\n' }",
+  "expected": "a:after {\n  content: '\n  ' }\n  ;\n}\n"
+ },
+ {
+  "input": "a:after { content: '\f' }",
+  "expected": "a:after {\n  content: '\n  ' }\n  ;\n}\n"
+ },
+ {
+  "input": "a:after { content: '\r\n' }",
+  "expected": "a:after {\n  content: '\n  ' }\n  ;\n}\n"
+ },
+ {
+  "input": "a:after { content: '\\1010101' }",
+  "expected": "a:after {\n  content: \"􁀐1\";\n}\n"
+ },
+ {
+  "input": "a:after { content: '\\invalid' }",
+  "expected": "a:after {\n  content: \"invalid\";\n}\n"
+ },
+ {
+  "input": "a { background: url(foo.png) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url('foo.png') }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\" ) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\"\t) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\"\r) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\"\n) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\"\f) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\"\r\n) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url( \"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\t\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\r\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\n\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\f\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\r\n\"foo.png\") }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url( \"foo.png\" ) }",
+  "expected": "a {\n  background: url(foo.png);\n}\n"
+ },
+ {
+  "input": "a { background: url(\"foo.png\" extra-stuff) }",
+  "expected": "a {\n  background: url(\"foo.png\" extra-stuff);\n}\n"
+ },
+ {
+  "input": "a { background: url( \"foo.png\" extra-stuff ) }",
+  "expected": "a {\n  background: url(\"foo.png\" extra-stuff);\n}\n"
+ },
+ {
+  "input": "a { color: #1234 }",
+  "expected": "a {\n  color: #1234;\n}\n"
+ },
+ {
+  "input": "a { color: #123f }",
+  "expected": "a {\n  color: #123f;\n}\n"
+ },
+ {
+  "input": "a { color: #abcd }",
+  "expected": "a {\n  color: #abcd;\n}\n"
+ },
+ {
+  "input": "a { color: #abcf }",
+  "expected": "a {\n  color: #abcf;\n}\n"
+ },
+ {
+  "input": "a { color: #ABCD }",
+  "expected": "a {\n  color: #ABCD;\n}\n"
+ },
+ {
+  "input": "a { color: #ABCF }",
+  "expected": "a {\n  color: #ABCF;\n}\n"
+ },
+ {
+  "input": "a { color: #112233 }",
+  "expected": "a {\n  color: #112233;\n}\n"
+ },
+ {
+  "input": "a { color: #122233 }",
+  "expected": "a {\n  color: #122233;\n}\n"
+ },
+ {
+  "input": "a { color: #112333 }",
+  "expected": "a {\n  color: #112333;\n}\n"
+ },
+ {
+  "input": "a { color: #112234 }",
+  "expected": "a {\n  color: #112234;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbcc }",
+  "expected": "a {\n  color: #aabbcc;\n}\n"
+ },
+ {
+  "input": "a { color: #abbbcc }",
+  "expected": "a {\n  color: #abbbcc;\n}\n"
+ },
+ {
+  "input": "a { color: #aabccc }",
+  "expected": "a {\n  color: #aabccc;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbcd }",
+  "expected": "a {\n  color: #aabbcd;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCC }",
+  "expected": "a {\n  color: #AABBCC;\n}\n"
+ },
+ {
+  "input": "a { color: #ABBBCC }",
+  "expected": "a {\n  color: #ABBBCC;\n}\n"
+ },
+ {
+  "input": "a { color: #AABCCC }",
+  "expected": "a {\n  color: #AABCCC;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCD }",
+  "expected": "a {\n  color: #AABBCD;\n}\n"
+ },
+ {
+  "input": "a { color: #11223344 }",
+  "expected": "a {\n  color: #11223344;\n}\n"
+ },
+ {
+  "input": "a { color: #12223344 }",
+  "expected": "a {\n  color: #12223344;\n}\n"
+ },
+ {
+  "input": "a { color: #11233344 }",
+  "expected": "a {\n  color: #11233344;\n}\n"
+ },
+ {
+  "input": "a { color: #11223444 }",
+  "expected": "a {\n  color: #11223444;\n}\n"
+ },
+ {
+  "input": "a { color: #11223345 }",
+  "expected": "a {\n  color: #11223345;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbccdd }",
+  "expected": "a {\n  color: #aabbccdd;\n}\n"
+ },
+ {
+  "input": "a { color: #abbbccdd }",
+  "expected": "a {\n  color: #abbbccdd;\n}\n"
+ },
+ {
+  "input": "a { color: #aabcccdd }",
+  "expected": "a {\n  color: #aabcccdd;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbcddd }",
+  "expected": "a {\n  color: #aabbcddd;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbccde }",
+  "expected": "a {\n  color: #aabbccde;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCCDD }",
+  "expected": "a {\n  color: #AABBCCDD;\n}\n"
+ },
+ {
+  "input": "a { color: #ABBBCCDD }",
+  "expected": "a {\n  color: #ABBBCCDD;\n}\n"
+ },
+ {
+  "input": "a { color: #AABCCCDD }",
+  "expected": "a {\n  color: #AABCCCDD;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCDDD }",
+  "expected": "a {\n  color: #AABBCDDD;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCCDE }",
+  "expected": "a {\n  color: #AABBCCDE;\n}\n"
+ },
+ {
+  "input": "a { color: #112233ff }",
+  "expected": "a {\n  color: #112233ff;\n}\n"
+ },
+ {
+  "input": "a { color: #122233ff }",
+  "expected": "a {\n  color: #122233ff;\n}\n"
+ },
+ {
+  "input": "a { color: #112333ff }",
+  "expected": "a {\n  color: #112333ff;\n}\n"
+ },
+ {
+  "input": "a { color: #112234ff }",
+  "expected": "a {\n  color: #112234ff;\n}\n"
+ },
+ {
+  "input": "a { color: #112233ef }",
+  "expected": "a {\n  color: #112233ef;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbccff }",
+  "expected": "a {\n  color: #aabbccff;\n}\n"
+ },
+ {
+  "input": "a { color: #abbbccff }",
+  "expected": "a {\n  color: #abbbccff;\n}\n"
+ },
+ {
+  "input": "a { color: #aabcccff }",
+  "expected": "a {\n  color: #aabcccff;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbcdff }",
+  "expected": "a {\n  color: #aabbcdff;\n}\n"
+ },
+ {
+  "input": "a { color: #aabbccef }",
+  "expected": "a {\n  color: #aabbccef;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCCFF }",
+  "expected": "a {\n  color: #AABBCCFF;\n}\n"
+ },
+ {
+  "input": "a { color: #ABBBCCFF }",
+  "expected": "a {\n  color: #ABBBCCFF;\n}\n"
+ },
+ {
+  "input": "a { color: #AABCCCFF }",
+  "expected": "a {\n  color: #AABCCCFF;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCDFF }",
+  "expected": "a {\n  color: #AABBCDFF;\n}\n"
+ },
+ {
+  "input": "a { color: #AABBCCEF }",
+  "expected": "a {\n  color: #AABBCCEF;\n}\n"
+ },
+ {
+  "input": "a { color: color(display-p3 0.5 0.0 0.0%) }",
+  "expected": "a {\n  color: color(display-p3 0.5 0.0 0.0%);\n}\n"
+ },
+ {
+  "input": "a { color: color(display-p3 0.5 0.0 0.0% / 0.5) }",
+  "expected": "a {\n  color: color(display-p3 0.5 0.0 0.0% / 0.5);\n}\n"
+ },
+ {
+  "input": "a { color: #f00 }",
+  "expected": "a {\n  color: #f00;\n}\n"
+ },
+ {
+  "input": "a { color: #f00f }",
+  "expected": "a {\n  color: #f00f;\n}\n"
+ },
+ {
+  "input": "a { color: #ff0000 }",
+  "expected": "a {\n  color: #ff0000;\n}\n"
+ },
+ {
+  "input": "a { color: #ff0000ff }",
+  "expected": "a {\n  color: #ff0000ff;\n}\n"
+ },
+ {
+  "input": "a { color: white }",
+  "expected": "a {\n  color: white;\n}\n"
+ },
+ {
+  "input": "a { color: tUrQuOiSe }",
+  "expected": "a {\n  color: tUrQuOiSe;\n}\n"
+ },
+ {
+  "input": "a { background: #11223344 }",
+  "expected": "a {\n  background: #11223344;\n}\n"
+ },
+ {
+  "input": "a { background: border-box #11223344 }",
+  "expected": "a {\n  background: border-box #11223344;\n}\n"
+ },
+ {
+  "input": ".decl {}",
+  "expected": ".decl {\n}\n"
+ },
+ {
+  "input": ".decl { a: b }",
+  "expected": ".decl {\n  a: b;\n}\n"
+ },
+ {
+  "input": ".decl { a: b; }",
+  "expected": ".decl {\n  a: b;\n}\n"
+ },
+ {
+  "input": ".decl { a: b; c: d }",
+  "expected": ".decl {\n  a: b;\n  c: d;\n}\n"
+ },
+ {
+  "input": ".decl { a: b; c: d; }",
+  "expected": ".decl {\n  a: b;\n  c: d;\n}\n"
+ },
+ {
+  "input": ".decl { a { b: c; } }",
+  "expected": ".decl {\n  a {\n    b: c;\n  }\n}\n"
+ },
+ {
+  "input": ".decl { & a { b: c; } }",
+  "expected": ".decl {\n  & a {\n    b: c;\n  }\n}\n"
+ },
+ {
+  "input": ".selector { (;property: value;); }",
+  "expected": ".selector {\n  (;property: value;);\n}\n"
+ },
+ {
+  "input": ".selector { [;property: value;]; }",
+  "expected": ".selector {\n  [;property: value;];\n}\n"
+ },
+ {
+  "input": ".selector, {}",
+  "expected": ".selector, {\n}\n"
+ },
+ {
+  "input": ".selector\\ {}",
+  "expected": ".selector\\  {\n}\n"
+ },
+ {
+  "input": ".selector { property: value\\9; }",
+  "expected": ".selector {\n  property: value\\\t;\n}\n"
+ },
+ {
+  "input": "@media \\0screen\\,screen\\9 {}",
+  "expected": "@media �screen\\,screen\\\t {\n}\n"
+ },
+ {
+  "input": "a{}",
+  "expected": "a {\n}\n"
+ },
+ {
+  "input": "a {}",
+  "expected": "a {\n}\n"
+ },
+ {
+  "input": "a b {}",
+  "expected": "a b {\n}\n"
+ },
+ {
+  "input": "a/**/b {}",
+  "expected": "ab {\n}\n"
+ },
+ {
+  "input": "a/**/.b {}",
+  "expected": "a.b {\n}\n"
+ },
+ {
+  "input": "a/**/:b {}",
+  "expected": "a:b {\n}\n"
+ },
+ {
+  "input": "a/**/[b] {}",
+  "expected": "a[b] {\n}\n"
+ },
+ {
+  "input": "a>/**/b {}",
+  "expected": "a > b {\n}\n"
+ },
+ {
+  "input": "a+/**/b {}",
+  "expected": "a + b {\n}\n"
+ },
+ {
+  "input": "a~/**/b {}",
+  "expected": "a ~ b {\n}\n"
+ },
+ {
+  "input": "[b]{}",
+  "expected": "[b] {\n}\n"
+ },
+ {
+  "input": "[b] {}",
+  "expected": "[b] {\n}\n"
+ },
+ {
+  "input": "a[b] {}",
+  "expected": "a[b] {\n}\n"
+ },
+ {
+  "input": "a [b] {}",
+  "expected": "a [b] {\n}\n"
+ },
+ {
+  "input": "[] {}",
+  "expected": "[] {\n}\n"
+ },
+ {
+  "input": "[b {}",
+  "expected": "[b] {\n}\n"
+ },
+ {
+  "input": "[b]] {}",
+  "expected": "[b]] {\n}\n"
+ },
+ {
+  "input": "a[b {}",
+  "expected": "a[b] {\n}\n"
+ },
+ {
+  "input": "a[b]] {}",
+  "expected": "a[b]] {\n}\n"
+ },
+ {
+  "input": "[b]a {}",
+  "expected": "[b]a {\n}\n"
+ },
+ {
+  "input": "[|b]{}",
+  "expected": "[b] {\n}\n"
+ },
+ {
+  "input": "[*|b]{}",
+  "expected": "[*|b] {\n}\n"
+ },
+ {
+  "input": "[a|b]{}",
+  "expected": "[a|b] {\n}\n"
+ },
+ {
+  "input": "[a|b|=\"c\"]{}",
+  "expected": "[a|b|=c] {\n}\n"
+ },
+ {
+  "input": "[a|b |= \"c\"]{}",
+  "expected": "[a|b|=c] {\n}\n"
+ },
+ {
+  "input": "[a||b] {}",
+  "expected": "[a||b] {\n}\n"
+ },
+ {
+  "input": "[* | b] {}",
+  "expected": "[* | b] {\n}\n"
+ },
+ {
+  "input": "[a | b] {}",
+  "expected": "[a | b] {\n}\n"
+ },
+ {
+  "input": "[b=\"c\"] {}",
+  "expected": "[b=c] {\n}\n"
+ },
+ {
+  "input": "[b=\"c d\"] {}",
+  "expected": "[b=\"c d\"] {\n}\n"
+ },
+ {
+  "input": "[b=\"0c\"] {}",
+  "expected": "[b=\"0c\"] {\n}\n"
+ },
+ {
+  "input": "[b~=\"c\"] {}",
+  "expected": "[b~=c] {\n}\n"
+ },
+ {
+  "input": "[b^=\"c\"] {}",
+  "expected": "[b^=c] {\n}\n"
+ },
+ {
+  "input": "[b$=\"c\"] {}",
+  "expected": "[b$=c] {\n}\n"
+ },
+ {
+  "input": "[b*=\"c\"] {}",
+  "expected": "[b*=c] {\n}\n"
+ },
+ {
+  "input": "[b|=\"c\"] {}",
+  "expected": "[b|=c] {\n}\n"
+ },
+ {
+  "input": "[b?=\"c\"] {}",
+  "expected": "[b?=\"c\"] {\n}\n"
+ },
+ {
+  "input": "[b = \"c\"] {}",
+  "expected": "[b=c] {\n}\n"
+ },
+ {
+  "input": "[b ~= \"c\"] {}",
+  "expected": "[b~=c] {\n}\n"
+ },
+ {
+  "input": "[b ^= \"c\"] {}",
+  "expected": "[b^=c] {\n}\n"
+ },
+ {
+  "input": "[b $= \"c\"] {}",
+  "expected": "[b$=c] {\n}\n"
+ },
+ {
+  "input": "[b *= \"c\"] {}",
+  "expected": "[b*=c] {\n}\n"
+ },
+ {
+  "input": "[b |= \"c\"] {}",
+  "expected": "[b|=c] {\n}\n"
+ },
+ {
+  "input": "[b ?= \"c\"] {}",
+  "expected": "[b ?= \"c\"] {\n}\n"
+ },
+ {
+  "input": "[b = \"c\" i] {}",
+  "expected": "[b=c i] {\n}\n"
+ },
+ {
+  "input": "[b = \"c\" I] {}",
+  "expected": "[b=c I] {\n}\n"
+ },
+ {
+  "input": "[b = \"c\" s] {}",
+  "expected": "[b=c s] {\n}\n"
+ },
+ {
+  "input": "[b = \"c\" S] {}",
+  "expected": "[b=c S] {\n}\n"
+ },
+ {
+  "input": "[b i] {}",
+  "expected": "[b i] {\n}\n"
+ },
+ {
+  "input": "[b I] {}",
+  "expected": "[b I] {\n}\n"
+ },
+ {
+  "input": "[b s] {}",
+  "expected": "[b s] {\n}\n"
+ },
+ {
+  "input": "[b S] {}",
+  "expected": "[b S] {\n}\n"
+ },
+ {
+  "input": "|b {}",
+  "expected": "|b {\n}\n"
+ },
+ {
+  "input": "|* {}",
+  "expected": "|* {\n}\n"
+ },
+ {
+  "input": "a|b {}",
+  "expected": "a|b {\n}\n"
+ },
+ {
+  "input": "a|* {}",
+  "expected": "a|* {\n}\n"
+ },
+ {
+  "input": "*|b {}",
+  "expected": "*|b {\n}\n"
+ },
+ {
+  "input": "*|* {}",
+  "expected": "*|* {\n}\n"
+ },
+ {
+  "input": "a||b {}",
+  "expected": "a||b {\n}\n"
+ },
+ {
+  "input": "a+b {}",
+  "expected": "a + b {\n}\n"
+ },
+ {
+  "input": "a>b {}",
+  "expected": "a > b {\n}\n"
+ },
+ {
+  "input": "a~b {}",
+  "expected": "a ~ b {\n}\n"
+ },
+ {
+  "input": "a + b {}",
+  "expected": "a + b {\n}\n"
+ },
+ {
+  "input": "a > b {}",
+  "expected": "a > b {\n}\n"
+ },
+ {
+  "input": "a ~ b {}",
+  "expected": "a ~ b {\n}\n"
+ },
+ {
+  "input": "::b {}",
+  "expected": "::b {\n}\n"
+ },
+ {
+  "input": "*::b {}",
+  "expected": "*::b {\n}\n"
+ },
+ {
+  "input": "a::b {}",
+  "expected": "a::b {\n}\n"
+ },
+ {
+  "input": "::b(c) {}",
+  "expected": "::b(c) {\n}\n"
+ },
+ {
+  "input": "*::b(c) {}",
+  "expected": "*::b(c) {\n}\n"
+ },
+ {
+  "input": "a::b(c) {}",
+  "expected": "a::b(c) {\n}\n"
+ },
+ {
+  "input": "a:b:c {}",
+  "expected": "a:b:c {\n}\n"
+ },
+ {
+  "input": "a:b(:c) {}",
+  "expected": "a:b(:c) {\n}\n"
+ },
+ {
+  "input": "a: b {}",
+  "expected": "a: b {\n}\n"
+ },
+ {
+  "input": ":is(a)b {}",
+  "expected": ":is(a)b {\n}\n"
+ },
+ {
+  "input": "a:b( c ) {}",
+  "expected": "a:b(c) {\n}\n"
+ },
+ {
+  "input": "a:b( c , d ) {}",
+  "expected": "a:b(c, d) {\n}\n"
+ },
+ {
+  "input": "a:is( c ) {}",
+  "expected": "a:is(c) {\n}\n"
+ },
+ {
+  "input": "a:is( c , d ) {}",
+  "expected": "a:is(c, d) {\n}\n"
+ },
+ {
+  "input": ":is() {}",
+  "expected": ":is() {\n}\n"
+ },
+ {
+  "input": ":where() {}",
+  "expected": ":where() {\n}\n"
+ },
+ {
+  "input": ":not(:is()) {}",
+  "expected": ":not(:is()) {\n}\n"
+ },
+ {
+  "input": ":not(:where()) {}",
+  "expected": ":not(:where()) {\n}\n"
+ },
+ {
+  "input": ":not() {}",
+  "expected": ":not() {\n}\n"
+ },
+ {
+  "input": ":x(",
+  "expected": ":x() {\n}\n"
+ },
+ {
+  "input": ":x( {}",
+  "expected": ":x({}) {\n}\n"
+ },
+ {
+  "input": ":x(, :y() {}",
+  "expected": ":x(, :y() {}) {\n}\n"
+ },
+ {
+  "input": "#id {}",
+  "expected": "#id {\n}\n"
+ },
+ {
+  "input": "#--0 {}",
+  "expected": "#--0 {\n}\n"
+ },
+ {
+  "input": "#\\-0 {}",
+  "expected": "#\\-0 {\n}\n"
+ },
+ {
+  "input": "#\\30 {}",
+  "expected": "#\\30  {\n}\n"
+ },
+ {
+  "input": "div#id {}",
+  "expected": "div#id {\n}\n"
+ },
+ {
+  "input": "div#--0 {}",
+  "expected": "div#--0 {\n}\n"
+ },
+ {
+  "input": "div#\\-0 {}",
+  "expected": "div#\\-0 {\n}\n"
+ },
+ {
+  "input": "div#\\30 {}",
+  "expected": "div#\\30  {\n}\n"
+ },
+ {
+  "input": "#0 {}",
+  "expected": "#0 {\n}\n"
+ },
+ {
+  "input": "#-0 {}",
+  "expected": "#-0 {\n}\n"
+ },
+ {
+  "input": "div#0 {}",
+  "expected": "div#0 {\n}\n"
+ },
+ {
+  "input": "div#-0 {}",
+  "expected": "div#-0 {\n}\n"
+ },
+ {
+  "input": "div::before::after::selection::first-line::first-letter {color:red}",
+  "expected": "div::before::after::selection::first-line::first-letter {\n  color: red;\n}\n"
+ },
+ {
+  "input": "_:-ms-lang(x) {}",
+  "expected": "_:-ms-lang(x) {\n}\n"
+ },
+ {
+  "input": "_:\\ms-lang(x) {}",
+  "expected": "_:ms-lang(x) {\n}\n"
+ },
+ {
+  "input": ":local(a, b) {}",
+  "expected": ":local(a, b) {\n}\n"
+ },
+ {
+  "input": ":global(a, b) {}",
+  "expected": ":global(a, b) {\n}\n"
+ },
+ {
+  "input": "& {}",
+  "expected": "& {\n}\n"
+ },
+ {
+  "input": "& b {}",
+  "expected": "& b {\n}\n"
+ },
+ {
+  "input": "&:b {}",
+  "expected": "&:b {\n}\n"
+ },
+ {
+  "input": "&* {}",
+  "expected": "&* {\n}\n"
+ },
+ {
+  "input": "&|b {}",
+  "expected": "&|b {\n}\n"
+ },
+ {
+  "input": "&*|b {}",
+  "expected": "&*|b {\n}\n"
+ },
+ {
+  "input": "&a|b {}",
+  "expected": "&a|b {\n}\n"
+ },
+ {
+  "input": "&[a] {}",
+  "expected": "&[a] {\n}\n"
+ },
+ {
+  "input": "a { & {} }",
+  "expected": "a {\n  & {\n  }\n}\n"
+ },
+ {
+  "input": "a { & b {} }",
+  "expected": "a {\n  & b {\n  }\n}\n"
+ },
+ {
+  "input": "a { &:b {} }",
+  "expected": "a {\n  &:b {\n  }\n}\n"
+ },
+ {
+  "input": "a { &* {} }",
+  "expected": "a {\n  &* {\n  }\n}\n"
+ },
+ {
+  "input": "a { &|b {} }",
+  "expected": "a {\n  &|b {\n  }\n}\n"
+ },
+ {
+  "input": "a { &*|b {} }",
+  "expected": "a {\n  &*|b {\n  }\n}\n"
+ },
+ {
+  "input": "a { &a|b {} }",
+  "expected": "a {\n  &a|b {\n  }\n}\n"
+ },
+ {
+  "input": "a { &[b] {} }",
+  "expected": "a {\n  &[b] {\n  }\n}\n"
+ },
+ {
+  "input": "a { && {} }",
+  "expected": "a {\n  && {\n  }\n}\n"
+ },
+ {
+  "input": "a { & + & {} }",
+  "expected": "a {\n  & + & {\n  }\n}\n"
+ },
+ {
+  "input": "a { & > & {} }",
+  "expected": "a {\n  & > & {\n  }\n}\n"
+ },
+ {
+  "input": "a { & ~ & {} }",
+  "expected": "a {\n  & ~ & {\n  }\n}\n"
+ },
+ {
+  "input": "a { & + c& {} }",
+  "expected": "a {\n  & + c& {\n  }\n}\n"
+ },
+ {
+  "input": "a { .b& + & {} }",
+  "expected": "a {\n  &.b + & {\n  }\n}\n"
+ },
+ {
+  "input": "a { .b& + c& {} }",
+  "expected": "a {\n  &.b + c& {\n  }\n}\n"
+ },
+ {
+  "input": "a { & + & > & ~ & {} }",
+  "expected": "a {\n  & + & > & ~ & {\n  }\n}\n"
+ },
+ {
+  "input": "a { .b {} }",
+  "expected": "a {\n  .b {\n  }\n}\n"
+ },
+ {
+  "input": "a { #b {} }",
+  "expected": "a {\n  #b {\n  }\n}\n"
+ },
+ {
+  "input": "a { :b {} }",
+  "expected": "a {\n  :b {\n  }\n}\n"
+ },
+ {
+  "input": "a { [b] {} }",
+  "expected": "a {\n  [b] {\n  }\n}\n"
+ },
+ {
+  "input": "a { * {} }",
+  "expected": "a {\n  * {\n  }\n}\n"
+ },
+ {
+  "input": "a { |b {} }",
+  "expected": "a {\n  |b {\n  }\n}\n"
+ },
+ {
+  "input": "a { >b {} }",
+  "expected": "a {\n  > b {\n  }\n}\n"
+ },
+ {
+  "input": "a { +b {} }",
+  "expected": "a {\n  + b {\n  }\n}\n"
+ },
+ {
+  "input": "a { ~b {} }",
+  "expected": "a {\n  ~ b {\n  }\n}\n"
+ },
+ {
+  "input": "a { b {} }",
+  "expected": "a {\n  b {\n  }\n}\n"
+ },
+ {
+  "input": "a { b() {} }",
+  "expected": "a {\n  b() {\n  }\n}\n"
+ },
+ {
+  "input": "a { & b, c {} }",
+  "expected": "a {\n  & b,\n  c {\n  }\n}\n"
+ },
+ {
+  "input": "a { & b, & c {} }",
+  "expected": "a {\n  & b,\n  & c {\n  }\n}\n"
+ },
+ {
+  "input": "& b, c {}",
+  "expected": "& b,\nc {\n}\n"
+ },
+ {
+  "input": "& b, & c {}",
+  "expected": "& b,\n& c {\n}\n"
+ },
+ {
+  "input": "b & {}",
+  "expected": "b & {\n}\n"
+ },
+ {
+  "input": "b &, c {}",
+  "expected": "b &,\nc {\n}\n"
+ },
+ {
+  "input": "a { .b & { color: red } }",
+  "expected": "a {\n  .b & {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { .b& { color: red } }",
+  "expected": "a {\n  &.b {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { .b&[c] { color: red } }",
+  "expected": "a {\n  &.b[c] {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { &[c] { color: red } }",
+  "expected": "a {\n  &[c] {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { [c]& { color: red } }",
+  "expected": "a {\n  &[c] {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { @media screen { color: red } }",
+  "expected": "a {\n  @media screen {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { @media screen { .b { color: green } color: red } }",
+  "expected": "a {\n  @media screen {\n    .b {\n      color: green;\n    }\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { @media screen { color: red; .b { color: green } } }",
+  "expected": "a {\n  @media screen {\n    color: red;\n    .b {\n      color: green;\n    }\n  }\n}\n"
+ },
+ {
+  "input": "html { @layer base { block-size: 100%; @layer support { & body { min-block-size: 100%; } } } }",
+  "expected": "html {\n  @layer base {\n    block-size: 100%;\n    @layer support {\n      & body {\n        min-block-size: 100%;\n      }\n    }\n  }\n}\n"
+ },
+ {
+  "input": ".card { aspect-ratio: 3/4; @scope (&) { :scope { border: 1px solid white } } }",
+  "expected": ".card {\n  aspect-ratio: 3/4;\n  @scope (&) {\n    :scope {\n      border: 1px solid white;\n    }\n  }\n}\n"
+ },
+ {
+  "input": ".card { &__header { color: red } }",
+  "expected": ".card {\n  &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": ".card { .nav &__header { color: red } }",
+  "expected": ".card {\n  .nav &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": ".card { .nav, &__header { color: red } }",
+  "expected": ".card {\n  .nav, &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media screen { a { x: y } x: y; b { x: y } }",
+  "expected": "@media screen {\n  a {\n    x: y;\n  }\n  x: y;\n  b {\n    x: y;\n  }\n}\n"
+ },
+ {
+  "input": ":root { @media screen { a { x: y } x: y; b { x: y } } }",
+  "expected": ":root {\n  @media screen {\n    a {\n      x: y;\n    }\n    x: y;\n    b {\n      x: y;\n    }\n  }\n}\n"
+ },
+ {
+  "input": "div { --foo:hover{color:red}zoom:2; }",
+  "expected": "div {\n  --foo:hover{color:red}zoom:2;\n}\n"
+ },
+ {
+  "input": "div { --foo:hover { color: red } zoom: 2; }",
+  "expected": "div {\n  --foo:hover { color: red } zoom: 2;\n}\n"
+ },
+ {
+  "input": "div { --foo : hover { color : red } zoom : 2 ; }",
+  "expected": "div {\n  --foo: hover { color : red } zoom : 2 ;\n}\n"
+ },
+ {
+  "input": "div { --foo + hover { color : red } zoom : 2 ; }",
+  "expected": "div {\n  --foo + hover {\n    color: red;\n  }\n  zoom: 2;\n}\n"
+ },
+ {
+  "input": "$bad: rule;",
+  "expected": "$bad: rule; {\n}\n"
+ },
+ {
+  "input": "$bad: rule; div { color: red }",
+  "expected": "$bad: rule; div {\n  color: red;\n}\n"
+ },
+ {
+  "input": "$bad { color: red }",
+  "expected": "$bad {\n  color: red;\n}\n"
+ },
+ {
+  "input": "a { div.major { color: blue } color: red }",
+  "expected": "a {\n  div.major {\n    color: blue;\n  }\n  color: red;\n}\n"
+ },
+ {
+  "input": "a { div:hover { color: blue } color: red }",
+  "expected": "a {\n  div:hover {\n    color: blue;\n  }\n  color: red;\n}\n"
+ },
+ {
+  "input": "a { div:hover { color: blue }; color: red }",
+  "expected": "a {\n  div:hover {\n    color: blue;\n  }\n  color: red;\n}\n"
+ },
+ {
+  "input": "a { div:hover { color: blue } ; color: red }",
+  "expected": "a {\n  div:hover {\n    color: blue;\n  }\n  color: red;\n}\n"
+ },
+ {
+  "input": "! { x: y; }",
+  "expected": "! {\n  x: y;\n}\n"
+ },
+ {
+  "input": "! { x: {} }",
+  "expected": "! {\n  x: {\n  }\n}\n"
+ },
+ {
+  "input": "a { *width: 100%; height: 1px }",
+  "expected": "a {\n  *width: 100%;\n  height: 1px;\n}\n"
+ },
+ {
+  "input": "a { garbage; height: 1px }",
+  "expected": "a {\n  garbage;\n  height: 1px;\n}\n"
+ },
+ {
+  "input": "a { !; height: 1px }",
+  "expected": "a {\n  !;\n  height: 1px;\n}\n"
+ },
+ {
+  "input": "@unknown",
+  "expected": "@unknown;\n"
+ },
+ {
+  "input": "@unknown;",
+  "expected": "@unknown;\n"
+ },
+ {
+  "input": "@unknown{}",
+  "expected": "@unknown {}\n"
+ },
+ {
+  "input": "@unknown x;",
+  "expected": "@unknown x;\n"
+ },
+ {
+  "input": "@unknown{\na: b;\nc: d;\n}",
+  "expected": "@unknown { a: b; c: d; }\n"
+ },
+ {
+  "input": "@",
+  "expected": "@ {\n}\n"
+ },
+ {
+  "input": "@;",
+  "expected": "@; {\n}\n"
+ },
+ {
+  "input": "@{}",
+  "expected": "@ {\n}\n"
+ },
+ {
+  "input": "@viewport { width: 100vw }",
+  "expected": "@viewport {\n  width: 100vw;\n}\n"
+ },
+ {
+  "input": "@-ms-viewport { width: 100vw }",
+  "expected": "@-ms-viewport {\n  width: 100vw;\n}\n"
+ },
+ {
+  "input": "@document url(\"https://www.example.com/\") { h1 { color: green } }",
+  "expected": "@document url(https://www.example.com/) {\n  h1 {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "input": "@-moz-document url-prefix() { h1 { color: green } }",
+  "expected": "@-moz-document url-prefix() {\n  h1 {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "input": "@media foo { bar }",
+  "expected": "@media foo {\n  bar {\n  }\n}\n"
+ },
+ {
+  "input": "@media foo { bar {}",
+  "expected": "@media foo {\n  bar {\n  }\n}\n"
+ },
+ {
+  "input": "@media foo {",
+  "expected": "@media foo {\n}\n"
+ },
+ {
+  "input": "@media foo",
+  "expected": "@media foo {\n}\n"
+ },
+ {
+  "input": "@media",
+  "expected": "@media {\n}\n"
+ },
+ {
+  "input": "@charset \"UTF-8\";",
+  "expected": "@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@charset 'UTF-8';",
+  "expected": "@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@charset \"utf-8\";",
+  "expected": "@charset \"utf-8\";\n"
+ },
+ {
+  "input": "@charset \"Utf-8\";",
+  "expected": "@charset \"Utf-8\";\n"
+ },
+ {
+  "input": "@charset \"US-ASCII\";",
+  "expected": "@charset \"US-ASCII\";\n"
+ },
+ {
+  "input": "@charset;",
+  "expected": "@charset;\n"
+ },
+ {
+  "input": "@charset ;",
+  "expected": "@charset;\n"
+ },
+ {
+  "input": "@charset\"UTF-8\";",
+  "expected": "@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@charset \"UTF-8\"",
+  "expected": "@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@charset url(UTF-8);",
+  "expected": "@charset url(UTF-8);\n"
+ },
+ {
+  "input": "@charset url(\"UTF-8\");",
+  "expected": "@charset url(UTF-8);\n"
+ },
+ {
+  "input": "@charset \"UTF-8\" ",
+  "expected": "@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@charset \"UTF-8\"{}",
+  "expected": "@charset \"UTF-8\";\n {\n}\n"
+ },
+ {
+  "input": "@import\"foo.css\";",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import \"foo.css\";",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import \"foo.css\" ;",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url();",
+  "expected": "@import \"\";\n"
+ },
+ {
+  "input": "@import url(foo.css);",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url(foo.css) ;",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url( foo.css );",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url(\"foo.css\");",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url(\"foo.css\") ;",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url( \"foo.css\" );",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url(\"foo.css\") print;",
+  "expected": "@import \"foo.css\" print;\n"
+ },
+ {
+  "input": "@import url(\"foo.css\") screen and (orientation:landscape);",
+  "expected": "@import \"foo.css\" screen and (orientation: landscape);\n"
+ },
+ {
+  "input": "@import;",
+  "expected": "@import;\n"
+ },
+ {
+  "input": "@import ;",
+  "expected": "@import;\n"
+ },
+ {
+  "input": "@import \"foo.css\"",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import url(\"foo.css\" extra-stuff);",
+  "expected": "@import url(\"foo.css\" extra-stuff);\n"
+ },
+ {
+  "input": "@import url(\"foo.css\";",
+  "expected": "@import url(\"foo.css\";);\n"
+ },
+ {
+  "input": "@import noturl(\"foo.css\");",
+  "expected": "@import noturl(\"foo.css\");\n"
+ },
+ {
+  "input": "@import url(foo.css",
+  "expected": "@import \"foo.css\";\n"
+ },
+ {
+  "input": "@import \"foo.css\" {}",
+  "expected": "@import \"foo.css\" {}\n"
+ },
+ {
+  "input": "@import \"foo\"\na { color: red }\nb { color: blue }",
+  "expected": "@import \"foo\" a { color: red }\nb {\n  color: blue;\n}\n"
+ },
+ {
+  "input": "a { @import \"foo.css\" }",
+  "expected": "a {\n  @import \"foo.css\";\n}\n"
+ },
+ {
+  "input": "@import \"foo.css\" (1px<=width<=2px);",
+  "expected": "@import \"foo.css\" (1px <= width <= 2px);\n"
+ },
+ {
+  "input": "/*!*/@import \"x\";",
+  "expected": "/*!*/\n@import \"x\";\n"
+ },
+ {
+  "input": "/*!*/@charset \"UTF-8\";",
+  "expected": "/*!*/\n@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "/*!*/ @import \"x\";",
+  "expected": "/*!*/\n@import \"x\";\n"
+ },
+ {
+  "input": "/*!*/ @charset \"UTF-8\";",
+  "expected": "/*!*/\n@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "/*!*/ @charset \"UTF-8\"; @import \"x\";",
+  "expected": "/*!*/\n@charset \"UTF-8\";\n@import \"x\";\n"
+ },
+ {
+  "input": "/*!*/ @import \"x\"; @charset \"UTF-8\";",
+  "expected": "/*!*/\n@import \"x\";\n@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "@import \"x\";/*!*/",
+  "expected": "@import \"x\";\n/*!*/\n"
+ },
+ {
+  "input": "@charset \"UTF-8\";/*!*/",
+  "expected": "@charset \"UTF-8\";\n/*!*/\n"
+ },
+ {
+  "input": "@import \"x\"; /*!*/",
+  "expected": "@import \"x\";\n/*!*/\n"
+ },
+ {
+  "input": "@charset \"UTF-8\"; /*!*/",
+  "expected": "@charset \"UTF-8\";\n/*!*/\n"
+ },
+ {
+  "input": "/*! before */ a { --b: var(--c, /*!*/ /*!*/); } /*! after */\n",
+  "expected": "/*! before */\na {\n  --b: var(--c, );\n}\n/*! after */\n"
+ },
+ {
+  "input": "@keyframes {}",
+  "expected": "@keyframes {}\n"
+ },
+ {
+  "input": "@keyframes name{}",
+  "expected": "@keyframes name {\n}\n"
+ },
+ {
+  "input": "@keyframes name {}",
+  "expected": "@keyframes name {\n}\n"
+ },
+ {
+  "input": "@keyframes name{0%,50%{color:red}25%,75%{color:blue}}",
+  "expected": "@keyframes name {\n  0%, 50% {\n    color: red;\n  }\n  25%, 75% {\n    color: blue;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name { 0%, 50% { color: red } 25%, 75% { color: blue } }",
+  "expected": "@keyframes name {\n  0%, 50% {\n    color: red;\n  }\n  25%, 75% {\n    color: blue;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name{from{color:red}to{color:blue}}",
+  "expected": "@keyframes name {\n  from {\n    color: red;\n  }\n  to {\n    color: blue;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name { from { color: red } to { color: blue } }",
+  "expected": "@keyframes name {\n  from {\n    color: red;\n  }\n  to {\n    color: blue;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes 'name' {}",
+  "expected": "@keyframes name {\n}\n"
+ },
+ {
+  "input": "@keyframes 'name 2' {}",
+  "expected": "@keyframes name\\ 2 {\n}\n"
+ },
+ {
+  "input": "@keyframes 'none' {}",
+  "expected": "@keyframes \"none\" {}\n"
+ },
+ {
+  "input": "@keyframes 'None' {}",
+  "expected": "@keyframes \"None\" {}\n"
+ },
+ {
+  "input": "@keyframes 'unset' {}",
+  "expected": "@keyframes \"unset\" {}\n"
+ },
+ {
+  "input": "@keyframes 'revert' {}",
+  "expected": "@keyframes \"revert\" {}\n"
+ },
+ {
+  "input": "@keyframes None {}",
+  "expected": "@keyframes None {}\n"
+ },
+ {
+  "input": "@keyframes REVERT {}",
+  "expected": "@keyframes REVERT {}\n"
+ },
+ {
+  "input": "@keyframes name { from { color: red } }",
+  "expected": "@keyframes name {\n  from {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name { 100% { color: red } }",
+  "expected": "@keyframes name {\n  100% {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@-webkit-keyframes name {}",
+  "expected": "@-webkit-keyframes name {\n}\n"
+ },
+ {
+  "input": "@-moz-keyframes name {}",
+  "expected": "@-moz-keyframes name {\n}\n"
+ },
+ {
+  "input": "@-ms-keyframes name {}",
+  "expected": "@-ms-keyframes name {\n}\n"
+ },
+ {
+  "input": "@-o-keyframes name {}",
+  "expected": "@-o-keyframes name {\n}\n"
+ },
+ {
+  "input": "@keyframes name { 0% 100% {} }",
+  "expected": "@keyframes name { 0% 100% {} }\n"
+ },
+ {
+  "input": "@keyframes name { {} 0% {} }",
+  "expected": "@keyframes name { {} 0% {} }\n"
+ },
+ {
+  "input": "@keyframes name { 100 {} }",
+  "expected": "@keyframes name { 100 {} }\n"
+ },
+ {
+  "input": "@keyframes name { into {} }",
+  "expected": "@keyframes name {\n  into {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name { 1,2 {} }",
+  "expected": "@keyframes name { 1, 2 {} }\n"
+ },
+ {
+  "input": "@keyframes name { 1, 2 {} }",
+  "expected": "@keyframes name { 1, 2 {} }\n"
+ },
+ {
+  "input": "@keyframes name { 1 ,2 {} }",
+  "expected": "@keyframes name { 1, 2 {} }\n"
+ },
+ {
+  "input": "@keyframes name { 1%, {} }",
+  "expected": "@keyframes name { 1%, {} }\n"
+ },
+ {
+  "input": "@keyframes name { 1%, x {} }",
+  "expected": "@keyframes name {\n  1%, x {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes name { 1%, ! {} }",
+  "expected": "@keyframes name { 1%, ! {} }\n"
+ },
+ {
+  "input": "@keyframes name { .x {} }",
+  "expected": "@keyframes name { .x {} }\n"
+ },
+ {
+  "input": "@keyframes name { {} }",
+  "expected": "@keyframes name { {} }\n"
+ },
+ {
+  "input": "@keyframes name { 1% }",
+  "expected": "@keyframes name { 1% }\n"
+ },
+ {
+  "input": "@keyframes name { 1%",
+  "expected": "@keyframes name { 1% }\n"
+ },
+ {
+  "input": "@keyframes name { 1%,,2% {} }",
+  "expected": "@keyframes name { 1%,, 2% {} }\n"
+ },
+ {
+  "input": "@keyframes name {",
+  "expected": "@keyframes name {}\n"
+ },
+ {
+  "input": "@keyframes x { 1%, {} } @keyframes z { 1% {} }",
+  "expected": "@keyframes x { 1%, {} }\n@keyframes z {\n  1% {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes x { .y {} } @keyframes z { 1% {} }",
+  "expected": "@keyframes x { .y {} }\n@keyframes z {\n  1% {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes x { x {} } @keyframes z { 1% {} }",
+  "expected": "@keyframes x {\n  x {\n  }\n}\n@keyframes z {\n  1% {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes x { {} } @keyframes z { 1% {} }",
+  "expected": "@keyframes x { {} }\n@keyframes z {\n  1% {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes x { 1% {}",
+  "expected": "@keyframes x { 1% {} }\n"
+ },
+ {
+  "input": "@keyframes x { 1% {",
+  "expected": "@keyframes x { 1% {} }\n"
+ },
+ {
+  "input": "@keyframes x { 1%",
+  "expected": "@keyframes x { 1% }\n"
+ },
+ {
+  "input": "@keyframes x {",
+  "expected": "@keyframes x {}\n"
+ },
+ {
+  "input": "div { animation-name: 'name' }",
+  "expected": "div {\n  animation-name: name;\n}\n"
+ },
+ {
+  "input": "div { animation-name: 'name 2' }",
+  "expected": "div {\n  animation-name: name\\ 2;\n}\n"
+ },
+ {
+  "input": "div { animation-name: 'none' }",
+  "expected": "div {\n  animation-name: \"none\";\n}\n"
+ },
+ {
+  "input": "div { animation-name: 'None' }",
+  "expected": "div {\n  animation-name: \"None\";\n}\n"
+ },
+ {
+  "input": "div { animation-name: 'unset' }",
+  "expected": "div {\n  animation-name: \"unset\";\n}\n"
+ },
+ {
+  "input": "div { animation-name: 'revert' }",
+  "expected": "div {\n  animation-name: \"revert\";\n}\n"
+ },
+ {
+  "input": "div { animation-name: none }",
+  "expected": "div {\n  animation-name: none;\n}\n"
+ },
+ {
+  "input": "div { animation-name: unset }",
+  "expected": "div {\n  animation-name: unset;\n}\n"
+ },
+ {
+  "input": "div { animation: 2s linear 'name 2', 3s infinite 'name 3' }",
+  "expected": "div {\n  animation: 2s linear name\\ 2, 3s infinite name\\ 3;\n}\n"
+ },
+ {
+  "input": "a {} b {} c {} @charset \"UTF-8\";",
+  "expected": "a {\n}\nb {\n}\nc {\n}\n@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "a {} b {} c {} @import \"foo\";",
+  "expected": "a {\n}\nb {\n}\nc {\n}\n@import \"foo\";\n"
+ },
+ {
+  "input": "@layer a, b;",
+  "expected": "@layer a, b;\n"
+ },
+ {
+  "input": "@layer a {}",
+  "expected": "@layer a {\n}\n"
+ },
+ {
+  "input": "@layer {}",
+  "expected": "@layer {\n}\n"
+ },
+ {
+  "input": "@layer a, b {}",
+  "expected": "@layer a, b {\n}\n"
+ },
+ {
+  "input": "@layer;",
+  "expected": "@layer;\n"
+ },
+ {
+  "input": "@layer , b {}",
+  "expected": "@layer , b {\n}\n"
+ },
+ {
+  "input": "@layer a",
+  "expected": "@layer a;\n"
+ },
+ {
+  "input": "@layer a { @layer b }",
+  "expected": "@layer a {\n  @layer b;\n}\n"
+ },
+ {
+  "input": "@layer a b",
+  "expected": "@layer a b;\n"
+ },
+ {
+  "input": "@layer a b ;",
+  "expected": "@layer a b;\n"
+ },
+ {
+  "input": "@layer a b {}",
+  "expected": "@layer a b {\n}\n"
+ },
+ {
+  "input": "@layer foo { div { color: red } }",
+  "expected": "@layer foo {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@layer",
+  "expected": "@layer;\n"
+ },
+ {
+  "input": "@layer a { @layer }",
+  "expected": "@layer a {\n  @layer;\n}\n"
+ },
+ {
+  "input": "@layer foo { @layer initial; }",
+  "expected": "@layer foo {\n  @layer initial;\n}\n"
+ },
+ {
+  "input": "@layer foo { @layer inherit; }",
+  "expected": "@layer foo {\n  @layer inherit;\n}\n"
+ },
+ {
+  "input": "@layer foo { @layer unset; }",
+  "expected": "@layer foo {\n  @layer unset;\n}\n"
+ },
+ {
+  "input": "@layer initial { @layer foo; }",
+  "expected": "@layer initial {\n  @layer foo;\n}\n"
+ },
+ {
+  "input": "@layer inherit { @layer foo; }",
+  "expected": "@layer inherit {\n  @layer foo;\n}\n"
+ },
+ {
+  "input": "@layer unset { @layer foo; }",
+  "expected": "@layer unset {\n  @layer foo;\n}\n"
+ },
+ {
+  "input": "@layer a; @import url(b);",
+  "expected": "@layer a;\n@import \"b\";\n"
+ },
+ {
+  "input": "@layer a; @layer b; @import url(c);",
+  "expected": "@layer a;\n@layer b;\n@import \"c\";\n"
+ },
+ {
+  "input": "@layer a {} @import url(b);",
+  "expected": "@layer a {\n}\n@import url(b);\n"
+ },
+ {
+  "input": "@import url(a); @layer b; @import url(c);",
+  "expected": "@import \"a\";\n@layer b;\n@import url(c);\n"
+ },
+ {
+  "input": "@layer a; @charset \"UTF-8\";",
+  "expected": "@layer a;\n@charset \"UTF-8\";\n"
+ },
+ {
+  "input": "div {}",
+  "expected": "div {\n}\n"
+ },
+ {
+  "input": "@media screen {}",
+  "expected": "@media screen {\n}\n"
+ },
+ {
+  "input": "@page { @top-left {} }",
+  "expected": "@page {\n  @top-left {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes test { from {} to {} }",
+  "expected": "@keyframes test {\n  from {\n  }\n  to {\n  }\n}\n"
+ },
+ {
+  "input": "$invalid {}",
+  "expected": "$invalid {\n}\n"
+ },
+ {
+  "input": "@page { color: red; @top-left {} }",
+  "expected": "@page {\n  color: red;\n  @top-left {\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes test { from {} to { color: red } }",
+  "expected": "@keyframes test {\n  from {\n  }\n  to {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@keyframes test { from { color: red } to {} }",
+  "expected": "@keyframes test {\n  from {\n    color: red;\n  }\n  to {\n  }\n}\n"
+ },
+ {
+  "input": "invalid",
+  "expected": "invalid {\n}\n"
+ },
+ {
+  "input": "invalid }",
+  "expected": "invalid } {\n}\n"
+ },
+ {
+  "input": "a { border-top-left-radius: 0 0 }",
+  "expected": "a {\n  border-top-left-radius: 0 0;\n}\n"
+ },
+ {
+  "input": "a { box-shadow: inset 0px 0px 0px 0px black }",
+  "expected": "a {\n  box-shadow: inset 0px 0px 0px 0px black;\n}\n"
+ },
+ {
+  "input": "a { b: calc(+(2)) }",
+  "expected": "a {\n  b: calc(+(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(-(2)) }",
+  "expected": "a {\n  b: calc(-(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(*(2)) }",
+  "expected": "a {\n  b: calc(*(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(/(2)) }",
+  "expected": "a {\n  b: calc(/(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 + 2) }",
+  "expected": "a {\n  b: calc(1 + 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 - 2) }",
+  "expected": "a {\n  b: calc(1 - 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 * 2) }",
+  "expected": "a {\n  b: calc(1 * 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 / 2) }",
+  "expected": "a {\n  b: calc(1 / 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1+ 2) }",
+  "expected": "a {\n  b: calc(1+ 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1- 2) }",
+  "expected": "a {\n  b: calc(1- 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1* 2) }",
+  "expected": "a {\n  b: calc(1* 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1/ 2) }",
+  "expected": "a {\n  b: calc(1/ 2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 +2) }",
+  "expected": "a {\n  b: calc(1 +2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 -2) }",
+  "expected": "a {\n  b: calc(1 -2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 *2) }",
+  "expected": "a {\n  b: calc(1 *2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 /2) }",
+  "expected": "a {\n  b: calc(1 /2);\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 +(2)) }",
+  "expected": "a {\n  b: calc(1 +(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 -(2)) }",
+  "expected": "a {\n  b: calc(1 -(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 *(2)) }",
+  "expected": "a {\n  b: calc(1 *(2));\n}\n"
+ },
+ {
+  "input": "a { b: calc(1 /(2)) }",
+  "expected": "a {\n  b: calc(1 /(2));\n}\n"
+ },
+ {
+  "input": "a { b { color: red } }",
+  "expected": "a {\n  b {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { :is() { color: red } }",
+  "expected": "a {\n  :is() {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a { :where() { color: red } }",
+  "expected": "a {\n  :where() {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "a, a { color: red }",
+  "expected": "a,\na {\n  color: red;\n}\n"
+ },
+ {
+  "input": "a { color: red } b { color: red }",
+  "expected": "a {\n  color: red;\n}\nb {\n  color: red;\n}\n"
+ },
+ {
+  "input": "@media screen{}",
+  "expected": "@media screen {\n}\n"
+ },
+ {
+  "input": "@media not screen{}",
+  "expected": "@media not screen {\n}\n"
+ },
+ {
+  "input": "@media only screen{}",
+  "expected": "@media only screen {\n}\n"
+ },
+ {
+  "input": "@media (color) {}",
+  "expected": "@media (color) {\n}\n"
+ },
+ {
+  "input": "@media (((color))) {}",
+  "expected": "@media (color) {\n}\n"
+ },
+ {
+  "input": "@media screen and (color) {}",
+  "expected": "@media screen and (color) {\n}\n"
+ },
+ {
+  "input": "@media not screen and (color) and (opacity) {}",
+  "expected": "@media not screen and (color) and (opacity) {\n}\n"
+ },
+ {
+  "input": "@media( color )and ( opacity ){}",
+  "expected": "@media (color) and (opacity) {\n}\n"
+ },
+ {
+  "input": "@media test( general , enclosed ) {}",
+  "expected": "@media test(general, enclosed) {\n}\n"
+ },
+ {
+  "input": "@media (width:1px) {}",
+  "expected": "@media (width: 1px) {\n}\n"
+ },
+ {
+  "input": "@media ( width: 1px ) {}",
+  "expected": "@media (width: 1px) {\n}\n"
+ },
+ {
+  "input": "@media ( width :1px ) {}",
+  "expected": "@media (width: 1px) {\n}\n"
+ },
+ {
+  "input": "@media not (color) {}",
+  "expected": "@media not (color) {\n}\n"
+ },
+ {
+  "input": "@media not (not (not (color))) {}",
+  "expected": "@media not (not (not (color))) {\n}\n"
+ },
+ {
+  "input": "@media (resolution >= calc(3x - 1x)) { a { color: red } }",
+  "expected": "@media (resolution >= calc(3x - 1x)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media (width=1px) {}",
+  "expected": "@media (width = 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width<1px) {}",
+  "expected": "@media (width < 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width<=1px) {}",
+  "expected": "@media (width <= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width>1px) {}",
+  "expected": "@media (width > 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width>=1px) {}",
+  "expected": "@media (width >= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (1px=width) {}",
+  "expected": "@media (1px = width) {\n}\n"
+ },
+ {
+  "input": "@media (1px<width) {}",
+  "expected": "@media (1px < width) {\n}\n"
+ },
+ {
+  "input": "@media (1px<=width) {}",
+  "expected": "@media (1px <= width) {\n}\n"
+ },
+ {
+  "input": "@media (1px>width) {}",
+  "expected": "@media (1px > width) {\n}\n"
+ },
+ {
+  "input": "@media (1px>=width) {}",
+  "expected": "@media (1px >= width) {\n}\n"
+ },
+ {
+  "input": "@media (width <=1px) {}",
+  "expected": "@media (width <= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width<= 1px) {}",
+  "expected": "@media (width <= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width< =1px) {}",
+  "expected": "@media (width< =1px) {\n}\n"
+ },
+ {
+  "input": "@media (width >=1px) {}",
+  "expected": "@media (width >= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width>= 1px) {}",
+  "expected": "@media (width >= 1px) {\n}\n"
+ },
+ {
+  "input": "@media (width> =1px) {}",
+  "expected": "@media (width> =1px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<width<2px) {}",
+  "expected": "@media (1px < width < 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<width<=2px) {}",
+  "expected": "@media (1px < width <= 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<=width<2px) {}",
+  "expected": "@media (1px <= width < 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<=width<=2px) {}",
+  "expected": "@media (1px <= width <= 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>width>2px) {}",
+  "expected": "@media (1px > width > 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>width>=2px) {}",
+  "expected": "@media (1px > width >= 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>=width>2px) {}",
+  "expected": "@media (1px >= width > 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>=width>=2px) {}",
+  "expected": "@media (1px >= width >= 2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px=width=2px) {}",
+  "expected": "@media (1px=width=2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<width>2px) {}",
+  "expected": "@media (1px<width>2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>width<2px) {}",
+  "expected": "@media (1px>width<2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px<=width>=2px) {}",
+  "expected": "@media (1px<=width>=2px) {\n}\n"
+ },
+ {
+  "input": "@media (1px>=width<=2px) {}",
+  "expected": "@media (1px>=width<=2px) {\n}\n"
+ },
+ {
+  "input": "@media junk(a<b),(a<b),junk(a<b) {}",
+  "expected": "@media junk(a<b), (a < b), junk(a<b) {\n}\n"
+ },
+ {
+  "input": "@media not(color) {}",
+  "expected": "@media not(color) {\n}\n"
+ },
+ {
+  "input": "@media( color )or( opacity ){}",
+  "expected": "@media (color)or(opacity) {\n}\n"
+ },
+ {
+  "input": "@media( color )and( opacity ){}",
+  "expected": "@media (color)and(opacity) {\n}\n"
+ },
+ {
+  "input": "@media (example, all,), speech {}",
+  "expected": "@media (example, all, ), speech {\n}\n"
+ },
+ {
+  "input": "@media &test, speech {}",
+  "expected": "@media &test, speech {\n}\n"
+ },
+ {
+  "input": "@media (example, speech {}",
+  "expected": "@media (example, speech {}) {\n}\n"
+ },
+ {
+  "input": "@media test;,all { body { background: lime } }",
+  "expected": "@media test;\n, all {\n  body {\n    background: lime;\n  }\n}\n"
+ },
+ {
+  "input": "@media and { div { color: red } }",
+  "expected": "@media and {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media or { div { color: red } }",
+  "expected": "@media or {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not { div { color: red } }",
+  "expected": "@media not {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media only { div { color: red } }",
+  "expected": "@media only {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not and { div { color: red } }",
+  "expected": "@media not and {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not or { div { color: red } }",
+  "expected": "@media not or {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not not { div { color: red } }",
+  "expected": "@media not not {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not only { div { color: red } }",
+  "expected": "@media not only {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media screen and (min-width: 480px) screen and (device-width: 768px) {}",
+  "expected": "@media screen and (min-width: 480px) screen and (device-width: 768px) {\n}\n"
+ },
+ {
+  "input": "@media layer { div { color: red } }",
+  "expected": "@media layer {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media not layer { div { color: red } }",
+  "expected": "@media not layer {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media screen or (color) {}",
+  "expected": "@media screen or (color) {\n}\n"
+ },
+ {
+  "input": "@media screen and (color) or (opacity) {}",
+  "expected": "@media screen and (color) or (opacity) {\n}\n"
+ },
+ {
+  "input": "@media (color) and (opacity) or (width) {}",
+  "expected": "@media (color) and (opacity) or (width) {\n}\n"
+ },
+ {
+  "input": "@media (color) or (opacity) and (width) {}",
+  "expected": "@media (color) or (opacity) and (width) {\n}\n"
+ },
+ {
+  "input": "@media not (color) and (opacity) {}",
+  "expected": "@media not (color) and (opacity) {\n}\n"
+ },
+ {
+  "input": "@media not (not (color) and (opacity)) {}",
+  "expected": "@media not (not (color) and (opacity)) {\n}\n"
+ },
+ {
+  "input": "@media screen { @media screen { a { color: red } } }",
+  "expected": "@media screen {\n  @media screen {\n    a {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "input": "@media ((a) and (b)) and (c) { a { color: red } }",
+  "expected": "@media ((a) and (b)) and (c) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media ((a) or (b)) or (c) { a { color: red } }",
+  "expected": "@media ((a) or (b)) or (c) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media (a) and ((b) and (c)) { a { color: red } }",
+  "expected": "@media (a) and ((b) and (c)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@media (a) or ((b) or (c)) { a { color: red } }",
+  "expected": "@media (a) or ((b) or (c)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope { div { color: red } }",
+  "expected": "@scope {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope (a) { div { color: red } }",
+  "expected": "@scope (a) {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope to (a) { div { color: red } }",
+  "expected": "@scope to (a) {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope(a)to (b){ div { color: red } }",
+  "expected": "@scope (a) to (b) {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope (a>*) to (~b) { div { color: red } }",
+  "expected": "@scope (a > *) to (~ b) {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope (a,b) to (c,d) { div { color: red } }",
+  "expected": "@scope (a, b) to (c, d) {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope a { div { color: red } }",
+  "expected": "@scope a {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope to a { div { color: red } }",
+  "expected": "@scope to a {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope (a) to b { div { color: red } }",
+  "expected": "@scope (a) to b {\n  div {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "input": "@scope (a { div { color: red } }",
+  "expected": "@scope (a { div { color: red } }) {\n}\n"
+ },
+ {
+  "input": "@scope to (a { div { color: red } }",
+  "expected": "@scope to (a { div { color: red } }) {\n}\n"
+ },
+ {
+  "input": "a { font: 10px'foo' }",
+  "expected": "a {\n  font: 10px\"foo\";\n}\n"
+ },
+ {
+  "input": "a { font: 10px'123' }",
+  "expected": "a {\n  font: 10px\"123\";\n}\n"
+ },
+ {
+  "input": "a { z-idnex: 0 }",
+  "expected": "a {\n  z-idnex: 0;\n}\n"
+ },
+ {
+  "input": "a { x-index: 0 }",
+  "expected": "a {\n  x-index: 0;\n}\n"
+ },
+ {
+  "input": "a { --index: 0 }",
+  "expected": "a {\n  --index: 0 ;\n}\n"
+ },
+ {
+  "input": "a { alt: \"\" }",
+  "expected": "a {\n  alt: \"\";\n}\n"
+ },
+ {
+  "input": "x { y: z",
+  "expected": "x {\n  y: z;\n}\n"
+ },
+ {
+  "input": "x { y: (",
+  "expected": "x {\n  y: ();\n}\n"
+ },
+ {
+  "input": "x { y: [",
+  "expected": "x {\n  y: [];\n}\n"
+ },
+ {
+  "input": "x { y: {",
+  "expected": "x {\n  y: {\n  }\n}\n"
+ },
+ {
+  "input": "x { y: z(",
+  "expected": "x {\n  y: z();\n}\n"
+ },
+ {
+  "input": "x { y: z(abc",
+  "expected": "x {\n  y: z(abc);\n}\n"
+ },
+ {
+  "input": "x { y: url(",
+  "expected": "x {\n  y: url();\n}\n"
+ },
+ {
+  "input": "x { y: url(abc",
+  "expected": "x {\n  y: url(abc);\n}\n"
+ },
+ {
+  "input": "x { y: url(; }",
+  "expected": "x {\n  y: url(; };\n}\n"
+ },
+ {
+  "input": "x { y: url(abc;",
+  "expected": "x {\n  y: url(abc;);\n}\n"
+ },
+ {
+  "input": "/* @license */ x {} /* @preserve",
+  "expected": "/* @license */\nx {\n}\n"
+ },
+ {
+  "input": "a { b: c; d: 'e\n f: g; h: i }",
+  "expected": "a {\n  b: c;\n  d: 'e\n  f: g;\n  h: i;\n}\n"
+ },
+ {
+  "input": ".foo { composes: bar; color: red }",
+  "expected": ".foo {\n  composes: bar;\n  color: red;\n}\n"
+ },
+ {
+  "input": ".foo .bar { composes: bar; color: red }",
+  "expected": ".foo .bar {\n  composes: bar;\n  color: red;\n}\n"
+ },
+ {
+  "input": ".foo, .bar { composes: bar; color: red }",
+  "expected": ".foo,\n.bar {\n  composes: bar;\n  color: red;\n}\n"
+ },
+ {
+  "input": ".foo, .bar { composes: bar from github }",
+  "expected": ".foo,\n.bar {\n  composes: bar from github;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; color: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: #ff0f0e;\n  color: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; color: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: rgba(255, 15, 14, .5);\n  color: color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; background: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: #ff0f0e;\n  background: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; background: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: rgba(255, 15, 14, .5);\n  background: color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px #ff0f0e;\n  box-shadow: 1px color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px rgba(255, 15, 14, .5);\n  box-shadow: 1px color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: red; color: color(display-p3 1 0 0) }",
+  "expected": "a {\n  color: red;\n  color: color(display-p3 1 0 0);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(display-p3 1 0 0); color: color(display-p3 0 1 0) }",
+  "expected": "a {\n  color: #ff0f0e;\n  color: color(display-p3 1 0 0);\n  color: color(display-p3 0 1 0);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb 0.87 0.98 0.807) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "A { Color: Color(Srgb 0.87 0.98 0.807) }",
+  "expected": "A {\n  Color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "A { COLOR: COLOR(SRGB 0.87 0.98 0.807) }",
+  "expected": "A {\n  COLOR: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(a98-rgb 0.9 0.98 0.81) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(a98-rgb 90% 98% 81%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(display-p3 0.89 0.977 0.823) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(display-p3 89% 97.7% 82.3%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(prophoto-rgb 0.877 0.959 0.793) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(prophoto-rgb 87.7% 95.9% 79.3%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(rec2020 0.895 0.968 0.805) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(rec2020 89.5% 96.8% 80.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb 0.87 0.98 0.807) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb 87% 98% 80.7%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb-linear 0.73 0.96 0.62) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb-linear 73% 96% 62%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz 0.754 0.883 0.715) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz 75.4% 88.3% 71.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz-d50 0.773 0.883 0.545) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz-d50 77.3% 88.3% 54.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz-d65 0.754 0.883 0.715) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(xyz-d65 75.4% 88.3% 71.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lab(95.38 -15 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lab(95.38% -15 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lab(95.38 -12% 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lab(95.38% -15 14.4%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lch(95.38 23.57 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lch(95.38% 23.57 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lch(95.38 19% 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lch(95.38 23.57 0.362turn) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklab(0.953 -0.045 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklab(95.3% -0.045 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklab(0.953 -11.2% 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklab(0.953 -0.045 11.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.953 0.064 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(95.3% 0.064 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.953 16% 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.953 0.064 0.372turn) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.65 0.3 50) }",
+  "expected": "a {\n  color: #e56300;\n  color: oklch(0.65 0.3 50);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.8 0.3 200) }",
+  "expected": "a {\n  color: #00dae4;\n  color: oklch(0.8 0.3 200);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: color(srgb 0.87 0.98 0.807 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lab(95.38 -15 18 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: lch(95.38 23.57 130.22 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklab(0.953 -0.045 0.046 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: oklch(0.953 0.064 134 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rebeccapurple }",
+  "expected": "a {\n  color: #663399;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: ReBeCcApUrPlE }",
+  "expected": "a {\n  color: #663399;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #0123 }",
+  "expected": "a {\n  color: rgba(0, 17, 34, .2);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #1230 }",
+  "expected": "a {\n  color: rgba(17, 34, 51, 0);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #1234 }",
+  "expected": "a {\n  color: rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #123f }",
+  "expected": "a {\n  color: #112233;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #12345678 }",
+  "expected": "a {\n  color: rgba(18, 52, 86, .47);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: #ff00007f }",
+  "expected": "a {\n  color: rgba(255, 0, 0, .498);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgb(1 2 3) }",
+  "expected": "a {\n  color: rgb(1, 2, 3);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsl(1 2% 3%) }",
+  "expected": "a {\n  color: hsl(1, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgba(1% 2% 3%) }",
+  "expected": "a {\n  color: rgb(1%, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(1deg 2% 3%) }",
+  "expected": "a {\n  color: hsl(1, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(6.28319rad 2% 3%) }",
+  "expected": "a {\n  color: hsl(360, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(0.5turn 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(+200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(-200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(-180, 2%, 3%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgb(1 2 3 / 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: RGB(1 2 3 / 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgba(1% 2% 3% / 4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: RGBA(1% 2% 3% / 4%) }",
+  "expected": "a {\n  color: RGBA(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsl(1 2% 3% / 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: HSL(1 2% 3% / 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(1 2% 3% / 4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: HSLA(1 2% 3% / 4%) }",
+  "expected": "a {\n  color: HSLA(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgb(1, 2, 3, 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgba(1%, 2%, 3%, 4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: rgb(1%, 2%, 3%, 0.4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.004);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsl(1, 2%, 3%, 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsla(1deg, 2%, 3%, 4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hsl(1deg, 2%, 3%, 0.4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.004);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(90deg 20% 40%) }",
+  "expected": "a {\n  color: #669933;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: HWB(90deg 20% 40%) }",
+  "expected": "a {\n  color: #669933;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(90deg 20% 40% / 0.2) }",
+  "expected": "a {\n  color: rgba(102, 153, 51, .2);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(1deg 40% 80%) }",
+  "expected": "a {\n  color: #555555;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(1deg 9000% 50%) }",
+  "expected": "a {\n  color: #aaaaaa;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(1deg 9000% 50% / 0.6) }",
+  "expected": "a {\n  color: rgba(170, 170, 170, .6);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(90deg, 20%, 40%) }",
+  "expected": "a {\n  color: hwb(90deg, 20%, 40%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(none 20% 40%) }",
+  "expected": "a {\n  color: hwb(none 20% 40%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(90deg none 40%) }",
+  "expected": "a {\n  color: hwb(90deg none 40%);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { color: hwb(90deg 20% none) }",
+  "expected": "a {\n  color: hwb(90deg 20% none);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { background: #11223344 }",
+  "expected": "a {\n  background: rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { background: border-box #11223344 }",
+  "expected": "a {\n  background: border-box rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { .bar { color: red } }",
+  "expected": ".foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &.bar { color: red } }",
+  "expected": ".foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { & .bar { color: red } }",
+  "expected": ".foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { .baz { color: red } }",
+  "expected": ".foo .bar .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { &.baz { color: red } }",
+  "expected": ".foo .bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { & .baz { color: red } }",
+  "expected": ".foo .bar .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { & > .baz { color: red } }",
+  "expected": ".foo .bar > .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { .baz & { color: red } }",
+  "expected": ".baz :is(.foo .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { & .baz & { color: red } }",
+  "expected": ".foo .bar .baz :is(.foo .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, .bar { .baz & { color: red } }",
+  "expected": ".baz :is(.foo, .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".foo, .bar { .baz & { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, [bar~='abc'] { .baz { color: red } }",
+  "expected": ":is(.foo, [bar~=abc]) .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".foo, [bar~='abc'] { .baz { color: red } }",
+  "expected": ".foo .baz,\n[bar~=abc] .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, [bar~='a b c'] { .baz { color: red } }",
+  "expected": ":is(.foo, [bar~=\"a b c\"]) .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".foo, [bar~='a b c'] { .baz { color: red } }",
+  "expected": ".foo .baz,\n[bar~=\"a b c\"] .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { & .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { & .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { & .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { & .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { .foo, &.bar { color: red } }",
+  "expected": ".baz .foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { &.foo, .bar { color: red } }",
+  "expected": ".baz.foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".baz { &.foo, &.bar { color: red } }",
+  "expected": ".baz.foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".baz { &.foo, &.bar { color: red } }",
+  "expected": ".baz.foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { color: blue; & .bar { color: red } }",
+  "expected": ".foo {\n  color: blue;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { & .bar { color: red } color: blue }",
+  "expected": ".foo {\n  color: blue;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { color: blue; & .bar { color: red } zoom: 2 }",
+  "expected": ".foo {\n  color: blue;\n  zoom: 2;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a, .b { .c, .d { color: red } }",
+  "expected": ":is(.a, .b) .c,\n:is(.a, .b) .d {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".a, .b { .c, .d { color: red } }",
+  "expected": ".a .c,\n.a .d,\n.b .c,\n.b .d {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a, .b { & > & { color: red } }",
+  "expected": ":is(.a, .b) > :is(.a, .b) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".a, .b { & > & { color: red } }",
+  "expected": ".a > .a,\n.a > .b,\n.b > .a,\n.b > .b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a { color: red; > .b { color: green; > .c { color: blue } } }",
+  "expected": ".a {\n  color: red;\n}\n.a > .b {\n  color: green;\n}\n.a > .b > .c {\n  color: blue;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "> .a { color: red; > .b { color: green; > .c { color: blue } } }",
+  "expected": "> .a {\n  color: red;\n}\n> .a > .b {\n  color: green;\n}\n> .a > .b > .c {\n  color: blue;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, .bar, .foo:before, .bar:after { &:hover { color: red } }",
+  "expected": ":is(.foo, .bar):hover {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".foo, .bar, .foo:before, .bar:after { &:hover { color: red } }",
+  "expected": ".foo:hover,\n.bar:hover {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, .bar:before { &:hover { color: red } }",
+  "expected": ".foo:hover {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo, .bar:before { :hover & { color: red } }",
+  "expected": ":hover .foo {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".bar:before { &:hover { color: red } }",
+  "expected": ":is():hover {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".bar:before { :hover & { color: red } }",
+  "expected": ":hover :is() {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &:after, & .bar { color: red } }",
+  "expected": ".foo:after,\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { & .bar, &:after { color: red } }",
+  "expected": ".foo .bar,\n.foo:after {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(&.foo) { color: red } }",
+  "expected": ":where(.xy.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(&.foo) { color: red } }",
+  "expected": ":where(div.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(.foo&) { color: red } }",
+  "expected": ":where(.xy.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(.foo&) { color: red } }",
+  "expected": ":where(div.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where([href]&) { color: red } }",
+  "expected": ":where(.xy[href]) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where([href]&) { color: red } }",
+  "expected": ":where(div[href]) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(:hover&) { color: red } }",
+  "expected": ":where(.xy:hover) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(:hover&) { color: red } }",
+  "expected": ":where(div:hover) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(:is(.foo)&) { color: red } }",
+  "expected": ":where(.xy:is(.foo)) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(:is(.foo)&) { color: red } }",
+  "expected": ":where(div:is(.foo)) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(.foo + &) { color: red } }",
+  "expected": ":where(.foo + .xy) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(.foo + &) { color: red } }",
+  "expected": ":where(.foo + div) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".xy { :where(&, span:is(.foo &)) { color: red } }",
+  "expected": ":where(.xy, span:is(.foo .xy)) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "div { :where(&, span:is(.foo &)) { color: red } }",
+  "expected": ":where(div, span:is(.foo div)) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "&, a { color: red }",
+  "expected": ":scope,\na {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "&, a { .b { color: red } }",
+  "expected": ":is(:scope, a) .b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "&, a { .b { color: red } }",
+  "expected": ":scope .b,\na .b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "&, a { .b { .c { color: red } } }",
+  "expected": ":is(:scope, a) .b .c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "&, a { .b { .c { color: red } } }",
+  "expected": ":scope .b .c,\na .b .c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > b, > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "a { > b, > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > b, + c { color: red } }",
+  "expected": "a > b,\na + c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { & > b, & > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "a { & > b, & > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { & > b, & + c { color: red } }",
+  "expected": "a > b,\na + c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > b&, > c& { color: red } }",
+  "expected": "a > a:is(b),\na > a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "a { > b&, > c& { color: red } }",
+  "expected": "a > a:is(b),\na > a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > b&, + c& { color: red } }",
+  "expected": "a > a:is(b),\na + a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > &.b, > &.c { color: red } }",
+  "expected": "a > a.b,\na > a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "a { > &.b, > &.c { color: red } }",
+  "expected": "a > a.b,\na > a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { > &.b, + &.c { color: red } }",
+  "expected": "a > a.b,\na + a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a { > b&, > c& { color: red } }",
+  "expected": ".a > b.a,\n.a > c.a {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".a { > b&, > c& { color: red } }",
+  "expected": ".a > b.a,\n.a > c.a {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a { > b&, + c& { color: red } }",
+  "expected": ".a > b.a,\n.a + c.a {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a { > &.b, > &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".a { > &.b, > &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a { > &.b, + &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a + .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "~ .a { > &.b, > &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": "~ .a { > &.b, > &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "~ .a { > &.b, + &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a + .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { > &.a, > &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar > :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "everything",
+  "input": ".foo .bar { > &.a, > &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar > :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo .bar { > &.a, + &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar + :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".demo { .lg { &.triangle, &.circle { color: red } } }",
+  "expected": ".demo .lg.triangle,\n.demo .lg.circle {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".demo { .lg { .triangle, .circle { color: red } } }",
+  "expected": ".demo .lg .triangle,\n.demo .lg .circle {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".card { .featured & & & { color: red } }",
+  "expected": ".featured .card .card .card {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".a :has(> .c) { .b & { color: red } }",
+  "expected": ".b :is(.a :has(> .c)) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { :has(&) { color: red } }",
+  "expected": ":has(a) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { :has(> &) { color: red } }",
+  "expected": ":has(> a) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &&&.bar { color: red } }",
+  "expected": ".foo.foo.foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &&& .bar { color: red } }",
+  "expected": ".foo.foo.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { .bar&&& { color: red } }",
+  "expected": ".foo.foo.foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { .bar &&& { color: red } }",
+  "expected": ".bar .foo.foo.foo {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &.bar&.baz& { color: red } }",
+  "expected": ".foo.foo.foo.bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { &&&.bar { color: red } }",
+  "expected": "a:is(a):is(a).bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { &&& .bar { color: red } }",
+  "expected": "a:is(a):is(a) .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { .bar&&& { color: red } }",
+  "expected": "a:is(a):is(a).bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { .bar &&& { color: red } }",
+  "expected": ".bar a:is(a):is(a) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a { &.bar&.baz& { color: red } }",
+  "expected": "a:is(a):is(a).bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a, b { &&&.bar { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a, b { &&& .bar { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b) .bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a, b { .bar&&& { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a, b { .bar &&& { color: red } }",
+  "expected": ".bar :is(a, b):is(a, b):is(a, b) {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": "a, b { &.bar&.baz& { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "nesting",
+  "input": ".foo { &, &&.bar, &&& .baz { color: red } }",
+  "expected": ".foo,\n.foo.foo.bar,\n.foo.foo.foo .baz {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".card { &--header { color: red } }",
+  "expected": ".card {\n  &--header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".card { &__header { color: red } }",
+  "expected": ".card {\n  &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".card { .nav &--header { color: red } }",
+  "expected": ".card {\n  .nav &--header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".card { .nav &__header { color: red } }",
+  "expected": ".card {\n  .nav &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a, b::before { &.foo { color: red } }",
+  "expected": "a.foo {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a, b::before { & .foo { color: red } }",
+  "expected": "a .foo {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { &.foo, &::before { color: red } }",
+  "expected": "a.foo,\na::before {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { & .foo, & ::before { color: red } }",
+  "expected": "a .foo,\na ::before {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a, b::before { color: blue; &.foo, &::after { color: red } }",
+  "expected": "a,\nb::before {\n  color: blue;\n}\na.foo,\na::after {\n  color: red;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @media screen {} }",
+  "expected": ""
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @media screen { color: red } }",
+  "expected": "@media screen {\n  .foo {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @media screen { &:hover { color: red } } }",
+  "expected": "@media screen {\n  .foo:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @media screen { :hover { color: red } } }",
+  "expected": "@media screen {\n  .foo :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @media screen { color: red } }",
+  "expected": "@media screen {\n  .foo,\n  .bar {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @media screen { &:hover { color: red } } }",
+  "expected": "@media screen {\n  .foo:hover,\n  .bar:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @media screen { :hover { color: red } } }",
+  "expected": "@media screen {\n  .foo :hover,\n  .bar :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @layer xyz {} }",
+  "expected": "@layer xyz;\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @layer xyz { color: red } }",
+  "expected": "@layer xyz {\n  .foo {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @layer xyz { &:hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo { @layer xyz { :hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @layer xyz { color: red } }",
+  "expected": "@layer xyz {\n  .foo,\n  .bar {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @layer xyz { &:hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo:hover,\n  .bar:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".foo, .bar { @layer xyz { :hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo :hover,\n  .bar :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media screen { @media (min-width: 900px) { a, b { &:hover { color: red } } } }",
+  "expected": "@media screen {\n  @media (min-width: 900px) {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@supports (display: flex) { @supports selector(h2 > p) { a, b { &:hover { color: red } } } }",
+  "expected": "@supports (display: flex) {\n  @supports selector(h2 > p) {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@layer foo { @layer bar { a, b { &:hover { color: red } } } }",
+  "expected": "@layer foo {\n  @layer bar {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": ".card { @supports (selector(&)) { &:hover { color: red } } }",
+  "expected": "@supports (selector(&)) {\n  .card:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "html { @layer base { color: blue; @layer support { & body { color: red } } } }",
+  "expected": "@layer base {\n  html {\n    color: blue;\n  }\n  @layer support {\n    html body {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "::placeholder { color: red; body & { color: green } }",
+  "expected": "::placeholder {\n  color: red;\n}\nbody :is() {\n  color: green;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "::placeholder { color: red; @supports (color: green) { color: green } }",
+  "expected": "::placeholder {\n  color: red;\n}\n@supports (color: green) {\n  ::placeholder {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "::placeholder { opacity: 0.5; @layer base { color: green } }",
+  "expected": "::placeholder {\n  opacity: 0.5;\n}\n@layer base {\n  ::placeholder {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@import \"foo.css\" (1px<=width<=2px);",
+  "expected": "@import \"foo.css\" (min-width: 1px) and (max-width: 2px);\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { inset: 0; }",
+  "expected": "a {\n  top: 0;\n  right: 0;\n  bottom: 0;\n  left: 0;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { inset: 0px; }",
+  "expected": "a {\n  top: 0px;\n  right: 0px;\n  bottom: 0px;\n  left: 0px;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { inset: 1px 2px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 1px;\n  left: 2px;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { inset: 1px 2px 3px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 3px;\n  left: 2px;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "a { inset: 1px 2px 3px 4px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 3px;\n  left: 4px;\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (width = 1px) { a { color: red } }",
+  "expected": "@media (width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (width < 1px) { a { color: red } }",
+  "expected": "@media not (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (width <= 1px) { a { color: red } }",
+  "expected": "@media (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (width > 1px) { a { color: red } }",
+  "expected": "@media not (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (width >= 1px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px > width) { a { color: red } }",
+  "expected": "@media not (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px >= width) { a { color: red } }",
+  "expected": "@media (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px < width) { a { color: red } }",
+  "expected": "@media not (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px <= width) { a { color: red } }",
+  "expected": "@media (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px < width < 2px) { a { color: red } }",
+  "expected": "@media (not (max-width: 1px)) and (not (min-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (2px > width > 1px) { a { color: red } }",
+  "expected": "@media (not (min-width: 2px)) and (not (max-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px <= width <= 2px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) and (max-width: 2px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (2px >= width >= 1px) { a { color: red } }",
+  "expected": "@media (max-width: 2px) and (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px < width <= 2px) { a { color: red } }",
+  "expected": "@media (not (max-width: 1px)) and (max-width: 2px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (2px > width >= 1px) { a { color: red } }",
+  "expected": "@media (not (min-width: 2px)) and (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (1px <= width < 2px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) and (not (min-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media (2px >= width > 1px) { a { color: red } }",
+  "expected": "@media (max-width: 2px) and (not (max-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media not (1px < width < 2px) { a { color: red } }",
+  "expected": "@media not ((not (max-width: 1px)) and (not (min-width: 2px))) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media not (2px > width > 1px) { a { color: red } }",
+  "expected": "@media not ((not (min-width: 2px)) and (not (max-width: 1px))) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media not (1px <= width <= 2px) { a { color: red } }",
+  "expected": "@media not ((min-width: 1px) and (max-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "all",
+  "input": "@media not (2px >= width >= 1px) { a { color: red } }",
+  "expected": "@media not ((max-width: 2px) and (min-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { appearance: none }",
+  "expected": "a {\n  -webkit-appearance: none;\n  -moz-appearance: none;\n  appearance: none;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { background-clip: not-text }",
+  "expected": "a {\n  background-clip: not-text;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { background-clip: text !important }",
+  "expected": "a {\n  -webkit-background-clip: text !important;\n  -ms-background-clip: text !important;\n  background-clip: text !important;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { background-clip: text }",
+  "expected": "a {\n  -webkit-background-clip: text;\n  -ms-background-clip: text;\n  background-clip: text;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { hyphens: auto }",
+  "expected": "a {\n  -webkit-hyphens: auto;\n  -moz-hyphens: auto;\n  -ms-hyphens: auto;\n  hyphens: auto;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { position: absolute }",
+  "expected": "a {\n  position: absolute;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { position: sticky !important }",
+  "expected": "a {\n  position: -webkit-sticky !important;\n  position: sticky !important;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { position: sticky }",
+  "expected": "a {\n  position: -webkit-sticky;\n  position: sticky;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { tab-size: 2 }",
+  "expected": "a {\n  -moz-tab-size: 2;\n  -o-tab-size: 2;\n  tab-size: 2;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { text-decoration-color: none }",
+  "expected": "a {\n  -webkit-text-decoration-color: none;\n  -moz-text-decoration-color: none;\n  text-decoration-color: none;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { text-decoration-line: none }",
+  "expected": "a {\n  -webkit-text-decoration-line: none;\n  -moz-text-decoration-line: none;\n  text-decoration-line: none;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { text-size-adjust: none }",
+  "expected": "a {\n  -webkit-text-size-adjust: none;\n  -ms-text-size-adjust: none;\n  text-size-adjust: none;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { user-select: none }",
+  "expected": "a {\n  -webkit-user-select: none;\n  -khtml-user-select: none;\n  -moz-user-select: -moz-none;\n  -ms-user-select: none;\n  user-select: none;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { mask-composite: add, subtract, intersect, exclude }",
+  "expected": "a {\n  -webkit-mask-composite:\n    source-over,\n    source-out,\n    source-in,\n    xor;\n  mask-composite:\n    add,\n    subtract,\n    intersect,\n    exclude;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { width: stretch }",
+  "expected": "a {\n  width: -webkit-fill-available;\n  width: stretch;\n}\n"
+ },
+ {
+  "lowers": "prefixes",
+  "input": "a { width: -webkit-fill-available; width: stretch }",
+  "expected": "a {\n  width: -webkit-fill-available;\n  width: stretch;\n}\n"
+ }
+]

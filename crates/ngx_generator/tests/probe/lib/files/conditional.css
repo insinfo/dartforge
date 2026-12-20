@@ -1,0 +1,6 @@
+@import "./imported.css" screen and (min-width: 1px);
+@import "./chain.css" layer(x.y) supports(display: grid);
+@import url(https://example.com/x.css) print;
+/*! first */
+@media (width >= 400px) { .a, .b > c { inset: 0; mask-image: none } }
+.c { &, &.d { color: #12345678 } @media print { top: 1px } }

@@ -20,12 +20,12 @@ fn push_classes(s: &CssSelector, out: &mut Vec<String>) {
 }
 
 /// The selector as Angular's runtime lists it, joined by commas.
-fn runtime_selector(selector: Option<&str>) -> Result<String, String> {
+fn runtime_selector(selector: Option<&str>, is_compat: bool) -> Result<String, String> {
     let Some(selector) = selector.filter(|s| !s.is_empty()) else {
         return Ok(String::new());
     };
     let mut out = Vec::new();
-    for s in CssSelector::parse(selector)? {
+    for s in CssSelector::parse_dialect(selector, is_compat)? {
         out.push(s.element.clone().filter(|e| e != "*").unwrap_or_default());
         push_rest(&s, &mut out);
         push_classes(&s, &mut out);
@@ -125,7 +125,7 @@ pub fn compute_component_id(m: &DirectiveMeta, identity: Option<&str>) -> Result
         Encapsulation::ExperimentalIsolatedShadowDom => "4",
     };
     let mut text = [
-        runtime_selector(m.selector.as_deref())?,
+        runtime_selector(m.selector.as_deref(), m.is_compat)?,
         template.to_string(),
         m.host.properties.0.len().to_string(),
         attributes.join(","),

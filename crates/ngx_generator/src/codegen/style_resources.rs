@@ -13,9 +13,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustc_hash::FxHashMap;
 
-use super::css_urls::{Malformed, rewrite, urls};
 use super::node_modules::{self, Package};
 use super::record_resource;
+use crate::css::{Url, css_of_data_url, shortest_data_url};
 use crate::fingerprint::{self, FileState, Kind, xx_hash_64};
 use crate::paths;
 use crate::program::PackageResolver;
@@ -57,39 +57,11 @@ pub struct Media {
     pub source: String,
 }
 
-/// A URL that names no file: its place in the style sheet and the warning.
-pub(super) struct Unresolved {
-    pub at: usize,
-    pub message: String,
-}
-
-/// Why the URLs of a sheet are not resolved: the official compiler writes the
-/// sheet again with a port of esbuild.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refused {
-    Malformed,
-    Import,
-}
-
 /// What a URL names.
 enum Found {
     File(String, Arc<Asset>),
     /// Nothing: a package says that browsers do without the file.
     Disabled,
-}
-
-impl From<Malformed> for Refused {
-    fn from(_: Malformed) -> Self {
-        Refused::Malformed
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Resolved {
-    /// The new text, if it changed.
-    pub css: Option<String>,
-    pub media: Vec<Media>,
-    pub unresolved: Vec<Unresolved>,
 }
 
 /// Whether a URL does not name a file of the project.
@@ -160,7 +132,7 @@ pub(super) fn parent(path: &str) -> &str {
     }
 }
 
-fn is_within(directory: &str, path: &str) -> bool {
+pub(super) fn is_within(directory: &str, path: &str) -> bool {
     path.strip_prefix(directory)
         .is_some_and(|rest| rest.starts_with('/'))
 }
@@ -238,49 +210,8 @@ fn mime_type(extension: &str) -> &'static str {
     }
 }
 
-fn base64(bytes: &[u8], out: &mut String) {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for group in bytes.chunks(3) {
-        let byte = |i: usize| u32::from(group.get(i).copied().unwrap_or(0));
-        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
-        for i in 0..4 {
-            out.push(if i <= group.len() {
-                ALPHABET[(bits >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-}
-
-/// The shorter of the two `data:` URLs of a file: in base64 or as text.
 fn data_url(path: &str, contents: &[u8]) -> String {
-    let mime = mime_type(split_name(path).1);
-    let encoded_len = format!("data:{mime};base64,").len() + contents.len().div_ceil(3) * 4;
-    let text = std::str::from_utf8(contents).ok();
-    if let Some(text) = text.filter(|t| !t.starts_with('\u{feff}')) {
-        let mut out = format!("data:{mime},");
-        // Trailing spaces and control characters have to be escaped.
-        let is_kept = |b: &u8| *b > 0x20 || matches!(b, b'\t' | b'\n' | b'\r');
-        let trailing = contents.iter().rposition(is_kept).map_or(0, |i| i + 1);
-        for (i, c) in text.char_indices() {
-            let is_hex = |i: usize| contents.get(i).is_some_and(u8::is_ascii_hexdigit);
-            if matches!(c, '\t' | '\n' | '\r' | '#')
-                || i >= trailing
-                || (c == '%' && is_hex(i + 1) && is_hex(i + 2))
-            {
-                out.push_str(&format!("%{:02X}", u32::from(c)));
-            } else {
-                out.push(c);
-            }
-        }
-        if out.len() < encoded_len {
-            return out;
-        }
-    }
-    let mut out = format!("data:{mime};base64,");
-    base64(contents, &mut out);
-    out
+    shortest_data_url(mime_type(split_name(path).1), contents)
 }
 
 impl StyleResources {
@@ -392,99 +323,163 @@ impl StyleResources {
             .is_some_and(|web| self.is_file(&join(web, &path)))
     }
 
-    /// Resolves the URLs of a style sheet of `directory`.
-    pub(super) fn resolve(
-        &self,
-        packages: &PackageResolver,
-        css: &str,
-        directory: &str,
-    ) -> Result<Resolved, Refused> {
-        let mut out = Resolved::default();
-        let urls = urls(css)?;
-        if !urls.imports.is_empty() || !urls.resources.is_empty() {
-            record_resource(&self.web, self.web_state);
+    /// Notes that a style sheet depends on whether the package is an application.
+    pub(super) fn record_web(&self) {
+        record_resource(&self.web, self.web_state);
+    }
+}
+
+/// The directories of a style sheet, for its URLs.
+#[derive(Clone, Debug)]
+pub(super) struct Base {
+    pub directory: String,
+    /// Whether the style sheet is in a `data:` URL: nothing is relative to it.
+    pub in_data_url: bool,
+}
+
+/// What an `@import` names.
+pub(super) enum Import {
+    File(String),
+    /// Nothing: a package says that browsers do without the file.
+    Disabled,
+    /// The URL has the style sheet.
+    Data(String),
+}
+
+/// Resolves the URLs of a style sheet, and of the ones that it imports.
+pub(super) struct Resolver<'a> {
+    pub resources: &'a StyleResources,
+    pub packages: &'a PackageResolver,
+    /// The directory of the style sheet that is not imported.
+    pub directory: &'a str,
+    pub media: Vec<Media>,
+}
+
+impl Resolver<'_> {
+    /// `url` of a style sheet of `base`, as the first style sheet would write it.
+    fn rebased(&self, base: &Base, url: &str) -> String {
+        if base.directory == self.directory {
+            return url.to_string();
         }
-        for u in &urls.imports {
-            let url = u.text.as_ref();
-            if let Some(data) = url.strip_prefix("data:") {
-                let kind = data.split_once(',').map(|(kind, _)| kind);
-                if kind.is_some_and(|k| k.split(';').next() == Some("text/css")) {
-                    return Err(Refused::Import);
-                }
-                continue;
-            }
-            // `#name` can be in the `imports` of a `package.json`.
-            if is_external(url) && !url.starts_with('#') {
-                continue;
-            }
-            let path = &url[..suffix_start(url)];
-            if self.find(packages, directory, url).is_some()
-                || self.find(packages, directory, path).is_some()
-            {
-                return Err(Refused::Import);
-            }
-            if !self.is_published(packages, url) {
-                let message = unresolved(url);
-                out.unresolved.push(Unresolved {
-                    at: u.start,
-                    message,
-                });
-            }
+        format!("{}/{url}", relative(&base.directory, self.directory))
+    }
+
+    fn find(&self, base: &Base, url: &str) -> Option<Found> {
+        if base.in_data_url && !url.starts_with("package:") {
+            return None;
         }
-        out.css = rewrite(css, &urls.resources, |u| {
-            let url = u.text.as_ref();
-            if is_external(url) {
-                return None;
-            }
-            let mut suffix = "";
-            let mut found = self.find(packages, directory, url);
-            if found.is_none() {
-                let (path, rest) = url.split_at(suffix_start(url));
-                if !rest.is_empty() {
-                    suffix = rest;
-                    found = self.find(packages, directory, path);
-                }
-            }
-            let (path, asset) = match found {
-                Some(Found::File(path, asset)) => (path, asset),
-                Some(Found::Disabled) => return Some(String::new()),
-                None => {
-                    if !self.is_published(packages, url) {
-                        let message = unresolved(url);
-                        out.unresolved.push(Unresolved {
-                            at: u.start,
-                            message,
-                        });
-                    }
-                    return None;
+        self.resources.find(self.packages, &base.directory, url)
+    }
+
+    fn is_published(&self, base: &Base, url: &str) -> bool {
+        !base.in_data_url && self.resources.is_published(self.packages, url)
+    }
+
+    /// The style sheet that an `@import` names. `None` when the browser loads it.
+    /// `warn` gets what is wrong.
+    pub fn import(&self, base: &Base, url: &str, warn: impl FnOnce(String)) -> Option<Import> {
+        if url.starts_with("data:") {
+            return match css_of_data_url(url)? {
+                Ok(_) => Some(Import::Data(url.to_string())),
+                Err(message) => {
+                    warn(format!("Could not load data URL: {message}"));
+                    None
                 }
             };
-            let Some(web) = self.web() else {
-                let data = asset.data.clone().unwrap_or_default();
-                return Some(if suffix.starts_with('#') {
-                    data + suffix
-                } else {
-                    data
-                });
-            };
-            if is_within(web, &path) {
-                let written = &url[..url.len() - suffix.len()];
-                // It may already be relative to the document.
-                if join(web, written) == path {
-                    return None;
+        }
+        // `#name` can be in the `imports` of a `package.json`.
+        if is_external(url) && !url.starts_with('#') {
+            return None;
+        }
+        let path = &url[..suffix_start(url)];
+        match self.find(base, url).or_else(|| self.find(base, path)) {
+            Some(Found::File(path, _)) => Some(Import::File(path)),
+            Some(Found::Disabled) => Some(Import::Disabled),
+            None => {
+                if !self.is_published(base, &self.rebased(base, url)) {
+                    warn(unresolved(url));
                 }
-                return Some(url_in_web(web, &path) + suffix);
+                None
             }
-            let copy = url_in_web(web, &format!("{web}/{MEDIA}/{}", asset.name));
-            if !out.media.iter().any(|m| m.name == asset.name) {
-                out.media.push(Media {
-                    name: asset.name.clone(),
-                    source: path,
-                });
+        }
+    }
+
+    /// What is written for `url`.
+    pub fn rewrite(
+        &mut self,
+        base: &Base,
+        url: &str,
+        kind: Url,
+        warn: impl FnOnce(String),
+    ) -> String {
+        if kind == Url::Unused || is_external(url) {
+            return url.to_string();
+        }
+        let rebased = self.rebased(base, url);
+        if kind == Url::Import {
+            return rebased;
+        }
+        let mut suffix = "";
+        let mut found = self.find(base, url);
+        if found.is_none() {
+            let (path, rest) = url.split_at(suffix_start(url));
+            if !rest.is_empty() {
+                suffix = rest;
+                found = self.find(base, path);
             }
-            Some(copy + suffix)
-        });
-        Ok(out)
+        }
+        let (path, asset) = match found {
+            Some(Found::File(path, asset)) => (path, asset),
+            Some(Found::Disabled) => return String::new(),
+            None => {
+                if !self.is_published(base, &rebased) {
+                    warn(unresolved(url));
+                }
+                return rebased;
+            }
+        };
+        let Some(web) = self.resources.web() else {
+            let data = asset.data.clone().unwrap_or_default();
+            return if suffix.starts_with('#') {
+                data + suffix
+            } else {
+                data
+            };
+        };
+        if is_within(web, &path) {
+            let written = &rebased[..rebased.len() - suffix.len()];
+            // It may already be relative to the document.
+            if rebased == url && join(web, written) == path {
+                return url.to_string();
+            }
+            return url_in_web(web, &path) + suffix;
+        }
+        let copy = url_in_web(web, &format!("{web}/{MEDIA}/{}", asset.name));
+        if !self.media.iter().any(|m| m.name == asset.name) {
+            self.media.push(Media {
+                name: asset.name.clone(),
+                source: path,
+            });
+        }
+        copy + suffix
+    }
+}
+
+/// `path` from `directory`.
+pub(super) fn relative(path: &str, directory: &str) -> String {
+    let parts = |p: &'_ str| -> Vec<String> {
+        let parts = p.split('/').filter(|s| !s.is_empty());
+        parts.map(str::to_string).collect()
+    };
+    let (path, from) = (parts(path), parts(directory));
+    let shared = path.iter().zip(&from).take_while(|(a, b)| a == b).count();
+    let up = from[shared..].iter().map(|_| "..");
+    let down = path[shared..].iter().map(String::as_str);
+    let out: Vec<&str> = up.chain(down).collect();
+    if out.is_empty() {
+        ".".to_string()
+    } else {
+        out.join("/")
     }
 }
 

@@ -322,7 +322,7 @@ fn any_sequence_of_changes_ends_as_a_full_build() {
     files.sort();
     let originals: Vec<String> = files
         .iter()
-        .map(|f| fs::read_to_string(f).unwrap())
+        .map(|f| String::from_utf8_lossy(&fs::read(f).unwrap()).into_owned())
         .collect();
     // Replacements that keep most files valid, and some that do not.
     let edits: [(&str, &str); 12] = [

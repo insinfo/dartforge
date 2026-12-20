@@ -82,9 +82,6 @@ fn unsupported_features_are_refused_by_name() {
     for (name, feature) in [
         ("refused_content", "@content"),
         ("refused_sass", "Sass or Less style file"),
-        ("refused_styles", "nested rules, gradients or properties"),
-        ("refused_styles", "@import of a style sheet of the project"),
-        ("refused_styles", "in a style sheet with a syntax error"),
     ] {
         let problems = refusal(&root, name);
         assert!(
@@ -92,6 +89,11 @@ fn unsupported_features_are_refused_by_name() {
             "{name}: {problems:?}"
         );
     }
+    // Every one of the sheets is refused, and not only the first.
+    let problems = refusal(&root, "refused_less");
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    let is_less = |p: &String| p.contains("Sass or Less style file");
+    assert!(problems.iter().all(is_less), "{problems:?}");
 }
 
 #[test]

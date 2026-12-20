@@ -25,6 +25,7 @@ use std::sync::{Mutex, PoisonError};
 use rustc_hash::FxHashMap;
 
 use crate::codegen::style_resources::Media;
+use crate::css::Targets;
 use crate::diagnostics::Problem;
 use crate::fingerprint::{Check, FileState, Kind, read, xx_hash_64};
 use crate::incremental::Options;
@@ -138,9 +139,14 @@ impl Store {
         })
     }
 
-    /// The cache on disk, if it is good.
-    pub fn load(&self) -> Option<Cache> {
-        Cache::read(std::fs::read(&self.path).ok()?, &self.key)
+    /// The key of what is made for `targets`.
+    fn key_for(&self, targets: &Targets) -> String {
+        format!("{}\nbrowsers {targets}", self.key)
+    }
+
+    /// The cache on disk, if it is good and for the browsers of `targets`.
+    pub fn load(&self, targets: &Targets) -> Option<Cache> {
+        Cache::read(std::fs::read(&self.path).ok()?, &self.key_for(targets))
     }
 
     /// Writes a cache. Another process sees the old one or the whole new one. It is
@@ -164,8 +170,9 @@ impl Store {
         }
     }
 
-    pub fn save(&self, snapshot: &Snapshot) {
-        self.write(&encode(snapshot, &self.key));
+    /// Writes what was made for the browsers of `targets`.
+    pub fn save(&self, snapshot: &Snapshot, targets: &Targets) {
+        self.write(&encode(snapshot, &self.key_for(targets)));
     }
 
     /// Writes `cache` again with the states that a check found.

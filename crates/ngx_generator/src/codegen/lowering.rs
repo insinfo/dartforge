@@ -1,48 +1,151 @@
-//! The style sheets that may need a change for the browsers of Angular 22.
-//!
-//! The official compiler converts what those browsers do not have (nested rules,
-//! some gradients) and adds the vendor prefixes that they need, with a port of
-//! esbuild. That is not repeated here: a sheet with something to convert is
-//! refused. This is the filter with which the official compiler finds them
-//! (`LoweringFilter` in its `browser_targets.dart`), for the only targets that it
-//! can have: Chrome, Edge and Firefox 119, Safari and iOS 17.
+//! Finds the style sheets that may need a change for the browsers of a project,
+//! without parsing them: most of them do not (`LoweringFilter` in the
+//! `browser_targets.dart` of the official compiler).
 //!
 //! It may name a sheet that needs no change, but never the opposite.
 
-use std::sync::LazyLock;
-
 use regex::Regex;
 
-/// The properties that need a prefix in some of the browsers.
-const PROPERTIES: &str = "backdrop-filter|box-decoration-break|initial-letter|mask\
-    |mask-composite|mask-image|mask-origin|mask-position|mask-repeat|mask-size\
-    |print-color-adjust|text-size-adjust|user-select";
+use crate::css::{KNOWN, Targets, feature};
 
-/// The properties that only need a prefix with the value `stretch`.
-const SIZES: &str = "height|max-height|max-width|min-height|min-width|width";
+/// What tells that a style sheet may need a change.
+pub(crate) struct LoweringFilter {
+    /// What has to change, other than nested rules.
+    pattern: Option<Regex>,
+    nesting: bool,
+}
 
-static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-    // Space, as JavaScript understands it, and comments.
-    let gap = r"(?:[\t-\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]|/\*(?s:.)*?\*/)*";
-    // Only ASCII letters are the same in both cases.
-    let pattern = format!(
-        "(?:^|[^-0-9A-Za-z_])(?:\
-         (?i-u:{PROPERTIES}){gap}:\
-         |(?i-u:{SIZES}){gap}:{gap}(?i-u:stretch)\
-         |(?i-u:background-clip){gap}:{gap}(?i-u:text)\
-         |(?i-u:[-0-9a-z_]*gradient)\\()"
-    );
-    Regex::new(&pattern).expect("the pattern is valid")
-});
+impl LoweringFilter {
+    pub fn new(targets: &Targets) -> Self {
+        // Space, as JavaScript understands it, and comments.
+        let gap = r"(?:[\t-\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}]|/\*(?s:.)*?\*/)*";
+        let mut names: Vec<&str> = targets.prefixed().collect();
+        names.sort_unstable();
+        debug_assert!(names.iter().all(|n| KNOWN.contains(n)));
+        let mut properties = Vec::new();
+        let mut words = Vec::new();
+        let mut value = |name: &str, value: &str| words.push(format!("{name}{gap}:{gap}{value}"));
+        for name in names {
+            match name {
+                // Only these values have a prefix.
+                "width" | "min-width" | "max-width" | "height" | "min-height" | "max-height" => {
+                    value(name, "stretch");
+                }
+                "position" => value(name, "sticky"),
+                "background-clip" => value(name, "text"),
+                _ => properties.push(name),
+            }
+        }
+        if targets.lowers(feature::INSET_PROPERTY) {
+            properties.push("inset");
+        }
+        let mut functions = Vec::new();
+        if targets.lowers(feature::COLOR_FUNCTIONS) {
+            functions.extend(["color", "lab", "lch", "oklab", "oklch"]);
+        }
+        if targets.lowers(feature::HWB) {
+            functions.push("hwb");
+        }
+        if targets.lowers(feature::MODERN_RGB_HSL) {
+            functions.extend(["rgba?", "hsla?"]);
+        }
+        let gradients = feature::GRADIENT_DOUBLE_POSITION
+            | feature::GRADIENT_INTERPOLATION
+            | feature::GRADIENT_MIDPOINTS;
+        if targets.lowers(gradients) {
+            functions.push("[-0-9a-z_]*gradient");
+        }
+        if !properties.is_empty() {
+            words.push(format!("(?:{}){gap}:", properties.join("|")));
+        }
+        if !functions.is_empty() {
+            words.push(format!("(?:{})\\(", functions.join("|")));
+        }
+        let mut patterns = Vec::new();
+        if !words.is_empty() {
+            patterns.push(format!("(?:^|[^-0-9a-z_])(?:{})", words.join("|")));
+        }
+        if targets.lowers(feature::HEX_RGBA) {
+            patterns.push("#(?:[0-9a-f]{8}|[0-9a-f]{4})(?:$|[^-0-9a-z_])".to_string());
+        }
+        if targets.lowers(feature::REBECCA_PURPLE) {
+            patterns.push("rebeccapurple".to_string());
+        }
+        if targets.lowers(feature::MEDIA_RANGE) {
+            patterns.push("@(?:media|import)[^{;]*[<>=]".to_string());
+        }
+        let pattern = (!patterns.is_empty()).then(|| ascii_insensitive(&patterns.join("|")));
+        LoweringFilter {
+            pattern: pattern.map(|p| Regex::new(&p).expect("the pattern is valid")),
+            nesting: targets.lowers(feature::NESTING),
+        }
+    }
 
-/// Whether `css` may need a change.
-pub(super) fn may_need_changes(css: &str) -> bool {
-    PATTERN.is_match(css) || has_nested_rules(css.as_bytes())
+    /// Whether `css` may need a change.
+    pub fn matches(&self, css: &str) -> bool {
+        match &self.pattern {
+            None if !self.nesting => false,
+            pattern => {
+                pattern.as_ref().is_some_and(|p| p.is_match(css))
+                    || has_nested_rules(css.as_bytes(), self.nesting)
+            }
+        }
+    }
+}
+
+/// `pattern`, where the letters are the same in both cases. Other letters that
+/// Unicode folds to them, as the Kelvin sign, are not.
+fn ascii_insensitive(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() * 4);
+    let mut chars = pattern.chars().peekable();
+    let mut in_class = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                // An escape of the pattern, as `\t` or `\u{a0}`.
+                out.push(c);
+                out.extend(chars.next());
+                if chars.peek() == Some(&'{') {
+                    out.extend(chars.by_ref().take_while(|c| *c != '}'));
+                    out.push('}');
+                }
+            }
+            '(' if chars.peek() == Some(&'?') => {
+                out.push(c);
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if c == ':' {
+                        break;
+                    }
+                }
+            }
+            '[' | ']' => {
+                in_class = c == '[';
+                out.push(c);
+            }
+            // `a-z` and `a-f` are the only ranges of letters.
+            'a' if in_class && chars.peek() == Some(&'-') => {
+                chars.next();
+                let end = chars.next().unwrap_or('z');
+                out.push_str(&format!("a-{end}A-{}", end.to_ascii_uppercase()));
+            }
+            c if c.is_ascii_alphabetic() => {
+                let (lower, upper) = (c, c.to_ascii_uppercase());
+                if in_class {
+                    out.extend([lower, upper]);
+                } else {
+                    out.extend(['[', lower, upper, ']']);
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether `css` has nested rules, `&` or relative selectors, or an escape in an
-/// identifier, which could hide a name from [`PATTERN`].
-fn has_nested_rules(css: &[u8]) -> bool {
+/// identifier, which could hide a name from the pattern.
+fn has_nested_rules(css: &[u8], nesting: bool) -> bool {
     let find = |from: usize, end: &[u8]| {
         let rest = css.get(from..)?;
         rest.windows(end.len())
@@ -101,10 +204,10 @@ fn has_nested_rules(css: &[u8]) -> bool {
                     },
                 }
             }
-            b'&' => return true,
-            b'>' | b'+' | b'~' if first == 0 || last == b',' => return true,
+            b'&' if nesting => return true,
+            b'>' | b'+' | b'~' if nesting && (first == 0 || last == b',') => return true,
             b'{' => {
-                if style_rules > 0 {
+                if nesting && style_rules > 0 {
                     return true;
                 }
                 let is_style = first != b'@';
@@ -138,10 +241,12 @@ fn has_nested_rules(css: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::may_need_changes;
+    use super::LoweringFilter;
+    use crate::css::Targets;
 
     #[test]
     fn finds_what_may_need_a_change() {
+        let filter = LoweringFilter::new(&Targets::angular());
         for css in [
             "a { user-select: none }",
             "a{USER-SELECT/* */ :none}",
@@ -161,7 +266,7 @@ mod tests {
             "a { w\\69 dth: 1px }",
             "a { b: url('x') } c { d: e; & f { g: h } }",
         ] {
-            assert!(may_need_changes(css), "{css}");
+            assert!(filter.matches(css), "{css}");
         }
         for css in [
             "",
@@ -178,7 +283,7 @@ mod tests {
             "a\\:b { c: d }",
             "@font-face { font-family: x; src: url(a), url( b ) }",
         ] {
-            assert!(!may_need_changes(css), "{css}");
+            assert!(!filter.matches(css), "{css}");
         }
     }
 }

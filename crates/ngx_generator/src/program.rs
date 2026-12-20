@@ -104,6 +104,8 @@ pub struct Library {
     declarations: OnceLock<Namespace>,
     exports: OnceLock<Namespace>,
     owner: OnceLock<Weak<Library>>,
+    /// What its directives name. It does not depend on other libraries.
+    targets: OnceLock<Arc<Targets>>,
 }
 
 impl std::fmt::Debug for Library {
@@ -134,19 +136,32 @@ impl Library {
             declarations: OnceLock::new(),
             exports: OnceLock::new(),
             owner: OnceLock::new(),
+            targets: OnceLock::new(),
         }
     }
 
     /// The same source, without what was derived from other libraries.
     fn renewed(&self) -> Self {
         let (source, info) = (Arc::clone(&self.source), Arc::clone(&self.info));
-        Self::new(
-            self.uri.clone(),
-            self.path.clone(),
-            source,
-            info,
-            self.state,
-        )
+        Library {
+            targets: self.targets.clone(),
+            ..Self::new(
+                self.uri.clone(),
+                self.path.clone(),
+                source,
+                info,
+                self.state,
+            )
+        }
+    }
+
+    fn targets(&self, packages: &PackageResolver) -> &Targets {
+        self.targets.get_or_init(|| {
+            Arc::new(Targets {
+                dependencies: targets(packages, self, &DEPENDENCY),
+                parts: targets(packages, self, &[DirectiveKind::Part]),
+            })
+        })
     }
 
     /// The hash of what other libraries can observe of this file: everything but
@@ -445,6 +460,13 @@ const DEPENDENCY: [DirectiveKind; 3] = [
     DirectiveKind::Part,
 ];
 
+/// The canonical URIs of the files that the directives of a library name.
+struct Targets {
+    /// Its imports, exports and parts.
+    dependencies: Vec<String>,
+    parts: Vec<String>,
+}
+
 /// The canonical URIs of the files that the directives of `lib` name, without
 /// those of the SDK.
 fn targets(packages: &PackageResolver, lib: &Library, kinds: &[DirectiveKind]) -> Vec<String> {
@@ -476,7 +498,7 @@ fn shape_of(
     let mut shape = vec![Some(own(uri)?)];
     match libraries.get(uri) {
         Some(Some(lib)) => {
-            let parts = targets(packages, lib, &[DirectiveKind::Part]);
+            let parts = &lib.targets(packages).parts;
             shape.extend(parts.iter().map(|p| own(p)));
         }
         _ => {
@@ -596,8 +618,8 @@ impl Program {
                 state: lib.state,
                 graph: Some(Graph {
                     shape: lib.shape(),
-                    dependencies: targets(&self.packages, lib, &DEPENDENCY),
-                    parts: targets(&self.packages, lib, &[DirectiveKind::Part]),
+                    dependencies: lib.targets(&self.packages).dependencies.clone(),
+                    parts: lib.targets(&self.packages).parts.clone(),
                 }),
             },
             Some(None) => {
@@ -654,48 +676,6 @@ impl Program {
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let records = &self.records;
-        // The records of the libraries that this process did not load.
-        let unloaded = || {
-            let unloaded = records.iter();
-            unloaded.filter(|(uri, _)| !libraries.contains_key(*uri))
-        };
-        let mut dependents: FxHashMap<String, Vec<String>> = FxHashMap::default();
-        let mut owners: FxHashMap<String, Vec<String>> = FxHashMap::default();
-        let mut add = |uri: &str, dependencies: Vec<String>, parts: Vec<String>| {
-            for t in dependencies {
-                dependents.entry(t).or_default().push(uri.to_string());
-            }
-            for t in parts {
-                owners.entry(t).or_default().push(uri.to_string());
-            }
-        };
-        for lib in libraries.values().flatten() {
-            let parts = targets(packages, lib, &[DirectiveKind::Part]);
-            add(&lib.uri, targets(packages, lib, &DEPENDENCY), parts);
-        }
-        for (uri, record) in unloaded() {
-            if let Some(graph) = &record.graph {
-                add(uri, graph.dependencies.clone(), graph.parts.clone());
-            }
-        }
-        // Generated code imports the runtime, whose extensions it sees.
-        if libraries.contains_key(RUNTIME) || records.contains_key(RUNTIME) {
-            let all = libraries.values().flatten().map(|lib| lib.uri.clone());
-            let recorded = unloaded().filter(|(_, r)| r.graph.is_some());
-            dependents
-                .entry(RUNTIME.to_string())
-                .or_default()
-                .extend(all.chain(recorded.map(|(uri, _)| uri.clone())));
-        }
-        // A missing generated library stands for its source.
-        let missing = libraries.iter().filter(|(_, lib)| lib.is_none());
-        let missing = missing.map(|(uri, _)| uri);
-        let recorded = unloaded().filter(|(_, r)| r.graph.is_none());
-        for missing in missing.chain(recorded.map(|(uri, _)| uri)) {
-            if let Some(source) = source_of_generated(missing) {
-                dependents.entry(source).or_default().push(missing.clone());
-            }
-        }
         // Files that the program never looked for cannot affect anything.
         let changed: Vec<String> = changed
             .into_iter()
@@ -718,6 +698,51 @@ impl Program {
             .collect();
         if changed.is_empty() {
             return Invalidation::default();
+        }
+        // The records of the libraries that this process did not load.
+        let unloaded = || {
+            let unloaded = records.iter();
+            unloaded.filter(|(uri, _)| !libraries.contains_key(*uri))
+        };
+        let mut dependents: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut owners: FxHashMap<String, Vec<String>> = FxHashMap::default();
+        let mut add = |uri: &str, dependencies: &[String], parts: &[String]| {
+            for t in dependencies {
+                dependents
+                    .entry(t.clone())
+                    .or_default()
+                    .push(uri.to_string());
+            }
+            for t in parts {
+                owners.entry(t.clone()).or_default().push(uri.to_string());
+            }
+        };
+        for lib in libraries.values().flatten() {
+            let targets = lib.targets(packages);
+            add(&lib.uri, &targets.dependencies, &targets.parts);
+        }
+        for (uri, record) in unloaded() {
+            if let Some(graph) = &record.graph {
+                add(uri, &graph.dependencies, &graph.parts);
+            }
+        }
+        // Generated code imports the runtime, whose extensions it sees.
+        if libraries.contains_key(RUNTIME) || records.contains_key(RUNTIME) {
+            let all = libraries.values().flatten().map(|lib| lib.uri.clone());
+            let recorded = unloaded().filter(|(_, r)| r.graph.is_some());
+            dependents
+                .entry(RUNTIME.to_string())
+                .or_default()
+                .extend(all.chain(recorded.map(|(uri, _)| uri.clone())));
+        }
+        // A missing generated library stands for its source.
+        let missing = libraries.iter().filter(|(_, lib)| lib.is_none());
+        let missing = missing.map(|(uri, _)| uri);
+        let recorded = unloaded().filter(|(_, r)| r.graph.is_none());
+        for missing in missing.chain(recorded.map(|(uri, _)| uri)) {
+            if let Some(source) = source_of_generated(missing) {
+                dependents.entry(source).or_default().push(missing.clone());
+            }
         }
         // A part changes the library it belongs to.
         let mut units: Vec<String> = Vec::new();
@@ -743,7 +768,7 @@ impl Program {
                 }
                 queue.extend(dependents.get(&uri).into_iter().flatten().cloned());
                 if with_parts && let Some(Some(lib)) = libraries.get(&uri) {
-                    queue.extend(targets(packages, lib, &[DirectiveKind::Part]));
+                    queue.extend(lib.targets(packages).parts.iter().cloned());
                 }
                 out.insert(uri);
             }

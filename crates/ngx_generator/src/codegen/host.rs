@@ -378,20 +378,6 @@ pub(super) fn compile(
     let has_map = |name: &str| !m.is_compat && m.host.properties.has(name);
     for (entry, target, ast) in properties {
         reporter.enter(entry);
-        let has_contexts = matches!(
-            target.kind,
-            BindingKind::Property | BindingKind::TwoWay | BindingKind::Attribute
-        );
-        if has_contexts && !is_plain_selector(m) {
-            reporter.error_of_name(
-                None,
-                format!(
-                    "'{}' cannot be bound with the attribute operator of the selector",
-                    target.name
-                ),
-            );
-            continue;
-        }
         let mut tr = Translator::new(&mut scope, None);
         let name = dart_string(&target.name);
         match target.kind {
@@ -531,13 +517,6 @@ pub(super) fn compile(
         name,
         uses_web_types,
     })
-}
-
-/// Whether the selector can be read without the attribute operators of
-/// AngularDart, as the official compiler does to know the elements of a host. It
-/// fails with the others.
-fn is_plain_selector(m: &DirectiveMeta) -> bool {
-    CssSelector::parse(m.selector.as_deref().unwrap_or("")).is_ok()
 }
 
 /// Checks that the elements the directive can be on have a property.

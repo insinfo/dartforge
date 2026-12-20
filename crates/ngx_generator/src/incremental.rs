@@ -32,6 +32,7 @@ use crate::cache::{
 };
 use crate::codegen::style_resources::Media;
 use crate::codegen::{Resources, with_resources};
+use crate::css::Targets;
 use crate::diagnostics::Problem;
 use crate::emit::{Compiler, Outcome};
 use crate::fingerprint::FileState;
@@ -41,6 +42,9 @@ use crate::program::{Invalidation, ProgramError, discover};
 
 /// The first line of every generated file.
 const HEADER: &str = "// GENERATED CODE - DO NOT MODIFY BY HAND.";
+
+/// How many sources are worth a thread.
+const PER_THREAD: usize = 4;
 
 /// How a [`Generator`] works.
 #[derive(Clone, Debug)]
@@ -267,11 +271,11 @@ pub(crate) fn start(
     store: Option<&Store>,
     partial: Option<bool>,
 ) -> Result<Start, ProgramError> {
-    // It does not come from a file that the cache knows. The option of
-    // `ngx.json` does.
-    browserslist::check(root, None).map_err(ProgramError)?;
+    // They may depend on the date and on the environment, so the cache does not
+    // have them.
+    let targets = targets(root)?;
     if let Some(store) = store
-        && let Some(mut cache) = store.load()
+        && let Some(mut cache) = store.load(&targets)
     {
         let checks = cache.check(options.threads);
         if let Some(partial) = partial
@@ -281,11 +285,11 @@ pub(crate) fn start(
             return Ok(Start::Same(report));
         }
         if let Some((snapshot, changed)) = cache.snapshot(&checks) {
-            let (generator, update) = Generator::resume(root, options, snapshot, changed)?;
+            let (generator, update) = Generator::resume(root, options, targets, snapshot, changed)?;
             return Ok(Start::Generated(Box::new(generator), update));
         }
     }
-    let (generator, update) = Generator::open(root, options.clone())?;
+    let (generator, update) = Generator::open_for(root, options, targets)?;
     Ok(Start::Generated(Box::new(generator), update))
 }
 
@@ -319,8 +323,22 @@ fn companion_path(source: &Path) -> PathBuf {
     source.with_extension("template.dart")
 }
 
-fn open_compiler(root: &Path, options: &Options) -> Result<Compiler, ProgramError> {
-    let mut compiler = Compiler::open(root)?;
+/// The browsers of the package at `root`. What is odd in their configuration is
+/// said on stderr, also when nothing changed.
+fn targets(root: &Path) -> Result<Targets, ProgramError> {
+    let browsers = browserslist::load(root).map_err(ProgramError)?;
+    for warning in &browsers.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(browsers.targets)
+}
+
+fn open_compiler(
+    root: &Path,
+    options: &Options,
+    targets: Targets,
+) -> Result<Compiler, ProgramError> {
+    let mut compiler = Compiler::open_for(root, targets)?;
     if options.allow_sass {
         compiler.allow_sass();
     }
@@ -334,22 +352,32 @@ impl Generator {
     ///
     /// # Errors
     ///
-    /// Returns an error when the package configuration or `ngx.json` is not
-    /// valid, or when the sources cannot be listed.
+    /// Returns an error when the package configuration, `ngx.json` or the
+    /// browserslist configuration is not valid, or when the sources cannot be
+    /// listed.
     pub fn open(root: &Path, options: Options) -> Result<(Self, Update), ProgramError> {
         let root =
             paths::canonical(root).map_err(|e| ProgramError(format!("{}: {e}", root.display())))?;
-        let mut generator = Self::empty(&root, &options)?;
+        let targets = targets(&root)?;
+        Self::open_for(&root, &options, targets)
+    }
+
+    fn open_for(
+        root: &Path,
+        options: &Options,
+        targets: Targets,
+    ) -> Result<(Self, Update), ProgramError> {
+        let mut generator = Self::empty(root, options, targets)?;
         let sources = generator.discover()?;
         let update = generator.compile(sources);
         Ok((generator, update))
     }
 
-    fn empty(root: &Path, options: &Options) -> Result<Self, ProgramError> {
+    fn empty(root: &Path, options: &Options, targets: Targets) -> Result<Self, ProgramError> {
         Ok(Generator {
             root: root.to_path_buf(),
             options: options.clone(),
-            compiler: open_compiler(root, options)?,
+            compiler: open_compiler(root, options, targets)?,
             outputs: BTreeMap::new(),
             directories: Vec::new(),
             written: FxHashMap::default(),
@@ -363,10 +391,11 @@ impl Generator {
     fn resume(
         root: &Path,
         options: &Options,
+        targets: Targets,
         snapshot: Snapshot,
         changed: Changed,
     ) -> Result<(Self, Update), ProgramError> {
-        let mut g = Self::empty(root, options)?;
+        let mut g = Self::empty(root, options, targets)?;
         g.compiler
             .program
             .resume(snapshot.libraries.into_iter().collect());
@@ -412,13 +441,13 @@ impl Generator {
             g.outputs.insert(source, output);
         }
         let sources = if changed.directories {
-            g.discover()?
+            Some(g.discover()?)
         } else {
-            g.outputs.keys().cloned().collect()
+            None
         };
         let invalidation = g.compiler.program.invalidate_libraries(changed.libraries);
         let with_resources: FxHashSet<PathBuf> = changed.sources.into_iter().collect();
-        let affected = g.affected(&sources, &invalidation, |source, _| {
+        let affected = g.affected(sources.as_deref(), &invalidation, |source, _| {
             with_resources.contains(source)
         });
         let update = g.update_sources(sources, affected);
@@ -426,21 +455,25 @@ impl Generator {
     }
 
     /// The sources that have to be compiled after a change. `uses_changed` tells
-    /// whether a source used a changed template or style sheet.
+    /// whether a source used a changed template or style sheet. `None` stands for
+    /// the sources of the last generation.
     fn affected(
         &self,
-        sources: &[PathBuf],
+        sources: Option<&[PathBuf]>,
         invalidation: &Invalidation,
         uses_changed: impl Fn(&PathBuf, &Output) -> bool,
     ) -> Vec<PathBuf> {
-        let is_affected = |s: &&PathBuf| {
-            self.outputs.get(*s).is_none_or(|o| {
-                invalidation.recompile.contains(&o.uri)
-                    // The problems have positions, which move in any change.
-                    || (!o.problems.is_empty() && invalidation.stale.contains(&o.uri))
-                    || uses_changed(s, o)
-            })
+        let is_affected = |s: &PathBuf, o: &Output| {
+            invalidation.recompile.contains(&o.uri)
+                // The problems have positions, which move in any change.
+                || (!o.problems.is_empty() && invalidation.stale.contains(&o.uri))
+                || uses_changed(s, o)
         };
+        let Some(sources) = sources else {
+            let affected = self.outputs.iter().filter(|(s, o)| is_affected(s, o));
+            return affected.map(|(s, _)| s.clone()).collect();
+        };
+        let is_affected = |s: &&PathBuf| self.outputs.get(*s).is_none_or(|o| is_affected(s, o));
         sources.iter().filter(is_affected).cloned().collect()
     }
 
@@ -474,7 +507,7 @@ impl Generator {
     /// Leaves the state for the next process.
     pub(crate) fn save(&mut self, store: &Store) {
         if let Some(snapshot) = self.snapshot() {
-            store.save(&snapshot);
+            store.save(&snapshot, &self.compiler.targets);
         }
     }
 
@@ -541,10 +574,10 @@ impl Generator {
     ///
     /// As [`Generator::open`]. The state stays as it was.
     pub fn rebuild(&mut self) -> Result<Update, ProgramError> {
-        let compiler = open_compiler(&self.root, &self.options)?;
+        let compiler = open_compiler(&self.root, &self.options, targets(&self.root)?)?;
         let sources = self.discover()?;
         self.compiler = compiler;
-        Ok(self.update_sources(sources.clone(), sources))
+        Ok(self.update_sources(Some(sources.clone()), sources))
     }
 
     /// Generates what the changes affect and returns the outputs that are
@@ -587,7 +620,7 @@ impl Generator {
             .collect();
         // The directory is only listed when its set of sources may be another.
         let is_new = |p: &PathBuf| p.is_dir() || !p.exists() || !self.outputs.contains_key(p);
-        let mut sources: Vec<PathBuf> = self.outputs.keys().cloned().collect();
+        let mut sources = None;
         if changed.iter().any(is_new) {
             let found = self.discover()?;
             dart.extend(
@@ -597,16 +630,16 @@ impl Generator {
                     .cloned(),
             );
             let known: FxHashSet<&PathBuf> = found.iter().collect();
-            dart.extend(sources.iter().filter(|p| !known.contains(p)).cloned());
+            dart.extend(self.outputs.keys().filter(|p| !known.contains(p)).cloned());
             for directory in changed.iter().filter(|p| p.is_dir()) {
                 dart.extend(found.iter().filter(|p| p.starts_with(directory)).cloned());
             }
-            sources = found;
+            sources = Some(found);
         }
         let invalidation = self.compiler.invalidate(dart.iter().map(PathBuf::as_path));
         self.compiler.forget_files(&changed);
-        let affected = self.affected(&sources, &invalidation, |_, o| {
-            o.resources.iter().any(|r| changed.contains(r))
+        let affected = self.affected(sources.as_deref(), &invalidation, |_, o| {
+            changed.iter().any(|c| o.resources.contains(c))
         });
         Ok(self.update_sources(sources, affected))
     }
@@ -639,8 +672,12 @@ impl Generator {
         Ok(found.sources)
     }
 
-    /// Drops the sources that are not in `sources` and compiles `affected`.
-    fn update_sources(&mut self, sources: Vec<PathBuf>, affected: Vec<PathBuf>) -> Update {
+    /// Drops the sources that are not in `sources`, if they may be others, and
+    /// compiles `affected`.
+    fn update_sources(&mut self, sources: Option<Vec<PathBuf>>, affected: Vec<PathBuf>) -> Update {
+        let Some(sources) = sources else {
+            return self.compile(affected);
+        };
         let sources: FxHashSet<PathBuf> = sources.into_iter().collect();
         let mut removed = Vec::new();
         self.outputs.retain(|source, o| {
@@ -712,16 +749,15 @@ impl Generator {
                     .push((index, output));
             }
         };
-        let threads = self.options.threads.clamp(1, sources.len().max(1));
-        if threads == 1 {
+        // Another thread has to be created and woken: an edit in a resident process
+        // is compiled before that.
+        let threads = self.options.threads.min(sources.len() / PER_THREAD);
+        std::thread::scope(|s| {
+            for _ in 1..threads {
+                s.spawn(work);
+            }
             work();
-        } else {
-            std::thread::scope(|s| {
-                for _ in 0..threads {
-                    s.spawn(work);
-                }
-            });
-        }
+        });
         let mut update = Update::default();
         for (index, output) in results.into_inner().unwrap_or_else(PoisonError::into_inner) {
             let source = &sources[index];
