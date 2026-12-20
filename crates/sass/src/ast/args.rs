@@ -1,13 +1,9 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    iter::Iterator,
-    mem,
-};
+use std::{collections::BTreeSet, iter::Iterator, mem};
 
 use codemap::{Span, Spanned};
 
 use crate::{
-    common::{Identifier, ListSeparator},
+    common::{Identifier, IdentifierMap, ListSeparator},
     error::SassResult,
     utils::to_sentence,
     value::Value,
@@ -38,7 +34,7 @@ impl ArgumentDeclaration {
     pub fn verify<T>(
         &self,
         num_positional: usize,
-        names: &BTreeMap<Identifier, T>,
+        names: &IdentifierMap<T>,
         span: Span,
     ) -> SassResult<()> {
         let mut named_used = 0;
@@ -132,7 +128,7 @@ impl ArgumentDeclaration {
 #[derive(Debug, Clone)]
 pub struct ArgumentInvocation {
     pub(crate) positional: Vec<AstExpr>,
-    pub(crate) named: BTreeMap<Identifier, AstExpr>,
+    pub(crate) named: IdentifierMap<AstExpr>,
     pub(crate) rest: Option<AstExpr>,
     pub(crate) keyword_rest: Option<AstExpr>,
     pub(crate) span: Span,
@@ -140,19 +136,19 @@ pub struct ArgumentInvocation {
     /// every expression; here only for the variable nodes in the source
     /// map).
     pub(crate) positional_spans: Vec<Span>,
-    pub(crate) named_spans: BTreeMap<Identifier, Span>,
+    pub(crate) named_spans: IdentifierMap<Span>,
 }
 
 impl ArgumentInvocation {
     pub fn empty(span: Span) -> Self {
         Self {
             positional: Vec::new(),
-            named: BTreeMap::new(),
+            named: IdentifierMap::default(),
             rest: None,
             keyword_rest: None,
             span,
             positional_spans: Vec::new(),
-            named_spans: BTreeMap::new(),
+            named_spans: IdentifierMap::default(),
         }
     }
 }
@@ -171,7 +167,7 @@ pub(crate) enum MaybeEvaledArguments {
 #[derive(Debug, Clone)]
 pub struct ArgumentResult {
     pub(crate) positional: Vec<Value>,
-    pub(crate) named: BTreeMap<Identifier, Value>,
+    pub(crate) named: IdentifierMap<Value>,
     pub(crate) separator: ListSeparator,
     pub(crate) span: Span,
     // todo: hack
@@ -185,7 +181,7 @@ pub struct ArgumentResult {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ArgNodes {
     pub positional: Vec<Option<Span>>,
-    pub named: BTreeMap<Identifier, Span>,
+    pub named: IdentifierMap<Span>,
 }
 
 impl ArgumentResult {
@@ -193,7 +189,7 @@ impl ArgumentResult {
     ///
     /// Removes the argument
     pub fn get_named<T: Into<Identifier>>(&mut self, val: T) -> Option<Spanned<Value>> {
-        self.named.remove(&val.into()).map(|n| Spanned {
+        self.named.shift_remove(&val.into()).map(|n| Spanned {
             node: n,
             span: self.span,
         })

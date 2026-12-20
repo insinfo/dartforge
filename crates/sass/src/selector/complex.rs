@@ -387,13 +387,6 @@ impl ComplexSelectorComponent {
             Self::Combinator(..) => todo!(),
         }
     }
-
-    pub fn as_compound(&self) -> &CompoundSelector {
-        match self {
-            Self::Compound(c) => c,
-            Self::Combinator(..) => unreachable!(),
-        }
-    }
 }
 
 impl Display for ComplexSelectorComponent {

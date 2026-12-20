@@ -1,6 +1,6 @@
 use std::{
     cell::Cell,
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     ffi::OsString,
     mem,
     path::{Path, PathBuf},
@@ -11,7 +11,7 @@ use codemap::{Span, Spanned};
 
 use crate::{
     ast::*,
-    common::{unvendor, Identifier, QuoteKind},
+    common::{unvendor, Identifier, IdentifierMap, IdentifierSet, QuoteKind},
     error::SassResult,
     lexer::Lexer,
     utils::{is_name, is_name_start, is_plain_css_import, opposite_bracket},
@@ -268,6 +268,14 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 self.expect_char('.')?;
                 self.expect_char('.')?;
                 self.whitespace()?;
+                if self.options().v1108() {
+                    if self.scan_char(',') {
+                        self.whitespace()?;
+                    }
+                    if named.contains(&name) {
+                        return Err(("Duplicate parameter.", name_span).into());
+                    }
+                }
                 rest_argument = Some(name);
                 break;
             }
@@ -583,7 +591,20 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 .into());
         }
 
-        if RESERVED_IDENTIFIERS.contains(&unvendor(&name)) {
+        let is_reserved = if self.options().v1108() {
+            if name.eq_ignore_ascii_case("type") {
+                return Err((
+                    "This name is reserved for the plain-CSS function.",
+                    name_span,
+                )
+                    .into());
+            }
+            matches!(&*name, "expression" | "url" | "and" | "or" | "not")
+                || unvendor(&name) == "element"
+        } else {
+            RESERVED_IDENTIFIERS.contains(&unvendor(&name))
+        };
+        if is_reserved {
             return Err(("Invalid function name.", self.toks_mut().span_from(start)).into());
         }
 
@@ -856,6 +877,18 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         Ok(None)
     }
 
+    /// Whether the URL of an `@import` is a `url()`, whose first letter may be an
+    /// escape.
+    fn looking_at_dynamic_url(&mut self) -> bool {
+        let start = self.toks().cursor();
+        let first = match self.toks().peek() {
+            Some(Token { kind: '\\', .. }) => self.consume_escaped_char().ok(),
+            token => token.map(|t| t.kind),
+        };
+        self.toks_mut().set_cursor(start);
+        matches!(first, Some('u' | 'U'))
+    }
+
     fn parse_dynamic_url(&mut self) -> SassResult<AstExpr> {
         let start = self.toks().cursor();
         self.expect_identifier("url", false)?;
@@ -874,7 +907,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
     }
 
     fn parse_import_argument(&mut self, start: usize) -> SassResult<AstImport> {
-        if self.toks_mut().next_char_is('u') || self.toks_mut().next_char_is('U') {
+        if self.looking_at_dynamic_url() {
             let url = self.parse_dynamic_url()?;
             self.whitespace()?;
             let modifiers = self.try_import_modifiers()?;
@@ -1537,10 +1570,10 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             None
         };
 
-        let mut shown_mixins_and_functions: Option<HashSet<Identifier>> = None;
-        let mut shown_variables: Option<HashSet<Identifier>> = None;
-        let mut hidden_mixins_and_functions: Option<HashSet<Identifier>> = None;
-        let mut hidden_variables: Option<HashSet<Identifier>> = None;
+        let mut shown_mixins_and_functions: Option<IdentifierSet> = None;
+        let mut shown_variables: Option<IdentifierSet> = None;
+        let mut hidden_mixins_and_functions: Option<IdentifierSet> = None;
+        let mut hidden_variables: Option<IdentifierSet> = None;
 
         if self.scan_identifier("show", false)? {
             let members = self.parse_member_list()?;
@@ -1553,6 +1586,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         }
 
         let config = self.parse_configuration(true)?;
+        self.whitespace()?;
 
         self.expect_statement_separator(Some("@forward rule"))?;
         let span = self.toks_mut().span_from(start);
@@ -1594,9 +1628,9 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         ))
     }
 
-    fn parse_member_list(&mut self) -> SassResult<(HashSet<Identifier>, HashSet<Identifier>)> {
-        let mut identifiers = HashSet::new();
-        let mut variables = HashSet::new();
+    fn parse_member_list(&mut self) -> SassResult<(IdentifierSet, IdentifierSet)> {
+        let mut identifiers = IdentifierSet::default();
+        let mut variables = IdentifierSet::default();
 
         loop {
             self.whitespace()?;
@@ -1757,6 +1791,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         let namespace = self.use_namespace(path.as_ref(), start, url_span)?;
         self.whitespace()?;
         let configuration = self.parse_configuration(false)?;
+        self.whitespace()?;
 
         self.expect_statement_separator(Some("@use rule"))?;
 
@@ -2400,9 +2435,9 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         self.whitespace()?;
 
         let mut positional = Vec::new();
-        let mut named = BTreeMap::new();
+        let mut named = IdentifierMap::default();
         let mut positional_spans = Vec::new();
-        let mut named_spans = BTreeMap::new();
+        let mut named_spans = IdentifierMap::default();
 
         let mut rest: Option<AstExpr> = None;
         let mut keyword_rest: Option<AstExpr> = None;
@@ -2434,6 +2469,9 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 } else {
                     keyword_rest = Some(expression.node);
                     self.whitespace()?;
+                    if self.options().v1108() && self.scan_char(',') {
+                        self.whitespace()?;
+                    }
                     break;
                 }
             } else if !named.is_empty() {

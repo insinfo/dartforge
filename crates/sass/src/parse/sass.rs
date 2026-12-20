@@ -196,8 +196,14 @@ impl<'a> StylesheetParser<'a> for SassParser<'a> {
                 statements.push(child);
             }
 
-            let indentation = self.read_indentation()?;
-            assert_eq!(indentation, 0);
+            if self.read_indentation()? > 0 {
+                let message = if statements.is_empty() {
+                    "Indenting at the beginning of the document is illegal."
+                } else {
+                    "Nothing may be indented here."
+                };
+                return Err((message, self.toks.current_span()).into());
+            }
         }
 
         Ok(statements)

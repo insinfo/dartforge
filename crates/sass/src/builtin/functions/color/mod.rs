@@ -167,7 +167,7 @@ fn bind_args(args: ArgumentResult, a: &Signature) -> SassResult<Vec<Value>> {
         let v = match pos.next() {
             Some(v) => v,
             None => named
-                .remove(&Identifier::from(*name))
+                .shift_remove(&Identifier::from(*name))
                 .unwrap_or_else(|| default_value(*p)),
         };
         out.push(v);

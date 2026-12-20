@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use super::super::{
     Combinator, ComplexSelector, ComplexSelectorComponent, CompoundSelector, Pseudo, SimpleSelector,
 };
+use crate::{options::current_version, DartSassVersion};
 
 /// Returns the contents of a `SelectorList` that matches only elements that are
 /// matched by both `complex_one` and `complex_two`.
@@ -136,6 +137,14 @@ fn weave_parents(
     match (first_if_root(&mut queue_one), first_if_root(&mut queue_two)) {
         (Some(root_one), Some(root_two)) => {
             let root = ComplexSelectorComponent::Compound(root_one.unify(root_two)?);
+            queue_one.push_front(root.clone());
+            queue_two.push_front(root);
+        }
+        // The only root selector comes first in both, so that it stays there.
+        (Some(root), None) | (None, Some(root))
+            if current_version() == DartSassVersion::V1_108_2 =>
+        {
+            let root = ComplexSelectorComponent::Compound(root);
             queue_one.push_front(root.clone());
             queue_two.push_front(root);
         }
@@ -484,7 +493,15 @@ fn merge_final_combinators(
                             ComplexSelectorComponent::Combinator(Combinator::NextSibling),
                         ]];
 
-                        if let Some(unified) = compound_one.unify(compound_two) {
+                        // dart-sass 1.108.2 always adds the next sibling to the other.
+                        let (first, second) = if current_version() == DartSassVersion::V1_108_2
+                            && combinator_one == &Combinator::NextSibling
+                        {
+                            (compound_two, compound_one)
+                        } else {
+                            (compound_one, compound_two)
+                        };
+                        if let Some(unified) = first.unify(second) {
                             v.push(vec![
                                 ComplexSelectorComponent::Compound(unified),
                                 ComplexSelectorComponent::Combinator(Combinator::NextSibling),
@@ -586,11 +603,15 @@ fn first_if_root(queue: &mut VecDeque<ComplexSelectorComponent>) -> Option<Compo
     }
 }
 
-/// Returns whether or not `compound` contains a `::root` selector.
+/// Returns whether `compound` contains a selector like `:root`, which can only be
+/// in the first compound selector.
 fn has_root(compound: &CompoundSelector) -> bool {
     compound.components.iter().any(|simple| {
         if let SimpleSelector::Pseudo(pseudo) = simple {
-            pseudo.is_class && pseudo.normalized_name() == "root"
+            let name = pseudo.normalized_name();
+            let is_rootish = current_version() == DartSassVersion::V1_108_2
+                && matches!(name, "scope" | "host" | "host-context");
+            pseudo.is_class && (name == "root" || is_rootish)
         } else {
             false
         }

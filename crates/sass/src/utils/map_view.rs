@@ -1,11 +1,6 @@
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{cell::RefCell, fmt, sync::Arc};
 
-use crate::common::Identifier;
+use crate::common::{Identifier, IdentifierMap, IdentifierSet};
 
 pub(crate) trait MapView: fmt::Debug {
     type Value;
@@ -21,7 +16,12 @@ pub(crate) trait MapView: fmt::Debug {
     }
     // todo: wildly ineffecient to return vec here, because of the arbitrary nesting of Self
     fn keys(&self) -> Vec<Identifier>;
-    fn iter(&self) -> Vec<(Identifier, Self::Value)>;
+    fn iter(&self) -> Vec<(Identifier, Self::Value)> {
+        self.keys()
+            .into_iter()
+            .filter_map(|name| Some((name, self.get(name)?)))
+            .collect()
+    }
 }
 
 impl<T> MapView for Arc<dyn MapView<Value = T>> {
@@ -48,7 +48,7 @@ impl<T> MapView for Arc<dyn MapView<Value = T>> {
 }
 
 #[derive(Debug)]
-pub(crate) struct BaseMapView<T>(pub Arc<RefCell<BTreeMap<Identifier, T>>>);
+pub(crate) struct BaseMapView<T>(pub Arc<RefCell<IdentifierMap<T>>>);
 
 impl<T> Clone for BaseMapView<T> {
     fn clone(&self) -> Self {
@@ -79,7 +79,7 @@ impl<T: fmt::Debug + Clone> MapView for BaseMapView<T> {
     }
 
     fn remove(&self, name: Identifier) -> Option<Self::Value> {
-        (*self.0).borrow_mut().remove(&name)
+        (*self.0).borrow_mut().shift_remove(&name)
     }
 
     fn insert(&self, name: Identifier, value: Self::Value) -> Option<Self::Value> {
@@ -124,10 +124,6 @@ impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> MapView for Unprefixe
             .map(|key| Identifier::from(key.as_str().strip_prefix(&self.1).unwrap()))
             .collect()
     }
-
-    fn iter(&self) -> Vec<(Identifier, Self::Value)> {
-        unimplemented!()
-    }
 }
 
 impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> MapView for PrefixedMapView<V, T> {
@@ -170,13 +166,8 @@ impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> MapView for PrefixedM
         self.0
             .keys()
             .into_iter()
-            .filter(|key| key.as_str().starts_with(&self.1))
             .map(|key| Identifier::from(format!("{}{}", self.1, key)))
             .collect()
-    }
-
-    fn iter(&self) -> Vec<(Identifier, Self::Value)> {
-        unimplemented!()
     }
 }
 
@@ -194,11 +185,11 @@ impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> MapView for PrefixedM
 #[derive(Debug, Clone)]
 pub(crate) struct LimitedMapView<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone>(
     pub T,
-    pub HashSet<Identifier>,
+    pub IdentifierSet,
 );
 
 impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> LimitedMapView<V, T> {
-    pub fn safelist(map: T, keys: &HashSet<Identifier>) -> Self {
+    pub fn safelist(map: T, keys: &IdentifierSet) -> Self {
         let keys = keys
             .iter()
             .copied()
@@ -208,7 +199,7 @@ impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> LimitedMapView<V, T> 
         Self(map, keys)
     }
 
-    pub fn blocklist(map: T, blocklist: &HashSet<Identifier>) -> Self {
+    pub fn blocklist(map: T, blocklist: &IdentifierSet) -> Self {
         let keys = map
             .keys()
             .into_iter()
@@ -252,24 +243,17 @@ impl<V: fmt::Debug + Clone, T: MapView<Value = V> + Clone> MapView for LimitedMa
     fn keys(&self) -> Vec<Identifier> {
         self.1.iter().copied().collect()
     }
-
-    fn iter(&self) -> Vec<(Identifier, Self::Value)> {
-        unimplemented!()
-    }
 }
 
 #[derive(Debug)]
 pub(crate) struct MergedMapView<V: fmt::Debug + Clone>(
     pub Vec<Arc<dyn MapView<Value = V>>>,
-    HashSet<Identifier>,
+    IdentifierSet,
 );
 
 impl<V: fmt::Debug + Clone> MergedMapView<V> {
     pub fn new(maps: Vec<Arc<dyn MapView<Value = V>>>) -> Self {
-        let unique_keys: HashSet<Identifier> = maps.iter().fold(HashSet::new(), |mut keys, map| {
-            keys.extend(&map.keys());
-            keys
-        });
+        let unique_keys = maps.iter().flat_map(|map| map.keys()).collect();
 
         Self(maps, unique_keys)
     }
@@ -301,14 +285,6 @@ impl<V: fmt::Debug + Clone> MapView for MergedMapView<V> {
 
     fn keys(&self) -> Vec<Identifier> {
         self.1.iter().copied().collect()
-    }
-
-    fn iter(&self) -> Vec<(Identifier, Self::Value)> {
-        self.1
-            .iter()
-            .copied()
-            .map(|name| (name, self.get(name).unwrap()))
-            .collect()
     }
 }
 

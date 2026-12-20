@@ -1,16 +1,11 @@
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    fmt,
-    sync::Arc,
-};
+use std::{cell::RefCell, fmt, sync::Arc};
 
 use codemap::{Span, Spanned};
 
 use crate::{
     ast::{ArgumentResult, AstForwardRule, BuiltinMixin, Mixin},
     builtin::Builtin,
-    common::Identifier,
+    common::{Identifier, IdentifierMap, IdentifierSet},
     error::SassResult,
     evaluate::{Environment, Visitor},
     utils::{
@@ -41,9 +36,9 @@ pub(crate) struct ShadowedModule {
 impl ShadowedModule {
     pub fn new(
         module: Arc<RefCell<Module>>,
-        variables: Option<&HashSet<Identifier>>,
-        functions: Option<&HashSet<Identifier>>,
-        mixins: Option<&HashSet<Identifier>>,
+        variables: Option<&IdentifierSet>,
+        functions: Option<&IdentifierSet>,
+        mixins: Option<&IdentifierSet>,
     ) -> Self {
         let module_scope = module.borrow().scope();
 
@@ -65,7 +60,7 @@ impl ShadowedModule {
 
     fn needs_blocklist<V: fmt::Debug + Clone>(
         map: Arc<dyn MapView<Value = V>>,
-        blocklist: Option<&HashSet<Identifier>>,
+        blocklist: Option<&IdentifierSet>,
     ) -> bool {
         blocklist.is_some()
             && !map.is_empty()
@@ -74,7 +69,7 @@ impl ShadowedModule {
 
     fn shadowed_map<V: fmt::Debug + Clone + 'static>(
         map: Arc<dyn MapView<Value = V>>,
-        blocklist: Option<&HashSet<Identifier>>,
+        blocklist: Option<&IdentifierSet>,
     ) -> Arc<dyn MapView<Value = V>> {
         match blocklist {
             Some(..) if !Self::needs_blocklist(Arc::clone(&map), blocklist) => map,
@@ -85,9 +80,9 @@ impl ShadowedModule {
 
     pub fn if_necessary(
         module: Arc<RefCell<Module>>,
-        variables: Option<&HashSet<Identifier>>,
-        functions: Option<&HashSet<Identifier>>,
-        mixins: Option<&HashSet<Identifier>>,
+        variables: Option<&IdentifierSet>,
+        functions: Option<&IdentifierSet>,
+        mixins: Option<&IdentifierSet>,
     ) -> Option<Arc<RefCell<Module>>> {
         let module_scope = module.borrow().scope();
 
@@ -155,8 +150,8 @@ impl ForwardedModule {
     fn forwarded_map<T: Clone + fmt::Debug + 'static>(
         mut map: Arc<dyn MapView<Value = T>>,
         prefix: Option<&str>,
-        safelist: Option<&HashSet<Identifier>>,
-        blocklist: Option<&HashSet<Identifier>>,
+        safelist: Option<&IdentifierSet>,
+        blocklist: Option<&IdentifierSet>,
     ) -> Arc<dyn MapView<Value = T>> {
         debug_assert!(safelist.is_none() || blocklist.is_none());
 
@@ -166,6 +161,12 @@ impl ForwardedModule {
 
         if let Some(prefix) = prefix {
             map = Arc::new(PrefixedMapView(map, prefix.to_owned()));
+        }
+
+        if let Some(safelist) = safelist {
+            map = Arc::new(LimitedMapView::safelist(map, safelist));
+        } else if let Some(blocklist) = blocklist.filter(|b| !b.is_empty()) {
+            map = Arc::new(LimitedMapView::blocklist(map, blocklist));
         }
 
         map
@@ -181,11 +182,11 @@ impl ForwardedModule {
             && rule
                 .hidden_mixins_and_functions
                 .as_ref()
-                .map_or(false, HashSet::is_empty)
+                .map_or(false, IdentifierSet::is_empty)
             && rule
                 .hidden_variables
                 .as_ref()
-                .map_or(false, HashSet::is_empty)
+                .map_or(false, IdentifierSet::is_empty)
         {
             module
         } else {
@@ -206,9 +207,15 @@ pub(crate) struct ModuleScope {
 impl ModuleScope {
     pub fn new() -> Self {
         Self {
-            variables: Arc::new(BaseMapView(Arc::new(RefCell::new(BTreeMap::new())))),
-            mixins: Arc::new(BaseMapView(Arc::new(RefCell::new(BTreeMap::new())))),
-            functions: Arc::new(BaseMapView(Arc::new(RefCell::new(BTreeMap::new())))),
+            variables: Arc::new(BaseMapView(Arc::new(
+                RefCell::new(IdentifierMap::default()),
+            ))),
+            mixins: Arc::new(BaseMapView(Arc::new(
+                RefCell::new(IdentifierMap::default()),
+            ))),
+            functions: Arc::new(BaseMapView(Arc::new(
+                RefCell::new(IdentifierMap::default()),
+            ))),
         }
     }
 }
@@ -229,11 +236,11 @@ pub(crate) enum Module {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Modules(pub BTreeMap<Identifier, Arc<RefCell<Module>>>);
+pub(crate) struct Modules(pub IdentifierMap<Arc<RefCell<Module>>>);
 
 impl Modules {
     pub fn new() -> Self {
-        Self(BTreeMap::new())
+        Self(IdentifierMap::default())
     }
 
     pub fn insert(

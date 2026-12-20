@@ -550,6 +550,9 @@ impl ColorSpace {
             }
             ColorSpace::Hwb => {
                 let hue = c0;
+                if carries_missing_channels() && c1.is_none() && c2.is_none() {
+                    return hwb_hue_convert(dest, hue, alpha);
+                }
                 let scaled_hue = dart_mod(hue.unwrap_or(0.0), 360.0) / 360.0;
                 let mut scaled_whiteness = c1.unwrap_or(0.0) / 100.0;
                 let mut scaled_blackness = c2.unwrap_or(0.0) / 100.0;
@@ -667,6 +670,44 @@ struct Missing {
     b: bool,
 }
 
+impl Missing {
+    /// The analogous sets of channels, missing together in 1.108.2: `a` and `b`
+    /// stand for the chroma and the hue.
+    fn with_analogous(mut self) -> Self {
+        if carries_missing_channels() {
+            if self.a && self.b {
+                (self.chroma, self.hue) = (true, true);
+            } else if self.chroma && self.hue {
+                (self.a, self.b) = (true, true);
+            }
+        }
+        self
+    }
+
+    /// Whether the origin has no channel, so that the result has none either.
+    fn is_all(self, channels: [Option<f64>; 3]) -> bool {
+        carries_missing_channels()
+            && (self.lightness && self.chroma && self.hue || channels == [None; 3])
+    }
+}
+
+/// `HwbColorSpace.convert` of a color with nothing but a hue.
+fn hwb_hue_convert(dest: ColorSpace, hue: Option<f64>, alpha: Option<f64>) -> Color {
+    if hue.is_none() {
+        return Color::for_space_internal(dest, None, None, None, alpha);
+    }
+    let converted = ColorSpace::Hwb.convert(dest, hue, Some(0.0), Some(0.0), alpha);
+    match dest {
+        ColorSpace::Hsl => {
+            Color::for_space_internal(dest, converted.c0, None, None, converted.alpha)
+        }
+        ColorSpace::Lch | ColorSpace::Oklch => {
+            Color::for_space_internal(dest, None, None, converted.c2, converted.alpha)
+        }
+        _ => converted,
+    }
+}
+
 fn hue_to_rgb(m1: f64, m2: f64, mut hue: f64) -> f64 {
     if hue < 0.0 {
         hue += 1.0;
@@ -713,6 +754,10 @@ fn convert_linear(
     alpha: Option<f64>,
     missing: Missing,
 ) -> Color {
+    let missing = missing.with_analogous();
+    if missing.is_all([red, green, blue]) {
+        return Color::for_space_internal(dest, None, None, None, alpha);
+    }
     let linear_dest = match dest {
         ColorSpace::Hsl | ColorSpace::Hwb => ColorSpace::Srgb,
         ColorSpace::Lab | ColorSpace::Lch => ColorSpace::XyzD50,
@@ -761,6 +806,16 @@ fn srgb_convert(
     missing_chroma: bool,
     missing_hue: bool,
 ) -> Color {
+    let missing = Missing {
+        lightness: missing_lightness,
+        chroma: missing_chroma,
+        hue: missing_hue,
+        a: false,
+        b: false,
+    };
+    if missing.is_all([red, green, blue]) {
+        return Color::for_space_internal(dest, None, None, None, alpha);
+    }
     match dest {
         ColorSpace::Hsl | ColorSpace::Hwb => {
             let red = red.unwrap_or(0.0);
@@ -811,6 +866,7 @@ fn srgb_convert(
             } else {
                 let whiteness = min * 100.0;
                 let blackness = 100.0 - max * 100.0;
+                let is_hue_only = carries_missing_channels() && missing_chroma && missing_lightness;
                 Color::for_space_internal(
                     dest,
                     if missing_hue || fuzzy_greater_than_or_equals(whiteness + blackness, 100.0) {
@@ -818,8 +874,8 @@ fn srgb_convert(
                     } else {
                         Some(dart_mod(hue, 360.0))
                     },
-                    Some(whiteness),
-                    Some(blackness),
+                    (!is_hue_only).then_some(whiteness),
+                    (!is_hue_only).then_some(blackness),
                     alpha,
                 )
             }
@@ -839,21 +895,7 @@ fn srgb_convert(
             blue.map(srgb_to_linear),
             alpha,
         ),
-        _ => convert_linear(
-            ColorSpace::Srgb,
-            dest,
-            red,
-            green,
-            blue,
-            alpha,
-            Missing {
-                lightness: missing_lightness,
-                chroma: missing_chroma,
-                hue: missing_hue,
-                a: false,
-                b: false,
-            },
-        ),
+        _ => convert_linear(ColorSpace::Srgb, dest, red, green, blue, alpha, missing),
     }
 }
 
@@ -866,6 +908,10 @@ fn xyz_d50_convert(
     alpha: Option<f64>,
     missing: Missing,
 ) -> Color {
+    let missing = missing.with_analogous();
+    if missing.is_all([x, y, z]) {
+        return Color::for_space_internal(dest, None, None, None, alpha);
+    }
     match dest {
         ColorSpace::Lab | ColorSpace::Lch => {
             let f = |c: f64| {
@@ -920,6 +966,8 @@ fn lab_to_lch(
     missing_chroma: bool,
     missing_hue: bool,
 ) -> Color {
+    let is_gray = carries_missing_channels() && a.is_none() && b.is_none();
+    let (missing_chroma, missing_hue) = (missing_chroma || is_gray, missing_hue || is_gray);
     let chroma = (dart_pow(a.unwrap_or(0.0), 2.0) + dart_pow(b.unwrap_or(0.0), 2.0)).sqrt();
     let hue = if missing_hue || fuzzy_equals(chroma, 0.0) {
         None
@@ -948,6 +996,11 @@ fn lab_convert(
     missing_chroma: bool,
     missing_hue: bool,
 ) -> Color {
+    let (a, b) = if carries_missing_channels() && missing_chroma && missing_hue {
+        (None, None)
+    } else {
+        (a, b)
+    };
     match dest {
         ColorSpace::Lab => {
             let powerless = lightness.is_none_or(|l| fuzzy_equals(l, 0.0));
@@ -1009,6 +1062,10 @@ fn lms_convert(
     alpha: Option<f64>,
     missing: Missing,
 ) -> Color {
+    let missing = missing.with_analogous();
+    if missing.is_all([long, medium, short]) {
+        return Color::for_space_internal(dest, None, None, None, alpha);
+    }
     match dest {
         ColorSpace::Oklab | ColorSpace::Oklch => {
             let l = cube_root_preserving_sign(long.unwrap_or(0.0));
@@ -1637,6 +1694,12 @@ impl Color {
     }
 }
 
+/// Does the running compilation imitate dart-sass 1.108.2, where a conversion
+/// keeps the channels that are missing in the analogous sets of the origin?
+fn carries_missing_channels() -> bool {
+    normalizes_channels()
+}
+
 /// Does the running compilation imitate dart-sass 1.108.2, where a channel is
 /// never NaN or a negative zero and a hue is always finite?
 fn normalizes_channels() -> bool {
@@ -1664,7 +1727,10 @@ fn analogous_missing(original: &Color, output: &Color, index: usize) -> bool {
     if output.channels_or_null()[index].is_none() {
         return true;
     }
-    if std::ptr::eq(original, output) || (original.space == output.space) {
+    if carries_missing_channels()
+        || std::ptr::eq(original, output)
+        || (original.space == output.space)
+    {
         // `identical(original, output)`: `toSpace` returns the color itself
         // when the space is the same.
         return false;

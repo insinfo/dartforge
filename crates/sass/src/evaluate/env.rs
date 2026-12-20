@@ -3,15 +3,11 @@ use codemap::{Span, Spanned};
 use crate::{
     ast::{AstForwardRule, Configuration, ConfiguredValue, Mixin},
     builtin::modules::{ForwardedModule, Module, ModuleScope, Modules, ShadowedModule},
-    common::Identifier,
+    common::{Identifier, IdentifierMap, IdentifierSet},
     error::SassResult,
     value::{SassFunction, Value},
 };
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-};
+use std::{cell::RefCell, sync::Arc};
 
 type Mutable<T> = Arc<RefCell<T>>;
 
@@ -112,17 +108,17 @@ impl Environment {
                 .borrow()
                 .iter()
                 .flat_map(|module| (*module).borrow().scope().variables.keys())
-                .collect::<HashSet<Identifier>>();
+                .collect::<IdentifierSet>();
             let forwarded_fn_names = forwarded
                 .borrow()
                 .iter()
                 .flat_map(|module| (*module).borrow().scope().functions.keys())
-                .collect::<HashSet<Identifier>>();
+                .collect::<IdentifierSet>();
             let forwarded_mixin_names = forwarded
                 .borrow()
                 .iter()
                 .flat_map(|module| (*module).borrow().scope().mixins.keys())
-                .collect::<HashSet<Identifier>>();
+                .collect::<IdentifierSet>();
 
             if self.at_root() {
                 let mut to_remove = Vec::new();
@@ -195,7 +191,7 @@ impl Environment {
                     .last_mut()
                     .unwrap()
                     .borrow_mut()
-                    .remove(&variable);
+                    .shift_remove(&variable);
             }
             self.scopes.last_variable_index = None;
 
@@ -205,7 +201,7 @@ impl Environment {
                     .last_mut()
                     .unwrap()
                     .borrow_mut()
-                    .remove(&func);
+                    .shift_remove(&func);
             }
             for mixin in forwarded_mixin_names {
                 (*self.scopes.mixins)
@@ -213,13 +209,13 @@ impl Environment {
                     .last_mut()
                     .unwrap()
                     .borrow_mut()
-                    .remove(&mixin);
+                    .shift_remove(&mixin);
             }
         }
     }
 
     pub fn to_implicit_configuration(&self) -> Configuration {
-        let mut configuration = BTreeMap::new();
+        let mut configuration = IdentifierMap::default();
 
         let variables = (*self.scopes.variables).borrow();
 
@@ -423,15 +419,15 @@ impl Environment {
         &mut self.scopes
     }
 
-    pub fn global_vars(&self) -> Arc<RefCell<BTreeMap<Identifier, Value>>> {
+    pub fn global_vars(&self) -> Arc<RefCell<IdentifierMap<Value>>> {
         self.scopes.global_variables()
     }
 
-    pub fn global_mixins(&self) -> Arc<RefCell<BTreeMap<Identifier, Mixin>>> {
+    pub fn global_mixins(&self) -> Arc<RefCell<IdentifierMap<Mixin>>> {
         self.scopes.global_mixins()
     }
 
-    pub fn global_functions(&self) -> Arc<RefCell<BTreeMap<Identifier, SassFunction>>> {
+    pub fn global_functions(&self) -> Arc<RefCell<IdentifierMap<SassFunction>>> {
         self.scopes.global_functions()
     }
 

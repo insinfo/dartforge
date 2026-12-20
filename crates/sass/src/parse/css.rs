@@ -1,10 +1,14 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use codemap::{Span, Spanned};
 
 use crate::{
-    ast::*, builtin::DISALLOWED_PLAIN_CSS_FUNCTION_NAMES, common::QuoteKind, error::SassResult,
-    lexer::Lexer, ContextFlags, Options,
+    ast::*,
+    builtin::DISALLOWED_PLAIN_CSS_FUNCTION_NAMES,
+    common::{IdentifierMap, QuoteKind},
+    error::SassResult,
+    lexer::Lexer,
+    ContextFlags, Options, Token,
 };
 
 use super::{value::ValueParser, BaseParser, StylesheetParser};
@@ -120,10 +124,19 @@ impl<'a> CssParser<'a> {
     fn parse_css_import_rule(&mut self, _start: usize) -> SassResult<AstStmt> {
         let url_start = self.toks.cursor();
 
-        let url = if self.toks.next_char_is('u') || self.toks.next_char_is('U') {
+        let url = if self.looking_at_dynamic_url() {
             self.parse_dynamic_url()?
                 .span(self.toks.span_from(url_start))
         } else {
+            if !matches!(
+                self.toks.peek(),
+                Some(Token {
+                    kind: '"' | '\'',
+                    ..
+                })
+            ) {
+                return Err(("Expected string.", self.toks.current_span()).into());
+            }
             let string = self.parse_interpolated_string()?;
             AstExpr::String(
                 StringExpr(string.node.as_interpolation(true), QuoteKind::None),
@@ -200,12 +213,12 @@ impl<'a> CssParser<'a> {
                 name: identifier,
                 arguments: ArgumentInvocation {
                     positional: arguments,
-                    named: BTreeMap::new(),
+                    named: IdentifierMap::default(),
                     rest: None,
                     keyword_rest: None,
                     span: self.toks.span_from(before_args),
                     positional_spans: Vec::new(),
-                    named_spans: BTreeMap::new(),
+                    named_spans: IdentifierMap::default(),
                 },
                 span,
             }))

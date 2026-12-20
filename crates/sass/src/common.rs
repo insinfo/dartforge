@@ -1,4 +1,9 @@
-use std::fmt::{self, Display, Write};
+use std::{
+    fmt::{self, Display, Write},
+    hash::{BuildHasherDefault, Hasher},
+};
+
+use indexmap::{IndexMap, IndexSet};
 
 use crate::interner::InternedString;
 
@@ -118,6 +123,34 @@ impl ListSeparator {
 /// This struct protects that invariant by normalizing all underscores into hyphens.
 #[derive(Clone, Eq, PartialEq, Hash, PartialOrd, Ord, Copy)]
 pub struct Identifier(InternedString);
+
+/// A map from names that keeps the order of insertion, as the maps of Dart do.
+/// That order is visible: `meta.keywords` and `meta.module-variables` list it.
+/// The order of [`Identifier`] itself depends on what was compiled before.
+pub(crate) type IdentifierMap<V> = IndexMap<Identifier, V, BuildHasherDefault<IdentifierHasher>>;
+
+/// A set of names that keeps the order of insertion.
+pub(crate) type IdentifierSet = IndexSet<Identifier, BuildHasherDefault<IdentifierHasher>>;
+
+/// An [`Identifier`] is a small integer: one multiplication spreads it.
+#[derive(Debug, Default)]
+pub struct IdentifierHasher(u64);
+
+impl Hasher for IdentifierHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u32(u32::from(b));
+        }
+    }
+
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
 
 impl fmt::Debug for Identifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

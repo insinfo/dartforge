@@ -1,17 +1,11 @@
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashSet},
-    path::PathBuf,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{cell::RefCell, collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 
 use codemap::{Span, Spanned};
 
 use crate::{
     ast::{ArgumentDeclaration, ArgumentInvocation, AstExpr, CssStmt},
     ast::{Interpolation, MediaQuery},
-    common::Identifier,
+    common::{Identifier, IdentifierMap, IdentifierSet},
     utils::{BaseMapView, LimitedMapView, MapView, UnprefixedMapView},
     value::Value,
 };
@@ -367,7 +361,7 @@ impl Configuration {
         self.span.is_none()
     }
 
-    pub fn implicit(values: BTreeMap<Identifier, ConfiguredValue>) -> Self {
+    pub fn implicit(values: IdentifierMap<ConfiguredValue>) -> Self {
         Self {
             values: Arc::new(BaseMapView(Arc::new(RefCell::new(values)))),
             original_config: None,
@@ -375,7 +369,7 @@ impl Configuration {
         }
     }
 
-    pub fn explicit(values: BTreeMap<Identifier, ConfiguredValue>, span: Span) -> Self {
+    pub fn explicit(values: IdentifierMap<ConfiguredValue>, span: Span) -> Self {
         Self {
             values: Arc::new(BaseMapView(Arc::new(RefCell::new(values)))),
             original_config: None,
@@ -385,7 +379,9 @@ impl Configuration {
 
     pub fn empty() -> Self {
         Self {
-            values: Arc::new(BaseMapView(Arc::new(RefCell::new(BTreeMap::new())))),
+            values: Arc::new(BaseMapView(Arc::new(
+                RefCell::new(IdentifierMap::default()),
+            ))),
             original_config: None,
             span: None,
         }
@@ -440,10 +436,10 @@ impl ConfiguredValue {
 #[derive(Debug, Clone)]
 pub struct AstForwardRule {
     pub url: PathBuf,
-    pub shown_mixins_and_functions: Option<HashSet<Identifier>>,
-    pub shown_variables: Option<HashSet<Identifier>>,
-    pub hidden_mixins_and_functions: Option<HashSet<Identifier>>,
-    pub hidden_variables: Option<HashSet<Identifier>>,
+    pub shown_mixins_and_functions: Option<IdentifierSet>,
+    pub shown_variables: Option<IdentifierSet>,
+    pub hidden_mixins_and_functions: Option<IdentifierSet>,
+    pub hidden_variables: Option<IdentifierSet>,
     pub prefix: Option<String>,
     pub configuration: Vec<ConfiguredVariable>,
     pub span: Span,
@@ -470,8 +466,8 @@ impl AstForwardRule {
 
     pub fn show(
         url: PathBuf,
-        shown_mixins_and_functions: HashSet<Identifier>,
-        shown_variables: HashSet<Identifier>,
+        shown_mixins_and_functions: IdentifierSet,
+        shown_variables: IdentifierSet,
         prefix: Option<String>,
         configuration: Option<Vec<ConfiguredVariable>>,
         span: Span,
@@ -490,8 +486,8 @@ impl AstForwardRule {
 
     pub fn hide(
         url: PathBuf,
-        hidden_mixins_and_functions: HashSet<Identifier>,
-        hidden_variables: HashSet<Identifier>,
+        hidden_mixins_and_functions: IdentifierSet,
+        hidden_variables: IdentifierSet,
         prefix: Option<String>,
         configuration: Option<Vec<ConfiguredVariable>>,
         span: Span,

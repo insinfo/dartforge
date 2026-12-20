@@ -200,7 +200,7 @@ impl SimpleSelector {
     /// Returns `None` if unification is impossible—for example, if there are
     /// multiple ID selectors.
     fn unify_default(self, mut compound: Vec<Self>) -> Option<Vec<Self>> {
-        if compound.len() == 1 && compound[0].is_universal() {
+        if compound.len() == 1 && (compound[0].is_universal() || compound[0].is_shadow_host()) {
             return compound.swap_remove(0).unify(vec![self]);
         }
         if compound.contains(&self) {
@@ -223,7 +223,18 @@ impl SimpleSelector {
         Some(result)
     }
 
+    /// Whether this is `:host` or `:host-context()`, which dart-sass 1.108.2 only
+    /// unifies with what can match the host of a shadow tree.
+    fn is_shadow_host(&self) -> bool {
+        imitates_1108()
+            && matches!(self, Self::Pseudo(p) if p.is_class && (p.name == "host"
+                || p.name == "host-context" && p.selector.is_some()))
+    }
+
     fn unify_universal(self, mut compound: Vec<Self>) -> Option<Vec<Self>> {
+        if compound.len() == 1 && compound[0].is_shadow_host() {
+            return None;
+        }
         if let Self::Universal(..) | Self::Type(..) = compound[0] {
             let mut unified = vec![self.unify_universal_and_element(&compound[0])?];
             unified.extend(compound.into_iter().skip(1));
@@ -316,7 +327,19 @@ impl SimpleSelector {
     }
 
     fn unify_pseudo(self, mut compound: Vec<Self>) -> Option<Vec<Self>> {
-        if compound.len() == 1 && compound[0].is_universal() {
+        let names_host =
+            matches!(&self, Self::Pseudo(p) if matches!(&*p.name, "host" | "host-context"));
+        if names_host && imitates_1108() {
+            let can_be_host = |simple: &Self| {
+                matches!(simple, Self::Pseudo(p) if p.is_class && p.name == "host"
+                    || p.selector.is_some())
+            };
+            if !compound.iter().all(can_be_host) {
+                return None;
+            }
+        } else if compound.len() == 1
+            && (compound[0].is_universal() || compound[0].is_shadow_host())
+        {
             return compound.remove(0).unify(vec![self]);
         }
         if compound.contains(&self) {
@@ -651,6 +674,10 @@ impl Pseudo {
     pub fn normalized_name(&self) -> &str {
         unvendor(&self.name)
     }
+}
+
+fn imitates_1108() -> bool {
+    crate::options::current_version() == crate::DartSassVersion::V1_108_2
 }
 
 /// Returns all pseudo selectors in `compound` that have a selector argument,

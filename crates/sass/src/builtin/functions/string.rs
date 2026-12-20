@@ -1,4 +1,4 @@
-use crate::builtin::builtin_imports::*;
+use crate::{builtin::builtin_imports::*, options::current_version, DartSassVersion};
 
 pub(crate) fn to_upper_case(mut args: ArgumentResult, visitor: &mut Visitor) -> SassResult<Value> {
     args.max_args(1)?;
@@ -128,10 +128,9 @@ pub(crate) fn str_slice(mut args: ArgumentResult, visitor: &mut Visitor) -> Sass
 pub(crate) fn str_split(mut args: ArgumentResult, visitor: &mut Visitor) -> SassResult<Value> {
     args.max_args(3)?;
 
-    let s1 = args
+    let (s1, quotes) = args
         .get_err(0, "string")?
-        .assert_string_with_name("string", args.span())?
-        .0;
+        .assert_string_with_name("string", args.span())?;
 
     let separator = args
         .get_err(1, "separator")?
@@ -140,10 +139,14 @@ pub(crate) fn str_split(mut args: ArgumentResult, visitor: &mut Visitor) -> Sass
 
     let limit = args.default_arg(2, "limit", Value::Null);
 
+    // The parts have the quotes of the string, and an empty separator divides it
+    // into its characters.
+    let is_1108 = current_version() == DartSassVersion::V1_108_2;
+    let quotes = if is_1108 { quotes } else { QuoteKind::Quoted };
+    let part = |s: &str| Value::String(s.to_string(), quotes);
+
     let vec = if matches!(limit, Value::Null) {
-        s1.split(&separator)
-            .map(|s| Value::String(s.to_string(), QuoteKind::Quoted))
-            .collect()
+        s1.split(&separator).map(part).collect()
     } else {
         let limit = limit.assert_number_with_name("limit", args.span())?;
         let limit_int = limit.assert_int_with_name("limit", args.span())?;
@@ -156,8 +159,16 @@ pub(crate) fn str_split(mut args: ArgumentResult, visitor: &mut Visitor) -> Sass
         }
         // note: `1 + limit_int` is required to match dart-sass
         s1.splitn(1 + limit_int as usize, &separator)
-            .map(|s| Value::String(s.to_string(), QuoteKind::Quoted))
+            .map(part)
             .collect()
+    };
+    let vec = match () {
+        _ if is_1108 && s1.is_empty() => Vec::new(),
+        _ if is_1108 && separator.is_empty() => s1
+            .chars()
+            .map(|c| part(c.encode_utf8(&mut [0; 4])))
+            .collect(),
+        _ => vec,
     };
     Ok(Value::List(vec, ListSeparator::Comma, Brackets::Bracketed))
 }
