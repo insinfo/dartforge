@@ -3,6 +3,7 @@
 // charges them.
 //
 //   NODE_PATH=<node_modules with @babel/parser> node scripts/js-size-by-origin.mjs FILE.js [--map FILE.js.map] [--top 25]
+//       [--pattern NAME=REGEX ...]
 //
 // The gzip cost is not an estimate from compressing each part alone: the script
 // decodes the file's own `gzip -9` stream and charges every bit to the bytes it
@@ -13,6 +14,8 @@
 // (ngx_next), `app`, or `none` for what the compiler wrote by itself. Without one
 // (dartforge-jsprod), `runtime+sdk` up to the bridge the bundler writes after the
 // SDK, `program` after it, and `end tables` for the metadata before `main`.
+// `--pattern` adds what every match of a regular expression costs (a construct
+// the emitter repeats: named arguments, late checks, lazy types…).
 // Kinds: code of functions, the strings in it, the names and signatures of
 // members, and the top level by its form (strings and tables, calls, the rest).
 import fs from 'node:fs';
@@ -23,6 +26,8 @@ const { parse } = createRequire(import.meta.url)('@babel/parser');
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : undefined);
 const mapFile = option('--map'), top = Number(option('--top') ?? 25);
+const patterns = [];
+for (let p; (p = option('--pattern')) !== undefined;) patterns.push(p);
 const source = fs.readFileSync(args[0]);
 const text = source.toString('latin1'); // one character per byte, so offsets are bytes
 
@@ -166,3 +171,29 @@ console.log(`--- largest strings (${strings.size} distinct, ${[...strings.values
 for (const n of tables.map((t) => [of(t), t]).sort((a, b) => b[0] - a[0]).slice(0, top)) console.log(`${kb(n[1].end - n[1].start)} kB ${kb(n[0])} kB gzip  ${text.slice(n[1].start, n[1].start + 90).replace(/\n/g, '\\n')}`);
 console.log('--- largest functions');
 for (const [b, n] of functions.map((f) => [of(f), f]).sort((a, b) => b[0] - a[0]).slice(0, top)) console.log(`${kb(n.end - n.start)} kB ${kb(b)} kB gzip  ${origins[origin[n.start]]}  ${text.slice(Math.max(0, n.start - 24), n.start + 70).replace(/\n/g, '\\n')}`);
+if (patterns.length) {
+  console.log('--- patterns');
+  for (const p of patterns) {
+    const [name, source] = [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)];
+    let n = 0, raw = 0, bits = 0;
+    for (const m of text.matchAll(new RegExp(source, 'g'))) {
+      n++; raw += m[0].length;
+      for (let i = m.index; i < m.index + m[0].length; i++) bits += cost[i];
+    }
+    console.log(`${name.padEnd(34)}${String(n).padStart(7)} times ${kb(raw)} kB ${kb(bits / 8)} kB gzip`);
+  }
+}
+// The top level outside functions, by statement: the tables and the calls that
+// register what the classes need.
+{
+  const rows = [];
+  for (const n of statements.length ? statements : tree.body) {
+    let raw = 0, bits = 0;
+    for (let i = n.start; i < n.end; i++) if (kind[i] >= 4) { raw++; bits += cost[i]; }
+    if (raw) rows.push([bits / 8, raw, n]);
+  }
+  rows.sort((a, b) => b[0] - a[0]);
+  console.log(`--- top level outside functions: ${rows.length} statements`);
+  for (const [b, raw, n] of rows.slice(0, top)) console.log(`${kb(raw)} kB ${kb(b)} kB gzip  ${origins[origin[n.start]]}  ${text.slice(n.start, n.start + 110).replace(/\n/g, '\\n')}`);
+}
+

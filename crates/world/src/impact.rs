@@ -1861,6 +1861,24 @@ fn walk_element(m: &mut Engine<'_>, ctx: &Context, el: &CollectionElement) {
                 .is_some_and(|(r, i)| m.is_subclass_of(r, i));
             iteration_protocol(m, ctx, of_iterable.then_some(*value));
         }
+        // As a statement `if`: a proven condition leaves only the live branch
+        // (the emitter writes only it, `emit_collection_element`).
+        CollectionElement::If {
+            condition,
+            case_pattern: None,
+            guard: None,
+            then,
+            else_,
+        } if constant_condition(m, ctx, *condition).is_some() => {
+            if m.preserve_constant_conditions {
+                expr(m, ctx, *condition);
+            }
+            if constant_condition(m, ctx, *condition) == Some(true) {
+                walk_element(m, ctx, then);
+            } else if let Some(x) = else_ {
+                walk_element(m, ctx, x);
+            }
+        }
         CollectionElement::If {
             condition,
             case_pattern,

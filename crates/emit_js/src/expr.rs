@@ -642,7 +642,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// only in the forms the world also folds (the same as in
     /// `dartforge_world::impact::constant_condition`).
     pub fn constant(&self, x: ExprId) -> Option<bool> {
-        let f = self.ctx.filter?;
+        let f = self.ctx.filter.filter(|f| f.folds_conditions())?;
         match &self.expr(x).kind {
             ExprKind::Bool(value) => Some(*value),
             ExprKind::Identifier(_)
@@ -2158,6 +2158,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         self.w.close("}");
                     }
                     self.pop_scope();
+                    return;
+                }
+                // A proven condition writes only the live branch, as the world
+                // walks only it (`world::impact::walk_element`).
+                if guard.is_none()
+                    && let Some(live) = self.constant(*condition)
+                {
+                    if live {
+                        self.emit_collection_element(then, elem_ty, value_ty, add);
+                    } else if let Some(e) = else_ {
+                        self.emit_collection_element(e, elem_ty, value_ty, add);
+                    }
                     return;
                 }
                 let (c, _) = self.emit_cond(*condition);

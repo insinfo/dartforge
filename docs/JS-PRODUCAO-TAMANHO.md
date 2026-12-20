@@ -3139,3 +3139,38 @@ A compilação ficou mais rápida (1.000 componentes: 9,80 s para 9,08 s; showca
 do `dart2js`). No showcase, o que sobra acima do `dart2js` está no runtime e no SDK
 (74,6 kB contra 38,2 kB), no código do programa (79,9 kB contra 39,0 kB) e nas
 nossas tabelas (13,5 kB de *strings* e tabelas no topo).
+
+### 23.4 O `if` de coleção com condição constante
+
+O `main` do showcase registra a hidratação dentro de uma lista:
+`[...appProviders, if (hydrate) provideClientHydration([withEventReplay()])]`,
+com `hydrate` vindo de `bool.fromEnvironment('e2e.hydrate')`, falso sem `-D`. O
+`if` de instrução já era dobrado; o de coleção não, e o mundo e o emissor
+percorriam os dois lados. Agora, com a condição provada e sem `case` nem `when`,
+os dois só seguem o lado vivo (`world::impact::walk_element`,
+`emit_collection_element`), e a hidratação, a repetição de eventos e o `common/http`
+que só ela alcançava saem do arquivo. O tipo do literal continua o dos dois lados,
+como na linguagem. Caso no corpus: 292.
+
+Showcase, gzip por origem (`scripts/js-size-by-origin.mjs`):
+
+| origem | início da rodada | depois de 23.2 | depois de 23.4 | `dart2js -O4` |
+| --- | ---: | ---: | ---: | ---: |
+| runtime e SDK | 85,7 kB | 74,6 kB | **60,5 kB** | 38,2 kB |
+| programa | 127,0 kB | 79,9 kB | **68,9 kB** | 39,0 kB |
+| tabelas finais / sem origem | 5,6 kB | 4,9 kB | **2,3 kB** | 31,3 kB |
+| **total** | **217,6 kB** | **158,8 kB** | **131,3 kB** | **109,6 kB** |
+
+Por tipo, a diferença que resta é de 23 kB: código de funções (88,4 contra
+79,7 kB) e o topo do arquivo, com tabelas e registros (20,9 contra 7,0 kB). As
+*strings* do código e os nomes de membros já empatam (13,8 contra 13,4 kB e
+8,5 contra 8,3 kB). As funções que ficam são praticamente as mesmas do
+`dart2js`: a diferença está em como o mesmo código é escrito, não no que fica.
+
+O tempo de compilação não piorou (3 execuções): showcase 1,01 s para 0,89 s,
+100 componentes 1,32 s para 1,34 s, 1.000 componentes 9,08 s para 9,32 s, com as
+faixas sobrepostas (9,04–9,77 contra 9,21–9,41) e o `dart2js` também mais lento
+nesta sessão (41,4 s para 44,2 s); a memória ficou igual. O emissor só dobra uma
+condição quando o filtro dobra como o mundo (`Liveness::folds_conditions`): um
+filtro que só marca tudo como vivo continua emitindo o mesmo texto que nenhum
+filtro (`emit_js_production/tests/identity.rs`).

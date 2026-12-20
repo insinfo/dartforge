@@ -126,6 +126,12 @@ pub trait Liveness {
     fn keep_asserts(&self) -> bool {
         true
     }
+    /// The filter folds conditions as the world does, the literal ones included
+    /// (`dartforge_world::impact::constant_condition`): a filter that only marks
+    /// everything live emits what no filter does.
+    fn folds_conditions(&self) -> bool {
+        false
+    }
     /// Constant boolean value proven for expression `x` of unit `u`
     /// (`dartforge_world::Constants`): the emitter writes the literal, and the
     /// dead branch of an `if` disappears.

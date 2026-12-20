@@ -292,6 +292,9 @@ impl Liveness for Adapter<'_> {
     fn keep_asserts(&self) -> bool {
         self.constants.is_none_or(|c| !c.without_asserts())
     }
+    fn folds_conditions(&self) -> bool {
+        true
+    }
     fn const_bool(
         &self,
         u: dartforge_elements::model::UnitId,
