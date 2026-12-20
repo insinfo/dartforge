@@ -651,8 +651,14 @@ O que falta, em ordem:
    biblioteca não pode ficar com a versão antiga.
 2. **Trocar membros nas classes em uso**: métodos, getters, setters e estáticos
    passam para o protótipo e a classe existentes, de modo que os objetos vivos
-   executam o código novo. Funções de topo seguem a mesma regra. Um closure ou
-   tear-off já criado segue a semântica da VM.
+   executam o código novo. Funções de topo seguem a mesma regra. O construtor
+   não roda de novo, então nenhum listener ou inscrição se duplica.
+   **Closures guardados em campos** (`final total = computed(() => ...)`,
+   `effect`, callbacks de `listen`) são o caso comum com signals, e na VM eles
+   continuam com o corpo antigo. Aqui, no perfil de desenvolvimento, um closure
+   que só captura `this` chama um membro oculto da classe, que a troca
+   substitui; um que captura variáveis locais mantém o corpo antigo, e a edição
+   dele recarrega a página em vez de parecer aplicada sem estar.
 3. **Campos e estáticos como na VM**: um campo novo é inicializado nos objetos
    vivos no primeiro acesso; um estático já inicializado mantém o valor.
 4. **Constantes e tipos**: a canonicalização e as regras de rti da versão nova
@@ -661,7 +667,8 @@ O que falta, em ordem:
    no terminal: mudança de hierarquia, de parâmetros de tipo, de enum para
    classe, e o que mais a VM recusar. A troca é inteira ou não acontece.
 6. **Redesenho**: depois da troca, o ngx_next recria as views dos componentes
-   afetados e roda a detecção de mudanças (o papel do `reassemble`). É trabalho
+   afetados, invalida os `computed` em uso (o valor em cache é do corpo antigo)
+   e roda a detecção de mudanças (o papel do `reassemble`). É trabalho
    no ngx_next, com o gancho do HMR de templates.
 
 Aceite: um corpus de recarga com a VM como oráculo, executado no navegador; uma
