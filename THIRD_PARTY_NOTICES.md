@@ -132,3 +132,20 @@ Copyright (c) 2014-2020 Dart Project Authors https://dart.dev
 
 That dialect also follows ngcompiler, of the same repository (Copyright 2017,
 the Dart project authors), under the BSD license above.
+
+Its style sheets go through ports of the tools that ngx_next itself ports:
+
+* `crates/ngx_generator/src/css/` ports the CSS parser, lowering and bundler of
+  [esbuild](https://github.com/evanw/esbuild) 0.28.2, Copyright (c) 2020 Evan
+  Wallace, under the MIT license in `crates/ngx_generator/src/css/LICENSE`.
+* `crates/ngx_generator/src/browserslist/` ports
+  [browserslist](https://github.com/browserslist/browserslist) 4.29.6,
+  Copyright 2014 Andrey Sitnik and other contributors, under the MIT license in
+  `crates/ngx_generator/src/browserslist/LICENSE`. Its data come from
+  [caniuse-lite](https://github.com/browserslist/caniuse-lite) 1.0.30001835, the
+  data of [caniuse.com](https://caniuse.com) by Alexis Deveria, under the
+  Creative Commons Attribution 4.0 International license
+  (`LICENSE-caniuse-lite` next to it), and from
+  [baseline-browser-mapping](https://github.com/web-platform-dx/baseline-browser-mapping)
+  2.11.45, under the Apache License 2.0 (`LICENSE-baseline-browser-mapping`).
+  The data were converted to the tables of `data.rs`.

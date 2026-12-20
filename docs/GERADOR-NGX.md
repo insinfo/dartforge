@@ -7,7 +7,7 @@ biblioteca, **byte a byte igual** ao do `ngx build`. Para as bibliotecas no
 dialeto do AngularDart, gera também o `.template.dart`. É a segunda etapa do item
 NG11 de `docs/PENDENCIAS.md`.
 
-Oráculo: o `ngx build` do commit `f67e126` do ngx_next. Tudo o que entrar no
+Oráculo: o `ngx build` do commit `ac3c952` do ngx_next. Tudo o que entrar no
 ngx_next depois disso fica de fora até o oráculo ser atualizado.
 
 ## 1. Regras
@@ -57,10 +57,11 @@ codegen: view, host, styles, i18n ────┤
 | `codegen::locations` | Onde um ponto do template está no arquivo, em unidades UTF-16, também dentro de um literal com escapes |
 | `initializer_checks` | Onde `input()`, `output()`, `model()` e as consultas por signal podem ser chamados |
 | `paths` | Caminhos como URIs `file:`, também no Windows |
-| `codegen::css_urls`, `codegen::style_resources`, `codegen::node_modules` | Os `url()` e `@import` de uma folha e os arquivos que eles nomeiam, também em `node_modules` |
-| `codegen::lowering` | O filtro que acha as folhas que os navegadores do Angular 22 obrigam a converter; essas são recusadas |
+| `codegen::style_resources`, `codegen::node_modules` | Os arquivos que os `url()` e `@import` de uma folha nomeiam, também em `node_modules` |
+| `css` | Port do processador de CSS do esbuild 0.28.2, pelo port do ngx_next: lê, converte para os navegadores do projeto, junta os `@import` e escreve. Só o modo que o gerador usa, sem minificar e sem mapas |
+| `codegen::lowering` | O filtro que acha as folhas que os navegadores do projeto podem obrigar a converter. As outras não passam pelo `css` |
 | `media` | As cópias em `web/media` dos arquivos que os estilos citam |
-| `browserslist` | Acha a configuração do browserslist do projeto, que é recusada |
+| `browserslist` | Port do browserslist 4.29.6: acha a configuração do projeto e diz a versão mais antiga de cada navegador |
 | `incremental` | Regenera só o que uma mudança afeta (seção 4) |
 | `cache`, `fingerprint` | O que um processo deixa em disco para o próximo, e quando um arquivo é o mesmo (seção 4) |
 | `command` | A linha de comando e o processo residente (seção 5) |
@@ -117,25 +118,25 @@ difere.
 | App sintético, 20 componentes | 23 | 0 | 0 |
 | App sintético, 20 componentes com CSS | 23 | 0 | 0 |
 | App sintético, 20 componentes com SCSS | 3 | 0 | 20 |
-| Sondas (`tests/probe`) | 90 | 0 | 3 |
+| Sondas (`tests/probe`) | 93 | 0 | 3 |
 
 Além do que está no repositório, outros conjuntos escritos para procurar diferenças
 foram comparados uma vez com o oráculo:
 
 | Conjunto | Iguais | Diferentes | Erro nos dois | Só o crate recusa |
 | --- | ---: | ---: | ---: | ---: |
-| Pacotes que os testes do ngx_next montam (162) | 140 | 0 | 79 | 1 |
+| Pacotes que os testes do ngx_next montam (175) | 162 | 0 | 79 | 1 |
 | Templates escritos à mão (`cases4`) | 813 | 0 | 613 | 0 |
 | Bibliotecas pseudoaleatórias: tipos, membros, literais e saídas | 337 | 0 | 364 | 0 |
 | Bibliotecas pseudoaleatórias: nomes, constantes, genéricos e AngularDart | 502 | 0 | 400 | 0 |
 | Bibliotecas pseudoaleatórias: inputs, seletores, consultas e eventos do AngularDart | 856 | 0 | 44 | 0 |
-| Bibliotecas pseudoaleatórias: membros herdados, `transform`, erros do host e `@Service` | 662 | 0 | 1.238 | 0 |
-| Folhas pseudoaleatórias que citam arquivos, num pacote com `web` | 1.135 | 0 | 0 | 365 |
-| Folhas pseudoaleatórias que citam arquivos, num pacote sem `web` | 1.108 | 0 | 0 | 392 |
+| Bibliotecas pseudoaleatórias: membros herdados, `transform`, erros do host e `@Service` | 530 | 0 | 993 | 0 |
+| Folhas pseudoaleatórias que citam arquivos, num pacote com `web` | 1.500 | 0 | 0 | 0 |
+| Folhas pseudoaleatórias que citam arquivos, num pacote sem `web` | 1.500 | 0 | 0 | 0 |
+| Folhas pseudoaleatórias para o processador de CSS (aninhamento, cores, gradientes, prefixos, `@import` com condições, URLs `data:`, comentários legais, erros de sintaxe), em 5 pacotes: sem configuração, `package.json`, `.browserslistrc` com navegadores antigos, `"browserslist": []` e as consultas padrão do browserslist | 3.500 | 0 | 0 | 0 |
 
-Nas bibliotecas sem erro os avisos também são os mesmos. Fora das folhas, a única
-recusa a mais é um fonte Dart com erro de sintaxe. Nas folhas, o crate recusa as
-formas de estilo listadas na cobertura. Depois de um erro nos metadados de uma classe
+Nas bibliotecas sem erro os avisos também são os mesmos, inclusive os do processador
+de CSS. A única recusa a mais é um fonte Dart com erro de sintaxe. Depois de um erro nos metadados de uma classe
 o crate para naquela biblioteca, e o oficial continua e pode listar outros erros.
 
 Com `--sass`, as 29 recusas do corpus também ficam iguais, mas a seção seguinte
@@ -143,7 +144,7 @@ explica por que a opção não é o padrão.
 
 O `ngx build` escreve o arquivo mesmo quando relata erro, e por isso a comparação
 de arquivos não mostra um erro que o crate deixe passar. `tests/rejected.json`
-cobre isso: são 569 templates e bibliotecas que o oficial rejeita, 66 deles no
+cobre isso: são 568 templates e bibliotecas que o oficial rejeita, 65 deles no
 dialeto do AngularDart, e o teste exige que todos sejam recusados. Para o
 `NGX0003` e o `NGX2339`, exige também os mesmos erros, com o mesmo texto e na mesma
 posição. O mesmo vale para os erros do host e de `@Service` que têm código.
@@ -179,17 +180,16 @@ Recusados, por ordem de impacto no corpus:
 | `@content`, bloco dentro de ICU | só nas sondas |
 | `optimization` ou `sourceMap` ligados no `ngx.json`, em componente com estilo | só no teste |
 
-As sondas não entram nesta tabela. Outras formas de estilo são recusadas e não
-aparecem no corpus, só nos casos escritos para procurá-las:
+As sondas não entram nesta tabela.
 
-* folha com regra aninhada, gradiente ou propriedade que algum dos navegadores só
-  tem com prefixo. O oficial converte essas folhas com um port do processador de
-  CSS do esbuild; o crate porta só o filtro que as encontra. O filtro pode marcar
-  uma folha que não precisava de conversão, nunca o contrário;
-* `@import` que resolve para um arquivo do projeto, que o oficial embute;
-* `url()` ou `@import` numa folha com erro de sintaxe;
-* `[propriedade]` ou `[attr.x]` no host de uma classe cujo seletor usa um operador de
-  atributo do AngularDart, como `[fim$=z]`: o `ngx build` termina com uma exceção.
+As folhas CSS passam pelo port do processador do esbuild (`css`), como no oficial:
+regras aninhadas, cores e gradientes novos e propriedades com prefixo são escritos
+para os navegadores do projeto; o `@import` de um arquivo do projeto, de um pacote
+npm ou de uma URL `data:` é embutido, com as condições (`layer`, `supports`, mídia);
+os comentários legais (`/*!`) seguem a regra do esbuild. O port cobre só o modo que o
+gerador usa: sem minificar e sem mapas (por isso `optimization` e `sourceMap`
+continuam recusados). Ele passa nos 976 casos de `css_parser_test.go` e nos 96 de
+conversão e de junção que o ngx_next tirou do esbuild (`tests/css`).
 
 Um `url()` comum é coberto: o arquivo é copiado para `web/media` com o nome que o
 oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
@@ -203,7 +203,7 @@ oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
 | `enableTemplateSourceLocations` | respeitada |
 | `i18nNormalizeLineEndingsInICUs` | respeitada |
 | `configurations` | validada e ignorada, como no `ngx build` sem `-c` |
-| `browserslist` | recusada, como qualquer configuração do browserslist no projeto (`.browserslistrc`, `package.json`): só os navegadores padrão do Angular 22 são cobertos |
+| `browserslist` | respeitada, como a configuração do browserslist do projeto (`.browserslistrc`, `browserslist`, `package.json` e as variáveis `BROWSERSLIST*`); sem nenhuma, os navegadores do Angular 22 |
 
 Uma opção recusada aqui impede a geração do pacote inteiro, com a mensagem
 `ngx.json: ...`.
@@ -288,49 +288,63 @@ de fora: mediana de 7 execuções intercaladas, com o pico de memória residente
 
 | Cenário | App | Crate | `ngx build` | Memória do crate | Memória do oficial |
 | --- | --- | ---: | ---: | ---: | ---: |
-| A frio | 20 | 19 ms (18) | 60 ms | 26 MB (13) | 64 MB |
-| A frio | 100 | 32 ms (44) | 139 ms | 32 MB (20) | 72 MB |
-| A frio | 1.000 | 180 ms (326) | 1.019 ms | 109 MB (98) | 167 MB |
-| Sem mudanças | 20 | 4,6 ms (4,1) | 15 ms | 3 MB (3) | 25 MB |
-| Sem mudanças | 100 | 5,0 ms (4,6) | 17 ms | 3 MB (3) | 27 MB |
-| Sem mudanças | 1.000 | 7,6 ms (8,3) | 39 ms | 3 MB (3) | 35 MB |
-| Um template, processo novo | 20 | 12 ms (12) | 40 ms | 13 MB (12) | 39 MB |
-| Um template, processo novo | 100 | 12 ms (12) | 41 ms | 13 MB (12) | 39 MB |
-| Um template, processo novo | 1.000 | 19 ms (20) | 62 ms | 17 MB (16) | 49 MB |
-| Um fonte Dart, processo novo | 20 | 10 ms (10) | 30 ms | 11 MB (11) | 38 MB |
-| Um fonte Dart, processo novo | 100 | 11 ms (10) | 32 ms | 11 MB (11) | 39 MB |
-| Um fonte Dart, processo novo | 1.000 | 16 ms (18) | 53 ms | 15 MB (15) | 45 MB |
-| Partida do residente, sem mudanças | 20 | 14 ms | 21 ms | 4 MB | 25 MB |
-| Partida do residente, sem mudanças | 100 | 15 ms | 26 ms | 5 MB | 27 MB |
-| Partida do residente, sem mudanças | 1.000 | 23 ms | 47 ms | 10 MB | 35 MB |
-| Um template, residente | 20 | 4 ms | 8 ms | 15 MB | 64 MB |
-| Um template, residente | 100 | 4 ms | 9 ms | 15 MB | 65 MB |
-| Um template, residente | 1.000 | 8 ms | 27 ms | 20 MB | 90 MB |
+| A frio | 20 | 18 ms (18) | 59 ms | 21 MB (14) | 64 MB |
+| A frio | 100 | 33 ms (44) | 138 ms | 33 MB (20) | 73 MB |
+| A frio | 1.000 | 179 ms (327) | 1.005 ms | 110 MB (98) | 167 MB |
+| Sem mudanças | 20 | 4,5 ms (4,3) | 16 ms | 3 MB (3) | 26 MB |
+| Sem mudanças | 100 | 5,2 ms (4,6) | 18 ms | 3 MB (3) | 28 MB |
+| Sem mudanças | 1.000 | 7,7 ms (8,3) | 39 ms | 4 MB (4) | 36 MB |
+| Um template, processo novo | 20 | 12 ms (12) | 39 ms | 13 MB (13) | 40 MB |
+| Um template, processo novo | 100 | 13 ms (12) | 41 ms | 13 MB (13) | 40 MB |
+| Um template, processo novo | 1.000 | 18 ms (19) | 62 ms | 17 MB (17) | 49 MB |
+| Um fonte Dart, processo novo | 20 | 10 ms (10) | 29 ms | 12 MB (12) | 39 MB |
+| Um fonte Dart, processo novo | 100 | 11 ms (10) | 32 ms | 12 MB (12) | 40 MB |
+| Um fonte Dart, processo novo | 1.000 | 16 ms (17) | 52 ms | 16 MB (16) | 45 MB |
+| Partida do residente, sem mudanças | 20 | 14 ms | 23 ms | 6 MB | 26 MB |
+| Partida do residente, sem mudanças | 100 | 16 ms | 26 ms | 7 MB | 28 MB |
+| Partida do residente, sem mudanças | 1.000 | 18 ms | 46 ms | 12 MB | 36 MB |
+| Um template, residente | 20 | 3,9 ms | 8 ms | 13 MB | 65 MB |
+| Um template, residente | 100 | 3,8 ms | 10 ms | 13 MB | 66 MB |
+| Um template, residente | 1.000 | 4,4 ms | 24 ms | 19 MB | 90 MB |
+| Folhas para o processador de CSS, a frio (700 componentes, navegadores antigos) | 700 | 139 ms | 1.089 ms | 51 MB | 74 MB |
+| Folhas para o processador de CSS, a frio (700 componentes, Angular 22) | 700 | 133 ms | 552 ms | 41 MB | 73 MB |
+| Folhas que citam arquivos, a frio (1.500 componentes, com `web`) | 1.500 | 528 ms | 1.029 ms | 86 MB | 95 MB |
 
 No residente, o tempo do oficial é o que o `ngx watch` informa, sem os 50 ms que ele
-espera por outras mudanças.
+espera por outras mudanças. Uma edição de template no residente custa 0,7 ms (app de
+100) e 0,8 ms (app de 1.000) entre o pedido e a resposta quando as edições vêm uma
+atrás da outra. Com 150 ms de pausa entre elas, sobe para 3,7 e 5,4 ms: não é o
+gerador, é o processador que baixa a frequência parado (um laço aritmético fixo vai de
+0,4 para 1,5 ms depois da mesma pausa). O oficial sente o mesmo. O cache não é gravado
+a cada edição: só depois da primeira resposta e ao encerrar.
 
 A segunda execução custa mais que as seguintes (22 ms no app de 1.000, contra 38 ms do
 oficial): os arquivos que a primeira acabou de gravar são conferidos pelo conteúdo. Com
 `--no-cache`, um processo sem nada a fazer custa o mesmo que a frio.
 
-### Less: pendente
+### Browserslist
 
-Depois do oráculo `f67e126`, o ngx_next passou a compilar Less (`1fc029f`, no main em
-`d4d4e0f`). O crate não tem um compilador de Less. O que acontece aqui:
+O módulo `browserslist` é port do port do ngx_next (browserslist 4.29.6, com os dados
+do caniuse-lite 1.0.30001835 e do baseline-browser-mapping 2.11.45). As consultas
+que dependem de dados que o ngx_next não tem são erro nos dois (Node.js, Electron,
+uso por país, `extends`). Uma só é recusada aqui: `cover N% in my stats`, porque o
+desempate entre versões com o mesmo uso depende da ordem do arquivo de estatísticas.
+`tests/browserslist/queries.json` tem o que o oficial responde a 230 consultas.
 
-| Forma | Neste gerador |
-| --- | --- |
-| `styleUrl` ou `styleUrls` com `.less` | recusada, também com `--sass` |
-| `styles` e `<style>` com `inlineStyleLanguage` `less` | recusada, também com `--sass` |
-| `.css` que não existe, com um `.less` do mesmo nome ao lado | recusada, mas a mensagem diz que o arquivo não pôde ser lido, sem citar o Less |
-| `web/*.less` | não é deste comando, como as outras folhas globais (seção 5) |
-| `url()` ou `@import` de um pacote npm com a condição `less` no `exports` | **resolvida sem a condição**, como no oráculo `f67e126` |
+Os navegadores são lidos a cada processo, porque `last 2 years` e `baseline widely
+available` dependem da data e as variáveis do ambiente podem mudar. Eles entram na
+chave do cache. Os avisos do oficial (navegador sem módulos ES, navegador fora dos do
+Angular 22) vão para a stderr como `warning: ...`, também quando nada mudou.
 
-A última linha é a única que pode dar saída diferente da do ngx_next novo. Antes de
-trocar o oráculo é preciso acrescentar a condição `less` em `codegen::node_modules`, citar
-o Less na mensagem da terceira linha e procurar `.scss`, `.sass` e `.less`, nessa
-ordem. O port do compilador de Less fica para depois.
+### Less
+
+O ngx_next compila Less desde `1fc029f`. O crate ainda não: toda folha Less é recusada
+com o nome da forma ("Sass or Less style file"), também com `--sass`: `styleUrl` com
+`.less`, estilo embutido com `inlineStyleLanguage` `less`, `@import` de um `.less` e o
+`.css` que não existe com um `.less` do mesmo nome ao lado (procurados na ordem
+`.scss`, `.sass`, `.less`, como no oficial). A condição `less` do `exports` é usada na
+resolução dos pacotes npm. `web/*.less` não é deste comando (seção 5). O port do Less
+fica para uma rodada própria.
 
 ## 4. Regeneração incremental
 
@@ -362,7 +376,8 @@ O que precisa ser compilado de novo segue a regra do oficial:
   corpo de um método recompila só aquela biblioteca.
 * Um template ou uma folha de estilo recompila quem os usa. Um template também
   recompila os componentes que usam aquele, porque eles leem os `<ng-content>`.
-* `ngx.json`, `pubspec.yaml` e `package_config.json` recompilam tudo.
+* `ngx.json`, `pubspec.yaml`, `package_config.json`, `package.json` e a configuração do
+  browserslist recompilam tudo.
 
 ### O cache em disco
 
@@ -447,7 +462,7 @@ Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
 
 ### O que o `ngx build` faz e o comando não
 
-* As folhas globais (`web/**/*.scss` para `.css`).
+* As folhas globais (`web/**/*.scss`, `.sass` e `.less` para `.css`).
 * Os mapas de template em `.dart_tool/ngx/template_maps`, com que o `ngx check`, o
   `ngx serve` e o editor levam um erro do código gerado até o template.
 * A leitura de traduções.
@@ -480,6 +495,10 @@ Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
   testes dele cobrem os dois sistemas em qualquer máquina.
 * **Opções do `ngx.json` mudam os estilos.** `optimization` e `sourceMap` ligados
   fazem o componente com estilo ser recusado.
+* **O esbuild muda listas de seletores no lugar.** Ao converter `&` sem `:is()`, a
+  primeira combinação dos pais troca o `&` de dentro de um `:is(&)` no seletor
+  original, e as seguintes já o encontram trocado. O port repete isso
+  (`css::nesting`).
 
 ## 7. Dois geradores em sincronia
 
@@ -496,16 +515,12 @@ novo. Ao atualizar o oráculo, refaça as duas coisas antes de usar o gerador.
 
 ## 8. Próximos passos
 
-1. Portar o processador de CSS do esbuild que o ngx_next usa, para as folhas que o
-   filtro marca e o `@import` de arquivos do projeto (seção 3). Com ele, aceitar
-   outros navegadores pelo browserslist.
+1. Portar o Less (seção 3).
 2. Dirigir o gerador e o `dev --protocol` pelo mesmo processo, com o `ngx build`
    para as bibliotecas recusadas.
 3. Sass: fechar a lista da seção 3 até o sass-spec ficar sem diferença e só então
    ligar por padrão. É o único motivo de recusa que resta no corpus.
-4. Acompanhar o Less do ngx_next (seção 3): primeiro as três correções do resolvedor e
-   da mensagem, depois o port do compilador.
-5. Refazer a conferência a cada mudança do gerador no ngx_next (seção 7).
-6. Os mapas de template (seção 5), de que o `ngx serve` precisa para apontar o erro
+4. Refazer a conferência a cada mudança do gerador no ngx_next (seção 7).
+5. Os mapas de template (seção 5), de que o `ngx serve` precisa para apontar o erro
    no template.
-7. `optimization` e `sourceMap` dos estilos, `@content` e traduções aplicadas.
+6. `optimization` e `sourceMap` dos estilos, `@content` e traduções aplicadas.
