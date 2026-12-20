@@ -18,6 +18,7 @@ dartforge-formatter = { path = "../formatter" }
 dartforge-frontend = { path = "../frontend" }
 dartforge-intern = { path = "../intern" }
 dartforge-macros-host = { path = "../macros_host" }
+dartforge-ngx-generator = { path = "../ngx_generator" }
 dartforge-parity = { path = "../parity" }
 dartforge-local-time = { path = "../local_time" }
 serde = "1"

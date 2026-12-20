@@ -512,6 +512,7 @@ dependencies = [
  "dartforge-jit",
  "dartforge-local-time",
  "dartforge-macros-host",
+ "dartforge-ngx-generator",
  "dartforge-parity",
  "flate2",
  "regex",

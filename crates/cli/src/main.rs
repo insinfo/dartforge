@@ -29,6 +29,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "DartForge - Dart to JavaScript compiler\nUsage: dartforge --version\n       dartforge compile-js <input.dart> -o <dir> [--sdk <lib>] [--packages <cfg>] [--timings]\n       dartforge dev <input.dart> -o <dir> [--packages <cfg>] [--sdk <lib>] [--interval <ms>] [--once]
        dartforge serve <input.dart> -o <dir> [--web <dir>] [--port N] [--packages <cfg>]\n       dartforge build [<input.dart>] [--root <dir>] [--plan] [--compare] [--release] [--strict] [--workers N] [--write-cache <dir>] [--dart <exe>] [--state]\n       dartforge aot|abi-info ...  (build with --features native)
+       dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--threads <n>]  (the .ngx.dart files of ngx_next)
        dartforge compile-wasm <input.dart> -o <module.wasm>  (WebAssembly, build with --features native)
        dartforge run|reload <input.dart> ...  (build with --features jit)
        dartforge export-target <directory>  (runtime and sysroot for cross AOT)\n       dartforge pack <destination>  (the distribution: executable, runtime, SDK, linker)\n       dartforge analyze [--format=json] [--all] [<dir|file>]  (the JSON of dart analyze)\n       dartforge format [-o write|show|json|none] [--set-exit-if-changed] [-l N] <files|dirs>  (dart format 3.6.2)\n       dartforge test [<file|directory> ...] [--name <regex>] [--sdk <lib>] [--packages <cfg>]\n       dartforge pub get|upgrade|downgrade|add|remove|deps|outdated [...]  (dart pub 3.6.2)\n       dartforge macros <input.dart> [--materialize] [--shape 3.6|current] [--dart <exe>]\n\ncompile-js emits one ES module per library under the DDC contract.\ndev keeps the session alive and recompiles only what the edit affects."
@@ -40,6 +41,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args[0] == "serve" {
         return run_dev(&args[1..], true);
+    }
+    if args[0] == "ngx" {
+        return dartforge_ngx_generator::command::run(args[1..].iter().cloned());
     }
     if args[0] == "compile-native" {
         return native::run_compile_native(&args[1..]);
@@ -221,9 +225,9 @@ fn run_compile_js(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
 /// changed (PLANO.md, "o compilador residente").
 fn run_dev(args: &[std::ffi::OsString], serve: bool) -> Result<(), Box<dyn std::error::Error>> {
     let usage = if serve {
-        "usage: dartforge serve <input.dart> -o <dir> [--web <dir>] [--port N] [--packages <cfg>] [--sdk <lib>] [--interval <ms>]"
+        "usage: dartforge serve <input.dart> -o <dir> [--web <dir>] [--port N] [--packages <cfg>] [--sdk <lib>] [--interval <ms>] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]"
     } else {
-        "usage: dartforge dev <input.dart> -o <dir> [--packages <package_config.json>] [--sdk <lib>] [--interval <ms>] [--once]"
+        "usage: dartforge dev <input.dart> -o <dir> [--packages <package_config.json>] [--sdk <lib>] [--interval <ms> | --once | --protocol] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]"
     };
     let mut input: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -231,28 +235,36 @@ fn run_dev(args: &[std::ffi::OsString], serve: bool) -> Result<(), Box<dyn std::
     let mut packages: Option<PathBuf> = None;
     let mut interval_ms = 200u64;
     let mut once = false;
+    let mut protocol = false;
     let mut web: Option<PathBuf> = None;
     let mut port = 8080u16;
-    let mut it = args.iter();
+    let mut language = dartforge_emit_js::LanguageOptions::default();
+    let texts: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let mut it = texts.iter().map(String::as_str);
     while let Some(a) = it.next() {
-        match a.to_str() {
-            Some("-o") => out = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--sdk") => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--packages") => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--interval") => {
+        if language.read_option(a, &mut it)? {
+            continue;
+        }
+        match a {
+            "-o" => out = Some(PathBuf::from(it.next().ok_or(usage)?)),
+            "--sdk" => sdk = Some(PathBuf::from(it.next().ok_or(usage)?)),
+            "--packages" => packages = Some(PathBuf::from(it.next().ok_or(usage)?)),
+            "--interval" => {
                 interval_ms = it
                     .next()
-                    .and_then(|v| v.to_str())
                     .and_then(|v| v.parse().ok())
                     .filter(|v| (10..=10_000).contains(v))
                     .ok_or("--interval requires milliseconds between 10 and 10000")?;
             }
-            Some("--once") => once = true,
-            Some("--web") => web = Some(PathBuf::from(it.next().ok_or(usage)?)),
-            Some("--port") => {
+            "--once" => once = true,
+            "--protocol" if !serve => protocol = true,
+            "--web" => web = Some(PathBuf::from(it.next().ok_or(usage)?)),
+            "--port" => {
                 port = it
                     .next()
-                    .and_then(|v| v.to_str())
                     .and_then(|v| v.parse().ok())
                     .ok_or("--port requires a number")?;
             }
@@ -271,17 +283,34 @@ fn run_dev(args: &[std::ffi::OsString], serve: bool) -> Result<(), Box<dyn std::
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || -> Result<(), String> {
-            let mut session =
-                dartforge_dev::Session::new(&entry, sdk.as_deref(), packages.as_deref(), &output)?;
-            let rep = session.compile()?;
-            println!(
-                "{} -> {} ({} modules, {} written)",
-                entry.display(),
-                output.display(),
-                rep.modules,
-                rep.written_modules
-            );
-            print!("{}", rep.text());
+            let mut session = dartforge_dev::Session::with_language(
+                &entry,
+                sdk.as_deref(),
+                packages.as_deref(),
+                &output,
+                &language,
+            )?;
+            if protocol {
+                // stdout is the protocol's; whoever asks decides when to compile.
+                let (input, mut output) = (std::io::stdin().lock(), std::io::stdout().lock());
+                return dartforge_dev::protocol::serve(&mut session, input, &mut output)
+                    .map_err(|e| format!("{}: {e}", dartforge_dev::protocol::PROTOCOL));
+            }
+            match session.compile() {
+                Ok(rep) => {
+                    println!(
+                        "{} -> {} ({} modules, {} written)",
+                        entry.display(),
+                        output.display(),
+                        rep.modules,
+                        rep.written_modules
+                    );
+                    print!("{}", rep.text());
+                }
+                Err(e) if once => return Err(e.to_string()),
+                // The program is fixed with the session open, as after any edit.
+                Err(e) => eprintln!("{e}"),
+            }
             if once {
                 return Ok(());
             }
@@ -326,11 +355,11 @@ fn run_dev(args: &[std::ffi::OsString], serve: bool) -> Result<(), Box<dyn std::
                         }
                     }
                     Err(e) => {
-                        eprintln!("error: {e}");
+                        eprintln!("{e}");
                         if serve {
                             // The browser shows the error in the console and stays
                             // connected: the next good compilation reloads.
-                            reload.error(&e);
+                            reload.error(&e.to_string());
                         }
                     }
                 }
