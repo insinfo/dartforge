@@ -3190,3 +3190,58 @@ e nem de interop nem tipo de extensão; o valor testado continua avaliado. O mun
 não muda, e o texto só cita o que ele já tinha. Caso no corpus: 293. Ganho
 pequeno (0,9 kB no showcase e no de 100 componentes), porque esses ramos são
 curtos.
+
+## 24. Plano: o arquivo em partes (`deferred` e `@defer`)
+
+O `dart2js` divide a produção por conjunto de imports diferidos: no de 100
+componentes, o arquivo inicial tem 127,6 kB em gzip e as partes outros 41,4 kB
+(169,0 no total); no showcase, 108,2 kB e uma parte de 1,4 kB. O nosso é um
+arquivo só (165 kB e 130 kB). O que muda para o usuário é o inicial.
+
+**O que o `dart2js` faz.** Cada elemento (função, classe, constante) vai para a
+unidade do conjunto de imports diferidos que o alcançam: o que o `main` alcança
+sem passar por um acesso diferido (`p.x` de `import … deferred as p`) fica no
+arquivo inicial; o resto, na parte do seu conjunto. Os elementos moram em objetos
+compartilhados (*holders*: `A.foo`), e cada parte, `main.js_N.part.js`, instala os
+seus com `$__dart_deferred_initializers__[hash] = function(holders, …)`. O
+`loadLibrary()` baixa as partes do prefixo (pela *tag* `script`, relativa ao
+arquivo principal, ou pelo `self.dartDeferredLibraryLoader`, quando existe) e só
+então completa o `Future`.
+
+**Por que tem de ser por elemento.** O ngx_next importa o componente diferido
+também sem `deferred`, só pelos tipos (`ComponentRef<_ngx2.Cmp48>`); o código
+dele (a *view*, a fábrica, o `Cmp48NgDef`) só é alcançado por
+`_ngxd0.Cmp48NgDef`, depois do `loadLibrary()`. Por biblioteca, nenhuma das 207
+do app de 100 componentes seria diferida.
+
+**O que muda aqui.**
+
+1. *Mundo* (`crates/world`): além do mundo inteiro, o mundo do `main` sem os
+   acessos diferidos e, para cada import diferido, o que ele alcança; a unidade de
+   cada elemento é o conjunto dos imports que o alcançam sem que o `main` o
+   alcance. O ponto fixo e o verificador continuam sobre o mundo inteiro.
+2. *Emissão* (`emit_js`): os fragmentos (classe, resto da biblioteca) já são
+   emitidos por chave; cada um vai para a sua unidade. Uma biblioteca com membros
+   em duas unidades tem o seu objeto (`Object.create(dart.library)`) no arquivo
+   inicial e os membros instalados por cada parte.
+3. *Montagem e compactação* (`emit_js_production`): hoje o arquivo é um programa
+   só, com os membros das bibliotecas achatados em variáveis de um escopo
+   (`flatten.rs`) e várias passagens de texto (`inline`, `shapes`, `unwrap`,
+   nomes) que supõem esse escopo. Com partes, o que uma parte cita do inicial e o
+   que o inicial cita de uma parte passam por um objeto compartilhado (como os
+   *holders*); as passagens rodam por arquivo, e a tabela de nomes de propriedade
+   é a mesma em todos, para que `$G.x` tenha o mesmo nome curto dos dois lados.
+4. *Runtime*: `dart.loadLibrary` da produção baixa as partes do prefixo ainda não
+   carregadas (`main.dart.js_N.part.js`, ao lado do principal, ou o
+   `self.dartDeferredLibraryLoader`), e o erro vira `DeferredLoadException`; o
+   `checkDeferredIsLoaded` continua igual.
+5. *Prova*: os casos de `deferred` do corpus (119b e novos, com acesso antes do
+   carregamento, carregamento repetido, duas bibliotecas que compartilham uma
+   parte), os cenários de `@defer` do harness do navegador (com o `main.dart.js` e
+   os `*.part.js` que a configuração de produção do e2e já espera), e o
+   `ngx serve`. Medidas: o arquivo inicial e o total, nos três aplicativos.
+
+Os passos entram nessa ordem, cada um provado antes do seguinte: o mundo por
+unidade (com a medida de quanto iria para as partes, sem mudar a saída), depois a
+montagem com o objeto compartilhado ainda num arquivo só (a saída muda de forma,
+não de comportamento), e só então o corte em arquivos e o carregamento.
