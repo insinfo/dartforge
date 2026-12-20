@@ -194,12 +194,74 @@ pub fn physical_memory() -> Option<u64> {
     }
 }
 
-/// `ru_utime + ru_stime` of `getrusage(who)` (`RUSAGE_SELF` = 0,
-/// `RUSAGE_CHILDREN` = -1 on Linux and macOS).
+/// The largest resident size this process ever had, in bytes; `None` where the
+/// system does not say (Windows, WebAssembly).
+///
+/// ```
+/// if let Some(bytes) = dartforge_instrument::peak_memory() {
+///     assert!(bytes > 0);
+/// }
+/// ```
+pub fn peak_memory() -> Option<u64> {
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    {
+        // `ru_maxrss` follows the two `timeval`s: bytes on macOS, kibibytes on
+        // Linux.
+        let b = rusage_bytes(0)?;
+        let value = u64::from_ne_bytes(b[32..40].try_into().unwrap());
+        let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+        (value > 0).then_some(value * unit)
+    }
+    #[cfg(not(all(unix, target_pointer_width = "64")))]
+    {
+        None
+    }
+}
+
+/// The physical memory this process uses now, in bytes: its footprint on macOS
+/// (what Activity Monitor shows) and its resident size on Linux; `None`
+/// elsewhere.
+///
+/// ```
+/// if let Some(bytes) = dartforge_instrument::current_memory() {
+///     assert!(bytes > 0);
+/// }
+/// ```
+pub fn current_memory() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        #[repr(C, align(8))]
+        struct Buffer([u8; 512]);
+        unsafe extern "C" {
+            fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut Buffer) -> i32;
+        }
+        let mut buffer = Buffer([0; 512]);
+        // SAFETY: the flavor 0 writes a `struct rusage_info_v0` (96 bytes) into
+        // a buffer of 512 aligned bytes; the process reads its own usage.
+        let r = unsafe { proc_pid_rusage(std::process::id() as i32, 0, &mut buffer) };
+        // `ri_uuid` (16 bytes), then 64-bit fields; `ri_phys_footprint` is the
+        // eighth.
+        let value = u64::from_ne_bytes(buffer.0[72..80].try_into().unwrap());
+        (r == 0 && value > 0).then_some(value)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = text.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+        let kib: u64 = line.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// The `struct rusage` of `getrusage(who)`, which begins with two `struct
+/// timeval` and `ru_maxrss`.
 #[cfg(unix)]
-fn rusage(who: i32) -> std::time::Duration {
-    // `struct rusage` begins with two `struct timeval`; the rest (14 longs) is
-    // not read. The buffer is larger than the structure on every Unix.
+fn rusage_bytes(who: i32) -> Option<[u8; 512]> {
+    // The buffer is larger than the structure on every Unix.
     #[repr(C, align(8))]
     struct Buffer([u8; 512]);
     unsafe extern "C" {
@@ -208,10 +270,16 @@ fn rusage(who: i32) -> std::time::Duration {
     let mut buffer = Buffer([0; 512]);
     // SAFETY: `getrusage` writes at most `sizeof(struct rusage)` (144 bytes on
     // 64-bit Linux and macOS) into a buffer of 512 aligned bytes.
-    if unsafe { getrusage(who, &mut buffer) } != 0 {
+    (unsafe { getrusage(who, &mut buffer) } == 0).then_some(buffer.0)
+}
+
+/// `ru_utime + ru_stime` of `getrusage(who)` (`RUSAGE_SELF` = 0,
+/// `RUSAGE_CHILDREN` = -1 on Linux and macOS).
+#[cfg(unix)]
+fn rusage(who: i32) -> std::time::Duration {
+    let Some(b) = rusage_bytes(who) else {
         return std::time::Duration::ZERO;
-    }
-    let b = &buffer.0;
+    };
     let word = |at: usize| i64::from_ne_bytes(b[at..at + 8].try_into().unwrap());
     let half = |at: usize| i32::from_ne_bytes(b[at..at + 4].try_into().unwrap());
     // `timeval` is `{ time_t tv_sec; suseconds_t tv_usec; }`: 16 bytes on both,

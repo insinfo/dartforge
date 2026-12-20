@@ -21,6 +21,7 @@ pub mod cache;
 pub mod filter;
 pub mod flatten;
 pub mod inline;
+pub mod mangle;
 pub mod minify;
 pub mod named_args;
 pub mod own_sdk;
@@ -31,6 +32,7 @@ pub mod rti_rules;
 pub mod scan;
 pub mod sdk;
 pub mod shapes;
+pub mod timing;
 pub mod unwrap;
 pub mod verify;
 
@@ -62,6 +64,11 @@ pub struct Production {
     pub index: Option<(cache::Origin, Duration)>,
     /// Fixed point and re-emission of `dart_sdk.js` over the index.
     pub prune_time: Duration,
+    /// Wall time of each phase (own SDK only), without overlap but for `"fixed
+    /// point"`, whose parts are in [`WorldReport`].
+    pub phases: Vec<timing::Phase>,
+    /// Wall time of the whole compilation (own SDK only).
+    pub total: Duration,
 }
 
 /// Numbers of the user's closed world (`docs/PESQUISA-OTIMIZACAO.md` §10:
@@ -78,6 +85,9 @@ pub struct WorldReport {
     /// World→emission→verification rounds until the fixed point (1 = nothing
     /// was missing).
     pub rounds: usize,
+    /// Of those, the rounds that emitted every module (own SDK only: the
+    /// others emit the SDK and what changed).
+    pub whole_rounds: usize,
     /// The analysis did not converge and the file went out without pruning
     /// the user code (the full emission).
     pub pruning_disabled: bool,
@@ -88,7 +98,7 @@ pub struct WorldReport {
     /// Inconsistencies of the dry-run check (`DARTFORGE_JSPROD_CHECK=1`).
     pub inconsistencies: Option<usize>,
     /// Words of the live `JS()` *templates* in the final world (JS names).
-    pub js_names: std::collections::HashSet<String>,
+    pub js_names: rustc_hash::FxHashSet<String>,
     /// The named-parameter map used in the final emission (`named_args.rs`).
     pub named_args: Option<crate::named_args::NamedArgs>,
     /// The short recipe ids of the final emission (`filter::recipe_ids`);
@@ -243,7 +253,9 @@ pub fn compile_own_sdk(
     op: Options,
     language: &dartforge_elements::sdk::LanguageOptions,
 ) -> Result<Production, String> {
-    let ((e, report, names, rti), _) = dartforge_emit_js::compile_with_options(
+    let start = Instant::now();
+    timing::take();
+    let ((e, report, names, rti), load) = dartforge_emit_js::compile_with_options(
         input,
         sdk_lib,
         packages,
@@ -251,8 +263,16 @@ pub fn compile_own_sdk(
         None,
         true,
         |a| {
+            timing::add("end of the analysis", Duration::ZERO);
+            timing::give_back();
+            let t = Instant::now();
             let (e, report) = own_sdk::emit(a, op)?;
-            let empty = std::collections::HashSet::new();
+            let parts = report.as_ref().map_or(Duration::ZERO, |r| {
+                r.world_time + r.emit_time + r.verify_time
+            });
+            timing::add("fixed point: rest", t.elapsed().saturating_sub(parts));
+            let t = Instant::now();
+            let empty = rustc_hash::FxHashSet::default();
             let names = properties::compute(
                 a,
                 report.as_ref().map_or(&empty, |r| &r.js_names),
@@ -263,10 +283,24 @@ pub fn compile_own_sdk(
             );
             let rti =
                 own_sdk::recipe_names(a, report.as_ref().and_then(|r| r.recipe_ids.as_deref()));
+            timing::add("property and recipe names", t.elapsed());
             Ok((e, report, names, rti))
         },
     )?;
-    let mut p = own_sdk::assemble(&e, op, Some(&names), Some(&rti));
+    timing::give_back();
+    let mut p = own_sdk::assemble(e, op, Some(&names), Some(&rti));
+    // The emission (with the fixed point in it) comes timed in its parts.
+    p.phases = (load.phases.into_iter())
+        .filter(|(n, _)| *n != "emission")
+        .map(|(name, time)| timing::Phase {
+            name,
+            time,
+            memory: 0,
+            peak: 0,
+        })
+        .chain(timing::take())
+        .collect();
+    p.total = start.elapsed();
     p.world = report;
     Ok(p)
 }
@@ -362,7 +396,7 @@ pub fn emit_with_world(
         let t = Instant::now();
         let world = dartforge_world::compute(input, &roots);
         report.world_time += t.elapsed();
-        let ad = filter::Adapter {
+        let shared = filter::Round {
             world: &world,
             program: a.program,
             interner: a.interner,
@@ -370,7 +404,6 @@ pub fn emit_with_world(
             signatures: None,
             symbol_signatures: None,
             recipe_ids: None,
-            constants: None,
             named_args: None,
             omit_implicit_checks: false,
             trust_primitives: false,
@@ -379,6 +412,10 @@ pub fn emit_with_world(
             runtime_equals: None,
             named_source_keys: None,
             rti_live: true,
+        };
+        let ad = filter::Adapter {
+            round: &shared,
+            constants: None,
         };
         let t = Instant::now();
         let emitted = a.emit(Some(&ad))?;
@@ -566,6 +603,8 @@ pub fn assemble_with_index(
         world: None,
         index: None,
         prune_time,
+        phases: Vec::new(),
+        total: Duration::ZERO,
     }
 }
 

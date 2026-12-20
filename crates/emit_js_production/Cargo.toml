@@ -9,11 +9,14 @@ publish = false
 workspace = true
 
 [dependencies]
+dartforge-allocator = { path = "../allocator" }
 dartforge-emit-js = { path = "../emit_js" }
 dartforge-world = { path = "../world" }
 dartforge-elements = { path = "../elements" }
 dartforge-intern = { path = "../intern" }
+dartforge-instrument = { path = "../instrument" }
 dartforge-types = { path = "../types" }
+rustc-hash = "2"
 dartforge-frontend = { path = "../frontend" }
 serde = { version = "1", features = ["derive"] }
 postcard = { version = "1", default-features = false, features = ["use-std"] }

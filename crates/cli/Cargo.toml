@@ -10,6 +10,7 @@ workspace = true
 dartforge-abi = { path = "../abi", optional = true }
 dartforge-emit-native = { path = "../emit_native", optional = true }
 dartforge-jit = { path = "../jit", optional = true }
+dartforge-allocator = { path = "../allocator" }
 dartforge-emit-js = { path = "../emit_js" }
 dartforge-dev = { path = "../dev" }
 dartforge-build = { path = "../build" }

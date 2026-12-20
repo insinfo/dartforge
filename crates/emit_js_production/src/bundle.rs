@@ -17,7 +17,7 @@
 //! to the top of the file, which is exactly what the development profile's
 //! `import`/`export` used to share.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// A development-profile module, already split into parts.
 pub struct Module {
@@ -251,7 +251,7 @@ pub fn assemble(sdk: &str, modules: &[Module], entry: &str, preamble: &str) -> S
     out.push_str("if (typeof NodeList !== 'undefined' && !NodeList.prototype[dartx.every]) dart.registerExtension('NodeList', _interceptors.JSArray);\n");
     // Namespaces of every library, at the top: this is what replaces the
     // `import`/`export` between modules.
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for m in modules {
         for ns in &m.namespaces {
             if seen.insert(ns.clone()) {

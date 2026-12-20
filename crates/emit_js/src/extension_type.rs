@@ -40,7 +40,7 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast::{self, DeclKind, ExprId, MemberKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::Type;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// `c` is an erased extension type (not JS interop).
 pub fn is_erased_extension_type(ctx: &Ctx, c: ClassId) -> bool {
@@ -259,7 +259,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Vec<String>, HashMap<u32, Ty>) {
         let params = self.ctx.class_params[owner.0 as usize].clone();
         if params.is_empty() {
-            return (Vec::new(), HashMap::new());
+            return (Vec::new(), HashMap::default());
         }
         let args: Vec<Ty> = match recv {
             None => params
@@ -621,7 +621,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .map(|(p, a)| (p.id, a.clone()))
                 .collect()
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         if primary_constructor_name(self.ctx, c).as_deref() == Some(ctor_name) {
             // The argument's context is the representation only when it does not
@@ -686,7 +686,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 &ctor_fn.subst(&subst),
                 arguments,
                 &[],
-                &mut HashMap::new(),
+                &mut HashMap::default(),
                 expected,
             )
             .0

@@ -7,7 +7,7 @@ use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
 use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `f(args)`, `a.m(args)`, `C.named(args)`, `p.f(args)`…
@@ -417,7 +417,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return (all, Ty::Dynamic, vec![]);
         };
         let free: Vec<u32> = type_params.iter().map(|p| p.id).collect();
-        let mut subst = HashMap::new();
+        let mut subst = HashMap::default();
         let inner = match fty {
             Ty::Fn {
                 ret,
@@ -448,7 +448,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     &inner.subst(&map),
                     arguments,
                     &[],
-                    &mut HashMap::new(),
+                    &mut HashMap::default(),
                     expected,
                 );
                 let targs = inst.iter().map(|t| self.rti(t)).collect();
@@ -602,7 +602,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None
                 } else {
                     // Still-free parameters become dynamic (only for function coercions).
-                    let mut m = HashMap::new();
+                    let mut m = HashMap::default();
                     for f in free {
                         m.insert(*f, Ty::Dynamic);
                     }
@@ -761,7 +761,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || !arguments.type_args.is_empty()
             || arguments.args.len() != 1
             || arguments.args[0].name.is_some()
-            || std::env::var("DARTFORGE_JSPROD_STRING_SEARCH").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_STRING_SEARCH")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -835,7 +836,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || recv_ty.is_nullable()
             || !arguments.args.is_empty()
             || !arguments.type_args.is_empty()
-            || std::env::var("DARTFORGE_JSPROD_NUMBER_IDENTITY").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NUMBER_IDENTITY")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -1171,7 +1173,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && name == "toJson"
             && arguments.type_args.is_empty()
             && arguments.args.is_empty()
-            && std::env::var("DARTFORGE_JSPROD_UNANSWERED_CALLS").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_UNANSWERED_CALLS")
+                .is_none_or(|v| v != "0")
             && self.ctx.unanswered_selector(name)
         {
             let (args, _, _) = self.emit_args_plain(arguments);
@@ -1735,7 +1738,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || arguments.args.len() != 2
             || !arguments.type_args.is_empty()
             || arguments.args.iter().any(|a| a.name.is_some())
-            || std::env::var("DARTFORGE_JSPROD_IDENTICAL_LITERALS").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_IDENTICAL_LITERALS")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -2008,7 +2012,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         for (tp, p) in f.type_params.iter().zip(tps.iter_mut()) {
             if let Some(b) = tp.bound {
                 let bt = self.resolve_type(b);
-                self.ctx.param_bounds.borrow_mut().insert(p.id, bt.clone());
+                self.ctx.set_bound(p.id, bt.clone());
                 *p.bound = bt;
             }
         }
@@ -2156,7 +2160,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // Instantiate to bounds; enclosing parameters are in scope where
             // the closure is created, its own unsolved ones are `dynamic`.
             let own: Vec<u32> = tps.iter().map(|p| p.id).collect();
-            let mut solved: HashMap<u32, Ty> = HashMap::new();
+            let mut solved: HashMap<u32, Ty> = HashMap::default();
             let mut defaults: Vec<String> = Vec::new();
             for p in tps.iter() {
                 let bound = p.bound.subst(&solved);

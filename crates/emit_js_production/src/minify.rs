@@ -382,7 +382,7 @@ const JS_WITH_NAMES: &[&str] = &[
 /// places. `DARTFORGE_JSPROD_STRINGS=all` goes back to the old rule (every
 /// *string*).
 struct IdentifierStrings {
-    names: std::collections::HashSet<String>,
+    names: rustc_hash::FxHashSet<String>,
     /// Before compression, literal keys (`static ["new"]()`, `x["foo"]`,
     /// `{"a": 1}`) do not reserve: compression replaces them with the
     /// unquoted form, which the renaming treats like the others. Whatever is
@@ -495,7 +495,7 @@ impl<'a> oxc_ast_visit::Visit<'a> for IdentifierStrings {
 impl IdentifierStrings {
     fn new(sdk_end: u32) -> Self {
         IdentifierStrings {
-            names: std::collections::HashSet::new(),
+            names: rustc_hash::FxHashSet::default(),
             before: true,
             sdk_end,
             stack: Vec::new(),
@@ -552,7 +552,7 @@ pub(crate) fn marker_start(program: &oxc_ast::ast::Program<'_>) -> u32 {
 /// Literal *strings* in expression position (not object keys nor
 /// directives), with the source span of each occurrence.
 struct StringOccurrences {
-    map: std::collections::HashMap<String, Vec<(u32, u32)>>,
+    map: rustc_hash::FxHashMap<String, Vec<(u32, u32)>>,
     /// Start of the SDK end marker ([`SDK_END_MARKER`]).
     sdk_end: u32,
     /// As in [`IdentifierStrings`]: whether the *strings* of the open call
@@ -692,12 +692,12 @@ fn is_late_fields(callee: &oxc_ast::ast::Expression<'_>) -> bool {
 /// in the next class. The order of the accessors defined is not observable.
 fn rewrite_late_fields<'a>(
     program: &mut oxc_ast::ast::Program<'a>,
-    map: &std::collections::HashMap<String, String>,
+    map: &rustc_hash::FxHashMap<String, String>,
     allocator: &'a oxc_allocator::Allocator,
 ) {
     use oxc_ast_visit::VisitMut;
     struct R<'m, 'a> {
-        map: &'m std::collections::HashMap<String, String>,
+        map: &'m rustc_hash::FxHashMap<String, String>,
         allocator: &'a oxc_allocator::Allocator,
     }
     impl<'a> VisitMut<'a> for R<'_, 'a> {
@@ -731,12 +731,12 @@ fn rewrite_late_fields<'a>(
 /// receiver and the method, not the name.
 fn rewrite_binds<'a>(
     program: &mut oxc_ast::ast::Program<'a>,
-    map: &std::collections::HashMap<String, String>,
+    map: &rustc_hash::FxHashMap<String, String>,
     allocator: &'a oxc_allocator::Allocator,
 ) {
     use oxc_ast_visit::VisitMut;
     struct R<'m, 'a> {
-        map: &'m std::collections::HashMap<String, String>,
+        map: &'m rustc_hash::FxHashMap<String, String>,
         allocator: &'a oxc_allocator::Allocator,
     }
     impl<'a> VisitMut<'a> for R<'_, 'a> {
@@ -803,7 +803,7 @@ fn dedup_strings(source: &str) -> Result<String, String> {
         return Err(format!("oxc could not parse the production file: {e}"));
     }
     let mut oc = StringOccurrences {
-        map: std::collections::HashMap::new(),
+        map: rustc_hash::FxHashMap::default(),
         sdk_end: marker_start(&parsed.program),
         stack: Vec::new(),
     };
@@ -933,12 +933,12 @@ const JS_PROTOTYPE_NAMES: &[&str] = &[
 /// §13.1). Without groups every name gets its own target.
 fn assign_names(
     program: &oxc_ast::ast::Program<'_>,
-    renamed: &std::collections::HashSet<String>,
+    renamed: &rustc_hash::FxHashSet<String>,
     extra_taken: &[&str],
     names: &crate::properties::Names,
 ) -> Vec<(String, String)> {
     use oxc_ast_visit::Visit;
-    struct Count(std::collections::HashMap<String, u32>);
+    struct Count(rustc_hash::FxHashMap<String, u32>);
     impl Count {
         fn one(&mut self, n: &str) {
             *self.0.entry(n.to_string()).or_default() += 1;
@@ -992,9 +992,9 @@ fn assign_names(
             oxc_ast_visit::walk::walk_binary_expression(self, it);
         }
     }
-    let mut c = Count(std::collections::HashMap::new());
+    let mut c = Count(rustc_hash::FxHashMap::default());
     c.visit_program(program);
-    let mut taken: std::collections::HashSet<&str> =
+    let mut taken: rustc_hash::FxHashSet<&str> =
         c.0.keys()
             .map(String::as_str)
             .filter(|n| !renamed.contains(*n))
@@ -1006,8 +1006,7 @@ fn assign_names(
         .collect();
     order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     // The groups of each shareable name (renamed, not solitary).
-    let mut groups_of: std::collections::HashMap<&str, Vec<usize>> =
-        std::collections::HashMap::new();
+    let mut groups_of: rustc_hash::FxHashMap<&str, Vec<usize>> = rustc_hash::FxHashMap::default();
     for (g, members) in names.groups.iter().enumerate() {
         for m in members {
             if renamed.contains(m) && !names.solitary.contains(m) {
@@ -1095,63 +1094,62 @@ pub fn minify_with_properties(
     js: &str,
     names: &crate::properties::Names,
 ) -> Result<String, String> {
+    use crate::timing::{give_back, give_back_when_low, phase};
     use oxc_allocator::Allocator;
     use oxc_ast_visit::Visit;
     use oxc_codegen::{Codegen, CodegenOptions};
     use oxc_minifier::{ManglePropertiesOptions, Minifier, MinifierOptions};
     use oxc_parser::Parser;
     use oxc_span::SourceType;
-    let source = format!("(function () {{\n{js}\n}})();\n");
-    // `DARTFORGE_JSPROD_DEDUP=0` turns off string deduplication.
+    // Assigned, not shadowed: each text dies as the next one is born.
+    let mut source = format!("(function () {{\n{js}\n}})();\n");
     // A repeated `this` becomes a local (`alias_this.rs`);
     // `DARTFORGE_JSPROD_THIS=0` turns it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_THIS").map_or(true, |v| v != "0") {
-        crate::alias_this::apply(&source)
-    } else {
-        source
-    };
-    let source = if std::env::var("DARTFORGE_JSPROD_DEDUP").map_or(true, |v| v != "0") {
-        dedup_strings(&source)?
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_THIS").map_or(true, |v| v != "0") {
+        source = phase("compaction: this aliases", || {
+            crate::alias_this::apply(&source)
+        });
+    }
+    // `DARTFORGE_JSPROD_DEDUP=0` turns off string deduplication.
+    if std::env::var("DARTFORGE_JSPROD_DEDUP").map_or(true, |v| v != "0") {
+        source = phase("compaction: strings", || dedup_strings(&source))?;
+    }
+    give_back_when_low();
     // Library members as variables (`flatten.rs`); `DARTFORGE_JSPROD_FLATTEN=0`
     // turns it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_FLATTEN").map_or(true, |v| v != "0") {
-        crate::flatten::apply(&source)?.0
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_FLATTEN").map_or(true, |v| v != "0") {
+        source = phase("compaction: flatten", || crate::flatten::apply(&source))?.0;
+    }
+    give_back_when_low();
     // Trivial functions inlined at their calls (`inline.rs`);
     // `DARTFORGE_JSPROD_INLINE=0` turns it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_INLINE").map_or(true, |v| v != "0") {
-        crate::inline::apply(&source)?
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_INLINE").map_or(true, |v| v != "0") {
+        source = phase("compaction: inline", || crate::inline::apply(&source))?;
+    }
+    // The definitions of every trivial function are gone.
+    give_back();
     // Compact forms (`shapes.rs`); `DARTFORGE_JSPROD_SHAPES=0` turns it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_SHAPES").map_or(true, |v| v != "0") {
-        crate::shapes::apply(&source)?
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_SHAPES").map_or(true, |v| v != "0") {
+        source = phase("compaction: shapes", || crate::shapes::apply(&source))?;
+    }
     // Library IIFEs without declarations unwrapped, names declared where
     // first assigned (`unwrap.rs`); `DARTFORGE_JSPROD_UNWRAP=0` turns it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_UNWRAP").map_or(true, |v| v != "0") {
-        crate::unwrap::apply(&source)?
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_UNWRAP").map_or(true, |v| v != "0") {
+        source = phase("compaction: unwrap", || crate::unwrap::apply(&source))?;
+    }
     // The classes' metadata statements grouped before `main`
     // (`unwrap::group_metadata`); `DARTFORGE_JSPROD_GROUP_METADATA=0` turns
     // it off.
-    let source = if std::env::var("DARTFORGE_JSPROD_GROUP_METADATA").map_or(true, |v| v != "0") {
-        crate::unwrap::group_metadata(&source)?
-    } else {
-        source
-    };
+    if std::env::var("DARTFORGE_JSPROD_GROUP_METADATA").map_or(true, |v| v != "0") {
+        source = phase("compaction: metadata", || {
+            crate::unwrap::group_metadata(&source)
+        })?;
+    }
+    give_back_when_low();
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &source, SourceType::cjs()).parse();
+    let parsed = phase("compaction: parse", || {
+        Parser::new(&allocator, &source, SourceType::cjs()).parse()
+    });
     if let Some(e) = parsed.diagnostics.first() {
         return Err(format!("oxc could not parse the production file: {e}"));
     }
@@ -1184,13 +1182,16 @@ pub fn minify_with_properties(
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let _ = Minifier::new(MinifierOptions {
-            mangle: None,
-            mangle_properties: None,
-            compress: Some(c),
-        })
-        .minify(&allocator, &mut program);
+        phase("compaction: compress", || {
+            let _ = Minifier::new(MinifierOptions {
+                mangle: None,
+                mangle_properties: None,
+                compress: Some(c),
+            })
+            .minify(&allocator, &mut program);
+        });
     }
+    let t = std::time::Instant::now();
     strings.before = false;
     strings.visit_program(&program);
     // The runtime's private names grouped per library, on the compressed
@@ -1253,7 +1254,7 @@ pub fn minify_with_properties(
     // candidates `oxc` sees; those that are not free go into the reserved
     // set; the second collection renames only the free ones.
     if !free.is_empty() {
-        let free: std::collections::HashSet<&str> = free.iter().copied().collect();
+        let free: rustc_hash::FxHashSet<&str> = free.iter().copied().collect();
         let mut base = ManglePropertiesOptions::from_pattern(".")?;
         for r in names.reserved.iter().chain(strings.names.iter()) {
             base.reserved.insert(r.as_str().into());
@@ -1284,7 +1285,7 @@ pub fn minify_with_properties(
         // *string* of the file as a target, and the single letters (`"a"`,
         // `"p"` of tags and CSS) went unused.
         if std::env::var("DARTFORGE_JSPROD_OWN_NAMES").map_or(true, |v| v != "0") {
-            let renamed: std::collections::HashSet<String> = probe_candidates
+            let renamed: rustc_hash::FxHashSet<String> = probe_candidates
                 .iter()
                 .filter(|c| !o.reserved.contains(c.as_str()))
                 .cloned()
@@ -1300,7 +1301,7 @@ pub fn minify_with_properties(
         }
         let mut pm = oxc_minifier::PropertyMangler::new_in(o, &allocator);
         pm.collect(&program);
-        let map: std::collections::HashMap<String, String> = pm
+        let map: rustc_hash::FxHashMap<String, String> = pm
             .assign()
             .iter()
             .map(|(a, b)| (a.as_str().to_string(), b.as_str().to_string()))
@@ -1309,6 +1310,7 @@ pub fn minify_with_properties(
         rewrite_binds(&mut program, &map, &allocator);
         rewrite_late_fields(&mut program, &map, &allocator);
     }
+    crate::timing::add("compaction: properties", t.elapsed());
     // `DARTFORGE_JSPROD_MANGLE=0` keeps the identifiers (diagnostics: the
     // final file with readable top-level names, to attribute its bytes).
     let mangle = std::env::var("DARTFORGE_JSPROD_MANGLE").map_or(true, |v| v != "0");
@@ -1320,12 +1322,22 @@ pub fn minify_with_properties(
         mangle_properties: None,
         compress: None,
     };
-    let ret = Minifier::new(options).minify(&allocator, &mut program);
+    let (scoping, private_members) = phase("compaction: mangle", || {
+        match mangle.then(|| crate::mangle::mangle(&program)).flatten() {
+            Some(scoping) => (Some(scoping), None),
+            None => {
+                let ret = Minifier::new(options).minify(&allocator, &mut program);
+                (ret.scoping, ret.class_private_mappings)
+            }
+        }
+    });
+    let t = std::time::Instant::now();
     let output = Codegen::new()
         .with_options(CodegenOptions::minify())
-        .with_scoping(ret.scoping)
-        .with_private_member_mappings(ret.class_private_mappings)
+        .with_scoping(scoping)
+        .with_private_member_mappings(private_members)
         .build(&program);
+    crate::timing::add("compaction: print", t.elapsed());
     Ok(output.code)
 }
 
@@ -1381,7 +1393,7 @@ mod tests {
         let js = "a.foo; a.foo; a.foo; b.bar; b.bar; c.baz; d.stat; e.unknown;";
         let allocator = oxc_allocator::Allocator::default();
         let parsed = oxc_parser::Parser::new(&allocator, js, oxc_span::SourceType::cjs()).parse();
-        let renamed: std::collections::HashSet<String> = ["foo", "bar", "baz", "stat", "unknown"]
+        let renamed: rustc_hash::FxHashSet<String> = ["foo", "bar", "baz", "stat", "unknown"]
             .iter()
             .map(|s| s.to_string())
             .collect();
@@ -1391,7 +1403,7 @@ mod tests {
             solitary: ["stat".to_string()].into_iter().collect(),
             ..Default::default()
         };
-        let map: std::collections::HashMap<String, String> =
+        let map: rustc_hash::FxHashMap<String, String> =
             assign_names(&parsed.program, &renamed, &[], &names)
                 .into_iter()
                 .collect();
@@ -1408,7 +1420,7 @@ mod tests {
             }
         }
         // Without groups, every name gets its own target.
-        let map: std::collections::HashMap<String, String> = assign_names(
+        let map: rustc_hash::FxHashMap<String, String> = assign_names(
             &parsed.program,
             &renamed,
             &[],
@@ -1416,7 +1428,7 @@ mod tests {
         )
         .into_iter()
         .collect();
-        let targets: std::collections::HashSet<&String> = map.values().collect();
+        let targets: rustc_hash::FxHashSet<&String> = map.values().collect();
         assert_eq!(targets.len(), renamed.len());
     }
 

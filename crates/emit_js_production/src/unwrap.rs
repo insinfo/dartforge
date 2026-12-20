@@ -21,7 +21,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Whether a statement list returns at its own level (not inside a nested
 /// function).
@@ -65,7 +65,7 @@ fn declared_names<'a>(statements: &[Statement<'a>]) -> Option<Vec<&'a str>> {
 /// and property names included: more occurrences only make the check
 /// below more cautious).
 fn word_counts(source: &str) -> HashMap<&str, usize> {
-    let mut count: HashMap<&str, usize> = HashMap::new();
+    let mut count: HashMap<&str, usize> = HashMap::default();
     let b = source.as_bytes();
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
     let mut i = 0;
@@ -150,7 +150,7 @@ pub fn apply(source: &str) -> Result<String, String> {
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     // The statements now at the file scope, in order: the outer body's own
     // and those of each unwrapped IIFE.
-    let mut first_assignment: HashMap<&str, u32> = HashMap::new();
+    let mut first_assignment: HashMap<&str, u32> = HashMap::default();
     fn note<'a>(s: &Statement<'a>, first: &mut HashMap<&'a str, u32>) {
         if let Some(n) = assigned_name(s) {
             first.entry(n).or_insert(s.span().start);
@@ -160,7 +160,7 @@ pub fn apply(source: &str) -> Result<String, String> {
     // occurrence of each of those names is inside it, and no other unwrapped
     // IIFE declares them: they become file-scope names nobody else sees.
     let counts = word_counts(source);
-    let mut taken: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut taken: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
     if let Some(names) = declared_names(&outer.statements) {
         taken.extend(names);
     }
@@ -330,7 +330,7 @@ fn metadata_class<'s>(source: &'s str, s: &Statement<'_>) -> Option<&'s str> {
 /// classes with a `[dart.mixinOn]`: their metadata must stay where it is.
 struct LoadTimeCopies<'s> {
     source: &'s str,
-    classes: std::collections::HashSet<&'s str>,
+    classes: rustc_hash::FxHashSet<&'s str>,
 }
 
 impl<'a> Visit<'a> for LoadTimeCopies<'_> {
@@ -400,7 +400,7 @@ pub fn group_metadata(source: &str) -> Result<String, String> {
     };
     let mut copies = LoadTimeCopies {
         source,
-        classes: std::collections::HashSet::new(),
+        classes: rustc_hash::FxHashSet::default(),
     };
     copies.visit_program(&parsed.program);
     let mut moved: Vec<(u32, u32)> = Vec::new();
@@ -480,7 +480,7 @@ fn extension_batch(
     };
     // Superclass of each class defined at the top level (`None`: no
     // `extends`).
-    let mut supers: HashMap<&str, Option<&str>> = HashMap::new();
+    let mut supers: HashMap<&str, Option<&str>> = HashMap::default();
     let class_of = |e: &Expression<'_>| -> Option<Option<&str>> {
         let class = match e {
             Expression::ClassExpression(c) => c,
@@ -523,7 +523,7 @@ fn extension_batch(
         classes: Vec::new(),
     };
     copies.visit_program(program);
-    let mut pinned: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut pinned: rustc_hash::FxHashSet<&str> = rustc_hash::FxHashSet::default();
     let mut queue = copies.classes;
     while let Some(c) = queue.pop() {
         if !pinned.insert(c) {

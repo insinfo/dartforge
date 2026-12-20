@@ -33,7 +33,7 @@ use crate::{Engine, Item};
 use dartforge_elements::model::{ClassKind, FunctionElementId, FunctionKind, FunctionRef};
 use dartforge_frontend::ast;
 use dartforge_intern::SymbolId;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -187,7 +187,7 @@ impl ParamFlow {
     pub(crate) fn new(e: crate::WorldInput<'_>, universal: &HashSet<String>) -> ParamFlow {
         let p = e.program;
         let mut tracked = vec![Tracked::No; p.functions.len()];
-        let mut by_name: HashMap<SymbolId, Vec<FunctionElementId>> = HashMap::new();
+        let mut by_name: HashMap<SymbolId, Vec<FunctionElementId>> = HashMap::default();
         for (i, func) in p.functions.iter().enumerate() {
             if p.library(func.library).is_sdk
                 || func.external
@@ -221,10 +221,10 @@ impl ParamFlow {
         }
         ParamFlow {
             tracked,
-            direct: HashMap::new(),
-            names: HashMap::new(),
+            direct: HashMap::default(),
+            names: HashMap::default(),
             by_name,
-            params: HashMap::new(),
+            params: HashMap::default(),
             permit: None,
         }
     }

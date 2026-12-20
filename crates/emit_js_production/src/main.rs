@@ -6,13 +6,18 @@
 
 use std::path::PathBuf;
 
+use dartforge_elements::parallel::Memory;
 use dartforge_emit_js_production::{OptimizationLevel, Options, compile};
+
+/// The process compiles one program and ends.
+#[global_allocator]
+static ALLOCATOR: dartforge_allocator::PoolAllocator = dartforge_allocator::PoolAllocator;
 
 const USAGE: &str = "usage: dartforge-jsprod <input.dart> -o <output.js> \
 [-O1|-O2|-O3|-O4] \
 [--sdk <lib>] [--packages <package_config.json>] [--dart-sdk-js <file>] \
 [--no-prune] [--no-members] [--no-user-prune] [--minify|--no-minify] [--verify-stub] [--own-sdk|--sdk-ddc] [--enable-asserts] \
-[--omit-implicit-checks] [--trust-primitives] [--omit-late-names|--no-omit-late-names] \
+[--omit-implicit-checks] [--trust-primitives] [--omit-late-names|--no-omit-late-names] [--timings] [--memory=fast|low] [--jobs=N] \
 [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
 
 Optimization levels, as dart2js (the default here is -O2):
@@ -20,7 +25,13 @@ Optimization levels, as dart2js (the default here is -O2):
   -O2  -O1 plus minification and --omit-late-names
   -O3  -O2 plus --omit-implicit-checks: no implicit downcasts, no covariant or
        dynamic-call argument checks (unsafe: see docs/JS-PRODUCAO-TAMANHO.md §21)
-  -O4  -O3 plus --trust-primitives: no index range checks (unsafe)";
+  -O4  -O3 plus --trust-primitives: no index range checks (unsafe)
+
+--memory=fast uses every processor (the default); --memory=low uses at most two
+threads and gives the memory of each phase back when it ends. Without the option,
+DARTFORGE_MEMORY_PROFILE chooses.
+--jobs=N limits the threads (default: DARTFORGE_JOBS, or what the memory profile
+says). The result is the same for any profile and any N";
 
 fn main() {
     if let Err(e) = run() {
@@ -44,6 +55,14 @@ fn run() -> Result<(), String> {
     let (mut omit_late_names, mut no_omit_late_names) = (false, false);
     let (mut omit_implicit_checks, mut trust_primitives) = (false, false);
     let mut language = dartforge_elements::sdk::LanguageOptions::default();
+    let mut timings = false;
+    if let Ok(name) = std::env::var("DARTFORGE_MEMORY_PROFILE")
+        && Memory::parse(&name).is_none()
+    {
+        return Err(format!(
+            "DARTFORGE_MEMORY_PROFILE={name}: expected fast or low"
+        ));
+    }
     let mut i = 0;
     while i < args.len() {
         let next = |i: &mut usize| -> Result<PathBuf, String> {
@@ -57,6 +76,20 @@ fn run() -> Result<(), String> {
             "--sdk" => sdk = Some(next(&mut i)?),
             "--packages" => packages = Some(next(&mut i)?),
             "--dart-sdk-js" => dart_sdk_js = Some(next(&mut i)?),
+            "--timings" => timings = true,
+            other if other.starts_with("--memory=") => {
+                match Memory::parse(&other["--memory=".len()..]) {
+                    Some(m) => dartforge_elements::parallel::set_memory(m),
+                    None => return Err(format!("{other}: expected fast or low\n{USAGE}")),
+                }
+            }
+            other if other.starts_with("--jobs=") => {
+                let jobs = other["--jobs=".len()..].parse::<usize>();
+                match jobs {
+                    Ok(n) if n > 0 => dartforge_elements::parallel::set_jobs(n),
+                    _ => return Err(format!("{other}: expected a positive number\n{USAGE}")),
+                }
+            }
             "--no-prune" => op.prune_sdk = false,
             "--no-members" => op.per_member = false,
             "--no-user-prune" => op.prune_user = false,
@@ -171,6 +204,36 @@ fn run() -> Result<(), String> {
             kb(prod.js.len())
         );
     }
+    if timings {
+        let total = prod.total.as_secs_f64();
+        let mb = |bytes: u64| match bytes {
+            0 => String::new(),
+            b => format!("{:.0} MB", b as f64 / 1e6),
+        };
+        println!(
+            "{:<28}{:>11}{:>7}{:>12}{:>12}",
+            "phase", "time", "", "in use", "peak"
+        );
+        let line = |name: &str, time: std::time::Duration, memory: u64, peak: u64| {
+            let t = time.as_secs_f64();
+            let row = format!(
+                "{name:<28}{t:>9.3} s{:>6.1}%{:>12}{:>12}",
+                100.0 * t / total,
+                mb(memory),
+                mb(peak)
+            );
+            println!("{}", row.trim_end());
+        };
+        for p in &prod.phases {
+            line(p.name, p.time, p.memory, p.peak);
+        }
+        line(
+            "total",
+            prod.total,
+            0,
+            dartforge_instrument::peak_memory().unwrap_or(0),
+        );
+    }
     if let Some((origin, t)) = prod.index {
         let from = match origin {
             dartforge_emit_js_production::cache::Origin::Cache => "from the cache",
@@ -186,7 +249,7 @@ fn run() -> Result<(), String> {
         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
         let e = &m.stats;
         println!(
-            "world: classes {}/{} instantiated + {} type only; functions {}/{}; {} selectors; {} round(s); world {:.0} ms, emission {:.0} ms, verifier {:.0} ms",
+            "world: classes {}/{} instantiated + {} type only; functions {}/{}; {} selectors; {} round(s), {} whole; world {:.0} ms, emission {:.0} ms, verifier {:.0} ms",
             e.instantiated_classes,
             e.user_classes,
             e.type_classes,
@@ -194,6 +257,7 @@ fn run() -> Result<(), String> {
             e.user_functions,
             e.selectors,
             m.rounds,
+            m.whole_rounds,
             ms(m.world_time),
             ms(m.emit_time),
             ms(m.verify_time),

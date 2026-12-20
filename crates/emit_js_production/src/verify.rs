@@ -21,7 +21,7 @@ use dartforge_elements::model::{
 };
 use dartforge_intern::Interner;
 use dartforge_world::{ClassLevel, World};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 #[derive(Default, Debug)]
 pub struct Missing {
@@ -106,17 +106,15 @@ fn namespace<'t>(t: &'t str, idents: &HashSet<&str>) -> Option<(&'t str, usize)>
     (f > 0 && idents.contains(&t[..f])).then(|| (&t[..f], f))
 }
 
+#[derive(Default)]
 struct Definitions {
     names: HashSet<String>,
     classes: HashSet<String>,
 }
 
-fn definitions(modules: &[(String, String)], idents: &HashSet<&str>) -> Definitions {
-    let mut d = Definitions {
-        names: HashSet::new(),
-        classes: HashSet::new(),
-    };
-    for (_, text) in modules {
+fn definitions(text: &str, idents: &HashSet<&str>) -> Definitions {
+    let mut d = Definitions::default();
+    {
         // Every top-level statement the emitter writes starts at column 0:
         // reading by line start is robust to JS that the character scan does
         // not understand (regexes and *template literals* of the runtime's
@@ -233,9 +231,13 @@ fn references(
     idents: &HashSet<&str>,
     recipes: &HashMap<&str, &str>,
     ids: &HashMap<String, String>,
-    classes: &HashSet<String>,
-    out: &mut HashSet<String>,
-) {
+) -> References {
+    // What is written `ns.Name` and `ns.Name.m` is a slice of the text: each
+    // name is copied once, not once per occurrence.
+    let mut plain: HashSet<&str> = HashSet::default();
+    let mut plain_members: HashSet<(&str, usize)> = HashSet::default();
+    let mut refs = References::default();
+    let out = &mut refs.names;
     let b = text.as_bytes();
     let mut i = 0usize;
     while i < b.len() {
@@ -289,7 +291,7 @@ fn references(
                     continue;
                 }
                 i = g;
-                text[f + 1..g].to_string()
+                &text[f + 1..g]
             }
             Some(b'[') => {
                 if let Some((_, k)) = entry_key(&text[f..]) {
@@ -302,27 +304,28 @@ fn references(
         if name == "$constCache" || name == "$C" {
             continue;
         }
-        let q = format!("{ns}.{name}");
+        let q = &text[s..i];
         // Static class member: `L$x.C.m` or `L$x.C["_#new#tearOff"]`.
-        if classes.contains(&q) {
-            match b.get(i) {
-                Some(b'.') => {
-                    let h = ident_end(b, i + 1);
-                    let m = &text[i + 1..h];
-                    if !m.is_empty() && m != "prototype" {
-                        out.insert(format!("{q}.{m}"));
-                    }
+        match b.get(i) {
+            Some(b'.') => {
+                let h = ident_end(b, i + 1);
+                let m = &text[i + 1..h];
+                if !m.is_empty() && m != "prototype" {
+                    plain_members.insert((&text[s..h], q.len()));
                 }
-                Some(b'[') => {
-                    if let Some((_, k)) = entry_key(&text[i..]) {
-                        out.insert(format!("{q}.{k}"));
-                    }
-                }
-                _ => {}
             }
+            Some(b'[') => {
+                if let Some((_, k)) = entry_key(&text[i..]) {
+                    refs.members.insert((format!("{q}.{k}"), q.len()));
+                }
+            }
+            _ => {}
         }
-        out.insert(q);
+        plain.insert(q);
     }
+    out.extend(plain.into_iter().map(str::to_string));
+    refs.members
+        .extend(plain_members.into_iter().map(|(m, n)| (m.to_string(), n)));
     // rti recipes: `ident|Name` (inside strings).
     for (p, _) in text.match_indices('|') {
         if p == 0
@@ -348,6 +351,16 @@ fn references(
         };
         out.insert(format!("{var}.{}", &text[p + 1..end]));
     }
+    refs
+}
+
+/// What [`references`] reads in one text.
+#[derive(Default)]
+struct References {
+    names: HashSet<String>,
+    /// `L$x.Name.m`, with the length of `L$x.Name`: a reference to a static
+    /// member when some module defines `L$x.Name` as a class.
+    members: HashSet<(String, usize)>,
 }
 
 /// Kind of a member use in the text: read/call (`.w`, `.w()`), write
@@ -401,51 +414,34 @@ fn access_after(b: &[u8], f: usize) -> Access {
 /// strings of `dsend`/`dload`/`dput`/`bind` (`dput` is a write, the rest are
 /// reads).
 ///
-/// `private` gets the private names used through a symbol of the prelude
-/// (`x[_bind]` with `var _bind = dart.privateName(dart_rti, "_bind")`), with
-/// the library's JS name: such a use can only reach that library's members.
+/// [`Selectors::private`] gets the private names used through a symbol of the
+/// prelude (`x[_bind]` with `var _bind = dart.privateName(dart_rti,
+/// "_bind")`), with the library's JS name: such a use can only reach that
+/// library's members.
 ///
-/// `symbolic` gets the uses that are not a string-keyed `.name`: `[$name]`,
-/// private symbols and the names of `dsend`/`dload`/`dput`. Only those reach
-/// the members of the classes keyed by `dartx` symbols (`World::dartx_class`).
-fn text_selectors(
-    text: &str,
-    reads: &mut HashSet<String>,
-    writes: &mut HashSet<String>,
-    private: &mut HashSet<(String, String)>,
-    symbolic: (&mut HashSet<String>, &mut HashSet<String>),
-    calls: &mut HashSet<String>,
-) {
-    let (sym_reads, sym_writes) = symbolic;
+/// `sym_reads` and `sym_writes` get the uses that are not a string-keyed
+/// `.name`: `[$name]`, private symbols and the names of
+/// `dsend`/`dload`/`dput`. Only those reach the members of the classes keyed
+/// by `dartx` symbols (`World::dartx_class`).
+fn text_selectors(text: &str) -> Selectors {
+    // Slices of the text: each name is copied once, not once per occurrence.
+    let mut reads: HashSet<&str> = HashSet::default();
+    let mut writes: HashSet<&str> = HashSet::default();
+    let mut sym_reads: HashSet<&str> = HashSet::default();
+    let mut sym_writes: HashSet<&str> = HashSet::default();
+    let mut private: HashSet<(&str, &str)> = HashSet::default();
     let b = text.as_bytes();
     let mut i = 0usize;
     // `x.name(` (a call) and the other reads of `x.name`: a name the text
     // only calls never reads a getter or a field of a Dart class (the call
     // would be of its value) — `#.entries()` of a `JS()` template on a JS
     // `Map` is not `MapBase.entries`.
-    let mut called: HashSet<String> = HashSet::new();
-    let mut plain: HashSet<String> = HashSet::new();
-    let record = |name: &str,
-                  e: Access,
-                  reads: &mut HashSet<String>,
-                  writes: &mut HashSet<String>| {
-        match e {
-            Access::Read => {
-                reads.insert(name.to_string());
-            }
-            Access::Write => {
-                writes.insert(name.to_string());
-            }
-            Access::Both => {
-                reads.insert(name.to_string());
-                writes.insert(name.to_string());
-            }
-        }
-    };
+    let mut called: HashSet<&str> = HashSet::default();
+    let mut plain: HashSet<&str> = HashSet::default();
     // Private symbol variables of the prelude (`var _eval =
     // dart.privateName(dart_rti, "_eval");`): `x[_eval]` uses the member
     // `_eval`.
-    let mut privates: HashMap<&str, (&str, &str)> = HashMap::new();
+    let mut privates: HashMap<&str, (&str, &str)> = HashMap::default();
     for line in text.lines() {
         let Some(r) = line.strip_prefix("var ") else {
             continue;
@@ -461,7 +457,7 @@ fn text_selectors(
     }
     // Extension symbols of operators (`var $plus = dartx["+"];`): `x[$plus]`
     // uses the member `+`.
-    let mut operators: HashMap<&str, &str> = HashMap::new();
+    let mut operators: HashMap<&str, &str> = HashMap::default();
     for line in text.lines() {
         let Some(r) = line.strip_prefix("var ") else {
             continue;
@@ -513,15 +509,15 @@ fn text_selectors(
                     && !dartforge_world::is_js_function_method(&text[i + 1..f])
                 {
                     let e = access_after(b, f);
-                    record(&text[i + 1..f], e, reads, writes);
+                    record(&text[i + 1..f], e, &mut reads, &mut writes);
                     let mut g = f;
                     while g < b.len() && b[g].is_ascii_whitespace() {
                         g += 1;
                     }
                     if matches!(e, Access::Read) && b.get(g) == Some(&b'(') {
-                        called.insert(text[i + 1..f].to_string());
+                        called.insert(&text[i + 1..f]);
                     } else {
-                        plain.insert(text[i + 1..f].to_string());
+                        plain.insert(&text[i + 1..f]);
                     }
                 }
                 i = f;
@@ -538,8 +534,8 @@ fn text_selectors(
                     && let Some(n) = dartforge_emit_js::dart_name_of_private(&text[start..f])
                 {
                     let e = access_after(b, f + 2);
-                    record(n, e, reads, writes);
-                    record(n, e, sym_reads, sym_writes);
+                    record(n, e, &mut reads, &mut writes);
+                    record(n, e, &mut sym_reads, &mut sym_writes);
                 }
                 i = f + 1;
             }
@@ -551,7 +547,12 @@ fn text_selectors(
                     f += 1;
                 }
                 if b.get(f) == Some(&b'"') && b.get(f + 1) == Some(&b']') {
-                    record(&text[start..f], access_after(b, f + 2), reads, writes);
+                    record(
+                        &text[start..f],
+                        access_after(b, f + 2),
+                        &mut reads,
+                        &mut writes,
+                    );
                     i = f + 2;
                 } else {
                     i += 1;
@@ -565,15 +566,15 @@ fn text_selectors(
                     let var = &text[i + 1..f];
                     let e = access_after(b, f + 1);
                     if let Some(&(lib, n)) = privates.get(var) {
-                        record(n, e, reads, writes);
-                        record(n, e, sym_reads, sym_writes);
-                        private.insert((lib.to_string(), n.to_string()));
+                        record(n, e, &mut reads, &mut writes);
+                        record(n, e, &mut sym_reads, &mut sym_writes);
+                        private.insert((lib, n));
                     } else if let Some(&n) = operators.get(var) {
-                        record(n, e, reads, writes);
-                        record(n, e, sym_reads, sym_writes);
+                        record(n, e, &mut reads, &mut writes);
+                        record(n, e, &mut sym_reads, &mut sym_writes);
                     } else if let Some(n) = var.strip_prefix('$') {
-                        record(n, e, reads, writes);
-                        record(n, e, sym_reads, sym_writes);
+                        record(n, e, &mut reads, &mut writes);
+                        record(n, e, &mut sym_reads, &mut sym_writes);
                     }
                 }
                 i = f.max(i + 1);
@@ -582,12 +583,60 @@ fn text_selectors(
         }
     }
     let (dyn_reads, dyn_writes) = crate::sdk::dynamic_selectors_by_kind(text);
-    plain.extend(dyn_reads.iter().cloned());
-    calls.extend(called.into_iter().filter(|n| !plain.contains(n)));
-    sym_reads.extend(dyn_reads.iter().cloned());
-    sym_writes.extend(dyn_writes.iter().cloned());
-    reads.extend(dyn_reads);
-    writes.extend(dyn_writes);
+    plain.extend(dyn_reads.iter().map(String::as_str));
+    let owned = |names: HashSet<&str>| -> HashSet<String> {
+        names.into_iter().map(str::to_string).collect()
+    };
+    let mut out = Selectors {
+        calls: called
+            .into_iter()
+            .filter(|n| !plain.contains(n))
+            .map(str::to_string)
+            .collect(),
+        reads: owned(reads),
+        writes: owned(writes),
+        sym_reads: owned(sym_reads),
+        sym_writes: owned(sym_writes),
+        private: private
+            .into_iter()
+            .map(|(l, n)| (l.to_string(), n.to_string()))
+            .collect(),
+    };
+    out.sym_reads.extend(dyn_reads.iter().cloned());
+    out.sym_writes.extend(dyn_writes.iter().cloned());
+    out.reads.extend(dyn_reads);
+    out.writes.extend(dyn_writes);
+    out
+}
+
+/// Records one use of `name`, by kind.
+fn record<'t>(
+    name: &'t str,
+    e: Access,
+    reads: &mut HashSet<&'t str>,
+    writes: &mut HashSet<&'t str>,
+) {
+    if matches!(e, Access::Read | Access::Both) {
+        reads.insert(name);
+    }
+    if matches!(e, Access::Write | Access::Both) {
+        writes.insert(name);
+    }
+}
+
+/// What [`text_selectors`] reads in one text.
+#[derive(Default)]
+struct Selectors {
+    reads: HashSet<String>,
+    writes: HashSet<String>,
+    /// The private names used through a symbol of the prelude, with the
+    /// library's JS name.
+    private: HashSet<(String, String)>,
+    /// The uses that are not a string-keyed `.name`.
+    sym_reads: HashSet<String>,
+    sym_writes: HashSet<String>,
+    /// The names the text only calls.
+    calls: HashSet<String>,
 }
 
 /// JS identifier → library, read from the `dart.trackLibraries("…", {"uri":
@@ -603,7 +652,7 @@ pub fn libraries_from_text(
         .enumerate()
         .map(|(i, l)| (l.uri.as_str(), LibraryId(i as u32)))
         .collect();
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for (_, t) in modules {
         let Some(p) = t.find("dart.trackLibraries(") else {
             continue;
@@ -633,6 +682,84 @@ pub fn libraries_from_text(
     out
 }
 
+/// What the verifier reads in the text of one module. It only depends on the
+/// text (and on the names [`Reader`] resolves), so the rounds of the fixed
+/// point keep it for a module they do not emit again.
+pub struct Scan {
+    definitions: Definitions,
+    references: References,
+    selectors: Selectors,
+}
+
+/// Reads the texts of one emission: how it writes namespaces and recipes.
+pub struct Reader<'a> {
+    libs: &'a HashMap<String, LibraryId>,
+    /// rti recipe (`main|D`, `_rti|Rti`) → namespace variable.
+    by_recipe: HashMap<String, &'a str>,
+    /// Short recipe id (`|id`) → `var.Class`.
+    ids: HashMap<String, String>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(
+        libs: &'a HashMap<String, LibraryId>,
+        program: &Program,
+        interner: &Interner,
+        recipe_ids: Option<&[String]>,
+    ) -> Reader<'a> {
+        let mut by_recipe: HashMap<String, &str> = HashMap::default();
+        for (var, l) in libs {
+            let lib = program.library(*l);
+            let ident = match lib.uri.strip_prefix("dart:") {
+                Some(n) => n.to_string(),
+                None => var.strip_prefix("L$").unwrap_or(var).to_string(),
+            };
+            by_recipe.insert(ident, var.as_str());
+            // The production profile writes the program's library with the
+            // short label (`dartforge_emit_js::recipe_tag`).
+            if !lib.uri.starts_with("dart:") {
+                by_recipe.insert(dartforge_emit_js::recipe_tag(*l), var.as_str());
+            }
+        }
+        let lib_var: HashMap<LibraryId, &str> =
+            libs.iter().map(|(v, l)| (*l, v.as_str())).collect();
+        let ids = recipe_ids
+            .map_or_else(
+                || dartforge_emit_js::recipe_ids(program, interner),
+                <[String]>::to_vec,
+            )
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let c = program.class(ClassId(i as u32));
+                lib_var
+                    .get(&c.library)
+                    .map(|v| (id, format!("{v}.{}", interner.resolve(c.name))))
+            })
+            .collect();
+        Reader {
+            libs,
+            by_recipe,
+            ids,
+        }
+    }
+
+    /// Reads each text, in order, on up to `jobs` threads.
+    pub fn scan(&self, texts: &[&str], jobs: usize) -> Vec<Scan> {
+        let idents: HashSet<&str> = self.libs.keys().map(String::as_str).collect();
+        let recipes: HashMap<&str, &str> = self
+            .by_recipe
+            .iter()
+            .map(|(k, v)| (k.as_str(), *v))
+            .collect();
+        dartforge_elements::parallel::map(jobs, texts, |t| Scan {
+            definitions: definitions(t, &idents),
+            references: references(t, &idents, &recipes, &self.ids),
+            selectors: text_selectors(t),
+        })
+    }
+}
+
 /// Checks the emitted text against the world and returns what is missing.
 pub fn check(
     modules: &[(String, String)],
@@ -642,50 +769,54 @@ pub fn check(
     world: &World,
     recipe_ids: Option<&[String]>,
 ) -> Missing {
-    let idents: HashSet<&str> = libs.keys().map(String::as_str).collect();
-    let defs = definitions(modules, &idents);
-    // rti recipe (`main|D`, `_rti|Rti`) → namespace variable.
-    let mut by_recipe: HashMap<String, &str> = HashMap::new();
-    for (var, l) in libs {
-        let lib = program.library(*l);
-        let ident = match lib.uri.strip_prefix("dart:") {
-            Some(n) => n.to_string(),
-            None => var.strip_prefix("L$").unwrap_or(var).to_string(),
-        };
-        by_recipe.insert(ident, var.as_str());
-        // The production profile writes the program's library with the
-        // short label (`dartforge_emit_js::recipe_tag`).
-        if !lib.uri.starts_with("dart:") {
-            by_recipe.insert(dartforge_emit_js::recipe_tag(*l), var.as_str());
-        }
-    }
-    let recipes: HashMap<&str, &str> = by_recipe.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    // Short recipe id (`|id`) → `var.Class`.
+    let texts: Vec<&str> = modules.iter().map(|(_, t)| t.as_str()).collect();
+    let scans = Reader::new(libs, program, interner, recipe_ids)
+        .scan(&texts, dartforge_elements::parallel::jobs());
+    missing(
+        &scans.iter().collect::<Vec<_>>(),
+        libs,
+        program,
+        interner,
+        world,
+    )
+}
+
+/// What the program of `scans` cites and does not define, or uses and the
+/// world pruned. The last one is the SDK's, or the only one.
+pub fn missing(
+    scans: &[&Scan],
+    libs: &HashMap<String, LibraryId>,
+    program: &Program,
+    interner: &Interner,
+    world: &World,
+) -> Missing {
     let lib_var: HashMap<LibraryId, &str> = libs.iter().map(|(v, l)| (*l, v.as_str())).collect();
-    let ids: HashMap<String, String> = recipe_ids
-        .map_or_else(
-            || dartforge_emit_js::recipe_ids(program, interner),
-            <[String]>::to_vec,
-        )
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, id)| {
-            let c = program.class(ClassId(i as u32));
-            lib_var
-                .get(&c.library)
-                .map(|v| (id, format!("{v}.{}", interner.resolve(c.name))))
+    let union = |of: fn(&Scan) -> &HashSet<String>| -> HashSet<&str> {
+        scans
+            .iter()
+            .flat_map(|s| of(s))
+            .map(String::as_str)
+            .collect()
+    };
+    let defined = union(|s| &s.definitions.names);
+    let classes = union(|s| &s.definitions.classes);
+    let mut pending: Vec<&str> = scans
+        .iter()
+        .flat_map(|s| {
+            let members = (s.references.members.iter())
+                .filter(|(r, class)| classes.contains(&r[..*class]))
+                .map(|(r, _)| r);
+            s.references.names.iter().chain(members)
         })
+        .map(String::as_str)
+        .filter(|r| !defined.contains(r))
         .collect();
-    let mut refs: HashSet<String> = HashSet::new();
-    for (_, t) in modules {
-        references(t, &idents, &recipes, &ids, &defs.classes, &mut refs);
-    }
+    pending.sort_unstable();
+    pending.dedup();
     let mut missing = Missing::default();
-    let mut pending: Vec<&String> = refs.iter().filter(|r| !defs.names.contains(*r)).collect();
-    pending.sort();
     for r in pending {
         if !resolve_reference(r, libs, program, interner, &mut missing) {
-            missing.no_element.push(r.clone());
+            missing.no_element.push(r.to_string());
         }
     }
     // Text selectors that are pruned members of instantiated classes, by
@@ -698,41 +829,27 @@ pub fn check(
     // live everywhere (a gap: it should be live and is not) or what nobody
     // registered (a use the analysis did not see) comes back as an
     // unrestricted root.
-    let mut sel_r: HashSet<String> = HashSet::new();
-    let mut sel_w: HashSet<String> = HashSet::new();
-    let mut private: HashSet<(String, String)> = HashSet::new();
-    let (mut sym_r, mut sym_w): (HashSet<String>, HashSet<String>) =
-        (HashSet::new(), HashSet::new());
-    // Per module: a name only called in one module and read in another is
-    // read.
-    let mut call_only: HashSet<String> = HashSet::new();
-    let mut read_somewhere: HashSet<String> = HashSet::new();
-    for (_, t) in modules {
-        let mut calls = HashSet::new();
-        let before: HashSet<String> = sel_r.clone();
-        text_selectors(
-            t,
-            &mut sel_r,
-            &mut sel_w,
-            &mut private,
-            (&mut sym_r, &mut sym_w),
-            &mut calls,
-        );
-        for n in sel_r.difference(&before) {
-            if !calls.contains(n) {
-                read_somewhere.insert(n.clone());
-            }
+    let sel_r = union(|s| &s.selectors.reads);
+    let sel_w = union(|s| &s.selectors.writes);
+    let sym_r = union(|s| &s.selectors.sym_reads);
+    let sym_w = union(|s| &s.selectors.sym_writes);
+    let private: HashSet<(&str, &str)> = scans
+        .iter()
+        .flat_map(|s| &s.selectors.private)
+        .map(|(l, n)| (l.as_str(), n.as_str()))
+        .collect();
+    // The names only the last text has, and only as calls. In the program's
+    // modules `x.name()` may call the value of a field.
+    let mut call_only: HashSet<&str> = HashSet::default();
+    if let Some((last, others)) = scans.split_last()
+        && std::env::var("DARTFORGE_JSPROD_TEMPLATE_CALLS").map_or(true, |v| v != "0")
+    {
+        call_only.extend(last.selectors.calls.iter().map(String::as_str));
+        for s in others {
+            call_only.retain(|n| !s.selectors.reads.contains(*n));
         }
-        for n in before.iter() {
-            read_somewhere.insert(n.clone());
-        }
-        call_only.extend(calls);
     }
-    call_only.retain(|n| !read_somewhere.contains(n));
-    if std::env::var("DARTFORGE_JSPROD_TEMPLATE_CALLS").is_ok_and(|v| v == "0") {
-        call_only.clear();
-    }
-    let mut new: HashSet<String> = HashSet::new();
+    let mut new: HashSet<String> = HashSet::default();
     for (i, c) in program.classes.iter().enumerate() {
         if (program.library(c.library).is_sdk && !world.include_sdk)
             || world.class_level(ClassId(i as u32)) != ClassLevel::Instantiated
@@ -791,7 +908,7 @@ pub fn check(
             let own_private = base.starts_with('_')
                 && lib_var
                     .get(&c.library)
-                    .is_some_and(|v| private.contains(&(v.to_string(), base.to_string())));
+                    .is_some_and(|v| private.contains(&(*v, base)));
             if own_private
                 || world.selector_live_for(program, &name, ClassId(i as u32))
                 || !world.has_restriction(&name)
@@ -984,7 +1101,7 @@ mod tests {
             .to_string(),
         )];
         let idents: HashSet<&str> = ["L$a"].into_iter().collect();
-        let d = definitions(&m, &idents);
+        let d = definitions(&m[0].1, &idents);
         for n in [
             "L$a.C",
             "L$a.C.f",
@@ -1001,16 +1118,16 @@ mod tests {
             "an instance member is not a static definition"
         );
         let recipes: HashMap<&str, &str> = [("a", "L$a")].into_iter().collect();
-        let mut r = HashSet::new();
-        references(
-            &m[0].1,
-            &idents,
-            &recipes,
-            &HashMap::new(),
-            &d.classes,
-            &mut r,
-        );
-        let pend: Vec<&String> = r.iter().filter(|x| !d.names.contains(*x)).collect();
+        let r = references(&m[0].1, &idents, &recipes, &HashMap::default());
+        let members = (r.members.iter())
+            .filter(|(m, class)| d.classes.contains(&m[..*class]))
+            .map(|(m, _)| m);
+        let pend: Vec<&String> = r
+            .names
+            .iter()
+            .chain(members)
+            .filter(|x| !d.names.contains(*x))
+            .collect();
         assert_eq!(pend, vec!["L$a.z"]);
     }
 
@@ -1018,31 +1135,23 @@ mod tests {
     fn rti_recipe_is_a_reference() {
         let idents: HashSet<&str> = ["L$main"].into_iter().collect();
         let recipes: HashMap<&str, &str> = [("main", "L$main")].into_iter().collect();
-        let mut r = HashSet::new();
-        references(
+        let r = references(
             "x[_is](dart_rti._Universe.eval(u, \"main|D<core|int>\"))",
             &idents,
             &recipes,
-            &HashMap::new(),
-            &HashSet::new(),
-            &mut r,
-        );
+            &HashMap::default(),
+        )
+        .names;
         assert!(r.contains("L$main.D"), "{r:?}");
         assert!(!r.iter().any(|x| x.contains("core")));
     }
 
     #[test]
     fn selectors_from_text() {
-        let mut r = HashSet::new();
-        let mut w = HashSet::new();
-        text_selectors(
+        let s = text_selectors(
             "a.foo(); // it's\nb[$bar]; dart.dsend(o, \"baz\", []); q.qux = 1; r.cor += 2; s.ok == 3;",
-            &mut r,
-            &mut w,
-            &mut HashSet::new(),
-            (&mut HashSet::new(), &mut HashSet::new()),
-            &mut HashSet::new(),
         );
+        let (r, w) = (&s.reads, &s.writes);
         assert!(
             r.contains("foo") && r.contains("bar") && r.contains("baz"),
             "{r:?} {w:?}"
@@ -1054,16 +1163,8 @@ mod tests {
 
     #[test]
     fn names_only_called() {
-        let mut r = HashSet::new();
-        let mut calls = HashSet::new();
-        text_selectors(
-            "m.entries(); x.values; x.keys(); dart.dload(o, \"keys\");",
-            &mut r,
-            &mut HashSet::new(),
-            &mut HashSet::new(),
-            (&mut HashSet::new(), &mut HashSet::new()),
-            &mut calls,
-        );
+        let s = text_selectors("m.entries(); x.values; x.keys(); dart.dload(o, \"keys\");");
+        let (r, calls) = (&s.reads, &s.calls);
         assert!(
             r.contains("entries") && calls.contains("entries"),
             "{calls:?}"
@@ -1076,16 +1177,10 @@ mod tests {
 
     #[test]
     fn operator_selectors_from_text() {
-        let mut r = HashSet::new();
-        let mut w = HashSet::new();
-        text_selectors(
+        let s = text_selectors(
             "var $modulo = dartx[\"%\"];\nd[$modulo](3); a[\"+\"](b); c[\"[]\"]; e[\"~/\"](2);",
-            &mut r,
-            &mut w,
-            &mut HashSet::new(),
-            (&mut HashSet::new(), &mut HashSet::new()),
-            &mut HashSet::new(),
         );
+        let r = &s.reads;
         assert!(
             r.contains("%") && r.contains("+") && r.contains("~/"),
             "{r:?}"

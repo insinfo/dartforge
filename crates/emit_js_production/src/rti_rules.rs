@@ -29,7 +29,7 @@
 //! `|h.0` from the `|h` supertype entry, which stays because the recipe
 //! `|h.0` cites `|h` (`class_names` stops at the period).
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 const CALLS: &[&str] = &[
     "_Universe.addRules(dart.typeUniverse, JSON.parse(",
@@ -168,7 +168,7 @@ pub fn displayable(js: &str) -> HashSet<String> {
         js
     };
     let Some((mut cited, _, lists)) = citations(js) else {
-        let mut all = HashSet::new();
+        let mut all = HashSet::default();
         class_names(js, &mut all);
         return all;
     };
@@ -229,7 +229,7 @@ type Found = Vec<(usize, usize, serde_json::Value)>;
 /// The type variable names that the text writes outside the rules JSON (see
 /// [`dotted_names`]).
 fn cited_type_variables(js: &str, found: &Found) -> HashSet<String> {
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     let mut pos = 0;
     for (start, end, _) in found {
         if *start >= pos {
@@ -277,7 +277,7 @@ fn citations(js: &str) -> Option<Citations> {
     found.sort_by_key(|a| a.0);
     // The names cited outside the rules and the lists, and in the values of
     // the rules.
-    let mut cited: HashSet<String> = HashSet::new();
+    let mut cited: HashSet<String> = HashSet::default();
     let mut outside: Vec<(usize, usize)> = found
         .iter()
         .map(|a| (a.0, a.1))
@@ -446,8 +446,8 @@ fn share_identical(js: &str, found: &mut Found) -> Vec<(String, String)> {
     // the alias only pays off in raw bytes above this many.
     const MIN_FORWARD_GAIN: usize = 12;
     let is_update = |start: usize| js[..start].ends_with(CALLS[1]);
-    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut updated: HashSet<String> = HashSet::new();
+    let mut count: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+    let mut updated: HashSet<String> = HashSet::default();
     for (start, _, v) in found.iter() {
         let Some(o) = v.as_object() else { continue };
         for k in o.keys() {
@@ -457,7 +457,7 @@ fn share_identical(js: &str, found: &mut Found) -> Vec<(String, String)> {
             }
         }
     }
-    let mut first: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut first: rustc_hash::FxHashMap<String, String> = rustc_hash::FxHashMap::default();
     let mut aliases: Vec<(String, String)> = Vec::new();
     // Bytes the left-out bodies save, against the alias loop (~100 bytes)
     // and its pairs: below that, every body stays.
@@ -523,7 +523,7 @@ fn share_identical(js: &str, found: &mut Found) -> Vec<(String, String)> {
 pub fn merge_program_rules(js: &str, program_start: usize) -> String {
     const PREFIX: &str = "dart_rti.";
     let mut calls: Vec<(usize, usize, serde_json::Map<String, serde_json::Value>)> = Vec::new();
-    let mut updated: HashSet<String> = HashSet::new();
+    let mut updated: HashSet<String> = HashSet::default();
     for (k, c) in CALLS.iter().enumerate() {
         for (p, _) in js[program_start..].match_indices(c) {
             let p = program_start + p;
@@ -601,7 +601,7 @@ pub fn batch_program_resources(js: &str, program_start: usize) -> String {
     const CALL: &str = "dart.addRtiResources(";
     // `applyMixin` and `registerExtension` copy the marks at load: a class
     // they receive keeps its statement where it is.
-    let mut copied: HashSet<&str> = HashSet::new();
+    let mut copied: HashSet<&str> = HashSet::default();
     for c in ["applyMixin(", "registerExtension("] {
         for (p, _) in js[program_start..].match_indices(c) {
             let rest = &js[program_start + p + c.len()..];
@@ -718,7 +718,7 @@ fn sdk_copied_classes(js: &str, program_start: usize) -> Option<HashSet<String>>
     // Every superclass a line gives the name: the same local name may be
     // declared in two libraries' bodies (`Event$mixin0`), and following all
     // of them only pins more.
-    let mut supers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut supers: HashMap<&str, Vec<&str>> = HashMap::default();
     let scan_end = if std::env::var("DARTFORGE_JSPROD_BATCH_PROGRAM_SUPERS").is_ok_and(|v| v == "0")
     {
         program_start
@@ -754,7 +754,7 @@ fn sdk_copied_classes(js: &str, program_start: usize) -> Option<HashSet<String>>
             all.push(sup);
         }
     }
-    let mut pinned: HashSet<String> = HashSet::new();
+    let mut pinned: HashSet<String> = HashSet::default();
     let mut queue: Vec<&str> = Vec::new();
     for c in ["applyMixin(", "registerExtension("] {
         for (p, _) in js.match_indices(c) {

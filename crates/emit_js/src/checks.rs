@@ -31,7 +31,7 @@ use dartforge_elements::model::{
     Element, FunctionElementId, FunctionRef, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
 /// What a body checks (`true`: the check is emitted).

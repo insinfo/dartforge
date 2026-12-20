@@ -14,7 +14,7 @@
 use dartforge_elements::model::{ClassId, FunctionKind, Program};
 use dartforge_intern::Interner;
 use dartforge_types::table::Type;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 /// JavaScript protocol names and host properties used by the engine,
 /// emitted code or bootstrap, which must survive property minification.
@@ -257,7 +257,7 @@ fn has_interop_annotation(p: &Program, i: &Interner, c: ClassId) -> bool {
 pub fn compute(
     a: &dartforge_emit_js::Analysis<'_>,
     js_names: &HashSet<String>,
-    named_args: Option<&std::collections::HashMap<String, String>>,
+    named_args: Option<&rustc_hash::FxHashMap<String, String>>,
 ) -> Names {
     use dartforge_elements::model::ClassKind;
     use dartforge_emit_js::body::{js_member_name, static_member_name, top_level_name};
@@ -436,7 +436,7 @@ fn cohabitation(a: &dartforge_emit_js::Analysis<'_>, n: &mut Names) {
     use dartforge_emit_js::production_private_name;
     let (p, i) = (a.program, a.interner);
     let classes = p.classes.len();
-    let mut declared: Vec<HashSet<String>> = vec![HashSet::new(); classes];
+    let mut declared: Vec<HashSet<String>> = vec![HashSet::default(); classes];
     let spellings =
         |name: &str, lib: dartforge_elements::model::LibraryId, out: &mut dyn FnMut(String)| {
             let sdk = p.library(lib).is_sdk;
@@ -524,7 +524,7 @@ fn cohabitation(a: &dartforge_emit_js::Analysis<'_>, n: &mut Names) {
         }
     }
     for (c, _) in leaf.iter().enumerate().filter(|(_, l)| **l) {
-        let mut g: HashSet<&String> = HashSet::new();
+        let mut g: HashSet<&String> = HashSet::default();
         for s in h.supertypes(ClassId(c as u32)) {
             g.extend(declared[s.0 as usize].iter());
         }

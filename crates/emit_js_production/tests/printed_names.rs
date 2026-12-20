@@ -85,3 +85,13 @@ fn function_types_print_source_names_and_vm_type_parameters() {
 fn private_dynamic_names_print_without_the_library_tag() {
     check("private_dynamic_names", None);
 }
+
+/// The reverse table only has the names a function type in the file cites, so a
+/// name may leave it while dynamic calls still use its key.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn names_written_only_in_dynamic_calls_reach_their_parameters() {
+    check("names_only_in_dynamic_calls", None);
+    check("names_only_in_function_apply", None);
+    check("names_only_in_no_such_method", None);
+}

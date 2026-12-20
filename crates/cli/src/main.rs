@@ -10,6 +10,12 @@ mod native;
 mod pack;
 mod pub_get;
 mod test_runner;
+
+/// A compilation allocates from every thread, and the resident session gives
+/// back what each one leaves free.
+#[global_allocator]
+static ALLOCATOR: dartforge_allocator::PoolAllocator = dartforge_allocator::PoolAllocator;
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
@@ -332,6 +338,7 @@ fn run_dev(args: &[std::ffi::OsString], serve: bool) -> Result<(), Box<dyn std::
                 session.watched().len()
             );
             loop {
+                session.settle();
                 std::thread::sleep(std::time::Duration::from_millis(interval_ms));
                 let changed = session.changes();
                 if changed.is_empty() {

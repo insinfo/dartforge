@@ -54,7 +54,7 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The longest body (in source bytes) that is inlined.
 const MAX_BODY: usize = 400;
@@ -544,7 +544,7 @@ impl<'s> Scan<'s> {
     /// reading one has no effect and always gives the same value, so a call
     /// argument or a body read of it can move across other evaluation.
     fn stable(&self) -> HashSet<String> {
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         for n in self.declared.iter() {
             if !self.unset.contains(n)
                 && !self.assigned.contains_key(n)
@@ -577,7 +577,7 @@ impl<'s> Scan<'s> {
         // The three trivial forms: `return E;`, `let v = A; return B;` (the
         // fused text is parsed on its own) and `E;` (`DARTFORGE_JSPROD_INLINE_FORMS=0`
         // keeps only the first).
-        let forms = std::env::var("DARTFORGE_JSPROD_INLINE_FORMS").map_or(true, |v| v != "0");
+        let forms = dartforge_elements::env_switch!("DARTFORGE_JSPROD_INLINE_FORMS") != Some("0");
         let fused = if forms && single_return(body).is_none() {
             fused_return(self.source, body)
         } else {
@@ -986,7 +986,7 @@ impl Sites<'_> {
         d: &Def,
         args: &[&Expression<'_>],
     ) -> Option<String> {
-        if std::env::var("DARTFORGE_JSPROD_DROP_UNUSED_ARGS").is_ok_and(|v| v == "0") {
+        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_DROP_UNUSED_ARGS") == Some("0") {
             return None;
         }
         let mut keep = args.len();
@@ -1031,38 +1031,98 @@ fn rewrite(source: &str, mut edits: Vec<(u32, u32, String)>) -> String {
 
 /// One round: the trivial functions and their calls. Returns the definitions
 /// too, for the final removal.
-fn round(source: &str) -> Result<(String, usize, HashMap<String, Def>), String> {
+///
+/// With `jobs` for two, the definitions are read while the names are resolved,
+/// each from a tree of its own.
+fn round(source: &str, jobs: usize) -> Result<(String, usize, HashMap<String, Def>), String> {
+    // `DARTFORGE_JSPROD_STABLE_NAMES=0`: no name is stable.
+    let names_on = std::env::var("DARTFORGE_JSPROD_STABLE_NAMES").map_or(true, |v| v != "0");
     let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse();
+    let resolve = |program: &oxc_ast::ast::Program<'_>| {
+        names_on.then(|| {
+            oxc_semantic::SemanticBuilder::new()
+                .build(program)
+                .semantic
+                .into_scoping()
+        })
+    };
+    let ((defs, stable), (parsed, scoping)) = if jobs > 1 {
+        dartforge_elements::parallel::join(
+            jobs,
+            || {
+                let allocator = oxc_allocator::Allocator::default();
+                definitions(source, &parse(&allocator, source).program, names_on)
+            },
+            || {
+                let parsed = parse(&allocator, source);
+                let scoping = resolve(&parsed.program);
+                (parsed, scoping)
+            },
+        )
+    } else {
+        let parsed = parse(&allocator, source);
+        let found = definitions(source, &parsed.program, names_on);
+        let scoping = resolve(&parsed.program);
+        (found, (parsed, scoping))
+    };
     if let Some(e) = parsed.diagnostics.first() {
         return Err(format!("oxc could not parse the production file: {e}"));
     }
+    let mut sites = Sites {
+        source,
+        defs: &defs,
+        stable: &stable,
+        scoping: scoping.as_ref(),
+        depth: 0,
+        iife: None,
+        iifes: 0,
+        edits: Vec::new(),
+        covered: 0,
+    };
+    sites.visit_program(&parsed.program);
+    let n = sites.edits.len();
+    let edits = std::mem::take(&mut sites.edits);
+    Ok((rewrite(source, edits), n, defs))
+}
+
+fn parse<'a>(
+    allocator: &'a oxc_allocator::Allocator,
+    source: &'a str,
+) -> oxc_parser::ParserReturn<'a> {
+    oxc_parser::Parser::new(allocator, source, oxc_span::SourceType::cjs()).parse()
+}
+
+/// The trivial functions worth inlining, and the names that never change
+/// ([`Scan::stable`]; none without `names_on`).
+fn definitions(
+    source: &str,
+    program: &oxc_ast::ast::Program<'_>,
+    names_on: bool,
+) -> (HashMap<String, Def>, HashSet<String>) {
     let mut scan = Scan {
         source,
         depth: 0,
         iife: None,
         iifes: 0,
-        top_statements: HashSet::new(),
-        top_names: HashMap::new(),
-        locals: HashSet::new(),
-        assigned: HashMap::new(),
-        defs: HashMap::new(),
-        refused: HashSet::new(),
-        top_bindings: HashSet::new(),
-        top_decls: HashMap::new(),
-        unset: HashSet::new(),
-        var_inits: HashMap::new(),
-        declared: HashSet::new(),
+        top_statements: HashSet::default(),
+        top_names: HashMap::default(),
+        locals: HashSet::default(),
+        assigned: HashMap::default(),
+        defs: HashMap::default(),
+        refused: HashSet::default(),
+        top_bindings: HashSet::default(),
+        top_decls: HashMap::default(),
+        unset: HashSet::default(),
+        var_inits: HashMap::default(),
+        declared: HashSet::default(),
     };
-    scan.visit_program(&parsed.program);
+    scan.visit_program(program);
     // Free names that are not declared at all are globals (`Array`, `Object`):
     // the file never assigns them either.
-    // `DARTFORGE_JSPROD_STABLE_NAMES=0`: no name is stable.
-    let names_on = std::env::var("DARTFORGE_JSPROD_STABLE_NAMES").map_or(true, |v| v != "0");
     let mut stable = if names_on {
         scan.stable()
     } else {
-        HashSet::new()
+        HashSet::default()
     };
     for d in scan.defs.values().filter(|_| names_on) {
         for n in d.free.iter() {
@@ -1122,31 +1182,12 @@ fn round(source: &str) -> Result<(String, usize, HashMap<String, Def>), String> 
         };
         calls * d.call_size + removed >= calls * d.body_size
     });
-    let semantic = names_on.then(|| {
-        oxc_semantic::SemanticBuilder::new()
-            .build(&parsed.program)
-            .semantic
-    });
-    let mut sites = Sites {
-        source,
-        defs: &defs,
-        stable: &stable,
-        scoping: semantic.as_ref().map(|s| s.scoping()),
-        depth: 0,
-        iife: None,
-        iifes: 0,
-        edits: Vec::new(),
-        covered: 0,
-    };
-    sites.visit_program(&parsed.program);
-    let n = sites.edits.len();
-    let edits = std::mem::take(&mut sites.edits);
-    Ok((rewrite(source, edits), n, defs))
+    (defs, stable)
 }
 
 /// How many times each identifier-shaped word occurs in `text`.
 fn identifier_counts(text: &str) -> HashMap<&str, usize> {
-    let mut count: HashMap<&str, usize> = HashMap::new();
+    let mut count: HashMap<&str, usize> = HashMap::default();
     let b = text.as_bytes();
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
     let mut i = 0;
@@ -1164,17 +1205,17 @@ fn identifier_counts(text: &str) -> HashMap<&str, usize> {
     count
 }
 
-/// Counts the identifier-shaped occurrences of `name` in `text`.
-fn occurrences(text: &str, name: &str) -> usize {
-    let b = text.as_bytes();
-    let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
-    text.match_indices(name)
-        .filter(|(p, _)| {
-            let before = *p == 0 || !id(b[p - 1]);
-            let end = p + name.len();
-            before && (end >= b.len() || !id(b[end]))
-        })
-        .count()
+/// The occurrences of `name` in `counts`. A name with a character outside the
+/// words that [`identifier_counts`] reads (`ç`) has none there: it counts as
+/// used everywhere, which only keeps its definition.
+fn occurrences(counts: &HashMap<&str, usize>, name: &str) -> usize {
+    if !name
+        .bytes()
+        .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'$')
+    {
+        return usize::MAX;
+    }
+    counts.get(name).copied().unwrap_or(0)
 }
 
 /// Inlines the trivial functions of `source` (the whole file, already
@@ -1184,10 +1225,16 @@ fn occurrences(text: &str, name: &str) -> usize {
 ///
 /// When `oxc` cannot parse the text.
 pub fn apply(source: &str) -> Result<String, String> {
+    use dartforge_elements::parallel::Memory;
+    // The second thread has a syntax tree of its own.
+    let jobs = match dartforge_elements::parallel::memory() {
+        Memory::Fast => dartforge_elements::parallel::jobs(),
+        Memory::Low => 1,
+    };
     let mut text = source.to_string();
     let mut settled: Option<HashMap<String, Def>> = None;
     for _ in 0..6 {
-        let (next, n, defs) = round(&text)?;
+        let (next, n, defs) = round(&text, jobs)?;
         if n == 0 {
             // Nothing changed: the spans of `defs` are those of `text`.
             settled = Some(defs);
@@ -1197,9 +1244,11 @@ pub fn apply(source: &str) -> Result<String, String> {
     }
     let Some(defs) = settled else { return Ok(text) };
     let mut removals: Vec<(u32, u32, String)> = Vec::new();
+    // One reading of the text for every name, not one per name.
+    let counts = identifier_counts(&text);
     for d in defs.values() {
         let name = &d.removal.2;
-        if !name.is_empty() && occurrences(&text, name) <= d.allowed {
+        if !name.is_empty() && occurrences(&counts, name) <= d.allowed {
             removals.push((d.removal.0, d.removal.1, String::new()));
         }
     }
@@ -1335,5 +1384,15 @@ mod tests {
         );
         let out = apply(&src).unwrap();
         assert!(!out.contains("static only"), "{out}");
+    }
+
+    #[test]
+    fn counts_whole_words_only() {
+        let counts = super::identifier_counts("a.ab(a); $a = a1 + a;");
+        assert_eq!(super::occurrences(&counts, "a"), 3);
+        assert_eq!(super::occurrences(&counts, "ab"), 1);
+        assert_eq!(super::occurrences(&counts, "b"), 0);
+        // Not a word of the reading: never taken for unused.
+        assert_eq!(super::occurrences(&counts, "\u{e7}"), usize::MAX);
     }
 }

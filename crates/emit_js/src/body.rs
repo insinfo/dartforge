@@ -7,7 +7,7 @@ use crate::ty::{ParameterTypes, Ty};
 use dartforge_elements::model::{ClassId, Element, FunctionKind, LibraryId, UnitId};
 use dartforge_frontend::ast::{self, Ast, ExprId, FunctionBody, StmtId, StmtKind};
 use dartforge_intern::SymbolId;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// JS parameters, prologue and declaration-ordered (kind, Dart name, JS name).
 ///
@@ -74,11 +74,11 @@ pub struct FnEmitter<'m, 'a> {
     pub ret_ty: Ty,
     /// The expressions inside a deferred access the outer one already checked
     /// (`deferred.rs`).
-    pub deferred_checked: std::collections::HashSet<ExprId>,
+    pub deferred_checked: rustc_hash::FxHashSet<ExprId>,
     /// The expressions whose context only guides inference: the coercions
     /// (implicit `call` tear-off, downcast) apply to the enclosing expression
     /// (`_shouldSkipImplicitCallReferenceDueToForm`).
-    pub uncoerced: std::collections::HashSet<ExprId>,
+    pub uncoerced: rustc_hash::FxHashSet<ExprId>,
     /// The next [`Self::emit_method_call`] calls a member through an implicit
     /// `this` (`m(arg)`): the identifier.
     pub implicit_this_call: Option<ExprId>,
@@ -89,7 +89,7 @@ pub struct FnEmitter<'m, 'a> {
     /// code: an implicit instantiation of one is the alias instantiated
     /// (`Bounded.new` in an `C<int> Function(int)` context is `C<int>.new`).
     pub alias_tearoffs:
-        std::collections::HashMap<String, (dartforge_elements::model::TypedefId, String)>,
+        rustc_hash::FxHashMap<String, (dartforge_elements::model::TypedefId, String)>,
     pub returns: Vec<Ty>,
     pub w: Writer,
     pub label_counter: u32,
@@ -235,17 +235,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             lib,
             class,
             is_static,
-            scopes: vec![HashMap::new()],
+            scopes: vec![HashMap::default()],
             fn_type_params: Vec::new(),
             temps: Vec::new(),
             temp_counter: 0,
             async_kind: AsyncKind::None,
             ret_ty: Ty::Dynamic,
-            deferred_checked: std::collections::HashSet::new(),
-            uncoerced: std::collections::HashSet::new(),
+            deferred_checked: rustc_hash::FxHashSet::default(),
+            uncoerced: rustc_hash::FxHashSet::default(),
             implicit_this_call: None,
             expanding_bounds: std::cell::RefCell::new(Vec::new()),
-            alias_tearoffs: std::collections::HashMap::new(),
+            alias_tearoffs: rustc_hash::FxHashMap::default(),
             returns: Vec::new(),
             w: Writer::default(),
             label_counter: 0,
@@ -283,21 +283,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .has(dartforge_frontend::Feature::WildcardVariables)
                 .then(|| ctx.sym("_"))
                 .flatten(),
-            wildcard_params: HashMap::new(),
+            wildcard_params: HashMap::default(),
             shorthands: ctx
                 .program
                 .library(lib)
                 .features
                 .has(dartforge_frontend::Feature::DotShorthands),
-            shorthand_contexts: HashMap::new(),
+            shorthand_contexts: HashMap::default(),
             speculating: 0,
             discarded_index_target: None,
-            shared_params: HashMap::new(),
+            shared_params: HashMap::default(),
             in_foreign_js: false,
-            typed_loop_raw: HashMap::new(),
+            typed_loop_raw: HashMap::default(),
             sdk_number_comparison: None,
-            fresh_list_append: HashMap::new(),
-            counter_modulo: HashSet::new(),
+            fresh_list_append: HashMap::default(),
+            counter_modulo: HashSet::default(),
             nonnegative: None,
             bare_list: None,
         }
@@ -324,7 +324,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     // -----------------------------------------------------------------------
 
     pub fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(HashMap::default());
     }
     pub fn pop_scope(&mut self) {
         self.scopes.pop();
@@ -716,16 +716,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Type parameters in scope by name (class + functions).
     pub fn type_param_by_name(&self, name: &str) -> Option<Ty> {
-        for (id, js) in &self.fn_type_params {
-            let pname = self
-                .ctx
-                .param_names
-                .borrow()
-                .get(id)
-                .cloned()
-                .unwrap_or_default();
-            if pname == name {
-                let _ = js;
+        for (id, _) in &self.fn_type_params {
+            if self.ctx.is_param_named(*id, name) {
                 return Some(Ty::Param {
                     id: *id,
                     name: name.to_string(),
@@ -785,7 +777,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             && !self.ctx.interop_ext_types.contains(&c)
                         {
                             if let Some(rep) = class.representation {
-                                let mut map = HashMap::new();
+                                let mut map = HashMap::default();
                                 for (p, a) in
                                     self.ctx.class_params[c.0 as usize].iter().zip(args.iter())
                                 {
@@ -844,7 +836,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(Element::Typedef(tid)) => {
                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
-                        let mut map = HashMap::new();
+                        let mut map = HashMap::default();
                         for (p, a) in data.type_params.iter().zip(args.iter()) {
                             map.insert(p.0, a.clone());
                         }
@@ -877,14 +869,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 for (tp, p) in type_params.iter().zip(tps.iter_mut()) {
                     if let Some(b) = tp.bound {
                         let bt = sub.resolve_type(b);
-                        self.ctx.param_bounds.borrow_mut().insert(p.id, bt.clone());
+                        self.ctx.set_bound(p.id, bt.clone());
                         *p.bound = bt;
                     } else {
                         *p.bound = self.ctx.t_object_q();
-                        self.ctx
-                            .param_bounds
-                            .borrow_mut()
-                            .insert(p.id, self.ctx.t_object_q());
+                        self.ctx.set_bound(p.id, self.ctx.t_object_q());
                     }
                 }
                 let ret = return_type
@@ -1164,7 +1153,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let mut ids = Vec::new();
             t.collect_params(&mut ids);
             if !ids.is_empty() {
-                let map: std::collections::HashMap<u32, Ty> =
+                let map: rustc_hash::FxHashMap<u32, Ty> =
                     ids.into_iter().map(|id| (id, Ty::Never)).collect();
                 return self.rti_unconst(&t.subst(&map));
             }
@@ -1303,7 +1292,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // `double`, `_isInt` for `int`), without evaluating the rti.
                 // `int` reads the value three times: only a name.
                 if self.ctx.production()
-                    && std::env::var("DARTFORGE_JSPROD_NUMBER_TESTS").map_or(true, |v| v != "0")
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_NUMBER_TESTS")
+                        .is_none_or(|v| v != "0")
                 {
                     if Some(*class) == self.ctx.num_ || Some(*class) == self.ctx.double_ {
                         return Js::new(
@@ -1345,7 +1335,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && args.is_empty()
             && self.ctx.production()
             && self.ctx.nominal_class(*class)
-            && std::env::var("DARTFORGE_JSPROD_INSTANCEOF").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INSTANCEOF")
+                .is_none_or(|v| v != "0")
         {
             self.m.note_class(*class);
             return Js::new(
@@ -1527,7 +1518,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let outer: HashSet<SymbolId> = if nonnegative {
                         self.scopes.iter().flat_map(|s| s.keys().copied()).collect()
                     } else {
-                        HashSet::new()
+                        HashSet::default()
                     };
                     let saved_nonnegative = std::mem::replace(
                         &mut self.nonnegative,
@@ -1615,8 +1606,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if self.ctx.production()
                     && !body.contains("yield")
                     && !mentions_js_arguments(body)
-                    && std::env::var("DARTFORGE_JSPROD_SYNC_ASYNC_BODIES")
-                        .map_or(true, |v| v != "0") =>
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_SYNC_ASYNC_BODIES")
+                        .is_none_or(|v| v != "0") =>
             {
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
@@ -1640,7 +1631,8 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 // them all.
                 if self.ctx.production()
                     && !mentions_js_arguments(body)
-                    && std::env::var("DARTFORGE_JSPROD_ASYNC_MACHINE").map_or(true, |v| v != "0")
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
+                        .is_none_or(|v| v != "0")
                 {
                     // Locals of the enclosing functions a closure here may
                     // share: a value read from one before an `await` is kept.
@@ -1656,7 +1648,11 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                     match crate::async_machine::lower_async(body, &rti, &outer, &mutable_free) {
                         Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
                         Err(why) => {
-                            if std::env::var("DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG").is_ok() {
+                            if dartforge_elements::env_switch!(
+                                "DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG"
+                            )
+                            .is_some()
+                            {
                                 eprintln!("async machine: generator kept ({why}): {head}");
                             }
                         }
@@ -2297,7 +2293,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         for (tp, p) in f.type_params.iter().zip(tps.iter_mut()) {
             if let Some(b) = tp.bound {
                 let bt = self.resolve_type(b);
-                self.ctx.param_bounds.borrow_mut().insert(p.id, bt.clone());
+                self.ctx.set_bound(p.id, bt.clone());
                 *p.bound = bt;
             }
         }
@@ -2407,7 +2403,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         if !await_
             && self.ctx.production()
             && matches!(self.expr(iterable).kind, ast::ExprKind::List { .. })
-            && std::env::var("DARTFORGE_JSPROD_BARE_LOOP_LISTS").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_BARE_LOOP_LISTS")
+                .is_none_or(|v| v != "0")
         {
             self.bare_list = Some(iterable);
         }
@@ -2486,7 +2483,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         } else {
             let indexed = pattern.is_none()
                 && self.indexable_receiver(&ity).is_some()
-                && std::env::var("DARTFORGE_JSPROD_INDEXED_LOOPS").map_or(true, |v| v != "0");
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INDEXED_LOOPS")
+                    .is_none_or(|v| v != "0");
             // Production: any other iterable is walked through its Dart
             // iterator, `for (it = x.iterator; it.moveNext();) { v = it.current; … }`,
             // which is how Dart defines `for`-in and what `dart2js` writes.
@@ -2508,7 +2506,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 && !is_list
                 && self.ctx.production()
                 && !self.ctx.program.library(self.lib).uri.starts_with("dart:_")
-                && std::env::var("DARTFORGE_JSPROD_ITERATOR_LOOPS").map_or(true, |v| v != "0");
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ITERATOR_LOOPS")
+                    .is_none_or(|v| v != "0");
             let source = if iterator_loop {
                 let it = self.temp();
                 // The member as `Iterable` declares it, also for a `dynamic`

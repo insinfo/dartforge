@@ -468,6 +468,10 @@ name = "dartforge-abi"
 version = "0.1.0"
 
 [[package]]
+name = "dartforge-allocator"
+version = "0.1.0"
+
+[[package]]
 name = "dartforge-analysis"
 version = "0.1.0"
 dependencies = [
@@ -501,6 +505,7 @@ name = "dartforge-cli"
 version = "0.1.0"
 dependencies = [
  "dartforge-abi",
+ "dartforge-allocator",
  "dartforge-build",
  "dartforge-dev",
  "dartforge-elements",
@@ -532,6 +537,7 @@ name = "dartforge-dev"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "dartforge-allocator",
  "dartforge-analysis",
  "dartforge-build",
  "dartforge-diagnostics",
@@ -586,6 +592,7 @@ dependencies = [
 name = "dartforge-emit-js"
 version = "0.1.0"
 dependencies = [
+ "dartforge-allocator",
  "dartforge-analysis",
  "dartforge-diagnostics",
  "dartforge-elements",
@@ -601,6 +608,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_syntax",
+ "rustc-hash",
  "sha2",
  "tempfile",
 ]
@@ -609,9 +617,11 @@ dependencies = [
 name = "dartforge-emit-js-production"
 version = "0.1.0"
 dependencies = [
+ "dartforge-allocator",
  "dartforge-elements",
  "dartforge-emit-js",
  "dartforge-frontend",
+ "dartforge-instrument",
  "dartforge-intern",
  "dartforge-types",
  "dartforge-world",
@@ -626,6 +636,7 @@ dependencies = [
  "oxc_span",
  "oxc_syntax",
  "postcard",
+ "rustc-hash",
  "serde",
  "serde_json",
 ]
@@ -684,6 +695,8 @@ version = "0.1.0"
 name = "dartforge-intern"
 version = "0.1.0"
 dependencies = [
+ "hashbrown 0.17.1",
+ "rustc-hash",
  "serde",
 ]
 
@@ -827,6 +840,7 @@ dependencies = [
  "dartforge-frontend",
  "dartforge-instrument",
  "dartforge-intern",
+ "hashbrown 0.17.1",
  "rustc-hash",
  "tempfile",
 ]
@@ -861,6 +875,7 @@ dependencies = [
  "dartforge-frontend",
  "dartforge-intern",
  "dartforge-types",
+ "rustc-hash",
 ]
 
 [[package]]

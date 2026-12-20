@@ -4,7 +4,8 @@ and reports time, peak memory and output size.
 
     scripts/compare-web-app.py APP [--entry web/main.dart] [--runs 3]
         [-D name=value ...] [--prod-define name=value ...] [--levels O2,O4]
-        [--edit FILE OLD NEW ...] [--only dev,prod] [--work DIR] [--json FILE]
+        [--memory fast,low] [--edit FILE OLD NEW ...] [--edit-runs RUNS]
+        [--only dev,prod] [--work DIR] [--json FILE]
 
 APP is a package whose `pub get` and code generation are done
 (`.dart_tool/package_config.json` exists). For ngx_next, run `ngx build`
@@ -16,16 +17,19 @@ Development
   ddc               a new `frontend_server --target=dartdevc`, the compiler
                     `flutter run` and `ngx serve` drive, until its first answer
   With `--edit FILE OLD NEW` (repeatable) both stay resident, and each edit is
-  applied and undone `--runs` times. DartForge's time includes noticing the
-  change (10 ms polling); frontend_server is told which file changed. An edit
-  that changes no emitted module ends the script with an error.
+  applied and undone `--edit-runs` times (default: `--runs`). Both are told which file changed, as
+  `ngx serve` does. An edit that changes no emitted module ends the script
+  with an error.
 Production
-  dartforge -O2, -O4  `dartforge-jsprod`
+  dartforge -O2, -O4  `dartforge-jsprod`, in each memory profile of `--memory`
   dart2js -O4         `dart compile js`
 
 The first round warms the file system caches and is discarded. Every result is
-the median, with the fastest and the slowest. The memory is the peak resident
-set of the process (and of the children it waits for). `dart_sdk.js` is left
+the median, with the fastest and the slowest. The memory is of the whole tree of
+processes, sampled every 20 ms: the resident set and, on macOS, the physical
+footprint (what Activity Monitor shows; on Linux, the proportional set), both the
+largest of the runs. Of the resident compilers it is also taken at rest, before
+the edits and after them, which shows a leak. `dart_sdk.js` is left
 out of the development sizes: both tools use one made beforehand. Compressed
 size is the sum of `gzip -9` of every file or module. The script does not run
 the application: that a build works is for the application's own tests.
@@ -36,7 +40,7 @@ and above half the processors the report says so.
 Environment: `DART_SDK` (default: from `dart` on PATH), `DARTFORGE` and
 `DARTFORGE_JSPROD` (default: `target/release`).
 """
-import argparse, gzip, json, os, platform, re, shutil, signal, statistics, subprocess, sys, time
+import argparse, ctypes, gzip, json, os, platform, shutil, statistics, subprocess, sys, threading, time
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
 
@@ -48,23 +52,89 @@ def fail(message):
     sys.exit(f'compare-web-app: {message}')
 
 
+class RusageInfo(ctypes.Structure):
+    """`rusage_info_v2` of macOS."""
+    _fields_ = [('uuid', ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+        'user', 'system', 'package_wakeups', 'interrupt_wakeups', 'pageins', 'wired', 'resident', 'footprint',
+        'start', 'exit', 'child_user', 'child_system', 'child_package_wakeups', 'child_interrupt_wakeups',
+        'child_pageins', 'child_elapsed', 'disk_read', 'disk_written')]
+
+
+if sys.platform == 'darwin':
+    LIBPROC = ctypes.CDLL('/usr/lib/libproc.dylib')
+
+    def usage(pid):
+        """Resident set and physical footprint of a process, in bytes."""
+        info = RusageInfo()
+        ok = LIBPROC.proc_pid_rusage(pid, 2, ctypes.byref(info)) == 0
+        return (info.resident, info.footprint) if ok else (0, 0)
+
+    def children(pid):
+        found = (ctypes.c_int * 1024)()
+        count = LIBPROC.proc_listchildpids(pid, found, ctypes.sizeof(found))
+        return [found[i] for i in range(max(count, 0))]
+else:
+    def usage(pid):
+        """Resident and proportional sets of a process, in bytes."""
+        try:
+            lines = Path(f'/proc/{pid}/smaps_rollup').read_text().splitlines()
+        except OSError:
+            return 0, 0
+        sizes = {line.split(':')[0]: int(line.split()[1]) * 1024 for line in lines if line.endswith(' kB')}
+        return sizes.get('Rss', 0), sizes.get('Pss', 0)
+
+    def children(pid):
+        try:
+            return [int(c) for c in Path(f'/proc/{pid}/task/{pid}/children').read_text().split()]
+        except OSError:
+            return []
+
+
+def memory(pid):
+    """Resident set and footprint of a process and all its descendants, in bytes."""
+    total, todo = [0, 0], [pid]
+    while todo:
+        process = todo.pop()
+        todo += children(process)
+        for i, n in enumerate(usage(process)):
+            total[i] += n
+    return total
+
+
+class Peak:
+    """The largest memory of a process tree, sampled until `stop`."""
+
+    def __init__(self, pid):
+        self.peak, self.done = [0, 0], threading.Event()
+        self.thread = threading.Thread(target=self.sample, args=(pid,), daemon=True)
+        self.thread.start()
+
+    def sample(self, pid):
+        while not self.done.wait(0.02):
+            self.peak = [max(a, b) for a, b in zip(self.peak, memory(pid))]
+
+    def stop(self):
+        self.done.set()
+        self.thread.join()
+        return self.peak
+
+
 def wait(process):
-    """Exit code and peak resident set, in bytes, of a child."""
-    _, status, usage = os.wait4(process.pid, 0)
-    process.returncode = os.waitstatus_to_exitcode(status)
-    return process.returncode, usage.ru_maxrss * (1 if sys.platform == 'darwin' else 1024)
+    """Exit code of a child."""
+    return process.wait()
 
 
 def run(command, cwd, log):
-    """Runs to the end: (seconds, peak bytes). A failure ends the script."""
+    """Runs to the end: (seconds, peak memory). A failure ends the script."""
     with open(log, 'wb') as out:
         start = time.perf_counter()
         process = subprocess.Popen(command, cwd=cwd, stdout=out, stderr=subprocess.STDOUT)
-        code, peak = wait(process)
+        peak = Peak(process.pid)
+        code = wait(process)
         seconds = time.perf_counter() - start
     if code != 0:
         fail(f'{command[0]} failed ({code}), see {log}\n' + Path(log).read_text(errors='replace')[-2000:])
-    return seconds, peak
+    return seconds, peak.stop()
 
 
 def sizes(contents):
@@ -108,6 +178,7 @@ class FrontendServer:
              f'--filesystem-root={copy}', '--no-print-incremental-dependencies',
              *(f'-D{d}' for d in defines)],
             cwd=copy, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+        self.peak = Peak(self.process.pid)
 
     def ask(self, text):
         self.process.stdin.write(text)
@@ -157,40 +228,52 @@ class FrontendServer:
         self.process.stdin.write('quit\n')
         self.process.stdin.flush()
         self.process.stdout.read()
-        return wait(self.process)[1]
+        wait(self.process)
+        return self.peak.stop()
 
 
 class DartForgeSession:
-    """`dartforge dev`, which watches the files by itself."""
+    """`dartforge dev --protocol` (`docs/DEV-PROTOCOLO.md`), as `ngx serve` drives it."""
 
     def __init__(self, dartforge, sdk, copy, packages, entry, defines, out):
+        out.mkdir(parents=True)
+        self.id = 0
+        self.log = open(out / 'log', 'wb')
         self.process = subprocess.Popen(
-            [dartforge, 'dev', copy / entry, '-o', out, '--packages', packages, '--sdk', sdk / 'lib',
-             '--interval', '10', *(f'-D{d}' for d in defines)],
-            cwd=copy, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-        self.until('watching ')
+            [dartforge, 'dev', copy / entry, '-o', out / 'modules', '--protocol', '--packages', packages,
+             '--sdk', sdk / 'lib', *(f'-D{d}' for d in defines)],
+            cwd=copy, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+        self.peak = Peak(self.process.pid)
+        self.read('hello')
+        self.ask()
 
-    def until(self, prefix):
-        seen = []
-        for line in self.process.stdout:
-            seen.append(line)
-            if line.startswith('error:'):
-                break
-            if line.startswith(prefix):
-                return line
-        fail('dartforge dev: ' + ''.join(seen)[-2000:])
+    def read(self, kind):
+        answer = json.loads(self.process.stdout.readline() or '{}')
+        if answer.get('t') != kind:
+            fail(f'dartforge dev: expected "{kind}", got {answer}')
+        return answer
 
-    def changed(self, _file, _package_uri):
-        self.report = self.until('units:')
+    def ask(self, **files):
+        self.id += 1
+        self.process.stdin.write(json.dumps({'t': 'compile', 'id': self.id, **files}) + '\n')
+        self.process.stdin.flush()
+        self.answer = self.read('compiled')
+        if not self.answer['success']:
+            fail('dartforge dev reported errors:\n' + '\n'.join(d['rendered'] for d in self.answer['diagnostics'])[-2000:])
+
+    def changed(self, file, _package_uri):
+        self.ask(changed=[str(file)])
 
     def modules_changed(self):
         """How many modules the last edit gave another text."""
-        return int(re.search(r'(\d+) written\)', self.report)[1])
+        return len(self.answer['changed'])
 
     def close(self):
-        self.process.send_signal(signal.SIGINT)
+        self.process.stdin.write('{"t":"end"}\n')
+        self.process.stdin.flush()
         self.process.stdout.read()
-        return wait(self.process)[1]
+        wait(self.process)
+        return self.peak.stop()
 
 
 def edit_times(session, copy, name, edits, runs):
@@ -224,8 +307,15 @@ def seconds(values):
     return f'{text} ({min(values) * unit:.{digits}f}–{max(values) * unit:.{digits}f})'
 
 
-def megabytes(n):
-    return f'{n / 1e6:.0f} MB'
+def megabytes(samples):
+    """The largest resident set and footprint of the samples."""
+    return ' / '.join(f'{max(column) / 1e6:,.0f}' for column in zip(*samples))
+
+
+def at_rest(session):
+    """The memory of a resident compiler that answered a while ago."""
+    time.sleep(1)
+    return memory(session.process.pid)
 
 
 def kilobytes(n):
@@ -240,6 +330,8 @@ def main():
     parser.add_argument('-D', dest='defines', action='append', default=[], metavar='NAME=VALUE')
     parser.add_argument('--prod-define', action='append', default=[], metavar='NAME=VALUE')
     parser.add_argument('--levels', default='O2,O4')
+    parser.add_argument('--memory', default='fast')
+    parser.add_argument('--edit-runs', type=int)
     parser.add_argument('--only', default='dev,prod')
     parser.add_argument('--edit', nargs=3, action='append', default=[], metavar=('FILE', 'OLD', 'NEW'))
     parser.add_argument('--work', type=Path, default=ROOT / 'target/compare-web-app')
@@ -292,12 +384,12 @@ def main():
             if round_:
                 record('ddc (frontend_server)', 'dev', (elapsed, peak), lambda: modules)
         if 'prod' in args.only:
-            for level in args.levels.split(','):
-                target = out / f'forge-{level}.js'
-                sample = run([jsprod, f'-{level}', copy / args.entry, '-o', target, '--packages', packages,
-                              '--sdk', sdk / 'lib', *production], copy, out / f'forge-{level}.log')
+            for level, profile in [(v, m) for v in args.levels.split(',') for m in args.memory.split(',')]:
+                target = out / f'forge-{level}-{profile}.js'
+                sample = run([jsprod, f'-{level}', f'--memory={profile}', copy / args.entry, '-o', target, '--packages', packages,
+                              '--sdk', sdk / 'lib', *production], copy, out / f'forge-{level}-{profile}.log')
                 if round_:
-                    record(f'dartforge -{level}', 'prod', sample, lambda: [target.read_bytes()])
+                    record(f'dartforge -{level} {profile}', 'prod', sample, lambda: [target.read_bytes()])
             (out / 'dart2js').mkdir()
             sample = run([sdk / 'bin/dart', 'compile', 'js', '-O4', *production, f'--packages={packages}',
                           '-o', out / 'dart2js/main.dart.js', args.entry], copy, out / 'dart2js.log')
@@ -308,13 +400,17 @@ def main():
     edits = {}
     if args.edit and 'dev' in args.only:
         out = work / 'sessions'
-        session = DartForgeSession(dartforge, sdk, copy, packages, args.entry, args.defines, out / 'forge')
-        times = edit_times(session, copy, name, args.edit, args.runs)
-        edits['dartforge dev'] = {'seconds': times, 'peak': session.close()}
-        server = FrontendServer(sdk, copy, packages, args.entry, args.defines, out / 'ddc')
-        server.compile()
-        times = edit_times(server, copy, name, args.edit, args.runs)
-        edits['ddc (frontend_server)'] = {'seconds': times, 'peak': server.close()}
+        runs = args.edit_runs or args.runs
+        for tool in ('dartforge dev', 'ddc (frontend_server)'):
+            if tool == 'dartforge dev':
+                session = DartForgeSession(dartforge, sdk, copy, packages, args.entry, args.defines, out / 'forge')
+            else:
+                session = FrontendServer(sdk, copy, packages, args.entry, args.defines, out / 'ddc')
+                session.compile()
+            before = at_rest(session)
+            times = edit_times(session, copy, name, args.edit, runs)
+            after = at_rest(session)
+            edits[tool] = {'seconds': times, 'before': before, 'after': after, 'peak': session.close()}
         shutil.rmtree(out)
 
     processors = os.cpu_count() or 1
@@ -322,16 +418,18 @@ def main():
     print(f'{app.name} ({name}), {args.runs} runs after one discarded; Dart {(sdk / "version").read_text().strip()}, '
           f'{platform.platform()}, {processors} processors, load before {load:.1f}'
           + ('\nBUSY MACHINE: these times are not a result' if busy else ''))
-    print('\n| Build from scratch | Time | Peak RSS | Files | Raw | gzip |\n|---|---|---|---|---|---|')
+    print('\n| Build from scratch | Time | Peak RSS / footprint (MB) | Files | Raw | gzip |\n|---|---|---|---|---|---|')
     for tool, row in rows.items():
         size = row['size']
-        print(f'| {tool} | {seconds(row["seconds"])} | {megabytes(statistics.median(row["peak"]))} | {size["files"]} '
+        print(f'| {tool} | {seconds(row["seconds"])} | {megabytes(row["peak"])} | {size["files"]} '
               f'| {kilobytes(size["raw"])} | {kilobytes(size["gzip"])} |')
     if edits:
         names = [f'{rel}: {new.strip()[:40]!r}'.replace('|', '\\|') for rel, _, new in args.edit]
-        print('\n| Resident | ' + ' | '.join(names) + ' | Peak RSS |\n|---|' + '---|' * (len(names) + 1))
+        print('\n| Resident | ' + ' | '.join(names)
+              + ' | RSS / footprint at rest (MB) | after the edits | peak |\n|---|' + '---|' * (len(names) + 3))
         for tool, row in edits.items():
-            print(f'| {tool} | ' + ' | '.join(map(seconds, row['seconds'])) + f' | {megabytes(row["peak"])} |')
+            print(f'| {tool} | ' + ' | '.join(map(seconds, row['seconds'])) + ' | '
+                  + ' | '.join(megabytes([row[k]]) for k in ('before', 'after', 'peak')) + ' |')
     if args.json:
         args.json.write_text(json.dumps({'app': str(app), 'load': load, 'busy': busy, 'builds': rows,
                                          'edits': edits, 'edit_definitions': args.edit}, indent=2))

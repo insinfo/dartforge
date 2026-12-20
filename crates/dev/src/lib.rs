@@ -187,6 +187,10 @@ struct Comparison {
     affected: Option<Vec<LibraryId>>,
 }
 
+/// An edit that compiles more than one library in this many leaves memory worth
+/// giving back ([`Session::settle`]).
+const UNSETTLING: usize = 8;
+
 /// Resident session: keeps alive across compilations what did not change.
 pub struct Session {
     /// Text already emitted per class and per library, reused across
@@ -202,8 +206,9 @@ pub struct Session {
     units: AnalyzedUnitCache,
     /// `library uri` → hashes of the last compilation that succeeded.
     hashes: HashMap<String, LibraryHashes>,
-    /// JS of each module of the last compilation (path → text).
-    modules: HashMap<String, String>,
+    /// Each module of the last compilation: its path and the hash of its text,
+    /// which is on disk.
+    modules: HashMap<String, blake3::Hash>,
     /// The module paths of the program `modules` is of.
     paths: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// The order of the libraries and classes of that compilation: the cached
@@ -218,6 +223,8 @@ pub struct Session {
     /// The emission of a revision started: an error from here on leaves
     /// fragments and modules of a revision that was not written.
     emitting: bool,
+    /// Much of the program was compiled since the last [`Session::settle`].
+    unsettled: bool,
     first: bool,
     /// Generation stages (build engine; later, macros). Empty when the
     /// project uses none: zero cost per edit.
@@ -345,6 +352,7 @@ impl Session {
             world: None,
             dirty: std::collections::HashSet::new(),
             emitting: false,
+            unsettled: false,
             first: true,
             stages,
             generated: None,
@@ -444,6 +452,17 @@ impl Session {
             self.fragments.borrow_mut().clear();
         }
         result
+    }
+
+    /// Gives back to the system the memory that compiling the program left free,
+    /// for a session that will wait for the next edit: a whole compilation needs
+    /// several times what is kept. It does nothing after an ordinary edit, which
+    /// leaves little; call it once the result was reported, as it takes longer
+    /// than one. Only with `dartforge_allocator::PoolAllocator` installed.
+    pub fn settle(&mut self) {
+        if std::mem::take(&mut self.unsettled) {
+            dartforge_allocator::trim();
+        }
     }
 
     /// Performs one attempt. Until the emission starts, an error leaves the
@@ -631,6 +650,11 @@ impl Session {
         let (mut bodies, body_diags, body_units) = world.infer(&self.interner, &libraries);
         let mut inferred = libraries.iter().copied().collect();
         let lent = world.lend_cited(&self.interner, &mut bodies, &mut inferred);
+        let unsettling = libraries.len() > world.program.libraries.len() / UNSETTLING;
+        if unsettling {
+            self.unsettled = true;
+            world.shed();
+        }
         rel.bodies = t.elapsed();
 
         let t = Instant::now();
@@ -652,6 +676,10 @@ impl Session {
             },
             typed,
         );
+        if unsettling {
+            // The emission needs less than the analysis left free.
+            dartforge_allocator::trim();
+        }
         rel.errors = t.elapsed();
         rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
         let result = if errors.is_empty() {
@@ -732,14 +760,14 @@ impl Session {
         rel.reemitted_modules = emitted.modules.len();
         // The text of the modules that were not reemitted still holds from the
         // previous compilation. Of the reemitted ones, only those whose text
-        // changed go to disk — the comparison is with what the session has in
-        // memory, without reading the file (the module of a large package has
-        // megabytes).
+        // changed go to disk — the comparison is with the hash the session has,
+        // without reading the file (the module of a large package has megabytes).
         let mut changed_modules = Vec::new();
         for (path, text) in emitted.modules.drain(..) {
-            if self.modules.get(&path) != Some(&text) {
-                changed_modules.push((path.clone(), text.clone()));
-                self.modules.insert(path, text);
+            let hash = blake3::hash(text.as_bytes());
+            if self.modules.get(&path) != Some(&hash) {
+                self.modules.insert(path.clone(), hash);
+                changed_modules.push((path, text));
             }
         }
         if !std::sync::Arc::ptr_eq(&self.paths, &emitted.paths) {
@@ -765,7 +793,7 @@ impl Session {
         // On the first compilation the directory may already hold output of
         // another run: then it is worth comparing. On the following ones, the
         // session already knows the text changed (it compared it with the
-        // previous compilation's, in memory).
+        // previous compilation's, by hash).
         let compare = rel.first;
         rel.written_modules = dartforge_emit_js::write_with_options(
             &emitted,

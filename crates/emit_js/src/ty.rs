@@ -2,7 +2,7 @@
 //! that types can be built freely during emission (the table is immutable here).
 
 use dartforge_elements::model::ClassId;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 /// Required positional, optional positional and sorted named parameter types.
 ///

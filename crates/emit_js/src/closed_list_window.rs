@@ -14,7 +14,7 @@ use dartforge_frontend::ast::{
 };
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::Resolved;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Primitive {
@@ -45,7 +45,10 @@ impl FnEmitter<'_, '_> {
                 self.common_resolution(e),
                 Some(Resolved::Local(_) | Resolved::Parameter { .. })
             );
-        if !valid && std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1") {
+        if !valid
+            && dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+                .is_some_and(|v| v == "1")
+        {
             eprintln!(
                 "closed-list local rejected: {} type={:?} resolution={:?}",
                 self.text(self.expr(e).span),
@@ -70,7 +73,9 @@ impl FnEmitter<'_, '_> {
             }
             ExprKind::Identifier(_) if self.window_local(e) => {
                 let ty = self.common_type(e);
-                if std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1") {
+                if dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+                    .is_some_and(|v| v == "1")
+                {
                     eprintln!(
                         "closed-list primitive {} type={:?}",
                         self.text(self.expr(e).span),
@@ -180,7 +185,9 @@ impl FnEmitter<'_, '_> {
             return false;
         };
         let c = self.ctx.program.class(class);
-        if std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1") {
+        if dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+            .is_some_and(|v| v == "1")
+        {
             eprintln!(
                 "closed-list ctor: {} parent={:?} object={:?} shadow={} homonym={} constructor={:?}",
                 self.ctx.class_name(class),
@@ -244,7 +251,7 @@ impl FnEmitter<'_, '_> {
             return false;
         }
         let emitter = FnEmitter::new(self.ctx, self.m, declaration.unit, Some(class), false);
-        let mut fields = std::collections::HashMap::new();
+        let mut fields = rustc_hash::FxHashMap::default();
         for member in &decl.members {
             // A user setter could intercept emitted field-formal assignment.
             // Keep this first certificate to plain field/constructor DTOs.
@@ -287,7 +294,7 @@ impl FnEmitter<'_, '_> {
                 }
             }
         }
-        let mut assigned = HashSet::new();
+        let mut assigned = HashSet::default();
         ctor.parameters
             .iter()
             .zip(arguments.args.iter())
@@ -437,7 +444,7 @@ impl FnEmitter<'_, '_> {
         list: SymbolId,
         element: &Ty,
     ) -> bool {
-        let mut names = HashSet::from([list]);
+        let mut names = HashSet::from_iter([list]);
         middle
             .iter()
             .all(|s| self.window_unique_bindings(*s, &mut names))

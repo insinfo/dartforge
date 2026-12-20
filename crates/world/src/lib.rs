@@ -49,7 +49,8 @@ use dartforge_intern::{Interner, SymbolId};
 use dartforge_types::resolve::OutlineTypes;
 use dartforge_types::resolved::BodyTypes;
 use dartforge_types::table::{Type, TypeTable};
-use std::collections::{HashMap, HashSet, VecDeque};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 /// Supertype closure of every class, computed once: `sub ⊑ sup` becomes a
@@ -157,29 +158,47 @@ impl Hierarchy {
     }
 }
 
-/// The cone reach rule, with the hierarchy ready and the instantiated
-/// subtypes of each class: the member of owner `member` serves a receiver of
-/// static type `cone` if they are the same class, if one is an ancestor of the
-/// other (inherited or overridden) or if some **instantiated** subtype of the
-/// cone has the member in its chain (the subtype brings a mixin/interface
-/// outside the cone's hierarchy). Walks the shorter of the two instantiated
-/// lists.
-fn reaches(h: &Hierarchy, inst_sub: &[Vec<ClassId>], member: ClassId, cone: ClassId) -> bool {
-    if h.is_subtype(member, cone) || h.is_subtype(cone, member) {
-        return true;
+/// The instantiated classes, as the cone rule ([`Instantiated::reaches`]) asks
+/// for them.
+#[derive(Clone)]
+struct Instantiated {
+    /// The instantiated subtypes of each class.
+    subtypes: Vec<Vec<ClassId>>,
+    /// For each class, a bit for every class that shares an instantiated
+    /// subtype with it: the rows of [`Hierarchy`] of its instantiated subtypes,
+    /// together.
+    related: Vec<u64>,
+}
+
+impl Instantiated {
+    fn new(h: &Hierarchy) -> Instantiated {
+        Instantiated {
+            subtypes: vec![Vec::new(); h.lists.len()],
+            related: vec![0; h.bits.len()],
+        }
     }
-    let of_cone = inst_sub
-        .get(cone.0 as usize)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let of_member = inst_sub
-        .get(member.0 as usize)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    if of_cone.len() <= of_member.len() {
-        of_cone.iter().any(|s| h.is_subtype(*s, member))
-    } else {
-        of_member.iter().any(|s| h.is_subtype(*s, cone))
+
+    /// `k` is instantiated from now on.
+    fn add(&mut self, h: &Hierarchy, k: ClassId) {
+        let row = |c: ClassId| c.0 as usize * h.words..(c.0 as usize + 1) * h.words;
+        for &t in h.supertypes(k) {
+            self.subtypes[t.0 as usize].push(k);
+            for (related, own) in self.related[row(t)].iter_mut().zip(&h.bits[row(k)]) {
+                *related |= own;
+            }
+        }
+    }
+
+    /// The cone reach rule: the member of owner `member` serves a receiver of
+    /// static type `cone` if they are the same class, if one is an ancestor of
+    /// the other (inherited or overridden) or if some **instantiated** subtype
+    /// of the cone has the member in its chain (the subtype brings a
+    /// mixin/interface outside the cone's hierarchy).
+    fn reaches(&self, h: &Hierarchy, member: ClassId, cone: ClassId) -> bool {
+        let (m, c) = (member.0 as usize, cone.0 as usize);
+        (self.related.get(m * h.words + c / 64)).is_some_and(|w| (w >> (c % 64)) & 1 == 1)
+            || h.is_subtype(member, cone)
+            || h.is_subtype(cone, member)
     }
 }
 
@@ -286,8 +305,7 @@ pub struct World {
     /// Computed with the SDK in the fixed point (`Options::include_sdk`).
     pub include_sdk: bool,
     hier: Arc<Hierarchy>,
-    /// Instantiated subtypes of each class (the cone rule, [`reaches`]).
-    inst_sub: Vec<Vec<ClassId>>,
+    instantiated: Arc<Instantiated>,
     /// Words of the live `JS()` *templates* (JavaScript names).
     pub js_names: HashSet<String>,
     /// Parameters proved always `null` (`params.rs`), sorted.
@@ -362,7 +380,7 @@ impl World {
     /// The instantiated classes below `c` (itself included when
     /// instantiated): the classes a receiver of static class `c` can have.
     pub fn instantiated_subtypes(&self, c: ClassId) -> &[ClassId] {
-        self.inst_sub
+        (self.instantiated.subtypes)
             .get(c.0 as usize)
             .map(Vec::as_slice)
             .unwrap_or(&[])
@@ -398,7 +416,7 @@ impl World {
     }
     /// `name` keeps a member of `class` live: an unrestricted selector applies
     /// to all classes; a restricted one, only to the classes reachable from
-    /// the receiver's cone (the same rule as the fixed point, `reaches`).
+    /// the receiver's cone (the same rule as the fixed point, `Instantiated::reaches`).
     pub fn selector_live_for(&self, _program: &Program, name: &str, class: ClassId) -> bool {
         if self.selectors.contains(name)
             || ((self.template_selectors.contains(name) || self.template_calls.contains(name))
@@ -411,7 +429,7 @@ impl World {
         };
         cones
             .iter()
-            .any(|c| reaches(&self.hier, &self.inst_sub, class, *c))
+            .any(|c| self.instantiated.reaches(&self.hier, class, *c))
     }
     /// The live selectors, in alphabetical order (the set is a `HashSet`).
     pub fn selectors(&self) -> impl Iterator<Item = &str> {
@@ -592,7 +610,8 @@ pub fn const_alias(p: &Program, v: VariableId, a: &ast::Ast, x: ast::ExprId) -> 
 /// (`DARTFORGE_JSPROD_FOLD_CONST_INTS=0` leaves it alone). The same rule is
 /// `dartforge_emit_js::own_sdk::const_int_value`.
 pub fn const_int_value(p: &Program, v: VariableId) -> Option<i64> {
-    if std::env::var("DARTFORGE_JSPROD_FOLD_CONST_INTS").is_ok_and(|x| x == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_FOLD_CONST_INTS").is_some_and(|x| x == "0")
+    {
         return None;
     }
     const_int_depth(p, v, 0)
@@ -647,7 +666,9 @@ fn const_int_expr(
 /// platform. `None` for anything else. `DARTFORGE_JSPROD_FOLD_CONST_STRINGS=0`
 /// leaves them alone.
 pub fn const_string_value(p: &Program, v: VariableId) -> Option<String> {
-    if std::env::var("DARTFORGE_JSPROD_FOLD_CONST_STRINGS").is_ok_and(|x| x == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_FOLD_CONST_STRINGS")
+        .is_some_and(|x| x == "0")
+    {
         return None;
     }
     let (unit, x) = const_initializer(p, v)?;
@@ -725,7 +746,7 @@ fn int_literal_value(text: &str) -> Option<i64> {
 /// `native_types.dart`).
 fn native_classes(e: &WorldInput<'_>) -> HashSet<ClassId> {
     let p = e.program;
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     for (i, c) in p.classes.iter().enumerate() {
         if !p.library(c.library).is_sdk {
             continue;
@@ -822,11 +843,11 @@ fn natives_by_interface(
     natives: &HashSet<ClassId>,
 ) -> HashMap<ClassId, Vec<ClassId>> {
     let p = e.program;
-    let mut out: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+    let mut out: HashMap<ClassId, Vec<ClassId>> = HashMap::default();
     let mut ns: Vec<ClassId> = natives.iter().copied().collect();
     ns.sort();
     for n in ns {
-        let mut seen: HashSet<ClassId> = HashSet::new();
+        let mut seen: HashSet<ClassId> = HashSet::default();
         let mut stack = vec![n];
         while let Some(k) = stack.pop() {
             if !seen.insert(k) {
@@ -945,6 +966,19 @@ impl<'a> Computation<'a> {
         Self::configured(Engine::new(e), op)
     }
 
+    /// Starts over with other [`Options`], without any root. Only what depends
+    /// on the program alone stays: the hierarchy and the weak references.
+    pub fn restart(&mut self, op: Options) {
+        let m = &mut self.engine;
+        let weak = dartforge_types::static_weak_references::WeakReferences {
+            calls: std::mem::take(&mut m.weak_calls),
+            elided_const_initializers: std::mem::take(&mut m.elided_const_initializers),
+            ..Default::default()
+        };
+        let engine = Engine::with_hierarchy(m.e, weak, Arc::clone(&m.hier));
+        *self = Self::configured(engine, op);
+    }
+
     fn configured(mut m: Engine<'a>, op: Options) -> Computation<'a> {
         let e = m.e;
         m.preserve_constant_conditions = op.preserve_constant_conditions;
@@ -967,7 +1001,9 @@ impl<'a> Computation<'a> {
                 c.set_without_function_targets(op.without_function_targets);
                 c.set_without_generic_functions(op.without_generic_functions);
             }
-            if std::env::var("DARTFORGE_JSPROD_NULL_PARAMS").map_or(true, |v| v != "0") {
+            if dartforge_elements::env_switch!("DARTFORGE_JSPROD_NULL_PARAMS")
+                .is_none_or(|v| v != "0")
+            {
                 m.params = Some(params::ParamFlow::new(e, &m.universal_names));
             }
             m.object_selectors = object_selectors_enabled();
@@ -1126,7 +1162,7 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
     m.sel = world.selectors.clone();
     m.template_sel = world.template_selectors.clone();
     m.template_calls = world.template_calls.clone();
-    m.inst_sub = world.inst_sub.clone();
+    m.instantiated = Arc::clone(&world.instantiated);
     for (n, cs) in world.sel_cone.iter() {
         m.sel_cone.insert(n.clone(), cs.iter().copied().collect());
         for c in cs {
@@ -1230,8 +1266,9 @@ pub(crate) struct Engine<'a> {
     sel_cone: HashMap<String, HashSet<ClassId>>,
     /// Supertype closure (`is_subtype` in O(1)).
     hier: Arc<Hierarchy>,
-    /// Instantiated subtypes of each class (the third case of [`reaches`]).
-    inst_sub: Vec<Vec<ClassId>>,
+    /// Shared with the worlds still in use: the engine copies it before it
+    /// changes.
+    instantiated: Arc<Instantiated>,
     /// Words of the live `JS()` *templates*: JavaScript names that property
     /// renaming must not touch.
     js_names: HashSet<String>,
@@ -1388,7 +1425,9 @@ pub const FOREIGN_LIBRARIES: &[&str] = &[
 /// which a Dart call reaches through its own selector.
 /// `DARTFORGE_JSPROD_FUNCTION_METHODS=0` counts them as selectors again.
 pub fn is_js_function_method(name: &str) -> bool {
-    name == "bind" && std::env::var("DARTFORGE_JSPROD_FUNCTION_METHODS").map_or(true, |v| v != "0")
+    name == "bind"
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_FUNCTION_METHODS")
+            .is_none_or(|v| v != "0")
 }
 
 /// The libraries of `dart:html` and its family: the DOM classes that the
@@ -1428,7 +1467,7 @@ fn is_builtin_native(p: &dartforge_elements::model::Program, c: ClassId) -> bool
 
 /// [`Engine::object_selectors`], on unless `DARTFORGE_JSPROD_OBJECT_SELECTORS=0`.
 fn object_selectors_enabled() -> bool {
-    std::env::var("DARTFORGE_JSPROD_OBJECT_SELECTORS").map_or(true, |v| v != "0")
+    dartforge_elements::env_switch!("DARTFORGE_JSPROD_OBJECT_SELECTORS").is_none_or(|v| v != "0")
 }
 
 /// Whether the live function `f` lets JavaScript hold Dart objects
@@ -1481,8 +1520,17 @@ impl<'a> Engine<'a> {
         e: WorldInput<'a>,
         weak: dartforge_types::static_weak_references::WeakReferences,
     ) -> Engine<'a> {
+        let hierarchy = Arc::new(Hierarchy::new(e.program));
+        Self::with_hierarchy(e, weak, hierarchy)
+    }
+
+    fn with_hierarchy(
+        e: WorldInput<'a>,
+        weak: dartforge_types::static_weak_references::WeakReferences,
+        hier: Arc<Hierarchy>,
+    ) -> Engine<'a> {
         let p = e.program;
-        let mut universal: HashSet<String> = HashSet::new();
+        let mut universal: HashSet<String> = HashSet::default();
         universal.insert("call".into());
         // The `Object` members come from the element model, not from a list.
         if let Some(core) = p.core
@@ -1515,17 +1563,17 @@ impl<'a> Engine<'a> {
             fn_live: vec![false; p.functions.len()],
             var_live: vec![false; p.variables.len()],
             tearoff: vec![false; p.functions.len()],
-            sel: HashSet::new(),
-            sel_cone: HashMap::new(),
-            hier: Arc::new(Hierarchy::new(p)),
-            inst_sub: vec![Vec::new(); p.classes.len()],
+            sel: HashSet::default(),
+            sel_cone: HashMap::default(),
+            instantiated: Arc::new(Instantiated::new(&hier)),
+            hier,
             names_by_cone: vec![Vec::new(); p.classes.len()],
-            js_names: HashSet::new(),
+            js_names: HashSet::default(),
             constants: None,
             params: None,
             invoked: None,
-            pending: HashMap::new(),
-            extension_pending: HashMap::new(),
+            pending: HashMap::default(),
+            extension_pending: HashMap::default(),
             open_extension_targets: ["Object", "Function", "Record"]
                 .iter()
                 .filter_map(|n| {
@@ -1537,16 +1585,17 @@ impl<'a> Engine<'a> {
                     }
                 })
                 .collect(),
-            all_members: HashSet::new(),
+            all_members: HashSet::default(),
             queue: VecDeque::new(),
-            seen_types: HashSet::new(),
+            seen_types: HashSet::default(),
             universal_names: universal,
             object_selectors: false,
             interop_open: false,
-            static_access: std::env::var("DARTFORGE_JSPROD_STATIC_SELECTORS")
-                .map_or(true, |v| v != "0"),
-            local_names: std::env::var("DARTFORGE_JSPROD_LOCAL_NAMES").map_or(true, |v| v != "0"),
-            protocol_done: HashSet::new(),
+            static_access: dartforge_elements::env_switch!("DARTFORGE_JSPROD_STATIC_SELECTORS")
+                .is_none_or(|v| v != "0"),
+            local_names: dartforge_elements::env_switch!("DARTFORGE_JSPROD_LOCAL_NAMES")
+                .is_none_or(|v| v != "0"),
+            protocol_done: HashSet::default(),
             cause: Cause::Root,
             cause_fn: vec![None; p.functions.len()],
             cause_class: vec![None; p.classes.len()],
@@ -1555,24 +1604,28 @@ impl<'a> Engine<'a> {
             extensions_ready: false,
             write_target: None,
             call_target: None,
-            compared_class_refs: HashSet::new(),
+            compared_class_refs: HashSet::default(),
             include_sdk: false,
-            natives: HashSet::new(),
+            natives: HashSet::default(),
             int_num: None,
             str_num: false,
-            natives_by_interface: HashMap::new(),
-            foreign_open: std::env::var("DARTFORGE_JSPROD_NATIVE_GATE").is_ok_and(|v| v == "0"),
+            natives_by_interface: HashMap::default(),
+            foreign_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_GATE")
+                .is_some_and(|v| v == "0"),
             held_natives: Vec::new(),
-            template_sel: HashSet::new(),
-            template_calls: HashSet::new(),
-            dartx_classes: HashSet::new(),
-            operator_selectors: std::env::var("DARTFORGE_JSPROD_OPERATOR_SELECTORS")
-                .map_or(true, |v| v != "0"),
-            dom_open: std::env::var("DARTFORGE_JSPROD_DOM_POLYFILL").is_ok_and(|v| v == "0"),
+            template_sel: HashSet::default(),
+            template_calls: HashSet::default(),
+            dartx_classes: HashSet::default(),
+            operator_selectors: dartforge_elements::env_switch!(
+                "DARTFORGE_JSPROD_OPERATOR_SELECTORS"
+            )
+            .is_none_or(|v| v != "0"),
+            dom_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_DOM_POLYFILL")
+                .is_some_and(|v| v == "0"),
             held_polyfill: None,
             records_seen: false,
-            js_errors_open: std::env::var("DARTFORGE_JSPROD_JS_ERRORS_GATE")
-                .is_ok_and(|v| v == "0"),
+            js_errors_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_JS_ERRORS_GATE")
+                .is_some_and(|v| v == "0"),
             held_js_errors: Vec::new(),
         }
     }
@@ -1605,7 +1658,8 @@ impl<'a> Engine<'a> {
     /// `DARTFORGE_JSPROD_LATE_INITIALIZERS=0` walks them with the class.
     pub(crate) fn lazy_late_initializers(&self) -> bool {
         self.include_sdk
-            && std::env::var("DARTFORGE_JSPROD_LATE_INITIALIZERS").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_INITIALIZERS")
+                .is_none_or(|v| v != "0")
     }
 
     /// Whether an instance member named `name` is live in every instantiated
@@ -1757,7 +1811,9 @@ impl<'a> Engine<'a> {
 
     /// The world saw a record type or literal.
     pub(crate) fn see_records(&mut self) {
-        if !self.records_seen && std::env::var("DARTFORGE_JSPROD_RECORDS_WHY").is_ok() {
+        if !self.records_seen
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_RECORDS_WHY").is_some()
+        {
             let who = match self.cause {
                 Cause::Function(f) => {
                     let p = self.e.program;
@@ -1872,7 +1928,7 @@ impl<'a> Engine<'a> {
         list.retain(|&(on, f)| {
             let hit = match receiver {
                 None => on == NO_OWNER || open.contains(&on),
-                Some(t) => on == NO_OWNER || reaches(&self.hier, &self.inst_sub, on, t),
+                Some(t) => on == NO_OWNER || self.instantiated.reaches(&self.hier, on, t),
             };
             if hit {
                 wake.push(f);
@@ -1897,7 +1953,7 @@ impl<'a> Engine<'a> {
         }
         self.sel_cone.get(name).is_some_and(|cs| {
             cs.iter()
-                .any(|t| on == NO_OWNER || reaches(&self.hier, &self.inst_sub, on, *t))
+                .any(|t| on == NO_OWNER || self.instantiated.reaches(&self.hier, on, *t))
         })
     }
 
@@ -1953,7 +2009,9 @@ impl<'a> Engine<'a> {
     /// getter's value or a field would be called, not the member).
     /// `DARTFORGE_JSPROD_TEMPLATE_CALLS=0` treats it as any use.
     pub(crate) fn new_template_call(&mut self, name: &str) {
-        if std::env::var("DARTFORGE_JSPROD_TEMPLATE_CALLS").is_ok_and(|v| v == "0") {
+        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_TEMPLATE_CALLS")
+            .is_some_and(|v| v == "0")
+        {
             self.new_template_selector(name);
             return;
         }
@@ -2066,7 +2124,8 @@ impl<'a> Engine<'a> {
                 }
             }
             None => {
-                self.sel_cone.insert(name.to_string(), HashSet::from([t]));
+                self.sel_cone
+                    .insert(name.to_string(), HashSet::from_iter([t]));
             }
         }
         self.trace_selector(name, Some(t));
@@ -2081,7 +2140,7 @@ impl<'a> Engine<'a> {
         };
         let mut to_wake: Vec<ClassId> = Vec::new();
         for &k in by_owner.keys() {
-            if k == NO_OWNER || reaches(&self.hier, &self.inst_sub, k, t) {
+            if k == NO_OWNER || self.instantiated.reaches(&self.hier, k, t) {
                 to_wake.push(k);
             }
         }
@@ -2101,7 +2160,7 @@ impl<'a> Engine<'a> {
     /// `DARTFORGE_JSPROD_SEL_WHY=name` (diagnostics): who records the
     /// selector `name`, and with which receiver cone; `*` traces every one.
     fn trace_selector(&self, name: &str, cone: Option<ClassId>) {
-        let Ok(target) = std::env::var("DARTFORGE_JSPROD_SEL_WHY") else {
+        let Some(target) = dartforge_elements::env_switch!("DARTFORGE_JSPROD_SEL_WHY") else {
             return;
         };
         if target != name && target != "*" {
@@ -2142,7 +2201,7 @@ impl<'a> Engine<'a> {
     }
 
     /// The selector `name` (unrestricted or restricted) keeps a member of the
-    /// instantiated `class` live (the rule is `reaches`).
+    /// instantiated `class` live (the rule is `Instantiated::reaches`).
     pub(crate) fn selector_for(&mut self, name: &str, class: ClassId) -> bool {
         if self.sel.contains(name)
             || (self.template_sel.contains(name) && !self.dartx_classes.contains(&class))
@@ -2152,7 +2211,7 @@ impl<'a> Engine<'a> {
         match self.sel_cone.get(name) {
             Some(cs) => cs
                 .iter()
-                .any(|c| reaches(&self.hier, &self.inst_sub, class, *c)),
+                .any(|c| self.instantiated.reaches(&self.hier, class, *c)),
             None => false,
         }
     }
@@ -2575,18 +2634,14 @@ impl<'a> Engine<'a> {
 
     /// `k` has just been instantiated: it enters the instantiated subtypes of
     /// each of its supertypes and wakes up the pending members that the third
-    /// case of [`reaches`] now serves — a member of an owner `M` with
+    /// case of [`Instantiated::reaches`] now serves — a member of an owner `M` with
     /// `k ⊑ M`, pending on a name recorded with cone `T` and `k ⊑ T`. It is the
     /// "new class" side of the matching (`_processInstantiatedClass` →
     /// `processClassMembers`, `resolution/enqueuer.dart:135-139`).
     fn register_instantiated(&mut self, k: ClassId) {
         let hier = Arc::clone(&self.hier);
         let sups = hier.supertypes(k);
-        for t in sups {
-            if let Some(l) = self.inst_sub.get_mut(t.0 as usize) {
-                l.push(k);
-            }
-        }
+        Arc::make_mut(&mut self.instantiated).add(&hier, k);
         if self.pending.is_empty() {
             return;
         }
@@ -2607,12 +2662,16 @@ impl<'a> Engine<'a> {
                         fs.extend(v);
                     }
                 }
+                // Only here: a scan of every pending name for each class was
+                // quadratic.
+                if by_owner.is_empty() {
+                    self.pending.remove(n.as_str());
+                }
             }
         }
         if fs.is_empty() {
             return;
         }
-        self.pending.retain(|_, v| !v.is_empty());
         fs.sort();
         fs.dedup();
         for f in fs {
@@ -2683,9 +2742,9 @@ impl<'a> Engine<'a> {
     /// key (`foo_=` matches `set foo`), as for the pending members.
     fn apply_protocol(&mut self, c: ClassId) {
         let p = self.e.program;
-        let mut seen: HashSet<ClassId> = HashSet::new();
+        let mut seen: HashSet<ClassId> = HashSet::default();
         let mut work = vec![c];
-        let mut names: HashSet<&'a str> = HashSet::new();
+        let mut names: HashSet<&'a str> = HashSet::default();
         while let Some(k) = work.pop() {
             if !seen.insert(k) {
                 continue;
@@ -2812,7 +2871,7 @@ impl<'a> Engine<'a> {
     fn snapshot(&self) -> World {
         let mut stats = self.statistics();
         stats.processed_items = self.items;
-        let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::new();
+        let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::default();
         for (n, cs) in &self.sel_cone {
             let mut v: Vec<ClassId> = cs.iter().copied().collect();
             v.sort();
@@ -2841,7 +2900,7 @@ impl<'a> Engine<'a> {
             stats,
             include_sdk: self.include_sdk,
             hier: Arc::clone(&self.hier),
-            inst_sub: self.inst_sub.clone(),
+            instantiated: Arc::clone(&self.instantiated),
             js_names: self.js_names.clone(),
             null_params: self
                 .constants
@@ -2916,7 +2975,7 @@ impl<'a> Engine<'a> {
             .unwrap_or_default();
         let proto_chain = prototype_chains(self.e.program, &self.classes);
         let records_seen = self.records_seen || self.record_impl_instantiated();
-        let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::new();
+        let mut sel_cone: HashMap<String, Vec<ClassId>> = HashMap::default();
         for (n, cs) in self.sel_cone {
             let mut v: Vec<ClassId> = cs.into_iter().collect();
             v.sort();
@@ -2945,7 +3004,7 @@ impl<'a> Engine<'a> {
             stats,
             include_sdk: self.include_sdk,
             hier: self.hier,
-            inst_sub: self.inst_sub,
+            instantiated: self.instantiated,
             proto_chain,
             records_seen,
             js_names: self.js_names,
@@ -3090,5 +3149,53 @@ impl<'a> Engine<'a> {
 
     pub(crate) fn function_node(&self, f: FunctionElementId) -> FunctionRef {
         self.e.program.function(f).node
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ClassId, Hierarchy, Instantiated};
+
+    /// The rule as it is written, over a hierarchy with several supertypes per
+    /// class, while classes become instantiated.
+    #[test]
+    fn a_member_reaches_the_cones_that_share_an_instantiated_subtype() {
+        const N: usize = 150;
+        let words = N.div_ceil(64);
+        let mut h = Hierarchy {
+            words,
+            bits: vec![0; N * words],
+            lists: vec![Vec::new(); N],
+        };
+        for c in 0..N {
+            let mut above = vec![c];
+            if c > 0 {
+                for parent in [c / 2, c * 7 % c, c.saturating_sub(40)] {
+                    above.extend(h.lists[parent].iter().map(|k| k.0 as usize));
+                }
+            }
+            above.sort_unstable();
+            above.dedup();
+            for &k in &above {
+                h.bits[c * words + k / 64] |= 1 << (k % 64);
+            }
+            h.lists[c] = above.into_iter().map(|k| ClassId(k as u32)).collect();
+        }
+        let mut instantiated = Instantiated::new(&h);
+        let mut so_far: Vec<ClassId> = Vec::new();
+        for step in 0..12 {
+            for member in (0..N as u32).map(ClassId) {
+                for cone in (0..N as u32).map(ClassId) {
+                    let expected = h.is_subtype(member, cone)
+                        || h.is_subtype(cone, member)
+                        || (so_far.iter())
+                            .any(|&s| h.is_subtype(s, member) && h.is_subtype(s, cone));
+                    assert_eq!(instantiated.reaches(&h, member, cone), expected);
+                }
+            }
+            let next = ClassId((step * 53 % N) as u32);
+            so_far.push(next);
+            instantiated.add(&h, next);
+        }
     }
 }

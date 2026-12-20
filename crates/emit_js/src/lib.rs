@@ -366,25 +366,53 @@ impl<'a> Analysis<'a> {
         &'b self,
         filter: Option<&'b dyn filter::Liveness>,
     ) -> Result<EmittedWithSdk, String> {
-        let mut ctx: ctx::Ctx<'b> = ctx::Ctx::new(
+        self.emit_part_with_sdk(filter, None, &mut Emissions::default(), None)
+    }
+
+    /// Like [`Analysis::emit_with_sdk`], but with `part` the program modules
+    /// are only those of its libraries. The result does not run: it is for
+    /// reading what those modules and the SDK cite. `emissions` keeps what
+    /// one emission of this program leaves to the next. With `threads`, the
+    /// classes and libraries are emitted on several; the text is the same.
+    ///
+    /// # Errors
+    ///
+    /// The language errors found during emission, one per line.
+    pub fn emit_part_with_sdk<'b>(
+        &'b self,
+        filter: Option<&'b dyn filter::Liveness>,
+        part: Option<&Part>,
+        emissions: &mut Emissions,
+        threads: Option<Threads<'_>>,
+    ) -> Result<EmittedWithSdk, String> {
+        let mut ctx: ctx::Ctx<'b> = ctx::Ctx::with_facts(
             self.program,
             self.interner,
             self.table,
             self.core,
             self.outline,
             self.bodies,
+            &mut emissions.facts,
         );
+        let mode = (emissions.sdk)
+            .get_or_insert_with(|| std::sync::Arc::new(own_sdk::SdkMode::new(&ctx)))
+            .clone();
+        ctx.sdk = Some(mode);
         ctx.filter = filter;
-        let mode = own_sdk::SdkMode::new(&ctx);
-        ctx.sdk = Some(Box::new(mode));
         let join = |ds: Vec<Diagnostic>| {
             ds.iter()
                 .map(|d| d.to_string())
                 .collect::<Vec<_>>()
                 .join("\n")
         };
-        let emitted = module::emit_with_cache(&ctx, None, None).map_err(join)?;
-        let (sdk, mut dartx) = own_sdk::emit_sdk_module(&ctx);
+        let only = part.map(|p| &p.libraries);
+        // The type check reports what one context saw.
+        let fragments = threads
+            .filter(|t| t.jobs > 1 && ctx.type_check.is_none())
+            .map(|t| module::emit_fragments(&ctx, only, t.jobs, t.filter))
+            .map(std::cell::RefCell::new);
+        let emitted = module::emit_with_cache(&ctx, only, fragments.as_ref()).map_err(join)?;
+        let (sdk, mut dartx) = own_sdk::emit_sdk_module(&ctx, fragments.as_ref());
         let errors = std::mem::take(&mut *ctx.errors.borrow_mut());
         if !errors.is_empty() {
             return Err(join(errors));
@@ -410,16 +438,18 @@ impl<'a> Analysis<'a> {
                 }
             }
         }
-        let late = sdk.contains("dart.lateFields(")
+        let late_fields = part.is_some_and(|p| p.late_fields)
+            || sdk.contains("dart.lateFields(")
             || emitted
                 .modules
                 .iter()
                 .any(|(_, t)| t.contains("dart.lateFields("));
-        let bootstrap = own_sdk::bootstrap(&ctx, &dartx, late);
+        let bootstrap = own_sdk::bootstrap(&ctx, &dartx, late_fields);
         Ok(EmittedWithSdk {
             emitted,
             sdk,
             bootstrap,
+            late_fields,
         })
     }
 }
@@ -432,6 +462,38 @@ pub struct EmittedWithSdk {
     pub sdk: String,
     /// The *bootstrap*: `dart`, the namespaces, `dartx` and its symbols.
     pub bootstrap: String,
+    /// Whether the *bootstrap* defines `dart.lateFields`.
+    pub late_fields: bool,
+}
+
+/// What the emissions of one program share ([`Analysis::emit_part_with_sdk`]):
+/// nothing in it depends on the filter.
+#[derive(Default)]
+pub struct Emissions {
+    facts: ctx::FactsCache,
+    sdk: Option<std::sync::Arc<own_sdk::SdkMode>>,
+}
+
+/// Hands a filter to the function it receives. Each thread calls it, so that
+/// the filter may keep memos that are not shared.
+pub type FilterSource<'f> = dyn Fn(&mut dyn FnMut(&dyn filter::Liveness)) + Sync + 'f;
+
+/// The threads of one emission ([`Analysis::emit_part_with_sdk`]).
+#[derive(Clone, Copy)]
+pub struct Threads<'f> {
+    pub jobs: usize,
+    /// Gives each thread a filter that answers like the emission's.
+    pub filter: &'f FilterSource<'f>,
+}
+
+/// The program modules of a partial emission
+/// ([`Analysis::emit_part_with_sdk`]).
+pub struct Part {
+    /// Ids of the libraries whose modules are emitted.
+    pub libraries: rustc_hash::FxHashSet<u32>,
+    /// A module left out calls `dart.lateFields`, which the *bootstrap* defines
+    /// on demand.
+    pub late_fields: bool,
 }
 
 /// Emits one module per non-SDK library of the program, plus `main.mjs`.
@@ -552,7 +614,7 @@ pub fn emit_modules_with_facts(
     let t = std::time::Instant::now();
     let ctx = ctx::Ctx::with_facts(program, interner, table, core, outline, bodies, facts);
     let context = t.elapsed();
-    let only: std::collections::HashSet<u32> = libraries.iter().map(|l| l.0).collect();
+    let only: rustc_hash::FxHashSet<u32> = libraries.iter().map(|l| l.0).collect();
     module::emit_with_cache(&ctx, Some(&only), cache).map(|e| (e, context))
 }
 
@@ -711,6 +773,8 @@ pub fn compile_with_report_and_generator(
 ) -> Result<(Emitted, Report), String> {
     let (emitted, mut rel) =
         compile_with_generator(entry, sdk_lib, packages, language, generator, |a| {
+            // The emission needs less than the analysis left free.
+            dartforge_allocator::trim();
             emit_program(a.program, a.interner, a.table, a.core, a.outline, a.bodies).map_err(
                 |ds| {
                     ds.iter()
@@ -1082,8 +1146,7 @@ pub fn compile_with_options<R>(
         eprintln!("({warnings} type warning(s); DARTFORGE_WARNINGS=N shows more)");
         if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
             // Most frequent messages (without the position).
-            let mut counts: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
+            let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
             for d in outline_diags.iter().chain(body_diags.iter()) {
                 *counts.entry(d.message.clone()).or_default() += 1;
             }

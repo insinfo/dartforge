@@ -334,6 +334,12 @@ impl World {
         )
     }
 
+    /// Lets go of what only makes the next inference faster, after one of much of
+    /// the program ([`SharedInference::forget_interfaces`]).
+    pub fn shed(&self) {
+        self.shared.forget_interfaces();
+    }
+
     /// Takes back the tables of [`World::infer`], after [`World::return_cited`],
     /// for the inference of the next edit.
     pub fn return_bodies(&mut self, bodies: BodyTypes) {

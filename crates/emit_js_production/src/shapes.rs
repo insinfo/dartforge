@@ -25,14 +25,14 @@ struct Finder<'s> {
     /// Start of the SDK end marker (`minify::SDK_END_MARKER`).
     sdk_end: u32,
     /// Values of the `t$S…` from *string* deduplication.
-    strings: std::collections::HashMap<String, String>,
+    strings: rustc_hash::FxHashMap<String, String>,
     /// The `t$R("recipe")` calls of the program, and of the runtime's
     /// functions: (start, end, recipe).
     recipes: Vec<(u32, u32, String)>,
     /// Recipes of closures the runtime's functions create (`dart.fn(f,
     /// t$R("…"))`): evaluated on every call of the function, so declared
     /// once even when written once (`DARTFORGE_JSPROD_SDK_CLOSURE_RECIPES`).
-    closure_recipes: std::collections::HashSet<String>,
+    closure_recipes: rustc_hash::FxHashSet<String>,
     /// `DARTFORGE_JSPROD_SDK_CLOSURE_RECIPES=0` turns `closure_recipes` off.
     sdk_closure_recipes: bool,
     /// Nesting of functions: the runtime's calls inside a function run after
@@ -46,7 +46,7 @@ struct Finder<'s> {
     type_args: Vec<(u32, u32, String, String, String)>,
     /// Starts of the constructor statements merged into their class
     /// definition ([`class_with_constructor`]).
-    merged: std::collections::HashSet<u32>,
+    merged: rustc_hash::FxHashSet<u32>,
     /// `DARTFORGE_JSPROD_CLASS_CONSTRUCTOR=0` turns the merge off.
     merge_constructors: bool,
 }
@@ -508,15 +508,15 @@ pub fn apply(source: &str) -> Result<String, String> {
         source,
         edits: Vec::new(),
         sdk_end,
-        strings: std::collections::HashMap::new(),
+        strings: rustc_hash::FxHashMap::default(),
         recipes: Vec::new(),
-        closure_recipes: std::collections::HashSet::new(),
+        closure_recipes: rustc_hash::FxHashSet::default(),
         sdk_closure_recipes: std::env::var("DARTFORGE_JSPROD_SDK_CLOSURE_RECIPES")
             .map_or(true, |v| v != "0"),
         type_args: Vec::new(),
         depth: 0,
         sdk_recipes: std::env::var("DARTFORGE_JSPROD_SDK_FIXED_RECIPES").map_or(true, |v| v != "0"),
-        merged: std::collections::HashSet::new(),
+        merged: rustc_hash::FxHashSet::default(),
         merge_constructors: std::env::var("DARTFORGE_JSPROD_CLASS_CONSTRUCTOR")
             .map_or(true, |v| v != "0"),
     };
@@ -525,7 +525,7 @@ pub fn apply(source: &str) -> Result<String, String> {
     // reified-type function (the callee is a variable after flattening, and
     // the helper must name the same one).
     let mut helpers = HELPERS.to_string();
-    let mut by_callee: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut by_callee: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
     for (_, _, _, _, g) in &a.type_args {
         *by_callee.entry(g.as_str()).or_default() += 1;
     }
@@ -556,7 +556,7 @@ pub fn apply(source: &str) -> Result<String, String> {
     if sdk_end != u32::MAX
         && std::env::var("DARTFORGE_JSPROD_FIXED_RECIPES").map_or(true, |v| v != "0")
     {
-        let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut count: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
         for (_, _, r) in &a.recipes {
             *count.entry(r.as_str()).or_default() += 1;
         }
@@ -572,7 +572,7 @@ pub fn apply(source: &str) -> Result<String, String> {
             .map(|(r, _)| *r)
             .collect();
         repeated.sort_unstable();
-        let names: std::collections::HashMap<&str, String> = repeated
+        let names: rustc_hash::FxHashMap<&str, String> = repeated
             .iter()
             .enumerate()
             .map(|(k, r)| (*r, format!("t$T{k}")))

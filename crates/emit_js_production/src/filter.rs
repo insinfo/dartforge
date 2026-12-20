@@ -18,7 +18,7 @@ pub fn recipe_ids(
     program: &Program,
     interner: &dartforge_intern::Interner,
 ) -> Option<Vec<String>> {
-    if std::env::var("DARTFORGE_JSPROD_RANKED_IDS").is_ok_and(|v| v == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_RANKED_IDS").is_some_and(|v| v == "0") {
         return None;
     }
     Some(dartforge_emit_js::recipe_ids_ranked(
@@ -32,7 +32,8 @@ pub fn recipe_ids(
     ))
 }
 
-pub struct Adapter<'m> {
+/// What every thread of one emission reads of its world and options.
+pub struct Round<'m> {
     pub world: &'m World,
     pub program: &'m Program,
     pub interner: &'m dartforge_intern::Interner,
@@ -41,16 +42,14 @@ pub struct Adapter<'m> {
     pub stub: bool,
     /// Names whose signature entries are emitted (those of dynamic dispatch
     /// and of the *tearoffs* in the text); `None`: all of them.
-    pub signatures: Option<&'m std::collections::HashSet<String>>,
+    pub signatures: Option<&'m rustc_hash::FxHashSet<String>>,
     /// Names torn off through their `dartx` symbol (`dart.bind(o, $name)`):
     /// the `dartx` signature entries of Dart classes outside the native
     /// chains; `None`: all of them.
-    pub symbol_signatures: Option<&'m std::collections::HashSet<String>>,
+    pub symbol_signatures: Option<&'m rustc_hash::FxHashSet<String>>,
     /// The short recipe ids ranked by the world (`recipe_ids`); `None`: the
     /// program's order.
     pub recipe_ids: Option<&'m [String]>,
-    /// Constant conditions and `assert` (profile with the own SDK).
-    pub constants: Option<&'m dartforge_world::Constants<'m>>,
     /// Short keys for named parameters (`named_args.rs`).
     pub named_args: Option<&'m crate::named_args::NamedArgs>,
     /// `--omit-implicit-checks` (`-O3`, `-O4`).
@@ -71,13 +70,27 @@ pub struct Adapter<'m> {
     pub rti_live: bool,
 }
 
+/// A [`Round`] as the emitter's filter, for one thread.
+pub struct Adapter<'m> {
+    pub round: &'m Round<'m>,
+    /// Constant conditions and `assert` (profile with the own SDK).
+    pub constants: Option<&'m dartforge_world::Constants<'m>>,
+}
+
+impl<'m> std::ops::Deref for Adapter<'m> {
+    type Target = Round<'m>;
+    fn deref(&self) -> &Round<'m> {
+        self.round
+    }
+}
+
 /// Whether the rti may run in `world`: a function of `dart:_rti` is live, or
 /// one of the runtime functions that read the rti resources of a class
 /// (`isDartClass`, `getClassName`). Monotone over the fixed point: whatever
 /// the bootstrap emits once it holds (the rules, `findType`) keeps it.
 /// `DARTFORGE_JSPROD_RTI_GATE=0` always says yes.
 pub fn rti_live(world: &World, program: &Program, interner: &dartforge_intern::Interner) -> bool {
-    if std::env::var("DARTFORGE_JSPROD_RTI_GATE").is_ok_and(|v| v == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_RTI_GATE").is_some_and(|v| v == "0") {
         return true;
     }
     let lib = |uri: &str| program.libraries.iter().position(|l| l.uri == uri);
@@ -229,7 +242,8 @@ impl Liveness for Adapter<'_> {
     }
     fn symbol_signature(&self, name: &str) -> bool {
         // `DARTFORGE_JSPROD_SYMBOL_SIGNATURES=0` emits every `dartx` entry.
-        std::env::var("DARTFORGE_JSPROD_SYMBOL_SIGNATURES").is_ok_and(|v| v == "0")
+        dartforge_elements::env_switch!("DARTFORGE_JSPROD_SYMBOL_SIGNATURES")
+            .is_some_and(|v| v == "0")
             || self.symbol_signatures.is_none_or(|s| {
                 s.contains(name)
                     || s.contains(dartforge_emit_js::body::js_member_name(name).as_str())
@@ -245,19 +259,22 @@ impl Liveness for Adapter<'_> {
         // `DARTFORGE_JSPROD_RTI_RESOURCES=0` emits them for every class.
         self.stub
             || self.world.in_instance_prototype_chain(c)
-            || std::env::var("DARTFORGE_JSPROD_RTI_RESOURCES").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_RTI_RESOURCES")
+                .is_some_and(|v| v == "0")
     }
     fn identity_hash_code(&self) -> bool {
         // `DARTFORGE_JSPROD_PRIMITIVE_HASH=0` always defines it.
         self.stub
-            || std::env::var("DARTFORGE_JSPROD_PRIMITIVE_HASH").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_HASH")
+                .is_some_and(|v| v == "0")
             || self
                 .identity_hash
                 .is_none_or(|f| self.world.is_live_function(f))
     }
     fn runtime_equals(&self) -> bool {
         self.stub
-            || std::env::var("DARTFORGE_JSPROD_PRIMITIVE_EQUALS").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_EQUALS")
+                .is_some_and(|v| v == "0")
             || self
                 .runtime_equals
                 .is_none_or(|f| self.world.is_live_function(f))

@@ -29,7 +29,8 @@
 
 use dartforge_elements::model::{ClassKind, Element, FunctionElementId};
 use dartforge_types::table::{Type, TypeId};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeSet;
 
 /// The `n`-th key suffix: one letter out of 54, then the following ones out
 /// of 64 (the numbering of recipe ids, `dartforge_emit_js::id_number`).
@@ -86,7 +87,7 @@ pub fn compute(
     let mut all: BTreeSet<String> = BTreeSet::new();
     // How many functions declare each name: the most common ones get the
     // one-letter keys.
-    let mut frequency: HashMap<String, usize> = HashMap::new();
+    let mut frequency: HashMap<String, usize> = HashMap::default();
     let mut fixed: HashSet<String> = world.js_names.clone();
     for (k, f) in p.functions.iter().enumerate() {
         let Some(ft) = a.outline.functions.get(k) else {
@@ -116,7 +117,7 @@ pub fn compute(
             }
         }
     }
-    let mut map: HashMap<String, String> = HashMap::new();
+    let mut map: HashMap<String, String> = HashMap::default();
     let mut k = 0usize;
     let existing: HashSet<String> = all.iter().cloned().collect();
     let mut order: Vec<String> = all.into_iter().collect();

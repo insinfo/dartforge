@@ -37,7 +37,7 @@ use oxc_ast::ast::{
     Statement, StaticMemberExpression, UnaryExpression, UnaryOperator, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Separator between the namespace and the member in the variable name. `$$`
 /// does not appear in any name the emitter generates for a library.
@@ -333,7 +333,7 @@ fn opaque_keys(program: &oxc_ast::ast::Program<'_>) -> HashSet<String> {
         }
         fn visit_function_body(&mut self, _it: &oxc_ast::ast::FunctionBody<'a>) {}
     }
-    let mut v = V(HashSet::new());
+    let mut v = V(HashSet::default());
     // Only the top: the file's wrapper and its body.
     for s in &program.body {
         if let Statement::ExpressionStatement(e) = s
@@ -369,9 +369,9 @@ pub fn apply(source: &str) -> Result<(String, usize), String> {
     }
     let mut a = Analysis {
         source,
-        ns: HashMap::new(),
-        bindings: HashMap::new(),
-        identifiers: HashSet::new(),
+        ns: HashMap::default(),
+        bindings: HashMap::default(),
+        identifiers: HashSet::default(),
         opaque_keys: opaque_keys(&parsed.program),
     };
     for n in candidates(&parsed.program) {
@@ -407,7 +407,7 @@ pub fn apply(source: &str) -> Result<(String, usize), String> {
         if ns.escapes || a.bindings.get(n).copied().unwrap_or(0) != 1 {
             continue;
         }
-        let mut members: HashSet<&str> = HashSet::new();
+        let mut members: HashSet<&str> = HashSet::default();
         for x in &ns.written {
             let var = format!("{n}{SEPARATOR}{x}");
             if !ns.pinned.contains(x) && !a.identifiers.contains(&var) {
@@ -415,7 +415,7 @@ pub fn apply(source: &str) -> Result<(String, usize), String> {
             }
         }
         if diag.is_some() {
-            let mut uses: HashMap<&str, usize> = HashMap::new();
+            let mut uses: HashMap<&str, usize> = HashMap::default();
             for (x, _, _) in &ns.accesses {
                 *uses.entry(x.as_str()).or_default() += 1;
             }

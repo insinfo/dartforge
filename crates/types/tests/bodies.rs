@@ -205,6 +205,44 @@ fn promotion_and_inference() {
     );
 }
 
+/// A lookup made while a top-level variable is inferred builds interfaces with
+/// provisional types for the fields nobody inferred yet. None of them may serve
+/// a later lookup, not even `I`'s, built over the one of `S` that was already
+/// there (nothing provisional is read while `I`'s is built).
+#[test]
+fn provisional_field_types_do_not_outlive_their_lookup() {
+    let tmp = tempdir().unwrap();
+    let sdk = mock_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let project = tmp.path().join("proj");
+    fs::create_dir_all(&project).unwrap();
+    let main_dart = project.join("main.dart");
+    fs::write(
+        &main_dart,
+        r#"
+        final first = D().go();
+        class S { var s = 1; var other = "a"; }
+        abstract class I implements S {}
+        class D extends S implements I { int go() => 1; }
+        int right(I i) => i.s;
+        String wrongOfI(I i) => i.s;
+        int wrongOfD(D d) => d.other;
+        "#,
+    )
+    .unwrap();
+    let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+    let mut table = TypeTable::new();
+    let core = CoreTypes::init(&mut table, &program, &interner);
+    let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
+    let (_, found) = infer_program_bodies(&program, &interner, &mut table, &core, &mut outline);
+    let messages: Vec<&str> = found.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found.len(), 2, "{messages:?}");
+    assert!(
+        messages[0].contains("'int'") && messages[1].contains("'String'"),
+        "{messages:?}"
+    );
+}
+
 // ===========================================================================
 // 2. Analyzer Negative Cases (>= 40 tests translated from the official suite)
 // ===========================================================================

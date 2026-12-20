@@ -9,11 +9,13 @@ publish = false
 workspace = true
 
 [dependencies]
+dartforge-allocator = { path = "../allocator" }
 dartforge-diagnostics = { path = "../diagnostics" }
 dartforge-intern = { path = "../intern" }
 dartforge-frontend = { path = "../frontend" }
 dartforge-elements = { path = "../elements" }
 dartforge-types = { path = "../types" }
+rustc-hash = "2"
 dartforge-analysis = { path = "../analysis" }
 dartforge-macros-host = { path = "../macros_host" }
 

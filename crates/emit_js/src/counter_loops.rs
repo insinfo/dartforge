@@ -9,7 +9,7 @@ use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, ExprId, ExprKind, StmtId, StmtKind, UnaryOp,
 };
 use dartforge_intern::SymbolId;
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 impl FnEmitter<'_, '_> {
     fn counter_name(&self, expression: ExprId, name: SymbolId) -> bool {
@@ -139,7 +139,7 @@ impl FnEmitter<'_, '_> {
         updates: &[ExprId],
         body: StmtId,
     ) -> HashSet<ExprId> {
-        let empty = HashSet::new;
+        let empty = HashSet::default;
         if !self.ctx.production()
             || self
                 .ctx
@@ -147,7 +147,8 @@ impl FnEmitter<'_, '_> {
                 .library(self.ctx.program.unit(self.unit).library)
                 .uri
                 .starts_with("dart:")
-            || std::env::var("DARTFORGE_JSPROD_COUNTER_MODULO").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_COUNTER_MODULO")
+                .is_some_and(|v| v == "0")
         {
             return empty();
         }
@@ -201,7 +202,7 @@ impl FnEmitter<'_, '_> {
             } if self.counter_name(target, index) && self.counter_decimal(value, Some(1)) => {}
             _ => return empty(),
         }
-        let mut nodes = HashSet::new();
+        let mut nodes = HashSet::default();
         if !self.counter_expression(right, index, &mut nodes)
             || !self.counter_body(body, index, &mut nodes)
             || nodes.is_empty()

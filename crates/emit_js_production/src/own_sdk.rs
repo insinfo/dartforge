@@ -11,9 +11,10 @@
 //! comes back as a root, until the fixed point.
 
 use crate::{Options, Production, WorldReport, bundle, filter, minify, verify};
-use dartforge_elements::model::{Element, LibraryId};
+use dartforge_elements::model::{ClassId, Element, FunctionElementId, LibraryId, VariableId};
 use dartforge_emit_js::EmittedWithSdk;
-use std::collections::{HashMap, HashSet};
+use dartforge_world::World;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::time::{Duration, Instant};
 
 /// `registerExtension` tags that are **JavaScript built-in** types: the value
@@ -174,6 +175,29 @@ struct SignatureNames {
     symbols: HashSet<String>,
 }
 
+/// The [`dynamic_names`] of an emission.
+fn names_of(e: &EmittedWithSdk, jobs: usize) -> SignatureNames {
+    let texts: Vec<&str> = (e.emitted.modules.iter().map(|(_, t)| t.as_str()))
+        .chain([e.sdk.as_str()])
+        .collect();
+    let mut out = dynamic_names([]);
+    for names in dartforge_elements::parallel::map(jobs, &texts, |t| dynamic_names([*t])) {
+        out.extend(names);
+    }
+    out
+}
+
+/// Which signature entries a [`fixed_point`] emits.
+enum Signatures<'s> {
+    /// Every one.
+    All,
+    /// Those of the given names.
+    Of(&'s SignatureNames),
+    /// Those of the names the emitted text itself passes, found with the
+    /// roots: the least set that covers them.
+    Found,
+}
+
 impl SignatureNames {
     fn is_subset(&self, other: &SignatureNames) -> bool {
         self.names.is_subset(&other.names) && self.symbols.is_subset(&other.symbols)
@@ -190,18 +214,18 @@ impl SignatureNames {
 /// "_n")` used as an argument) and, for `bind`, the extension symbols
 /// (`var $n = dartx.n` or `dartx.n` itself), which also go into
 /// [`SignatureNames::symbols`].
-fn dynamic_names(texts: &[(String, String)]) -> SignatureNames {
+fn dynamic_names<'t>(texts: impl IntoIterator<Item = &'t str>) -> SignatureNames {
     // The runtime may invoke an object's `call` after loading a getter or
     // field. User text only names that getter, so its selectors cannot prove
     // the call signature dead. The world already retains callable bodies.
-    let mut out = HashSet::from(["call".to_string()]);
-    let mut symbols: HashSet<String> = HashSet::new();
-    for (_, t) in texts {
+    let mut out = HashSet::from_iter(["call".to_string()]);
+    let mut symbols: HashSet<String> = HashSet::default();
+    for t in texts {
         let (r, w) = crate::sdk::signature_selectors_by_kind(t);
         out.extend(r);
         out.extend(w);
-        let mut privates: HashMap<&str, &str> = HashMap::new();
-        let mut extension: HashMap<&str, &str> = HashMap::new();
+        let mut privates: HashMap<&str, &str> = HashMap::default();
+        let mut extension: HashMap<&str, &str> = HashMap::default();
         for line in t.lines() {
             let Some(r) = line.strip_prefix("var ") else {
                 continue;
@@ -343,7 +367,7 @@ fn cause_chain(
     use dartforge_world::Cause;
     let p = a.program;
     let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(c) = cause {
         if !seen.insert(format!("{c:?}")) || out.len() > 40 {
             out.push("…".to_string());
@@ -381,14 +405,82 @@ fn cause_chain(
 /// (`filter::recipe_ids`).
 type Converged = (EmittedWithSdk, Option<Vec<String>>);
 
+/// What the world says about the elements of each library: a module whose
+/// libraries kept theirs cites what it cited. A name that only became live
+/// as a selector, a short id that changed or a constant another library
+/// folds are not in it, which is why a phase only ends in a whole emission.
+fn liveness_by_library(a: &dartforge_emit_js::Analysis<'_>, world: &World) -> Vec<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let p = a.program;
+    let mut out: Vec<DefaultHasher> = p.libraries.iter().map(|_| DefaultHasher::new()).collect();
+    for (i, f) in p.functions.iter().enumerate() {
+        let id = FunctionElementId(i as u32);
+        (world.is_live_function(id), world.ctor_tearoff(id)).hash(&mut out[f.library.0 as usize]);
+    }
+    for (i, v) in p.variables.iter().enumerate() {
+        world
+            .is_live_variable(VariableId(i as u32))
+            .hash(&mut out[v.library.0 as usize]);
+    }
+    for (i, c) in p.classes.iter().enumerate() {
+        let id = ClassId(i as u32);
+        (
+            world.class_level(id) as u8,
+            world.in_instance_prototype_chain(id),
+        )
+            .hash(&mut out[c.library.0 as usize]);
+    }
+    out.iter().map(Hasher::finish).collect()
+}
+
+/// Libraries whose modules stand for the program while a phase finds what
+/// almost every module shows (the assumptions that do not hold, the runtime
+/// helpers the world did not see): the entry's and some at even distances, so
+/// that the choice depends only on the program. `None` when the program is too
+/// small for a sample to save anything.
+/// `DARTFORGE_JSPROD_SAMPLE=0` does without.
+fn sample(program: &dartforge_elements::model::Program) -> Option<HashSet<u32>> {
+    const LIBRARIES: usize = 24;
+    if std::env::var("DARTFORGE_JSPROD_SAMPLE").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let user: Vec<u32> = (program.libraries.iter().enumerate())
+        .filter(|(_, l)| !l.is_sdk && !l.units.is_empty())
+        .map(|(i, _)| i as u32)
+        .collect();
+    (user.len() >= 4 * LIBRARIES).then(|| {
+        (user.iter().step_by(user.len() / LIBRARIES).copied())
+            .chain(program.entry.map(|l| l.0))
+            .collect()
+    })
+}
+
+/// The program modules as a phase last emitted them.
+#[derive(Default)]
+struct Modules {
+    /// What each module cites, by path.
+    scans: std::collections::BTreeMap<String, verify::Scan>,
+    /// [`liveness_by_library`] at the time.
+    liveness: Vec<u64>,
+    libraries: HashMap<String, LibraryId>,
+    late_fields: bool,
+}
+
 /// One phase of the fixed point: world → filtered emission → text
 /// verification. Returns the final emission, or `None` if it did not
 /// converge.
+///
+/// A round that adds roots mostly revives the SDK, so the next ones emit only
+/// the SDK and the modules whose liveness changed, and take what the others
+/// cite from their last emission. When nothing is missing, a whole round
+/// checks every text: the phase only ends there. The first rounds emit only the
+/// SDK and a [`sample`] of the program, until the sample has nothing left to
+/// tell: what it shows, the whole program shows too.
 fn fixed_point(
     a: &dartforge_emit_js::Analysis<'_>,
     input: dartforge_world::WorldInput<'_>,
     op: Options,
-    signatures: Option<&SignatureNames>,
+    signatures: Signatures<'_>,
     report: &mut WorldReport,
 ) -> Result<Option<Converged>, String> {
     let mut roots = roots(a, &input);
@@ -467,6 +559,16 @@ fn fixed_point(
     let trace = std::env::var("DARTFORGE_JSPROD_TRACE").is_ok();
     // The engine stays alive between rounds: each one only adds roots.
     let mut computation = dartforge_world::Computation::new(input, opm);
+    // `DARTFORGE_JSPROD_PARTIAL_ROUNDS=0` emits every module in every round.
+    let partial = std::env::var("DARTFORGE_JSPROD_PARTIAL_ROUNDS").map_or(true, |v| v != "0");
+    let mut kept: Option<Modules> = None;
+    let mut sampled = sample(a.program);
+    let mut emissions = dartforge_emit_js::Emissions::default();
+    let jobs = dartforge_elements::parallel::jobs();
+    let mut found = match signatures {
+        Signatures::Found => Some(dynamic_names([])),
+        _ => None,
+    };
     for round in 1..=max_rounds {
         let t = Instant::now();
         computation.seed(&roots);
@@ -476,11 +578,13 @@ fn fixed_point(
             // are needed, so it starts over with them.
             opm.without_records = false;
             constants.set_without_records(false);
-            computation = dartforge_world::Computation::new(input, opm);
+            computation.restart(opm);
             computation.seed(&roots);
             world = computation.world();
         }
-        report.world_time += t.elapsed();
+        let time = t.elapsed();
+        report.world_time += time;
+        crate::timing::add("fixed point: world", time);
         // The emitter folds the same `p == null` the world folded.
         constants.set_null_params(world.null_params());
         if trace {
@@ -502,7 +606,12 @@ fn fixed_point(
             None
         };
         let ids = filter::recipe_ids(&world, a.program, a.interner);
-        let ad = filter::Adapter {
+        let signatures = match signatures {
+            Signatures::All => None,
+            Signatures::Of(names) => Some(names),
+            Signatures::Found => found.as_ref(),
+        };
+        let shared = filter::Round {
             world: &world,
             program: a.program,
             interner: a.interner,
@@ -510,7 +619,6 @@ fn fixed_point(
             recipe_ids: ids.as_deref(),
             signatures: signatures.map(|s| &s.names),
             symbol_signatures: signatures.map(|s| &s.symbols),
-            constants: Some(&constants),
             named_args: named_args.as_ref(),
             omit_implicit_checks: op.omit_implicit_checks,
             trust_primitives: op.trust_primitives,
@@ -520,107 +628,183 @@ fn fixed_point(
             named_source_keys: named_source_keys.as_ref(),
             rti_live: filter::rti_live(&world, a.program, a.interner),
         };
+        let ad = filter::Adapter {
+            round: &shared,
+            constants: Some(&constants),
+        };
+        // The same answers for the threads of the emission, each with memos of
+        // its own.
+        let settings = constants.settings();
+        let with_filter = |run: &mut dyn FnMut(&dyn dartforge_emit_js::filter::Liveness)| {
+            let constants = dartforge_world::Constants::with_settings(input, &settings);
+            run(&filter::Adapter {
+                round: &shared,
+                constants: Some(&constants),
+            });
+        };
         let t = Instant::now();
-        let mut e = a.emit_with_sdk(Some(&ad))?;
+        let liveness = liveness_by_library(a, &world);
+        let last = kept.take();
+        let part = match (&last, &sampled) {
+            (Some(k), _) => Some(dartforge_emit_js::Part {
+                libraries: (0..liveness.len())
+                    .filter(|&i| liveness[i] != k.liveness[i])
+                    .map(|i| i as u32)
+                    .collect(),
+                late_fields: k.late_fields,
+            }),
+            (None, Some(libraries)) => Some(dartforge_emit_js::Part {
+                libraries: libraries.clone(),
+                late_fields: false,
+            }),
+            (None, None) => None,
+        };
+        let mut e = a.emit_part_with_sdk(
+            Some(&ad),
+            part.as_ref(),
+            &mut emissions,
+            Some(dartforge_emit_js::Threads {
+                jobs,
+                filter: &with_filter,
+            }),
+        )?;
         // The namespace → library map comes from `trackLibraries`, which
         // `strip_unused` removes: read before.
-        let libs = libraries(a, &e.emitted.modules);
+        let mut libs = libraries(a, &e.emitted.modules);
+        if let Some(k) = &last {
+            libs.extend(k.libraries.iter().map(|(v, l)| (v.clone(), *l)));
+        }
         strip_unused(&mut e);
         strip_polyfill(a, &world, &mut e);
-        report.emit_time += t.elapsed();
+        let time = t.elapsed();
+        report.emit_time += time;
+        crate::timing::add("fixed point: emission", time);
         let t = Instant::now();
-        let mut texts = e.emitted.modules.clone();
-        texts.push((
-            "dart_sdk.js".to_string(),
-            format!("{}{}", e.bootstrap, e.sdk),
-        ));
-        let missing = verify::check(&texts, &libs, a.program, a.interner, &world, ids.as_deref());
-        report.verify_time += t.elapsed();
+        let sdk = format!("{}{}", e.bootstrap, e.sdk);
+        // The texts of the round, the SDK's last.
+        let texts: Vec<&str> = (e.emitted.modules.iter().map(|(_, t)| t.as_str()))
+            .chain([sdk.as_str()])
+            .collect();
+        let reader = verify::Reader::new(&libs, a.program, a.interner, ids.as_deref());
+        let mut scans = reader.scan(&texts, jobs);
+        let sdk_scan = scans.pop().expect("the SDK text");
+        let mut modules = last.unwrap_or_default();
+        modules
+            .scans
+            .extend((e.emitted.modules.iter().map(|(p, _)| p.clone())).zip(scans));
+        let all: Vec<&verify::Scan> = modules.scans.values().chain([&sdk_scan]).collect();
+        let missing = verify::missing(&all, &libs, a.program, a.interner, &world);
+        let time = t.elapsed();
+        report.verify_time += time;
+        crate::timing::add("fixed point: verifier", time);
         report.rounds += 1;
-        // A record recipe the world did not see (a signature, a rule): the
-        // same restart, and another round.
-        if opm.without_records && texts.iter().any(|(_, t)| cites_record_recipe(t)) {
+        report.whole_rounds += usize::from(part.is_none());
+        // What the round assumed the program does not have and its text shows
+        // (a signature, a rule the world did not see). The assumptions only
+        // ever fall, so all those that fail fall at once and the world starts
+        // over a single time.
+        let shows = |test: fn(&str) -> bool| {
+            dartforge_elements::parallel::map(jobs, &texts, |t| test(t))
+                .into_iter()
+                .any(|shown| shown)
+        };
+        let mut restart = false;
+        if opm.without_records && shows(cites_record_recipe) {
             opm.without_records = false;
             constants.set_without_records(false);
-            computation = dartforge_world::Computation::new(input, opm);
-            continue;
+            restart = true;
         }
-        if opm.without_functions && texts.iter().any(|(_, t)| cites_function_type(t)) {
+        if opm.without_functions && shows(cites_function_type) {
             opm.without_functions = false;
             constants.set_without_functions(false);
-            computation = dartforge_world::Computation::new(input, opm);
-            continue;
+            restart = true;
         }
-        if opm.without_generic_functions
-            && texts.iter().any(|(_, t)| cites_generic_function_type(t))
-        {
+        if opm.without_generic_functions && shows(cites_generic_function_type) {
             opm.without_generic_functions = false;
             constants.set_without_generic_functions(false);
-            computation = dartforge_world::Computation::new(input, opm);
-            continue;
+            restart = true;
         }
-        if opm.without_function_targets && texts.iter().any(|(_, t)| targets_function_type(t)) {
+        if opm.without_function_targets && shows(targets_function_type) {
             opm.without_function_targets = false;
             constants.set_without_function_targets(false);
-            computation = dartforge_world::Computation::new(input, opm);
-            continue;
+            restart = true;
         }
-        if opm.without_dynamic_named && texts.iter().any(|(_, t)| passes_dynamic_named(t)) {
+        if opm.without_dynamic_named && shows(passes_dynamic_named) {
             opm.without_dynamic_named = false;
             constants.set_without_dynamic_named(false);
-            computation = dartforge_world::Computation::new(input, opm);
-            continue;
+            restart = true;
+        }
+        if opm.without_legacy && shows(cites_legacy_recipe) {
+            opm.without_legacy = false;
+            constants.set_without_legacy(false);
+            restart = true;
         }
         // A function type cites a shortened named key: the printer needs the
         // table (and its helpers, which the world folded away without it).
+        let mut again = false;
         if let Some(n) = named_args.as_ref().filter(|n| !n.map.is_empty()) {
             let shortened: HashSet<&str> = n.map.values().map(String::as_str).collect();
             let mut cited = std::collections::BTreeSet::new();
-            for (_, t) in &texts {
-                named_keys_in_recipes(t, &shortened, &mut cited);
+            for keys in dartforge_elements::parallel::map(jobs, &texts, |t| {
+                let mut keys = std::collections::BTreeSet::new();
+                named_keys_in_recipes(t, &shortened, &mut keys);
+                keys
+            }) {
+                cited.extend(keys);
             }
             if !cited.is_empty()
                 && named_source_keys
                     .as_ref()
                     .is_none_or(|k| !cited.is_subset(k))
             {
-                let first = named_source_keys.is_none();
+                if named_source_keys.is_none() {
+                    constants.set_named_source_names(true);
+                    restart = true;
+                }
                 named_source_keys
                     .get_or_insert_with(Default::default)
                     .extend(cited);
-                if first {
-                    constants.set_named_source_names(true);
-                    computation = dartforge_world::Computation::new(input, opm);
-                }
-                continue;
+                again = true;
             }
         }
-        if opm.without_legacy && texts.iter().any(|(_, t)| cites_legacy_recipe(t)) {
-            opm.without_legacy = false;
-            constants.set_without_legacy(false);
-            computation = dartforge_world::Computation::new(input, opm);
+        if restart {
+            computation.restart(opm);
+        }
+        if restart || again {
+            if trace {
+                eprintln!("[jsprod] round {round}: assumptions failed, whole emission again");
+            }
             continue;
         }
         report.no_element = missing.no_element.clone();
         // `DARTFORGE_JSPROD_DUMP=file`: the round's text (diagnostics).
         if let Ok(p) = std::env::var("DARTFORGE_JSPROD_DUMP") {
-            let _ = std::fs::write(
-                p,
-                texts
-                    .iter()
-                    .map(|(_, t)| t.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            );
+            let _ = std::fs::write(p, texts.join("\n"));
         }
         if trace {
             eprintln!(
-                "[jsprod] round {round}: {} missing",
+                "[jsprod] round {round}: {} module(s) emitted, {} missing",
+                e.emitted.modules.len(),
                 missing.description.len()
             );
             for d in missing.description.iter().take(40) {
                 eprintln!("[jsprod]   {d}");
             }
+        }
+        // The names this emission had no signature entries for.
+        let grown = found.as_mut().is_some_and(|names| {
+            let new = names_of(&e, jobs);
+            let grown = !new.is_subset(names);
+            names.extend(new);
+            grown
+        });
+        if missing.is_empty() && (grown || part.is_some()) {
+            // `kept` stays empty: the next round emits everything, or the
+            // sample again with the signatures it lacked.
+            if !grown {
+                sampled = None;
+            }
+            continue;
         }
         if missing.is_empty() {
             report.stats = world.stats.clone();
@@ -630,6 +814,12 @@ fn fixed_point(
                 diagnose(a, &world, &target);
             }
             return Ok(Some((e, ids)));
+        }
+        if partial && sampled.is_none() {
+            modules.liveness = liveness;
+            modules.libraries = libs;
+            modules.late_fields = e.late_fields;
+            kept = Some(modules);
         }
         report.fixes.extend(missing.description.iter().cloned());
         roots.functions.extend(missing.functions);
@@ -807,7 +997,7 @@ fn targets_function_type(text: &str) -> bool {
     use oxc_ast::ast::{Argument, CallExpression, Expression};
     use oxc_ast_visit::Visit;
     struct V<'t> {
-        signatures: std::collections::HashSet<u32>,
+        signatures: rustc_hash::FxHashSet<u32>,
         target: bool,
         text: &'t str,
     }
@@ -949,7 +1139,7 @@ fn targets_function_type(text: &str) -> bool {
         return true;
     }
     let mut v = V {
-        signatures: std::collections::HashSet::new(),
+        signatures: rustc_hash::FxHashSet::default(),
         target: false,
         text,
     };
@@ -1191,7 +1381,15 @@ pub fn emit(
         bodies: a.bodies,
     };
     let mut report = WorldReport::default();
-    let Some((first, first_ids)) = fixed_point(a, input, op, None, &mut report)? else {
+    let all = std::env::var("DARTFORGE_JSPROD_SIGNATURES").is_ok_and(|v| v == "all");
+    if !all
+        && std::env::var("DARTFORGE_JSPROD_SIGNATURE_PHASES").map_or(true, |v| v == "0")
+        && let Some((e, ids)) = fixed_point(a, input, op, Signatures::Found, &mut report)?
+    {
+        report.recipe_ids = ids;
+        return Ok((e, Some(report)));
+    }
+    let Some((first, first_ids)) = fixed_point(a, input, op, Signatures::All, &mut report)? else {
         report.pruning_disabled = true;
         report
             .fixes
@@ -1200,25 +1398,21 @@ pub fn emit(
         strip_unused(&mut e);
         return Ok((e, Some(report)));
     };
-    if std::env::var("DARTFORGE_JSPROD_SIGNATURES").is_ok_and(|v| v == "all") {
+    if all {
         report.recipe_ids = first_ids;
         return Ok((first, Some(report)));
     }
-    let texts = |e: &EmittedWithSdk| {
-        let mut v = e.emitted.modules.clone();
-        v.push(("dart_sdk.js".to_string(), e.sdk.clone()));
-        v
-    };
-    let mut names = dynamic_names(&texts(&first));
+    let jobs = dartforge_elements::parallel::jobs();
+    let mut names = names_of(&first, jobs);
     let trace = std::env::var("DARTFORGE_JSPROD_TRACE").is_ok();
     for phase in 0..8 {
-        let Some((e, ids)) = fixed_point(a, input, op, Some(&names), &mut report)? else {
+        let Some((e, ids)) = fixed_point(a, input, op, Signatures::Of(&names), &mut report)? else {
             if trace {
                 eprintln!("[jsprod] signature phase {phase}: the fixed point did not converge");
             }
             break;
         };
-        let new = dynamic_names(&texts(&e));
+        let new = names_of(&e, jobs);
         if new.is_subset(&names) {
             report.recipe_ids = ids;
             return Ok((e, Some(report)));
@@ -1489,7 +1683,7 @@ fn drop_unused_private_names(js: &str) -> String {
     if std::env::var("DARTFORGE_JSPROD_PRIVATE_NAMES").is_ok_and(|v| v == "0") {
         return js.to_string();
     }
-    let mut count: HashMap<&str, usize> = HashMap::new();
+    let mut count: HashMap<&str, usize> = HashMap::default();
     let b = js.as_bytes();
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
     let mut i = 0;
@@ -1625,22 +1819,24 @@ fn hoist_preludes(bodies: &mut [&mut String]) -> String {
     decl
 }
 
-/// Assembles the single file.
+/// Assembles the single file. Each text dies as the next one is born: the file
+/// passes through a dozen of them.
 pub fn assemble(
-    e: &EmittedWithSdk,
+    e: EmittedWithSdk,
     op: Options,
     names: Option<&crate::properties::Names>,
     rti: Option<&HashMap<String, String>>,
 ) -> Production {
+    let t = Instant::now();
     let modules: Vec<bundle::Module> = e
         .emitted
         .modules
-        .iter()
+        .into_iter()
         .filter(|(p, _)| p != "preambulo.js")
-        .map(|(p, t)| bundle::split(p, t))
+        .map(|(p, t)| bundle::split(&p, &t))
         .collect();
     let (mut modules, cycles) = bundle::order(modules);
-    let mut sdk_body = e.sdk.clone();
+    let mut sdk_body = e.sdk;
     let hoisted = if std::env::var("DARTFORGE_JSPROD_HOIST_PRELUDES").map_or(true, |v| v != "0") {
         let mut bodies: Vec<&mut String> = vec![&mut sdk_body];
         bodies.extend(modules.iter_mut().map(|m| &mut m.body));
@@ -1669,46 +1865,43 @@ pub fn assemble(
         recipe_function(),
         sdk_body
     );
+    drop(sdk_body);
     let user = modules
         .iter()
         .map(|m| m.body.len() + m.namespaces.iter().map(|n| n.len() + 1).sum::<usize>())
         .sum();
     let preamble = if op.stub { bundle::STUB_PREAMBLE } else { "" };
-    let js = bundle::assemble(&sdk, &modules, &entry, preamble);
+    let mut js = bundle::assemble(&sdk, &modules, &entry, preamble);
+    let (sdk_size, module_count) = (sdk.len(), modules.len());
+    drop((sdk, modules));
     // rti rules only for the supertypes that some recipe cites
     // (`rti_rules.rs`); `DARTFORGE_JSPROD_RULES=0` turns it off.
-    let js = if std::env::var("DARTFORGE_JSPROD_RULES").map_or(true, |v| v != "0") {
-        crate::rti_rules::prune(&js)
-    } else {
-        js
-    };
+    if std::env::var("DARTFORGE_JSPROD_RULES").map_or(true, |v| v != "0") {
+        js = crate::rti_rules::prune(&js);
+    }
     // The program's rules in one call (`rti_rules::merge_program_rules`):
     // the program starts at the `NodeList` bridge that `bundle::assemble`
     // writes right after the SDK.
-    let js = match js.find("if (typeof NodeList !== 'undefined'") {
-        Some(start) if std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0") => {
-            crate::rti_rules::merge_program_rules(&js, start)
-        }
-        _ => js,
-    };
+    if let Some(start) = js.find("if (typeof NodeList !== 'undefined'")
+        && std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0")
+    {
+        js = crate::rti_rules::merge_program_rules(&js, start);
+    }
     // After pruning the rules: the table is not a citation.
-    let js = match rti {
-        Some(r) if std::env::var("DARTFORGE_JSPROD_SHORT_RECIPE").map_or(true, |v| v != "0") => {
-            name_table(&js, r)
-        }
-        _ => js,
-    };
-    let js = alias_recipes(&js);
-    let js = drop_unused_private_names(&js);
+    if let Some(r) = rti
+        && std::env::var("DARTFORGE_JSPROD_SHORT_RECIPE").map_or(true, |v| v != "0")
+    {
+        js = name_table(&js, r);
+    }
+    js = alias_recipes(&js);
+    js = drop_unused_private_names(&js);
     // After the name table, which reads the resource lists.
-    let js = match js.find("if (typeof NodeList !== 'undefined'") {
-        Some(start)
-            if std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0") =>
-        {
-            crate::rti_rules::batch_program_resources(&js, start)
-        }
-        _ => js,
-    };
+    if let Some(start) = js.find("if (typeof NodeList !== 'undefined'")
+        && std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0")
+    {
+        js = crate::rti_rules::batch_program_resources(&js, start);
+    }
+    crate::timing::add("assembly", t.elapsed());
     let before_compaction = js.len();
     // Identifiers by scope and whitespace (oxc); `DARTFORGE_JSPROD_NAMES=0`
     // stays with whitespace compaction only, and `DARTFORGE_JSPROD_PROPS=0`
@@ -1739,10 +1932,10 @@ pub fn assemble(
     };
     Production {
         js,
-        modules: modules.len(),
+        modules: module_count,
         cycles,
-        sdk_before: sdk.len(),
-        sdk_after: sdk.len(),
+        sdk_before: sdk_size,
+        sdk_after: sdk_size,
         sdk_units: 0,
         sdk_live: 0,
         user,
@@ -1750,6 +1943,8 @@ pub fn assemble(
         world: None,
         index: None,
         prune_time: Duration::ZERO,
+        phases: Vec::new(),
+        total: Duration::ZERO,
     }
 }
 

@@ -13,8 +13,8 @@ use dartforge_intern::{Interner, SymbolId};
 use dartforge_types::resolve::OutlineTypes;
 use dartforge_types::resolved::BodyTypes;
 use dartforge_types::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 
 /// Information about a library for emission.
 #[derive(Clone, Debug)]
@@ -48,6 +48,8 @@ pub enum MemberKind {
 
 type MemberLookup = (ClassId, SymbolId, bool);
 type MemberResolution = Option<(ClassId, MemberKind)>;
+/// The abstract members of a class without an implementation.
+type Unimplemented = Box<[(String, MemberKind)]>;
 
 /// What emission computes from the declarations of the program and their types,
 /// before any body: names, well-known classes, the hierarchy, the modules, the
@@ -116,27 +118,34 @@ pub struct Facts {
     /// the Dart name, and the DDC symbolizes these members (`_isSymbolizedMember`).
     pub js_names: HashMap<u32, String>,
     /// The classes some class of the program mixes in, computed on first use.
-    mixed_in: std::cell::OnceCell<HashSet<ClassId>>,
+    mixed_in: std::sync::OnceLock<HashSet<ClassId>>,
     /// Classes that are a supertype of some class outside its `extends`
     /// chain ([`Ctx::nominal_class`]).
-    implemented: std::cell::OnceCell<HashSet<ClassId>>,
+    implemented: std::sync::OnceLock<HashSet<ClassId>>,
     /// The classes in the prototype chain of a native peer (the peer, its
     /// superclasses and their mixins), computed on first use.
-    native_chain: std::cell::OnceCell<HashSet<ClassId>>,
+    native_chain: std::sync::OnceLock<HashSet<ClassId>>,
     /// The instance member names of every class, and whether a class other
     /// than `Object` declares `noSuchMethod` ([`Ctx::unanswered_selector`]).
-    member_names: std::cell::OnceCell<(HashSet<SymbolId>, bool)>,
+    member_names: std::sync::OnceLock<(HashSet<SymbolId>, bool)>,
+    /// [`Ctx::unimplemented_abstract`] of each class asked about, by class id.
+    unimplemented: std::sync::OnceLock<Box<[std::sync::OnceLock<Unimplemented>]>>,
+    /// The classes of each library that declare a private instance member, in
+    /// id order ([`Ctx::private_declarers`]).
+    private_declarers: std::sync::OnceLock<HashMap<(LibraryId, SymbolId), Vec<ClassId>>>,
     /// The path of every module of the program ([`crate::Emitted::paths`]).
     pub module_paths: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// [`Ctx::param_bounds`] and [`Ctx::param_names`] of the parameters that the
-    /// hierarchy mentions.
-    declared_params: (HashMap<u32, Ty>, HashMap<u32, String>),
+    /// The bounds and the names of the type parameters that the hierarchy
+    /// mentions, under the ones of each context ([`Ctx::bound_of`],
+    /// [`Ctx::is_param_named`]).
+    declared_bounds: HashMap<u32, Ty>,
+    declared_names: HashMap<u32, String>,
 }
 
 /// The [`Facts`] of the program of a resident session, computed by the first
 /// emission after it was loaded. The session drops them with the program.
 #[derive(Default)]
-pub struct FactsCache(Option<std::rc::Rc<Facts>>);
+pub struct FactsCache(Option<std::sync::Arc<Facts>>);
 
 impl FactsCache {
     /// Forgets the facts: the declarations of the program changed.
@@ -145,10 +154,25 @@ impl FactsCache {
     }
 }
 
+/// What one emission computes once from the program and its filter, for all its
+/// contexts.
+#[derive(Default)]
+struct EmissionFacts {
+    /// The short ids of the classes in SDK-mode recipes
+    /// ([`crate::recipe_ids`]), computed on first use.
+    recipe_ids: std::sync::OnceLock<Vec<String>>,
+    /// [`Ctx::positional_type_variables`], computed on first use.
+    positional_type_variables: std::sync::OnceLock<bool>,
+    /// Whether emitted bodies require lexical `super.toString` dispatch.
+    live_super_to_string: std::sync::OnceLock<bool>,
+}
+
 /// Everything emission reads: the analyzed program, the [`Facts`] (reached as if
 /// they were fields) and the memos of this emission.
 pub struct Ctx<'a> {
-    facts: std::rc::Rc<Facts>,
+    facts: std::sync::Arc<Facts>,
+    /// What depends on the filter too, shared by the contexts of one emission.
+    emission: std::sync::Arc<EmissionFacts>,
     compilation_constants:
         RefCell<HashMap<(UnitId, ast::ExprId), Option<dartforge_types::const_eval::value::Value>>>,
     pub program: &'a Program,
@@ -157,9 +181,11 @@ pub struct Ctx<'a> {
     pub core: &'a CoreTypes,
     pub outline: &'a OutlineTypes,
     pub bodies: &'a BodyTypes,
-    /// Bounds by type parameter id.
-    pub param_bounds: RefCell<HashMap<u32, Ty>>,
-    pub param_names: RefCell<HashMap<u32, String>>,
+    /// Bounds by type parameter id: the ones this context met, which win over
+    /// those of the facts. [`Ctx::bound_of`] reads both.
+    param_bounds: RefCell<HashMap<u32, Ty>>,
+    /// Their names, as the bounds; [`Ctx::is_param_named`] reads both.
+    param_names: RefCell<HashMap<u32, String>>,
     pub next_param_id: RefCell<u32>,
     pub empty_sym: Option<SymbolId>,
     /// Memo of the member lookup: `(initial class, name, setter)` →
@@ -177,13 +203,6 @@ pub struct Ctx<'a> {
     pub rti_memo: RefCell<HashMap<Ty, String>>,
     /// [`Ctx::single_method_type`], by member name, computed on first use.
     pub single_method_types: RefCell<Option<HashMap<dartforge_intern::SymbolId, Option<Ty>>>>,
-    /// The short ids of the classes in SDK-mode recipes
-    /// ([`crate::recipe_ids`]), computed on first use.
-    recipe_ids: std::cell::OnceCell<Vec<String>>,
-    /// [`Ctx::positional_type_variables`], computed on first use.
-    positional_type_variables: std::cell::OnceCell<bool>,
-    /// Whether emitted bodies require lexical `super.toString` dispatch.
-    live_super_to_string: std::cell::OnceCell<bool>,
     /// `DARTFORGE_JSPROD_SHORT_RECIPE=0` keeps the library in every recipe.
     short_recipe: bool,
     /// Per unit, the nodes that are the target of a compound assignment or of
@@ -210,7 +229,41 @@ pub struct Ctx<'a> {
     /// SDK mode (`crate::own_sdk`): the `dart:` libraries are compiled
     /// too, through our own pipeline. `None` on every path that links against
     /// `dart_sdk.js` — the mode's hooks do not fire.
-    pub sdk: Option<Box<crate::own_sdk::SdkMode>>,
+    pub sdk: Option<std::sync::Arc<crate::own_sdk::SdkMode>>,
+}
+
+/// What the contexts of one emission share ([`Ctx::seed`]).
+pub(crate) struct Seed<'a> {
+    facts: std::sync::Arc<Facts>,
+    emission: std::sync::Arc<EmissionFacts>,
+    program: &'a Program,
+    interner: &'a Interner,
+    table: &'a TypeTable,
+    core: &'a CoreTypes,
+    outline: &'a OutlineTypes,
+    bodies: &'a BodyTypes,
+    sdk: Option<std::sync::Arc<crate::own_sdk::SdkMode>>,
+}
+
+impl<'a> Seed<'a> {
+    pub(crate) fn context<'c>(&self, filter: &'c dyn crate::filter::Liveness) -> Ctx<'c>
+    where
+        'a: 'c,
+    {
+        let mut ctx = Ctx::with_facts(
+            self.program,
+            self.interner,
+            self.table,
+            self.core,
+            self.outline,
+            self.bodies,
+            &mut FactsCache(Some(self.facts.clone())),
+        );
+        ctx.emission = self.emission.clone();
+        ctx.sdk = self.sdk.clone();
+        ctx.filter = Some(filter);
+        ctx
+    }
 }
 
 impl std::ops::Deref for Ctx<'_> {
@@ -297,47 +350,59 @@ impl<'a> Ctx<'a> {
     ) -> Ctx<'a> {
         let mut ctx = Ctx {
             facts: cache.0.clone().unwrap_or_default(),
-            compilation_constants: RefCell::new(HashMap::new()),
+            emission: std::sync::Arc::default(),
+            compilation_constants: RefCell::new(HashMap::default()),
             program,
             interner,
             table,
             core,
             outline,
             bodies,
-            param_bounds: RefCell::new(HashMap::new()),
-            param_names: RefCell::new(HashMap::new()),
+            param_bounds: RefCell::new(HashMap::default()),
+            param_names: RefCell::new(HashMap::default()),
             next_param_id: RefCell::new(1 << 30),
             empty_sym: interner.lookup(""),
-            member_memo: RefCell::new(HashMap::new()),
-            extension_memo: RefCell::new(HashMap::new()),
-            rti_memo: RefCell::new(HashMap::new()),
+            member_memo: RefCell::new(HashMap::default()),
+            extension_memo: RefCell::new(HashMap::default()),
+            rti_memo: RefCell::new(HashMap::default()),
             single_method_types: RefCell::new(None),
-            recipe_ids: std::cell::OnceCell::new(),
-            positional_type_variables: std::cell::OnceCell::new(),
-            live_super_to_string: std::cell::OnceCell::new(),
-            short_recipe: std::env::var("DARTFORGE_JSPROD_SHORT_RECIPE").map_or(true, |v| v != "0"),
-            write_targets: RefCell::new(HashMap::new()),
-            super_memo: RefCell::new(HashMap::new()),
+            short_recipe: dartforge_elements::env_switch!("DARTFORGE_JSPROD_SHORT_RECIPE")
+                .is_none_or(|v| v != "0"),
+            write_targets: RefCell::new(HashMap::default()),
+            super_memo: RefCell::new(HashMap::default()),
             filter: None,
             errors: RefCell::new(Vec::new()),
             type_check: crate::type_check::TypeCheck::from_env().map(RefCell::new),
-            check_pragmas: RefCell::new(HashMap::new()),
+            check_pragmas: RefCell::new(HashMap::default()),
             sdk: None,
         };
         if cache.0.is_none() {
             ctx.compute_facts();
             cache.0 = Some(ctx.facts.clone());
-        } else {
-            let (bounds, names) = ctx.facts.declared_params.clone();
-            ctx.param_bounds = RefCell::new(bounds);
-            ctx.param_names = RefCell::new(names);
         }
         ctx
     }
 
+    /// Another context of this emission, for another thread: the same program,
+    /// facts and SDK mode, with memos of its own. `filter` answers like this
+    /// context's.
+    pub(crate) fn seed(&self) -> Seed<'a> {
+        Seed {
+            facts: self.facts.clone(),
+            emission: self.emission.clone(),
+            program: self.program,
+            interner: self.interner,
+            table: self.table,
+            core: self.core,
+            outline: self.outline,
+            bodies: self.bodies,
+            sdk: self.sdk.clone(),
+        }
+    }
+
     /// The facts while they are being computed, when nothing else holds them.
     fn facts_mut(&mut self) -> &mut Facts {
-        std::rc::Rc::get_mut(&mut self.facts).expect("facts are shared only once computed")
+        std::sync::Arc::get_mut(&mut self.facts).expect("facts are shared only once computed")
     }
 
     fn compute_facts(&mut self) {
@@ -406,9 +471,8 @@ impl<'a> Ctx<'a> {
             .chain(std::iter::once("preambulo.js".to_string()))
             .collect();
         self.facts_mut().module_paths = std::sync::Arc::new(paths);
-        let bounds = self.param_bounds.borrow().clone();
-        let names = self.param_names.borrow().clone();
-        self.facts_mut().declared_params = (bounds, names);
+        self.facts_mut().declared_bounds = self.param_bounds.take();
+        self.facts_mut().declared_names = self.param_names.take();
     }
 
     // -----------------------------------------------------------------------
@@ -450,8 +514,8 @@ impl<'a> Ctx<'a> {
 
     /// Classes, libraries, functions and variables annotated with `@JS` (outside the SDK).
     fn compute_js_interop(&mut self) {
-        let mut fn_index: HashMap<(u32, u32), FunctionElementId> = HashMap::new();
-        let mut ctor_index: HashMap<(u32, u32), FunctionElementId> = HashMap::new();
+        let mut fn_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
+        let mut ctor_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
         for (i, f) in self.program.functions.iter().enumerate() {
             match f.node {
                 dartforge_elements::model::FunctionRef::Function { unit, function } => {
@@ -463,7 +527,7 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         }
-        let mut var_index: HashMap<(u32, u32, usize), VariableId> = HashMap::new();
+        let mut var_index: HashMap<(u32, u32, usize), VariableId> = HashMap::default();
         for (i, v) in self.program.variables.iter().enumerate() {
             match v.node {
                 dartforge_elements::model::VariableRef::TopLevel { unit, decl, index } => {
@@ -479,10 +543,10 @@ impl<'a> Ctx<'a> {
                 _ => {}
             }
         }
-        let mut js_classes = HashMap::new();
-        let mut js_libs = HashMap::new();
-        let mut fn_js = HashMap::new();
-        let mut var_js = HashMap::new();
+        let mut js_classes = HashMap::default();
+        let mut js_libs = HashMap::default();
+        let mut fn_js = HashMap::default();
+        let mut var_js = HashMap::default();
         for (li, lib) in self.program.libraries.iter().enumerate() {
             // In the SDK, only the `@JS('…')` names of the unpatched `external`
             // extension members of `dart:js_interop` (`callAsFunction`, which
@@ -662,7 +726,7 @@ impl<'a> Ctx<'a> {
     /// in `dart:html` there are 614 members, and the rule applies to any
     /// `@Native` class.
     fn compute_js_names(&mut self) {
-        let mut map: HashMap<u32, String> = HashMap::new();
+        let mut map: HashMap<u32, String> = HashMap::default();
         let classes: Vec<ClassId> = self.ext_set.iter().copied().collect();
         for c in classes {
             let class = self.program.class(c);
@@ -676,8 +740,8 @@ impl<'a> Ctx<'a> {
             };
             // JS name per AST function (methods, getters, setters) and per
             // field declaration (the implicit accessors inherit the name).
-            let mut by_function: HashMap<u32, String> = HashMap::new();
-            let mut by_field: HashMap<u32, String> = HashMap::new();
+            let mut by_function: HashMap<u32, String> = HashMap::default();
+            let mut by_field: HashMap<u32, String> = HashMap::default();
             for &mid in members {
                 let mem = unit.ast.member(mid);
                 let Some(js_name) = mem
@@ -734,7 +798,7 @@ impl<'a> Ctx<'a> {
         let rep = self.program.class(class).representation?;
         let v = &self.outline.variables[rep.0 as usize];
         let t = v.declared_type.or(v.inferred)?;
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         for (p, a) in self
             .class_params
             .get(class.0 as usize)?
@@ -761,7 +825,8 @@ impl<'a> Ctx<'a> {
     pub fn late_name<'n>(&self, name: &'n str) -> &'n str {
         if self.production()
             && self.filter.is_some_and(|f| f.omit_late_names())
-            && std::env::var("DARTFORGE_JSPROD_LATE_NAMES").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_NAMES")
+                .is_none_or(|v| v != "0")
         {
             ""
         } else {
@@ -778,7 +843,7 @@ impl<'a> Ctx<'a> {
     /// with that method runs it, as `dart.dsend` does.
     pub fn unanswered_selector(&self, name: &str) -> bool {
         let (names, nsm) = self.member_names.get_or_init(|| {
-            let mut names = HashSet::new();
+            let mut names = HashSet::default();
             let mut nsm = false;
             let object = self.object;
             for c in &self.program.classes {
@@ -842,7 +907,7 @@ impl<'a> Ctx<'a> {
     /// disable the optimization for the rest of the program.
     pub(crate) fn has_live_super_to_string(&self) -> bool {
         use dartforge_elements::model::{FunctionRef, VariableRef};
-        *self.live_super_to_string.get_or_init(|| {
+        *self.emission.live_super_to_string.get_or_init(|| {
             let candidates: Vec<Vec<dartforge_diagnostics::Span>> = self
                 .program
                 .units
@@ -1190,7 +1255,7 @@ impl<'a> Ctx<'a> {
         }
         // 2. Module graph.
         let mut keys: Vec<String> = Vec::new();
-        let mut index_of: HashMap<String, usize> = HashMap::new();
+        let mut index_of: HashMap<String, usize> = HashMap::default();
         for k in key_of.iter().flatten() {
             if !index_of.contains_key(k) {
                 index_of.insert(k.clone(), keys.len());
@@ -1376,8 +1441,8 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let mut ext_set = HashSet::new();
-        let mut native_set = HashSet::new();
+        let mut ext_set = HashSet::default();
+        let mut native_set = HashSet::default();
         let mut queue: Vec<ClassId> = Vec::new();
         for c in natives {
             native_set.insert(c);
@@ -1430,7 +1495,7 @@ impl<'a> Ctx<'a> {
         let data = self.table.param(pid);
         let bound = self.ty_of(data.bound);
         let name = self.interner.resolve(data.name).to_string();
-        self.param_bounds.borrow_mut().insert(pid.0, bound.clone());
+        self.set_bound(pid.0, bound.clone());
         self.param_names.borrow_mut().insert(pid.0, name.clone());
         TyParam {
             id: pid.0,
@@ -1505,11 +1570,13 @@ impl<'a> Ctx<'a> {
             Type::TypeParameter { param, nullable } => {
                 let data = self.table.param(*param);
                 let name = self.interner.resolve(data.name).to_string();
-                if !self.param_bounds.borrow().contains_key(&param.0) {
+                if !self.param_bounds.borrow().contains_key(&param.0)
+                    && !self.facts.declared_bounds.contains_key(&param.0)
+                {
                     // Register the bound (avoiding infinite recursion on F-bounds).
-                    self.param_bounds.borrow_mut().insert(param.0, Ty::Dynamic);
+                    self.set_bound(param.0, Ty::Dynamic);
                     let b = self.ty_of(data.bound);
-                    self.param_bounds.borrow_mut().insert(param.0, b);
+                    self.set_bound(param.0, b);
                     self.param_names.borrow_mut().insert(param.0, name.clone());
                 }
                 Ty::Param {
@@ -1556,7 +1623,7 @@ impl<'a> Ctx<'a> {
                 if let Some(rep) = class.representation {
                     let v = &self.outline.variables[rep.0 as usize];
                     if let Some(t) = v.declared_type.or(v.inferred) {
-                        let mut map = HashMap::new();
+                        let mut map = HashMap::default();
                         // During `compute_hierarchy` the table does not exist
                         // yet: a supertype may mention an extension type, so the
                         // parameters come from the outline in that case.
@@ -1584,7 +1651,7 @@ impl<'a> Ctx<'a> {
         let mut n = self.next_param_id.borrow_mut();
         let id = *n;
         *n += 1;
-        self.param_bounds.borrow_mut().insert(id, bound.clone());
+        self.set_bound(id, bound.clone());
         self.param_names.borrow_mut().insert(id, name.to_string());
         TyParam {
             id,
@@ -1593,10 +1660,21 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Registers the bound of a type parameter, in this context only.
+    pub fn set_bound(&self, id: u32, bound: Ty) {
+        self.param_bounds.borrow_mut().insert(id, bound);
+    }
+
+    /// Is `name` the source name of the type parameter `id`?
+    pub fn is_param_named(&self, id: u32, name: &str) -> bool {
+        (self.param_names.borrow().get(&id))
+            .or_else(|| self.facts.declared_names.get(&id))
+            .is_some_and(|n| n == name)
+    }
+
     pub fn bound_of(&self, id: u32) -> Ty {
-        self.param_bounds
-            .borrow()
-            .get(&id)
+        (self.param_bounds.borrow().get(&id))
+            .or_else(|| self.facts.declared_bounds.get(&id))
             .cloned()
             .unwrap_or(Ty::Dynamic)
     }
@@ -1748,7 +1826,7 @@ impl<'a> Ctx<'a> {
             return vec![];
         };
         let params = &self.class_params[class.0 as usize];
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         for (p, a) in params.iter().zip(args.iter()) {
             map.insert(p.id, a.clone());
         }
@@ -1796,7 +1874,7 @@ impl<'a> Ctx<'a> {
         if params.is_empty() {
             return Some(g);
         }
-        let mut map = HashMap::new();
+        let mut map = HashMap::default();
         for (p, a) in params.iter().zip(args.iter()) {
             map.insert(p.id, a.clone());
         }
@@ -1821,7 +1899,7 @@ impl<'a> Ctx<'a> {
                 .collect(),
             nullable: false,
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut queue = vec![own];
         while let Some(t) = queue.pop() {
             for s in self.direct_supers(&t) {
@@ -1845,7 +1923,7 @@ impl<'a> Ctx<'a> {
         if c == target {
             return true;
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(x) = queue.pop() {
             for s in &self.class_supers[x.0 as usize] {
@@ -1981,7 +2059,7 @@ impl<'a> Ctx<'a> {
                         return Some(Member {
                             class: *c,
                             kind: *kind,
-                            subst: HashMap::new(),
+                            subst: HashMap::default(),
                         });
                     }
                     Some(_) => {}
@@ -1997,7 +2075,7 @@ impl<'a> Ctx<'a> {
             Ty::Iface { .. } => ty.clone(),
             _ => initial,
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(start);
         while let Some(t) = queue.pop_front() {
@@ -2009,7 +2087,7 @@ impl<'a> Ctx<'a> {
             }
             if let Some(kind) = self.declared_member(*class, name, setter) {
                 let params = &self.class_params[class.0 as usize];
-                let mut subst = HashMap::new();
+                let mut subst = HashMap::default();
                 for (p, a) in params.iter().zip(args.iter()) {
                     subst.insert(p.id, a.clone());
                 }
@@ -2035,7 +2113,7 @@ impl<'a> Ctx<'a> {
                     return Some(Member {
                         class: o,
                         kind,
-                        subst: HashMap::new(),
+                        subst: HashMap::default(),
                     });
                 }
             }
@@ -2135,10 +2213,10 @@ impl<'a> Ctx<'a> {
         !self
             .implemented
             .get_or_init(|| {
-                let mut out = HashSet::new();
+                let mut out = HashSet::default();
                 for i in 0..self.program.classes.len() as u32 {
                     let d = ClassId(i);
-                    let mut chain = HashSet::new();
+                    let mut chain = HashSet::default();
                     let mut k = Some(d);
                     while let Some(x) = k {
                         if !chain.insert(x) {
@@ -2146,7 +2224,7 @@ impl<'a> Ctx<'a> {
                         }
                         k = self.superclass_of(x);
                     }
-                    let mut seen = HashSet::new();
+                    let mut seen = HashSet::default();
                     let mut queue = vec![d];
                     while let Some(x) = queue.pop() {
                         for t in &self.class_supers[x.0 as usize] {
@@ -2185,7 +2263,7 @@ impl<'a> Ctx<'a> {
     pub fn in_native_chain(&self, c: ClassId) -> bool {
         self.native_chain
             .get_or_init(|| {
-                let mut out = HashSet::new();
+                let mut out = HashSet::default();
                 for &n in &self.native_set {
                     let mut k = Some(n);
                     while let Some(x) = k {
@@ -2272,7 +2350,8 @@ impl<'a> Ctx<'a> {
         }
         if self.production()
             && self.class_params[c.0 as usize].is_empty()
-            && std::env::var("DARTFORGE_JSPROD_CLOSED_TI").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CLOSED_TI")
+                .is_none_or(|v| v != "0")
         {
             return false;
         }
@@ -2359,7 +2438,7 @@ impl<'a> Ctx<'a> {
 
     /// Concrete (non-abstract) member in the chain of superclasses and mixins.
     pub fn has_concrete_member(&self, c: ClassId, name: &str, setter: bool) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
             if !seen.insert(k) {
@@ -2469,17 +2548,49 @@ impl<'a> Ctx<'a> {
             }
         }
         let mut out = Vec::new();
-        visit(self, c, &mut HashSet::new(), &mut out);
+        visit(self, c, &mut HashSet::default(), &mut out);
         out
     }
 
     /// Abstract members (name, kind) reachable through the supertypes that
     /// have no concrete implementation, in the order in which the CFE creates
     /// the `noSuchMethod` forwarders (`Self::cfe_member_order`; a getter
-    /// before the setter of the same name).
-    pub fn unimplemented_abstract(&self, c: ClassId) -> Vec<(String, MemberKind)> {
+    /// before the setter of the same name). It depends only on the declarations,
+    /// so the rounds of the production profile compute it once.
+    pub fn unimplemented_abstract(&self, c: ClassId) -> &[(String, MemberKind)] {
+        let classes = self.unimplemented.get_or_init(|| {
+            (0..self.program.classes.len())
+                .map(|_| std::sync::OnceLock::new())
+                .collect()
+        });
+        classes[c.0 as usize].get_or_init(|| self.find_unimplemented_abstract(c).into())
+    }
+
+    /// The classes of `library` that declare the private instance member `name`.
+    pub fn private_declarers(&self, library: LibraryId, name: SymbolId) -> &[ClassId] {
+        self.private_declarers
+            .get_or_init(|| {
+                let mut declarers: HashMap<(LibraryId, SymbolId), Vec<ClassId>> =
+                    HashMap::default();
+                for (i, class) in self.program.classes.iter().enumerate() {
+                    for &member in class.instance_members.keys() {
+                        if self.interner.resolve(member).starts_with('_') {
+                            declarers
+                                .entry((class.library, member))
+                                .or_default()
+                                .push(ClassId(i as u32));
+                        }
+                    }
+                }
+                declarers
+            })
+            .get(&(library, name))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    fn find_unimplemented_abstract(&self, c: ClassId) -> Vec<(String, MemberKind)> {
         let mut out: Vec<(String, MemberKind)> = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
             if !seen.insert(k) || Some(k) == self.object {
@@ -2556,7 +2667,7 @@ impl<'a> Ctx<'a> {
     pub fn single_method_type(&self, name: dartforge_intern::SymbolId) -> Option<Ty> {
         let mut memo = self.single_method_types.borrow_mut();
         let map = memo.get_or_insert_with(|| {
-            let mut map: HashMap<dartforge_intern::SymbolId, Option<Ty>> = HashMap::new();
+            let mut map: HashMap<dartforge_intern::SymbolId, Option<Ty>> = HashMap::default();
             for (i, f) in self.program.functions.iter().enumerate() {
                 if f.class.is_none() || f.static_ || f.extension.is_some() {
                     continue;
@@ -2610,7 +2721,7 @@ impl<'a> Ctx<'a> {
     /// them, except the `in` and `inout` ones of the variance experiment (a
     /// parameter typed with those is not checked, and its tear-off keeps the
     /// declared type, as in DDC).
-    pub fn covariant_param_ids(&self, c: ClassId) -> std::collections::HashSet<u32> {
+    pub fn covariant_param_ids(&self, c: ClassId) -> rustc_hash::FxHashSet<u32> {
         let variances: Vec<dartforge_types::table::Variance> = self
             .outline
             .classes
@@ -2695,7 +2806,7 @@ impl<'a> Ctx<'a> {
             _ => false,
         };
         let ids: Vec<u32> = params.iter().map(|(id, _)| *id).collect();
-        let mut done: HashMap<u32, Ty> = HashMap::new();
+        let mut done: HashMap<u32, Ty> = HashMap::default();
         for (id, b) in params {
             if top(b) {
                 done.insert(*id, Ty::Dynamic);
@@ -3146,7 +3257,8 @@ impl<'a> Ctx<'a> {
         }
         if self.sdk.is_some()
             && self.short_recipe
-            && std::env::var("DARTFORGE_JSPROD_SHORT_TYPE_VARIABLES").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_SHORT_TYPE_VARIABLES")
+                .is_none_or(|v| v != "0")
         {
             return format!("{}.{name}", self.class_recipe(c));
         }
@@ -3165,10 +3277,10 @@ impl<'a> Ctx<'a> {
     /// (its `_positionalTypeVariable` must exist in `dart:_rti`).
     /// `DARTFORGE_JSPROD_POSITIONAL_TYPE_VARIABLES=0` keeps the names.
     pub fn positional_type_variables(&self) -> bool {
-        *self.positional_type_variables.get_or_init(|| {
+        *self.emission.positional_type_variables.get_or_init(|| {
             self.sdk.is_some()
-                && std::env::var("DARTFORGE_JSPROD_POSITIONAL_TYPE_VARIABLES")
-                    .map_or(true, |v| v != "0")
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_POSITIONAL_TYPE_VARIABLES")
+                    .is_none_or(|v| v != "0")
                 && self.program.libraries.iter().any(|l| {
                     l.uri == "dart:_rti"
                         && self
@@ -3186,6 +3298,7 @@ impl<'a> Ctx<'a> {
                 return format!("|{}", ids[c.0 as usize]);
             }
             let ids = self
+                .emission
                 .recipe_ids
                 .get_or_init(|| crate::recipe_ids(self.program, self.interner));
             return format!("|{}", ids[c.0 as usize]);
@@ -3247,7 +3360,7 @@ impl<'a> Ctx<'a> {
             .borrow_mut()
             .entry(unit.0)
             .or_insert_with(|| {
-                let mut v = HashSet::new();
+                let mut v = HashSet::default();
                 for x in &self.program.unit(unit).ast.exprs {
                     match &x.kind {
                         ast::ExprKind::Assign { op, target, .. }
@@ -3344,7 +3457,7 @@ fn compute_libs(program: &Program) -> Vec<LibInfo> {
             }
         })
     });
-    let mut used: HashSet<String> = HashSet::new();
+    let mut used: HashSet<String> = HashSet::default();
     let mut infos = Vec::with_capacity(program.libraries.len());
     for lib in &program.libraries {
         let uri = &lib.uri;

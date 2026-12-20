@@ -12,8 +12,9 @@ use dartforge_elements::model::{
     VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, FunctionBody, MemberKind};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Per-module state: library uses, `dartx` symbols and private names.
 pub struct ModState {
@@ -172,17 +173,17 @@ pub struct Fragment {
 }
 
 impl Fragment {
-    fn new(text: String, m: &ModState) -> Fragment {
+    fn new(text: String, m: ModState) -> Fragment {
         Fragment {
             text,
-            sdk_used: m.sdk_used.borrow().clone(),
-            user_imports: m.user_imports.borrow().clone(),
-            dartx_used: m.dartx_used.borrow().clone(),
-            private_syms: m.private_syms.borrow().clone(),
-            noted_classes: m.noted_classes.borrow().clone(),
-            const_record_libraries: m.const_record_libraries.borrow().clone(),
-            const_slots: m.const_slots.borrow().clone(),
-            typed_read_guard_libraries: m.typed_read_guard_libraries.borrow().clone(),
+            sdk_used: m.sdk_used.into_inner(),
+            user_imports: m.user_imports.into_inner(),
+            dartx_used: m.dartx_used.into_inner(),
+            private_syms: m.private_syms.into_inner(),
+            noted_classes: m.noted_classes.into_inner(),
+            const_record_libraries: m.const_record_libraries.into_inner(),
+            const_slots: m.const_slots.into_inner(),
+            typed_read_guard_libraries: m.typed_read_guard_libraries.into_inner(),
         }
     }
     fn apply_to(&self, m: &ModState) {
@@ -227,15 +228,30 @@ fn merge_counts(into: &RefCell<BTreeMap<String, u32>>, from: &BTreeMap<String, u
 pub enum FragmentKey {
     Class(u32),
     Rest(u32),
+    /// The top level of `dart:_runtime`, in the SDK module.
+    Runtime,
 }
 
-/// Cache of fragments across compilations, owned by the session.
+/// Cache of fragments across compilations, owned by the session: those of the
+/// modules with more than one library, where an edit of one leaves the others as
+/// they were. The only library of a module is emitted whole, or not at all.
 #[derive(Default)]
 pub struct FragmentCache {
     pub(crate) map: HashMap<FragmentKey, Fragment>,
+    /// [`FragmentCache::of_one_emission`].
+    one_emission: bool,
 }
 
 impl FragmentCache {
+    /// The fragments that other threads emitted for a single emission: each
+    /// one leaves the cache when its module takes it, and none is added.
+    pub(crate) fn of_one_emission(map: HashMap<FragmentKey, Fragment>) -> FragmentCache {
+        FragmentCache {
+            map,
+            one_emission: true,
+        }
+    }
+
     /// Discards the fragments of the given libraries (the ones that changed).
     ///
     /// The keys are ids of the program: the cache only holds for a program with
@@ -246,6 +262,7 @@ impl FragmentCache {
         self.map.retain(|k, _| match k {
             FragmentKey::Rest(l) => !target.contains(l),
             FragmentKey::Class(c) => !target.contains(&program.classes[*c as usize].library.0),
+            FragmentKey::Runtime => true,
         });
     }
     pub fn clear(&mut self) {
@@ -393,6 +410,143 @@ pub fn emit_filtered(ctx: &Ctx, only: Option<&HashSet<u32>>) -> Result<Emitted, 
     emit_with_cache(ctx, only, None)
 }
 
+/// The libraries of one module.
+struct Group {
+    /// The first of them in the program's order.
+    representative: LibraryId,
+    libraries: Vec<LibraryId>,
+}
+
+/// The modules of the program, in the order of their first library.
+fn groups(ctx: &Ctx) -> Vec<Group> {
+    let mut done: HashSet<u32> = HashSet::default();
+    let mut out = Vec::new();
+    for (i, lib) in ctx.program.libraries.iter().enumerate() {
+        let lid = LibraryId(i as u32);
+        if ctx.libs[i].is_sdk || lib.units.is_empty() || done.contains(&lid.0) {
+            continue;
+        }
+        let libraries: Vec<LibraryId> =
+            ctx.groups.get(&lid.0).cloned().unwrap_or_else(|| vec![lid]);
+        done.extend(libraries.iter().map(|g| g.0));
+        out.push(Group {
+            representative: lid,
+            libraries,
+        });
+    }
+    out
+}
+
+fn group_is_emitted(group: &[LibraryId], only: Option<&HashSet<u32>>) -> bool {
+    only.is_none_or(|s| group.iter().any(|g| s.contains(&g.0)))
+}
+
+/// Emits, on up to `jobs` threads, the fragments of the modules that
+/// [`emit_with_cache`] (with the same `only`) and
+/// [`crate::own_sdk::emit_sdk_module`] put together. `with_filter` gives each
+/// thread a filter that answers like the one of `ctx`.
+///
+/// The text of a fragment depends only on the program and the filter, and the
+/// modules take the fragments by key: the result is the one of a single thread.
+/// The language errors go to [`Ctx::errors`] in the order of the fragments.
+pub(crate) fn emit_fragments(
+    ctx: &Ctx,
+    only: Option<&HashSet<u32>>,
+    jobs: usize,
+    with_filter: &crate::FilterSource<'_>,
+) -> FragmentCache {
+    let mut owners: Vec<Vec<LibraryId>> = Vec::new();
+    let mut items: Vec<(usize, FragmentKey)> = Vec::new();
+    for group in groups(ctx) {
+        let group = group.libraries;
+        if !group_is_emitted(&group, only) {
+            continue;
+        }
+        let owner = owners.len();
+        let classes = group_classes(ctx, &group);
+        items.extend(classes.iter().map(|c| (owner, FragmentKey::Class(c.0))));
+        items.extend(group.iter().map(|g| (owner, FragmentKey::Rest(g.0))));
+        owners.push(group);
+    }
+    let (sdk, keys) = crate::own_sdk::sdk_fragments(ctx);
+    items.extend(keys.into_iter().map(|k| (owners.len(), k)));
+    owners.push(sdk);
+    // Neighbours stay together, as they share most of the memos, but no
+    // thread ends up alone with a long tail.
+    let batch = (items.len() / (jobs * 24)).clamp(1, 32);
+    let seed = ctx.seed();
+    let fragments = dartforge_elements::parallel::run(jobs, items.len(), batch, |queue, out| {
+        with_filter(&mut |filter| {
+            let ctx = seed.context(filter);
+            while let Some(range) = queue.take() {
+                for i in range {
+                    let (owner, key) = items[i];
+                    let mut m = ModState::new(owners[owner][0]);
+                    m.group = owners[owner].clone();
+                    let fragment = emit_fragment(&ctx, m, key);
+                    out.push((i, (fragment, std::mem::take(&mut *ctx.errors.borrow_mut()))));
+                }
+            }
+        });
+    });
+    let mut errors = ctx.errors.borrow_mut();
+    let map = (items.iter().zip(fragments))
+        .map(|((_, key), (fragment, found))| {
+            errors.extend(found);
+            (*key, fragment)
+        })
+        .collect();
+    FragmentCache::of_one_emission(map)
+}
+
+/// Emits one fragment; `m` is the empty state of its module.
+fn emit_fragment(ctx: &Ctx, m: ModState, key: FragmentKey) -> Fragment {
+    let mut w = Writer::default();
+    match key {
+        FragmentKey::Class(c) => {
+            m.note_class(ClassId(c));
+            emit_class(ctx, &m, ClassId(c), &mut w);
+        }
+        FragmentKey::Rest(l) => emit_library_rest(ctx, &m, LibraryId(l), &mut w),
+        FragmentKey::Runtime => crate::own_sdk::emit_runtime(ctx, &m, &mut w),
+    }
+    Fragment::new(w.out, m)
+}
+
+/// Appends a fragment to the module of `m`: the one of `cache`, or a new one,
+/// kept there for the next compilation. Whether it was reused.
+pub(crate) fn push_fragment(
+    ctx: &Ctx,
+    m: &ModState,
+    key: FragmentKey,
+    cache: Option<&RefCell<FragmentCache>>,
+    body: &mut Writer,
+) -> bool {
+    if let Some(cache) = cache {
+        let mut cache = cache.borrow_mut();
+        if cache.one_emission {
+            if let Some(f) = cache.map.remove(&key) {
+                f.apply_to(m);
+                body.push_raw(&f.text);
+                return true;
+            }
+        } else if let Some(f) = cache.map.get(&key) {
+            f.apply_to(m);
+            body.push_raw(&f.text);
+            return true;
+        }
+    }
+    let fragment = emit_fragment(ctx, m.derived(), key);
+    fragment.apply_to(m);
+    body.push_raw(&fragment.text);
+    if let Some(cache) = cache
+        && !cache.borrow().one_emission
+    {
+        cache.borrow_mut().map.insert(key, fragment);
+    }
+    false
+}
+
 /// Like [`emit_filtered`], reusing the already emitted fragments.
 pub fn emit_with_cache(
     ctx: &Ctx,
@@ -401,7 +555,7 @@ pub fn emit_with_cache(
 ) -> Result<Emitted, Vec<Diagnostic>> {
     // Pruned text never goes into the fragment cache of `dartforge serve`.
     debug_assert!(
-        ctx.filter.is_none() || cache.is_none(),
+        ctx.filter.is_none() || cache.is_none_or(|c| c.borrow().one_emission),
         "production filter with a fragment cache"
     );
     let mut modules = Vec::new();
@@ -412,19 +566,10 @@ pub fn emit_with_cache(
     // The library of the `main` the entry library exports: its own, or one it
     // re-exports (`export 'other.dart';`), as the VM finds it.
     let main_library = entry_main_library(ctx.program, ctx.interner).or(ctx.program.entry);
-    let mut done: HashSet<u32> = HashSet::new();
-    for (i, lib) in ctx.program.libraries.iter().enumerate() {
-        let lid = LibraryId(i as u32);
-        let info = &ctx.libs[i];
-        if info.is_sdk || lib.units.is_empty() || done.contains(&lid.0) {
-            continue;
-        }
-        let group: Vec<LibraryId> = ctx.groups.get(&lid.0).cloned().unwrap_or_else(|| vec![lid]);
-        for g in &group {
-            done.insert(g.0);
-        }
-        let emit_this = only.is_none_or(|s| group.iter().any(|g| s.contains(&g.0)));
-        if emit_this {
+    for group in groups(ctx) {
+        let info = &ctx.libs[group.representative.0 as usize];
+        let group = group.libraries;
+        if group_is_emitted(&group, only) {
             let text = emit_group(ctx, &group, cache);
             modules.push((info.module_path.clone(), text));
         }
@@ -550,7 +695,7 @@ fn main_arguments(ctx: &Ctx, lib: LibraryId) -> String {
 pub(crate) fn order_classes(ctx: &Ctx, classes: &[ClassId]) -> Vec<ClassId> {
     let set: HashSet<ClassId> = classes.iter().copied().collect();
     let mut out = Vec::new();
-    let mut done: HashSet<ClassId> = HashSet::new();
+    let mut done: HashSet<ClassId> = HashSet::default();
     fn visit(
         ctx: &Ctx,
         c: ClassId,
@@ -581,14 +726,8 @@ pub(crate) fn order_classes(ctx: &Ctx, classes: &[ClassId]) -> Vec<ClassId> {
     out
 }
 
-fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCache>>) -> String {
-    let lib = group[0];
-    let mut m = ModState::new(lib);
-    m.group = group.to_vec();
-    let info = &ctx.libs[lib.0 as usize];
-    let mut body = Writer::default();
-
-    // Classes of all libraries in the group, ordered by hierarchy.
+/// The classes of a module's libraries, in declaration order.
+fn group_classes(ctx: &Ctx, group: &[LibraryId]) -> Vec<ClassId> {
     let index = ctx.program.index();
     let mut classes: Vec<ClassId> = (group.iter())
         .flat_map(|l| index.library_classes[l.0 as usize].iter().copied())
@@ -597,10 +736,23 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
         })
         .collect();
     classes.sort_unstable_by_key(|c| c.0);
+    classes
+}
+
+fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCache>>) -> String {
+    let cache = cache.filter(|c| group.len() > 1 || c.borrow().one_emission);
+    let lib = group[0];
+    let mut m = ModState::new(lib);
+    m.group = group.to_vec();
+    let info = &ctx.libs[lib.0 as usize];
+    let mut body = Writer::default();
+
+    // Classes of all libraries in the group, ordered by hierarchy.
+    let classes = group_classes(ctx, group);
     // `DARTFORGE_MODULE_TIMES=1` prints the cost per module (ordering, classes, rest,
     // rules) and how many fragments came from the cache — that is how we found
     // that an edit re-emitted 1,343 classes of a module with 345 libraries.
-    let cron = std::env::var("DARTFORGE_MODULE_TIMES").is_ok();
+    let cron = dartforge_elements::env_switch!("DARTFORGE_MODULE_TIMES").is_some();
     let t0 = std::time::Instant::now();
     let ordered = order_classes(ctx, &classes);
     let t_ord = t0.elapsed();
@@ -612,51 +764,24 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
     // reusing the text of an untouched class yields the same module.
     for c in ordered {
         m.note_class(c);
-        if let Some(cache) = cache {
-            if let Some(f) = cache.borrow().map.get(&FragmentKey::Class(c.0)) {
-                f.apply_to(&m);
-                body.push_raw(&f.text);
-                reused += 1;
-                continue;
-            }
-        }
-        let mf = m.derived();
-        let mut w = Writer::default();
-        mf.note_class(c);
-        emit_class(ctx, &mf, c, &mut w);
-        let text = w.out;
-        m.merge(&mf);
-        body.push_raw(&text);
-        if let Some(cache) = cache {
-            cache
-                .borrow_mut()
-                .map
-                .insert(FragmentKey::Class(c.0), Fragment::new(text, &mf));
-        }
+        reused += usize::from(push_fragment(
+            ctx,
+            &m,
+            FragmentKey::Class(c.0),
+            cache,
+            &mut body,
+        ));
     }
     let t_cls = t1.elapsed();
     let t2 = std::time::Instant::now();
     for &glib in group {
-        if let Some(cache) = cache {
-            if let Some(f) = cache.borrow().map.get(&FragmentKey::Rest(glib.0)) {
-                f.apply_to(&m);
-                body.push_raw(&f.text);
-                reused += 1;
-                continue;
-            }
-        }
-        let mf = m.derived();
-        let mut w = Writer::default();
-        emit_library_rest(ctx, &mf, glib, &mut w);
-        let text = w.out;
-        m.merge(&mf);
-        body.push_raw(&text);
-        if let Some(cache) = cache {
-            cache
-                .borrow_mut()
-                .map
-                .insert(FragmentKey::Rest(glib.0), Fragment::new(text, &mf));
-        }
+        reused += usize::from(push_fragment(
+            ctx,
+            &m,
+            FragmentKey::Rest(glib.0),
+            cache,
+            &mut body,
+        ));
     }
     let t_rest = t2.elapsed();
 
@@ -760,7 +885,8 @@ pub(crate) fn emit_const_caches(
     out: &mut String,
 ) {
     let prune = ctx.production()
-        && std::env::var("DARTFORGE_JSPROD_CONST_CACHES").map_or(true, |v| v != "0");
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CONST_CACHES")
+            .is_none_or(|v| v != "0");
     let slots = m.const_slots.borrow();
     if !slots.is_empty() {
         let names: Vec<&str> = slots.keys().map(String::as_str).collect();
@@ -915,7 +1041,7 @@ pub(crate) fn emit_rules_with(ctx: &Ctx, m: &ModState, sdk: bool) -> String {
     let mut entries: Vec<String> = Vec::new();
     let mut variances: Vec<String> = Vec::new();
     let noted: Vec<u32> = m.noted_classes.borrow().iter().copied().collect();
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut queue: Vec<ClassId> = noted.into_iter().map(ClassId).collect();
     // Interop types (`liveInterfaceTypeRules`): each one forwards to
     // `LegacyJavaScriptObject`, which receives them as supertypes.
@@ -985,7 +1111,7 @@ pub(crate) fn emit_rules_with(ctx: &Ctx, m: &ModState, sdk: bool) -> String {
         }
         // Transitive supertypes.
         let this_ty = ctx.this_ty(c);
-        let mut sseen: HashSet<u32> = HashSet::new();
+        let mut sseen: HashSet<u32> = HashSet::default();
         let mut squeue: Vec<Ty> = ctx.direct_supers(&this_ty);
         let mut supers: Vec<Ty> = Vec::new();
         while let Some(s) = squeue.pop() {
@@ -1936,7 +2062,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let native_names = if ctx.sdk.is_some() {
         native_member_names(ctx, c)
     } else {
-        HashSet::new()
+        HashSet::default()
     };
     let mut fields: Vec<FieldInfo> = Vec::new();
     for &vid in &class.fields {
@@ -2028,7 +2154,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // and has no `defineExtensionMethods` (`property_model.dart:283`).
     let native_class = crate::own_sdk::is_native_class(ctx, c);
     let natives = if native_class {
-        HashSet::new()
+        HashSet::default()
     } else {
         native_member_names(ctx, c)
     };
@@ -2071,7 +2197,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // written when a superclass or a mixin declares that setter
             // (`DARTFORGE_JSPROD_FINAL_SETTERS=0` writes it always).
             let forward_setter = !ctx.production()
-                || std::env::var("DARTFORGE_JSPROD_FINAL_SETTERS").is_ok_and(|v| v == "0")
+                || dartforge_elements::env_switch!("DARTFORGE_JSPROD_FINAL_SETTERS")
+                    .is_some_and(|v| v == "0")
                 || class
                     .supertype_class
                     .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), &f.name, true))
@@ -2477,7 +2604,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         m.use_sdk("_internal");
         m.use_sdk("core");
         let mut se = FnEmitter::new(ctx, m, unit, Some(c), false);
-        for (name, mk) in ctx.unimplemented_abstract(c) {
+        for (name, mk) in ctx.unimplemented_abstract(c).iter().cloned() {
             // A private member forwards only within its own library; one of
             // another library is not accessible here.
             let declaring = match mk {
@@ -2875,8 +3002,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // native interface itself. Its concrete application must also expose the
     // symbol used by that interface, overriding any inherited older alias.
     // Keep fields out: a plain instance field has no prototype descriptor.
-    let mut inherited_native_aliases = HashSet::new();
-    let mut inherited_native_method_signatures = HashSet::new();
+    let mut inherited_native_aliases = HashSet::default();
+    let mut inherited_native_method_signatures = HashSet::default();
     if !native_class && !is_mixin && !class.modifiers.abstract_ {
         let mut names: Vec<_> = natives.iter().collect();
         names.sort();
@@ -3052,7 +3179,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // `rewrite_late_fields`). `DARTFORGE_JSPROD_LATE_STRING=0` keeps the
     // objects.
     let as_strings = ctx.production()
-        && std::env::var("DARTFORGE_JSPROD_LATE_STRING").map_or(true, |v| v != "0")
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_STRING").is_none_or(|v| v != "0")
         && late_fields.iter().all(|(k, n, _)| {
             ctx.late_name(n).is_empty()
                 && k.strip_prefix('"')
@@ -3237,7 +3364,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if generic {
             body.line("this.$ti = this.$ti || _ti || dart.getReifiedType(this);");
         }
-        emit_field_inits(ctx, m, c, &fields, &HashSet::new(), &mut body);
+        emit_field_inits(ctx, m, c, &fields, &HashSet::default(), &mut body);
         if is_enum {
             let base = mixin_base_ref(ctx, c, "core._Enum");
             crate::emit_line!(body, "{base}.new.call(this, t$index, t$name);");
@@ -3308,7 +3435,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             indent: 1,
             ..Writer::default()
         };
-        emit_field_inits(ctx, m, c, &fields, &HashSet::new(), &mut body);
+        emit_field_inits(ctx, m, c, &fields, &HashSet::default(), &mut body);
         crate::emit_line!(w, "({cref}[dart.mixinNew] = function() {{");
         w.push_raw(&body.out);
         crate::emit_line!(w, "}}).prototype = {cref}.prototype;");
@@ -3316,7 +3443,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
 
     // rti resources: the class itself and the implemented interfaces (transitively).
     let mut recipes: Vec<String> = vec![ctx.class_recipe(c)];
-    let mut iseen: HashSet<u32> = HashSet::new();
+    let mut iseen: HashSet<u32> = HashSet::default();
     let mut iqueue: Vec<ClassId> = ctx.interfaces_of(c);
     if is_mixin {
         iqueue.extend(class.on_classes.iter().copied());
@@ -3410,7 +3537,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // dynamic dispatch or a tear-off of its name
     // (`DARTFORGE_JSPROD_ALIAS_SIGNATURES=0` keeps them all).
     let keep_aliases = !ctx.production()
-        || std::env::var("DARTFORGE_JSPROD_ALIAS_SIGNATURES").is_ok_and(|v| v == "0");
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ALIAS_SIGNATURES")
+            .is_some_and(|v| v == "0");
     let alias_method = |n: &str| keep_aliases && inherited_native_method_signatures.contains(n);
     let alias_accessor = |n: &str| keep_aliases && inherited_native_aliases.contains(n);
     method_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_method(n));
@@ -4002,7 +4130,7 @@ fn fix_equals_param(text: &str) -> String {
 /// instance members (which `c` cannot implement).
 fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
     let library = ctx.program.class(c).library;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
         .filter_map(|s| s.class())
@@ -4041,20 +4169,18 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
 }
 
 /// Whether another class of `c`'s library that has `c` as a supertype
-/// declares an instance member `name` (a private member is only overridden in
-/// its own library).
+/// declares an instance member `name`, which is private (a private member is
+/// only overridden in its own library).
 fn overridden_in_library(ctx: &Ctx, c: ClassId, name: &str) -> bool {
     let keys: Vec<_> = [ctx.sym(name), ctx.sym(&format!("{name}_="))]
         .into_iter()
         .flatten()
         .collect();
     let library = ctx.program.class(c).library;
-    ctx.program.classes.iter().enumerate().any(|(i, k)| {
-        let k_id = ClassId(i as u32);
-        k_id != c
-            && k.library == library
-            && keys.iter().any(|s| k.instance_members.contains_key(s))
-            && ctx.as_super(&ctx.this_ty(k_id), c).is_some()
+    keys.iter().any(|&key| {
+        ctx.private_declarers(library, key)
+            .iter()
+            .any(|&k| k != c && ctx.as_super(&ctx.this_ty(k), c).is_some())
     })
 }
 
@@ -4064,7 +4190,7 @@ fn overrides_supertype_member(ctx: &Ctx, c: ClassId, name: &str) -> bool {
         .into_iter()
         .flatten()
         .collect();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
         .filter_map(|s| s.class())
@@ -4122,8 +4248,8 @@ fn sig_key(name: &str, e: &FnEmitter, c: ClassId) -> String {
 
 /// Public instance member names of supertypes that are native interfaces.
 fn native_member_names(ctx: &Ctx, c: ClassId) -> HashSet<String> {
-    let mut names = HashSet::new();
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut names = HashSet::default();
+    let mut seen: HashSet<u32> = HashSet::default();
     let mut queue = vec![c];
     if let Some(o) = ctx.object {
         queue.push(o);
@@ -4560,7 +4686,8 @@ fn trivial_constructor(ctx: &Ctx, s: ClassId, sym: Option<dartforge_intern::Symb
             }
     }
     ctx.production()
-        && std::env::var("DARTFORGE_JSPROD_EMPTY_SUPER_CALLS").map_or(true, |v| v != "0")
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_EMPTY_SUPER_CALLS")
+            .is_none_or(|v| v != "0")
         && sym.or(ctx.empty_sym).is_some_and(|sym| go(ctx, s, sym, 0))
 }
 
@@ -4614,7 +4741,8 @@ fn nsm_member_type(ctx: &Ctx, c: ClassId, kind: crate::ctx::MemberKind) -> Ty {
 fn object_member_forwarders(ctx: &Ctx) -> bool {
     ctx.production()
         && ctx.sdk.is_some()
-        && std::env::var("DARTFORGE_JSPROD_TOSTRING_FORWARDER").map_or(true, |v| v != "0")
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_TOSTRING_FORWARDER")
+            .is_none_or(|v| v != "0")
         && !ctx.has_live_super_to_string()
 }
 
@@ -4736,7 +4864,7 @@ fn emit_constructor(
     // Field initializers run first (even when `this.x` or the list overwrite
     // them); fields without an initializer that will be assigned do not need the
     // initial `null`.
-    let mut skip: HashSet<String> = HashSet::new();
+    let mut skip: HashSet<String> = HashSet::default();
     for p in ctor.parameters.iter() {
         if p.this_ {
             if let Some(n) = p.name {
@@ -4765,7 +4893,8 @@ fn emit_constructor(
     // (`DARTFORGE_JSPROD_CONST_ORDER=0` keeps them).
     if ctor.const_
         && !(ctx.production()
-            && std::env::var("DARTFORGE_JSPROD_CONST_ORDER").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CONST_ORDER")
+                .is_none_or(|v| v != "0")
             && const_stores_in_order(ctx, fields, ctor, &skip))
     {
         skip.clear();
@@ -5136,7 +5265,7 @@ mod const_record_cache_tests {
         fragment_state.note_const_record(LibraryId(2));
         module.merge(&fragment_state);
         assert_eq!(*module.const_record_libraries.borrow(), BTreeSet::from([2]));
-        let fragment = Fragment::new("cached record body".into(), &fragment_state);
+        let fragment = Fragment::new("cached record body".into(), fragment_state);
         let fresh_module = module.derived();
         fragment.apply_to(&fresh_module);
         fragment.apply_to(&fresh_module);
@@ -5168,7 +5297,7 @@ mod typed_read_guard_cache_tests {
             *module.typed_read_guard_libraries.borrow(),
             BTreeSet::from([1])
         );
-        let fragment = Fragment::new("cached typed loop".into(), &state);
+        let fragment = Fragment::new("cached typed loop".into(), state);
         let reused = module.derived();
         fragment.apply_to(&reused);
         fragment.apply_to(&reused);

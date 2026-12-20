@@ -307,6 +307,18 @@ fn always_null_parameters() {
             let mut computation = dartforge_world::Computation::new(e, options);
             computation.seed(&roots);
             let m = computation.world();
+            // What a restart keeps does not show in the next world.
+            computation.restart(options);
+            computation.seed(&roots);
+            let again = computation.world();
+            for i in 0..a.program.functions.len() as u32 {
+                let f = dartforge_elements::model::FunctionElementId(i);
+                assert_eq!(again.is_live_function(f), m.is_live_function(f), "{f:?}");
+            }
+            for i in 0..a.program.classes.len() as u32 {
+                let c = dartforge_elements::model::ClassId(i);
+                assert_eq!(again.class_level(c), m.class_level(c), "{c:?}");
+            }
             let c = Case {
                 p: a.program,
                 i: a.interner,

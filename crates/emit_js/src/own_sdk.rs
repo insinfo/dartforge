@@ -17,14 +17,15 @@
 use crate::body::{FnEmitter, js_member_name};
 use crate::ctx::Ctx;
 use crate::js::{self, Js, P_ADD, P_PRIMARY, P_REL};
-use crate::module::ModState;
+use crate::module::{FragmentKey, ModState};
 use crate::ty::Ty;
 use dartforge_elements::model::{
     ClassId, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId, VariableId,
     VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind, StringPart};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeSet;
 
 type FieldVirtuality = (
     HashMap<ClassId, HashSet<dartforge_intern::SymbolId>>,
@@ -98,13 +99,13 @@ pub struct SdkMode {
     /// Member names declared by descendants of each class (through the chain of
     /// superclasses and mixins) and the classes used as mixins:
     /// [`non_virtual_field`], computed on the first query.
-    pub virtuality: std::cell::OnceCell<FieldVirtuality>,
+    pub virtuality: std::sync::OnceLock<FieldVirtuality>,
     /// Simple class names that repeat in the program ([`needs_library_uri`]).
-    pub repeated_names: std::cell::OnceCell<HashSet<dartforge_intern::SymbolId>>,
+    pub repeated_names: std::sync::OnceLock<HashSet<dartforge_intern::SymbolId>>,
     /// Complete SDK source certificate for confined fresh-list appends.
-    pub fresh_list_append_certified: std::cell::OnceCell<bool>,
+    pub fresh_list_append_certified: std::sync::OnceLock<bool>,
     /// Complete canonical Number modulo certificate, independent of emit order.
-    pub number_modulo_certified: std::cell::OnceCell<bool>,
+    pub number_modulo_certified: std::sync::OnceLock<bool>,
 }
 
 /// `dart.setLibraryUri(C, uri)` is only read by the error message of `as` when
@@ -116,8 +117,8 @@ pub fn needs_library_uri(ctx: &Ctx, c: ClassId) -> bool {
     };
     let p = ctx.program;
     let repeated = s.repeated_names.get_or_init(|| {
-        let mut seen: HashSet<dartforge_intern::SymbolId> = HashSet::new();
-        let mut rep: HashSet<dartforge_intern::SymbolId> = HashSet::new();
+        let mut seen: HashSet<dartforge_intern::SymbolId> = HashSet::default();
+        let mut rep: HashSet<dartforge_intern::SymbolId> = HashSet::default();
         for k in p.classes.iter() {
             if !seen.insert(k.name) {
                 rep.insert(k.name);
@@ -132,12 +133,13 @@ pub fn needs_library_uri(ctx: &Ctx, c: ClassId) -> bool {
 fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
     let p = ctx.program;
     sdk.virtuality.get_or_init(|| {
-        let mut desc: HashMap<ClassId, HashSet<dartforge_intern::SymbolId>> = HashMap::new();
-        let mut mixins: HashSet<ClassId> = HashSet::new();
+        let mut desc: HashMap<ClassId, HashSet<dartforge_intern::SymbolId>> = HashMap::default();
+        let mut mixins: HashSet<ClassId> = HashSet::default();
         // Synthetic noSuchMethod accessors are emitted after fields and are
         // absent from instance_members. A final field must not use their
         // public property as its constructor storage.
-        let mut forwarders: HashMap<ClassId, HashSet<dartforge_intern::SymbolId>> = HashMap::new();
+        let mut forwarders: HashMap<ClassId, HashSet<dartforge_intern::SymbolId>> =
+            HashMap::default();
         for (i, k) in p.classes.iter().enumerate() {
             let c = ClassId(i as u32);
             if !k.modifiers.abstract_
@@ -149,7 +151,7 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
                     if matches!(
                         kind,
                         crate::ctx::MemberKind::Getter(_) | crate::ctx::MemberKind::Setter(_)
-                    ) && let Some(name) = ctx.interner.lookup(&name)
+                    ) && let Some(name) = ctx.interner.lookup(name)
                     {
                         forwarders.entry(c).or_default().insert(name);
                     }
@@ -159,7 +161,7 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
         for (i, k) in p.classes.iter().enumerate() {
             mixins.extend(k.mixin_classes.iter().copied());
             // The ancestors of `k` through the superclass and the applied mixins.
-            let mut seen: HashSet<ClassId> = HashSet::new();
+            let mut seen: HashSet<ClassId> = HashSet::default();
             let mut stack: Vec<ClassId> = k
                 .supertype_class
                 .into_iter()
@@ -252,7 +254,7 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
         return false;
     }
     // Overrides a member of an ancestor (superclass or applied mixin).
-    let mut seen: HashSet<ClassId> = HashSet::new();
+    let mut seen: HashSet<ClassId> = HashSet::default();
     let k = p.class(c);
     let mut stack: Vec<ClassId> = k
         .supertype_class
@@ -302,7 +304,7 @@ fn overrides_covariant_setter(ctx: &Ctx, c: ClassId, name: dartforge_intern::Sym
     let Some(key) = ctx.sym(&format!("{}_=", ctx.interner.resolve(name))) else {
         return false;
     };
-    let mut seen: HashSet<ClassId> = HashSet::new();
+    let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
         .filter_map(|s| s.class())
@@ -401,24 +403,24 @@ impl SdkMode {
         let mut m = SdkMode {
             runtime,
             rti,
-            intrinsics: HashMap::new(),
-            export_names: HashMap::new(),
-            var_export_names: HashMap::new(),
-            peers: HashMap::new(),
-            no_reify_libs: HashSet::new(),
-            no_reify_fns: HashSet::new(),
-            no_reify_generic: HashSet::new(),
-            null_checked_params: HashSet::new(),
+            intrinsics: HashMap::default(),
+            export_names: HashMap::default(),
+            var_export_names: HashMap::default(),
+            peers: HashMap::default(),
+            no_reify_libs: HashSet::default(),
+            no_reify_fns: HashSet::default(),
+            no_reify_generic: HashSet::default(),
+            null_checked_params: HashSet::default(),
             primitives: [ctx.jsbool, ctx.jsnumber, ctx.jsstring]
                 .into_iter()
                 .flatten()
                 .collect(),
             no_sdk_asserts: true,
-            patches: HashMap::new(),
-            virtuality: std::cell::OnceCell::new(),
-            repeated_names: std::cell::OnceCell::new(),
-            fresh_list_append_certified: std::cell::OnceCell::new(),
-            number_modulo_certified: std::cell::OnceCell::new(),
+            patches: HashMap::default(),
+            virtuality: std::sync::OnceLock::new(),
+            repeated_names: std::sync::OnceLock::new(),
+            fresh_list_append_certified: std::sync::OnceLock::new(),
+            number_modulo_certified: std::sync::OnceLock::new(),
         };
         // Intrinsics, by (library, name).
         for (i, f) in p.functions.iter().enumerate() {
@@ -475,7 +477,7 @@ impl SdkMode {
             }
         }
         // Annotations, scanning the SDK units.
-        let mut fn_by_node: HashMap<(u32, u32), FunctionElementId> = HashMap::new();
+        let mut fn_by_node: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
         for (i, f) in p.functions.iter().enumerate() {
             if !p.library(f.library).is_sdk {
                 continue;
@@ -484,7 +486,7 @@ impl SdkMode {
                 fn_by_node.insert((unit.0, function.0), FunctionElementId(i as u32));
             }
         }
-        let mut var_by_node: HashMap<(u32, u32, usize), VariableId> = HashMap::new();
+        let mut var_by_node: HashMap<(u32, u32, usize), VariableId> = HashMap::default();
         for (i, v) in p.variables.iter().enumerate() {
             if !p.library(v.library).is_sdk {
                 continue;
@@ -493,7 +495,7 @@ impl SdkMode {
                 var_by_node.insert((unit.0, decl.0, index), VariableId(i as u32));
             }
         }
-        let mut class_by_decl: HashMap<(u32, u32), ClassId> = HashMap::new();
+        let mut class_by_decl: HashMap<(u32, u32), ClassId> = HashMap::default();
         for (i, c) in p.classes.iter().enumerate() {
             if let Some(d) = c.decl {
                 if p.library(c.library).is_sdk {
@@ -863,7 +865,9 @@ fn inline_constant_depth(e: &FnEmitter, vid: VariableId, depth: usize) -> Option
 /// platform. `None` for anything else. `DARTFORGE_JSPROD_FOLD_CONST_STRINGS=0`
 /// leaves them alone. The same rule is `dartforge_world::const_string_value`.
 pub fn const_string_value(p: &dartforge_elements::model::Program, v: VariableId) -> Option<String> {
-    if std::env::var("DARTFORGE_JSPROD_FOLD_CONST_STRINGS").is_ok_and(|x| x == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_FOLD_CONST_STRINGS")
+        .is_some_and(|x| x == "0")
+    {
         return None;
     }
     let (unit, x) = const_initializer(p, v)?;
@@ -910,7 +914,8 @@ pub fn const_string_value(p: &dartforge_elements::model::Program, v: VariableId)
 /// `DARTFORGE_JSPROD_FOLD_CONST_INTS=0`. The same rule is
 /// `dartforge_world::const_int_value`.
 pub fn const_int_value(p: &dartforge_elements::model::Program, v: VariableId) -> Option<i64> {
-    if std::env::var("DARTFORGE_JSPROD_FOLD_CONST_INTS").is_ok_and(|x| x == "0") {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_FOLD_CONST_INTS").is_some_and(|x| x == "0")
+    {
         return None;
     }
     const_int_depth(p, v, 0)
@@ -1158,7 +1163,7 @@ fn overrides_class_bounded(
     if ctx.outline.functions[fid.0 as usize].type_params.is_empty() {
         return false;
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
         .filter_map(|s| s.class())
@@ -1476,7 +1481,7 @@ pub fn setter_covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<(String, Ty)> {
                 continue;
             }
             // A covariant same-named setter among the other supertypes.
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
                 .iter()
                 .filter_map(|s| s.class())
@@ -1625,7 +1630,7 @@ fn overrides_covariant(
     p: &ast::Parameter,
 ) -> bool {
     let name = ctx.program.function(fid).name;
-    let mut seen: HashSet<ClassId> = HashSet::new();
+    let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
         .filter_map(|s| s.class())
@@ -1963,7 +1968,7 @@ pub fn js_text(e: &mut FnEmitter, args: &ast::Arguments) -> Option<String> {
     }
     let pieces = template_pieces(e, list[1], &list[2..])?;
     // The arguments are emitted in the order they appear (effects and temps).
-    let mut emitted: HashMap<u32, (Js, Option<String>)> = HashMap::new();
+    let mut emitted: HashMap<u32, (Js, Option<String>)> = HashMap::default();
     for p in &pieces {
         if let Piece::Hole(x) = p {
             // A string literal that is an identifier: it may become a property
@@ -2169,7 +2174,8 @@ pub fn emit_intrinsic(
             let v = if name == "VARIANCE"
                 && e.ctx.production()
                 && !e.ctx.outline.has_declared_class_variance(e.ctx.table)
-                && std::env::var("DARTFORGE_JSPROD_VARIANCE").map_or(true, |v| v != "1")
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_VARIANCE")
+                    .is_none_or(|v| v != "1")
             {
                 false
             } else if name == "OMIT_IMPLICIT_CHECKS" {
@@ -2448,7 +2454,8 @@ pub fn special_constructor(ctx: &Ctx, c: ClassId) -> Option<&'static str> {
         // selector.
         // `DARTFORGE_JSPROD_OBJECT_GUARD=0` keeps DDC's text.
         if ctx.filter.is_some_and(|f| f.production())
-            && std::env::var("DARTFORGE_JSPROD_OBJECT_GUARD").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_OBJECT_GUARD")
+                .is_none_or(|v| v != "0")
         {
             return Some(
                 "constructor() {\n  throw Error(\"use `new C.new(...)` to create a Dart object\");\n}",
@@ -2555,7 +2562,13 @@ fn eager_field(e: &FnEmitter, init: Option<ExprId>) -> bool {
 /// runtime's functions and eager fields → classes (superclass first) → the rest
 /// of each library → rti rules. Returns the text and the `dartx` names it uses
 /// (for the *bootstrap*).
-pub fn emit_sdk_module(ctx: &Ctx) -> (String, BTreeSet<String>) {
+///
+/// The fragments of `cache` ([`crate::module::FragmentCache::of_one_emission`])
+/// are not emitted again.
+pub(crate) fn emit_sdk_module(
+    ctx: &Ctx,
+    cache: Option<&std::cell::RefCell<crate::module::FragmentCache>>,
+) -> (String, BTreeSet<String>) {
     let libs = sdk_libraries(ctx);
     let Some(&first) = libs.first() else {
         return (String::new(), BTreeSet::new());
@@ -2564,79 +2577,13 @@ pub fn emit_sdk_module(ctx: &Ctx) -> (String, BTreeSet<String>) {
     m.group = libs.clone();
     let runtime = ctx.sdk.as_ref().and_then(|s| s.runtime);
     let mut body = crate::js::Writer::default();
+    let fragment = |key: FragmentKey, body: &mut crate::js::Writer| {
+        crate::module::push_fragment(ctx, &m, key, cache, body);
+    };
 
-    // 1. The runtime: the type universe, the functions and the eager fields.
-    let mut runtime_lazy_vars: Vec<VariableId> = Vec::new();
-    if let Some(rt) = runtime {
-        body.line("dart.typeUniverse = {eC: new Map(), tR: {}, eT: {}, tPV: {}, sEA: []};");
-        let mut accessors: Vec<(String, String)> = Vec::new();
-        for (i, f) in ctx.program.functions.iter().enumerate() {
-            let fid = FunctionElementId(i as u32);
-            if f.library != rt
-                || f.class.is_some()
-                || f.extension.is_some()
-                || f.kind == FunctionKind::ImplicitAccessor
-            {
-                continue;
-            }
-            if ctx.fn_state(fid) == crate::filter::State::Dead || external_without_body(ctx, fid) {
-                continue;
-            }
-            crate::module::emit_top_function(ctx, &m, fid, &mut body, &mut accessors);
-        }
-        if !accessors.is_empty() {
-            body.line("dart.copyProperties(dart, {");
-            let texts: Vec<String> = accessors
-                .iter()
-                .map(|(_, t)| crate::module::indent(t))
-                .collect();
-            body.push_raw(&texts.join(",\n"));
-            body.push_raw("\n});\n");
-        }
-        for (i, v) in ctx.program.variables.iter().enumerate() {
-            let vid = VariableId(i as u32);
-            if v.library != rt
-                || v.class.is_some()
-                || v.extension.is_some()
-                || ctx.var_state(vid) == crate::filter::State::Dead
-            {
-                continue;
-            }
-            let VariableRef::TopLevel { unit, decl, index } = v.node else {
-                continue;
-            };
-            let d = ctx.program.unit(unit).ast.decl(decl);
-            let ast::DeclKind::Variables(list) = &d.kind else {
-                continue;
-            };
-            let var = &list.variables[index];
-            let mut e = FnEmitter::new(ctx, &m, unit, None, true);
-            if v.late || !eager_field(&e, var.initializer) {
-                runtime_lazy_vars.push(vid);
-                continue;
-            }
-            let name = export_name_var(ctx, vid)
-                .map(str::to_string)
-                .unwrap_or_else(|| ctx.name(v.name).to_string());
-            let ty = ctx.var_ty(vid);
-            let value = match var.initializer {
-                Some(x) => {
-                    let (js, _) = e.emit_expr(x, Some(&ty));
-                    let pre = crate::module::finish_body(&mut e);
-                    body.push_raw(&pre);
-                    js.code
-                }
-                None => "null".to_string(),
-            };
-            body.line(&format!("dart{} = {value};", js::prop_access(&name)));
-        }
-    }
-
-    // 1b. The runtime's lazy fields.
-    if let Some(rt) = runtime {
-        if !runtime_lazy_vars.is_empty() {
-            crate::module::emit_top_variables(ctx, &m, rt, &runtime_lazy_vars, &mut body);
-        }
+    // 1. The runtime: the type universe, the functions and the fields.
+    if runtime.is_some() {
+        fragment(FragmentKey::Runtime, &mut body);
     }
 
     // 2. Top-level functions and variables of all libraries (definitions only:
@@ -2644,24 +2591,15 @@ pub fn emit_sdk_module(ctx: &Ctx) -> (String, BTreeSet<String>) {
     // (`addRtiResources`, `registerExtension`) that may read them.
     for &l in &libs {
         if Some(l) != runtime {
-            crate::module::emit_library_rest_parts(ctx, &m, l, &mut body, true, true);
+            fragment(FragmentKey::Rest(l.0), &mut body);
         }
     }
 
     // 3. Classes of all libraries, superclass first.
-    let mut classes: Vec<ClassId> = Vec::new();
-    for (i, c) in ctx.program.classes.iter().enumerate() {
-        let cid = ClassId(i as u32);
-        if libs.contains(&c.library)
-            && c.decl.is_some()
-            && ctx.class_level(cid) != crate::filter::Level::Dead
-        {
-            classes.push(cid);
-        }
-    }
+    let classes = sdk_classes(ctx, &libs);
     // `core.Object` first: all the others extend it, including the runtime's.
     let ordered = crate::module::order_classes(ctx, &classes);
-    let trace = std::env::var("DARTFORGE_SDK_TRACE").is_ok();
+    let trace = dartforge_elements::env_switch!("DARTFORGE_SDK_TRACE").is_some();
     for c in ordered {
         if trace {
             eprintln!(
@@ -2671,7 +2609,7 @@ pub fn emit_sdk_module(ctx: &Ctx) -> (String, BTreeSet<String>) {
             );
         }
         m.note_class(c);
-        crate::module::emit_class(ctx, &m, c, &mut body);
+        fragment(FragmentKey::Class(c.0), &mut body);
     }
 
     // 5. rti rules of the SDK classes.
@@ -2719,6 +2657,114 @@ pub fn emit_sdk_module(ctx: &Ctx) -> (String, BTreeSet<String>) {
     (out, dartx_names)
 }
 
+/// The classes of the SDK module, in declaration order.
+fn sdk_classes(ctx: &Ctx, libs: &[LibraryId]) -> Vec<ClassId> {
+    let libs: HashSet<LibraryId> = libs.iter().copied().collect();
+    (ctx.program.classes.iter().enumerate())
+        .map(|(i, c)| (ClassId(i as u32), c))
+        .filter(|(id, c)| {
+            libs.contains(&c.library)
+                && c.decl.is_some()
+                && ctx.class_level(*id) != crate::filter::Level::Dead
+        })
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The SDK module's group and its fragments ([`emit_sdk_module`]).
+pub(crate) fn sdk_fragments(ctx: &Ctx) -> (Vec<LibraryId>, Vec<FragmentKey>) {
+    let libs = sdk_libraries(ctx);
+    let runtime = ctx.sdk.as_ref().and_then(|s| s.runtime);
+    let keys = (runtime.iter().map(|_| FragmentKey::Runtime))
+        .chain((libs.iter().filter(|l| Some(**l) != runtime)).map(|l| FragmentKey::Rest(l.0)))
+        .chain(
+            sdk_classes(ctx, &libs)
+                .into_iter()
+                .map(|c| FragmentKey::Class(c.0)),
+        )
+        .collect();
+    (libs, keys)
+}
+
+/// The top-level functions and variables of `dart:_runtime`, whose library
+/// object is `dart` ([`FragmentKey::Runtime`]).
+pub(crate) fn emit_runtime(ctx: &Ctx, m: &ModState, body: &mut crate::js::Writer) {
+    let runtime = ctx.sdk.as_ref().and_then(|s| s.runtime);
+    // 1. The runtime: the type universe, the functions and the eager fields.
+    let mut runtime_lazy_vars: Vec<VariableId> = Vec::new();
+    if let Some(rt) = runtime {
+        body.line("dart.typeUniverse = {eC: new Map(), tR: {}, eT: {}, tPV: {}, sEA: []};");
+        let mut accessors: Vec<(String, String)> = Vec::new();
+        for (i, f) in ctx.program.functions.iter().enumerate() {
+            let fid = FunctionElementId(i as u32);
+            if f.library != rt
+                || f.class.is_some()
+                || f.extension.is_some()
+                || f.kind == FunctionKind::ImplicitAccessor
+            {
+                continue;
+            }
+            if ctx.fn_state(fid) == crate::filter::State::Dead || external_without_body(ctx, fid) {
+                continue;
+            }
+            crate::module::emit_top_function(ctx, m, fid, body, &mut accessors);
+        }
+        if !accessors.is_empty() {
+            body.line("dart.copyProperties(dart, {");
+            let texts: Vec<String> = accessors
+                .iter()
+                .map(|(_, t)| crate::module::indent(t))
+                .collect();
+            body.push_raw(&texts.join(",\n"));
+            body.push_raw("\n});\n");
+        }
+        for (i, v) in ctx.program.variables.iter().enumerate() {
+            let vid = VariableId(i as u32);
+            if v.library != rt
+                || v.class.is_some()
+                || v.extension.is_some()
+                || ctx.var_state(vid) == crate::filter::State::Dead
+            {
+                continue;
+            }
+            let VariableRef::TopLevel { unit, decl, index } = v.node else {
+                continue;
+            };
+            let d = ctx.program.unit(unit).ast.decl(decl);
+            let ast::DeclKind::Variables(list) = &d.kind else {
+                continue;
+            };
+            let var = &list.variables[index];
+            let mut e = FnEmitter::new(ctx, m, unit, None, true);
+            if v.late || !eager_field(&e, var.initializer) {
+                runtime_lazy_vars.push(vid);
+                continue;
+            }
+            let name = export_name_var(ctx, vid)
+                .map(str::to_string)
+                .unwrap_or_else(|| ctx.name(v.name).to_string());
+            let ty = ctx.var_ty(vid);
+            let value = match var.initializer {
+                Some(x) => {
+                    let (js, _) = e.emit_expr(x, Some(&ty));
+                    let pre = crate::module::finish_body(&mut e);
+                    body.push_raw(&pre);
+                    js.code
+                }
+                None => "null".to_string(),
+            };
+            body.line(&format!("dart{} = {value};", js::prop_access(&name)));
+        }
+    }
+
+    // 1b. The runtime's lazy fields.
+    if let Some(rt) = runtime {
+        if !runtime_lazy_vars.is_empty() {
+            crate::module::emit_top_variables(ctx, m, rt, &runtime_lazy_vars, body);
+        }
+    }
+}
+
 /// `external` with neither a body nor a *patch*: never emitted (`compiler.dart:3096-3099`).
 pub fn external_without_body(ctx: &Ctx, fid: FunctionElementId) -> bool {
     let f = ctx.program.function(fid);
@@ -2745,7 +2791,8 @@ pub(crate) fn modulo_number_comparison(
 ) -> Option<ExprId> {
     use ast::{BinaryOp, FunctionBody, StmtKind};
     if !e.ctx.production()
-        || std::env::var("DARTFORGE_JSPROD_NUMBER_MODULO").is_ok_and(|v| v == "0")
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NUMBER_MODULO")
+            .is_some_and(|v| v == "0")
     {
         return None;
     }

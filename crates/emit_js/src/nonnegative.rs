@@ -33,7 +33,7 @@ use dartforge_frontend::ast::{
     AssignOp, BinaryOp, ExprId, ExprKind, ForInTarget, ForInit, StmtKind, UnaryOp,
 };
 use dartforge_intern::SymbolId;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// The body being emitted and, once asked, its never-negative locals.
 pub(crate) struct NonNegative {
@@ -55,7 +55,7 @@ impl NonNegative {
 }
 
 pub(crate) fn enabled() -> bool {
-    std::env::var("DARTFORGE_JSPROD_NONNEGATIVE_SHIFTS").map_or(true, |v| v != "0")
+    dartforge_elements::env_switch!("DARTFORGE_JSPROD_NONNEGATIVE_SHIFTS").is_none_or(|v| v != "0")
 }
 
 /// What an assignment to a candidate requires.
@@ -125,16 +125,16 @@ impl FnEmitter<'_, '_> {
         let ast = self.ast();
         let inside = |s: Span| s.start >= span.start && s.end <= span.end;
         if ast.patterns.iter().any(|p| inside(p.span)) {
-            return HashSet::new();
+            return HashSet::default();
         }
-        let mut declared: HashMap<SymbolId, usize> = HashMap::new();
+        let mut declared: HashMap<SymbolId, usize> = HashMap::default();
         let mut writes: Vec<(SymbolId, Write)> = Vec::new();
         for s in ast.stmts.iter().filter(|s| inside(s.span)) {
             let list = match &s.kind {
                 StmtKind::Function(_)
                 | StmtKind::PatternVariables { .. }
                 | StmtKind::Switch { .. }
-                | StmtKind::Try { .. } => return HashSet::new(),
+                | StmtKind::Try { .. } => return HashSet::default(),
                 StmtKind::Variables(list) => Some(list),
                 StmtKind::For {
                     init: Some(ForInit::Variables(list)),
@@ -143,14 +143,14 @@ impl FnEmitter<'_, '_> {
                 StmtKind::For {
                     init: Some(ForInit::Pattern { .. }),
                     ..
-                } => return HashSet::new(),
+                } => return HashSet::default(),
                 StmtKind::ForIn { target, .. } => {
                     match target {
                         ForInTarget::Declared { name, .. } => {
                             *declared.entry(name.sym).or_default() += 1;
                             writes.push((name.sym, Write::Doubtful));
                         }
-                        _ => return HashSet::new(),
+                        _ => return HashSet::default(),
                     }
                     None
                 }
@@ -171,7 +171,7 @@ impl FnEmitter<'_, '_> {
             match &e.kind {
                 ExprKind::FunctionExpression(_)
                 | ExprKind::PatternAssign { .. }
-                | ExprKind::Switch { .. } => return HashSet::new(),
+                | ExprKind::Switch { .. } => return HashSet::default(),
                 // A foreign intrinsic (`JS('', '# = …', x)`) can write a local
                 // the AST does not show as written.
                 ExprKind::Call { target, .. }
@@ -182,7 +182,7 @@ impl FnEmitter<'_, '_> {
                             .is_some_and(|sdk| sdk.intrinsics.contains_key(&f))
                     }) =>
                 {
-                    return HashSet::new();
+                    return HashSet::default();
                 }
                 ExprKind::Assign { op, target, value } => {
                     let ExprKind::Identifier(n) = self.expr(*target).kind else {

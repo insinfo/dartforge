@@ -11,6 +11,7 @@ use dartforge_elements::model::{
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind, ParameterKind};
 use dartforge_intern::Interner;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet};
 
 /// Frontend rules for the constant target of a static weak reference.
@@ -30,11 +31,11 @@ pub enum TargetPolicy {
 #[derive(Clone, Default, Debug)]
 pub struct WeakReferences {
     /// Declarations whose resolved core pragma and signature designate an intrinsic.
-    pub declarations: HashSet<FunctionElementId>,
+    pub declarations: FxHashSet<FunctionElementId>,
     /// Direct intrinsic call expressions and their constant static targets.
-    pub calls: HashMap<(UnitId, ExprId), FunctionElementId>,
+    pub calls: FxHashMap<(UnitId, ExprId), FunctionElementId>,
     /// Proven constant local initializers with no ordinary runtime reads.
-    pub elided_const_initializers: HashSet<(UnitId, ExprId)>,
+    pub elided_const_initializers: FxHashSet<(UnitId, ExprId)>,
     /// Unit, byte offset and diagnostic code for each invalid declaration or call.
     pub issues: Vec<(UnitId, usize, String)>,
 }

@@ -30,8 +30,8 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind, UnaryOp};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::Resolved;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 /// A formal parameter of a declared function or constructor: its unit and the
@@ -58,6 +58,25 @@ struct UnitParams {
 enum Value {
     Bool(bool),
     Null,
+}
+
+/// What a [`Constants`] knows about the program, without its memos: it goes to
+/// other threads, each of which evaluates with its own
+/// ([`Constants::with_settings`]).
+#[derive(Clone)]
+pub struct Settings {
+    no_asserts: bool,
+    null_params: HashSet<ParamKey>,
+    null_names: HashMap<SymbolId, u32>,
+    without_records: bool,
+    without_legacy: bool,
+    without_functions: bool,
+    without_function_targets: bool,
+    without_generic_functions: bool,
+    dynamic_named: HashSet<ParamKey>,
+    omit_implicit_checks: bool,
+    named_source_names: bool,
+    sdk_opaque: bool,
 }
 
 /// The evaluator, memoized per *getter* and per variable.
@@ -105,20 +124,76 @@ impl<'a> Constants<'a> {
         Constants {
             e,
             no_asserts,
-            memo_fn: RefCell::new(HashMap::new()),
-            memo_var: RefCell::new(HashMap::new()),
-            null_params: RefCell::new(HashSet::new()),
-            null_names: RefCell::new(HashMap::new()),
-            units: RefCell::new(HashMap::new()),
+            memo_fn: RefCell::new(HashMap::default()),
+            memo_var: RefCell::new(HashMap::default()),
+            null_params: RefCell::new(HashSet::default()),
+            null_names: RefCell::new(HashMap::default()),
+            units: RefCell::new(HashMap::default()),
             without_records: std::cell::Cell::new(false),
             without_legacy: std::cell::Cell::new(false),
-            dynamic_named: RefCell::new(HashSet::new()),
+            dynamic_named: RefCell::new(HashSet::default()),
             without_functions: std::cell::Cell::new(false),
             without_function_targets: std::cell::Cell::new(false),
             without_generic_functions: std::cell::Cell::new(false),
             omit_implicit_checks: std::cell::Cell::new(false),
             named_source_names: std::cell::Cell::new(false),
             sdk_opaque: false,
+        }
+    }
+
+    /// What this evaluator was told.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            no_asserts: self.no_asserts,
+            null_params: self.null_params.borrow().clone(),
+            null_names: self.null_names.borrow().clone(),
+            without_records: self.without_records.get(),
+            without_legacy: self.without_legacy.get(),
+            without_functions: self.without_functions.get(),
+            without_function_targets: self.without_function_targets.get(),
+            without_generic_functions: self.without_generic_functions.get(),
+            dynamic_named: self.dynamic_named.borrow().clone(),
+            omit_implicit_checks: self.omit_implicit_checks.get(),
+            named_source_names: self.named_source_names.get(),
+            sdk_opaque: self.sdk_opaque,
+        }
+    }
+
+    /// An evaluator that answers like the one `s` came from.
+    pub fn with_settings(e: WorldInput<'a>, s: &Settings) -> Constants<'a> {
+        use std::cell::Cell;
+        // Exhaustive: a setting added to the evaluator has to be copied too.
+        let Settings {
+            no_asserts,
+            null_params,
+            null_names,
+            without_records,
+            without_legacy,
+            without_functions,
+            without_function_targets,
+            without_generic_functions,
+            dynamic_named,
+            omit_implicit_checks,
+            named_source_names,
+            sdk_opaque,
+        } = s.clone();
+        Constants {
+            e,
+            no_asserts,
+            memo_fn: RefCell::new(HashMap::default()),
+            memo_var: RefCell::new(HashMap::default()),
+            null_params: RefCell::new(null_params),
+            null_names: RefCell::new(null_names),
+            units: RefCell::new(HashMap::default()),
+            without_records: Cell::new(without_records),
+            without_legacy: Cell::new(without_legacy),
+            without_functions: Cell::new(without_functions),
+            without_function_targets: Cell::new(without_function_targets),
+            without_generic_functions: Cell::new(without_generic_functions),
+            dynamic_named: RefCell::new(dynamic_named),
+            omit_implicit_checks: Cell::new(omit_implicit_checks),
+            named_source_names: Cell::new(named_source_names),
+            sdk_opaque,
         }
     }
 
@@ -226,7 +301,8 @@ impl<'a> Constants<'a> {
         if p.library(func.library).uri != "dart:_foreign_helper"
             || self.e.interner.resolve(func.name) != "JS_GET_FLAG"
             || arguments.args.len() != 1
-            || std::env::var("DARTFORGE_JSPROD_SDK_FLAGS").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_SDK_FLAGS")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -238,7 +314,8 @@ impl<'a> Constants<'a> {
             // Keep exactly the same declaration-dependent flag as the emitter.
             "VARIANCE" => Some(Value::Bool(
                 self.e.outline.has_declared_class_variance(self.e.table)
-                    || std::env::var("DARTFORGE_JSPROD_VARIANCE").is_ok_and(|v| v == "1"),
+                    || dartforge_elements::env_switch!("DARTFORGE_JSPROD_VARIANCE")
+                        .is_some_and(|v| v == "1"),
             )),
             "DEV_COMPILER" | "SOUND_NULL_SAFETY" => Some(Value::Bool(true)),
             "OMIT_IMPLICIT_CHECKS" => Some(Value::Bool(self.omit_implicit_checks.get())),
@@ -254,7 +331,8 @@ impl<'a> Constants<'a> {
     /// value at run time equals (the record kind and recipe characters
     /// without records). `DARTFORGE_JSPROD_DEAD_CASES=0` keeps every case.
     pub fn dead_case(&self, u: UnitId, pattern: ast::PatternId) -> bool {
-        if std::env::var("DARTFORGE_JSPROD_DEAD_CASES").is_ok_and(|v| v == "0") {
+        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_DEAD_CASES").is_some_and(|v| v == "0")
+        {
             return false;
         }
         match &self.e.program.unit(u).ast.pattern(pattern).kind {
@@ -510,7 +588,7 @@ impl<'a> Constants<'a> {
     /// Whether `x` (in unit `u`) is proved to be `null`: the literal, a
     /// constant whose value is `null` or a parameter proved always `null`.
     pub fn is_null(&self, u: UnitId, x: ExprId) -> bool {
-        self.expr(u, x, &HashMap::new(), 0) == Some(Value::Null)
+        self.expr(u, x, &HashMap::default(), 0) == Some(Value::Null)
     }
 
     /// Whether some write or local declaration of the name `name` lies
@@ -578,7 +656,7 @@ impl<'a> Constants<'a> {
 
     /// The constant boolean value of `x` (in unit `u`), if proved.
     pub fn bool_of(&self, u: UnitId, x: ExprId) -> Option<bool> {
-        match self.expr(u, x, &HashMap::new(), 0)? {
+        match self.expr(u, x, &HashMap::default(), 0)? {
             Value::Bool(b) => Some(b),
             Value::Null => None,
         }
@@ -775,7 +853,7 @@ impl<'a> Constants<'a> {
                 return None;
             }
             let init = l.variables.get(index)?.initializer?;
-            self.expr(u, init, &HashMap::new(), depth + 1)
+            self.expr(u, init, &HashMap::default(), depth + 1)
         })();
         self.memo_var.borrow_mut().insert(v, r);
         r
@@ -814,7 +892,7 @@ impl<'a> Constants<'a> {
                 return None;
             }
             match fun.body {
-                FunctionBody::Expression(x) => self.expr(unit, x, &HashMap::new(), depth + 1),
+                FunctionBody::Expression(x) => self.expr(unit, x, &HashMap::default(), depth + 1),
                 FunctionBody::Block(b) => self.block(unit, b, depth),
                 _ => None,
             }
@@ -831,7 +909,7 @@ impl<'a> Constants<'a> {
         let StmtKind::Block(ss) = &ast.stmt(b).kind else {
             return None;
         };
-        let mut locals: HashMap<SymbolId, Value> = HashMap::new();
+        let mut locals: HashMap<SymbolId, Value> = HashMap::default();
         for (i, s) in ss.iter().enumerate() {
             match &ast.stmt(*s).kind {
                 StmtKind::Variables(l) if !l.late => {

@@ -419,18 +419,7 @@ fn declaration_errors(
     } = a;
     let (program, interner, core, outline, bodies) =
         (*program, *interner, *core, *outline, *bodies);
-    // The clauses' gate uses the mixin decisions, which need types; they are
-    // cleared on every way out.
-    struct ClearDecisions;
-    impl Drop for ClearDecisions {
-        fn drop(&mut self) {
-            dartforge_analysis::clauses::set_mixin_decisions(None);
-        }
-    }
-    let _clear = ClearDecisions;
-    dartforge_analysis::clauses::set_mixin_decisions(Some(t::phase_mixins::decisions(
-        program, interner, table, core, outline, libraries,
-    )));
+    let decisions = t::phase_mixins::decisions(program, interner, table, core, outline, libraries);
     let computed;
     let bounds = match *bounds {
         Some(b) => b,
@@ -439,162 +428,225 @@ fn declaration_errors(
             &computed
         }
     };
-    for &lib in libraries {
-        let library = program.library(lib);
-        let ids: Vec<UnitId> = library
-            .units
-            .iter()
-            .copied()
-            .filter(|u| program.unit(*u).role != UnitRole::Patch)
-            .collect();
-        let units: Vec<dartforge_analysis::Unit<'_>> = ids
-            .iter()
-            .map(|u| dartforge_analysis::Unit {
-                ast: &program.unit(*u).ast,
-                unit: &program.unit(*u).unit,
-                source: &program.unit(*u).source,
-            })
-            .collect();
-        let wildcard = library
-            .features
-            .has(dartforge_frontend::features::Feature::WildcardVariables);
-        let new_syntax =
-            program.library_reference(lib) == dartforge_diagnostics::AnalyzerReference::V3_13;
-        let paths: Vec<String> = ids.iter().map(|u| program.unit_path(*u)).collect();
-        let mut by_index = dartforge_analysis::duplicates::duplicates_with_paths(
-            &units,
-            &paths,
-            interner,
-            wildcard,
-            !new_syntax,
+    let judge = |table: &mut TypeTable, lib: LibraryId| {
+        let mut found = Vec::new();
+        library_errors(
+            program, interner, table, core, outline, bodies, bounds, lib, &mut found,
         );
-        by_index.extend(dartforge_analysis::enums::without_constants(&units));
-        by_index.extend(dartforge_analysis::constructors::check(&units, interner));
-        found.extend(by_index.into_iter().map(|(i, d)| (ids[i], d)));
-        for (i, u) in units.iter().enumerate() {
-            let mut here = dartforge_analysis::externals::initializers(*u);
-            here.extend(dartforge_analysis::a_context::check(*u));
-            here.extend(dartforge_analysis::c2_syntactic::check(*u, interner));
-            here.extend(dartforge_analysis::records::check(
-                u,
-                interner,
-                library.features,
-            ));
-            here.extend(dartforge_analysis::initialization::uninitialized_constants(
-                u, interner,
-            ));
-            here.extend(dartforge_analysis::phases::colon_for_default_value(
-                *u,
-                library.features.version().major < 3,
-            ));
-            here.extend(dartforge_analysis::phases::built_in_as_type(
-                *u,
-                interner,
-                library
-                    .features
-                    .has(dartforge_frontend::features::Feature::Augmentations)
-                    || library
-                        .features
-                        .has(dartforge_frontend::features::Feature::Macros),
-            ));
-            here.extend(dartforge_analysis::operators::arity(*u, interner));
-            found.extend(here.into_iter().map(|d| (ids[i], d)));
+        found
+    };
+    // A library is judged on its own, and the types a judgement adds to the
+    // table show in no diagnostic's identity: each thread has a table. The copy
+    // only pays for a whole program, not for the edit of a resident session.
+    let jobs = match libraries.len() {
+        0..32 => 1,
+        _ => dartforge_elements::parallel::jobs(),
+    };
+    if jobs == 1 {
+        let _decisions = Decisions::set(decisions);
+        let _interfaces = t::inheritance::SharedInterfaces::new();
+        for &lib in libraries {
+            found.extend(judge(table, lib));
         }
-        found.extend(dartforge_analysis::imports::deferred_extensions(
-            program, lib,
-        ));
-        found.extend(dartforge_analysis::imports::internal_and_deferred_directives(program, lib));
-        found.extend(dartforge_analysis::imports::ambiguous_exports(
-            program, lib, interner,
-        ));
-        found.extend(dartforge_analysis::imports::deferred_types(
-            program, lib, interner,
-        ));
-        found.extend(dartforge_analysis::modifiers::outside_library(
-            program, lib, interner,
-        ));
-        found.extend(dartforge_analysis::clauses::check(program, lib, interner));
-        found.extend(dartforge_analysis::members::check(program, lib, interner));
-        found.extend(simple_bounds::check(program, lib, interner, bounds));
+        return;
+    }
+    let table: &TypeTable = table;
+    let parts = dartforge_elements::parallel::run(jobs, libraries.len(), 4, |queue, out| {
+        let _decisions = Decisions::set(decisions.clone());
+        let mut table = table.clone();
+        let _interfaces = t::inheritance::SharedInterfaces::new();
+        while let Some(range) = queue.take() {
+            out.extend(range.map(|i| (i, judge(&mut table, libraries[i]))));
+        }
+    });
+    found.extend(parts.into_iter().flatten());
+}
 
-        uninitialized_finals(
-            program, interner, table, core, outline, lib, &ids, &units, found,
-        );
-        let classes =
-            dartforge_analysis::clauses::inheritance_verifier_proceeds(program, lib, interner);
-        found.extend(t::phase_inheritance::inconsistencies(
-            program, interner, table, core, outline, &classes,
-        ));
-        found.extend(t::override_checks::invalid_overrides(
-            program, interner, table, core, outline, &classes,
-        ));
-        found.extend(t::override_checks::enum_members(
-            program, interner, table, core, outline, &classes,
-        ));
-        found.extend(t::override_checks::abstract_members(
-            program, interner, table, core, outline, &classes,
-        ));
-        found.extend(t::override_checks::conflicting_members(
-            program, interner, table, core, outline, lib,
-        ));
-        found.extend(t::override_checks::enum_statics(
-            program, interner, table, core, outline, lib,
-        ));
-        found.extend(t::override_checks::default_values_with(
-            program,
+/// The mixin decisions of this thread, which the clauses' gate reads; they are
+/// cleared on every way out.
+struct Decisions;
+
+impl Decisions {
+    fn set(decisions: dartforge_analysis::clauses::MixinDecisions) -> Decisions {
+        dartforge_analysis::clauses::set_mixin_decisions(Some(decisions));
+        Decisions
+    }
+}
+
+impl Drop for Decisions {
+    fn drop(&mut self) {
+        dartforge_analysis::clauses::set_mixin_decisions(None);
+    }
+}
+
+/// [`declaration_errors`] of one library.
+#[allow(clippy::too_many_arguments)]
+fn library_errors(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    bodies: &BodyTypes,
+    bounds: &SimpleBounds,
+    lib: LibraryId,
+    found: &mut Vec<(UnitId, Diagnostic)>,
+) {
+    use dartforge_types as t;
+    let library = program.library(lib);
+    let ids: Vec<UnitId> = library
+        .units
+        .iter()
+        .copied()
+        .filter(|u| program.unit(*u).role != UnitRole::Patch)
+        .collect();
+    let units: Vec<dartforge_analysis::Unit<'_>> = ids
+        .iter()
+        .map(|u| dartforge_analysis::Unit {
+            ast: &program.unit(*u).ast,
+            unit: &program.unit(*u).unit,
+            source: &program.unit(*u).source,
+        })
+        .collect();
+    let wildcard = library
+        .features
+        .has(dartforge_frontend::features::Feature::WildcardVariables);
+    let new_syntax =
+        program.library_reference(lib) == dartforge_diagnostics::AnalyzerReference::V3_13;
+    let paths: Vec<String> = ids.iter().map(|u| program.unit_path(*u)).collect();
+    let mut by_index = dartforge_analysis::duplicates::duplicates_with_paths(
+        &units,
+        &paths,
+        interner,
+        wildcard,
+        !new_syntax,
+    );
+    by_index.extend(dartforge_analysis::enums::without_constants(&units));
+    by_index.extend(dartforge_analysis::constructors::check(&units, interner));
+    found.extend(by_index.into_iter().map(|(i, d)| (ids[i], d)));
+    for (i, u) in units.iter().enumerate() {
+        let mut here = dartforge_analysis::externals::initializers(*u);
+        here.extend(dartforge_analysis::a_context::check(*u));
+        here.extend(dartforge_analysis::c2_syntactic::check(*u, interner));
+        here.extend(dartforge_analysis::records::check(
+            u,
             interner,
-            table,
-            Some(core),
-            outline,
-            Some(bodies),
-            lib,
+            library.features,
         ));
-        found.extend(t::override_checks::uninitialized_variables(
-            program, interner, table, outline, lib,
+        here.extend(dartforge_analysis::initialization::uninitialized_constants(
+            u, interner,
         ));
-        found.extend(t::override_checks::getters_and_setters(
-            program, interner, table, core, outline, lib, &classes,
+        here.extend(dartforge_analysis::phases::colon_for_default_value(
+            *u,
+            library.features.version().major < 3,
         ));
-        found.extend(t::variance::variance(
-            program, interner, table, outline, lib,
+        here.extend(dartforge_analysis::phases::built_in_as_type(
+            *u,
+            interner,
+            library
+                .features
+                .has(dartforge_frontend::features::Feature::Augmentations)
+                || library
+                    .features
+                    .has(dartforge_frontend::features::Feature::Macros),
         ));
-        found.extend(t::variance::non_covariant_positions_in_representation(
-            program, table, outline, lib,
-        ));
-        found.extend(t::a_main::main_function(
-            program, interner, table, core, outline, lib,
-        ));
-        let open = |id| {
-            dartforge_analysis::clauses::gate(program, lib, interner, id)
-                == dartforge_analysis::clauses::Gate::Open
-        };
-        found.extend(t::phase_generics::generic_conflicts(
-            program, interner, table, core, outline, lib, &open,
-        ));
-        found.extend(t::bound_checks::enum_instantiated_to_bounds(
-            program, interner, table, core, outline, lib,
-        ));
-        found.extend(t::extension_types::verify(
-            program, interner, table, core, outline, lib,
-        ));
-        for &u in &ids {
-            let body = bodies.units.get(u.0 as usize);
+        here.extend(dartforge_analysis::operators::arity(*u, interner));
+        found.extend(here.into_iter().map(|d| (ids[i], d)));
+    }
+    found.extend(dartforge_analysis::imports::deferred_extensions(
+        program, lib,
+    ));
+    found.extend(dartforge_analysis::imports::internal_and_deferred_directives(program, lib));
+    found.extend(dartforge_analysis::imports::ambiguous_exports(
+        program, lib, interner,
+    ));
+    found.extend(dartforge_analysis::imports::deferred_types(
+        program, lib, interner,
+    ));
+    found.extend(dartforge_analysis::modifiers::outside_library(
+        program, lib, interner,
+    ));
+    found.extend(dartforge_analysis::clauses::check(program, lib, interner));
+    found.extend(dartforge_analysis::members::check(program, lib, interner));
+    found.extend(simple_bounds::check(program, lib, interner, bounds));
+
+    uninitialized_finals(
+        program, interner, table, core, outline, lib, &ids, &units, found,
+    );
+    let classes =
+        dartforge_analysis::clauses::inheritance_verifier_proceeds(program, lib, interner);
+    found.extend(t::phase_inheritance::inconsistencies(
+        program, interner, table, core, outline, &classes,
+    ));
+    found.extend(t::override_checks::invalid_overrides(
+        program, interner, table, core, outline, &classes,
+    ));
+    found.extend(t::override_checks::enum_members(
+        program, interner, table, core, outline, &classes,
+    ));
+    found.extend(t::override_checks::abstract_members(
+        program, interner, table, core, outline, &classes,
+    ));
+    found.extend(t::override_checks::conflicting_members(
+        program, interner, table, core, outline, lib,
+    ));
+    found.extend(t::override_checks::enum_statics(
+        program, interner, table, core, outline, lib,
+    ));
+    found.extend(t::override_checks::default_values_with(
+        program,
+        interner,
+        table,
+        Some(core),
+        outline,
+        Some(bodies),
+        lib,
+    ));
+    found.extend(t::override_checks::uninitialized_variables(
+        program, interner, table, outline, lib,
+    ));
+    found.extend(t::override_checks::getters_and_setters(
+        program, interner, table, core, outline, lib, &classes,
+    ));
+    found.extend(t::variance::variance(
+        program, interner, table, outline, lib,
+    ));
+    found.extend(t::variance::non_covariant_positions_in_representation(
+        program, table, outline, lib,
+    ));
+    found.extend(t::a_main::main_function(
+        program, interner, table, core, outline, lib,
+    ));
+    let open = |id| {
+        dartforge_analysis::clauses::gate(program, lib, interner, id)
+            == dartforge_analysis::clauses::Gate::Open
+    };
+    found.extend(t::phase_generics::generic_conflicts(
+        program, interner, table, core, outline, lib, &open,
+    ));
+    found.extend(t::bound_checks::enum_instantiated_to_bounds(
+        program, interner, table, core, outline, lib,
+    ));
+    found.extend(t::extension_types::verify(
+        program, interner, table, core, outline, lib,
+    ));
+    for &u in &ids {
+        let body = bodies.units.get(u.0 as usize);
+        found.extend(
+            t::bound_checks::arguments_out_of_bounds(
+                program, interner, table, core, outline, body, u,
+            )
+            .into_iter()
+            .map(|d| (u, d)),
+        );
+        if let Some(body) = body {
             found.extend(
-                t::bound_checks::arguments_out_of_bounds(
+                t::bound_checks::inferred_arguments_out_of_bounds(
                     program, interner, table, core, outline, body, u,
                 )
                 .into_iter()
                 .map(|d| (u, d)),
             );
-            if let Some(body) = body {
-                found.extend(
-                    t::bound_checks::inferred_arguments_out_of_bounds(
-                        program, interner, table, core, outline, body, u,
-                    )
-                    .into_iter()
-                    .map(|d| (u, d)),
-                );
-            }
         }
     }
 }

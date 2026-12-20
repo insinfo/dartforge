@@ -29,7 +29,8 @@ use crate::module::ModState;
 
 /// Whether the per-site caches are on (production only).
 pub(crate) fn enabled(ctx: &Ctx) -> bool {
-    ctx.production() && std::env::var("DARTFORGE_JSPROD_CONST_SLOTS").map_or(true, |v| v != "0")
+    ctx.production()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CONST_SLOTS").is_none_or(|v| v != "0")
 }
 
 /// `code` (a constant expression) wrapped in its module slot, or unchanged

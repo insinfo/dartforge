@@ -111,6 +111,37 @@ pub struct InterfaceMember {
     pub synthetic: bool,
 }
 
+/// The candidates for one name, in the order of the supertypes; at least one.
+/// Almost every name has a single one, which then takes no block of its own.
+#[derive(Clone, Debug)]
+pub enum Candidates {
+    One([InterfaceMember; 1]),
+    Many(Vec<InterfaceMember>),
+}
+
+impl Candidates {
+    fn one(m: InterfaceMember) -> Candidates {
+        Candidates::One([m])
+    }
+
+    fn push(&mut self, m: InterfaceMember) {
+        match self {
+            Candidates::One([first]) => *self = Candidates::Many(vec![first.clone(), m]),
+            Candidates::Many(all) => all.push(m),
+        }
+    }
+}
+
+impl std::ops::Deref for Candidates {
+    type Target = [InterfaceMember];
+    fn deref(&self) -> &[InterfaceMember] {
+        match self {
+            Candidates::One(one) => one,
+            Candidates::Many(all) => all,
+        }
+    }
+}
+
 /// `Conflict`.
 #[derive(Clone, Debug)]
 pub enum Conflict {
@@ -181,6 +212,22 @@ impl<V> Map<V> {
         }
     }
 
+    /// Makes room for `n` more names, so that filling the map does not rehash
+    /// what it has again and again.
+    fn reserve(&mut self, n: usize) {
+        self.entries.reserve(n);
+        self.index.reserve(n);
+    }
+
+    /// The same names in the same order, with `f` of each value. The index is
+    /// copied as it is, without hashing the names again.
+    fn mapped<U>(&self, mut f: impl FnMut(&V) -> U) -> Map<U> {
+        Map {
+            entries: self.entries.iter().map(|(n, v)| (*n, f(v))).collect(),
+            index: self.index.clone(),
+        }
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&MemberName, &V)> {
         self.entries.iter().map(|(n, v)| (n, v))
     }
@@ -199,12 +246,12 @@ impl<V> Map<V> {
 pub struct Interface {
     pub map: Map<InterfaceMember>,
     pub declared: Map<InterfaceMember>,
-    pub implemented: Map<InterfaceMember>,
+    pub implemented: Rc<Map<InterfaceMember>>,
     /// `noSuchMethodForwarders`.
     pub forwarded: HashSet<MemberName>,
-    pub overridden: Map<Vec<InterfaceMember>>,
+    pub overridden: Map<Candidates>,
     pub redeclared: Map<Vec<InterfaceMember>>,
-    pub super_implemented: Vec<Map<InterfaceMember>>,
+    pub super_implemented: Vec<Rc<Map<InterfaceMember>>>,
     pub conflicts: Vec<Conflict>,
 }
 
@@ -212,7 +259,7 @@ impl Interface {
     /// `Interface._empty`.
     fn empty() -> Interface {
         Interface {
-            super_implemented: vec![Map::default()],
+            super_implemented: vec![Rc::default()],
             ..Interface::default()
         }
     }
@@ -251,6 +298,12 @@ pub trait Provider<'p> {
     /// Offers the interface of `c`, built without provisional member types,
     /// to the later passes.
     fn share_interface(&mut self, _c: ClassId, _i: &Rc<Interface>) {}
+    /// [`Provider::shared_interface`] for [`InheritanceManager::inherited_map`].
+    fn shared_inherited(&self, _c: ClassId) -> Option<Rc<Map<InterfaceMember>>> {
+        None
+    }
+    /// [`Provider::share_interface`] for [`InheritanceManager::inherited_map`].
+    fn share_inherited(&mut self, _c: ClassId, _m: &Rc<Map<InterfaceMember>>) {}
 }
 
 /// The provider for the passes that run after inference: the outline types
@@ -346,6 +399,61 @@ impl<'p> Provider<'p> for OutlineProvider<'p, '_> {
     fn normalize_(&mut self, t: TypeId) -> TypeId {
         ops::normalize(t, &mut *self.table, self.core)
     }
+    fn shared_interface(&self, c: ClassId) -> Option<Rc<Interface>> {
+        FINAL.with_borrow(|f| f.as_ref()?.interfaces.get(&c).cloned())
+    }
+    fn share_interface(&mut self, c: ClassId, i: &Rc<Interface>) {
+        FINAL.with_borrow_mut(|f| {
+            if let Some(f) = f {
+                f.interfaces.insert(c, i.clone());
+            }
+        });
+    }
+    fn shared_inherited(&self, c: ClassId) -> Option<Rc<Map<InterfaceMember>>> {
+        FINAL.with_borrow(|f| f.as_ref()?.inherited.get(&c).cloned())
+    }
+    fn share_inherited(&mut self, c: ClassId, m: &Rc<Map<InterfaceMember>>) {
+        FINAL.with_borrow_mut(|f| {
+            if let Some(f) = f {
+                f.inherited.insert(c, m.clone());
+            }
+        });
+    }
+}
+
+thread_local! {
+    static FINAL: std::cell::RefCell<Option<Final>> = const { std::cell::RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct Final {
+    interfaces: FxHashMap<ClassId, Rc<Interface>>,
+    inherited: FxHashMap<ClassId, Rc<Map<InterfaceMember>>>,
+}
+
+/// While it lives, the [`InheritanceManager`]s of this thread over an
+/// [`OutlineProvider`] share the interfaces they build: the verifiers of the
+/// declarations each have a manager per library, and built the interfaces of
+/// the same base classes again in each.
+///
+/// The contract is the caller's: until it is dropped, every
+/// [`OutlineProvider`] of the thread has the same program, outline and type
+/// table, and the outline does not change.
+pub struct SharedInterfaces(());
+
+impl SharedInterfaces {
+    #[must_use]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> SharedInterfaces {
+        FINAL.set(Some(Final::default()));
+        SharedInterfaces(())
+    }
+}
+
+impl Drop for SharedInterfaces {
+    fn drop(&mut self) {
+        FINAL.set(None);
+    }
 }
 
 /// `InheritanceManager3`.
@@ -355,8 +463,12 @@ pub struct InheritanceManager {
     processing: FxHashSet<ClassId>,
     the_inherited: FxHashMap<ClassId, Rc<Map<InterfaceMember>>>,
     /// How many times a class asked for its own interface while building it
-    /// (and got the empty placeholder).
+    /// (and got the empty placeholder), or for one of [`Self::unsettled`].
     cycle_cuts: u64,
+    /// The cached interfaces with a provisional member type or cut short by a
+    /// cycle: one built over them is like them, although nothing provisional
+    /// is read while it is built.
+    unsettled: FxHashSet<ClassId>,
 }
 
 /// The kind of a declared member.
@@ -475,7 +587,7 @@ impl InheritanceManager {
         // T1.1: same-named members of the same kind are a single key.
         let c = p.program().class_owner(c);
         if let Some(i) = self.interfaces.get(&c) {
-            if self.processing.contains(&c) {
+            if self.processing.contains(&c) || self.unsettled.contains(&c) {
                 self.cycle_cuts += 1;
             }
             return i.clone();
@@ -502,6 +614,8 @@ impl InheritanceManager {
         // interface short during the computation.
         if self.cycle_cuts == cuts && p.provisional_events() == events {
             p.share_interface(c, &r);
+        } else {
+            self.unsettled.insert(c);
         }
         r
     }
@@ -511,6 +625,7 @@ impl InheritanceManager {
     pub fn forget(&mut self, program: &Program, c: ClassId) {
         let c = program.class_owner(c);
         self.interfaces.remove(&c);
+        self.unsettled.remove(&c);
         self.the_inherited.remove(&c);
     }
 
@@ -555,7 +670,10 @@ impl InheritanceManager {
         c: ClassId,
         name: MemberName,
     ) -> Option<Vec<InterfaceMember>> {
-        self.interface(p, c).overridden.get(&name).cloned()
+        self.interface(p, c)
+            .overridden
+            .get(&name)
+            .map(|l| l.to_vec())
     }
 
     /// `getInheritedMap2`.
@@ -568,16 +686,22 @@ impl InheritanceManager {
         if let Some(m) = self.the_inherited.get(&c) {
             return m.clone();
         }
+        if let Some(m) = p.shared_inherited(c) {
+            self.the_inherited.insert(c, m.clone());
+            return m;
+        }
         let i = self.interface(p, c);
         let mut map = Map::default();
-        let source = if p.program().class(c).kind == ClassKind::ExtensionType {
-            &i.redeclared
+        if p.program().class(c).kind == ClassKind::ExtensionType {
+            most_specific(p, c, &mut map, &i.redeclared, false);
         } else {
-            &i.overridden
-        };
-        most_specific(p, c, &mut map, source, false);
+            most_specific(p, c, &mut map, &i.overridden, false);
+        }
         let map = Rc::new(map);
         self.the_inherited.insert(c, map.clone());
+        if !self.unsettled.contains(&c) {
+            p.share_inherited(c, &map);
+        }
         map
     }
 
@@ -596,9 +720,9 @@ impl InheritanceManager {
         &mut self,
         p: &mut dyn Provider<'p>,
         c: ClassId,
-    ) -> Map<InterfaceMember> {
+    ) -> Rc<Map<InterfaceMember>> {
         if p.program().class(c).kind == ClassKind::ExtensionType {
-            return Map::default();
+            return Rc::default();
         }
         self.interface(p, c)
             .super_implemented
@@ -642,15 +766,19 @@ impl InheritanceManager {
     /// `_addCandidates`.
     fn add_candidates<'p>(
         p: &mut dyn Provider<'p>,
-        candidates: &mut Map<Vec<InterfaceMember>>,
+        candidates: &mut Map<Candidates>,
         s: &HashMap<TypeParamId, TypeId>,
         i: &Interface,
     ) {
+        if candidates.is_empty() {
+            *candidates = (i.map).mapped(|m| Candidates::one(Self::substitute(p, m, s)));
+            return;
+        }
         for (n, m) in i.map.iter() {
             let c = Self::substitute(p, m, s);
             match candidates.get_mut(n) {
                 Some(l) => l.push(c),
-                None => candidates.insert(*n, vec![c]),
+                None => candidates.insert(*n, Candidates::one(c)),
             }
         }
     }
@@ -798,7 +926,7 @@ impl InheritanceManager {
     fn declared<'p>(
         p: &mut dyn Provider<'p>,
         c: ClassId,
-        candidates: &Map<Vec<InterfaceMember>>,
+        candidates: &Map<Candidates>,
     ) -> Map<InterfaceMember> {
         let prog = p.program();
         let interner = p.interner();
@@ -835,7 +963,10 @@ impl InheritanceManager {
             let name = MemberName::new(interner, k.library, key);
             let typ = p.member_type(f);
             let mut the_covariant = written_covariance(prog, f);
-            if let Some(overridden) = candidates.get(&name) {
+            // Without a covariant parameter above there is none to inherit.
+            if let Some(overridden) = candidates.get(&name)
+                && overridden.iter().any(|o| !o.the_covariant.is_empty())
+            {
                 for d in parameters_of_type(p.table(), typ) {
                     if the_covariant.contains(&d) {
                         continue;
@@ -871,8 +1002,8 @@ impl InheritanceManager {
     fn of_class<'p>(&mut self, p: &mut dyn Provider<'p>, c: ClassId) -> Interface {
         let prog = p.program();
         let data = p.class_data(c);
-        let mut candidates: Map<Vec<InterfaceMember>> = Map::default();
-        let mut super_impl: Vec<Map<InterfaceMember>> = Vec::new();
+        let mut candidates: Map<Candidates> = Map::default();
+        let mut super_impl: Vec<Rc<Map<InterfaceMember>>> = Vec::new();
         let mut implemented: Map<InterfaceMember> = Map::default();
         let mut super_interface: Option<Rc<Interface>> = None;
         if let Some(st) = Self::the_supertype(p, c, &data)
@@ -880,11 +1011,13 @@ impl InheritanceManager {
         {
             let si = self.interface(p, sc);
             Self::add_candidates(p, &mut candidates, &s, &si);
-            for (n, m) in si.implemented.iter() {
-                let m = Self::substitute(p, m, &s);
-                implemented.insert(*n, m);
-            }
-            super_impl.push(implemented.clone());
+            let inherited = if s.is_empty() {
+                si.implemented.clone()
+            } else {
+                Rc::new((si.implemented).mapped(|m| Self::substitute(p, m, &s)))
+            };
+            implemented = Map::clone(&inherited);
+            super_impl.push(inherited);
             super_interface = Some(si);
         }
         let mut mixin_conflicts: Vec<Vec<Conflict>> = Vec::new();
@@ -899,7 +1032,7 @@ impl InheritanceManager {
                 let candidate = Self::substitute(p, m0, &s);
                 let current = match candidates.get(n) {
                     None => {
-                        candidates.insert(*n, vec![candidate]);
+                        candidates.insert(*n, Candidates::one(candidate));
                         continue;
                     }
                     Some(l) => l[0].clone(),
@@ -917,7 +1050,7 @@ impl InheritanceManager {
                             method,
                         });
                     }
-                    candidates.insert(*n, vec![candidate]);
+                    candidates.insert(*n, Candidates::one(candidate));
                 } else {
                     of_super_and_mixin.insert(*n, vec![current, candidate]);
                 }
@@ -925,7 +1058,7 @@ impl InheritanceManager {
             let mut map = Map::default();
             most_specific(p, c, &mut map, &of_super_and_mixin, true);
             for (n, m) in map.iter() {
-                candidates.insert(*n, vec![m.clone()]);
+                candidates.insert(*n, Candidates::one(m.clone()));
             }
             mixin_conflicts.push(mixin_conflicts_of);
             // `_addMixinMembers`.
@@ -937,7 +1070,7 @@ impl InheritanceManager {
                 let m = Self::substitute(p, m, &s);
                 implemented.insert(*n, m);
             }
-            super_impl.push(implemented.clone());
+            super_impl.push(Rc::new(implemented.clone()));
         }
         for &it in data.interfaces.iter() {
             let Some((ic, s)) = Self::substitution(p, it) else {
@@ -991,6 +1124,7 @@ impl InheritanceManager {
             }
         }
         let mut map = declared.clone();
+        map.reserve(candidates.len());
         let mut conflicts = most_specific(p, c, &mut map, &candidates, true);
         // The `noSuchMethod` forwarders.
         let k = prog.class(c);
@@ -1024,15 +1158,15 @@ impl InheritanceManager {
             conflicts.extend(cs);
         }
         // `_inheritCovariance`.
-        let mut with_covariance: Map<InterfaceMember> = Map::default();
-        for (n, m) in implemented.iter() {
-            let r = inherit_covariance(p, c, &candidates, n, m);
-            with_covariance.insert(*n, r);
+        for (n, m) in implemented.entries.iter_mut() {
+            if let Some(r) = inherit_covariance(p, c, &candidates, n, m) {
+                *m = r;
+            }
         }
         Interface {
             map,
             declared,
-            implemented: with_covariance,
+            implemented: Rc::new(implemented),
             forwarded,
             overridden: candidates,
             redeclared: Map::default(),
@@ -1050,7 +1184,7 @@ impl InheritanceManager {
         {
             constraints.push(o);
         }
-        let mut super_candidates: Map<Vec<InterfaceMember>> = Map::default();
+        let mut super_candidates: Map<Candidates> = Map::default();
         for t in constraints {
             let Some((rc, s)) = Self::substitution(p, t) else {
                 continue;
@@ -1082,11 +1216,11 @@ impl InheritanceManager {
         Interface {
             map,
             declared,
-            implemented,
+            implemented: Rc::new(implemented),
             forwarded: HashSet::new(),
             overridden: candidates,
             redeclared: Map::default(),
-            super_implemented: vec![super_interface],
+            super_implemented: vec![Rc::new(super_interface)],
             conflicts,
         }
     }
@@ -1127,12 +1261,12 @@ impl InheritanceManager {
         // The candidates, split between extension type members and the
         // others (`_ExtensionTypeCandidates`: methods, getters, setters).
         #[derive(Default, Clone)]
-        struct Candidates {
+        struct ByKind {
             methods: Vec<InterfaceMember>,
             getters: Vec<InterfaceMember>,
             setters: Vec<InterfaceMember>,
         }
-        impl Candidates {
+        impl ByKind {
             fn add(&mut self, m: InterfaceMember) {
                 match m.kind {
                     Kind::Method => self.methods.push(m),
@@ -1149,7 +1283,7 @@ impl InheritanceManager {
                     .collect()
             }
         }
-        let not_excluded = |n: &MemberName, cs: &Candidates| -> Vec<InterfaceMember> {
+        let not_excluded = |n: &MemberName, cs: &ByKind| -> Vec<InterfaceMember> {
             if excluded_names.contains(n) {
                 return Vec::new();
             }
@@ -1163,8 +1297,8 @@ impl InheritanceManager {
             }
             v
         };
-        let mut of_extension: Map<Candidates> = Map::default();
-        let mut others: Map<Candidates> = Map::default();
+        let mut of_extension: Map<ByKind> = Map::default();
+        let mut others: Map<ByKind> = Map::default();
         for &it in data.interfaces.iter() {
             let Some((ic, s)) = Self::substitution(p, it) else {
                 continue;
@@ -1186,7 +1320,7 @@ impl InheritanceManager {
                 match target.get_mut(n) {
                     Some(cs) => cs.add(m),
                     None => {
-                        let mut cs = Candidates::default();
+                        let mut cs = ByKind::default();
                         cs.add(m);
                         target.insert(*n, cs);
                     }
@@ -1263,7 +1397,7 @@ impl InheritanceManager {
         Interface {
             map: implemented.clone(),
             declared,
-            implemented,
+            implemented: Rc::new(implemented),
             forwarded: HashSet::new(),
             overridden: Map::default(),
             redeclared: the_unique,
@@ -1298,11 +1432,11 @@ fn getter_method_conflict(name: MemberName, candidates: &[InterfaceMember]) -> O
 }
 
 /// `_findMostSpecificFromNamedCandidates`.
-fn most_specific<'p>(
+fn most_specific<'p, L: std::ops::Deref<Target = [InterfaceMember]>>(
     p: &mut dyn Provider<'p>,
     target: ClassId,
     map: &mut Map<InterfaceMember>,
-    candidates: &Map<Vec<InterfaceMember>>,
+    candidates: &Map<L>,
     top_merge: bool,
 ) -> Vec<Conflict> {
     let mut conflicts = Vec::new();
@@ -1465,22 +1599,20 @@ fn top<'p>(
 fn inherit_covariance<'p>(
     p: &mut dyn Provider<'p>,
     c: ClassId,
-    candidates: &Map<Vec<InterfaceMember>>,
+    candidates: &Map<Candidates>,
     name: &MemberName,
     m: &InterfaceMember,
-) -> InterfaceMember {
-    if m.class == c {
-        return m.clone();
+) -> Option<InterfaceMember> {
+    if m.class == c || m.kind == Kind::Getter {
+        return None;
+    }
+    let list = candidates.get(name)?;
+    if list.iter().all(|o| o.the_covariant.is_empty()) {
+        return None;
     }
     let parameters = parameters_of_type(p.table(), m.ty);
-    if parameters.is_empty() {
-        return m.clone();
-    }
-    let Some(list) = candidates.get(name) else {
-        return m.clone();
-    };
     let mut the_covariant: HashSet<Param> = HashSet::new();
-    for o in list {
+    for o in list.iter() {
         for d in parameters_of_type(p.table(), o.ty) {
             if o.the_covariant.contains(&d) {
                 the_covariant.insert(d);
@@ -1488,7 +1620,7 @@ fn inherit_covariance<'p>(
         }
     }
     if the_covariant.is_empty() {
-        return m.clone();
+        return None;
     }
     let must: Vec<Param> = parameters
         .iter()
@@ -1498,18 +1630,12 @@ fn inherit_covariance<'p>(
     let changed = parameters
         .iter()
         .any(|d| m.the_covariant.contains(d) != must.contains(d));
-    if !changed {
-        return m.clone();
-    }
-    match m.kind {
-        Kind::Method | Kind::Setter => InterfaceMember {
-            class: c,
-            the_covariant: must.into(),
-            synthetic: true,
-            ..m.clone()
-        },
-        Kind::Getter => m.clone(),
-    }
+    changed.then(|| InterfaceMember {
+        class: c,
+        the_covariant: must.into(),
+        synthetic: true,
+        ..m.clone()
+    })
 }
 
 // -- `NNBD_TOP_MERGE` -----------------------------------------------------------

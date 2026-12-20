@@ -8,8 +8,8 @@ use crate::ctx::Ctx;
 use crate::ty::Ty;
 use dartforge_frontend::ast::{self, ExprId, ExprKind, StmtId, StmtKind};
 use dartforge_intern::SymbolId;
+use rustc_hash::FxHashMap as HashMap;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 #[derive(Clone)]
 pub(crate) struct FreshList {
@@ -25,12 +25,14 @@ mod sdk_sources;
 pub(crate) fn enabled(ctx: &Ctx) -> bool {
     ctx.production()
         && ctx.sdk.is_some()
-        && (std::env::var("DARTFORGE_JSPROD_FRESH_LIST_APPEND").is_ok_and(|v| v == "1")
+        && (dartforge_elements::env_switch!("DARTFORGE_JSPROD_FRESH_LIST_APPEND")
+            .is_some_and(|v| v == "1")
             || closed_enabled())
 }
 
 pub(crate) fn closed_enabled() -> bool {
-    std::env::var("DARTFORGE_JSPROD_FRESH_LIST_APPEND_CLOSED").is_ok_and(|v| v == "1")
+    dartforge_elements::env_switch!("DARTFORGE_JSPROD_FRESH_LIST_APPEND_CLOSED")
+        .is_some_and(|v| v == "1")
 }
 
 pub(crate) fn certified(ctx: &Ctx) -> bool {
@@ -45,7 +47,9 @@ pub(crate) fn certified(ctx: &Ctx) -> bool {
 }
 
 fn reject(reason: &str) -> bool {
-    if std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1") {
+    if dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+        .is_some_and(|v| v == "1")
+    {
         eprintln!("fresh-list append: {reason}");
     }
     false
@@ -60,7 +64,7 @@ fn canonical_source_digest(relative: &str, selected: &str, expected: &str) -> bo
 }
 
 fn certified_source(ctx: &Ctx) -> bool {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = rustc_hash::FxHashSet::default();
     for unit in &ctx.program.units {
         let library = ctx.program.library(unit.library);
         if !library.uri.starts_with("dart:") {
@@ -284,9 +288,10 @@ impl FnEmitter<'_, '_> {
         }
     }
     pub(crate) fn fresh_lists(&mut self, statements: &[StmtId]) -> HashMap<ExprId, FreshList> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         if closed_enabled()
-            && std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1")
+            && dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+                .is_some_and(|v| v == "1")
             && !self.ctx.program.library(self.lib).uri.starts_with("dart:")
         {
             eprintln!(
@@ -331,7 +336,8 @@ impl FnEmitter<'_, '_> {
         }
         let element = self.resolve_type(type_args[0]);
         if closed_enabled()
-            && std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1")
+            && dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+                .is_some_and(|v| v == "1")
         {
             eprintln!("closed-list element: {:?}", element);
         }
@@ -371,7 +377,8 @@ impl FnEmitter<'_, '_> {
             return out;
         }
         if closed_enabled()
-            && std::env::var("DARTFORGE_TRACE_FRESH_LIST_APPEND").is_ok_and(|v| v == "1")
+            && dartforge_elements::env_switch!("DARTFORGE_TRACE_FRESH_LIST_APPEND")
+                .is_some_and(|v| v == "1")
         {
             eprintln!("closed-list census passed: {} calls", calls.len());
         }

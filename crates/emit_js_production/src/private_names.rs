@@ -58,8 +58,8 @@ pub fn group<'a>(
     // Every grouped pair, with the variable that holds its symbol: a later
     // declarator of the same pair (`_as = dart$$privateName(dart_rti,
     // "_as")`, hoisted by the emitter) becomes an alias.
-    let mut seen: std::collections::HashMap<(String, String), String> =
-        std::collections::HashMap::new();
+    let mut seen: rustc_hash::FxHashMap<(String, String), String> =
+        rustc_hash::FxHashMap::default();
     for s in body.iter_mut() {
         let Statement::VariableDeclaration(v) = s else {
             continue;
@@ -82,7 +82,7 @@ pub fn group<'a>(
             }
             i = j;
         }
-        let aliased = |seen: &std::collections::HashMap<(String, String), String>, k: usize| {
+        let aliased = |seen: &rustc_hash::FxHashMap<(String, String), String>, k: usize| {
             found[k]
                 .as_ref()
                 .and_then(|d| seen.get(&(d.library.clone(), d.description.clone())))
@@ -151,12 +151,12 @@ fn grouped<'r>(
     run: &[&'r Declaration],
     runtime: bool,
     descriptions: &mut Vec<String>,
-    seen: &'r std::collections::HashMap<(String, String), String>,
+    seen: &'r rustc_hash::FxHashMap<(String, String), String>,
 ) -> String {
     // Libraries in order of first appearance; a repeated pair is an alias of
     // its first variable, also when an earlier run declared it.
     let mut libraries: Vec<(&str, Vec<&str>, Vec<&str>)> = Vec::new();
-    let mut first: std::collections::HashMap<(&str, &str), &str> = std::collections::HashMap::new();
+    let mut first: rustc_hash::FxHashMap<(&str, &str), &str> = rustc_hash::FxHashMap::default();
     let mut aliases: Vec<(&str, &str)> = Vec::new();
     let cross_runs = bare_member_symbols_on();
     for d in run {
@@ -242,7 +242,7 @@ pub fn bare_member_symbols<'a>(allocator: &'a Allocator, program: &mut Program<'
     use oxc_ast_visit::Visit;
     use oxc_syntax::reference::ReferenceId;
     use oxc_syntax::symbol::SymbolId;
-    use std::collections::{HashMap, HashSet};
+    use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
     /// The reference ids in member-key position, and the `privateName`
     /// calls outside the groups.
@@ -318,7 +318,7 @@ pub fn bare_member_symbols<'a>(allocator: &'a Allocator, program: &mut Program<'
         return;
     };
     // Top-level aliases `var x = y`: the reference `y` → the symbol of `x`.
-    let mut aliases: HashMap<ReferenceId, SymbolId> = HashMap::new();
+    let mut aliases: HashMap<ReferenceId, SymbolId> = HashMap::default();
     // Each group call, in order: its library and its bindings (`None` for a
     // hole).
     let mut groups: Vec<(String, Vec<String>, Vec<Option<SymbolId>>)> = Vec::new();
@@ -380,7 +380,7 @@ pub fn bare_member_symbols<'a>(allocator: &'a Allocator, program: &mut Program<'
             })
     }
     // A pair that two group calls create relies on `privateName`'s cache.
-    let mut counts: HashMap<(&str, &str), usize> = HashMap::new();
+    let mut counts: HashMap<(&str, &str), usize> = HashMap::default();
     for (library, words, _) in &groups {
         for w in words {
             *counts.entry((library, w)).or_default() += 1;
@@ -684,7 +684,7 @@ pub fn group_extension_symbols<'a>(allocator: &'a Allocator, program: &mut Progr
     }
     // The aliases: `var` declarators `X = g.n` / `X = g["n"]` at the top
     // level, the first one per name.
-    let mut alias: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut alias: rustc_hash::FxHashMap<String, String> = rustc_hash::FxHashMap::default();
     for s in body.iter() {
         let Statement::VariableDeclaration(v) = s else {
             continue;
@@ -704,7 +704,7 @@ pub fn group_extension_symbols<'a>(allocator: &'a Allocator, program: &mut Progr
     if alias.is_empty() {
         return false;
     }
-    let chosen: std::collections::HashSet<String> = alias.values().cloned().collect();
+    let chosen: rustc_hash::FxHashSet<String> = alias.values().cloned().collect();
     for s in body.iter_mut() {
         let Statement::VariableDeclaration(v) = s else {
             continue;

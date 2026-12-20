@@ -16,7 +16,7 @@
 //! `C` is live if `C` is instantiated **and** an applicable selector exists"
 //! of §1.1 of the plan.
 
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 pub type Sym = u32;
 

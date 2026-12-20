@@ -58,6 +58,7 @@ pub fn serve(
             Err((id, message)) => json!({"t": "error", "id": id, "message": message}),
         };
         send(output, &answer)?;
+        session.settle();
     }
     Ok(())
 }

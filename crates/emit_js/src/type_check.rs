@@ -36,7 +36,8 @@ use dartforge_frontend::ast::{ExprId, ExprKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type, TypeId};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::BTreeMap;
 use std::io::Write as _;
 
 /// Name of the environment variable that turns the check on.
@@ -545,7 +546,7 @@ pub fn ty_from_table(ctx: &Ctx, id: TypeId) -> Ty {
             let Some(t) = v.declared_type.or(v.inferred) else {
                 return Ty::Dynamic;
             };
-            let mut map = HashMap::new();
+            let mut map = HashMap::default();
             if let Some(params) = ctx.class_params.get(decl.0 as usize) {
                 for (p, a) in params.iter().zip(args.iter()) {
                     map.insert(p.id, ty_from_table(ctx, *a));

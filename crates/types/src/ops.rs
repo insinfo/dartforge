@@ -6,6 +6,7 @@
 
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_elements::model::{ClassId, TypedefId};
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// Makes a type nullable (`T?`).
@@ -578,7 +579,7 @@ pub fn substitute(
     mapping: &HashMap<TypeParamId, TypeId>,
     table: &mut TypeTable,
 ) -> TypeId {
-    if mapping.is_empty() {
+    if mapping.is_empty() || !table.has_parameters(ty) {
         return ty;
     }
     // Display decoration: substitutes the alias's target and arguments.
@@ -708,15 +709,13 @@ pub fn substitute(
             nullable: is_null,
         } => {
             // Local generic type parameters shadow the mapping
-            let mut active_mapping: HashMap<TypeParamId, TypeId> = if type_params.is_empty() {
-                mapping.clone()
-            } else {
-                let mut m = mapping.clone();
-                for &p in type_params.iter() {
-                    m.remove(&p);
+            let mut active_mapping = Cow::Borrowed(mapping);
+            if type_params.iter().any(|p| mapping.contains_key(p)) {
+                let m = active_mapping.to_mut();
+                for p in type_params.iter() {
+                    m.remove(p);
                 }
-                m
-            };
+            }
             // Bounds of formals that change with the substitution (`m<T extends X>`
             // of `C<num>`): fresh formals with the substituted bounds, like the
             // analyzer's substituted `FunctionTypeImpl`.
@@ -744,7 +743,7 @@ pub fn substitute(
                                     n
                                 })
                                 .collect();
-                            let mut renaming = active_mapping.clone();
+                            let mut renaming = active_mapping.clone().into_owned();
                             for (&o, &n) in type_params.iter().zip(fresh.iter()) {
                                 let tn = table.intern(Type::TypeParameter {
                                     param: n,
@@ -765,7 +764,7 @@ pub fn substitute(
                             param: n,
                             nullable: false,
                         });
-                        active_mapping.insert(o, tn);
+                        active_mapping.to_mut().insert(o, tn);
                     }
                     type_params = fresh;
                     formals_changed = true;

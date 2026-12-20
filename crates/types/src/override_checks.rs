@@ -1427,13 +1427,11 @@ impl Ctx<'_> {
             if s != c && self.outside_hierarchy(c, s) {
                 continue;
             }
-            for &k in self.program.class(s).instance_members.keys() {
-                if !v.contains(&k) {
-                    v.push(k);
-                }
-            }
+            v.extend(self.program.class(s).instance_members.keys());
         }
-        v.sort_by_key(|k| self.interner.resolve(*k).to_string());
+        v.sort_unstable();
+        v.dedup();
+        v.sort_unstable_by_key(|k| self.interner.resolve(*k));
         v
     }
 

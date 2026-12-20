@@ -7,4 +7,6 @@ publish = false
 [lints]
 workspace = true
 [dependencies]
+hashbrown = { version = "0.17", default-features = false }
+rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }

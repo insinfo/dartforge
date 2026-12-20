@@ -40,7 +40,7 @@ use oxc_span::{GetSpan, Span};
 use oxc_syntax::operator::{LogicalOperator, UnaryOperator};
 use oxc_syntax::scope::ScopeFlags;
 use oxc_syntax::symbol::SymbolId;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// Why the generator stays (diagnostics: `DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG=1`).
 type Refusal = &'static str;
@@ -81,9 +81,9 @@ pub(crate) fn lower_async(
         scoping,
         depth: 0,
         yields: Vec::new(),
-        captured: HashSet::new(),
-        free_written: HashSet::new(),
-        names: HashSet::new(),
+        captured: HashSet::default(),
+        free_written: HashSet::default(),
+        names: HashSet::default(),
         refusal: None,
     };
     for s in &fbody.statements {
@@ -104,9 +104,9 @@ pub(crate) fn lower_async(
         captured: facts.captured,
         free_written: facts.free_written,
         mutable_free,
-        renames: HashMap::new(),
+        renames: HashMap::default(),
         hoisted: Vec::new(),
-        hoisted_syms: HashSet::new(),
+        hoisted_syms: HashSet::default(),
         used_names,
         outer_words,
         out: String::new(),
@@ -1866,7 +1866,7 @@ mod tests {
     use super::*;
 
     fn lower(body: &str) -> Result<String, Refusal> {
-        lower_async(body, "|n", "function f(i) {", &HashSet::new())
+        lower_async(body, "|n", "function f(i) {", &HashSet::default())
     }
 
     #[test]

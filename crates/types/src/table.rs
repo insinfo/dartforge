@@ -12,7 +12,9 @@ use dartforge_elements::model::{
     ClassId, ExtensionId, FunctionElementId, LibraryId, Program, TypedefId,
 };
 use dartforge_intern::{Interner, SymbolId};
-use std::collections::HashMap;
+use hashbrown::HashTable;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::hash::BuildHasher;
 
 /// Identifier of a type interned in the [`TypeTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -120,6 +122,11 @@ impl Type {
     }
 }
 
+/// The hash of a type's structure, the same for the whole process.
+fn structure_hash(ty: &Type) -> u64 {
+    FxBuildHasher.hash_one(ty)
+}
+
 /// Original formal parameters paired with their substituted bounds.
 type FormalSubstitution = (Box<[TypeParamId]>, Box<[TypeId]>);
 
@@ -131,7 +138,12 @@ type FormalSubstitution = (Box<[TypeParamId]>, Box<[TypeId]>);
 #[derive(Debug, Clone)]
 pub struct TypeTable {
     types: Vec<Type>,
-    lookup: HashMap<Type, TypeId>,
+    /// For each type, whether a type parameter occurs in it
+    /// ([`TypeTable::has_parameters`]).
+    open: Vec<bool>,
+    /// The interned types by structure: the table holds only the ids, and
+    /// compares and hashes the types in [`TypeTable::types`].
+    lookup: HashTable<TypeId>,
     type_params: Vec<TypeParameterData>,
     payload_bytes: usize,
     /// Types decorated for display (C9): the `typedef` alias with which the type
@@ -140,9 +152,9 @@ pub struct TypeTable {
     /// same structure as the target (`get` returns the target's), outside
     /// hash-consing; they only exist with [`TypeTable::preserve_decoration`] on
     /// (analysis: parity, LSP), never in compilation.
-    display: HashMap<TypeId, DisplayDecoration>,
-    decorated: HashMap<(TypeId, DisplayDecoration), TypeId>,
-    canonical: HashMap<TypeId, TypeId>,
+    display: FxHashMap<TypeId, DisplayDecoration>,
+    decorated: FxHashMap<(TypeId, DisplayDecoration), TypeId>,
+    canonical: FxHashMap<TypeId, TypeId>,
     /// Enables the creation of decorated types ([`TypeTable::decorate`]).
     pub preserve_decoration: bool,
     /// The types are for a JS compiler, which refuses a program on its errors:
@@ -161,7 +173,7 @@ pub struct TypeTable {
     /// the parameters depend on the alias's variances
     /// ([`crate::ops::default_types`]), which the expansion does not have. The
     /// bound itself ([`TypeParameterData::bound`]) stays plain.
-    pub alias_bounds: HashMap<TypeParamId, TypeId>,
+    pub alias_bounds: FxHashMap<TypeParamId, TypeId>,
     /// The sentinel parameter of the unknown `_` ([`CoreTypes::unknown_param`]),
     /// displayed as `_` like in the analyzer (`B<_>`).
     pub the_unknown_param: Option<TypeParamId>,
@@ -169,7 +181,7 @@ pub struct TypeTable {
     /// substitution (`crate::ops::substitute`), keyed by the original formals
     /// and the substituted bounds: the same substitution gives the same
     /// formals.
-    pub(crate) fresh_formals: HashMap<FormalSubstitution, Box<[TypeParamId]>>,
+    pub(crate) fresh_formals: FxHashMap<FormalSubstitution, Box<[TypeParamId]>>,
     /// The type parameters without a `defaultType` in the analyzer: those of
     /// function literals and of function types written in the body
     /// (`DefaultTypesBuilder` only runs on declarations). The exhaustiveness
@@ -263,6 +275,33 @@ fn type_children(t: &Type, out: &mut Vec<TypeId>) {
         Type::FutureOr { arg, .. } => out.push(*arg),
         Type::Intersection { bound, .. } => out.push(*bound),
         Type::Dynamic | Type::Void | Type::Never | Type::Null | Type::TypeParameter { .. } => {}
+    }
+}
+
+/// Whether `f` holds for some of the types `t` is made of.
+fn type_children_any(t: &Type, f: &mut dyn FnMut(TypeId) -> bool) -> bool {
+    match t {
+        Type::Interface { args, .. } | Type::ExtensionType { args, .. } => {
+            args.iter().any(|t| f(*t))
+        }
+        Type::Function {
+            ret,
+            positional,
+            optional,
+            named,
+            ..
+        } => {
+            f(*ret)
+                || positional.iter().any(|t| f(*t))
+                || optional.iter().any(|t| f(*t))
+                || named.iter().any(|(_, t, _)| f(*t))
+        }
+        Type::Record {
+            positional, named, ..
+        } => positional.iter().any(|t| f(*t)) || named.iter().any(|(_, t)| f(*t)),
+        Type::FutureOr { arg, .. } => f(*arg),
+        Type::Intersection { bound, .. } => f(*bound),
+        Type::Dynamic | Type::Void | Type::Never | Type::Null | Type::TypeParameter { .. } => false,
     }
 }
 
@@ -361,17 +400,18 @@ impl TypeTable {
     pub fn new() -> Self {
         Self {
             types: Vec::with_capacity(1024),
-            lookup: HashMap::with_capacity(1024),
+            open: Vec::with_capacity(1024),
+            lookup: HashTable::with_capacity(1024),
             type_params: Vec::with_capacity(256),
             payload_bytes: 0,
-            display: HashMap::new(),
-            decorated: HashMap::new(),
-            canonical: HashMap::new(),
+            display: FxHashMap::default(),
+            decorated: FxHashMap::default(),
+            canonical: FxHashMap::default(),
             preserve_decoration: false,
             for_js: false,
-            alias_bounds: HashMap::new(),
+            alias_bounds: FxHashMap::default(),
             the_unknown_param: None,
-            fresh_formals: HashMap::new(),
+            fresh_formals: FxHashMap::default(),
             without_default_type: std::collections::HashSet::new(),
             free_params: Vec::new(),
             param_epochs: Vec::with_capacity(256),
@@ -394,6 +434,10 @@ impl TypeTable {
         let id = TypeId(self.types.len() as u32);
         let structure = self.types[c.0 as usize].clone();
         self.types.push(structure);
+        let open = self.open[c.0 as usize]
+            || matches!(&ex, DisplayDecoration::Alias { args, .. }
+                if args.iter().any(|a| self.open[a.0 as usize]));
+        self.open.push(open);
         self.display.insert(id, ex.clone());
         self.canonical.insert(id, c);
         self.decorated.insert((c, ex), id);
@@ -535,6 +579,13 @@ impl TypeTable {
         &self.types[id.0 as usize]
     }
 
+    /// Whether a type parameter occurs in `id` (or it is a generic function
+    /// type, whose formals' bounds may mention one): a substitution leaves any
+    /// other type as it is.
+    pub fn has_parameters(&self, id: TypeId) -> bool {
+        self.open[id.0 as usize]
+    }
+
     /// Gets the data of a type parameter by its [`TypeParamId`].
     pub fn param(&self, id: TypeParamId) -> &TypeParameterData {
         &self.type_params[id.0 as usize]
@@ -597,7 +648,8 @@ impl TypeTable {
             _ => {}
         }
 
-        if let Some(&existing) = self.lookup.get(&ty) {
+        let hash = structure_hash(&ty);
+        if let Some(&existing) = self.lookup.find(hash, |t| self.types[t.0 as usize] == ty) {
             return existing;
         }
 
@@ -626,9 +678,18 @@ impl TypeTable {
 
         let id = TypeId(self.types.len() as u32);
         self.payload_bytes +=
-            std::mem::size_of::<Type>() + extra_bytes + std::mem::size_of::<(Type, TypeId)>() + 8;
-        self.lookup.insert(ty.clone(), id);
+            std::mem::size_of::<Type>() + extra_bytes + std::mem::size_of::<TypeId>() + 1;
+        let open = match &ty {
+            Type::TypeParameter { .. } | Type::Intersection { .. } => true,
+            // The bounds of the formals may mention outer parameters.
+            Type::Function { type_params, .. } if !type_params.is_empty() => true,
+            t => type_children_any(t, &mut |c| self.open[c.0 as usize]),
+        };
+        self.open.push(open);
         self.types.push(ty);
+        let types = &self.types;
+        self.lookup
+            .insert_unique(hash, id, |t| structure_hash(&types[t.0 as usize]));
         id
     }
 
@@ -793,10 +854,12 @@ impl TypeTable {
         for (i, &l) in live.iter().enumerate() {
             if l {
                 self.types[next] = remap_type(&self.types[i], &f);
+                self.open[next] = self.open[i];
                 next += 1;
             }
         }
         self.types.truncate(next);
+        self.open.truncate(next);
         let kept = |t: &TypeId| live.get(t.0 as usize).copied().unwrap_or(false);
         self.display = std::mem::take(&mut self.display)
             .into_iter()
@@ -845,17 +908,19 @@ impl TypeTable {
         }
         // The lowest slots first.
         self.free_params.reverse();
-        // Into the old map (its keys hold old ids): a new one, built while the
-        // old one lives, would double the table's largest structure for the
-        // time of the collection, and the allocator keeps that peak.
+        // Into the old table (its ids are the old ones).
         self.lookup.clear();
         for (i, t) in self.types.iter().enumerate() {
             if !self.display.contains_key(&TypeId(i as u32)) {
-                self.lookup.insert(t.clone(), TypeId(i as u32));
+                let types = &self.types;
+                self.lookup
+                    .insert_unique(structure_hash(t), TypeId(i as u32), |t| {
+                        structure_hash(&types[t.0 as usize])
+                    });
             }
         }
         self.payload_bytes = self.types.len()
-            * (2 * std::mem::size_of::<Type>() + std::mem::size_of::<TypeId>() + 8)
+            * (std::mem::size_of::<Type>() + std::mem::size_of::<TypeId>() + 1)
             + self.type_params.len() * std::mem::size_of::<TypeParameterData>();
         self.collected = (
             self.types.len(),
@@ -867,7 +932,9 @@ impl TypeTable {
 
     /// The `TypeId` of an already interned type, without interning.
     pub fn intern_lookup(&self, ty: Type) -> Option<TypeId> {
-        self.lookup.get(&ty).copied()
+        self.lookup
+            .find(structure_hash(&ty), |t| self.types[t.0 as usize] == ty)
+            .copied()
     }
 
     /// The display names of the formal parameters of function `ty`, besides
@@ -1380,5 +1447,99 @@ impl CoreTypes {
             unknown,
             unknown_param,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::substitute;
+    use std::collections::HashMap;
+
+    fn interface(table: &mut TypeTable, class: u32, args: &[TypeId]) -> TypeId {
+        table.intern(Type::Interface {
+            class: ClassId(class),
+            args: args.into(),
+            nullable: false,
+        })
+    }
+
+    fn function(table: &mut TypeTable, formals: &[TypeParamId], ret: TypeId) -> TypeId {
+        table.intern(Type::Function {
+            type_params: formals.into(),
+            ret,
+            positional: Box::new([ret]),
+            optional: Box::new([]),
+            named: Box::new([]),
+            nullable: false,
+        })
+    }
+
+    /// The ids stay one per structure, before and after a collection moves the
+    /// types, and so does what a type says of the parameters in it.
+    #[test]
+    fn structures_keep_one_id_and_their_parameters() {
+        let mut interner = Interner::new();
+        let mut table = TypeTable::new();
+        let int = interface(&mut table, 1, &[]);
+        let unused = interface(&mut table, 9, &[int]);
+        let t = table.alloc_type_param(
+            interner.intern("T"),
+            TypeParamOwner::Class(ClassId(2)),
+            int,
+            Variance::Unspecified,
+        );
+        // A formal whose bound mentions `T`.
+        let var = table.intern(Type::TypeParameter {
+            param: t,
+            nullable: false,
+        });
+        let list_t = interface(&mut table, 2, &[var]);
+        let x = table.alloc_type_param(
+            interner.intern("X"),
+            TypeParamOwner::GenericFunctionType,
+            list_t,
+            Variance::Unspecified,
+        );
+        let list_int = interface(&mut table, 2, &[int]);
+        let closed = function(&mut table, &[], list_int);
+        let open = function(&mut table, &[], list_t);
+        let bounded = function(&mut table, &[x], int);
+        for (id, has) in [
+            (int, false),
+            (list_int, false),
+            (closed, false),
+            (var, true),
+            (list_t, true),
+            (open, true),
+            (bounded, true),
+        ] {
+            assert_eq!(table.has_parameters(id), has, "{:?}", table.get(id));
+        }
+        let mapping = HashMap::from([(t, int)]);
+        assert_eq!(substitute(closed, &mapping, &mut table), closed);
+        assert_eq!(substitute(open, &mapping, &mut table), closed);
+        let bounded_int = substitute(bounded, &mapping, &mut table);
+        let Type::Function { type_params, .. } = table.get(bounded_int) else {
+            panic!("a function type");
+        };
+        assert_eq!(table.param(type_params[0]).bound, list_int);
+
+        let count = table.len();
+        assert_eq!(interface(&mut table, 2, &[int]), list_int);
+        assert_eq!(table.len(), count);
+        let remap = table.collect([int, closed, open, bounded, bounded_int]);
+        // `unused` goes away, and the type of the fresh formal of `bounded_int`,
+        // which no kept type mentions.
+        assert_eq!(remap.0[unused.0 as usize], u32::MAX);
+        let count = count - 2;
+        assert_eq!(table.len(), count);
+        let [int, list_int, list_t, closed, open] =
+            [int, list_int, list_t, closed, open].map(|t| remap.get(t));
+        assert_eq!(interface(&mut table, 2, &[int]), list_int);
+        assert_eq!(function(&mut table, &[], list_int), closed);
+        assert_eq!(function(&mut table, &[], list_t), open);
+        assert_eq!(table.len(), count);
+        assert!(!table.has_parameters(closed) && table.has_parameters(open));
     }
 }

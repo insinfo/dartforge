@@ -10,7 +10,7 @@ use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, ExprId, ExprKind, StmtId, StmtKind, UnaryOp,
 };
 use dartforge_intern::SymbolId;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 pub(crate) struct ReadLoop {
     pub guard: String,
@@ -186,7 +186,8 @@ impl FnEmitter<'_, '_> {
         body: StmtId,
     ) -> Option<ReadLoop> {
         if !self.ctx.production()
-            || std::env::var("DARTFORGE_JSPROD_TYPED_LOOPS").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_TYPED_LOOPS")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -237,7 +238,7 @@ impl FnEmitter<'_, '_> {
         let bound = self.loop_identifier(target)?;
         self.loop_array(bound)?;
         let mut arrays = vec![bound];
-        let mut raw = HashMap::new();
+        let mut raw = HashMap::default();
         if !self.numeric_loop_body(body, index, &mut arrays, &mut raw) || raw.is_empty() {
             return None;
         }

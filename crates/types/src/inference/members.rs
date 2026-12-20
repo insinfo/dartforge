@@ -134,7 +134,10 @@ impl<'a> crate::inheritance::Provider<'a> for BodyInferrer<'a> {
         if !self.share_interfaces {
             return None;
         }
-        self.shared?.interfaces.borrow().get(&c).cloned()
+        match self.shared {
+            Some(s) => s.interfaces.borrow().get(&c).cloned(),
+            None => self.settled.get(&c).cloned(),
+        }
     }
     fn provisional_events(&self) -> u64 {
         self.provisional_events
@@ -143,9 +146,10 @@ impl<'a> crate::inheritance::Provider<'a> for BodyInferrer<'a> {
         if !self.share_interfaces {
             return;
         }
-        if let Some(s) = self.shared {
-            s.interfaces.borrow_mut().insert(c, i.clone());
-        }
+        match self.shared {
+            Some(s) => s.interfaces.borrow_mut().insert(c, i.clone()),
+            None => self.settled.insert(c, i.clone()),
+        };
     }
 }
 

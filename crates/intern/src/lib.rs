@@ -23,7 +23,9 @@
 //! consumer — semantics, HIR, codegen. This crate delivers the facility and
 //! the tests; migrating the consumers is the next step and has its own
 //! verification (item 4 of the goal).
-use std::collections::HashMap;
+use hashbrown::HashTable;
+use rustc_hash::FxBuildHasher;
+use std::hash::BuildHasher;
 
 /// Interned identifier of a distinct name: 4 bytes, `Copy`, no borrowing.
 ///
@@ -57,6 +59,11 @@ impl SymbolId {
     }
 }
 
+/// The hash of a text, the same for the whole process.
+fn hash(text: &str) -> u64 {
+    FxBuildHasher.hash_one(text)
+}
+
 /// Name arena of one revision: each distinct text lives exactly once.
 ///
 /// Interning the same text twice returns the same [`SymbolId`] without
@@ -67,7 +74,8 @@ impl SymbolId {
 /// macro cache.
 #[derive(Debug, Default)]
 pub struct Interner {
-    ids: HashMap<Box<str>, SymbolId>,
+    /// The ids by text: the table compares and hashes the boxes in `texts`.
+    ids: HashTable<SymbolId>,
     texts: Vec<Box<str>>,
     payload_bytes: usize,
 }
@@ -76,7 +84,13 @@ impl Interner {
     /// Checks whether a text was already interned in this arena without
     /// interning it again.
     pub fn lookup(&self, text: &str) -> Option<SymbolId> {
-        self.ids.get(text).copied()
+        self.find(hash(text), text)
+    }
+
+    fn find(&self, hashed: u64, text: &str) -> Option<SymbolId> {
+        self.ids
+            .find(hashed, |i| *self.texts[i.as_u32() as usize] == *text)
+            .copied()
     }
 
     /// Creates an empty arena, without allocating.
@@ -101,14 +115,17 @@ impl Interner {
     /// assert_eq!(arena.resolve(a), "add");
     /// ```
     pub fn intern(&mut self, text: &str) -> SymbolId {
-        if let Some(id) = self.ids.get(text) {
-            return *id;
+        let hashed = hash(text);
+        if let Some(id) = self.find(hashed, text) {
+            return id;
         }
         let id = SymbolId::from_index(self.texts.len() as u32);
         let stored: Box<str> = text.into();
         self.payload_bytes = self.payload_bytes.saturating_add(stored.len());
-        self.texts.push(stored.clone());
-        self.ids.insert(stored, id);
+        self.texts.push(stored);
+        let texts = &self.texts;
+        self.ids
+            .insert_unique(hashed, id, |i| hash(&texts[i.as_u32() as usize]));
         id
     }
 

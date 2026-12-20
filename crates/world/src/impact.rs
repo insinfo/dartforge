@@ -807,14 +807,16 @@ fn iteration_protocol(m: &mut Engine<'_>, ctx: &Context, iterable: Option<ExprId
                 p.library(p.class(r).library).uri == "dart:_interceptors"
                     && m.e.interner.resolve(p.class(r).name) == "JSArray"
             }))
-        && std::env::var("DARTFORGE_JSPROD_ITERATION_CONE").map_or(true, |v| v != "0")
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ITERATION_CONE")
+            .is_none_or(|v| v != "0")
     {
         return;
     }
     match (receiver, iterator) {
         (Some(r), Some(i))
             if m.include_sdk
-                && std::env::var("DARTFORGE_JSPROD_ITERATION_CONE").map_or(true, |v| v != "0") =>
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ITERATION_CONE")
+                    .is_none_or(|v| v != "0") =>
         {
             m.new_selector_with_receiver("iterator", Some(r));
             m.new_selector_with_receiver("moveNext", Some(i));
@@ -1203,7 +1205,8 @@ fn string_search_receiver(
         || a.args.len() != 1
         || a.args[0].name.is_some()
         || !a.type_args.is_empty()
-        || std::env::var("DARTFORGE_JSPROD_STRING_SEARCH").is_ok_and(|v| v == "0")
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_STRING_SEARCH")
+            .is_some_and(|v| v == "0")
     {
         return None;
     }
@@ -1238,7 +1241,9 @@ fn string_search_receiver(
 /// `int`, which the production emitter writes as the getter's body
 /// (`emit_js`'s `parity_get`): only `i` is visited. `DARTFORGE_JSPROD_INT_PARITY=0` keeps the getters.
 fn parity_getter(m: &Engine<'_>, ctx: &Context, id: ExprId) -> Option<ExprId> {
-    if !m.include_sdk || std::env::var("DARTFORGE_JSPROD_INT_PARITY").is_ok_and(|v| v == "0") {
+    if !m.include_sdk
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_INT_PARITY").is_some_and(|v| v == "0")
+    {
         return None;
     }
     let ast = &m.e.program.unit(ctx.unit).ast;
@@ -1435,7 +1440,8 @@ fn operator_selector(
         && exact.is_some_and(|(c, nullable)| {
             !nullable
                 && m.int_num.is_some_and(|(int, _)| int == c)
-                && std::env::var("DARTFORGE_JSPROD_LITERAL_MODULO").map_or(true, |v| v != "0")
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LITERAL_MODULO")
+                    .is_none_or(|v| v != "0")
         })
     {
         return;
@@ -1449,7 +1455,8 @@ fn operator_selector(
         && (exact
             .is_some_and(|(c, nullable)| !nullable && m.int_num.is_some_and(|(int, _)| int == c))
             || int_literal(m, ctx, left))
-        && std::env::var("DARTFORGE_JSPROD_LITERAL_SHIFTS").map_or(true, |v| v != "0")
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LITERAL_SHIFTS")
+            .is_none_or(|v| v != "0")
     {
         return;
     }
@@ -1476,7 +1483,9 @@ fn operator_selector(
             return;
         }
     }
-    if receiver.is_none() && std::env::var("DARTFORGE_JSPROD_SEL_WHY").is_ok_and(|v| v == name) {
+    if receiver.is_none()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_SEL_WHY").is_some_and(|v| v == name)
+    {
         let ty =
             m.e.bodies
                 .units
@@ -1722,7 +1731,8 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
             // string, number, `bool`, `null` or enum constant (none can
             // override it), which the emitter writes as `===`.
             let identity = m.include_sdk
-                && std::env::var("DARTFORGE_JSPROD_PRIMITIVE_EQUALS").map_or(true, |v| v != "0")
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_EQUALS")
+                    .is_none_or(|v| v != "0")
                 && (matches!(m.e.program.unit(ctx.unit).ast.expr(*x).kind, ExprKind::Null)
                     || static_interface(m, ctx, *x).is_some_and(|(c, nullable)| {
                         !nullable
@@ -1936,7 +1946,8 @@ fn operator_member(
         || func
             .class
             .is_none_or(|c| m.e.program.class(c).kind == ClassKind::ExtensionType)
-        || std::env::var("DARTFORGE_JSPROD_OPERATOR_RESOLVED").is_ok_and(|v| v == "0")
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_OPERATOR_RESOLVED")
+            .is_some_and(|v| v == "0")
     {
         return false;
     }
@@ -1949,7 +1960,9 @@ fn operator_member(
             left,
             right,
         } => {
-            if std::env::var("DARTFORGE_JSPROD_PRIMITIVE_EQUALS").is_ok_and(|v| v == "0") {
+            if dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_EQUALS")
+                .is_some_and(|v| v == "0")
+            {
                 return false;
             }
             let ty = |x: ExprId| {

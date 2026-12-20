@@ -325,6 +325,13 @@ pub struct SharedInference {
 }
 
 impl SharedInference {
+    /// Forgets the interfaces of the classes, which a later pass builds again for
+    /// the ones it asks for: those of a whole program are a quarter of what a
+    /// resident session holds.
+    pub fn forget_interfaces(&self) {
+        self.interfaces.take();
+    }
+
     /// Forgets what cites the functions and variables of `libraries`, declared
     /// again in `program` ([`dartforge_elements::redeclare`]). `seen_by`: the
     /// libraries that see them, whose classes may have their members.
@@ -513,9 +520,18 @@ pub struct BodyInferrer<'a> {
     )>,
     /// The results shared with the other passes over the program.
     pub(crate) shared: Option<&'a SharedInference>,
-    /// The interfaces may be read from and written to [`Self::shared`]:
-    /// after override inference (before it, member types still change).
+    /// The interfaces may be read from and written to [`Self::shared`] (or
+    /// [`Self::settled`]): after override inference (before it, member types
+    /// still change).
     pub(crate) share_interfaces: bool,
+    /// Without [`Self::shared`]: the interfaces without a provisional member
+    /// type, which stay when a lookup with one empties [`Self::inheritance`].
+    /// Built again after each such lookup, they were half of the inference of
+    /// a program with many untyped fields.
+    pub(crate) settled: rustc_hash::FxHashMap<
+        dartforge_elements::model::ClassId,
+        Rc<crate::inheritance::Interface>,
+    >,
     /// The name (without the `=`) looked up in the interface during a top-level
     /// inference: fields not yet inferred with another name stay provisional
     /// ([`crate::inheritance::Provider::member_type`]).
@@ -727,6 +743,7 @@ impl<'a> BodyInferrer<'a> {
             overlay_cache: None,
             shared: None,
             share_interfaces: false,
+            settled: rustc_hash::FxHashMap::default(),
             lookup_name: None,
             parents: HashMap::new(),
             variable_stack: Vec::new(),
@@ -879,7 +896,7 @@ impl<'a> BodyInferrer<'a> {
         // `_performOverrideInference`: the combined signature of the overridden
         // members in the omitted types of instance members.
         self.infer_overrides();
-        self.share_interfaces = self.shared.is_some();
+        self.share_interfaces = true;
         self.take_ready_variables();
         if let Some(bodies) = self.only_bodies.clone() {
             for c in bodies {

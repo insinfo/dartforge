@@ -22,7 +22,7 @@
 //! 4. runs the fixed point (`reach`) and re-emits the live units in file
 //!    order.
 
-use std::collections::HashSet;
+use rustc_hash::FxHashSet as HashSet;
 
 use crate::bundle::Module;
 use crate::reach::{self, Symbols, Unit};
@@ -1292,7 +1292,7 @@ pub fn index(src: &str, per_member: bool) -> SdkIndex {
             refs: Vec::with_capacity(buf_refs.len()),
             selectors: Vec::with_capacity(buf_sels.len()),
         };
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: HashSet<&str> = HashSet::default();
         for r in &buf_refs {
             if seen.insert(r.as_str()) {
                 u.refs.push(symbols.intern(r));
@@ -1361,8 +1361,7 @@ pub fn prune_with_index(src: &str, index: &SdkIndex, roots: &[String]) -> (Strin
     // discovered that `dart.applyMixin` was being read as a declaration, and
     // not as a call).
     if std::env::var("DARTFORGE_JSPROD_DEBUG").is_ok_and(|v| v != "0") {
-        let mut by_symbol: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
+        let mut by_symbol: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
         for (i, &(start, end, _)) in slices.iter().enumerate() {
             if !live[i] {
                 continue;

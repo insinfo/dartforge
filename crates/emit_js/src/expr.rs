@@ -12,7 +12,7 @@ use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp,
 };
 use dartforge_types::resolved::{MemberRef, Resolved};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 type ScoredExtensionMatch = (
     dartforge_elements::model::ExtensionId,
@@ -72,7 +72,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if let Some(ext) = self.current_extension {
                 let e = self.ctx.program.extension(ext);
                 let setter = self.ctx.sym(&format!("{n}_="));
-                let member = |m: &HashMap<dartforge_intern::SymbolId, _>| {
+                let member = |m: &std::collections::HashMap<dartforge_intern::SymbolId, _>| {
                     m.get(&sym)
                         .or_else(|| setter.and_then(|k| m.get(&k)))
                         .copied()
@@ -103,7 +103,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return IdentTarget::ExtThisMember(Member {
                         class: self.ctx.object.unwrap_or(ClassId(0)),
                         kind: MemberKind::Field(dartforge_elements::model::VariableId(0)),
-                        subst: HashMap::new(),
+                        subst: HashMap::default(),
                     });
                 }
             }
@@ -111,7 +111,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return IdentTarget::ExtThisMember(Member {
                     class: self.ctx.object.unwrap_or(ClassId(0)),
                     kind: MemberKind::Field(dartforge_elements::model::VariableId(0)),
-                    subst: HashMap::new(),
+                    subst: HashMap::default(),
                 });
             }
         }
@@ -254,7 +254,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             name.to_string()
         })?;
         let plain = self.ctx.sym(name);
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = rustc_hash::FxHashSet::default();
         let mut queue = std::collections::VecDeque::from([start]);
         while let Some(k) = queue.pop_front() {
             if !seen.insert(k) {
@@ -317,7 +317,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         }
         let params = &self.ctx.class_params[owner.0 as usize];
-        let mut subst = HashMap::new();
+        let mut subst = HashMap::default();
         if !params.is_empty() {
             let sup = self.ctx.as_super(&recv_ty.non_null(), *owner)?;
             for (q, a) in params.iter().zip(sup.args().iter()) {
@@ -454,7 +454,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return Some(IdentTarget::ExtThisMember(Member {
                         class: self.ctx.object.unwrap_or(ClassId(0)),
                         kind: MemberKind::Field(dartforge_elements::model::VariableId(0)),
-                        subst: HashMap::new(),
+                        subst: HashMap::default(),
                     }));
                 }
                 // Another extension applicable to the class's `this`: the
@@ -968,7 +968,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     },
                     t => t.clone(),
                 };
-                let mut subst = HashMap::new();
+                let mut subst = HashMap::default();
                 self.match_never.set(true);
                 self.match_type(&inner, expected, &free, &mut subst);
                 self.match_never.set(false);
@@ -1086,7 +1086,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || matches!(vty, Ty::Null | Ty::Void)
             || t.is_nullable()
             || !self.ctx.is_subtype(&vty.non_null(), t)
-            || std::env::var("DARTFORGE_JSPROD_NON_NULL_CASTS").is_ok_and(|x| x == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NON_NULL_CASTS")
+                .is_some_and(|x| x == "0")
         {
             return None;
         }
@@ -1340,7 +1341,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let rtis: Vec<String> = tys.iter().map(|t| self.rti(t)).collect();
                 let ret_ty = match &fty {
                     Ty::Fn { type_params, .. } => {
-                        let mut map = HashMap::new();
+                        let mut map = HashMap::default();
                         for (p, a) in type_params.iter().zip(tys.iter()) {
                             map.insert(p.id, a.clone());
                         }
@@ -2798,7 +2799,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             sorted.iter().map(|x| x.1.clone()).collect()
         } else {
             // Evaluate everything in source order into temps.
-            let mut temps: HashMap<String, String> = HashMap::new();
+            let mut temps: HashMap<String, String> = HashMap::default();
             let mut order: Vec<(usize, Option<String>, String)> = Vec::new();
             for (i, e) in positional.iter().enumerate() {
                 order.push((self.expr(*e).span.start, None, pos_js[i].clone()));
@@ -3300,7 +3301,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         if !self.ctx.production()
             || !self.ctx.is_int(recv_ty)
-            || std::env::var("DARTFORGE_JSPROD_INT_PARITY").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_INT_PARITY")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -3343,7 +3345,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// keeps the getters.
     fn native_length_get(&self, recv: &Js, recv_ty: &Ty, name: &str) -> Option<(Js, Ty)> {
         if !matches!(name, "length" | "isEmpty" | "isNotEmpty")
-            || std::env::var("DARTFORGE_JSPROD_NATIVE_LENGTH").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_LENGTH")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -3505,8 +3508,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // class's signature table (`dart.tbind`, a production patch),
                 // and the name needs no signature entry.
                 if self.ctx.production()
-                    && std::env::var("DARTFORGE_JSPROD_TYPED_BIND").map_or(true, |v| v != "0")
-                    && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0")
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_TYPED_BIND")
+                        .is_none_or(|v| v != "0")
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_SDK_PATCHES")
+                        .is_none_or(|v| v != "0")
                     && !self.ctx.is_ext_member(recv_ty, name, false)
                     && let Some(sym) = self.ctx.sym(name)
                     && let Some(t) = self.ctx.single_method_type(sym)
@@ -3744,7 +3749,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let fid = *e.instance_members.get(&sym)?;
             let data = &self.ctx.outline.extensions[forced.0 as usize];
             let on = self.ctx.ty_of(data.on);
-            let mut subst = HashMap::new();
+            let mut subst = HashMap::default();
             let params: Vec<u32> = data.type_params.iter().map(|p| p.0).collect();
             self.match_type(&on, recv_ty, &params, &mut subst);
             return Some((forced, fid, subst));
@@ -3764,7 +3769,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             };
             let data = &self.ctx.outline.extensions[ext.0 as usize];
             let on = self.ctx.ty_of(data.on);
-            let mut subst = HashMap::new();
+            let mut subst = HashMap::default();
             // Bind the extension's parameters by matching against the receiver.
             let params: Vec<u32> = data.type_params.iter().map(|p| p.0).collect();
             let ok = self.match_type(&on, recv_nn, &params, &mut subst);
@@ -4259,7 +4264,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberKind::Field(vid) => self.ctx.var_ty(vid),
             MemberKind::Setter(_) => return js,
         };
-        let ids: std::collections::HashSet<u32> = self.ctx.covariant_param_ids(m.class);
+        let ids: rustc_hash::FxHashSet<u32> = self.ctx.covariant_param_ids(m.class);
         if !crate::own_sdk::occurs_covariantly(&declared, &ids, false) {
             return js;
         }
@@ -4527,7 +4532,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         let fid = *class.constructors.get(&key?)?;
         let params = &self.ctx.class_params[c.0 as usize];
-        let mut subst = HashMap::new();
+        let mut subst = HashMap::default();
         for (p, a) in params.iter().zip(targs.iter()) {
             subst.insert(p.id, a.clone());
         }
@@ -4943,7 +4948,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     && recv.code != "super"
                     && is_pure_operand(&recv.code)
                     && is_pure_operand(&idx.code)
-                    && std::env::var("DARTFORGE_JSPROD_CHECKED_READS").map_or(true, |v| v != "0")
+                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_CHECKED_READS")
+                        .is_none_or(|v| v != "0")
                 {
                     let r = recv.at(P_PRIMARY);
                     return (
@@ -5219,7 +5225,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .trim_end_matches(')')
                 .parse::<f64>()
                 .is_ok()
-            && std::env::var("DARTFORGE_JSPROD_NONNEGATIVE_REMAINDER").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_NONNEGATIVE_REMAINDER").is_none_or(|v| v != "0")
             && crate::own_sdk::certified_number_modulo(ctx)
             && node
                 .and_then(|n| match self.expr(n).kind {
@@ -5245,7 +5251,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && ctx.is_int(lt)
             && !lt.is_nullable()
             && let Some(k) = literal_modulus(&r.code)
-            && std::env::var("DARTFORGE_JSPROD_LITERAL_MODULO").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LITERAL_MODULO")
+                .is_none_or(|v| v != "0")
             && crate::own_sdk::certified_number_modulo(ctx)
         {
             // A dividend that is never negative (`crate::nonnegative`; never
@@ -5275,7 +5282,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && ctx.is_int(lt)
             && !lt.is_nullable()
             && let Some(k) = literal_shift(&r.code)
-            && std::env::var("DARTFORGE_JSPROD_LITERAL_SHIFTS").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LITERAL_SHIFTS")
+                .is_none_or(|v| v != "0")
         {
             let simple = is_simple(&l.code) || literal_shift(&l.code).is_some();
             let (code, prec) = match op {
@@ -5435,7 +5443,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 BinaryOp::BitAnd
                     if self.ctx.production()
                         && (literal_mask(&rn.code) || literal_mask(&ln.code))
-                        && std::env::var("DARTFORGE_JSPROD_MASK").map_or(true, |v| v != "0") =>
+                        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_MASK")
+                            .is_none_or(|v| v != "0") =>
                 {
                     (
                         Js::new(
@@ -5608,7 +5617,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && !lt.is_nullable()
             && ctx.is_js_primitive(lt)
             && !matches!(lt, Ty::Null)
-            && std::env::var("DARTFORGE_JSPROD_PRIMITIVE_EQUALS").map_or(true, |v| v != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_EQUALS")
+                .is_none_or(|v| v != "0")
         {
             return Js::new(format!("{} === {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
         }
@@ -6585,7 +6595,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return js;
         }
         if self.ctx.production()
-            && std::env::var("DARTFORGE_JSPROD_COMPACT_INDEX_SET").map_or(true, |x| x != "0")
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_COMPACT_INDEX_SET")
+                .is_none_or(|x| x != "0")
         {
             let (value, tail) = if discarded {
                 (v.at(P_ASSIGN).into_owned(), None)
@@ -6691,7 +6702,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if self.checks.index_bounds
             || self.forced_ext.is_some()
             || crate::checks::Checks::level_default(self.ctx).parameters
-            || std::env::var("DARTFORGE_JSPROD_INDEX_SET").is_ok_and(|v| v == "0")
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_INDEX_SET")
+                .is_some_and(|v| v == "0")
         {
             return None;
         }
@@ -7107,7 +7119,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // the temporary.
             let op = if bop == BinaryOp::Add { "+" } else { "-" };
             if self.ctx.production()
-                && std::env::var("DARTFORGE_JSPROD_COMPACT_INDEX_SET").map_or(true, |x| x != "0")
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_COMPACT_INDEX_SET")
+                    .is_none_or(|x| x != "0")
                 && prefix_parts.is_empty()
                 && matches!(bop, BinaryOp::Add | BinaryOp::Sub)
                 && matches!(self.expr(target).kind, ExprKind::Identifier(_))
@@ -7463,7 +7476,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             t => (vec![], t),
         };
         let _ = ctor_tps;
-        let mut subst: HashMap<u32, Ty> = HashMap::new();
+        let mut subst: HashMap<u32, Ty> = HashMap::default();
         let mut targs: Vec<Ty> = Vec::new();
         // Without written arguments, the instantiation the common inference
         // chose for the class (the constructor is inferred as a generic
@@ -7491,7 +7504,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // `C<T..>` seen as the expected supertype, matched against the expected type.
                     let this_ty = self.ctx.this_ty(class);
                     if let Some(sup) = self.ctx.as_super(&this_ty, ec) {
-                        let mut tmp = HashMap::new();
+                        let mut tmp = HashMap::default();
                         self.match_type(&sup, &e.non_null(), &free, &mut tmp);
                         for (k, v) in tmp {
                             if !v.is_dynamic() && !v.mentions_params() {
@@ -7523,7 +7536,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             &ctor_fn.subst(&subst),
             arguments,
             &[],
-            &mut HashMap::new(),
+            &mut HashMap::default(),
             expected,
         );
         self.interop_args = saved_interop;
