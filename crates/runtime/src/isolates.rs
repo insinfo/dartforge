@@ -801,8 +801,14 @@ mod isolate_registration_tests {
     use super::{dartforge_register_isolates, isolate_entrypoints};
     use std::sync::{Arc, Barrier};
 
-    extern "C" fn prepare_first() {}
-    extern "C" fn prepare_second() {}
+    thread_local! {
+        /// The last `prepare` this thread called. The addresses of the functions do
+        /// not tell them apart: rustc may emit one function more than once.
+        static PREPARED: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn prepare_first() { PREPARED.set(1) }
+    extern "C" fn prepare_second() { PREPARED.set(2) }
     extern "C" fn call_first(value: i64) -> i64 { value + 1 }
     extern "C" fn call_second(value: i64) -> i64 { value + 1000 }
 
@@ -814,13 +820,14 @@ mod isolate_registration_tests {
         let worker_barrier = barrier.clone();
         let worker = std::thread::spawn(move || {
             worker_barrier.wait();
-            assert_eq!(entrypoints.prepare as usize, prepare_first as *const () as usize);
             (entrypoints.prepare)();
+            assert_eq!(PREPARED.get(), 1);
             assert_eq!((entrypoints.call)(41), 42);
         });
         dartforge_register_isolates(prepare_second, Some(call_second));
         let replacement = isolate_entrypoints().unwrap();
-        assert_eq!(replacement.prepare as usize, prepare_second as *const () as usize);
+        (replacement.prepare)();
+        assert_eq!(PREPARED.get(), 2);
         assert_eq!((replacement.call)(41), 1041);
         dartforge_register_isolates(prepare_second, None);
         assert!(isolate_entrypoints().is_none());
