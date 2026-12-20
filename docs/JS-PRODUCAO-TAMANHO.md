@@ -255,6 +255,9 @@ escreve vale o inicializador, e o desvio morto sai
 O `Inspector` e o resto do devtools do ngdart ficam sem uso e saem do
 mundo.
 
+As constantes de ambiente (`bool.fromEnvironment` e as irmãs) entram na mesma
+regra com os `-D` da compilação: §23.
+
 ### 3.4 Formas compactas
 
 * um campo `late` sem inicializador vira um acessor gerado por uma função
@@ -3071,3 +3074,68 @@ provados primitivos, identidades numéricas, máscaras e construtores
 10.305.846 → 10.362.665 (+0,55%, gz +0,48%), `-O4` 10.175.736 →
 10.241.372 (+0,65%, gz +0,53%); o `-O4` segue em 0,929× do `dart2js -O4`
 (gz 0,970×).
+
+## 23. Rodada de 2026-12-20 (macOS): as constantes de ambiente
+
+### 23.1 De onde vinham os bytes (antes)
+
+`scripts/js-size-by-origin.mjs` decodifica o próprio gzip do arquivo e cobra
+cada bit do byte que o gastou, e soma por origem e por tipo. Com o *source map*
+do `dart2js`, a origem é o fonte; no nosso arquivo, o runtime e o SDK vão até a
+ponte que o *bundler* escreve depois do SDK. Showcase do ngx_next, `-O4`, gzip:
+
+| origem | DartForge | `dart2js -O4` |
+| --- | ---: | ---: |
+| programa (ngx_next e o app) | 127,0 kB | 39,0 kB |
+| runtime e SDK | 85,7 kB | 38,2 kB |
+| escrito pelo compilador (rti, tabelas, estrutura) | 5,6 kB | 31,3 kB |
+| **total** | **217,6 kB** | **109,6 kB** (2 arquivos) |
+
+O excesso não era o runtime fixo, era código do ngx_next: 128 bibliotecas que o
+`dart2js` não emite estavam no arquivo (devtools, depuração, hidratação,
+`common/http`), 44% do código do programa, e 323 das nossas 517 classes não
+existiam no arquivo dele. A cadeia de causas do mundo
+(`DARTFORGE_JSPROD_WHY=DevToolsBackend`) apontava para
+`installDevToolsBackend <- _createApplication <- bootstrapApplication <- main`,
+atrás de `if (ngDevModeEnabled)`, com
+`const bool ngDevModeEnabled = !bool.fromEnvironment('ngx.prod')`. O avaliador
+das condições (`world/src/constants.rs`) não conhecia `fromEnvironment`, e o
+nome aparecia 139 vezes no arquivo compilado com `-Dngx.prod=true`.
+
+### 23.2 O que mudou
+
+O avaliador das condições dobra `bool.fromEnvironment`, `int.fromEnvironment`,
+`String.fromEnvironment` e `bool.hasEnvironment` num contexto constante (o
+inicializador de um `const`, um `const` explícito), com os `-D` da compilação ou
+o `defaultValue`, como o `dart2js` e o emissor (`environment_constant`). As
+derivadas dobram junto: `!`, `&&`, `||`, `==` e `!=` entre valores conhecidos
+(`bool`, `int`, *string*), `const` de topo e campos `static const`, lidos como
+`Classe.campo` ou pelo nome dentro da classe. O mundo não percorre o ramo
+morto e o emissor não o escreve, com a mesma resposta; o que só ele alcançava sai
+do arquivo. Fora de um contexto constante, essas chamadas lançam na web e ficam
+desconhecidas.
+
+O corpus aceita `// definicoes: a=1 b=x` no cabeçalho de um caso, que vira `-D`
+na VM, no DDC, no `dart2wasm`, no `compile-js`, no `dartforge-jsprod` e no nativo.
+O caso 291 tem `-D`; o 210 é o mesmo sem. O teste
+`definitions_prune_what_only_a_dead_branch_reaches`
+(`emit_js_production/tests/environment_definitions.rs`) confere, com e sem `-D`,
+que a saída é a da VM e que só ficam as classes que os ramos vivos alcançam.
+
+
+### 23.3 Resultado
+
+`-O4`, `-Dngx.prod=true`, 3 execuções depois de uma descartada, máquina ociosa
+(gzip `-9` do arquivo; o do `dart2js` é a soma das partes):
+
+| aplicativo | antes | agora | `dart2js -O4` |
+| --- | ---: | ---: | ---: |
+| showcase | 217,6 kB | **158,8 kB** | 109,6 kB (2 arquivos) |
+| 100 componentes | 235,7 kB | **166,3 kB** | 169,0 kB (8 arquivos; 127,6 kB no inicial) |
+| 1.000 componentes | 880 kB | **733 kB** | 967 kB (68 arquivos) |
+
+A compilação ficou mais rápida (1.000 componentes: 9,80 s para 9,08 s; showcase:
+1,16 s para 1,01 s) com a mesma memória (1.174 / 1.167 MB contra 2.694 / 2.570 MB
+do `dart2js`). No showcase, o que sobra acima do `dart2js` está no runtime e no SDK
+(74,6 kB contra 38,2 kB), no código do programa (79,9 kB contra 39,0 kB) e nas
+nossas tabelas (13,5 kB de *strings* e tabelas no topo).
