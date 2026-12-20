@@ -1474,6 +1474,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                     }
                 }
+                // No object of the class exists in the closed world (`dart2js`
+                // proves the same by type inference): the test is a constant,
+                // and the compressor drops the branch it guards. The value is
+                // still evaluated.
+                if let Ty::Iface {
+                    class,
+                    nullable: false,
+                    ..
+                } = &t
+                    && let Some(f) = self.ctx.filter.filter(|f| f.folds_conditions())
+                    && f.never_instantiated(*class)
+                    && !self.ctx.is_js_class(*class)
+                    && !self.ctx.interop_ext_types.contains(class)
+                {
+                    let result = if *negated { "true" } else { "false" };
+                    return if is_pure_operand(&v.code) {
+                        (Js::prim(result), self.ctx.t_bool())
+                    } else {
+                        (
+                            Js::prim(format!("({}, {result})", v.code)),
+                            self.ctx.t_bool(),
+                        )
+                    };
+                }
                 if *negated {
                     (
                         Js::new(format!("!{}", test.at(P_UNARY)), P_UNARY),

@@ -295,6 +295,11 @@ impl Liveness for Adapter<'_> {
     fn folds_conditions(&self) -> bool {
         true
     }
+    fn never_instantiated(&self, c: ClassId) -> bool {
+        let class = self.program.class(c);
+        !self.program.library(class.library).is_sdk
+            && self.world.instantiated_subtypes(c).is_empty()
+    }
     fn const_bool(
         &self,
         u: dartforge_elements::model::UnitId,

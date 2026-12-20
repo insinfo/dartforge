@@ -3174,3 +3174,19 @@ nesta sessão (41,4 s para 44,2 s); a memória ficou igual. O emissor só dobra 
 condição quando o filtro dobra como o mundo (`Liveness::folds_conditions`): um
 filtro que só marca tudo como vivo continua emitindo o mesmo texto que nenhum
 filtro (`emit_js_production/tests/identity.rs`).
+
+### 23.5 Testes de tipo de classes sem instância
+
+Comparadas método a método (as versões legíveis dos dois arquivos, pela classe e
+pelo nome; 508 métodos estão nos dois), as nossas funções eram 9% maiores, e o
+caso mais claro era `ComponentRef.ngDoCheckHooks`: o `dart2js` apagou os ramos
+`i is OnChanges`, `i is OnInit` e `i is DoCheck`, porque nenhuma classe viva do
+showcase implementa essas interfaces. A emissão agora faz o mesmo com o mundo da
+rodada: `x is C`, sem `?`, vira `false` (`true` com `is!`) quando nenhuma classe
+instanciada é `C` ou subtipo dele (`World::instantiated_subtypes`, que segue a
+superclasse, os mixins, as interfaces e o `on`), e a compressão apaga o ramo. Só
+para classes do programa, fora do SDK (cujos objetos nativos o navegador cria),
+e nem de interop nem tipo de extensão; o valor testado continua avaliado. O mundo
+não muda, e o texto só cita o que ele já tinha. Caso no corpus: 293. Ganho
+pequeno (0,9 kB no showcase e no de 100 componentes), porque esses ramos são
+curtos.

@@ -126,6 +126,12 @@ pub trait Liveness {
     fn keep_asserts(&self) -> bool {
         true
     }
+    /// No object of class `c` or of a subtype of it exists in the closed world:
+    /// `x is C` is false. Only for classes of the program (not of the SDK, whose
+    /// native objects the browser creates).
+    fn never_instantiated(&self, _c: dartforge_elements::model::ClassId) -> bool {
+        false
+    }
     /// The filter folds conditions as the world does, the literal ones included
     /// (`dartforge_world::impact::constant_condition`): a filter that only marks
     /// everything live emits what no filter does.
