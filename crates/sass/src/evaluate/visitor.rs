@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     fmt,
     iter::FromIterator,
@@ -11,7 +11,7 @@ use std::{
 };
 
 use codemap::{CodeMap, Span, Spanned};
-use indexmap::IndexSet;
+use indexmap::{IndexMap, IndexSet};
 
 use crate::{
     ast::*,
@@ -106,6 +106,13 @@ pub(crate) enum CondIf {
     Str(String),
 }
 
+/// A loaded module, for the extensions that cross modules.
+#[derive(Debug)]
+struct ModuleNode {
+    upstream: Vec<PathBuf>,
+    extensions: ExtensionStore,
+}
+
 /// Evaluation context of the current execution
 #[derive(Debug)]
 pub struct Visitor<'a> {
@@ -129,6 +136,10 @@ pub struct Visitor<'a> {
     pub(crate) is_plain_css: bool,
     pub(crate) modules: BTreeMap<PathBuf, Arc<RefCell<Module>>>,
     pub(crate) active_modules: BTreeSet<PathBuf>,
+    /// The modules that the current one loads, in order.
+    upstream: Vec<PathBuf>,
+    /// The loaded modules, by URL.
+    module_graph: BTreeMap<PathBuf, ModuleNode>,
     css_tree: CssTree,
     parent: Option<CssTreeIdx>,
     configuration: Rc<RefCell<Configuration>>,
@@ -176,6 +187,8 @@ impl<'a> Visitor<'a> {
             import_nodes: Vec::new(),
             modules: BTreeMap::new(),
             active_modules: BTreeSet::new(),
+            upstream: Vec::new(),
+            module_graph: BTreeMap::new(),
             options,
             empty_span,
             map,
@@ -203,14 +216,90 @@ impl<'a> Visitor<'a> {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Vec<CssStmt> {
+    /// `_extendModules`: applies the extensions of each module to the selectors
+    /// of the modules that it loads, and reports the first mandatory extension
+    /// that no module satisfies.
+    fn extend_modules(&mut self) -> SassResult<()> {
+        fn visit(
+            node: &ModuleNode,
+            graph: &BTreeMap<PathBuf, ModuleNode>,
+            seen: &mut HashSet<PathBuf>,
+            out: &mut Vec<PathBuf>,
+        ) {
+            for url in &node.upstream {
+                if let Some(upstream) = graph.get(url) {
+                    if seen.insert(url.clone()) {
+                        visit(upstream, graph, seen, out);
+                        out.push(url.clone());
+                    }
+                }
+            }
+        }
+
+        let root = ModuleNode {
+            upstream: mem::take(&mut self.upstream),
+            extensions: mem::replace(&mut self.extender, ExtensionStore::new(self.empty_span)),
+        };
+        if root.extensions.is_empty() && self.module_graph.values().all(|m| m.extensions.is_empty())
+        {
+            return Ok(());
+        }
+        let mut sorted = Vec::new();
+        visit(&root, &self.module_graph, &mut HashSet::new(), &mut sorted);
+
+        let mut downstream: HashMap<PathBuf, Vec<ExtensionStore>> = HashMap::new();
+        // The ids, targets and places of the extensions that nothing satisfies yet.
+        let mut unsatisfied: IndexMap<u64, (String, Span)> = IndexMap::new();
+        let urls = sorted.into_iter().rev().map(Some);
+        let mut root = Some(root);
+        for url in std::iter::once(None).chain(urls) {
+            let Some(mut node) = (match &url {
+                None => root.take(),
+                Some(url) => self.module_graph.remove(url),
+            }) else {
+                continue;
+            };
+            let store = &mut node.extensions;
+            let originals = store.simple_selectors();
+            for extension in store.extensions_where_target(|t| !originals.contains(t)) {
+                if let Some(target) = &extension.target {
+                    unsatisfied.insert(extension.id, (target.to_string(), extension.span));
+                }
+            }
+            if let Some(stores) = url.as_ref().and_then(|url| downstream.remove(url)) {
+                store.add_extensions(&stores)?;
+            }
+            if store.is_empty() {
+                continue;
+            }
+            for upstream in node.upstream {
+                downstream.entry(upstream).or_default().push(store.clone());
+            }
+            for extension in store.extensions_where_target(|t| originals.contains(t)) {
+                unsatisfied.shift_remove(&extension.id);
+            }
+        }
+        match unsatisfied.first() {
+            None => Ok(()),
+            Some((_, (target, span))) => Err((
+                format!(
+                    "The target selector was not found.\nUse \"@extend {target} !optional\" to avoid this error."
+                ),
+                *span,
+            )
+                .into()),
+        }
+    }
+
+    pub(crate) fn finish(mut self) -> SassResult<Vec<CssStmt>> {
+        self.extend_modules()?;
         let mut finished_tree = self.css_tree.finish();
-        if self.import_nodes.is_empty() {
+        Ok(if self.import_nodes.is_empty() {
             finished_tree
         } else {
             self.import_nodes.append(&mut finished_tree);
             self.import_nodes
-        }
+        })
     }
 
     fn visit_return_rule(&mut self, ret: AstReturn) -> SassResult<Option<Value>> {
@@ -598,6 +687,7 @@ impl<'a> Visitor<'a> {
 
         let env = Environment::new();
         let mut extension_store = ExtensionStore::new(self.empty_span);
+        let downstream_modules = mem::take(&mut self.upstream);
 
         self.with_environment::<SassResult<()>, _>(env.new_closure(), |visitor| {
             let old_parent = visitor.parent;
@@ -651,7 +741,15 @@ impl<'a> Visitor<'a> {
             Ok(())
         })?;
 
-        let module = env.to_module(extension_store);
+        let upstream = mem::replace(&mut self.upstream, downstream_modules);
+        self.module_graph.insert(
+            url.clone(),
+            ModuleNode {
+                upstream,
+                extensions: extension_store,
+            },
+        );
+        let module = env.to_module();
 
         self.modules.insert(url, Arc::clone(&module));
 
@@ -725,6 +823,7 @@ impl<'a> Visitor<'a> {
 
         self.active_modules.remove(&canonical_url);
 
+        self.upstream.push(stylesheet.url.clone());
         callback(self, module, stylesheet)?;
 
         Ok(())
@@ -1035,7 +1134,7 @@ impl<'a> Visitor<'a> {
         // Create a dummy module with empty CSS and no extensions to make forwarded
         // members available in the current import context and to combine all the
         // CSS from modules used by [stylesheet].
-        let module = env.to_dummy_module(self.empty_span);
+        let module = env.to_dummy_module();
         self.env.import_forwards(module);
 
         if loads_user_defined_modules {
@@ -1374,7 +1473,7 @@ impl<'a> Visitor<'a> {
                 },
                 &self.media_queries,
                 extend_rule.span,
-            );
+            )?;
         }
 
         Ok(None)
@@ -1570,6 +1669,7 @@ impl<'a> Visitor<'a> {
         }
 
         let at_rule_span = unknown_at_rule.span;
+        let is_font_face = name == "font-face";
         let children = unknown_at_rule.body.unwrap();
 
         let stmt = CssStmt::UnknownAtRule(
@@ -1587,7 +1687,12 @@ impl<'a> Visitor<'a> {
             stmt,
             true,
             |visitor| {
-                if !visitor.style_rule_exists() || visitor.flags.in_keyframes() {
+                // Special-cased at-rules within style blocks are pulled out to
+                // the root, as if `@at-root` were before them.
+                if !visitor.style_rule_exists()
+                    || visitor.flags.in_keyframes()
+                    || (is_font_face && !visitor.options.v166())
+                {
                     for stmt in children {
                         let result = visitor.visit_stmt(stmt)?;
                         debug_assert!(result.is_none());
@@ -3281,6 +3386,40 @@ impl<'a> Visitor<'a> {
         Ok(Value::Map(sass_map))
     }
 
+    /// Whether `node` can be an operand of a `/` that stays a slash:
+    /// everything but a call to a function that is not a calculation.
+    fn operand_allows_slash(&self, node: &AstExpr) -> SassResult<bool> {
+        let AstExpr::FunctionCall(call) = node else {
+            return Ok(true);
+        };
+        if self.options.v166() {
+            return Ok(true);
+        }
+        Ok(call.namespace.is_none()
+            && matches!(
+                call.name.as_str().to_ascii_lowercase().as_str(),
+                "calc"
+                    | "clamp"
+                    | "hypot"
+                    | "sin"
+                    | "cos"
+                    | "tan"
+                    | "asin"
+                    | "acos"
+                    | "atan"
+                    | "sqrt"
+                    | "exp"
+                    | "sign"
+                    | "mod"
+                    | "rem"
+                    | "atan2"
+                    | "pow"
+                    | "log"
+                    | "calc-size"
+            )
+            && self.env.get_fn(call.name, None)?.is_none())
+    }
+
     fn visit_bin_op(
         &mut self,
         lhs: AstExpr,
@@ -3289,6 +3428,8 @@ impl<'a> Visitor<'a> {
         allows_slash: bool,
         span: Span,
     ) -> SassResult<Value> {
+        let allows_slash =
+            allows_slash && self.operand_allows_slash(&lhs)? && self.operand_allows_slash(&rhs)?;
         let left = self.visit_expr(lhs)?;
 
         Ok(match op {
@@ -3443,7 +3584,7 @@ impl<'a> Visitor<'a> {
         // todo: _mediaQueries
         let selector = self
             .extender
-            .add_selector(parsed_selector, &self.media_queries);
+            .add_selector(parsed_selector, &self.media_queries)?;
 
         let rule = CssStmt::RuleSet {
             selector: selector.clone(),
@@ -3521,7 +3662,7 @@ impl<'a> Visitor<'a> {
                 .into());
         }
 
-        let is_custom_property = style.is_custom_property();
+        let is_custom_property = !style.parsed_as_sass_script;
 
         let mut name = self.interpolation_to_value(style.name, false, true)?;
 

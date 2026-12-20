@@ -218,6 +218,11 @@ impl<'a> Options<'a> {
         matches!(self.version, DartSassVersion::V1_66_0)
     }
 
+    /// Does it imitate dart-sass 1.108.2?
+    pub(crate) fn v1108(&self) -> bool {
+        matches!(self.version, DartSassVersion::V1_108_2)
+    }
+
     /// Does it imitate dart-sass 1.101.0–1.101.3?
     pub(crate) fn v1101(&self) -> bool {
         matches!(self.version, DartSassVersion::V1_101)
@@ -302,6 +307,9 @@ pub enum DartSassVersion {
     /// `inspect`, the CSS `if()` takes the value as its `toString` (inspect);
     /// and, before 1.102.0, the rec2020 gamma is the ITU-R BT.2020 one.
     V1_101,
+    /// dart-sass 1.108.2 (the port inside the ngx_next compiler). Only the
+    /// differences listed in the README of the crate are ported.
+    V1_108_2,
 }
 
 impl DartSassVersion {
@@ -312,12 +320,14 @@ impl DartSassVersion {
     /// use dartforge_sass::DartSassVersion;
     /// assert_eq!(DartSassVersion::from_lock("1.66.0"), Some(DartSassVersion::V1_66_0));
     /// assert_eq!(DartSassVersion::from_lock("1.102.0"), Some(DartSassVersion::V1_102_0));
+    /// assert_eq!(DartSassVersion::from_lock("1.108.2"), Some(DartSassVersion::V1_108_2));
     /// assert_eq!(DartSassVersion::from_lock("1.80.0"), None);
     /// ```
     pub fn from_lock(version: &str) -> Option<Self> {
         match version {
             "1.102.0" => Some(Self::V1_102_0),
             "1.66.0" => Some(Self::V1_66_0),
+            "1.108.2" => Some(Self::V1_108_2),
             "1.101.0" | "1.101.1" | "1.101.2" | "1.101.3" => Some(Self::V1_101),
             _ => None,
         }

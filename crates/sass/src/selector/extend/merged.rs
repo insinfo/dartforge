@@ -1,6 +1,6 @@
 use crate::error::SassResult;
 
-use super::Extension;
+use super::{extension::next_id, Extension};
 
 /// An `Extension` created by merging two `Extension`s with the same extender
 /// and target.
@@ -53,18 +53,19 @@ impl MergedExtension {
 
     fn into_extension(left: Extension, right: Extension) -> Extension {
         Extension {
-            extender: left.extender,
-            target: left.target,
+            id: next_id(),
+            extender: left.extender.clone(),
+            target: left.target.clone(),
             span: left.span,
-            media_context: match left.media_context {
-                Some(v) => Some(v),
-                None => right.media_context,
-            },
+            media_context: left
+                .media_context
+                .clone()
+                .or_else(|| right.media_context.clone()),
             specificity: left.specificity,
             is_optional: true,
             is_original: false,
-            left: None,
-            right: None,
+            left: Some(Box::new(left)),
+            right: Some(Box::new(right)),
         }
     }
 }

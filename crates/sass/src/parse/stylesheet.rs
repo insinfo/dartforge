@@ -554,8 +554,16 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         }))
     }
 
-    fn parse_function_rule(&mut self, start: usize) -> SassResult<AstStmt> {
+    fn parse_function_rule(
+        &mut self,
+        start: usize,
+        at_rule_name: Interpolation,
+    ) -> SassResult<AstStmt> {
         let name_start = self.toks().cursor();
+        // The plain-CSS `@function --f()`.
+        if !self.options().v166() && self.next_matches("--") {
+            return self.unknown_at_rule(at_rule_name, start);
+        }
         let name = self.parse_identifier(true, false)?;
         let name_span = self.toks_mut().span_from(name_start);
         self.whitespace()?;
@@ -1079,6 +1087,63 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         })
     }
 
+    /// `interpolatedStringToken`: a string as it was written, with its quotes
+    /// and escapes. 1.66 wrote it again with the quotes of its choice.
+    fn parse_interpolated_string_token(&mut self) -> SassResult<Interpolation> {
+        if self.options().v166() {
+            return Ok(self
+                .parse_interpolated_string()?
+                .node
+                .as_interpolation(false));
+        }
+        let quote = match self.toks_mut().next() {
+            Some(Token {
+                kind: kind @ ('"' | '\''),
+                ..
+            }) => kind,
+            _ => return Err(("Expected string.", self.toks().current_span()).into()),
+        };
+        let mut buffer = Interpolation::new();
+        buffer.add_char(quote);
+        loop {
+            match self.toks().peek().map(|t| t.kind) {
+                Some(c) if c == quote => {
+                    self.toks_mut().next();
+                    buffer.add_char(quote);
+                    return Ok(buffer);
+                }
+                None | Some('\n' | '\r' | '\u{c}') => {
+                    return Err((format!("Expected {quote}."), self.toks().current_span()).into())
+                }
+                Some('\\') => match self.toks().peek_n(1) {
+                    Some(Token {
+                        kind: second @ ('\n' | '\r' | '\u{c}'),
+                        ..
+                    }) => {
+                        self.toks_mut().next();
+                        self.toks_mut().next();
+                        buffer.add_char('\\');
+                        buffer.add_char(second);
+                        if second == '\r' && self.scan_char('\n') {
+                            buffer.add_char('\n');
+                        }
+                    }
+                    _ => {
+                        let escape = self.fallible_raw_text(|p| p.parse_escape(false))?;
+                        buffer.add_string(escape);
+                    }
+                },
+                Some('#') if matches!(self.toks().peek_n(1), Some(Token { kind: '{', .. })) => {
+                    buffer.add_interpolation(self.parse_single_interpolation()?);
+                }
+                Some(c) => {
+                    self.toks_mut().next();
+                    buffer.add_char(c);
+                }
+            }
+        }
+    }
+
     fn parse_return_rule(&mut self) -> SassResult<AstStmt> {
         let value = self.parse_expression(None, None, None)?;
         self.expect_statement_separator(None)?;
@@ -1153,6 +1218,16 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 None
             };
 
+        let was_in_plain_css_function = self.flags().in_plain_css_function();
+        if !self.options().v166()
+            && name
+                .as_plain()
+                .is_some_and(|name| name.eq_ignore_ascii_case("function"))
+        {
+            self.flags_mut()
+                .set(ContextFlags::IN_PLAIN_CSS_FUNCTION, true);
+        }
+
         let mut end = None;
         let children = if self.looking_at_children()? {
             let c = self.with_children(Self::parse_statement)?;
@@ -1165,6 +1240,10 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
 
         self.flags_mut()
             .set(ContextFlags::IN_UNKNOWN_AT_RULE, was_in_unknown_at_rule);
+        self.flags_mut().set(
+            ContextFlags::IN_PLAIN_CSS_FUNCTION,
+            was_in_plain_css_function,
+        );
 
         let whole = self.toks_mut().span_from(start);
         let span = match end {
@@ -1735,7 +1814,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 // }
                 self.parse_forward_rule(start)
             }
-            Some("function") => self.parse_function_rule(start),
+            Some("function") => self.parse_function_rule(start, name),
             Some("if") => self.parse_if_rule(child),
             Some("import") => self.parse_import_rule(start),
             Some("include") => self.parse_include_rule(),
@@ -1867,13 +1946,13 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         self.expect_char(':')?;
 
         if parse_custom_properties && name.initial_plain().starts_with("--") {
-            let interpolation =
-                self.parse_interpolated_declaration_value_with(false, false, true, false, true)?;
+            let interpolation = self.parse_raw_declaration_value()?;
             let value_span = self.toks_mut().span_from(start);
             let value = AstExpr::String(StringExpr(interpolation, QuoteKind::None), value_span)
                 .span(value_span);
             self.expect_statement_separator(Some("custom property"))?;
             return Ok(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: false,
                 name,
                 value: Some(value),
                 body: Vec::new(),
@@ -1903,6 +1982,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             let children = self.with_children(Self::parse_declaration_child)?.node;
 
             return Ok(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name,
                 value: None,
                 body: children,
@@ -1932,6 +2012,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             let children = self.with_children(Self::parse_declaration_child)?.node;
 
             Ok(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name,
                 value: Some(value),
                 body: children,
@@ -1940,6 +2021,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         } else {
             self.expect_statement_separator(None)?;
             Ok(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name,
                 value: Some(value),
                 body: Vec::new(),
@@ -2097,6 +2179,16 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         Err(("expected more input.", self.toks().current_span()).into())
     }
 
+    /// The value of a custom property, or of the `result` of a plain-CSS
+    /// `@function`: the text as it is, which may be empty since dart-sass
+    /// 1.88.0.
+    fn parse_raw_declaration_value(&mut self) -> SassResult<Interpolation> {
+        if !self.options().v166() && self.at_end_of_statement() {
+            return Ok(Interpolation::new());
+        }
+        self.parse_interpolated_declaration_value_with(false, false, true, false, true)
+    }
+
     fn parse_interpolated_declaration_value(
         &mut self,
         // default=false
@@ -2140,11 +2232,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                     wrote_newline = false;
                 }
                 '"' | '\'' => {
-                    buffer.add_interpolation(
-                        self.parse_interpolated_string()?
-                            .node
-                            .as_interpolation(false),
-                    );
+                    buffer.add_interpolation(self.parse_interpolated_string_token()?);
                     wrote_newline = false;
                 }
                 '/' => {
@@ -2464,13 +2552,23 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         mid_buffer.push(':');
 
         // Parse custom properties as declarations no matter what.
-        if name_buffer.initial_plain().starts_with("--") {
+        let is_custom_property = name_buffer.initial_plain().starts_with("--");
+        if is_custom_property
+            || (self.flags().in_plain_css_function()
+                && name_buffer
+                    .as_plain()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("result")))
+        {
             let value_start = self.toks().cursor();
-            let value =
-                self.parse_interpolated_declaration_value_with(false, false, true, false, true)?;
+            let value = self.parse_raw_declaration_value()?;
             let value_span = self.toks_mut().span_from(value_start);
-            self.expect_statement_separator(Some("custom property"))?;
+            self.expect_statement_separator(Some(if is_custom_property {
+                "custom property"
+            } else {
+                "@function result"
+            }))?;
             return Ok(DeclarationOrBuffer::Stmt(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: false,
                 name: name_buffer,
                 value: Some(
                     AstExpr::String(StringExpr(value, QuoteKind::None), value_span)
@@ -2496,6 +2594,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         if self.looking_at_children()? {
             let body = self.with_children(Self::parse_declaration_child)?.node;
             return Ok(DeclarationOrBuffer::Stmt(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name: name_buffer,
                 value: None,
                 span: self.toks_mut().span_from(start),
@@ -2545,6 +2644,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         if self.looking_at_children()? {
             let body = self.with_children(Self::parse_declaration_child)?.node;
             Ok(DeclarationOrBuffer::Stmt(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name: name_buffer,
                 value: Some(value),
                 span: self.toks_mut().span_from(start),
@@ -2553,6 +2653,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         } else {
             self.expect_statement_separator(None)?;
             Ok(DeclarationOrBuffer::Stmt(AstStmt::Style(AstStyle {
+                parsed_as_sass_script: true,
                 name: name_buffer,
                 value: Some(value),
                 span: self.toks_mut().span_from(start),
@@ -2823,11 +2924,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                     }
                 }
                 '"' | '\'' => {
-                    buffer.add_interpolation(
-                        self.parse_interpolated_string()?
-                            .node
-                            .as_interpolation(false),
-                    );
+                    buffer.add_interpolation(self.parse_interpolated_string_token()?);
                 }
                 '/' => {
                     let comment_start = self.toks().cursor();

@@ -25,6 +25,9 @@ impl ContextFlags {
     /// `CalculationInterpolation` (`_calculationValue` of 1.66).
     pub const IN_CALC_166: ContextFlag = ContextFlag(1 << 13);
 
+    /// Inside a plain-CSS `@function --f()`, where the value of `result:` is raw.
+    pub const IN_PLAIN_CSS_FUNCTION: ContextFlag = ContextFlag(1 << 14);
+
     pub const fn empty() -> Self {
         Self(0)
     }
@@ -87,6 +90,10 @@ impl ContextFlags {
 
     pub fn in_calc_166(self) -> bool {
         (self.0 & Self::IN_CALC_166) != 0
+    }
+
+    pub fn in_plain_css_function(self) -> bool {
+        (self.0 & Self::IN_PLAIN_CSS_FUNCTION) != 0
     }
 
     pub fn found_content_rule(self) -> bool {

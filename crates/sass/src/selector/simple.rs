@@ -357,35 +357,35 @@ impl SimpleSelector {
     }
 
     pub fn is_super_selector_of_compound(&self, compound: &CompoundSelector) -> bool {
-        compound.components.iter().any(|their_simple| {
-            if self == their_simple {
-                return true;
-            }
-            if let SimpleSelector::Pseudo(Pseudo {
+        compound
+            .components
+            .iter()
+            .any(|their_simple| self.is_super_selector(their_simple))
+    }
+
+    /// `SimpleSelector.isSuperselector`.
+    fn is_super_selector(&self, other: &Self) -> bool {
+        if self == other {
+            return true;
+        }
+        match other {
+            SimpleSelector::Pseudo(Pseudo {
                 selector: Some(sel),
+                is_class: true,
                 name,
                 ..
-            }) = their_simple
-            {
-                if SUBSELECTOR_PSEUDOS.contains(&unvendor(name)) {
-                    return sel.components.iter().all(|complex| {
-                        if complex.components.len() != 1 {
-                            return false;
-                        };
-                        complex
-                            .components
-                            .first()
-                            .unwrap()
-                            .as_compound()
-                            .components
-                            .contains(self)
-                    });
-                }
-                false
-            } else {
-                false
+            }) if SUBSELECTOR_PSEUDOS.contains(&unvendor(name)) => {
+                sel.components
+                    .iter()
+                    .all(|complex| match complex.components.last() {
+                        Some(ComplexSelectorComponent::Compound(last)) => {
+                            self.is_super_selector_of_compound(last)
+                        }
+                        _ => false,
+                    })
             }
-        })
+            _ => false,
+        }
     }
 }
 

@@ -34,6 +34,41 @@ impl ComplexSelectorHashSet {
     }
 }
 
+/// A compound selector and the combinators after it: a
+/// `ComplexSelectorComponent` of dart-sass.
+struct Step<'a> {
+    compound: &'a CompoundSelector,
+    combinators: Vec<Combinator>,
+    /// Where it is in the components of the selector.
+    range: (usize, usize),
+}
+
+/// Whether `parents` can be between one complex superselector and another, when
+/// the earlier one has the combinator `previous` (`_compatibleWithPreviousCombinator`).
+fn compatible_with_previous_combinator(previous: Option<Combinator>, parents: &[Step<'_>]) -> bool {
+    if parents.is_empty() || previous.is_none() {
+        return true;
+    }
+    // The child and next sibling combinators require that the *immediate*
+    // following component be a superselector. The following sibling one allows
+    // intermediate components, but only if they're all siblings.
+    previous == Some(Combinator::FollowingSibling)
+        && parents.iter().all(|c| {
+            matches!(
+                c.combinators.first(),
+                Some(Combinator::FollowingSibling | Combinator::NextSibling)
+            )
+        })
+}
+
+/// Whether `X combinator1 Y` is a superselector of `X combinator2 Y`.
+fn is_supercombinator(combinator1: Option<Combinator>, combinator2: Option<Combinator>) -> bool {
+    combinator1 == combinator2
+        || (combinator1.is_none() && combinator2 == Some(Combinator::Child))
+        || (combinator1 == Some(Combinator::FollowingSibling)
+            && combinator2 == Some(Combinator::NextSibling))
+}
+
 /// A complex selector.
 ///
 /// A complex selector is composed of `CompoundSelector`s separated by
@@ -137,113 +172,132 @@ impl ComplexSelector {
     /// Returns whether `self` is a superselector of `other`.
     ///
     /// That is, whether `self` matches every element that `other` matches, as well
-    /// as possibly additional elements.
+    /// as possibly additional elements (`complexIsSuperselector`).
     pub fn is_super_selector(&self, other: &Self) -> bool {
-        if let Some(ComplexSelectorComponent::Combinator(..)) = self.components.last() {
-            return false;
-        }
-        if let Some(ComplexSelectorComponent::Combinator(..)) = other.components.last() {
+        // Selectors with leading or trailing combinators are neither
+        // superselectors nor subselectors.
+        let is_combinator = |c: Option<&ComplexSelectorComponent>| {
+            !matches!(c, Some(ComplexSelectorComponent::Compound(..)))
+        };
+        if is_combinator(self.components.first())
+            || is_combinator(other.components.first())
+            || is_combinator(self.components.last())
+            || is_combinator(other.components.last())
+        {
             return false;
         }
 
+        let complex1 = self.steps();
+        let complex2 = other.steps();
         let mut i1 = 0;
         let mut i2 = 0;
-
+        let mut previous_combinator = None;
         loop {
-            let remaining1 = self.components.len() - i1;
-            let remaining2 = other.components.len() - i2;
-
+            let remaining1 = complex1.len() - i1;
+            let remaining2 = complex2.len() - i2;
+            // More complex selectors are never superselectors of less complex ones.
             if remaining1 == 0 || remaining2 == 0 || remaining1 > remaining2 {
                 return false;
             }
 
-            let compound1 = match self.components.get(i1) {
-                Some(ComplexSelectorComponent::Compound(c)) => c,
-                Some(ComplexSelectorComponent::Combinator(..)) => return false,
-                None => unreachable!(),
-            };
-
-            if let ComplexSelectorComponent::Combinator(..) = other.components[i2] {
+            let component1 = &complex1[i1];
+            if component1.combinators.len() > 1 {
                 return false;
             }
-
+            let parents = |end: usize| Some(other.components_of(&complex2[i2..end]));
             if remaining1 == 1 {
-                let parents = other
-                    .components
-                    .iter()
-                    .take(other.components.len() - 1)
-                    .skip(i2)
-                    .cloned()
-                    .collect();
-                return compound1.is_super_selector(
-                    other.components.last().unwrap().as_compound(),
-                    &Some(parents),
-                );
+                return !complex2.iter().any(|c| c.combinators.len() > 1)
+                    && component1.compound.is_super_selector(
+                        complex2[complex2.len() - 1].compound,
+                        &parents(complex2.len() - 1),
+                    );
             }
 
-            let mut after_super_selector = i2 + 1;
-            while after_super_selector < other.components.len() {
-                if let Some(ComplexSelectorComponent::Compound(compound2)) =
-                    other.components.get(after_super_selector - 1)
-                {
-                    if compound1.is_super_selector(
-                        compound2,
-                        &Some(
-                            other
-                                .components
-                                .iter()
-                                .take(after_super_selector - 1)
-                                .skip(i2 + 1)
-                                .cloned()
-                                .collect(),
-                        ),
-                    ) {
-                        break;
-                    }
+            // Find the first index `end_of_subselector` in `complex2` such that
+            // `complex2[i2..=end_of_subselector]` is a subselector of `component1`.
+            let mut end_of_subselector = i2;
+            loop {
+                let component2 = &complex2[end_of_subselector];
+                if component2.combinators.len() > 1 {
+                    return false;
                 }
-
-                after_super_selector += 1;
+                if component1
+                    .compound
+                    .is_super_selector(component2.compound, &parents(end_of_subselector))
+                {
+                    break;
+                }
+                end_of_subselector += 1;
+                if end_of_subselector == complex2.len() - 1 {
+                    // Stop before the superselector would encompass all of
+                    // `complex2`, which would leave nothing for the rest of
+                    // `complex1`.
+                    return false;
+                }
             }
 
-            if after_super_selector == other.components.len() {
+            if !compatible_with_previous_combinator(
+                previous_combinator,
+                &complex2[i2..end_of_subselector],
+            ) {
                 return false;
             }
 
-            if let Some(ComplexSelectorComponent::Combinator(combinator1)) =
-                self.components.get(i1 + 1)
-            {
-                let combinator2 = match other.components.get(after_super_selector) {
-                    Some(ComplexSelectorComponent::Combinator(c)) => c,
-                    Some(ComplexSelectorComponent::Compound(..)) => return false,
-                    None => unreachable!(),
-                };
+            let combinator1 = component1.combinators.first().copied();
+            let combinator2 = complex2[end_of_subselector].combinators.first().copied();
+            if !is_supercombinator(combinator1, combinator2) {
+                return false;
+            }
 
-                if combinator1 == &Combinator::FollowingSibling {
-                    if combinator2 == &Combinator::Child {
+            i1 += 1;
+            i2 = end_of_subselector + 1;
+            previous_combinator = combinator1;
+
+            if complex1.len() - i1 == 1 {
+                if combinator1 == Some(Combinator::FollowingSibling) {
+                    // The selector `.foo ~ .bar` is only a superselector of
+                    // selectors that *exclusively* contain subcombinators of `~`.
+                    let mut between = complex2[..complex2.len() - 1].iter().skip(i2);
+                    if !between
+                        .all(|c| is_supercombinator(combinator1, c.combinators.first().copied()))
+                    {
                         return false;
                     }
-                } else if combinator1 != combinator2 {
+                } else if combinator1.is_some() && complex2.len() - i2 > 1 {
+                    // `.foo > .bar` and `.foo + bar` aren't superselectors of any
+                    // selectors with more than one combinator.
                     return false;
                 }
-
-                if remaining1 == 3 && remaining2 > 3 {
-                    return false;
-                }
-
-                i1 += 2;
-                i2 = after_super_selector + 1;
-            } else if let Some(ComplexSelectorComponent::Combinator(combinator2)) =
-                other.components.get(after_super_selector)
-            {
-                if combinator2 != &Combinator::Child {
-                    return false;
-                }
-                i1 += 1;
-                i2 = after_super_selector + 1;
-            } else {
-                i1 += 1;
-                i2 = after_super_selector;
             }
+        }
+    }
+
+    /// The compound selectors, each with the combinators after it. This
+    /// selector must start with a compound one.
+    fn steps(&self) -> Vec<Step<'_>> {
+        let mut steps: Vec<Step<'_>> = Vec::new();
+        for (index, component) in self.components.iter().enumerate() {
+            match component {
+                ComplexSelectorComponent::Compound(compound) => steps.push(Step {
+                    compound,
+                    combinators: Vec::new(),
+                    range: (index, index + 1),
+                }),
+                ComplexSelectorComponent::Combinator(combinator) => {
+                    if let Some(step) = steps.last_mut() {
+                        step.combinators.push(*combinator);
+                        step.range.1 = index + 1;
+                    }
+                }
+            }
+        }
+        steps
+    }
+
+    fn components_of(&self, steps: &[Step<'_>]) -> Vec<ComplexSelectorComponent> {
+        match (steps.first(), steps.last()) {
+            (Some(first), Some(last)) => self.components[first.range.0..last.range.1].to_vec(),
+            _ => Vec::new(),
         }
     }
 

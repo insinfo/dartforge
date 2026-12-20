@@ -1212,6 +1212,16 @@ impl Color {
         alpha: Option<f64>,
     ) -> Color {
         let inverts = |c: Option<f64>| c.is_some_and(|c| fuzzy_less_than(c, 0.0));
+        let (c0, c1, c2, alpha) = if normalizes_channels() {
+            (
+                normalize_linear(c0),
+                normalize_linear(c1),
+                normalize_linear(c2),
+                normalize_linear(alpha),
+            )
+        } else {
+            (c0, c1, c2, alpha)
+        };
         match space {
             ColorSpace::Hsl => Color::new_raw(
                 space,
@@ -1627,8 +1637,22 @@ impl Color {
     }
 }
 
+/// Does the running compilation imitate dart-sass 1.108.2, where a channel is
+/// never NaN or a negative zero and a hue is always finite?
+fn normalizes_channels() -> bool {
+    crate::options::current_version() == crate::DartSassVersion::V1_108_2
+}
+
+/// `SassColor._normalizeLinear`.
+fn normalize_linear(value: Option<f64>) -> Option<f64> {
+    value.map(|v| if v == 0.0 || v.is_nan() { 0.0 } else { v })
+}
+
 fn normalize_hue(hue: Option<f64>, invert: bool) -> Option<f64> {
     hue.map(|h| {
+        if normalizes_channels() && (h == 0.0 || !h.is_finite()) {
+            return 0.0;
+        }
         dart_mod(
             dart_mod(h, 360.0) + 360.0 + if invert { 180.0 } else { 0.0 },
             360.0,

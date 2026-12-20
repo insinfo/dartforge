@@ -1151,6 +1151,10 @@ impl<'a> Serializer<'a> {
             self.write_calculation_infinite(number, &[], &[]);
             return;
         }
+        if number == 0.0 && number.is_sign_negative() && self.options.v1108() {
+            self.buffer.extend_from_slice(b"-0");
+            return;
+        }
         if let Some(i) = self.as_int(number) {
             // `integer.toString()`; `-0.0` rounds to the integer 0.
             let t = dart_int_text(i);

@@ -235,7 +235,10 @@ pub(crate) fn compile_with_source_map(
         Ok(_) => {}
         Err(e) => return Err(raw_to_parse_error(&map, *e, options.unicode_error_messages)),
     }
-    let stmts = visitor.finish();
+    let stmts = match visitor.finish() {
+        Ok(v) => v,
+        Err(e) => return Err(raw_to_parse_error(&map, *e, options.unicode_error_messages)),
+    };
 
     let mut serializer = Serializer::new(options, &map, false, empty_span);
     if with_source_map {

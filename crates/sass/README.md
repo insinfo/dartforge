@@ -36,6 +36,29 @@ so each fix points, in a comment in the code, to the dart-sass rule it reproduce
 program with the `sass` 1.102.0 package (same options: `compileStringToResult` with the
 `BuildImporter`, `url: inputId.uri`, `sourceMap`, both styles).
 
+## Mode for dart-sass 1.108.2
+
+`Options::version(DartSassVersion::V1_108_2)` is for the Sass compiler inside ngx_next, a
+port of dart-sass **1.108.2**. It is the default mode plus what 1.108.2 writes differently
+and is ported so far: a negative zero keeps its sign (`-0`, `-0px`), and a color channel
+that is NaN or a negative zero becomes 0.
+
+It is **not** equal to 1.108.2 in every sheet. `docs/GERADOR-NGX.md` lists the differences
+that are known, with the numbers against the sheets of sass-spec.
+
+Found with the same comparison, and fixed in every mode but 1.66:
+
+* `@extend` (`src/selector/extend/`, `_extendModules` in the evaluator) reaches the modules
+  that a sheet uses or forwards, in the order of dart-sass, and an extension without a
+  target is an error unless it is `!optional`.
+* `_interpolatedDeclarationValue` copies the strings as they were written, so
+  `progid:X(a='b')` keeps its quotes; a custom property may be empty (`--e:;`).
+* `@function --f()` is plain CSS.
+* `f()/2` divides: only a calculation can be an operand of a `/` that stays a slash.
+* `@font-face` inside a style rule goes to the root without the selector.
+* `complexIsSuperselector` and `compoundIsSuperselector` are ported again; `@extend` uses
+  them to leave out redundant selectors.
+
 ## Compatibility mode with dart-sass 1.66.0
 
 `Options::version(DartSassVersion::V1_66_0)` imitates dart-sass **1.66.0** — the `sass` in

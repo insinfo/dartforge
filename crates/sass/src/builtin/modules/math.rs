@@ -208,11 +208,7 @@ fn log(mut args: ArgumentResult, _: &mut Visitor) -> SassResult<Value> {
 
     Ok(Value::Dimension(SassNumber::new_unitless(
         if let Some(base) = base {
-            if base.is_zero() {
-                Number::zero()
-            } else {
-                number.log(base)
-            }
+            Number(number.0.ln() / base.0.ln())
         // todo: test with negative 0
         } else if number.is_negative() && !number.is_zero() {
             Number(f64::NAN)
@@ -339,7 +335,8 @@ fn asin(mut args: ArgumentResult, _: &mut Visitor) -> SassResult<Value> {
         }));
     } else if number.is_zero() {
         return Ok(Value::Dimension(SassNumber {
-            num: Number::zero(),
+            // Keeps the sign of a negative zero.
+            num: number,
             unit: Unit::Deg,
             as_slash: None,
         }));
@@ -364,7 +361,8 @@ fn atan(mut args: ArgumentResult, _: &mut Visitor) -> SassResult<Value> {
 
     if number.num.is_zero() {
         return Ok(Value::Dimension(SassNumber {
-            num: (Number::zero()),
+            // Keeps the sign of a negative zero.
+            num: number.num,
             unit: Unit::Deg,
             as_slash: None,
         }));

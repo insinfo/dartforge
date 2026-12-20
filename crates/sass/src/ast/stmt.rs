@@ -79,12 +79,9 @@ pub struct AstStyle {
     pub value: Option<Spanned<AstExpr>>,
     pub body: Vec<AstStmt>,
     pub span: Span,
-}
-
-impl AstStyle {
-    pub fn is_custom_property(&self) -> bool {
-        self.name.initial_plain().starts_with("--")
-    }
+    /// Whether the value is SassScript. The value of a custom property and
+    /// of the `result` of a plain-CSS `@function` is raw text.
+    pub parsed_as_sass_script: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -118,16 +118,18 @@ impl Number {
         }
     }
 
+    // `round`, `ceil` and `floor` of Dart give an `int`, which has no negative
+    // zero.
     pub fn round(self) -> Self {
-        Self(self.0.round())
+        Self(self.0.round() + 0.0)
     }
 
     pub fn ceil(self) -> Self {
-        Self(self.0.ceil())
+        Self(self.0.ceil() + 0.0)
     }
 
     pub fn floor(self) -> Self {
-        Self(self.0.floor())
+        Self(self.0.floor() + 0.0)
     }
 
     pub fn abs(self) -> Self {
@@ -380,7 +382,8 @@ fn real_mod(n1: f64, n2: f64) -> f64 {
 
 fn modulo(n1: f64, n2: f64) -> f64 {
     if n2 > 0.0 {
-        return real_mod(n1, n2);
+        // The `%` of Dart never gives a negative zero.
+        return real_mod(n1, n2) + 0.0;
     }
 
     if n2 == 0.0 {

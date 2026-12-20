@@ -4,8 +4,23 @@ use crate::ast::CssMediaQuery;
 
 use super::{ComplexSelector, SimpleSelector};
 
+thread_local! {
+    static NEXT_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A number that identifies an extension, as its object does in dart-sass.
+pub(super) fn next_id() -> u64 {
+    NEXT_ID.with(|id| {
+        id.set(id.get() + 1);
+        id.get()
+    })
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Extension {
+    /// The same number in every copy of this extension.
+    pub id: u64,
+
     /// The selector in which the `@extend` appeared.
     pub extender: ComplexSelector,
 
@@ -32,10 +47,8 @@ pub(crate) struct Extension {
     /// The span in which `extender` was defined.
     pub span: Span,
 
-    #[allow(dead_code)]
+    /// The extensions that were merged into this one, if any.
     pub left: Option<Box<Extension>>,
-
-    #[allow(dead_code)]
     pub right: Option<Box<Extension>>,
 }
 
@@ -47,6 +60,7 @@ impl Extension {
         span: Span,
     ) -> Self {
         Self {
+            id: next_id(),
             specificity: specificity.unwrap_or_else(|| extender.max_specificity()),
             extender,
             target: None,
@@ -59,23 +73,31 @@ impl Extension {
         }
     }
 
-    /// Asserts that the `media_context` for a selector is compatible with the
-    /// query context for this extender.
-    // todo: this should return a `Result`. it currently does not because the cascade effect
-    // from this returning a `Result` will make some code returning `Option`s much uglier (we can't
-    // use `?` to return both `Option` and `Result` from the same function)
-    #[allow(clippy::needless_return)]
-    pub fn assert_compatible_media_context(&self, media_context: &Option<Vec<CssMediaQuery>>) {
-        if &self.media_context == media_context {
-            return;
-        }
+    /// Whether the `media_context` of a selector is compatible with the query
+    /// context of this extender.
+    pub fn is_compatible_with(&self, media_context: &Option<Vec<CssMediaQuery>>) -> bool {
+        self.media_context.is_none() || self.media_context == *media_context
+    }
 
-        // Err(("You may not @extend selectors across media queries.", self.span).into())
+    /// Adds the mandatory extensions that this one merges, or itself, to `out`.
+    pub fn mandatory<'a>(&'a self, out: &mut Vec<&'a Extension>) {
+        match (&self.left, &self.right) {
+            (Some(left), Some(right)) => {
+                left.mandatory(out);
+                right.mandatory(out);
+            }
+            _ if !self.is_optional => out.push(self),
+            _ => {}
+        }
     }
 
     #[allow(clippy::missing_const_for_fn)]
     pub fn with_extender(mut self, extender: ComplexSelector) -> Self {
+        self.id = next_id();
+        self.specificity = extender.max_specificity();
         self.extender = extender;
+        self.left = None;
+        self.right = None;
         self
     }
 }

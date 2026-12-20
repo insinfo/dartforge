@@ -546,10 +546,10 @@ impl SassCalculation {
         use CalculationArg as A;
         match (&a, &b, &c) {
             (A::Number(n), None, None) if n.unit == Unit::None => {
-                Ok(Value::Dimension(num(n.num.0.round(), Unit::None)))
+                Ok(Value::Dimension(num(n.num.0.round() + 0.0, Unit::None)))
             }
             (A::Number(n), None, None) if in_legacy => {
-                Ok(Value::Dimension(match_units(n.num.0.round(), n)))
+                Ok(Value::Dimension(match_units(n.num.0.round() + 0.0, n)))
             }
             (A::Number(n), Some(A::Number(step)), None) if !has_compatible_units(n, step) => {
                 Self::verify_compatible_numbers(&[a.clone(), b.clone().unwrap()], span)?;
@@ -636,7 +636,7 @@ impl SassCalculation {
         let s = convert_value_to_match(step, n);
         let q = nv / s;
         match strategy {
-            "nearest" => match_units(q.round() * s, n),
+            "nearest" => match_units((q.round() + 0.0) * s, n),
             "up" => match_units(if sv < 0.0 { q.floor() } else { q.ceil() } * s, n),
             "down" => match_units(if sv < 0.0 { q.ceil() } else { q.floor() } * s, n),
             "to-zero" => match_units(if nv < 0.0 { q.ceil() } else { q.floor() } * s, n),

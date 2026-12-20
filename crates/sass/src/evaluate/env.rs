@@ -5,7 +5,6 @@ use crate::{
     builtin::modules::{ForwardedModule, Module, ModuleScope, Modules, ShadowedModule},
     common::Identifier,
     error::SassResult,
-    selector::ExtensionStore,
     value::{SassFunction, Value},
 };
 use std::{
@@ -67,11 +66,9 @@ impl Environment {
         }
     }
 
-    pub fn to_dummy_module(&self, span: Span) -> Module {
+    pub fn to_dummy_module(&self) -> Module {
         Module::Environment {
             scope: ModuleScope::new(),
-            upstream: Vec::new(),
-            extension_store: ExtensionStore::new(span),
             env: self.clone(),
         }
     }
@@ -482,10 +479,10 @@ impl Environment {
         Ok(())
     }
 
-    pub fn to_module(self, extension_store: ExtensionStore) -> Arc<RefCell<Module>> {
+    pub fn to_module(self) -> Arc<RefCell<Module>> {
         debug_assert!(self.at_root());
 
-        Arc::new(RefCell::new(Module::new_env(self, extension_store)))
+        Arc::new(RefCell::new(Module::new_env(self)))
     }
 
     fn from_one_module<T>(

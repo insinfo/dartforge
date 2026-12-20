@@ -14,7 +14,8 @@ pub(crate) struct ExtendedSelector(Rc<RefCell<SelectorList>>);
 
 impl PartialEq for ExtendedSelector {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        // dart-sass compares the boxes themselves, not the selectors in them.
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 

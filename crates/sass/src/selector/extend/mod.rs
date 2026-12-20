@@ -1,6 +1,6 @@
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet, VecDeque},
-    hash::Hash,
 };
 
 use codemap::Span;
@@ -16,7 +16,7 @@ use super::{
 
 pub(crate) use extended_selector::ExtendedSelector;
 use extended_selector::SelectorHashSet;
-use extension::Extension;
+use extension::{next_id, Extension};
 pub(crate) use functions::unify_complex;
 use functions::{paths, weave};
 use merged::MergedExtension;
@@ -27,6 +27,9 @@ mod extension;
 mod functions;
 mod merged;
 mod rule;
+
+/// The extensions of each target by their extenders, in insertion order.
+type ExtensionMap = IndexMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 /// Different modes in which extension can run.
@@ -66,7 +69,7 @@ pub(crate) struct ExtensionStore {
 
     /// A map from all extended simple selectors to the sources of those
     /// extensions.
-    extensions: HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>,
+    extensions: ExtensionMap,
 
     /// A map from all simple selectors in extenders to the extensions that those
     /// extenders define.
@@ -76,7 +79,7 @@ pub(crate) struct ExtensionStore {
     ///
     /// This tracks the contexts in which each selector's style rule is defined.
     /// If a rule is defined at the top level, it doesn't have an entry.
-    media_contexts: HashMap<SelectorList, Vec<CssMediaQuery>>,
+    media_contexts: HashMap<ExtendedSelector, Vec<CssMediaQuery>>,
 
     /// A map from `SimpleSelector`s to the specificity of their source
     /// selectors.
@@ -101,6 +104,9 @@ pub(crate) struct ExtensionStore {
     /// The mode that controls this extender's behavior.
     mode: ExtendMode,
 
+    /// The first error found while selectors were extended.
+    error: Cell<Option<(&'static str, Span)>>,
+
     span: Span,
 }
 
@@ -122,12 +128,13 @@ impl ExtensionStore {
     pub fn new(span: Span) -> Self {
         Self {
             selectors: HashMap::new(),
-            extensions: HashMap::new(),
+            extensions: IndexMap::new(),
             extensions_by_extender: HashMap::new(),
             media_contexts: HashMap::new(),
             source_specificity: HashMap::new(),
             originals: ComplexSelectorHashSet::new(),
             mode: ExtendMode::Normal,
+            error: Cell::new(None),
             span,
         }
     }
@@ -171,16 +178,15 @@ impl ExtensionStore {
             })
             .collect::<SassResult<Vec<CompoundSelector>>>()?;
 
-        let extensions: HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>> =
-            compound_targets
-                .into_iter()
-                .flat_map(|compound| {
-                    compound
-                        .components
-                        .into_iter()
-                        .map(|simple| (simple, extenders.clone()))
-                })
-                .collect();
+        let extensions: ExtensionMap = compound_targets
+            .into_iter()
+            .flat_map(|compound| {
+                compound
+                    .components
+                    .into_iter()
+                    .map(|simple| (simple, extenders.clone()))
+            })
+            .collect();
 
         let mut extender = ExtensionStore::with_mode(mode, span);
 
@@ -189,6 +195,106 @@ impl ExtensionStore {
         }
 
         Ok(extender.extend_list(selector, Some(&extensions), &None))
+    }
+
+    fn check_media_context(&self, extension: &Extension, context: &Option<Vec<CssMediaQuery>>) {
+        if !extension.is_compatible_with(context) && self.error.get().is_none() {
+            self.error.set(Some((
+                "You may not @extend selectors across media queries.",
+                extension.span,
+            )));
+        }
+    }
+
+    /// The error found since the last call, if any.
+    fn take_error(&self) -> SassResult<()> {
+        self.error.take().map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    /// Whether this store has no extensions.
+    pub fn is_empty(&self) -> bool {
+        self.extensions.is_empty()
+    }
+
+    /// The simple selectors of the selectors of this store.
+    pub fn simple_selectors(&self) -> HashSet<SimpleSelector> {
+        self.selectors.keys().cloned().collect()
+    }
+
+    /// The mandatory extensions whose targets satisfy `accept`.
+    pub fn extensions_where_target(
+        &self,
+        accept: impl Fn(&SimpleSelector) -> bool,
+    ) -> Vec<&Extension> {
+        let mut out = Vec::new();
+        for (target, sources) in &self.extensions {
+            if accept(target) {
+                for extension in sources.values() {
+                    extension.mandatory(&mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// Extends the selectors of this store with the extensions of `stores`,
+    /// those of the modules that load this one.
+    pub fn add_extensions(&mut self, stores: &[Self]) -> SassResult<()> {
+        let mut extensions_to_extend: Vec<Extension> = Vec::new();
+        let mut selectors_to_extend = SelectorHashSet::new();
+        let mut new_extensions = ExtensionMap::new();
+        for store in stores {
+            if store.is_empty() {
+                continue;
+            }
+            self.source_specificity.extend(
+                store
+                    .source_specificity
+                    .iter()
+                    .map(|(k, v)| (k.clone(), *v)),
+            );
+            for (target, new_sources) in &store.extensions {
+                // Private selectors can't be extended across module boundaries.
+                if matches!(target, SimpleSelector::Placeholder(name) if name.starts_with(['-', '_']))
+                {
+                    continue;
+                }
+                let mut is_used = false;
+                if let Some(extensions) = self.extensions_by_extender.get(target) {
+                    extensions_to_extend.extend(extensions.iter().cloned());
+                    is_used = true;
+                }
+                if let Some(selectors) = self.selectors.get(target) {
+                    for selector in selectors.clone() {
+                        selectors_to_extend.insert(selector);
+                    }
+                    is_used = true;
+                }
+                let sources = self.extensions.entry(target.clone()).or_default();
+                for (extender, extension) in new_sources {
+                    let extension = match sources.get(extender) {
+                        Some(existing) => {
+                            MergedExtension::merge(existing.clone(), extension.clone())?
+                        }
+                        None => extension.clone(),
+                    };
+                    sources.insert(extender.clone(), extension.clone());
+                    if is_used {
+                        new_extensions
+                            .entry(target.clone())
+                            .or_default()
+                            .insert(extender.clone(), extension);
+                    }
+                }
+            }
+        }
+        if !new_extensions.is_empty() {
+            // The result only matters for loops of extensions, which can't exist
+            // across module boundaries.
+            self.extend_existing_extensions(extensions_to_extend, &new_extensions)?;
+            self.extend_existing_selectors(selectors_to_extend, &new_extensions);
+        }
+        self.take_error()
     }
 
     fn with_mode(mode: ExtendMode, span: Span) -> Self {
@@ -202,7 +308,7 @@ impl ExtensionStore {
     fn extend_list(
         &mut self,
         list: SelectorList,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         media_query_context: &Option<Vec<CssMediaQuery>>,
     ) -> SelectorList {
         // This could be written more simply using Vec<Vec<T>>, but we want to avoid
@@ -244,7 +350,7 @@ impl ExtensionStore {
     fn extend_complex(
         &mut self,
         complex: ComplexSelector,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         media_query_context: &Option<Vec<CssMediaQuery>>,
     ) -> Option<Vec<ComplexSelector>> {
         // The complex selectors that each compound selector in `complex.components`
@@ -355,7 +461,7 @@ impl ExtensionStore {
     fn extend_compound(
         &mut self,
         compound: &CompoundSelector,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         media_query_context: &Option<Vec<CssMediaQuery>>,
         in_original: bool,
     ) -> Option<Vec<ComplexSelector>> {
@@ -403,7 +509,7 @@ impl ExtensionStore {
         // `extensions`, extension fails for `compound`.
         // todo: test for `extensions.len() > 2`. may cause issues
         if !targets_used.is_empty()
-            && targets_used.len() != extensions.map_or(self.extensions.len(), HashMap::len)
+            && targets_used.len() != extensions.map_or(self.extensions.len(), IndexMap::len)
             && self.mode != ExtendMode::Normal
         {
             return None;
@@ -418,7 +524,7 @@ impl ExtensionStore {
                     .clone()
                     .into_iter()
                     .map(|state| {
-                        state.assert_compatible_media_context(media_query_context);
+                        self.check_media_context(&state, media_query_context);
                         state.extender
                     })
                     .collect(),
@@ -499,7 +605,7 @@ impl ExtensionStore {
             let mut line_break = false;
 
             for state in path {
-                state.assert_compatible_media_context(media_query_context);
+                self.check_media_context(&state, media_query_context);
                 line_break = line_break || state.extender.line_break;
             }
 
@@ -524,7 +630,7 @@ impl ExtensionStore {
     fn extend_simple(
         &mut self,
         simple: SimpleSelector,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         media_query_context: &Option<Vec<CssMediaQuery>>,
         targets_used: &mut HashSet<SimpleSelector>,
     ) -> Option<Vec<Vec<Extension>>> {
@@ -566,7 +672,7 @@ impl ExtensionStore {
     fn extend_pseudo(
         &mut self,
         pseudo: Pseudo,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         media_query_context: &Option<Vec<CssMediaQuery>>,
     ) -> Option<Vec<Pseudo>> {
         let extended = self.extend_list(
@@ -706,7 +812,7 @@ impl ExtensionStore {
     fn without_pseudo(
         &self,
         simple: SimpleSelector,
-        extensions: Option<&HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>>,
+        extensions: Option<&ExtensionMap>,
         targets_used: &mut HashSet<SimpleSelector>,
         mode: ExtendMode,
     ) -> Option<Vec<Extension>> {
@@ -863,7 +969,7 @@ impl ExtensionStore {
         mut selector: SelectorList,
         // span: Span,
         media_query_context: &Option<Vec<CssMediaQuery>>,
-    ) -> ExtendedSelector {
+    ) -> SassResult<ExtendedSelector> {
         if !selector.is_invisible() {
             for complex in selector.components.clone() {
                 self.originals.insert(&complex);
@@ -872,24 +978,15 @@ impl ExtensionStore {
 
         if !self.extensions.is_empty() {
             selector = self.extend_list(selector, None, media_query_context);
-            /*
-              todo: when we have error handling
-                  } on SassException catch (error) {
-              throw SassException(
-                  "From ${error.span.message('')}\n"
-                  "${error.message}",
-                  span);
-            }
-              */
-        }
-        if let Some(mut media_query_context) = media_query_context.clone() {
-            self.media_contexts
-                .get_mut(&selector)
-                .replace(&mut media_query_context);
+            self.take_error()?;
         }
         let extended_selector = ExtendedSelector::new(selector.clone());
+        if let Some(context) = media_query_context {
+            self.media_contexts
+                .insert(extended_selector.clone(), context.clone());
+        }
         self.register_selector(selector, &extended_selector);
-        extended_selector
+        Ok(extended_selector)
     }
 
     /// Registers the `SimpleSelector`s in `list` to point to `selector` in
@@ -940,7 +1037,7 @@ impl ExtensionStore {
         extend: &ExtendRule,
         media_context: &Option<Vec<CssMediaQuery>>,
         span: Span,
-    ) {
+    ) -> SassResult<()> {
         let selectors = self.selectors.get(target).cloned();
         let existing_extensions = self.extensions_by_extender.get(target).cloned();
 
@@ -948,6 +1045,7 @@ impl ExtensionStore {
 
         for complex in extender.components {
             let state = Extension {
+                id: next_id(),
                 specificity: complex.max_specificity(),
                 extender: complex.clone(),
                 target: Some(target.clone()),
@@ -968,27 +1066,25 @@ impl ExtensionStore {
                 // If there's already an extend from `extender` to `target`, we don't need
                 // to re-run the extension. We may need to mark the extension as
                 // mandatory, though.
-                let mut new_val = MergedExtension::merge(existing_state.clone(), state).unwrap();
-                sources.get_mut(&complex).replace(&mut new_val);
+                let merged = MergedExtension::merge(existing_state.clone(), state)?;
+                sources.insert(complex, merged);
                 continue;
             }
 
             sources.insert(complex.clone(), state.clone());
 
-            for component in complex.components.clone() {
-                if let ComplexSelectorComponent::Compound(component) = component {
-                    for simple in component.components {
-                        self.extensions_by_extender
-                            .entry(simple.clone())
-                            .or_insert_with(Vec::new)
-                            .push(state.clone());
-                        // Only source specificity for the original selector is relevant.
-                        // Selectors generated by `@extend` don't get new specificity.
-                        self.source_specificity
-                            .entry(simple.clone())
-                            .or_insert_with(|| complex.max_specificity());
-                    }
-                }
+            let mut simples = Vec::new();
+            simple_selectors_of(&complex, &mut simples);
+            for simple in simples {
+                self.extensions_by_extender
+                    .entry(simple.clone())
+                    .or_default()
+                    .push(state.clone());
+                // Only source specificity for the original selector is relevant.
+                // Selectors generated by `@extend` don't get new specificity.
+                self.source_specificity
+                    .entry(simple)
+                    .or_insert_with(|| complex.max_specificity());
             }
 
             if selectors.is_some() || existing_extensions.is_some() {
@@ -1001,15 +1097,15 @@ impl ExtensionStore {
         let new_extensions = if let Some(new) = new_extensions {
             new
         } else {
-            return;
+            return Ok(());
         };
 
-        let mut new_extensions_by_target = HashMap::new();
+        let mut new_extensions_by_target = ExtensionMap::new();
         new_extensions_by_target.insert(target.clone(), new_extensions);
 
         if let Some(existing_extensions) = existing_extensions {
             let additional_extensions =
-                self.extend_existing_extensions(existing_extensions, &new_extensions_by_target);
+                self.extend_existing_extensions(existing_extensions, &new_extensions_by_target)?;
             if let Some(additional_extensions) = additional_extensions {
                 map_add_all_2(&mut new_extensions_by_target, additional_extensions);
             }
@@ -1018,6 +1114,7 @@ impl ExtensionStore {
         if let Some(selectors) = selectors {
             self.extend_existing_selectors(selectors, &new_extensions_by_target);
         }
+        self.take_error()
     }
 
     /// Extend `extensions` using `new_extensions`.
@@ -1038,115 +1135,70 @@ impl ExtensionStore {
     fn extend_existing_extensions(
         &mut self,
         extensions: Vec<Extension>,
-        new_extensions: &HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>,
-    ) -> Option<HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>> {
-        let mut additional_extensions: Option<
-            HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>,
-        > = None;
+        new_extensions: &ExtensionMap,
+    ) -> SassResult<Option<ExtensionMap>> {
+        let mut additional_extensions: Option<ExtensionMap> = None;
         for extension in extensions {
-            let mut sources = self
-                .extensions
-                .get(&extension.target.clone().unwrap())
-                .unwrap()
-                .clone();
-
-            // `extend_existing_selectors` would have thrown already.
-            let selectors: Vec<ComplexSelector> = if let Some(v) = self.extend_complex(
+            let Some(target) = extension.target.clone() else {
+                continue;
+            };
+            let selectors = self.extend_complex(
                 extension.extender.clone(),
                 Some(new_extensions),
                 &extension.media_context,
-            ) {
-                v
-            } else {
+            );
+            self.take_error()?;
+            let Some(selectors) = selectors else {
                 continue;
             };
-            // todo: when we add error handling, this error is special
-            /*
-            } on SassException catch (error) {
-                throw SassException(
-                    "From ${extension.extenderSpan.message('')}\n"
-                    "${error.message}",
-                    error.span);
-            }
-            */
-
-            let contains_extension = selectors.first() == Some(&extension.extender);
-
-            let mut first = false;
-            for complex in selectors {
-                // If the output contains the original complex selector, there's no
-                // need to recreate it.
-                if contains_extension && first {
-                    first = false;
+            // If the output contains the original complex selector, there's no
+            // need to recreate it.
+            let skipped = usize::from(selectors.first() == Some(&extension.extender));
+            for complex in selectors.into_iter().skip(skipped) {
+                let with_extender = extension.clone().with_extender(complex.clone());
+                let sources = self.extensions.entry(target.clone()).or_default();
+                if let Some(existing) = sources.get(&complex) {
+                    let merged = MergedExtension::merge(existing.clone(), with_extender)?;
+                    sources.insert(complex, merged);
                     continue;
                 }
-
-                let with_extender = extension.clone().with_extender(complex.clone());
-                let existing_extension = sources.get(&complex);
-                if let Some(existing_extension) = existing_extension.cloned() {
-                    sources.get_mut(&complex).replace(
-                        &mut MergedExtension::merge(existing_extension.clone(), with_extender)
-                            .unwrap(),
-                    );
-                } else {
-                    sources
-                        .get_mut(&complex)
-                        .replace(&mut with_extender.clone());
-
-                    for component in complex.components.clone() {
-                        if let ComplexSelectorComponent::Compound(component) = component {
-                            for simple in component.components {
-                                self.extensions_by_extender
-                                    .entry(simple)
-                                    .or_insert_with(Vec::new)
-                                    .push(with_extender.clone());
-                            }
+                sources.insert(complex.clone(), with_extender.clone());
+                for component in &complex.components {
+                    if let ComplexSelectorComponent::Compound(component) = component {
+                        for simple in &component.components {
+                            self.extensions_by_extender
+                                .entry(simple.clone())
+                                .or_default()
+                                .push(with_extender.clone());
                         }
                     }
-
-                    if new_extensions.contains_key(&extension.target.clone().unwrap()) {
-                        additional_extensions
-                            .get_or_insert_with(HashMap::new)
-                            .entry(extension.target.clone().unwrap())
-                            .or_insert_with(IndexMap::new)
-                            .insert(complex.clone(), with_extender.clone());
-                    }
+                }
+                if new_extensions.contains_key(&target) {
+                    additional_extensions
+                        .get_or_insert_with(ExtensionMap::new)
+                        .entry(target.clone())
+                        .or_default()
+                        .insert(complex, with_extender);
                 }
             }
-            // If `selectors` doesn't contain `extension.extender`, for example if it
-            // was replaced due to :not() expansion, we must get rid of the old
-            // version.
-            if !contains_extension {
-                // todo: evaluate whether we could get away with swap_remove
-                sources.shift_remove(&extension.extender);
-            }
         }
-        additional_extensions
+        Ok(additional_extensions)
     }
 
     /// Extend `extensions` using `new_extensions`.
     fn extend_existing_selectors(
         &mut self,
         selectors: SelectorHashSet,
-        new_extensions: &HashMap<SimpleSelector, IndexMap<ComplexSelector, Extension>>,
+        new_extensions: &ExtensionMap,
     ) {
         for mut selector in selectors {
             let old_value = selector.clone().into_selector().0;
+            let media_context = self.media_contexts.get(&selector).cloned();
             selector.set_inner(self.extend_list(
                 old_value.clone(),
                 Some(new_extensions),
-                &self.media_contexts.get(&old_value).cloned(),
+                &media_context,
             ));
-            /*
-            todo: error handling
-            } on SassException catch (error) {
-            throw SassException(
-                "From ${selector.span.message('')}\n"
-                "${error.message}",
-                error.span);
-            }
-
-            */
 
             // If no extends actually happened (for example because unification
             // failed), we don't need to re-register the selector.
@@ -1170,21 +1222,30 @@ fn rotate_slice<T: Clone>(list: &mut VecDeque<T>, start: usize, end: usize) {
     }
 }
 
-/// Like `HashMap::extend`, but for two-layer maps.
-///
-/// This avoids copying inner maps from `source` if possible.
-fn map_add_all_2<K1: Hash + Eq, K2: Hash + Eq, V>(
-    destination: &mut HashMap<K1, IndexMap<K2, V>>,
-    source: HashMap<K1, IndexMap<K2, V>>,
-) {
-    for (key, mut inner) in source {
-        if destination.contains_key(&key) {
-            destination
-                .get_mut(&key)
-                .get_or_insert(&mut IndexMap::new())
-                .extend(inner);
-        } else {
-            destination.get_mut(&key).replace(&mut inner);
+/// Adds the simple selectors of `complex`, and of the selectors in its
+/// pseudo-classes, to `out`.
+fn simple_selectors_of(complex: &ComplexSelector, out: &mut Vec<SimpleSelector>) {
+    for component in &complex.components {
+        if let ComplexSelectorComponent::Compound(compound) = component {
+            for simple in &compound.components {
+                out.push(simple.clone());
+                if let SimpleSelector::Pseudo(Pseudo {
+                    selector: Some(list),
+                    ..
+                }) = simple
+                {
+                    for complex in &list.components {
+                        simple_selectors_of(complex, out);
+                    }
+                }
+            }
         }
+    }
+}
+
+/// Like `IndexMap::extend`, but for two-layer maps.
+fn map_add_all_2(destination: &mut ExtensionMap, source: ExtensionMap) {
+    for (key, inner) in source {
+        destination.entry(key).or_default().extend(inner);
     }
 }

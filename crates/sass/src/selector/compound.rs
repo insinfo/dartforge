@@ -71,35 +71,91 @@ impl CompoundSelector {
         other: &Self,
         parents: &Option<Vec<ComplexSelectorComponent>>,
     ) -> bool {
-        for simple1 in &self.components {
-            if let SimpleSelector::Pseudo(
+        let is_complicated = |c: &Self| {
+            c.components.iter().any(|simple| {
+                matches!(simple, SimpleSelector::Pseudo(p) if !p.is_class || p.selector.is_some())
+            })
+        };
+        if !is_complicated(self) && !is_complicated(other) {
+            return self.components.len() <= other.components.len()
+                && self
+                    .components
+                    .iter()
+                    .all(|simple1| simple1.is_super_selector_of_compound(other));
+        }
+
+        // Pseudo elements change the target of a compound selector rather than
+        // narrow it. If either selector has one, both must have the *same* one,
+        // and the order of the selectors around it matters.
+        let pseudo_element = |c: &Self| {
+            c.components.iter().position(|simple| {
+                matches!(
+                    simple,
+                    SimpleSelector::Pseudo(Pseudo {
+                        is_class: false,
+                        ..
+                    })
+                )
+            })
+        };
+        match (pseudo_element(self), pseudo_element(other)) {
+            (Some(index1), Some(index2)) => {
+                let one = |c: &Self, index: usize| Self {
+                    components: vec![c.components[index].clone()],
+                };
+                return one(self, index1).matches_every_simple(&one(other, index2), &None)
+                    && Self::is_super_list(
+                        &self.components[..index1],
+                        &other.components[..index2],
+                        parents,
+                    )
+                    && Self::is_super_list(
+                        &self.components[index1 + 1..],
+                        &other.components[index2 + 1..],
+                        parents,
+                    );
+            }
+            (None, None) => {}
+            _ => return false,
+        }
+
+        self.matches_every_simple(other, parents)
+    }
+
+    /// Whether every simple selector of this one has a match in `other`.
+    fn matches_every_simple(
+        &self,
+        other: &Self,
+        parents: &Option<Vec<ComplexSelectorComponent>>,
+    ) -> bool {
+        self.components.iter().all(|simple1| match simple1 {
+            SimpleSelector::Pseudo(
                 pseudo @ Pseudo {
                     selector: Some(..), ..
                 },
-            ) = simple1
-            {
-                if !pseudo.is_super_selector(other, parents.clone()) {
-                    return false;
-                }
-            } else if !simple1.is_super_selector_of_compound(other) {
-                return false;
-            }
-        }
+            ) => pseudo.is_super_selector(other, parents.clone()),
+            _ => simple1.is_super_selector_of_compound(other),
+        })
+    }
 
-        for simple2 in &other.components {
-            if let SimpleSelector::Pseudo(Pseudo {
-                is_class: false,
-                selector: None,
-                ..
-            }) = simple2
-            {
-                if !simple2.is_super_selector_of_compound(self) {
-                    return false;
-                }
-            }
+    /// `_compoundComponentsIsSuperselector`.
+    fn is_super_list(
+        simples1: &[SimpleSelector],
+        simples2: &[SimpleSelector],
+        parents: &Option<Vec<ComplexSelectorComponent>>,
+    ) -> bool {
+        if simples1.is_empty() {
+            return true;
         }
-
-        true
+        let compound = |simples: &[SimpleSelector]| Self {
+            components: simples.to_vec(),
+        };
+        let other = if simples2.is_empty() {
+            compound(&[SimpleSelector::Universal(Namespace::Asterisk)])
+        } else {
+            compound(simples2)
+        };
+        compound(simples1).is_super_selector(&other, parents)
     }
 
     /// Returns a new `CompoundSelector` based on `compound` with all

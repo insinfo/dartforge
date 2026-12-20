@@ -13,7 +13,6 @@ use crate::{
     common::Identifier,
     error::SassResult,
     evaluate::{Environment, Visitor},
-    selector::ExtensionStore,
     utils::{
         BaseMapView, LimitedMapView, MapView, MergedMapView, PrefixedMapView, PublicMemberMapView,
     },
@@ -220,10 +219,6 @@ pub(crate) enum Module {
     Environment {
         scope: ModuleScope,
         #[allow(dead_code)]
-        upstream: Vec<Module>,
-        #[allow(dead_code)]
-        extension_store: ExtensionStore,
-        #[allow(dead_code)]
         env: Environment,
     },
     Builtin {
@@ -313,7 +308,7 @@ fn member_map<V: fmt::Debug + Clone + 'static>(
 }
 
 impl Module {
-    pub fn new_env(env: Environment, extension_store: ExtensionStore) -> Self {
+    pub fn new_env(env: Environment) -> Self {
         let variables = {
             let variables = (*env.forwarded_modules).borrow();
             let variables = variables
@@ -347,12 +342,7 @@ impl Module {
             functions,
         };
 
-        Module::Environment {
-            scope,
-            upstream: Vec::new(),
-            extension_store,
-            env,
-        }
+        Module::Environment { scope, env }
     }
 
     pub fn new_builtin() -> Self {
