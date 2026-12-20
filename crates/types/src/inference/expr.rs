@@ -913,7 +913,8 @@ pub(crate) fn function_type_alias(inf: &mut BodyInferrer<'_>, cx: &Body, e: Expr
 /// function type alias (`Fn<int>.foo`, `Fn<int>.foo = 1`): infers the target
 /// and reports `UNDEFINED_GETTER_ON_FUNCTION_TYPE` (read) or
 /// `UNDEFINED_SETTER_ON_FUNCTION_TYPE` (write) at the name, with the type's
-/// name as written. Says whether it reported.
+/// name as written. Says whether it reported. For the CFE the literal is a
+/// `Type` like any other: its members, and those of the extensions on `Type`.
 pub(crate) fn function_type_literal(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
@@ -927,6 +928,18 @@ pub(crate) fn function_type_literal(
     let base = *base;
     if !function_type_alias(inf, cx, base) {
         return false;
+    }
+    if inf.table.for_js {
+        // The path of any other receiver reports a missing getter.
+        let type_ = inf.core.type_;
+        if read
+            || !matches!(
+                inf.lookup_member(cx.lib, type_, the_name.sym, true),
+                Search::Missing
+            )
+        {
+            return false;
+        }
     }
     infer_free(inf, cx, tgt);
     let sp_base = inf.span_expr(cx.unit, base);
@@ -4076,7 +4089,9 @@ fn constructor_tearoff(
     // The implicit unnamed one does not appear in the table, but `E.new` is
     // also a reference to it. Factories declared in the enum can be
     // referenced.
-    if inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
+    // The CFE only refuses them in a call.
+    if !inf.table.for_js
+        && inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
         && (constructor.is_some_and(|f| !inf.program.function(f).factory)
             || (constructor.is_none() && Some(name.sym) == inf.sym.new_))
     {
@@ -5466,7 +5481,12 @@ fn unary(
                     // (`_checkForInvalidAssignmentIncDec`,
                     // an611:src/dart/resolver/prefix_expression_resolver.dart:96-110).
                     if !inf.is_dynamic(read) && !matches!(inf.table.get(read), Type::Void) {
-                        if let Some(p) = param {
+                        // In the CFE the `1` is a literal in the parameter's
+                        // context, so it can be a `double`.
+                        let double = inf.core.double;
+                        if let Some(p) = param
+                            && !(inf.table.for_js && inf.sub(double, p))
+                        {
                             let sp = inf.span_expr(cx.unit, without_parentheses(inf, cx, operand));
                             inf.verify_assignable(
                                 int,
@@ -7987,6 +8007,32 @@ impl<'a> BodyInferrer<'a> {
         matches!(&self.program.unit(d.unit).ast.decl(d.decl).kind, ast::DeclKind::ExtensionType(et) if et.const_)
     }
 
+    /// The elements a constant literal can have: all but `for` and `if case`.
+    fn is_constant_element(&self, cx: &Body, el: &ast::CollectionElement) -> bool {
+        match el {
+            ast::CollectionElement::Expression(x)
+            | ast::CollectionElement::NullAwareExpression(x)
+            | ast::CollectionElement::Spread { value: x, .. } => self.is_constant(cx, *x),
+            ast::CollectionElement::MapEntry { key, value, .. } => {
+                self.is_constant(cx, *key) && self.is_constant(cx, *value)
+            }
+            ast::CollectionElement::If {
+                condition,
+                case_pattern: None,
+                then,
+                else_,
+                ..
+            } => {
+                self.is_constant(cx, *condition)
+                    && self.is_constant_element(cx, then)
+                    && else_
+                        .as_deref()
+                        .is_none_or(|x| self.is_constant_element(cx, x))
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn is_constant(&self, cx: &Body, e: ExprId) -> bool {
         let a = &self.program.unit(cx.unit).ast;
         let bt = &self.body_types.units[cx.unit.0 as usize];
@@ -8041,16 +8087,7 @@ impl<'a> BodyInferrer<'a> {
             }
             | ExprKind::SetOrMap {
                 const_, elements, ..
-            } => {
-                *const_
-                    || elements.iter().all(|el| match el {
-                        ast::CollectionElement::Expression(x) => self.is_constant(cx, *x),
-                        ast::CollectionElement::MapEntry { key, value, .. } => {
-                            self.is_constant(cx, *key) && self.is_constant(cx, *value)
-                        }
-                        _ => false,
-                    })
-            }
+            } => *const_ || elements.iter().all(|el| self.is_constant_element(cx, el)),
             ExprKind::Record {
                 positional, named, ..
             } => {

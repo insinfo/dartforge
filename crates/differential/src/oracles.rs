@@ -515,19 +515,27 @@ pub fn rejection(line: Option<usize>) -> Output {
 /// The line of the first `file.dart:L:C: Error:` that the CFE (VM or
 /// `dartdevc`) printed, on stdout or stderr.
 pub fn cfe_error_line(s: &Output) -> Option<usize> {
-    s.stderr.lines().chain(s.stdout.lines()).find_map(|l| {
-        let (before, _) = l.split_once(": Error:")?;
-        let pos = before.rfind(".dart:")?;
-        let mut fields = before[pos + ".dart:".len()..].split(':');
-        let line: usize = fields.next()?.parse().ok()?;
-        fields.next()?.parse::<usize>().ok()?;
-        Some(line)
-    })
+    let mut lines = s.stderr.lines().chain(s.stdout.lines());
+    lines.find_map(error_headline)
 }
 
-/// The line of DartForge's first error: the diagnostics end in
-/// `at bytes S..E` (offset in the source); the line is counted in the entry.
+/// The line number of a `file.dart:L:C: Error: …` line.
+fn error_headline(l: &str) -> Option<usize> {
+    let (before, _) = l.split_once(": Error:")?;
+    let pos = before.rfind(".dart:")?;
+    let mut fields = before[pos + ".dart:".len()..].split(':');
+    let line: usize = fields.next()?.parse().ok()?;
+    fields.next()?.parse::<usize>().ok()?;
+    Some(line)
+}
+
+/// The line of DartForge's first error. The JS compilers print the CFE's
+/// `file.dart:L:C: Error:`; the other diagnostics end in `at bytes S..E` (offset
+/// in the source), and the line is counted in the entry.
 pub fn forge_error_line(text: &str, source: &str) -> Option<usize> {
+    if let Some(line) = text.lines().find_map(error_headline) {
+        return Some(line);
+    }
     // Only the error lines: the type warnings (`warning: … at bytes …`) also
     // carry an offset, and may belong to another unit. The `error` prefix is
     // the dartforge CLI's diagnostic text.
@@ -1572,6 +1580,13 @@ mod tests {
             Some(3)
         );
         assert_eq!(forge_error_line("error: z at bytes 0..1", source), Some(1));
+        assert_eq!(
+            forge_error_line(
+                "C:\\x.dart:3:1: Error: No.\nccc\n^\nerror: 1 compilation error(s)\n",
+                source
+            ),
+            Some(3)
+        );
         assert_eq!(
             rejection(Some(3)).stdout,
             "compile error at line 3

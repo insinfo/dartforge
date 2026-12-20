@@ -6,6 +6,7 @@
 use super::BodyInferrer;
 use super::body::Body;
 use super::expr::{self, infer, infer_free};
+use super::flow::Flow;
 use crate::codes::*;
 use crate::constraints::GenericInferrer;
 use crate::table::{Type, TypeId, TypeParamId};
@@ -997,7 +998,27 @@ fn visit(
                 ctxs[2]
             };
             let tk = infer(inf, cx, *key, ck);
+            // `nullAwareMapEntry_valueBegin`/`_end` of the flow analysis: the
+            // value only runs with a key that is not null, which promotes it;
+            // the path around the value does not exist when the key's type is
+            // not nullable.
+            let around = null_aware_key.then(|| {
+                let mut around = cx.flow.clone();
+                if inf.is_non_nullable(tk) {
+                    around = around.unreachable();
+                }
+                let mut flow = std::mem::replace(&mut cx.flow, Flow::reachable());
+                if let Some(id) = super::expr::promotion_target(inf, cx, *key) {
+                    super::expr::mark_non_null(inf, cx, &mut flow, id);
+                }
+                cx.flow = flow;
+                around
+            });
             let tv = infer(inf, cx, *value, cv);
+            if let Some(around) = around {
+                let after = cx.flow.clone();
+                cx.flow = inf.join(cx, &after, &around);
+            }
             // `_verifyMapLiteralEntry` (`literal_element_verifier.dart:130-141`):
             // a `void` key ends the entry, without looking at the value.
             if gi.is_none() {

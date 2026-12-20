@@ -618,6 +618,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .unwrap_or(self.lib);
             return format!("[{}]", self.private_sym(lib, name));
         }
+        // An `external` member of an interop extension type has the JS name of
+        // its `@JS('x')`, when there is one.
+        if !self.ctx.js_classes.is_empty()
+            && let Some(m) = self.ctx.lookup_member(recv_ty, name, setter)
+            && self.ctx.is_js_class(m.class)
+            && self.ctx.program.class(m.class).kind
+                == dartforge_elements::model::ClassKind::ExtensionType
+            && self.ctx.is_js_member_kind(&m.kind)
+        {
+            return js::prop_access(&self.ctx.js_interop_member_name(&m.kind, name));
+        }
         let js_name = js_member_name(name);
         if self.ctx.is_ext_member(recv_ty, name, setter) {
             return format!("[{}]", self.dartx(&js_name));

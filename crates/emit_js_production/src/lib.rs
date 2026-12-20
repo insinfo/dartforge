@@ -633,6 +633,7 @@ mod tests {
                 ),
             ],
             entry: "import { main as m } from './main.js';\nm.main();\n".into(),
+            paths: Default::default(),
         }
     }
 

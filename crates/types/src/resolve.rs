@@ -134,6 +134,34 @@ impl OutlineTypes {
     }
 }
 
+impl OutlineTypes {
+    /// Drops what the outline has of the functions and variables that
+    /// [`dartforge_elements::redeclare`] detached and of the units `trees`
+    /// replaced, whose type declarations' annotations go to the nodes given.
+    pub(crate) fn detach(
+        &mut self,
+        program: &Program,
+        trees: &HashMap<UnitId, dartforge_elements::incremental::TypeMap>,
+    ) {
+        // Of the detached elements, nothing leads to their declaration.
+        self.field_overrides.retain(|o| {
+            program.function(o.function).class.is_some()
+                && program.variable(o.field).class.is_some()
+        });
+        let mut headers = Vec::new();
+        for (&u, map) in trees {
+            for (old, new) in map {
+                if let Some(&t) = self.written_types.get(&(u, *old)) {
+                    headers.push(((u, *new), t));
+                }
+            }
+        }
+        self.written_types
+            .retain(|(u, _), _| !trees.contains_key(u));
+        self.written_types.extend(headers);
+    }
+}
+
 /// Type data of a typedef.
 #[derive(Debug, Clone)]
 pub struct TypedefTypeData {
@@ -142,7 +170,7 @@ pub struct TypedefTypeData {
 }
 
 /// Set of all outline type side tables, indexed by element IDs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OutlineTypes {
     pub functions: Vec<FunctionTypeData>,
     pub variables: Vec<VariableTypeData>,
@@ -166,6 +194,10 @@ pub struct OutlineTypes {
     /// The classes before this one already had their overrides inferred (a
     /// frozen prefix kept from an earlier outline, [`OutlineResolver::onto`]).
     pub overrides_from: usize,
+    /// The classes declared again ([`dartforge_elements::redeclare`]) since the
+    /// override inference: it runs over their members, and only theirs, before
+    /// the next body inference.
+    pub overrides_again: std::collections::HashSet<ClassId>,
 }
 
 impl OutlineTypes {
@@ -733,9 +765,54 @@ impl<'a> OutlineResolver<'a> {
             written_types: std::mem::take(&mut self.written_types),
             inferred_overrides: false,
             overrides_from,
+            overrides_again: Default::default(),
         };
 
         (outline, self.diagnostics, self.warning_units)
+    }
+
+    /// The types of the functions and variables after `from` over `prefix`, the
+    /// outline of the program before they were declared again
+    /// ([`dartforge_elements::redeclare`]); everything else of the program is in
+    /// it. The diagnostics are theirs.
+    pub(crate) fn redeclared(
+        program: &'a Program,
+        interner: &'a Interner,
+        table: &'a mut TypeTable,
+        core: &'a CoreTypes,
+        prefix: OutlineTypes,
+        from: dartforge_elements::redeclare::Fresh,
+    ) -> (OutlineTypes, Vec<Diagnostic>, Vec<UnitId>) {
+        let mut this = Self::onto(
+            program,
+            interner,
+            table,
+            core,
+            prefix,
+            dartforge_elements::frozen::Checkpoint {
+                libraries: program.libraries.len(),
+                units: program.units.len(),
+                classes: program.classes.len(),
+                extensions: program.extensions.len(),
+                typedefs: program.typedefs.len(),
+                functions: from.functions,
+                variables: from.variables,
+            },
+        );
+        let mut variables = this.resolve_variables();
+        let hierarchy = (this.prefix.as_mut())
+            .map(|p| std::mem::take(&mut p.hierarchy))
+            .expect("set by `onto`");
+        let functions = this.resolve_functions(&hierarchy, &mut variables);
+        let outline = OutlineTypes {
+            functions,
+            variables,
+            hierarchy,
+            field_overrides: std::mem::take(&mut this.field_overrides),
+            written_types: std::mem::take(&mut this.written_types),
+            ..this.prefix.take().expect("set by `onto`")
+        };
+        (outline, this.diagnostics, this.warning_units)
     }
 
     fn allocate_outline_type_params(&mut self) {
@@ -833,6 +910,7 @@ impl<'a> OutlineResolver<'a> {
             }
             for (j, (p_elem, &pid)) in typedef.type_params.iter().zip(params.iter()).enumerate() {
                 if let Some((unit_id, ast_ty_id)) = p_elem.bound {
+                    self.keep_alias_bound(pid, unit_id, ast_ty_id, typedef.library, &scope);
                     let bound_ty =
                         self.resolve_annotation(unit_id, ast_ty_id, typedef.library, &scope);
                     let broken = self.broken_bound(typedef.decl, j);
@@ -840,6 +918,9 @@ impl<'a> OutlineResolver<'a> {
                         pid,
                         if broken { self.core.dynamic_ } else { bound_ty },
                     );
+                    if broken {
+                        self.table.alias_bounds.remove(&pid);
+                    }
                 }
             }
         }
@@ -861,6 +942,7 @@ impl<'a> OutlineResolver<'a> {
             }
             for (j, (p_elem, &pid)) in class.type_params.iter().zip(params.iter()).enumerate() {
                 if let Some((unit_id, ast_ty_id)) = p_elem.bound {
+                    self.keep_alias_bound(pid, unit_id, ast_ty_id, class.library, &scope);
                     let bound_ty =
                         self.resolve_annotation(unit_id, ast_ty_id, class.library, &scope);
                     let broken = class.decl.is_some_and(|d| self.broken_bound(d, j));
@@ -868,7 +950,69 @@ impl<'a> OutlineResolver<'a> {
                         pid,
                         if broken { self.core.dynamic_ } else { bound_ty },
                     );
+                    if broken {
+                        self.table.alias_bounds.remove(&pid);
+                    }
                 }
+            }
+        }
+    }
+
+    /// Records in [`TypeTable::alias_bounds`] the bound `written` of `pid` when
+    /// it names an alias with arguments, resolved with the decoration that keeps
+    /// the alias. The plain resolution comes after, and takes the place of what
+    /// this one leaves in `written_types`.
+    fn keep_alias_bound(
+        &mut self,
+        pid: TypeParamId,
+        unit: UnitId,
+        written: ast::TypeId,
+        library: LibraryId,
+        scope: &HashMap<SymbolId, TypeParamId>,
+    ) {
+        if !self.table.for_js
+            || self.table.preserve_decoration
+            || !self.names_generic_alias(unit, written)
+        {
+            return;
+        }
+        let (n_diag, n_units) = (self.diagnostics.len(), self.warning_units.len());
+        self.table.preserve_decoration = true;
+        let decorated = self.resolve_written_annotation(unit, written, library, scope);
+        self.table.preserve_decoration = false;
+        self.diagnostics.truncate(n_diag);
+        self.warning_units.truncate(n_units);
+        self.table.alias_bounds.insert(pid, decorated);
+    }
+
+    /// Does the annotation `t`, or a part of it, name an alias with type
+    /// arguments?
+    fn names_generic_alias(&self, unit: UnitId, t: ast::TypeId) -> bool {
+        let of = |t: &ast::TypeId| self.names_generic_alias(unit, *t);
+        match &self.program.unit(unit).ast.ty(t).kind {
+            ast::TypeKind::Named { name, args } => {
+                let binding = match &name[..] {
+                    [n] => self.program.lookup_in_unit(unit, n.sym),
+                    [p, n] => self.program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+                    _ => None,
+                };
+                let alias = matches!(
+                    binding.and_then(|b| b.getter),
+                    Some(dartforge_elements::model::Element::Typedef(_))
+                );
+                (alias && !args.is_empty()) || args.iter().any(of)
+            }
+            ast::TypeKind::Void => false,
+            ast::TypeKind::Function {
+                return_type,
+                parameters,
+                ..
+            } => {
+                return_type.iter().any(of)
+                    || parameters.iter().filter_map(|p| p.ty.as_ref()).any(of)
+            }
+            ast::TypeKind::Record { positional, named } => {
+                positional.iter().any(of) || named.iter().any(|(_, t)| of(t))
             }
         }
     }

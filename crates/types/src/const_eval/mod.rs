@@ -6,6 +6,7 @@
 //! Runs after body inference, over its side tables (static types and
 //! resolutions): [`verify`] gives the diagnostics of a library.
 
+pub mod citations;
 pub mod cycles;
 pub mod evaluation;
 pub mod exhaustiveness;
@@ -103,4 +104,60 @@ pub fn verify_with_crashes(
         }
     }
     (out, broken)
+}
+
+/// The user libraries whose constants the bodies of `of` cite (a `const`
+/// variable, a `const` constructor) and that are not in `inferred`, in the
+/// program's order. Whoever evaluates the constants of some libraries infers
+/// those too (and the ones they cite): without their bodies their values are
+/// unknown, and an error that depends on one is missed.
+pub fn cited_libraries(
+    program: &Program,
+    bodies: &BodyTypes,
+    of: &[LibraryId],
+    inferred: &HashSet<LibraryId>,
+) -> Vec<LibraryId> {
+    use crate::resolved::{MemberRef, Resolved};
+    use dartforge_elements::model::Element;
+    let mut new = std::collections::BTreeSet::new();
+    for &lib in of {
+        for &u in &program.library(lib).units {
+            let Some(b) = bodies.units.get(u.0 as usize) else {
+                continue;
+            };
+            for i in 0..program.unit(u).ast.exprs.len() {
+                let e = dartforge_frontend::ast::ExprId(i as u32);
+                let target = match b.get_resolved(e) {
+                    Some(Resolved::Element(Element::Variable(v)))
+                    | Some(Resolved::Member {
+                        member: MemberRef::Variable(v),
+                        ..
+                    }) => {
+                        let var = program.variable(*v);
+                        var.const_.then_some(var.library)
+                    }
+                    Some(Resolved::Element(Element::Function(f)))
+                    | Some(Resolved::Member {
+                        member: MemberRef::Function(f),
+                        ..
+                    }) => match program.function(*f).variable {
+                        Some(v) if program.variable(v).const_ => Some(program.variable(v).library),
+                        _ => None,
+                    },
+                    Some(Resolved::Constructor(f)) => {
+                        let fe = program.function(*f);
+                        fe.const_.then_some(fe.library)
+                    }
+                    _ => None,
+                };
+                if let Some(l) = target
+                    && !inferred.contains(&l)
+                    && !program.library(l).uri.starts_with("dart:")
+                {
+                    new.insert(l.0);
+                }
+            }
+        }
+    }
+    new.into_iter().map(LibraryId).collect()
 }

@@ -36,11 +36,24 @@ struct Cycle;
 impl<'a> BodyInferrer<'a> {
     /// `TopLevelInference._performOverrideInference`, once per outline.
     pub(crate) fn infer_overrides(&mut self) {
-        if self.outline.inferred_overrides {
-            return;
-        }
+        // Of the classes declared again, when the others already have theirs.
+        let again = std::mem::take(&mut self.outline.overrides_again);
+        let only = if self.outline.inferred_overrides {
+            if again.is_empty() {
+                return;
+            }
+            Some(again)
+        } else {
+            None
+        };
         self.outline.inferred_overrides = true;
-        let mut done: HashSet<ClassId> = HashSet::new();
+        let mut done: HashSet<ClassId> = match &only {
+            Some(again) => (0..self.program.classes.len() as u32)
+                .map(ClassId)
+                .filter(|c| !again.contains(c))
+                .collect(),
+            None => HashSet::new(),
+        };
         let mut in_progress: HashSet<ClassId> = HashSet::new();
         // `inferCompilationUnit`: classes (with the aliases), enums and mixins of
         // each unit, in order.
@@ -48,7 +61,8 @@ impl<'a> BodyInferrer<'a> {
             .map(ClassId)
             .filter(|&c| {
                 let k = self.program.class(c);
-                k.decl.is_some()
+                !done.contains(&c)
+                    && k.decl.is_some()
                     && matches!(
                         k.kind,
                         ClassKind::Class

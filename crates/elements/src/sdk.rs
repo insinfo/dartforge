@@ -67,6 +67,11 @@ pub struct LanguageOptions {
     pub experiments: Vec<Feature>,
     /// Ordered `name=value` definitions, resolved according to the backend.
     pub defines: Vec<String>,
+    /// Lets the program's own files import the SDK's internal libraries
+    /// (`dart:_foreign_helper`), which the JavaScript compilers otherwise
+    /// refuse. It has no command-line option: it is for the tests of the SDK's
+    /// intrinsics, as the directories of native tests `dart2js` exempts.
+    pub internal_libraries: bool,
 }
 
 impl LanguageOptions {

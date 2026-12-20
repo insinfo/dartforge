@@ -2591,8 +2591,8 @@ fn function_literal(
     let resolved: Vec<statements::Write> = written_ones
         .iter()
         .copied()
-        .filter(|e| e.1.is_none())
-        .filter_map(|e| statements::write_local(cx, e).map(|id| (e.0, Some(cx.local(id).offset))))
+        .filter(|e| e.declared.is_none())
+        .filter_map(|e| e.resolved(cx))
         .collect();
     cx.written_in_closure.extend(resolved);
     cx.flow = flow_inside;

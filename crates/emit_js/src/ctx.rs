@@ -49,15 +49,13 @@ pub enum MemberKind {
 type MemberLookup = (ClassId, SymbolId, bool);
 type MemberResolution = Option<(ClassId, MemberKind)>;
 
-pub struct Ctx<'a> {
-    compilation_constants:
-        RefCell<HashMap<(UnitId, ast::ExprId), Option<dartforge_types::const_eval::value::Value>>>,
-    pub program: &'a Program,
-    pub interner: &'a Interner,
-    pub table: &'a TypeTable,
-    pub core: &'a CoreTypes,
-    pub outline: &'a OutlineTypes,
-    pub bodies: &'a BodyTypes,
+/// What emission computes from the declarations of the program and their types,
+/// before any body: names, well-known classes, the hierarchy, the modules, the
+/// interop annotations. It costs one walk of the whole program, so the resident
+/// session keeps it while its program has the same declarations
+/// ([`FactsCache`]); ids are those of that program.
+#[derive(Default)]
+pub struct Facts {
     pub libs: Vec<LibInfo>,
     pub object: Option<ClassId>,
     pub int_: Option<ClassId>,
@@ -96,11 +94,6 @@ pub struct Ctx<'a> {
     /// Direct supertypes (types instantiated in terms of the class's parameters).
     pub class_supers: Vec<Vec<Ty>>,
     pub class_params: Vec<Vec<TyParam>>,
-    /// Bounds by type parameter id.
-    pub param_bounds: RefCell<HashMap<u32, Ty>>,
-    pub param_names: RefCell<HashMap<u32, String>>,
-    pub next_param_id: RefCell<u32>,
-    pub empty_sym: Option<SymbolId>,
     /// Strongly connected components of the import graph of the user's
     /// libraries: each one becomes a JS module (classes of libraries in a cycle
     /// need a single order). Key: id of each member → sorted group.
@@ -122,6 +115,53 @@ pub struct Ctx<'a> {
     /// `@JSName('x')` of members of native classes: the JS name differs from
     /// the Dart name, and the DDC symbolizes these members (`_isSymbolizedMember`).
     pub js_names: HashMap<u32, String>,
+    /// The classes some class of the program mixes in, computed on first use.
+    mixed_in: std::cell::OnceCell<HashSet<ClassId>>,
+    /// Classes that are a supertype of some class outside its `extends`
+    /// chain ([`Ctx::nominal_class`]).
+    implemented: std::cell::OnceCell<HashSet<ClassId>>,
+    /// The classes in the prototype chain of a native peer (the peer, its
+    /// superclasses and their mixins), computed on first use.
+    native_chain: std::cell::OnceCell<HashSet<ClassId>>,
+    /// The instance member names of every class, and whether a class other
+    /// than `Object` declares `noSuchMethod` ([`Ctx::unanswered_selector`]).
+    member_names: std::cell::OnceCell<(HashSet<SymbolId>, bool)>,
+    /// The path of every module of the program ([`crate::Emitted::paths`]).
+    pub module_paths: std::sync::Arc<std::collections::BTreeSet<String>>,
+    /// [`Ctx::param_bounds`] and [`Ctx::param_names`] of the parameters that the
+    /// hierarchy mentions.
+    declared_params: (HashMap<u32, Ty>, HashMap<u32, String>),
+}
+
+/// The [`Facts`] of the program of a resident session, computed by the first
+/// emission after it was loaded. The session drops them with the program.
+#[derive(Default)]
+pub struct FactsCache(Option<std::rc::Rc<Facts>>);
+
+impl FactsCache {
+    /// Forgets the facts: the declarations of the program changed.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Everything emission reads: the analyzed program, the [`Facts`] (reached as if
+/// they were fields) and the memos of this emission.
+pub struct Ctx<'a> {
+    facts: std::rc::Rc<Facts>,
+    compilation_constants:
+        RefCell<HashMap<(UnitId, ast::ExprId), Option<dartforge_types::const_eval::value::Value>>>,
+    pub program: &'a Program,
+    pub interner: &'a Interner,
+    pub table: &'a TypeTable,
+    pub core: &'a CoreTypes,
+    pub outline: &'a OutlineTypes,
+    pub bodies: &'a BodyTypes,
+    /// Bounds by type parameter id.
+    pub param_bounds: RefCell<HashMap<u32, Ty>>,
+    pub param_names: RefCell<HashMap<u32, String>>,
+    pub next_param_id: RefCell<u32>,
+    pub empty_sym: Option<SymbolId>,
     /// Memo of the member lookup: `(initial class, name, setter)` →
     /// `(declaring class, kind)`. The lookup walks the hierarchy and what it
     /// finds depends only on the class graph, not on the receiver's type
@@ -140,17 +180,6 @@ pub struct Ctx<'a> {
     /// The short ids of the classes in SDK-mode recipes
     /// ([`crate::recipe_ids`]), computed on first use.
     recipe_ids: std::cell::OnceCell<Vec<String>>,
-    /// The classes some class of the program mixes in, computed on first use.
-    mixed_in: std::cell::OnceCell<HashSet<ClassId>>,
-    /// Classes that are a supertype of some class outside its `extends`
-    /// chain ([`Ctx::nominal_class`]).
-    implemented: std::cell::OnceCell<HashSet<ClassId>>,
-    /// The classes in the prototype chain of a native peer (the peer, its
-    /// superclasses and their mixins), computed on first use.
-    native_chain: std::cell::OnceCell<HashSet<ClassId>>,
-    /// The instance member names of every class, and whether a class other
-    /// than `Object` declares `noSuchMethod` ([`Ctx::unanswered_selector`]).
-    member_names: std::cell::OnceCell<(HashSet<SymbolId>, bool)>,
     /// [`Ctx::positional_type_variables`], computed on first use.
     positional_type_variables: std::cell::OnceCell<bool>,
     /// Whether emitted bodies require lexical `super.toString` dispatch.
@@ -182,6 +211,13 @@ pub struct Ctx<'a> {
     /// too, through our own pipeline. `None` on every path that links against
     /// `dart_sdk.js` — the mode's hooks do not fire.
     pub sdk: Option<Box<crate::own_sdk::SdkMode>>,
+}
+
+impl std::ops::Deref for Ctx<'_> {
+    type Target = Facts;
+    fn deref(&self) -> &Facts {
+        &self.facts
+    }
 }
 
 /// JS interop class (the DDC's `js_interop.dart`: `usesJSInterop`,
@@ -229,6 +265,7 @@ impl<'a> Ctx<'a> {
         value
     }
 
+    /// The context of one emission, with its [`Facts`] computed.
     pub fn new(
         program: &'a Program,
         interner: &'a Interner,
@@ -237,6 +274,74 @@ impl<'a> Ctx<'a> {
         outline: &'a OutlineTypes,
         bodies: &'a BodyTypes,
     ) -> Ctx<'a> {
+        Self::with_facts(
+            program,
+            interner,
+            table,
+            core,
+            outline,
+            bodies,
+            &mut FactsCache::default(),
+        )
+    }
+
+    /// [`Ctx::new`], with the facts of `cache` when it has them.
+    pub fn with_facts(
+        program: &'a Program,
+        interner: &'a Interner,
+        table: &'a TypeTable,
+        core: &'a CoreTypes,
+        outline: &'a OutlineTypes,
+        bodies: &'a BodyTypes,
+        cache: &mut FactsCache,
+    ) -> Ctx<'a> {
+        let mut ctx = Ctx {
+            facts: cache.0.clone().unwrap_or_default(),
+            compilation_constants: RefCell::new(HashMap::new()),
+            program,
+            interner,
+            table,
+            core,
+            outline,
+            bodies,
+            param_bounds: RefCell::new(HashMap::new()),
+            param_names: RefCell::new(HashMap::new()),
+            next_param_id: RefCell::new(1 << 30),
+            empty_sym: interner.lookup(""),
+            member_memo: RefCell::new(HashMap::new()),
+            extension_memo: RefCell::new(HashMap::new()),
+            rti_memo: RefCell::new(HashMap::new()),
+            single_method_types: RefCell::new(None),
+            recipe_ids: std::cell::OnceCell::new(),
+            positional_type_variables: std::cell::OnceCell::new(),
+            live_super_to_string: std::cell::OnceCell::new(),
+            short_recipe: std::env::var("DARTFORGE_JSPROD_SHORT_RECIPE").map_or(true, |v| v != "0"),
+            write_targets: RefCell::new(HashMap::new()),
+            super_memo: RefCell::new(HashMap::new()),
+            filter: None,
+            errors: RefCell::new(Vec::new()),
+            type_check: crate::type_check::TypeCheck::from_env().map(RefCell::new),
+            check_pragmas: RefCell::new(HashMap::new()),
+            sdk: None,
+        };
+        if cache.0.is_none() {
+            ctx.compute_facts();
+            cache.0 = Some(ctx.facts.clone());
+        } else {
+            let (bounds, names) = ctx.facts.declared_params.clone();
+            ctx.param_bounds = RefCell::new(bounds);
+            ctx.param_names = RefCell::new(names);
+        }
+        ctx
+    }
+
+    /// The facts while they are being computed, when nothing else holds them.
+    fn facts_mut(&mut self) -> &mut Facts {
+        std::rc::Rc::get_mut(&mut self.facts).expect("facts are shared only once computed")
+    }
+
+    fn compute_facts(&mut self) {
+        let (program, interner) = (self.program, self.interner);
         let find_lib = |uri: &str| -> Option<LibraryId> {
             program
                 .libraries
@@ -252,16 +357,8 @@ impl<'a> Ctx<'a> {
                 _ => None,
             }
         };
-        let libs = compute_libs(program);
-        let mut ctx = Ctx {
-            compilation_constants: RefCell::new(HashMap::new()),
-            program,
-            interner,
-            table,
-            core,
-            outline,
-            bodies,
-            libs,
+        *self.facts_mut() = Facts {
+            libs: compute_libs(program),
             object: find_class("dart:core", "Object"),
             int_: find_class("dart:core", "int"),
             double_: find_class("dart:core", "double"),
@@ -292,51 +389,26 @@ impl<'a> Ctx<'a> {
             map_entry: find_class("dart:core", "MapEntry"),
             invocation_: find_class("dart:core", "Invocation"),
             future_or: find_class("dart:async", "FutureOr"),
-            ext_set: HashSet::new(),
-            native_set: HashSet::new(),
-            class_supers: Vec::new(),
-            class_params: Vec::new(),
-            param_bounds: RefCell::new(HashMap::new()),
-            param_names: RefCell::new(HashMap::new()),
-            next_param_id: RefCell::new(1 << 30),
-            empty_sym: interner.lookup(""),
-            groups: HashMap::new(),
-            js_classes: HashMap::new(),
-            js_libs: HashMap::new(),
-            fn_js: HashMap::new(),
-            var_js: HashMap::new(),
             js_object_ic: find_class("dart:_interceptors", "JSObject"),
-            interop_ext_types: HashSet::new(),
-            js_names: HashMap::new(),
-            member_memo: RefCell::new(HashMap::new()),
-            extension_memo: RefCell::new(HashMap::new()),
-            rti_memo: RefCell::new(HashMap::new()),
-            single_method_types: RefCell::new(None),
-            recipe_ids: std::cell::OnceCell::new(),
-            mixed_in: std::cell::OnceCell::new(),
-            implemented: std::cell::OnceCell::new(),
-            native_chain: std::cell::OnceCell::new(),
-            member_names: std::cell::OnceCell::new(),
-            positional_type_variables: std::cell::OnceCell::new(),
-            live_super_to_string: std::cell::OnceCell::new(),
-            short_recipe: std::env::var("DARTFORGE_JSPROD_SHORT_RECIPE").map_or(true, |v| v != "0"),
-            write_targets: RefCell::new(HashMap::new()),
-            super_memo: RefCell::new(HashMap::new()),
-            errors: RefCell::new(Vec::new()),
-            filter: None,
-            type_check: crate::type_check::TypeCheck::from_env().map(RefCell::new),
-            check_pragmas: RefCell::new(HashMap::new()),
-            sdk: None,
+            ..Facts::default()
         };
         // Interop comes before the hierarchy: interop extension types are not
         // erased, and the supertypes (`implements JSAny`) need that for the
         // SDK's extensions to apply to the right receiver.
-        ctx.compute_js_interop();
-        ctx.compute_hierarchy();
-        ctx.compute_ext_set(find_lib);
-        ctx.compute_groups();
-        ctx.compute_js_names();
-        ctx
+        self.compute_js_interop();
+        self.compute_hierarchy();
+        self.compute_ext_set(find_lib);
+        self.compute_groups();
+        self.compute_js_names();
+        let paths = (self.libs.iter().zip(&program.libraries))
+            .filter(|(info, lib)| !info.is_sdk && !lib.units.is_empty())
+            .map(|(info, _)| info.module_path.clone())
+            .chain(std::iter::once("preambulo.js".to_string()))
+            .collect();
+        self.facts_mut().module_paths = std::sync::Arc::new(paths);
+        let bounds = self.param_bounds.borrow().clone();
+        let names = self.param_names.borrow().clone();
+        self.facts_mut().declared_params = (bounds, names);
     }
 
     // -----------------------------------------------------------------------
@@ -357,6 +429,17 @@ impl<'a> Ctx<'a> {
             }
         });
         Some(name)
+    }
+
+    /// The name in the `@JS('name')` annotation of the class `c`, when it has
+    /// one (of any library, the SDK's included).
+    pub fn js_annotation_name(&self, c: ClassId) -> Option<String> {
+        let decl = self.program.class(c).decl?;
+        let d = self.program.unit(decl.unit).ast.decl(decl.decl);
+        d.metadata
+            .iter()
+            .find_map(|a| self.ann_js(decl.unit, a).flatten())
+            .filter(|n| !n.is_empty())
     }
 
     fn ann_is(&self, a: &ast::Annotation, name: &str) -> bool {
@@ -507,13 +590,24 @@ impl<'a> Ctx<'a> {
                 info.static_interop = d.metadata.iter().any(|a| self.ann_is(a, "staticInterop"));
             }
             // `dart:js_interop`/package:web: `extension type X._(JSObject _)`
-            // in a `@JS()` library, with `external` members — it is interop by
-            // the same `usesJSInterop` of the DDC (an annotation on the library
-            // is enough for `external` members, and those of an extension type
-            // never have a class).
+            // with `external` members is interop with or without an `@JS()`
+            // annotation (on the library or on the type), as the DDC's
+            // `usesJSInterop`: the CFE only accepts such members over a JS
+            // type, and the annotation only renames. Only its `external`
+            // members are: those with a body stay plain Dart
+            // (`extension_type`).
+            let external_members = |ed: &ast::ExtensionTypeDecl| {
+                let ast = &self.program.unit(decl.unit).ast;
+                ed.members.iter().any(|&mid| match &ast.member(mid).kind {
+                    ast::MemberKind::Method(f) => ast.function(*f).external,
+                    ast::MemberKind::Constructor(k) => k.external,
+                    ast::MemberKind::Field(list) => list.external,
+                })
+            };
             if info.is_none()
                 && c.kind == ClassKind::ExtensionType
-                && js_libs.contains_key(&c.library)
+                && (js_libs.contains_key(&c.library)
+                    || matches!(&d.kind, DeclKindRef::ExtensionType(ed) if external_members(ed)))
             {
                 info = Some(JsClass {
                     name: None,
@@ -542,11 +636,11 @@ impl<'a> Ctx<'a> {
                 ext_types.insert(ClassId(i as u32));
             }
         }
-        self.interop_ext_types = ext_types;
-        self.js_classes = js_classes;
-        self.js_libs = js_libs;
-        self.fn_js = fn_js;
-        self.var_js = var_js;
+        self.facts_mut().interop_ext_types = ext_types;
+        self.facts_mut().js_classes = js_classes;
+        self.facts_mut().js_libs = js_libs;
+        self.facts_mut().fn_js = fn_js;
+        self.facts_mut().var_js = var_js;
     }
 
     /// Annotation `@JSName('x')` (from `dart:_js_helper`): the JS name of the native member.
@@ -629,7 +723,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        self.js_names = map;
+        self.facts_mut().js_names = map;
     }
 
     /// Representation type of an extension type, with the arguments
@@ -1091,7 +1185,7 @@ impl<'a> Ctx<'a> {
                 }
                 _ => self.libs[i].module_path.clone(),
             };
-            self.libs[i].module_path = key.clone();
+            self.facts_mut().libs[i].module_path = key.clone();
             *module_key = Some(key);
         }
         // 2. Module graph.
@@ -1189,8 +1283,8 @@ impl<'a> Ctx<'a> {
             let path = key_of[libs[0]].clone().unwrap();
             let group: Vec<LibraryId> = libs.iter().map(|&i| LibraryId(i as u32)).collect();
             for &i in &libs {
-                self.libs[i].module_path = path.clone();
-                self.groups.insert(i as u32, group.clone());
+                self.facts_mut().libs[i].module_path = path.clone();
+                self.facts_mut().groups.insert(i as u32, group.clone());
             }
         }
     }
@@ -1225,8 +1319,8 @@ impl<'a> Ctx<'a> {
             }
             supers.push(s);
         }
-        self.class_supers = supers;
-        self.class_params = params;
+        self.facts_mut().class_supers = supers;
+        self.facts_mut().class_params = params;
     }
 
     fn compute_ext_set(&mut self, find_lib: impl Fn(&str) -> Option<LibraryId>) {
@@ -1309,8 +1403,8 @@ impl<'a> Ctx<'a> {
         if let Some(o) = self.object {
             ext_set.insert(o);
         }
-        self.ext_set = ext_set;
-        self.native_set = native_set;
+        self.facts_mut().ext_set = ext_set;
+        self.facts_mut().native_set = native_set;
     }
 
     fn has_native_annotation(&self, c: ClassId) -> bool {
@@ -1623,6 +1717,18 @@ impl<'a> Ctx<'a> {
             }
         }
         t
+    }
+    /// A value of type `t` may be `null` (the CFE's `isPotentiallyNullable`):
+    /// besides the nullable types, a type variable whose bound may be nullable
+    /// (`T` in `class C<T>`) and a `FutureOr` of such a type. It is what
+    /// decides whether `null` can mean "not assigned" in a `late` variable.
+    pub fn is_potentially_nullable(&self, t: &Ty) -> bool {
+        match self.resolve_param_bound(t) {
+            Ty::FutureOr { arg, nullable } => nullable || self.is_potentially_nullable(&arg),
+            // A cycle of bounds (`resolve_param_bound` gives up): either.
+            Ty::Param { .. } => true,
+            t => t.is_nullable(),
+        }
     }
     pub fn is_enum_class(&self, c: ClassId) -> bool {
         self.program.class(c).kind == ClassKind::Enum

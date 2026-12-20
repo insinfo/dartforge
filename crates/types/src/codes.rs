@@ -331,9 +331,10 @@ pub const REJECTING_CODES: &[dartforge_diagnostics::Code] = {
     ]
 };
 
-/// The diagnostic rejects compilation, as the CFE does: one of
-/// [`is_compile_error`]'s, or one of [`REJECTING_CODES`] at error severity. The
-/// compilers (`compile-js`, `aot`, `run`, `dev`) refuse the program on it.
+/// The diagnostic rejects a native compilation: one of [`is_compile_error`]'s, or
+/// one of [`REJECTING_CODES`] at error severity. `aot` and `run` refuse the
+/// program on it. The JS compilers refuse it on every compile-time error of the
+/// CFE (`dartforge_emit_js::rejection`).
 ///
 /// ```
 /// use dartforge_diagnostics::{Diagnostic, Span};

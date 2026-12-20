@@ -1195,6 +1195,14 @@ fn invoke_value(
             if let Some(call) = inf.sym.call {
                 if let Some(m) = inf.interface_member(t_nn, call, false) {
                     if !m.method {
+                        // So does it with an extension type's getter.
+                        if inf.table.for_js
+                            && matches!(inf.table.get(t_nn), Type::ExtensionType { .. })
+                            && matches!(inf.table.get(m.ty), Type::Function { .. })
+                        {
+                            inf.arity_target = tgt;
+                            return invoke(inf, cx, m.ty, args, ctx, explicit);
+                        }
                         return call_not_method(inf, cx);
                     }
                     inf.arity_target = tgt;
@@ -1233,6 +1241,15 @@ fn invoke_value(
                         return (inf.core.dynamic_, t);
                     }
                     if !m.method {
+                        // The CFE calls what the extension's getter returns.
+                        if inf.table.for_js
+                            && m.of_extension
+                            && matches!(inf.table.get(m.ty), Type::Function { .. })
+                        {
+                            super::expr::resolver(inf, cx, e, m.resolved.clone());
+                            inf.arity_target = tgt;
+                            return invoke(inf, cx, m.ty, args, ctx, explicit);
+                        }
                         return call_not_method(inf, cx);
                     }
                     // `value(args)` with an extension's `call` (`calloc<Int32>(4)`,

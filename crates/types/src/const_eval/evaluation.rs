@@ -334,7 +334,22 @@ impl<'a> Engine<'a> {
             return true;
         }
         let t = self.erase(t);
-        self.sub(v.ty, t)
+        self.sub(v.ty, t) || self.other_js_number(v).is_some_and(|ty| self.sub(ty, t))
+    }
+
+    /// On the web an integral constant is both an `int` and a `double`
+    /// (`1.0 is int`): the type of the two that `v.ty` is not.
+    fn other_js_number(&self, v: &Value) -> Option<TypeId> {
+        if !self.table.for_js {
+            return None;
+        }
+        match v.state {
+            InstanceState::Int(_) => Some(self.core.double),
+            InstanceState::Double(d) if d.is_none_or(|d| d.is_finite() && d.fract() == 0.0) => {
+                Some(self.core.int)
+            }
+            _ => None,
+        }
     }
 
     /// `isAssignableTo` of the static type.
@@ -1010,7 +1025,9 @@ impl<'a> Engine<'a> {
                     return Constant::Value(v);
                 }
                 let tgt = self.erase(tgt);
-                if !self.sub(v.ty, tgt) {
+                if !self.sub(v.ty, tgt)
+                    && !self.other_js_number(&v).is_some_and(|ty| self.sub(ty, tgt))
+                {
                     return self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION);
                 }
                 Constant::Value(v)
@@ -1656,6 +1673,15 @@ impl<'a> Engine<'a> {
         // (`visitNode`): the generic error at the node. `visitPrefixExpression`:
         // the operand first (its error wins); only then are `++`/`--` the
         // generic error.
+        // The CFE evaluates `a!`.
+        if op == UnaryOp::NullAssert && self.table.for_js {
+            return match self.evaluate(cx, operand, in_const) {
+                Constant::Value(v) if v.state.is_null() => {
+                    self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION)
+                }
+                r => r,
+            };
+        }
         if matches!(
             op,
             UnaryOp::PostfixInc | UnaryOp::PostfixDec | UnaryOp::NullAssert
@@ -2098,6 +2124,16 @@ impl<'a> Engine<'a> {
         in_const: bool,
     ) -> R {
         let u = cx.unit;
+        if let Some(k) = self.extension_primary_tearoff(u, e) {
+            let t = self.the_static(u, e);
+            return Constant::Value(self.value(
+                t,
+                InstanceState::Function {
+                    element: Function::Primary(k),
+                    args: None,
+                },
+            ));
+        }
         let a = self.ast(u);
         let simple_target = matches!(a.expr(tgt).kind, ExprKind::Identifier(_));
         let res_target = self.resolved(u, tgt).cloned();
@@ -2142,6 +2178,12 @@ impl<'a> Engine<'a> {
             Constant::Value(v) => v,
             i => return i,
         };
+        // `a?.length` with a value goes on to the length.
+        if self.is_cfe_access(u, e)
+            && (prefix.state.is_null() || Some(the_name.sym) != self.sym_length)
+        {
+            return Constant::Value(prefix);
+        }
         let is_interface = simple_target
             && matches!(
                 res_target,
@@ -2156,6 +2198,77 @@ impl<'a> Engine<'a> {
             return r;
         }
         self.constant_value(cx, e, e, true)
+    }
+
+    /// Is `e` a property access that only the CFE evaluates, to the value of its
+    /// target? They are `null?.a`, `a?.length` when `a` is null, and the
+    /// representation read from a creation, `X(1).i` (`x.i` is not a constant).
+    pub fn is_cfe_access(&self, u: UnitId, e: ExprId) -> bool {
+        let a = self.ast(u);
+        let ExprKind::Property {
+            target,
+            name,
+            null_aware,
+        } = &a.expr(e).kind
+        else {
+            return false;
+        };
+        if !self.table.for_js {
+            return false;
+        }
+        let of_representation = matches!(
+            self.resolved(u, e),
+            Some(Resolved::Member { member: MemberRef::Variable(v), .. })
+                if matches!(self.program.variable(*v).node, VariableRef::Representation { .. })
+        );
+        match &a.expr(*target).kind {
+            ExprKind::Null => *null_aware,
+            ExprKind::Call { .. }
+            | ExprKind::InstanceCreation { .. }
+            | ExprKind::Unary {
+                op: UnaryOp::NullAssert,
+                ..
+            } if of_representation => true,
+            _ => *null_aware && Some(name.sym) == self.sym_length,
+        }
+    }
+
+    /// The extension type whose primary constructor `e` tears off (`X.new`),
+    /// which is not an element and stays unresolved. Only on the web: a constant
+    /// for the CFE, not for the analyzer.
+    pub fn extension_primary_tearoff(&self, u: UnitId, e: ExprId) -> Option<ClassId> {
+        if !self.table.for_js || self.resolved(u, e).is_some() {
+            return None;
+        }
+        let a = self.ast(u);
+        let ExprKind::Property { target, name, .. } = &a.expr(e).kind else {
+            return None;
+        };
+        let target = match &a.expr(*target).kind {
+            ExprKind::TypeArguments { target, .. } => target,
+            _ => target,
+        };
+        self.resolved(u, *target)
+            .and_then(|r| self.extension_type_named(r))
+            .filter(|k| self.extension_primary_of(*k, Some(name.sym)).is_some())
+    }
+
+    /// The class that `r` names; on the web, also through a `typedef` of an
+    /// extension type.
+    fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
+        match r {
+            Resolved::Element(Element::Class(k)) => Some(*k),
+            Resolved::Element(Element::Typedef(t)) if self.table.for_js => {
+                match self
+                    .table
+                    .get(self.outline.typedefs[t.0 as usize].target_type)
+                {
+                    Type::ExtensionType { decl, .. } => Some(*decl),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// `PrefixedIdentifier.isDeferred` (3.6.2 `ast.dart:14386-14396`): the prefix
@@ -2452,10 +2565,28 @@ impl<'a> Engine<'a> {
             }
             _ => return None,
         };
-        let Some(Resolved::Element(Element::Class(k))) = cls else {
+        let k = self.extension_type_named(cls.as_ref()?)?;
+        self.extension_primary(cx, e, k, the_name, arguments, in_const)
+    }
+
+    /// The declaration of extension type `k`, when `the_name` (that of a written
+    /// constructor) names its primary constructor.
+    fn extension_primary_of(
+        &self,
+        k: ClassId,
+        the_name: Option<SymbolId>,
+    ) -> Option<&'a ast::ExtensionTypeDecl> {
+        let d = self.program.class(k).decl?;
+        let ast::DeclKind::ExtensionType(et) = &self.ast(d.unit).decl(d.decl).kind else {
             return None;
         };
-        self.extension_primary(cx, e, k, the_name, arguments, in_const)
+        let of_primary = match (the_name, et.constructor) {
+            (None, None) => true,
+            (Some(n), Some(c)) => n == c.sym,
+            (Some(n), None) => self.interner.resolve(n) == "new",
+            (None, Some(_)) => false,
+        };
+        of_primary.then_some(et)
     }
 
     /// The creation through the primary constructor of extension type `k`
@@ -2471,19 +2602,7 @@ impl<'a> Engine<'a> {
         in_const: bool,
     ) -> Option<R> {
         let u = cx.unit;
-        let d = self.program.class(k).decl?;
-        let ast::DeclKind::ExtensionType(et) = &self.ast(d.unit).decl(d.decl).kind else {
-            return None;
-        };
-        let of_primary = match (the_name, et.constructor) {
-            (None, None) => true,
-            (Some(n), Some(c)) => n == c.sym,
-            (Some(n), None) => self.interner.resolve(n) == "new",
-            (None, Some(_)) => false,
-        };
-        if !of_primary {
-            return None;
-        }
+        let et = self.extension_primary_of(k, the_name)?;
         if !in_const || !et.const_ {
             return Some(self.generic(u, e, false));
         }

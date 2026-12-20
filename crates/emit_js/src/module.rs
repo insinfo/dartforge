@@ -237,11 +237,15 @@ pub struct FragmentCache {
 
 impl FragmentCache {
     /// Discards the fragments of the given libraries (the ones that changed).
-    pub fn invalidate(&mut self, ctx: &Ctx, libs: &[LibraryId]) {
+    ///
+    /// The keys are ids of the program: the cache only holds for a program with
+    /// the same libraries and classes, in the same order. The caller clears it
+    /// otherwise.
+    pub fn invalidate(&mut self, program: &dartforge_elements::model::Program, libs: &[LibraryId]) {
         let target: HashSet<u32> = libs.iter().map(|l| l.0).collect();
         self.map.retain(|k, _| match k {
             FragmentKey::Rest(l) => !target.contains(l),
-            FragmentKey::Class(c) => !target.contains(&ctx.program.classes[*c as usize].library.0),
+            FragmentKey::Class(c) => !target.contains(&program.classes[*c as usize].library.0),
         });
     }
     pub fn clear(&mut self) {
@@ -306,7 +310,7 @@ pub fn emit(ctx: &Ctx) -> Result<Emitted, Vec<Diagnostic>> {
 /// could get its JS meaning from an annotation the emitter does not see, and
 /// to members that are not interop by [`Ctx::is_js_member`] /
 /// [`Ctx::is_js_var`].
-fn check_external_members(ctx: &Ctx) {
+fn check_external_members(ctx: &Ctx, only: Option<&HashSet<u32>>) {
     let program = ctx.program;
     let web_free = |lib: LibraryId| {
         let library = program.library(lib);
@@ -330,8 +334,19 @@ fn check_external_members(ctx: &Ctx) {
         c.is_some_and(|c| ctx.is_js_class(c) || ctx.interop_ext_types.contains(&c))
     };
     let mut found: Vec<(LibraryId, String)> = Vec::new();
-    for (i, f) in program.functions.iter().enumerate() {
-        let fid = dartforge_elements::model::FunctionElementId(i as u32);
+    let index = program.index();
+    let libraries: Vec<usize> = match only {
+        Some(only) => only.iter().map(|l| *l as usize).collect(),
+        None => (0..program.libraries.len()).collect(),
+    };
+    let in_order = |mut ids: Vec<u32>| {
+        ids.sort_unstable();
+        ids
+    };
+    let functions = libraries.iter().flat_map(|l| &index.library_functions[*l]);
+    for i in in_order(functions.map(|f| f.0).collect()) {
+        let fid = dartforge_elements::model::FunctionElementId(i);
+        let f = program.function(fid);
         if f.external
             && f.variable.is_none()
             && f.patched_by.is_none()
@@ -342,8 +357,10 @@ fn check_external_members(ctx: &Ctx) {
             found.push((f.library, ctx.interner.resolve(f.name).to_string()));
         }
     }
-    for (i, v) in program.variables.iter().enumerate() {
-        let vid = dartforge_elements::model::VariableId(i as u32);
+    let variables = libraries.iter().flat_map(|l| &index.library_variables[*l]);
+    for i in in_order(variables.map(|v| v.0).collect()) {
+        let vid = dartforge_elements::model::VariableId(i);
+        let v = program.variable(vid);
         if v.external && web_free(v.library) && !interop_class(v.class) && !ctx.is_js_var(vid) {
             found.push((v.library, ctx.interner.resolve(v.name).to_string()));
         }
@@ -424,7 +441,7 @@ pub fn emit_with_cache(
     if let Some(c) = &ctx.type_check {
         c.borrow().report();
     }
-    check_external_members(ctx);
+    check_external_members(ctx, only);
     let errors = std::mem::take(&mut *ctx.errors.borrow_mut());
     if !errors.is_empty() {
         return Err(errors);
@@ -442,7 +459,11 @@ pub fn emit_with_cache(
     let entry = format!(
         "if (typeof process !== 'undefined') process.on('uncaughtException', (e) => {{\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n}});\nimport './preambulo.js';\nimport {{ {sdk_imports} }} from './dart_sdk.js';\nimport {{ {entry_ident} as m }} from './{entry_path}';\nm.main({main_args});\n"
     );
-    Ok(Emitted { modules, entry })
+    Ok(Emitted {
+        modules,
+        entry,
+        paths: ctx.module_paths.clone(),
+    })
 }
 
 /// The library declaring the top-level `main` that the entry library exports.
@@ -568,16 +589,14 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
     let mut body = Writer::default();
 
     // Classes of all libraries in the group, ordered by hierarchy.
-    let in_group = |l: LibraryId| group.contains(&l);
-    let mut classes: Vec<ClassId> = Vec::new();
-    for (i, c) in ctx.program.classes.iter().enumerate() {
-        if in_group(c.library)
-            && c.decl.is_some()
-            && ctx.class_level(ClassId(i as u32)) != crate::filter::Level::Dead
-        {
-            classes.push(ClassId(i as u32));
-        }
-    }
+    let index = ctx.program.index();
+    let mut classes: Vec<ClassId> = (group.iter())
+        .flat_map(|l| index.library_classes[l.0 as usize].iter().copied())
+        .filter(|&c| {
+            ctx.program.class(c).decl.is_some() && ctx.class_level(c) != crate::filter::Level::Dead
+        })
+        .collect();
+    classes.sort_unstable_by_key(|c| c.0);
     // `DARTFORGE_MODULE_TIMES=1` prints the cost per module (ordering, classes, rest,
     // rules) and how many fragments came from the cache — that is how we found
     // that an edit re-emitted 1,343 classes of a module with 345 libraries.
@@ -778,25 +797,24 @@ pub(crate) fn emit_library_rest_parts(
     let lvar = ctx.libs[lib.0 as usize].js_var.clone();
     let mut functions: Vec<FunctionElementId> = Vec::new();
     let mut variables: Vec<VariableId> = Vec::new();
-    for (i, f) in ctx.program.functions.iter().enumerate() {
-        if f.library == lib
-            && f.class.is_none()
+    let index = ctx.program.index();
+    for &id in &index.library_functions[lib.0 as usize] {
+        let f = ctx.program.function(id);
+        if f.class.is_none()
             && f.kind != FunctionKind::ImplicitAccessor
-            && ctx.fn_state(FunctionElementId(i as u32)) != crate::filter::State::Dead
+            && ctx.fn_state(id) != crate::filter::State::Dead
         {
-            functions.push(FunctionElementId(i as u32));
+            functions.push(id);
         }
     }
     let mut ext_variables: Vec<VariableId> = Vec::new();
-    for (i, v) in ctx.program.variables.iter().enumerate() {
-        if v.library == lib
-            && v.class.is_none()
-            && ctx.var_state(VariableId(i as u32)) != crate::filter::State::Dead
-        {
+    for &id in &index.library_variables[lib.0 as usize] {
+        let v = ctx.program.variable(id);
+        if v.class.is_none() && ctx.var_state(id) != crate::filter::State::Dead {
             if v.extension.is_none() {
-                variables.push(VariableId(i as u32));
+                variables.push(id);
             } else {
-                ext_variables.push(VariableId(i as u32));
+                ext_variables.push(id);
             }
         }
     }
@@ -1689,7 +1707,8 @@ pub(crate) fn emit_top_variables(
         if v.late {
             m.use_sdk("_internal");
             let store = format!("{lvar}[{}]", js::string_literal(&format!("_#{name}")));
-            let is_set = (ty.is_nullable() || ty.is_dynamic())
+            let is_set = ctx
+                .is_potentially_nullable(&ty)
                 .then(|| format!("{lvar}[{}]", js::string_literal(&format!("_#{name}#isSet"))));
             let (get, set) = late_accessors(
                 &store,
@@ -1877,8 +1896,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let cref = format!("{lvar}.{cname}");
     let is_enum = class.kind == ClassKind::Enum;
     let is_mixin = class.kind == ClassKind::Mixin;
-    if class.kind == ClassKind::ExtensionType && !ctx.is_js_class(c) {
-        // Erased extension type: support object with static functions.
+    if class.kind == ClassKind::ExtensionType {
+        // Support object with static functions: every member of an erased
+        // extension type, and those with a body of an interop one.
         crate::extension_type::emit_extension_type(ctx, m, c, w);
         return;
     }
@@ -1971,9 +1991,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         };
         let virtual_ = v.late || private_override || (!private && !is_enum && !plain);
         let ty = ctx.var_ty(vid);
-        // A nullable `late` field records whether it was set (`null` is a
-        // value), as the CFE lowers it.
-        let is_set = (v.late && !helper && (ty.is_nullable() || ty.is_dynamic()))
+        // A `late` field that can hold `null` records whether it was set
+        // (`null` is a value), as the CFE lowers it.
+        let is_set = (v.late && !helper && ctx.is_potentially_nullable(&ty))
             .then(|| m.private_sym(ctx, class.library, &format!("_#{cname}#{name}#isSet")));
         fields.push(FieldInfo {
             vid,
@@ -3764,7 +3784,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if v.late {
             m.use_sdk("_internal");
             let store = format!("{cref}[{}]", js::string_literal(&format!("_#{name}")));
-            let is_set = (ty.is_nullable() || ty.is_dynamic())
+            let is_set = ctx
+                .is_potentially_nullable(&ty)
                 .then(|| format!("{cref}[{}]", js::string_literal(&format!("_#{name}#isSet"))));
             let (get, set) = late_accessors(
                 &store,
@@ -3847,7 +3868,6 @@ fn emit_js_interop_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let d = ctx.program.unit(unit).ast.decl(decl.decl);
     let members: Vec<ast::MemberId> = match &d.kind {
         DeclKind::Class(cd) => cd.members.clone(),
-        DeclKind::ExtensionType(ed) => ed.members.clone(),
         _ => vec![],
     };
     let ast = &ctx.program.unit(unit).ast;
@@ -3891,25 +3911,6 @@ fn emit_js_interop_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             MemberKind::Constructor(ctor) => {
                 if ctor.factory && !ctor.external && ctor.redirect.is_none() {
                     emit_factory(ctx, m, c, unit, ctor, mid, &mut cw);
-                } else if !ctor.factory
-                    && !ctor.external
-                    && class.kind == ClassKind::ExtensionType
-                    && ctx.class_params[c.0 as usize].is_empty()
-                {
-                    // Non-`external` generative constructor of an interop extension
-                    // type (`HTMLStyleElement() : _ = document.createElement('style')`
-                    // from package:web): only an `external` member is interop
-                    // (`usesJSInterop`, dev_compiler js_interop.dart:151-161); the
-                    // rest is plain Dart, as in an erased extension type
-                    // (`_emitLibraryProcedures`, compiler.dart:3527).
-                    let sym = ctx.constructor_symbol(ctor.name);
-                    if let Some(fid) = sym.and_then(|s| class.constructors.get(&s).copied()) {
-                        let text =
-                            crate::extension_type::constructor_text(ctx, m, c, unit, ctor, fid);
-                        for line in text.lines() {
-                            cw.line(line);
-                        }
-                    }
                 }
             }
             MemberKind::Field(_) => {}

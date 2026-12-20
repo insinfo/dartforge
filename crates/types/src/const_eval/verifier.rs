@@ -920,9 +920,9 @@ impl Verifier<'_, '_> {
         // breadth-first: some instance field that is neither `final` nor
         // `const`. In 3.13.4 (`link.dart:284-323`, `_computeHasNonFinalField`)
         // only a field with storage counts: `abstract int x;` does not (in
-        // 3.6.2, `element.dart:329-356`, it does).
-        let reference_313 =
-            program.reference(self.unit) == dartforge_diagnostics::AnalyzerReference::V3_13;
+        // 3.6.2, `element.dart:329-356`, it does, but not for its CFE).
+        let reference_313 = self.m.table.for_js
+            || program.reference(self.unit) == dartforge_diagnostics::AnalyzerReference::V3_13;
         if data.kind == ClassKind::Class {
             let mut queue: Vec<ClassId> = vec![cls];
             let mut seen: Vec<ClassId> = Vec::new();

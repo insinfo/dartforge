@@ -48,8 +48,11 @@ pub(crate) struct Merge<'a> {
 impl Merge<'_> {
     fn error(&mut self, unit: UnitId, msg: impl Into<String>, span: Span) {
         let u = &self.units[unit.0 as usize];
-        self.diagnostics
-            .push(Diagnostic::new(format!("{}: {}", u.uri, msg.into()), span));
+        let d = Diagnostic::new(format!("{}: {}", u.uri, msg.into()), span);
+        self.diagnostics.push(match &u.path {
+            Some(p) => d.at(p.to_string_lossy(), span),
+            None => d,
+        });
     }
 }
 

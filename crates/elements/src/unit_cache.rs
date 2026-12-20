@@ -52,8 +52,9 @@ impl FileStamp {
 #[derive(Default)]
 pub struct AnalyzedUnitCache {
     units: HashMap<PathBuf, Unit>,
-    /// The file's stamp when the unit was analyzed.
-    marks: HashMap<PathBuf, FileStamp>,
+    /// The file's stamp when the unit was analyzed; `None` for a file the load
+    /// asked for and could not read (its creation is a change too).
+    marks: HashMap<PathBuf, Option<FileStamp>>,
     /// Units reused in the current load.
     pub reused: usize,
     /// The paths of the units of each reclaimed `dart:` library, in order, by
@@ -80,6 +81,28 @@ impl AnalyzedUnitCache {
     pub fn invalidate(&mut self, path: &Path) {
         self.units.remove(path);
         self.marks.remove(path);
+    }
+
+    /// Drops the kept unit of `path` but goes on watching the file: the next
+    /// load reads it again even if it did not change. A unit with errors must
+    /// not be served from the cache, which has no diagnostics to repeat.
+    ///
+    /// ```
+    /// use dartforge_elements::AnalyzedUnitCache;
+    /// let mut cache = AnalyzedUnitCache::new();
+    /// cache.discard(std::path::Path::new("a.dart"));
+    /// assert!(cache.is_empty());
+    /// ```
+    pub fn discard(&mut self, path: &Path) {
+        self.units.remove(path);
+    }
+
+    /// Watches the file of `path` from its present state on, with no unit kept for
+    /// it: the caller has the unit in a program in use and is about to read the
+    /// file again. Called before the read, so that a write after it counts as a
+    /// change.
+    pub fn watch(&mut self, path: &Path) {
+        self.annotate_marker(path);
     }
 
     pub fn clear(&mut self) {
@@ -122,7 +145,8 @@ impl AnalyzedUnitCache {
     /// parallel** (on Windows each `stat` goes through the antivirus and in
     /// series would cost seconds), without reading content.
     pub fn changed(&self) -> Vec<PathBuf> {
-        let paths: Vec<(&PathBuf, FileStamp)> = self.marks.iter().map(|(p, m)| (p, *m)).collect();
+        let paths: Vec<(&PathBuf, Option<FileStamp>)> =
+            self.marks.iter().map(|(p, m)| (p, *m)).collect();
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
@@ -130,7 +154,7 @@ impl AnalyzedUnitCache {
         if paths.len() < 32 || threads < 2 {
             return paths
                 .into_iter()
-                .filter(|(p, m)| FileStamp::read(p).is_none_or(|current| current != *m))
+                .filter(|(p, m)| FileStamp::read(p) != *m)
                 .map(|(p, _)| p.clone())
                 .collect();
         }
@@ -143,7 +167,7 @@ impl AnalyzedUnitCache {
                         loop {
                             let i = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some((p, m)) = paths.get(i) else { break };
-                            if FileStamp::read(p).is_none_or(|current| current != *m) {
+                            if FileStamp::read(p) != *m {
                                 mine.push((*p).clone());
                             }
                         }
@@ -198,12 +222,11 @@ impl AnalyzedUnitCache {
         Some(units)
     }
 
-    /// Records the stamp of a freshly read file (one `stat`, at read time — it
-    /// is the only disk query the load makes per new file).
+    /// Records the stamp of a freshly read file, or that it could not be read
+    /// (one `stat`, at read time — it is the only disk query the load makes per
+    /// new file).
     pub(crate) fn annotate_marker(&mut self, path: &Path) {
-        if let Some(m) = FileStamp::read(path) {
-            self.marks.insert(path.to_path_buf(), m);
-        }
+        self.marks.insert(path.to_path_buf(), FileStamp::read(path));
     }
 
     /// Collects units taken out of a program that stays in use (those after its

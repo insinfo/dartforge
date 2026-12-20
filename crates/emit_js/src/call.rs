@@ -17,6 +17,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty, Vec<Guard>) {
+        if let Some((owner, member)) = self.ext_type_implicit_call(target) {
+            let (value, _, guards) = self.emit_target(target);
+            let (js, ty) =
+                self.ext_type_call(&value, Some(target), owner, member, arguments, expected);
+            return (js, ty, guards);
+        }
         let t = self.expr(target);
         match &t.kind {
             // `.name(args)` / `.new(args)` / `const .name(args)` (3.10): the
@@ -298,13 +304,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 self.emit_method_call(f, fty, "call", arguments, expected, false, None)
             }
-            // A `call` method of an applicable extension (not a getter).
+            // A `call` method of an applicable extension, or a getter whose value
+            // is called.
             _ if !fty.is_dynamic()
                 && !matches!(fty, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_)
                 && self
                     .find_extension_member(fty, "call", false)
                     .is_some_and(|(_, fid, _)| {
-                        self.ctx.program.function(fid).kind == FunctionKind::Function
+                        matches!(
+                            self.ctx.program.function(fid).kind,
+                            FunctionKind::Function | FunctionKind::Getter
+                        )
                     }) =>
             {
                 self.emit_method_call(f, fty, "call", arguments, expected, false, None)
@@ -1425,6 +1435,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     {
                         let targs: Vec<Ty> =
                             type_args.iter().map(|t| self.resolve_type(*t)).collect();
+                        if let Some((class, args, explicit)) = self.alias_extension_type(td, &targs)
+                        {
+                            return self.static_call_on_class_with(
+                                class, name, arguments, expected, args, explicit,
+                            );
+                        }
                         let data = &self.ctx.outline.typedefs[td.0 as usize];
                         let map: HashMap<u32, Ty> =
                             data.type_params.iter().map(|p| p.0).zip(targs).collect();
@@ -1520,12 +1536,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return Some(self.ext_type_construct(c, vec![], false, cname, arguments, expected));
         }
+        // The primary constructor is not an element: `ext_type_construct` recognizes it.
+        if crate::extension_type::has_support_constructor(self.ctx, c, cname) {
+            return Some(self.ext_type_construct(
+                c,
+                class_args,
+                explicit_args,
+                cname,
+                arguments,
+                expected,
+            ));
+        }
         if crate::extension_type::is_erased_extension_type(self.ctx, c) {
-            // The primary constructor is not an element: `ext_type_construct` recognizes it.
-            if !crate::extension_type::has_constructor(self.ctx, c, cname) {
-                return None;
-            }
-            return Some(self.ext_type_construct(c, vec![], false, cname, arguments, expected));
+            return None;
         }
         let key = if cname.is_empty() {
             self.ctx.empty_sym
@@ -1839,9 +1862,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.emit_fn_value_call(&Js::prim(js), &ty, arguments, expected)
             }
             Element::Class(c) => {
-                // Extension type: `E(x)` is the represented value (in interop
-                // ones, `X(...)` is the JS constructor).
-                if crate::extension_type::is_erased_extension_type(self.ctx, c) {
+                // Extension type: `E(x)` is the represented value (an
+                // `external` `X(...)` is the JS constructor).
+                if crate::extension_type::has_support_constructor(self.ctx, c, "") {
                     return self.ext_type_construct(c, vec![], false, "", arguments, expected);
                 }
                 let is_const = self.in_const;
@@ -1857,7 +1880,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (Js::prim("null"), Ty::Dynamic)
             }
             Element::Typedef(td) => {
-                if let Some((class, args, explicit)) = self.alias_creation(td) {
+                let written: Vec<Ty> = (arguments.type_args.iter())
+                    .map(|t| self.resolve_type(*t))
+                    .collect();
+                let target = self
+                    .alias_extension_type(td, &written)
+                    .or_else(|| self.alias_creation(td));
+                if let Some((class, args, explicit)) = target {
                     let is_const = self.in_const;
                     return self.emit_constructor_call(
                         class, args, explicit, "", arguments, expected, is_const,
@@ -1869,6 +1898,31 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The extension type that the alias `td` denotes with the type arguments
+    /// `written` (none: raw), and its own arguments; `bool`: they are fixed. A
+    /// constructor is looked up in it, while the type of the value
+    /// ([`Ctx::ty_of`]) is the representation.
+    pub fn alias_extension_type(
+        &self,
+        td: dartforge_elements::model::TypedefId,
+        written: &[Ty],
+    ) -> Option<(ClassId, Vec<Ty>, bool)> {
+        let data = &self.ctx.outline.typedefs[td.0 as usize];
+        let dartforge_types::table::Type::ExtensionType { decl, args, .. } =
+            self.ctx.table.get(data.target_type)
+        else {
+            return None;
+        };
+        if args.is_empty() || written.len() != data.type_params.len() {
+            return Some((*decl, Vec::new(), false));
+        }
+        let map: HashMap<u32, Ty> = (data.type_params.iter().map(|p| p.0))
+            .zip(written.iter().cloned())
+            .collect();
+        let args = args.iter().map(|a| self.ctx.ty_of(*a).subst(&map));
+        Some((*decl, args.collect(), true))
+    }
+
     /// The class and type arguments of a creation through the type alias `td`
     /// without written type arguments (`A(..)`, `A.name(..)`). Those of a
     /// generic alias are inferred: the common inference records them as the
@@ -1877,6 +1931,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         &self,
         td: dartforge_elements::model::TypedefId,
     ) -> Option<(ClassId, Vec<Ty>, bool)> {
+        if let Some(extension_type) = self.alias_extension_type(td, &[]) {
+            return Some(extension_type);
+        }
         let data = &self.ctx.outline.typedefs[td.0 as usize];
         // An alias to a type variable (`typedef TB<T extends C> = T;`, used
         // raw or through another alias) denotes its bound's class.

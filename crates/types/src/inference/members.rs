@@ -325,14 +325,18 @@ impl<'a> BodyInferrer<'a> {
         let key = if setter { self.setter_key(name)? } else { name };
         match self.table.get(recv).clone() {
             Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
-                if !setter && let Some(m) = self.representation_member(recv, class, key) {
+                if !setter && let Some(m) = self.representation_member(recv, class, class, key) {
                     return Some(m);
                 }
                 // The interface of `InheritanceManager3`. A declared member has the type
                 // computed now (the field may have finished inference after the
                 // interface was built); a synthetic one (`topMerge`) has the
                 // interface's, over the class's parameters.
-                let m = self.inheritance_member(class, key, false, false)?;
+                let Some(m) = self.inheritance_member(class, key, false, false) else {
+                    return (!setter)
+                        .then(|| self.inherited_representation(recv, class, key))
+                        .flatten();
+                };
                 let f = m.function;
                 let owner = self.program.function(f).class.unwrap_or(m.class);
                 let (t, method) = if m.synthetic {
@@ -427,12 +431,36 @@ impl<'a> BodyInferrer<'a> {
         }
     }
 
+    /// The representation field that extension type `class` has from one it
+    /// implements (`extension type B(A a) implements A`: `b.ofA`).
+    fn inherited_representation(
+        &mut self,
+        recv: TypeId,
+        class: ClassId,
+        name: SymbolId,
+    ) -> Option<InterfaceMember> {
+        let mut queue = self.program.class(class).interface_classes.clone();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(c) = queue.pop() {
+            if !seen.insert(c) {
+                continue;
+            }
+            if let Some(m) = self.representation_member(recv, class, c, name) {
+                return Some(m);
+            }
+            queue.extend(&self.program.class(c).interface_classes);
+        }
+        None
+    }
+
     /// Representation field of an extension type
     /// (`extension type Id(int v)`: `i.v`, `v` in the body; R-EXT-04). The
-    /// element model does not create the implicit getter.
+    /// element model does not create the implicit getter. `class` is the type's,
+    /// `recv_class` that of `recv`, which is or implements it.
     fn representation_member(
         &mut self,
         recv: TypeId,
+        recv_class: ClassId,
         class: ClassId,
         name: SymbolId,
     ) -> Option<InterfaceMember> {
@@ -445,7 +473,7 @@ impl<'a> BodyInferrer<'a> {
             return None;
         }
         let t = self.outline.variables[rep.0 as usize].declared_type?;
-        let ty = self.substitute_from_owner(recv, class, class, t);
+        let ty = self.substitute_from_owner(recv, recv_class, class, t);
         Some(InterfaceMember {
             resolved: Resolved::Member {
                 class,

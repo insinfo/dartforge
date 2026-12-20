@@ -162,7 +162,10 @@ fn fresh_list_append_worker() {
                 minify: false,
                 ..Default::default()
             },
-            &Default::default(),
+            &dartforge_elements::sdk::LanguageOptions {
+                internal_libraries: true,
+                ..Default::default()
+            },
         )
         .expect("foreign intrinsic compilation");
         assert!(
@@ -399,7 +402,10 @@ fn fresh_list_append_closed_worker() {
                 minify: false,
                 ..Default::default()
             },
-            &Default::default(),
+            &dartforge_elements::sdk::LanguageOptions {
+                internal_libraries: true,
+                ..Default::default()
+            },
         )
         .expect("foreign closed-window compilation");
         assert!(

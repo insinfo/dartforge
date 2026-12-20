@@ -2970,7 +2970,8 @@ impl Engine {
         }
         if let Some(c) = &mut bodies {
             loop {
-                let new = libraries_of_cited_constants(program, c, &inferred);
+                let all: Vec<LibraryId> = inferred.iter().copied().collect();
+                let new = dartforge_types::const_eval::cited_libraries(program, c, &all, &inferred);
                 if new.is_empty() {
                     break;
                 }
@@ -3971,58 +3972,6 @@ fn depends_on_line(code: &str) -> bool {
         code,
         "getter_not_subtype_setter_types" | "not_initialized_non_nullable_variable"
     )
-}
-
-/// The libraries outside `inferred` (and the SDK) of the `const` variables and
-/// `const` constructors that the expressions of the inferred ones cite.
-fn libraries_of_cited_constants(
-    program: &Program,
-    bodies: &dartforge_types::BodyTypes,
-    inferred: &HashSet<LibraryId>,
-) -> Vec<LibraryId> {
-    use dartforge_elements::model::Element;
-    use dartforge_types::{MemberRef, Resolved};
-    let mut new = BTreeSet::new();
-    for &lib in inferred {
-        for &u in &program.library(lib).units {
-            let Some(b) = bodies.units.get(u.0 as usize) else {
-                continue;
-            };
-            for i in 0..program.unit(u).ast.exprs.len() {
-                let e = dartforge_frontend::ast::ExprId(i as u32);
-                let target = match b.get_resolved(e) {
-                    Some(Resolved::Element(Element::Variable(v)))
-                    | Some(Resolved::Member {
-                        member: MemberRef::Variable(v),
-                        ..
-                    }) => {
-                        let var = program.variable(*v);
-                        var.const_.then_some(var.library)
-                    }
-                    Some(Resolved::Element(Element::Function(f)))
-                    | Some(Resolved::Member {
-                        member: MemberRef::Function(f),
-                        ..
-                    }) => match program.function(*f).variable {
-                        Some(v) if program.variable(v).const_ => Some(program.variable(v).library),
-                        _ => None,
-                    },
-                    Some(Resolved::Constructor(f)) => {
-                        let fe = program.function(*f);
-                        fe.const_.then_some(fe.library)
-                    }
-                    _ => None,
-                };
-                if let Some(l) = target
-                    && !inferred.contains(&l)
-                    && !program.library(l).uri.starts_with("dart:")
-                {
-                    new.insert(l.0);
-                }
-            }
-        }
-    }
-    new.into_iter().map(LibraryId).collect()
 }
 
 /// `(unit, initializer range)` of the variables outside the SDK, in the order

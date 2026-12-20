@@ -132,7 +132,9 @@ pub fn collect_into(
             collect_into(m, cx, *right, params_list, in_const, nodes);
         }
         ExprKind::Unary { op, operand } => {
-            if matches!(op, UnaryOp::Not | UnaryOp::Neg | UnaryOp::BitNot) {
+            if matches!(op, UnaryOp::Not | UnaryOp::Neg | UnaryOp::BitNot)
+                || *op == UnaryOp::NullAssert && m.table.for_js
+            {
                 collect_into(m, cx, *operand, params_list, in_const, nodes);
             } else {
                 nodes.push(span);
@@ -148,6 +150,14 @@ pub fn collect_into(
             collect_into(m, cx, *else_, params_list, in_const, nodes);
         }
         ExprKind::Property { target, name, .. } => {
+            // What the CFE evaluates besides (see `Engine::property`).
+            if m.extension_primary_tearoff(u, e).is_some() {
+                return;
+            }
+            if m.is_cfe_access(u, e) {
+                collect_into(m, cx, *target, params_list, in_const, nodes);
+                return;
+            }
             if matches!(a.expr(*target).kind, ExprKind::Identifier(_)) {
                 identifier(m, cx, e, params_list, nodes);
                 return;

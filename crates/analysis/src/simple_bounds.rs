@@ -453,8 +453,15 @@ fn param_of_bound(
     let TypeKind::Named { name, args } = &a.ty(t).kind else {
         return None;
     };
+    // With `wildcard-variables`, a parameter named `_` binds nothing: the `_` of
+    // a bound is an outer declaration.
     if let [n] = &name[..]
         && let Some(i) = list.iter().position(|p| p.name.sym == n.sym)
+        && !(program.unit(u).source.get(n.span.start..n.span.end) == Some("_")
+            && program
+                .library(program.unit(u).library)
+                .features
+                .has(dartforge_frontend::Feature::WildcardVariables))
     {
         return Some(i);
     }

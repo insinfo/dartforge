@@ -1001,6 +1001,21 @@ pub fn getters_and_setters(
         let ([g], [s]) = (gs.as_slice(), ss.as_slice()) else {
             continue;
         };
+        // A variable of a library or of an extension against a written setter:
+        // the CFE only compares the fields of classes.
+        if cx.table.for_js
+            && matches!(k.0, Holder::Unit(_) | Holder::Extension(_))
+            && match *g {
+                Accessor::Function(f) => {
+                    program.function(f).kind
+                        == dartforge_elements::model::FunctionKind::ImplicitAccessor
+                }
+                Accessor::Variable(_) => true,
+                Accessor::Values(_) => false,
+            }
+        {
+            continue;
+        }
         let typ = |cx: &mut Ctx<'_>, a: Accessor, getter: bool| -> Option<TypeId> {
             match a {
                 Accessor::Function(f) => cx.accessor_type(f, getter),
@@ -1663,7 +1678,14 @@ pub fn abstract_members(
                     };
                     // `_inheritCovariance`: the covariance comes from all the
                     // same-named members in the class hierarchy.
-                    let (pos, names) = cx.effective_covariant(intf, concrete.function, key);
+                    let (mut pos, mut names) = cx.effective_covariant(intf, concrete.function, key);
+                    // The CFE also takes the covariance of the interface's own
+                    // parameter: the class gets a stub that checks the argument.
+                    if cx.table.for_js {
+                        let (p, n) = cx.effective_covariant(mem.owner, mem.function, key);
+                        pos.extend(p);
+                        names.extend(n);
+                    }
                     let to_sub = cx.for_subtype(concrete_type, &pos, &names);
                     let ok = {
                         let mut env = SubtypeEnv::new(cx.table, &outline.hierarchy, core);
@@ -2335,6 +2357,18 @@ pub fn conflicting_members(
             if the_name.ends_with("_=") || conflicting.contains(&the_name) {
                 continue;
             }
+            // An extension type's own member hides both (the CFE's verdict; the
+            // analyzer reports anyway).
+            if cx.table.for_js
+                && cls.kind == K::ExtensionType
+                && [the_name.clone(), format!("{the_name}_=")].iter().any(|n| {
+                    interner
+                        .lookup(n)
+                        .is_some_and(|k| cls.instance_members.contains_key(&k))
+                })
+            {
+                continue;
+            }
             let Some(method) = visible_inherited(&mut cx, &the_name) else {
                 continue;
             };
@@ -2603,6 +2637,32 @@ pub fn enum_statics(
     output
 }
 
+/// Whether `a`, a member `cid` inherits, is a concrete getter or method of a
+/// class `cid` extends (or, in a mixin, that its `on` extends): the only
+/// inherited members the CFE forbids in a class or mixin that implements
+/// `Enum`. Those of mixins and interfaces, abstract ones and setters pass.
+fn extends_concrete_member(program: &Program, cid: ClassId, a: Finding) -> bool {
+    let f = program.function(a.function);
+    if f.abstract_ || f.kind == dartforge_elements::model::FunctionKind::Setter {
+        return false;
+    }
+    let first = program.class(cid);
+    let mut chain: Vec<ClassId> = first.on_classes.clone();
+    chain.extend(first.supertype_class);
+    let mut seen: Vec<ClassId> = Vec::new();
+    while let Some(c) = chain.pop() {
+        if seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        if c == a.owner {
+            return true;
+        }
+        chain.extend(program.class(c).supertype_class);
+    }
+    false
+}
+
 /// The part of `verify()` about classes that implement `Enum`
 /// (`implementsDartCoreEnum`, through the transitive supertypes, and every
 /// enum): concrete `index`, `hashCode` and `==` declared
@@ -2744,6 +2804,9 @@ pub fn enum_members(
                     inherited = cx.implemented(s, key, 1);
                 }
                 let Some(a) = inherited else { continue };
+                if cx.table.for_js && !is_enum && !extends_concrete_member(program, cid, a) {
+                    continue;
+                }
                 let owner = program.class(a.owner);
                 let count = if owner.kind != K::Class && owner.kind != K::MixinApplication {
                     true
@@ -2772,7 +2835,9 @@ pub fn enum_members(
         let inherited = values
             .and_then(|k| cx.inherited(this_one, k))
             .or_else(|| values_set.and_then(|k| cx.inherited(this_one, k)));
-        if let Some((a, _)) = inherited {
+        if let Some((a, _)) = inherited
+            && (!cx.table.for_js || is_enum || extends_concrete_member(program, cid, a))
+        {
             output.push((
                 decl.unit,
                 Diagnostic::with_code(

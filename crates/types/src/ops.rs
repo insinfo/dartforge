@@ -355,7 +355,7 @@ pub fn default_types(
             if !d.explicit || matches!(table.get(d.bound), Type::Dynamic) {
                 core.dynamic_
             } else {
-                d.bound
+                table.alias_bounds.get(&p).copied().unwrap_or(d.bound)
             }
         })
         .collect();
@@ -388,6 +388,14 @@ pub fn default_types(
             std::iter::once((params[i], (bounds[i], core.never))).collect();
         for j in 0..n {
             bounds[j] = replace_by_position(bounds[j], &one, starts[j], aliases, table);
+        }
+    }
+    // What is left of the aliases' decoration goes: an empty replacement
+    // rebuilds the type expanded.
+    if !table.preserve_decoration && params.iter().any(|p| table.alias_bounds.contains_key(p)) {
+        let (none, upper) = (HashMap::new(), HashMap::new());
+        for (bound, &start) in bounds.iter_mut().zip(&starts) {
+            *bound = replace_rec(*bound, &none, &upper, start, aliases, table);
         }
     }
     bounds

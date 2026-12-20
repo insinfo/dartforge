@@ -325,6 +325,25 @@ pub struct SharedInference {
 }
 
 impl SharedInference {
+    /// Forgets what cites the functions and variables of `libraries`, declared
+    /// again in `program` ([`dartforge_elements::redeclare`]). `seen_by`: the
+    /// libraries that see them, whose classes may have their members.
+    pub fn redeclared(&self, program: &Program, libraries: &[LibraryId], seen_by: &[LibraryId]) {
+        let classes = &program.index().library_classes;
+        let mut interfaces = self.interfaces.borrow_mut();
+        let mut promotion = self.promotion.borrow_mut();
+        for l in libraries.iter().chain(seen_by) {
+            promotion.remove(l);
+            for c in &classes[l.0 as usize] {
+                interfaces.remove(c);
+            }
+        }
+        // The new variables are not ready; those they replace are not read.
+        self.ready_mark
+            .borrow_mut()
+            .resize(program.variables.len(), false);
+    }
+
     /// Takes back the tables of a pass whose own units the caller already
     /// took: the written ones are made fresh again, and the next pass uses
     /// them instead of building new ones.
@@ -649,6 +668,12 @@ impl<'a> BodyInferrer<'a> {
             Some(v) if v.len() == program.units.len() && only.is_none() => v,
             _ => Vec::with_capacity(program.units.len()),
         };
+        // The tree of a unit may be another one since its spare table was made.
+        for (t, u) in units.iter_mut().zip(&program.units) {
+            if t.expression_count() != u.ast.exprs.len() && !program.library(u.library).is_sdk {
+                *t = UnitBodyTypes::new(u.ast.exprs.len(), core.dynamic_);
+            }
+        }
         for (ui, u) in program.units.iter().enumerate().skip(units.len()) {
             // SDK units do not get body inference: an empty table
             // (`get_type`/`get_resolved` return `None`, `set_*` ignore).

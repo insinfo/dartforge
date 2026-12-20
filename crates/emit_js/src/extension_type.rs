@@ -1,4 +1,5 @@
-//! Erased extension types (Dart 3.3): the ones that are not JS interop.
+//! Extension types (Dart 3.3): the erased ones, and the members with a body of
+//! the JS interop ones.
 //!
 //! At run time a value of an extension type **is** the value of the
 //! representation (the type disappears from the rti recipes, see `Ctx::ty_of`).
@@ -21,6 +22,12 @@
 //!   returns the representation value; the generative one keeps it in `$this`.
 //!
 //! A call to the primary constructor is the argument itself (no call), as in DDC.
+//!
+//! In an interop extension type (`Ctx::js_classes`: it has `external` members)
+//! only the `external` members are JavaScript — properties, calls and `new` on
+//! the JS object, emitted by the access paths of `@JS` classes. Every other
+//! member is plain Dart and takes the route above. The emitter keeps the type of
+//! such a value (`Ty::Iface` of the extension type), which those paths need.
 
 use crate::body::{AsyncKind, FnEmitter, static_member_name};
 use crate::ctx::Ctx;
@@ -40,6 +47,42 @@ pub fn is_erased_extension_type(ctx: &Ctx, c: ClassId) -> bool {
     ctx.program.class(c).kind == ClassKind::ExtensionType
         && !ctx.interop_ext_types.contains(&c)
         && !ctx.is_js_class(c)
+}
+
+/// Constructor `name` (`""` is the unnamed one) of the extension type `c` is
+/// emitted by [`FnEmitter::ext_type_construct`]: every constructor of an erased
+/// type and of an SDK one (`JSObject()`, `JSArray.withLength(n)`), and those of
+/// an interop one that are not `external` (which are `new` on the JS class).
+pub fn has_support_constructor(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    let class = ctx.program.class(c);
+    if class.kind != ClassKind::ExtensionType || !has_constructor(ctx, c, name) {
+        return false;
+    }
+    if !ctx.is_js_class(c) {
+        return true;
+    }
+    let key = if name.is_empty() {
+        ctx.empty_sym
+    } else {
+        ctx.sym(name)
+    };
+    key.and_then(|k| class.constructors.get(&k))
+        .is_none_or(|&f| !ctx.program.function(f).external)
+}
+
+/// Type the emitter gives a value of the extension type `c<args>`: the type
+/// itself when it is an interop one (its `external` members are looked up on
+/// it), otherwise the representation.
+fn value_ty(ctx: &Ctx, c: ClassId, args: Vec<Ty>) -> Ty {
+    if ctx.is_js_class(c) {
+        Ty::Iface {
+            class: c,
+            args,
+            nullable: false,
+        }
+    } else {
+        ctx.erase_ext(c, &args).unwrap_or(Ty::Dynamic)
+    }
 }
 
 /// Key, in the support object, of an instance member of an extension type.
@@ -87,10 +130,11 @@ pub(crate) fn primary_constructor_name(ctx: &Ctx, c: ClassId) -> Option<String> 
 }
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
-    /// The instance member of an erased extension type that the shared
-    /// inference resolved for `e` (read, call, write or operator): the type that
-    /// declares it and the member. Statics are left out (the support object has
-    /// them the way a class has them).
+    /// The instance member of an extension type that the shared inference
+    /// resolved for `e` (read, call, write or operator): the type that declares
+    /// it and the member. Statics are left out (the support object has them the
+    /// way a class has them), and so are the `external` members of an interop
+    /// type, which are JavaScript.
     pub fn ext_type_member(&self, e: ExprId) -> Option<(ClassId, MemberRef)> {
         let Resolved::Member {
             class,
@@ -100,7 +144,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         else {
             return None;
         };
-        if !is_erased_extension_type(self.ctx, *class) {
+        if !is_erased_extension_type(self.ctx, *class)
+            && (self.ctx.program.class(*class).kind != ClassKind::ExtensionType
+                || !self.ctx.is_js_class(*class)
+                || self.is_external_access(*class, *member))
+        {
             return None;
         }
         let is_static = match member {
@@ -108,6 +156,96 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberRef::Variable(v) => self.ctx.program.variable(*v).static_,
         };
         (!is_static).then_some((*class, *member))
+    }
+
+    /// The access to `member` of the interop extension type `owner` is
+    /// JavaScript. An `external` setter whose getter has a body is not: a
+    /// compound write resolves to the setter and reads the getter first.
+    fn is_external_access(&self, owner: ClassId, member: MemberRef) -> bool {
+        match member {
+            MemberRef::Variable(v) => self.ctx.is_js_var(v),
+            MemberRef::Function(f) => {
+                let fe = self.ctx.program.function(f);
+                self.ctx.is_js_member(f)
+                    && (fe.kind != FunctionKind::Setter
+                        || self
+                            .ext_type_getter(owner, self.name(fe.name).trim_end_matches("_="))
+                            .is_none_or(|g| self.ctx.is_js_member(g)))
+            }
+        }
+    }
+
+    /// The static type (shared inference) of `e` when it is an extension type,
+    /// as an instance of its declaration, without erasing it.
+    fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
+        let t = self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit.0 as usize)?
+            .get_type(e)?;
+        let Type::ExtensionType { decl, args, .. } = self.ctx.table.get(t) else {
+            return None;
+        };
+        Some(Ty::Iface {
+            class: *decl,
+            args: args.iter().map(|a| self.ctx.ty_of(*a)).collect(),
+            nullable: false,
+        })
+    }
+
+    /// `ty` (an extension type's instance) and the extension types it
+    /// implements, breadth first, with their type arguments. The hierarchy of
+    /// [`Ctx`] has the latter already erased to their representations.
+    fn ext_type_and_supers(&self, ty: Ty) -> Vec<(ClassId, Vec<Ty>)> {
+        let mut found: Vec<(ClassId, Vec<Ty>)> = Vec::new();
+        let mut queue = std::collections::VecDeque::from([ty]);
+        while let Some(ty) = queue.pop_front() {
+            let Ty::Iface { class, args, .. } = ty else {
+                continue;
+            };
+            if found.iter().any(|(c, _)| *c == class) {
+                continue;
+            }
+            let subst: HashMap<u32, Ty> = self.ctx.class_params[class.0 as usize]
+                .iter()
+                .map(|p| p.id)
+                .zip(args.iter().cloned())
+                .collect();
+            for &i in self.ctx.outline.classes[class.0 as usize].interfaces.iter() {
+                if let Type::ExtensionType { decl, args, .. } = self.ctx.table.get(i) {
+                    queue.push_back(Ty::Iface {
+                        class: *decl,
+                        args: args
+                            .iter()
+                            .map(|a| self.ctx.ty_of(*a).subst_prop(&subst))
+                            .collect(),
+                        nullable: false,
+                    });
+                }
+            }
+            found.push((class, args));
+        }
+        found
+    }
+
+    /// The `call` method (or getter) `value(...)` runs when the static type of `value` is
+    /// an extension type: erasure leaves the value with the representation
+    /// type, which does not have it.
+    pub fn ext_type_implicit_call(&self, value: ExprId) -> Option<(ClassId, MemberRef)> {
+        let call = self.ctx.sym("call")?;
+        let (class, f) = self
+            .ext_type_and_supers(self.ext_type_of_expr(value)?)
+            .into_iter()
+            .find_map(|(c, _)| {
+                let members = &self.ctx.program.class(c).instance_members;
+                members.get(&call).map(|f| (c, *f))
+            })?;
+        (matches!(
+            self.ctx.program.function(f).kind,
+            FunctionKind::Function | FunctionKind::Getter
+        ) && !self.ctx.is_js_member(f))
+        .then_some((class, MemberRef::Function(f)))
     }
 
     /// Type arguments of `owner` as seen on the receiver: from the static type
@@ -132,22 +270,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     nullable: false,
                 })
                 .collect(),
-            Some(r) => {
-                let t = self
-                    .ctx
-                    .bodies
-                    .units
-                    .get(self.unit.0 as usize)
-                    .and_then(|u| u.get_type(r));
-                match t.map(|t| self.ctx.table.get(t)) {
-                    Some(Type::ExtensionType { decl, args, .. })
-                        if *decl == owner && args.len() == params.len() =>
-                    {
-                        args.iter().map(|a| self.ctx.ty_of(*a)).collect()
-                    }
-                    _ => params.iter().map(|_| Ty::Dynamic).collect(),
-                }
-            }
+            // `owner` may be an extension type the receiver's one implements.
+            Some(r) => self
+                .ext_type_of_expr(r)
+                .and_then(|t| {
+                    self.ext_type_and_supers(t)
+                        .into_iter()
+                        .find(|(c, args)| *c == owner && args.len() == params.len())
+                })
+                .map_or_else(
+                    || params.iter().map(|_| Ty::Dynamic).collect(),
+                    |(_, args)| args,
+                ),
         };
         let subst: HashMap<u32, Ty> = params
             .iter()
@@ -194,6 +328,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         let name = self.name(f.name).to_string();
+        if self.ctx.is_js_member(fid) {
+            // The `external` getter of a setter with a body (a compound write).
+            let args = self.ctx.class_params[owner.0 as usize]
+                .iter()
+                .map(|p| subst.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
+                .collect();
+            let ty = value_ty(self.ctx, owner, args);
+            return self.emit_member_get(recv, &ty, &name, None);
+        }
         let support = self.class_ref(owner);
         match f.kind {
             FunctionKind::Getter => {
@@ -390,6 +533,25 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             FunctionKind::Setter,
             self.name(f.name).trim_end_matches("_="),
         );
+        if self.ctx.is_js_member(fid) {
+            // The `external` setter of a getter with a body.
+            let name = self.name(f.name).trim_end_matches("_=").to_string();
+            let name = self
+                .ctx
+                .js_interop_member_name(&crate::ctx::MemberKind::Setter(fid), &name);
+            return (
+                Js::new(
+                    format!(
+                        "{}{} = {}",
+                        recv.at(P_PRIMARY),
+                        js::prop_access(&name),
+                        v.at(P_ASSIGN)
+                    ),
+                    P_ASSIGN,
+                ),
+                vty.clone(),
+            );
+        }
         let support = self.class_ref(owner);
         let t = self.temp();
         let mut all = targs;
@@ -473,7 +635,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return (Js::prim("null"), Ty::Dynamic);
             };
             let (js, ty) = self.emit_expr(a.value, rep.as_ref());
-            let ty = rep.unwrap_or(ty);
+            let ty = if self.ctx.is_js_class(c) {
+                let args = match &rep {
+                    Some(_) => params
+                        .iter()
+                        .map(|p| explicit.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
+                        .collect(),
+                    None => params
+                        .iter()
+                        .map(|p| self.default_type_arg(&p.bound))
+                        .collect(),
+                };
+                value_ty(self.ctx, c, args)
+            } else {
+                rep.unwrap_or(ty)
+            };
             return (js, ty);
         }
         let key = if ctor_name.is_empty() {
@@ -528,16 +704,58 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             subst.insert(p.id, t.clone());
             all.push(self.rti(&t));
         }
+        let args: Vec<Ty> = params
+            .iter()
+            .map(|p| subst.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
+            .collect();
+        let ty = if self.ctx.interop_ext_types.contains(&c) {
+            Ty::Iface {
+                class: c,
+                args,
+                nullable: false,
+            }
+        } else {
+            value_ty(self.ctx, c, args)
+        };
+        let (callee, external) = self.ext_type_constructor_ref(c, ctor_name, Some(fid));
+        if external {
+            all.clear();
+        }
         all.extend(arg_js);
-        let support = self.class_ref(c);
-        let rep = self.representation(c, &subst);
+        (Js::prim(format!("{callee}({})", all.join(", "))), ty)
+    }
+
+    /// What constructor `name` of the extension type `c` is called through: the
+    /// function of the support object; for a type of `dart:js_interop` in the
+    /// development profile, the top-level function DDC compiled
+    /// (`js_interop['JSObject|constructor#']`); and for an `external` one of
+    /// those (`JSArray.withLength`), `new` on the JS class. `bool`: it is
+    /// `external`, so it takes no type arguments.
+    fn ext_type_constructor_ref(
+        &mut self,
+        c: ClassId,
+        name: &str,
+        fid: Option<FunctionElementId>,
+    ) -> (String, bool) {
+        let lib = self.ctx.lib_of_class(c);
+        let is_sdk = self.ctx.libs[lib.0 as usize].is_sdk;
+        if is_sdk && fid.is_some_and(|f| self.ctx.program.function(f).external) {
+            let class = self
+                .ctx
+                .js_annotation_name(c)
+                .unwrap_or_else(|| self.ctx.class_name(c).to_string());
+            return (format!("new dart.global{}", js::prop_access(&class)), true);
+        }
+        if is_sdk && self.ctx.sdk.is_none() {
+            let key = format!("{}|constructor#{name}", self.ctx.class_name(c));
+            return (
+                format!("{}[{}]", self.lib_var(lib), js::string_literal(&key)),
+                false,
+            );
+        }
         (
-            Js::prim(format!(
-                "{support}.{}({})",
-                constructor_js_name(ctor_name),
-                all.join(", ")
-            )),
-            rep,
+            format!("{}.{}", self.class_ref(c), constructor_js_name(name)),
+            false,
         )
     }
 
@@ -556,10 +774,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .map(|(p, a)| (p.id, a.clone()))
             .collect();
         let rep = self.representation(c, &subst);
+        let value = if self.ctx.interop_ext_types.contains(&c) {
+            Ty::Iface {
+                class: c,
+                args: targs.clone(),
+                nullable: false,
+            }
+        } else {
+            rep.clone()
+        };
+        let mut target = None;
         let ty = if primary_constructor_name(self.ctx, c).as_deref() == Some(ctor_name) {
             Ty::Fn {
                 type_params: vec![],
-                ret: Box::new(rep.clone()),
+                ret: Box::new(value),
                 pos: vec![rep],
                 opt: vec![],
                 named: vec![],
@@ -572,6 +800,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.ctx.sym(ctor_name)
             };
             let fid = key.and_then(|k| self.ctx.program.class(c).constructors.get(&k).copied())?;
+            target = Some(fid);
             match self.ctx.fn_ty(fid).subst_prop(&subst) {
                 Ty::Fn {
                     pos,
@@ -581,7 +810,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     ..
                 } => Ty::Fn {
                     type_params: vec![],
-                    ret: Box::new(rep),
+                    ret: Box::new(value),
                     pos,
                     opt,
                     named,
@@ -602,18 +831,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !named.is_empty() {
             ps.push("opts".into());
         }
-        let mut args: Vec<String> = params
-            .iter()
-            .map(|p| self.rti(subst.get(&p.id).unwrap_or(&Ty::Dynamic)))
-            .collect();
+        let (callee, external) = self.ext_type_constructor_ref(c, ctor_name, target);
+        let mut args: Vec<String> = if external {
+            Vec::new()
+        } else {
+            params
+                .iter()
+                .map(|p| self.rti(subst.get(&p.id).unwrap_or(&Ty::Dynamic)))
+                .collect()
+        };
         args.extend(ps.iter().cloned());
-        let support = self.class_ref(c);
         let rti = self.rti(&ty);
         Some((
             Js::prim(format!(
-                "dart.fn(({}) => {support}.{}({}), {rti})",
+                "dart.fn(({}) => {callee}({}), {rti})",
                 ps.join(", "),
-                constructor_js_name(ctor_name),
                 args.join(", ")
             )),
             ty,
@@ -733,6 +965,9 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
             }
             MemberKind::Constructor(ctor) => {
                 if ctor.external {
+                    if ctx.is_js_class(c) {
+                        cw.line(&external_constructor_tearoff(ctx, c, ctor));
+                    }
                     continue;
                 }
                 let sym = ctor.name.map(|n| n.sym).or(ctx.empty_sym);
@@ -752,7 +987,7 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
     }
     for &vid in &class.fields {
         let v = ctx.program.variable(vid);
-        if v.static_ && ctx.var_state(vid) != crate::filter::State::Dead {
+        if v.static_ && !v.external && ctx.var_state(vid) != crate::filter::State::Dead {
             static_fields.push(vid);
         }
     }
@@ -760,6 +995,45 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
     w.push_raw(&cw.out);
     w.line("};");
     emit_static_fields(ctx, m, c, &cref, &static_fields, w);
+}
+
+/// `static ["_#name#tearOff"]` of an `external` constructor of an interop
+/// extension type: `new` on the JS class, or the object literal of a
+/// constructor with only named parameters.
+fn external_constructor_tearoff(ctx: &Ctx, c: ClassId, ctor: &ast::Constructor) -> String {
+    let name = constructor_js_name(ctor.name.map(|n| ctx.name(n.sym)).unwrap_or(""));
+    let key = js::string_literal(&format!("_#{name}#tearOff"));
+    if ctor.parameters.is_empty()
+        || ctor
+            .parameters
+            .iter()
+            .any(|p| p.kind != ast::ParameterKind::Named)
+    {
+        return format!(
+            "static [{key}](...args) {{ return new {}(...args); }}",
+            ctx.js_class_global(c)
+        );
+    }
+    // Only the arguments given become properties.
+    let copies: Vec<String> = ctor
+        .parameters
+        .iter()
+        .filter_map(|p| p.name)
+        .map(|n| {
+            let n = ctx.name(n.sym);
+            let k = ctx.named_key(n);
+            format!(
+                "if (opts && {}) o{} = opts{};",
+                js::has_named("opts", &k),
+                js::prop_access(n),
+                js::prop_access(&k)
+            )
+        })
+        .collect();
+    format!(
+        "static [{key}](opts) {{ let o = {{}}; {} return o; }}",
+        copies.join(" ")
+    )
 }
 
 /// The static fields of an extension type (erased or interop) on its support
@@ -842,13 +1116,14 @@ pub(crate) fn emit_static_fields(
 
 /// Emitter for a member (instance member or constructor) of `c`: the type
 /// parameters of `c` in scope as function parameters, and the statics of `c`
-/// reachable without qualification.
+/// reachable without qualification. Returns the parameters' JS names and the
+/// parameters as types (the arguments of the type of `this`).
 fn member_emitter<'m, 'a>(
     ctx: &'m Ctx<'a>,
     m: &'m ModState,
     c: ClassId,
     unit: dartforge_elements::model::UnitId,
-) -> (FnEmitter<'m, 'a>, Vec<String>, Ty) {
+) -> (FnEmitter<'m, 'a>, Vec<String>, Vec<Ty>) {
     let mut e = FnEmitter::new(ctx, m, unit, None, true);
     e.extension_type = Some(c);
     let mut tps = Vec::new();
@@ -863,8 +1138,7 @@ fn member_emitter<'m, 'a>(
             nullable: false,
         });
     }
-    let rep = ctx.erase_ext(c, &params).unwrap_or(Ty::Dynamic);
-    (e, tps, rep)
+    (e, tps, params)
 }
 
 fn async_kind_of(m: ast::AsyncModifier) -> AsyncKind {
@@ -883,7 +1157,8 @@ fn member_text(ctx: &Ctx, m: &ModState, c: ClassId, fid: FunctionElementId, head
         return String::new();
     };
     let af = ctx.program.unit(unit).ast.function(function);
-    let (mut e, mut ps, rep) = member_emitter(ctx, m, c, unit);
+    let (mut e, mut ps, params) = member_emitter(ctx, m, c, unit);
+    let this_ty = value_ty(ctx, c, params);
     let data = &ctx.outline.functions[fid.0 as usize];
     for &pid in data.type_params.iter() {
         let p = ctx.ty_param_of(pid);
@@ -896,9 +1171,9 @@ fn member_text(ctx: &Ctx, m: &ModState, c: ClassId, fid: FunctionElementId, head
     e.async_kind = kind;
     e.ret_ty = ret_ty.clone();
     ps.push("$this".into());
-    e.extension_this = Some(rep.clone());
+    e.extension_this = Some(this_ty.clone());
     if let Some(sym) = ctx.sym("this") {
-        e.declare_js(sym, "$this".into(), rep);
+        e.declare_js(sym, "$this".into(), this_ty);
     }
     let sig = ctx.fn_ty(fid);
     let params: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
@@ -924,7 +1199,9 @@ pub(crate) fn constructor_text(
     ctor: &ast::Constructor,
     fid: FunctionElementId,
 ) -> String {
-    let (mut e, mut ps, rep) = member_emitter(ctx, m, c, unit);
+    let (mut e, mut ps, params) = member_emitter(ctx, m, c, unit);
+    let rep = ctx.erase_ext(c, &params).unwrap_or(Ty::Dynamic);
+    let this_ty = value_ty(ctx, c, params);
     let name = constructor_js_name(ctor.name.map(|n| ctx.name(n.sym)).unwrap_or(""));
     let sig = ctx.fn_ty(fid);
     let (pjs, prologue, names) = e.declare_params_with_names(&ctor.parameters, Some(&sig));
@@ -957,7 +1234,7 @@ pub(crate) fn constructor_text(
                     args.push(format!("{{{}}}", named.join(", ")));
                 }
                 let tref = e.class_ref(tc);
-                if is_erased_extension_type(ctx, tc) {
+                if has_support_constructor(ctx, tc, &tname) {
                     format!(
                         "return {tref}.{}({});",
                         constructor_js_name(&tname),
@@ -972,23 +1249,14 @@ pub(crate) fn constructor_text(
         return format!("{head}\n{}{}\n}}", indent(&prologue), indent(&body));
     }
     if ctor.factory {
-        e.ret_ty = rep.clone();
+        e.ret_ty = this_ty.clone();
         e.emit_body(&ctor.body);
         let body = finish_body(&mut e);
-        return e.wrap_async_head(AsyncKind::None, &head, &prologue, &body, &rep);
+        return e.wrap_async_head(AsyncKind::None, &head, &prologue, &body, &this_ty);
     }
     // Generative. In an interop type (`package:web`), `this` is the extension
     // type itself: its `external` members, read and written through the
     // implicit `this` in the body, are property accesses on `$this`.
-    let this_ty = if ctx.is_js_class(c) {
-        Ty::Iface {
-            class: c,
-            args: Vec::new(),
-            nullable: false,
-        }
-    } else {
-        rep.clone()
-    };
     e.extension_this = Some(this_ty.clone());
     if let Some(sym) = ctx.sym("this") {
         e.declare_js(sym, "$this".into(), this_ty);

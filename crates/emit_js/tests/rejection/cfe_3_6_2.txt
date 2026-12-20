@@ -1,0 +1,2902 @@
+# Programs and what the CFE of Dart 3.6.2 (`dartdevc` target) says of them, for
+# `tests/rejection.rs`. `=== accepted` programs have no error; `=== refused`
+# ones have errors on the lines listed. `=== missed` ones the CFE refuses and
+# DartForge still accepts. `=== every` ones have an independent error on each of
+# the lines listed, and DartForge finds them all. The verdicts came from the
+# official compiler, not from what DartForge answers.
+=== accepted
+typedef C = void Function([@Deprecated.optional() int? p]);
+void main() {}
+=== accepted
+typedef void C(@Deprecated.optional() int? p);
+void main() {}
+=== refused 1
+void f(void g(@Deprecated.optional() int p)) {}
+void main() {}
+=== accepted
+typedef C = void Function(@nope int p);
+void main() {}
+=== accepted
+typedef void C(@nope int p);
+void main() {}
+=== refused 1
+void f(void g(@nope int p)) {}
+void main() {}
+=== accepted
+typedef C = (@nope int, int);
+void main() {}
+=== accepted
+typedef C = ({@nope int a});
+void main() {}
+=== refused 1
+void f(@nope int p) {}
+void main() {}
+=== accepted
+typedef C = void Function<@nope T>();
+void main() {}
+=== refused 1
+void f<@nope T>() {}
+void main() {}
+=== refused 1
+class C<@nope T> {}
+void main() {}
+=== refused 1
+typedef C<@nope T> = T;
+void main() {}
+=== refused 1
+void f() { void g(@nope int p) {} g(1); }
+void main() {}
+=== refused 1
+void f() { @nope var x = 1; x; }
+void main() {}
+=== refused 1
+var f = (@nope int p) {};
+void main() {}
+=== missed 1
+void f() { for (@nope var i in []) { i; } }
+void main() {}
+=== refused 1
+enum E { @nope a }
+void main() {}
+=== refused 1
+@nope
+import 'dart:math';
+void main() {}
+=== refused 1
+class C { C(@nope this.x); int x; }
+void main() {}
+=== accepted
+abstract class A { abstract int x; const A(); }
+void main() {}
+=== refused 1
+abstract class A { external int x; const A(); }
+void main() {}
+=== refused 2
+abstract class A { abstract int x; }
+abstract class B extends A { const B(); }
+void main() {}
+=== refused 2
+class A { int x = 0; }
+class B extends A { const B(); }
+void main() {}
+=== refused 2
+mixin A { int x = 0; }
+class B with A { const B(); }
+void main() {}
+=== refused 1
+abstract class A { abstract int x; int y = 0; const A(); }
+void main() {}
+=== accepted
+class C {} extension on C { void Function() get call => () {}; }
+void main() { C()(); }
+=== refused 2
+class C { void Function() get call => () {}; }
+void main() { C()(); }
+=== refused 2
+class C { void Function() call = () {}; }
+void main() { C()(); }
+=== accepted
+class C {} extension on C { void call() {} }
+void main() { C()(); }
+=== accepted
+class C {} extension on C { void Function() get call => () {}; }
+void main() { var c = C(); c(); }
+=== refused 2
+class C {} extension E on C { int get call => 1; }
+void main() { var c = C(); c(); }
+=== refused 2
+class C {} extension E on C { void Function(int) get call => (i) {}; }
+void main() { var c = C(); c(); }
+=== accepted
+class C {} extension E on C { void Function() get call => () {}; }
+void main() { E(C())(); }
+=== accepted
+extension type C(int i) { void Function() get call => () {}; }
+void main() { C(1)(); }
+=== refused 2
+class C {} extension E on C { void Function() get call => () {}; }
+void main() { void Function() f = C(); f(); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...l1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) 1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (!b) ...l1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [...l1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = {if (b) ...l1};
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = {if (b) ...m1};
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...l1 else ...l1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [...?n];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...n];
+void main() { print(y); }
+=== refused 2
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...main];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = <int>[if (b) 'a' as dynamic];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...[1, 2]];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (1 == 1) ...l1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) if (b) ...l1];
+void main() { print(y); }
+=== refused 2
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (b) ...1];
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = [if (false) ...?n];
+void main() { print(y); }
+=== refused 2
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = {if (b) ...?n};
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = {if (b) 1: 2, ...m1};
+void main() { print(y); }
+=== accepted
+const b = bool.fromEnvironment('foo'); const l1 = [1, 2]; const n = null; const m1 = {1: 2};
+const y = {1, if (b) ...[1]};
+void main() { print(y); }
+=== accepted
+class B { void m(int x) {} }
+class C extends B { void m(covariant num x); }
+void main() { C().m(1); }
+=== refused 2
+class B { void m(int x) {} }
+class C extends B { void m(num x); }
+void main() { C().m(1); }
+=== accepted
+class B { void m(int x) {} }
+abstract class I { void m(covariant num x); }
+class C extends B implements I {}
+void main() { C().m(1); }
+=== refused 3
+class B { String m(int x) => ''; }
+abstract class I { int m(covariant num x); }
+class C extends B implements I {}
+void main() { C().m(1); }
+=== missed 3
+class B { set m(int x) {} }
+abstract class I { set m(covariant num x); }
+class C extends B implements I {}
+void main() { C().m = 1; }
+=== refused 3
+class B { void m(int x, int y) {} }
+abstract class I { void m(covariant num x, num y); }
+class C extends B implements I {}
+void main() {}
+=== missed 3
+class B { int m = 0; }
+abstract class I { covariant late num m; }
+class C extends B implements I {}
+void main() {}
+=== refused 1
+void f(covariant int x) {}
+void main() { f(1); }
+=== accepted
+void main() { void f(covariant int x) {} f(1); var g = (covariant int x) {}; g(1); }
+=== refused 1
+class A { static void f(covariant int x) {} A(covariant int x); }
+void main() { A(1); A.f(1); }
+=== refused 1
+extension on int { void f(covariant int x) {} }
+void main() { 1.f(1); }
+=== refused 1
+class A { covariant final int x = 1; }
+void main() { A(); }
+=== refused 1
+class A { static covariant int x = 1; }
+void main() { A(); }
+=== refused 1
+covariant int x = 1;
+void main() {}
+=== accepted
+typedef F = void Function(covariant int);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> implements C { A(); get t => T; }
+class C { C(); factory C.l() = A<l.Random>; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+class C { C(); factory C.l() = l.Random; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+l.Random? x;
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+void f(l.Random x) {}
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+void f() { <l.Random>[]; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+void f() { List<l.Random>; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+class B extends l.Random {}
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+void f() { 1 is l.Random; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+List<l.Random>? x;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> {}
+class B extends A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+typedef T = l.Random;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+extension E on l.Random {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+void f() { l.Random(); }
+void main() {}
+=== missed 2
+import 'dart:math' deferred as l;
+void f() { l.Random.new; }
+void main() {}
+=== refused 2
+import 'dart:math' deferred as l;
+void f() { const l.Random(); }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B extends A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B implements A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B with M<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+mixin B on A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+mixin B implements A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B = A<int> with M<l.Random>;
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+extension type X(int i) implements l.Random {}
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+extension type X(l.Random i) {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+extension X on A<l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef T = A<l.Random>;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef T = l.Random Function(int);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef T = void Function(l.Random);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef T = (l.Random, int);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef l.Random F(int i);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+typedef void F(l.Random i);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B<T extends l.Random> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B<T extends A<l.Random>> {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f<T extends l.Random>() {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { A<l.Random>(); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { A<l.Random>.n(); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { new A<l.Random>(); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { A.m<l.Random>(); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { A<l.Random>.n; }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { try {} on l.Random catch (_) {} }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { o as l.Random; }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { switch (o) { case l.Random _: } }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { switch (o) { case l.Random x: } }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { switch (o) { case l.Random(): } }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { switch (o) { case A<l.Random>(): } }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { for (l.Random x in []) {} }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { late l.Random x; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+l.Random f() => throw 0;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+l.Random get f => throw 0;
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+set f(l.Random x) {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { l.Random g() => throw 0; }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { (l.Random x) {}; }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f((l.Random, int) x) {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(void Function(l.Random) x) {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(l.Random g()) {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B { l.Random? x; }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B { B(l.Random x); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B { factory B(l.Random x) => throw 0; }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+class B<T> extends A<T> { B() : super.n(); factory B.r() = B<l.Random>; }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { <int, l.Random>{}; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { l.Random; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { print(l.Random); }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { l.Random.secure(); }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+enum E<T extends l.Random> { a }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+extension X<T extends l.Random> on int {}
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+extension type X<T extends l.Random>(int i) {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { A<l.Random> x = A(); }
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+@A<l.Random>()
+void f() {}
+void main() {}
+=== refused 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f() { W<A<l.Random>>; }
+void main() {}
+=== missed 5
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class W<T extends Object?> {}
+mixin M<T> {}
+void f(Object o) { if (o case <l.Random>[]) {} }
+void main() {}
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named; }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.new; }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { var x = E.named; x; }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { (E.named); }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { print(E.named); }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named.hashCode; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named(); }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { final _ = [E.named]; }
+=== accepted
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named..hashCode; }
+=== refused 4
+class A { int get hashCode => 0; }
+abstract class C {}
+mixin M {}
+abstract class B extends A with M implements Enum {}
+void main() {}
+=== refused 3
+class A { int get hashCode => 0; }
+abstract class Z extends A {}
+abstract class B extends Z implements Enum {}
+void main() {}
+=== accepted
+mixin M { int get index => 0; }
+abstract class B with M implements Enum {}
+void main() {}
+=== accepted
+mixin M { int get hashCode => 0; }
+abstract class Z with M {}
+abstract class B extends Z implements Enum {}
+void main() {}
+=== accepted
+mixin M { int get values => 0; }
+abstract class Z with M {}
+abstract class B extends Z implements Enum {}
+void main() {}
+=== accepted
+abstract class A { int get values; }
+abstract class B extends A implements Enum {}
+void main() {}
+=== accepted
+abstract class A { int get values; }
+mixin M on A implements Enum {}
+void main() {}
+=== accepted
+abstract class I { int get values; }
+abstract class A implements I {}
+abstract class B extends A implements Enum {}
+void main() {}
+=== refused 2
+mixin M on Object { int hashCode = 0; }
+enum E with M { a }
+void main() {}
+=== refused 4
+class A {}
+extension type A1(A it) { void foo() {} }
+extension type B(A it) { set foo(int _) {} }
+extension type C(A it) implements A1, B {  }
+void main() {}
+=== accepted
+class A {}
+extension type A1(A it) { void foo() {} }
+extension type B(A it) { set foo(int _) {} }
+extension type C(A it) implements A1, B { void foo() {} }
+void main() {}
+=== accepted
+class A {}
+extension type A1(A it) { void foo() {} }
+extension type B(A it) { set foo(int _) {} }
+extension type C(A it) implements A1, B { set foo(int _) {} }
+void main() {}
+=== accepted
+class A {}
+extension type A1(A it) { void foo() {} }
+extension type B(A it) { set foo(int _) {} }
+extension type C(A it) implements A1, B { int get foo => 1; }
+void main() {}
+=== refused 4
+class A {}
+extension type A1(A it) { int get foo => 1; }
+extension type B(A it) { void foo() {} }
+extension type C(A it) implements A1, B {  }
+void main() {}
+=== accepted
+class A {}
+extension type B(A it) { void foo() {} }
+extension type C(A it) implements B { set foo(int _) {} }
+void main() {}
+=== accepted
+class A { void foo() {} }
+extension type C(A it) implements A { set foo(int _) {} }
+void main() {}
+=== accepted
+typedef T = int?;
+extension A on int { static final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension A on int { static final Object v; }
+void main() {}
+=== accepted
+typedef T = int?;
+extension A on int { static final v; }
+void main() {}
+=== accepted
+typedef T = int?;
+extension A on int { static final T v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+class A { static final Object? v; }
+void main() {}
+=== missed 2
+typedef T = int?;
+extension type A(int i) { static final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension type A(int i) { static final int v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+mixin A { static final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+enum A { a; static final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+mixin A { final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension A on int { static int v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension A on int { static const int? v; }
+void main() {}
+=== refused 1
+final Object? v;
+void main() {}
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.foo; }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.foo = 7; }
+=== refused 3
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.foo(); }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.hashCode; }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.runtimeType; }
+=== refused 3
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.toString(); }
+=== refused 3
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.bar; }
+=== refused 3
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.bar = 1; }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn.foo; }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { (Fn<int>).foo; }
+=== accepted
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.foo++; }
+=== refused 3
+typedef Fn<T> = void Function(T);
+extension E on Type { int get foo => 1; set foo(int v) {} }
+void main() { Fn<int>.call; }
+=== refused 1
+void f() { try { } on int catch (e) { e.foo; } }
+void main() {}
+=== refused 1
+int f(bool b) { if (b) return 1; }
+void main() {}
+=== accepted
+int f() { while (true) {} }
+void main() {}
+=== accepted
+int f() { throw 0; }
+void main() {}
+=== accepted
+int f(int x) { switch (x) { case 1: return 1; default: throw 0; } }
+void main() {}
+=== refused 1
+void f() { return 1; }
+void main() {}
+=== refused 1
+int f() { return; }
+void main() {}
+=== refused 1
+Future<int> f() async { return; }
+void main() {}
+=== refused 1
+Future<void> f() async { return 1; }
+void main() {}
+=== refused 1
+Stream<int> f() async* { yield 'a'; }
+void main() {}
+=== refused 1
+Iterable<int> f() sync* { yield* ['a']; }
+void main() {}
+=== refused 1
+void f() { int x; print(x); }
+void main() {}
+=== refused 1
+void f() { final int x; x = 1; x = 2; }
+void main() {}
+=== refused 1
+void f() { late int x; print(x); }
+void main() {}
+=== refused 1
+void f(int? x) { x + 1; }
+void main() {}
+=== accepted
+void f(int? x) { if (x != null) { x + 1; } }
+void main() {}
+=== accepted
+void f(Object x) { if (x is! int) return; x + 1; }
+void main() {}
+=== refused 1
+class A { int? x; void f() { if (x != null) { x + 1; } } }
+void main() {}
+=== accepted
+class A { final int? _x = 1; void f() { if (_x != null) { _x + 1; } } }
+void main() {}
+=== refused 1
+void f(int x) { x = 'a'; }
+void main() {}
+=== accepted
+void f(int x) { x?.toString(); x!; x ?? 1; }
+void main() {}
+=== refused 1
+void f() { var x = 1; x = 1.5; }
+void main() {}
+=== accepted
+double d = 1; void f() { d = 1; d += 1; }
+void main() {}
+=== accepted
+void f(dynamic x) { int y = x; x.foo.bar(); }
+void main() {}
+=== refused 1
+void f(num x) { int y = x; }
+void main() {}
+=== accepted
+void f(List<int> x) { List<num> y = x; }
+void main() {}
+=== refused 1
+void f(List<num> x) { List<int> y = x; }
+void main() {}
+=== refused 1
+enum E { a, b } int f(E e) { switch (e) { case E.a: return 1; } }
+void main() {}
+=== refused 1
+enum E { a, b } int f(E e) => switch (e) { E.a => 1 };
+void main() {}
+=== accepted
+sealed class S {} class A extends S {} class B extends S {} int f(S s) => switch (s) { A() => 1, B() => 2 };
+void main() {}
+=== refused 1
+sealed class S {} class A extends S {} class B extends S {} int f(S s) => switch (s) { A() => 1 };
+void main() {}
+=== refused 1
+void f() { foo(); }
+void main() {}
+=== refused 1
+void f(String s) { s.foo; }
+void main() {}
+=== refused 1
+class A {} void f() { A(1); }
+void main() {}
+=== refused 1
+class A { A({required int x}); } void f() { A(); }
+void main() {}
+=== refused 1
+abstract class A {} void f() { A(); }
+void main() {}
+=== refused 1
+abstract class A { void m(); } class B extends A {}
+void main() {}
+=== refused 1
+class A { int m() => 1; } class B extends A { String m() => ''; }
+void main() {}
+=== refused 1
+const int x = DateTime.now();
+void main() {}
+=== refused 1
+int x = 'a';
+void main() {}
+=== refused 1
+void f({int x}) {}
+void main() {}
+=== refused 1
+void f([int x]) {}
+void main() {}
+=== refused 1
+class A { int x; }
+void main() {}
+=== refused 1
+class A { final int x; A(); }
+void main() {}
+=== refused 1
+class A { late int x; static int y; }
+void main() {}
+=== refused 1
+void f() { await 1; }
+void main() {}
+=== refused 1
+void f() { break; }
+void main() {}
+=== refused 1
+import 'nope.dart';
+void main() {}
+=== refused 1
+int x = 1; int x = 2;
+void main() {}
+=== refused 1
+void f() { var x = 1; var x = 2; }
+void main() {}
+=== refused 1
+class A extends Nope {}
+void main() {}
+=== refused 1
+Nope? x;
+void main() {}
+=== refused 1
+void f() { x.y; }
+void main() {}
+=== refused 1
+int f() => null;
+void main() {}
+=== refused 1
+void f(String s) { if (s) {} }
+void main() {}
+=== refused 1
+void f() { for (var x in 1) {} }
+void main() {}
+=== refused 1
+void f() { [...1]; }
+void main() {}
+=== refused 1
+void f() { 'a' + 1; }
+void main() {}
+=== refused 1
+void f() { -'a'; }
+void main() {}
+=== refused 1
+void f() { super.x; }
+void main() {}
+=== refused 1
+int g() => this;
+void main() {}
+=== refused 1
+void f<T>() { T(); }
+void main() {}
+=== refused 1
+class A<T> { static T? x; }
+void main() {}
+=== refused 1
+class A<T extends num> {} A<String>? x;
+void main() {}
+=== refused 1
+void f(void Function(int) g) { f((String s) {}); }
+void main() {}
+=== accepted
+void f(Function g) { g(1, 2, 3); }
+void main() {}
+=== missed 1
+external int x;
+void main() {}
+=== missed 1
+external void f();
+void main() {}
+=== missed 1
+class A { external void f(); }
+void main() {}
+=== refused 1
+void f() { assert(1); }
+void main() {}
+=== refused 1
+int x = 0x1FFFFFFFFFFFFFFFF;
+void main() {}
+=== refused 1
+int x = 9007199254740993; int y = 9007199254740992;
+void main() {}
+=== accepted
+final int foo = 0;
+set foo(String v) {}
+void main() {}
+=== refused 1
+int get foo => 0;
+set foo(String v) {}
+void main() {}
+=== accepted
+extension E on int { static final int foo = 0; static set foo(String v) {} }
+void main() {}
+=== accepted
+const int foo = 0;
+set foo(String v) {}
+void main() {}
+=== accepted
+late final int foo = 0;
+set foo(String v) {}
+void main() {}
+=== refused 1
+class C { static final int foo = 0; static set foo(String v) {} }
+void main() {}
+=== refused 1
+extension type E(int i) { static final int foo = 0; static set foo(String v) {} }
+void main() {}
+=== missed 1
+mixin C { static final int foo = 0; static set foo(String v) {} }
+void main() {}
+=== refused 1
+enum C { a; static final int foo = 0; static set foo(String v) {} }
+void main() {}
+=== accepted
+extension E on int { static const int foo = 0; static set foo(String v) {} }
+void main() {}
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { ++a; }
+void main() { f(A()); }
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { a++; }
+void main() { f(A()); }
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { a += 1; }
+void main() { f(A()); }
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { a = a + 1; }
+void main() { f(A()); }
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { a - 1; }
+void main() { f(A()); }
+=== accepted
+class A { A operator +(double p) => this; A operator -(double p) => this; }
+void f(A a) { --a; }
+void main() { f(A()); }
+=== refused 2
+class A { A operator +(String p) => this; }
+void f(A a) { a++; }
+void main() { f(A()); }
+=== accepted
+mixin class A {}
+class B extends A with A {}
+void main() { B(); }
+=== refused 2
+class A {}
+class B extends A implements A {}
+void main() { B(); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const double y = x;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const int y = d;
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const int y = h;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <double>[x];
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <int>[d];
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <int>[h];
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+class K { final double a; const K(this.a); } const y = K(x);
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+class K { final int a; const K(this.a); } const y = K(h);
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+class K<T> { final T a; const K(a) : a = a; } const y = K<double>(x);
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = x as double;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = x is double;
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = h as int;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <double, int>{x: d};
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <int>{1, d};
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = {1: 1, 1.0: 2};
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = [for (var i in [1]) i];
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const y = <int, double>{...{1: x}};
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const int? y = d;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const num y = x; const double z = y as double;
+void main() { print(y); }
+=== refused 2
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const int y = 9007199254740993;
+void main() { print(y); }
+=== accepted
+const dynamic x = 0; const dynamic d = 1.0; const dynamic h = 1.5;
+const double y = 1; const int z = y as dynamic;
+void main() { print(y); }
+=== accepted
+import 'dart:math' as foo;
+set foo(int _) {}
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+int get foo => 1;
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+int foo = 1;
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+int get foo => 1;
+set foo(int _) {}
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+extension foo on int {}
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+typedef foo = int;
+void main() {}
+=== accepted
+void f((int $2, int b) r) {}
+void main() {}
+=== accepted
+void f((int $1, int b) r) {}
+void main() {}
+=== refused 1
+void f((int, {int $1}) r) {}
+void main() {}
+=== accepted
+void f((int, {int $2}) r) {}
+void main() {}
+=== refused 1
+void f((int _a, int b) r) {}
+void main() {}
+=== refused 1
+void f((int hashCode, int b) r) {}
+void main() {}
+=== accepted
+void f((int, int $1) r) {}
+void main() {}
+=== refused 1
+void f((int a, int a) r) {}
+void main() {}
+=== refused 1
+void f(({int a, int a}) r) {}
+void main() {}
+=== refused 1
+void f((int a, {int a}) r) {}
+void main() {}
+=== refused 1
+var r = (1, $1: 2);
+void main() {}
+=== accepted
+var r = (1, $2: 2);
+void main() {}
+=== accepted
+class A { A({required int? a}); }
+class B extends A {}
+void main() { B(); }
+=== accepted
+class A { A({required int a}); }
+class B extends A {}
+void main() { B(); }
+=== refused 2
+class A { A({required int? a}); }
+class B extends A { B(); }
+void main() { B(); }
+=== refused 2
+class A { A({required int a}); }
+class B extends A { B(); }
+void main() { B(); }
+=== refused 2
+class A { A({required int? a}); }
+class B extends A { B() : super(); }
+void main() { B(); }
+=== refused 2
+class A { A(int? b, {required int? a}); }
+class B extends A {}
+void main() { B(); }
+=== accepted
+class A { A({required dynamic a}); }
+class B extends A {}
+void main() { B(); }
+=== accepted
+class A<T> { A({required T a}); }
+class B extends A<int?> {}
+class C extends A<int> {}
+void main() { B(); }
+=== accepted
+class A { A({required int? a}); }
+mixin M {}
+class B extends A with M {}
+class C = A with M;
+void main() { B(); }
+=== accepted
+class A { A(int x); }
+mixin M {}
+class B = A with M;
+class C extends B { C() : super(1); }
+void main() {}
+=== refused 3
+class A { A(int x); }
+mixin M {}
+class B extends A with M {}
+void main() {}
+=== accepted
+class A { A({required int x}); }
+mixin M {}
+class B = A with M;
+class C extends B {}
+void main() {}
+=== accepted
+class A { A([int x = 1]); }
+class B extends A {}
+void main() {}
+=== refused 2
+class A { A.n(); }
+class B extends A {}
+void main() {}
+=== refused 2
+class A { factory A() => throw 0; A.n(); }
+class B extends A {}
+void main() {}
+=== refused 2
+class A { A._(int x); }
+class B extends A {}
+void main() {}
+=== refused 3
+class A { A(int x); }
+mixin M on A {}
+abstract class B extends A {}
+void main() {}
+=== accepted
+int f(String? v) { switch (v) { case null: return 0; case final x: return x.length; } }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { return switch (v) { null => 0, final x => x.length }; }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { return switch (v) { null => 0, final x when x.length > 1 => 1, var x => x.length }; }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { switch (v) { case null: case '': return 0; default: return v.length; } }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { if (v case final x?) return x.length; return 0; }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { if (v case null) return 0; return v.length; }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { return switch (v) { null || '' => 0, _ => v.length }; }
+void main() { print(f('a')); }
+=== accepted
+int f(String? v) { switch (v) { case null: break; case _: return v.length; } return 0; }
+void main() { print(f('a')); }
+=== refused 1
+int f(String? v) { switch (v) { case final x: return x.length; } }
+void main() { print(f('a')); }
+=== refused 1
+int f(String? v) { switch (v) { case '': return 1; case final x: return x.length; } }
+void main() { print(f('a')); }
+=== refused 1
+int f(String? v) { switch (v) { case null when DateTime.now().year > 1: return 0; case final x: return x.length; } }
+void main() { print(f('a')); }
+=== refused 1
+int f(String? v) { return switch ((v, 1)) { (null, _) => 0, (final x, _) => x.length }; }
+void main() { print(f('a')); }
+=== accepted
+void f(void x) { switch (x) {} }
+void main() {}
+=== accepted
+void f(void x) { switch (x) { case _: } }
+void main() {}
+=== accepted
+void f(void x) { switch (x) { case 1: break; default: } }
+void main() {}
+=== accepted
+void f(void x) { var y = switch (x) { _ => 1 }; y; }
+void main() {}
+=== accepted
+void f(void x) { switch (x) { case var z: } }
+void main() {}
+=== accepted
+void f(void x) { if (x case _) {} }
+void main() {}
+=== accepted
+void f(void x) { var y = [x]; y; }
+void main() {}
+=== accepted
+void f(void x) { switch (x) { default: } }
+void main() {}
+=== accepted
+typedef F = void Function(@Deprecated() int);
+void main() {}
+=== refused 1
+void f(void Function(@nope int) g) {}
+void main() {}
+=== refused 1
+void Function(@nope int)? x;
+void main() {}
+=== refused 1
+void f() { void Function(@nope int)? x; }
+void main() {}
+=== refused 1
+class A { void Function({@nope int a})? x; }
+void main() {}
+=== accepted
+void f<T extends void Function(@nope int)>() {}
+void main() {}
+=== refused 1
+void f() { <void Function(@nope int)>[]; }
+void main() {}
+=== accepted
+typedef void F(void g(@nope int x));
+void main() {}
+=== refused 1
+class A { void f(void g(@nope int x)) {} }
+void main() {}
+=== refused 1
+void f() { void g(void h(@nope int x)) {} }
+void main() {}
+=== missed 1
+void f((@nope int, int) x) {}
+void main() {}
+=== refused 1
+class A { @nope int? x; }
+void main() {}
+=== missed 1
+extension type A(@nope int i) {}
+void main() {}
+=== refused 1
+class A { A({@nope int? i}); }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { l.Random f() => throw 0; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { static l.Random f() => throw 0; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { l.Random get f => throw 0; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { A<l.Random> f() => throw 0; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+A<l.Random> f() => throw 0;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+l.Random? Function() f() => throw 0;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void Function(l.Random) f() => throw 0;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { void f<T extends l.Random>() {} }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void f() { void g<T extends l.Random>() {} }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void f() { A<l.Random> g() => throw 0; }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void Function(l.Random)? x;
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+typedef T = void Function(A<l.Random>);
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { l.Random operator +(int x) => throw 0; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+extension X on int { l.Random f() => throw 0; }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void f() { <T extends l.Random>() {}; }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+void Function<T extends l.Random>()? x;
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { void set(void f(l.Random x)) {} }
+void main() {}
+=== missed 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+external l.Random f();
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B extends A<int> { B.c(super.x) : super.n(); }
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+l.Random x = throw 0;
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+final l.Random x = throw 0;
+void main() {}
+=== refused 3
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+class B { static l.Random? x; }
+void main() {}
+=== accepted
+import 'dart:math' deferred as l;
+class A<T> { A(); A.n(); static void m<T>() {} }
+enum E { a; l.Random f() => throw 0; }
+void main() {}
+=== refused 1
+void f(void x) { var y = [...x]; }
+void main() {}
+=== refused 1
+void f(void x) { x.toString(); }
+void main() {}
+=== refused 1
+void f(void x) { x ?? 1; }
+void main() {}
+=== refused 1
+void f(void x) { x!; }
+void main() {}
+=== refused 1
+void f(void x) { print(x); }
+void main() {}
+=== accepted
+void f(void x) { var z = x; }
+void main() {}
+=== refused 1
+void f(void x) { if (x) {} }
+void main() {}
+=== refused 1
+void f(void x) { while (x) {} }
+void main() {}
+=== refused 1
+void f(void x) { for (var i in x) {} }
+void main() {}
+=== accepted
+void f(void x) { return x; }
+void main() {}
+=== refused 1
+void f(void x) { x == 1; }
+void main() {}
+=== refused 1
+void f(void x) { x is int; }
+void main() {}
+=== accepted
+void f(void x) { x as int; }
+void main() {}
+=== refused 1
+void f(void x) { '$x'; }
+void main() {}
+=== accepted
+void f(void x) { [x]; }
+void main() {}
+=== refused 1
+void f(void x) { <int>[x]; }
+void main() {}
+=== refused 1
+void f(void x) { {x: 1}; }
+void main() {}
+=== refused 1
+void f(void x) { (x, 1); }
+void main() {}
+=== accepted
+void f(void x) { x; }
+void main() {}
+=== refused 1
+void f(void x) { x(); }
+void main() {}
+=== refused 1
+void f(void x) { x[0]; }
+void main() {}
+=== refused 1
+void f(void x) { throw x; }
+void main() {}
+=== refused 1
+void f(void x) { assert(x); }
+void main() {}
+=== accepted
+void f(void x) { var f = () => x; }
+void main() {}
+=== refused 1
+void f(void x) { int g() => x; }
+void main() {}
+=== accepted
+void f(void x) { void g() => x; }
+void main() {}
+=== accepted
+void f(void x) { var (a) = x; }
+void main() {}
+=== refused 1
+void f(void x) { final int z = x; }
+void main() {}
+=== refused 1
+void f(void x) { Object? z = x; }
+void main() {}
+=== refused 1
+void f(void x) { dynamic z = x; }
+void main() {}
+=== refused 1
+void f(void x) { z(Object? o) {} z(x); }
+void main() {}
+=== accepted
+void f(void x) { true ? x : 1; }
+void main() {}
+=== refused 1
+void f(void x) { x..toString(); }
+void main() {}
+=== refused 1
+void f(void x) { -x; }
+void main() {}
+=== refused 1
+void f(void x) { x += 1; }
+void main() {}
+=== refused 1
+void f(void x) async { await x; }
+void main() {}
+=== refused 1
+void f(void x) sync* { yield x; }
+void main() {}
+=== accepted
+import 'dart:async';
+typedef D<T> = FutureOr<void> Function(T ctx, int s);
+D<Object?>? make() => null;
+class Logic<A> { A compute(Object? c) => throw 0; }
+void main() {
+  final f = () {
+    final d = make();
+    if (d != null) { return (int s) => d(1, s); }
+    return null;
+  };
+  f();
+}
+=== accepted
+import 'dart:async';
+typedef D<T> = FutureOr<void> Function(T ctx, int s);
+class Logic<A> { A compute(Object? c) => throw 0; }
+T run<T>(T Function() f) => f();
+class S {
+  S() {
+    d = run<FutureOr<void> Function(int s)?>(() {
+      final l = Logic<D<Object?>?>();
+      final d = l.compute(1);
+      if (d != null) { return (int s) => d(1, s); }
+      return null;
+    });
+  }
+  Object? d;
+}
+void main() { S(); }
+=== accepted
+typedef D<T> = void Function(T ctx);
+class Logic<A> { A compute() => throw 0; }
+void main() {
+  final d = Logic<D<Object?>?>().compute();
+  if (d != null) { d(1); }
+  if (d != null) { () => d(1); }
+}
+=== accepted
+void main() {
+  final void Function()? d = 1 > 2 ? null : () {};
+  if (d != null) { () => d(); }
+  final void Function()? e = 1 > 2 ? null : () {};
+  if (e != null) { () => e.call(); }
+  final int? i = 1 > 2 ? null : 1;
+  if (i != null) { () => i.isEven; }
+}
+=== accepted
+void main() {
+  const bool lazy = false && (1 % 0 == 0);
+  const bool z = true || (1 ~/ 0 == 0);
+  print(lazy); print(z);
+}
+=== accepted
+import 'dart:async';
+void main() {
+  FutureOr<void> Function(int)? m() => null;
+  final d = m();
+  if (d != null) { d(1); }
+  if (d != null) { () => d(1); }
+  if (d == null) return;
+  d(1);
+}
+=== accepted
+import 'dart:math' as m;
+enum E { a, b }
+enum F { x(1); final int n; const F(this.n); static const all = values; }
+class K { final int v; const K(this.v); const K.named({this.v = 1}); static const s = 3; static int f() => 1; static final g = 1; int get w => v; }
+class G<T> { final T t; const G(this.t); }
+extension type const X(int i) {}
+extension X2 on int { int get twice => this * 2; static const z = 1; static int sf() => 1; }
+T id<T>(T t) => t;
+int top() => 1;
+final int fin = 1;
+const c = 5;
+const List<int> list = [1, 2];
+typedef A = K;
+void m0() { const v = E.values; print(v); }
+const v1 = E.values;
+void g2([Object? v = E.values]) => print(v);
+void m3() { print(const [E.values]); }
+void m4() { const v = F.values; print(v); }
+const v5 = F.values;
+void g6([Object? v = F.values]) => print(v);
+void m7() { print(const [F.values]); }
+void m8() { const v = F.all; print(v); }
+const v9 = F.all;
+void g10([Object? v = F.all]) => print(v);
+void m11() { print(const [F.all]); }
+void m12() { const v = E.a; print(v); }
+const v13 = E.a;
+void g14([Object? v = E.a]) => print(v);
+void m15() { print(const [E.a]); }
+void m16() { const v = [E.a, ...E.values]; print(v); }
+const v17 = [E.a, ...E.values];
+void m18() { print(const [[E.a, ...E.values]]); }
+void m19() { const v = {...E.values}; print(v); }
+const v20 = {...E.values};
+void m21() { print(const [{...E.values}]); }
+void m22() { const v = {E.a: 1, E.b: 2}; print(v); }
+const v23 = {E.a: 1, E.b: 2};
+void m24() { print(const [{E.a: 1, E.b: 2}]); }
+void m25() { const v = K(1); print(v); }
+const v26 = K(1);
+void m27() { print(const [K(1)]); }
+void m28() { const v = const K(1); print(v); }
+const v29 = const K(1);
+void g30([Object? v = const K(1)]) => print(v);
+void m31() { print(const [const K(1)]); }
+void m32() { const v = K.named(); print(v); }
+const v33 = K.named();
+void m34() { print(const [K.named()]); }
+void m35() { const v = K.s; print(v); }
+const v36 = K.s;
+void g37([Object? v = K.s]) => print(v);
+void m38() { print(const [K.s]); }
+void m39() { const v = K.f; print(v); }
+const v40 = K.f;
+void g41([Object? v = K.f]) => print(v);
+void m42() { print(const [K.f]); }
+void m43() { const v = K.new; print(v); }
+const v44 = K.new;
+void g45([Object? v = K.new]) => print(v);
+void m46() { print(const [K.new]); }
+void m47() { const v = K.named; print(v); }
+const v48 = K.named;
+void g49([Object? v = K.named]) => print(v);
+void m50() { print(const [K.named]); }
+void m51() { const v = A(1); print(v); }
+const v52 = A(1);
+void m53() { print(const [A(1)]); }
+void m54() { const v = A.new; print(v); }
+const v55 = A.new;
+void g56([Object? v = A.new]) => print(v);
+void m57() { print(const [A.new]); }
+void m58() { const v = G(1); print(v); }
+const v59 = G(1);
+void m60() { print(const [G(1)]); }
+void m61() { const v = G<int>(1); print(v); }
+const v62 = G<int>(1);
+void m63() { print(const [G<int>(1)]); }
+void m64() { const v = G<int>.new; print(v); }
+const v65 = G<int>.new;
+void g66([Object? v = G<int>.new]) => print(v);
+void m67() { print(const [G<int>.new]); }
+void m68() { const v = X(1); print(v); }
+const v69 = X(1);
+void m70() { print(const [X(1)]); }
+void m71() { const v = X(1).i; print(v); }
+const v72 = X(1).i;
+void m73() { print(const [X(1).i]); }
+void m74() { const v = X.new; print(v); }
+const v75 = X.new;
+void g76([Object? v = X.new]) => print(v);
+void m77() { print(const [X.new]); }
+void m78() { const v = X2.z; print(v); }
+const v79 = X2.z;
+void g80([Object? v = X2.z]) => print(v);
+void m81() { print(const [X2.z]); }
+void m82() { const v = X2.sf; print(v); }
+const v83 = X2.sf;
+void g84([Object? v = X2.sf]) => print(v);
+void m85() { print(const [X2.sf]); }
+void m86() { const v = id; print(v); }
+const v87 = id;
+void g88([Object? v = id]) => print(v);
+void m89() { print(const [id]); }
+void m90() { const v = id<int>; print(v); }
+const v91 = id<int>;
+void g92([Object? v = id<int>]) => print(v);
+void m93() { print(const [id<int>]); }
+void m94() { const v = top; print(v); }
+const v95 = top;
+void g96([Object? v = top]) => print(v);
+void m97() { print(const [top]); }
+void m98() { const v = c; print(v); }
+const v99 = c;
+void g100([Object? v = c]) => print(v);
+void m101() { print(const [c]); }
+void m102() { const v = list; print(v); }
+const v103 = list;
+void g104([Object? v = list]) => print(v);
+void m105() { print(const [list]); }
+void m106() { const v = 'abc'.length; print(v); }
+const v107 = 'abc'.length;
+void g108([Object? v = 'abc'.length]) => print(v);
+void m109() { print(const ['abc'.length]); }
+void m110() { const v = 'a$c'; print(v); }
+const v111 = 'a$c';
+void g112([Object? v = 'a$c']) => print(v);
+void m113() { print(const ['a$c']); }
+void m114() { const v = 'a' 'b'; print(v); }
+const v115 = 'a' 'b';
+void g116([Object? v = 'a' 'b']) => print(v);
+void m117() { print(const ['a' 'b']); }
+void m118() { const v = 'a' + 'b'; print(v); }
+const v119 = 'a' + 'b';
+void g120([Object? v = 'a' + 'b']) => print(v);
+void m121() { print(const ['a' + 'b']); }
+void m122() { const v = m.pi; print(v); }
+const v123 = m.pi;
+void g124([Object? v = m.pi]) => print(v);
+void m125() { print(const [m.pi]); }
+void m126() { const v = m.sqrt2; print(v); }
+const v127 = m.sqrt2;
+void g128([Object? v = m.sqrt2]) => print(v);
+void m129() { print(const [m.sqrt2]); }
+void m130() { const v = m.max; print(v); }
+const v131 = m.max;
+void g132([Object? v = m.max]) => print(v);
+void m133() { print(const [m.max]); }
+void m134() { const v = print; print(v); }
+const v135 = print;
+void g136([Object? v = print]) => print(v);
+void m137() { print(const [print]); }
+void m138() { const v = int; print(v); }
+const v139 = int;
+void g140([Object? v = int]) => print(v);
+void m141() { print(const [int]); }
+void m142() { const v = List<int>; print(v); }
+const v143 = List<int>;
+void g144([Object? v = List<int>]) => print(v);
+void m145() { print(const [List<int>]); }
+void m146() { const v = dynamic; print(v); }
+const v147 = dynamic;
+void g148([Object? v = dynamic]) => print(v);
+void m149() { print(const [dynamic]); }
+void m150() { const v = Never; print(v); }
+const v151 = Never;
+void g152([Object? v = Never]) => print(v);
+void m153() { print(const [Never]); }
+void m154() { const v = identical(1, 1); print(v); }
+const v155 = identical(1, 1);
+void g156([Object? v = identical(1, 1)]) => print(v);
+void m157() { print(const [identical(1, 1)]); }
+void m158() { const v = identical(K(1), K(1)); print(v); }
+const v159 = identical(K(1), K(1));
+void m160() { print(const [identical(K(1), K(1))]); }
+void m161() { const v = 1 == 1.0; print(v); }
+const v162 = 1 == 1.0;
+void g163([Object? v = 1 == 1.0]) => print(v);
+void m164() { print(const [1 == 1.0]); }
+void m165() { const v = K(1) == K(1); print(v); }
+const v166 = K(1) == K(1);
+void m167() { print(const [K(1) == K(1)]); }
+void m168() { const v = E.a == E.b; print(v); }
+const v169 = E.a == E.b;
+void g170([Object? v = E.a == E.b]) => print(v);
+void m171() { print(const [E.a == E.b]); }
+void m172() { const v = 'a' == 'b'; print(v); }
+const v173 = 'a' == 'b';
+void g174([Object? v = 'a' == 'b']) => print(v);
+void m175() { print(const ['a' == 'b']); }
+void m176() { const v = null == 1; print(v); }
+const v177 = null == 1;
+void g178([Object? v = null == 1]) => print(v);
+void m179() { print(const [null == 1]); }
+void m180() { const v = c > 3; print(v); }
+const v181 = c > 3;
+void g182([Object? v = c > 3]) => print(v);
+void m183() { print(const [c > 3]); }
+void m184() { const v = c / 0; print(v); }
+const v185 = c / 0;
+void g186([Object? v = c / 0]) => print(v);
+void m187() { print(const [c / 0]); }
+void m188() { const v = c % 2; print(v); }
+const v189 = c % 2;
+void g190([Object? v = c % 2]) => print(v);
+void m191() { print(const [c % 2]); }
+void m192() { const v = -c; print(v); }
+const v193 = -c;
+void g194([Object? v = -c]) => print(v);
+void m195() { print(const [-c]); }
+void m196() { const v = ~c; print(v); }
+const v197 = ~c;
+void g198([Object? v = ~c]) => print(v);
+void m199() { print(const [~c]); }
+void m200() { const v = !true; print(v); }
+const v201 = !true;
+void g202([Object? v = !true]) => print(v);
+void m203() { print(const [!true]); }
+void m204() { const v = 1 << 3; print(v); }
+const v205 = 1 << 3;
+void g206([Object? v = 1 << 3]) => print(v);
+void m207() { print(const [1 << 3]); }
+void m208() { const v = 1 >>> 1; print(v); }
+const v209 = 1 >>> 1;
+void g210([Object? v = 1 >>> 1]) => print(v);
+void m211() { print(const [1 >>> 1]); }
+void m212() { const v = true & false; print(v); }
+const v213 = true & false;
+void g214([Object? v = true & false]) => print(v);
+void m215() { print(const [true & false]); }
+void m216() { const v = true ^ true; print(v); }
+const v217 = true ^ true;
+void g218([Object? v = true ^ true]) => print(v);
+void m219() { print(const [true ^ true]); }
+void m220() { const v = null ?? 1; print(v); }
+const v221 = null ?? 1;
+void g222([Object? v = null ?? 1]) => print(v);
+void m223() { print(const [null ?? 1]); }
+void m224() { const v = c is int; print(v); }
+const v225 = c is int;
+void g226([Object? v = c is int]) => print(v);
+void m227() { print(const [c is int]); }
+void m228() { const v = c is String; print(v); }
+const v229 = c is String;
+void g230([Object? v = c is String]) => print(v);
+void m231() { print(const [c is String]); }
+void m232() { const v = c as int; print(v); }
+const v233 = c as int;
+void g234([Object? v = c as int]) => print(v);
+void m235() { print(const [c as int]); }
+void m236() { const v = c as num; print(v); }
+const v237 = c as num;
+void g238([Object? v = c as num]) => print(v);
+void m239() { print(const [c as num]); }
+void m240() { const v = null as int?; print(v); }
+const v241 = null as int?;
+void g242([Object? v = null as int?]) => print(v);
+void m243() { print(const [null as int?]); }
+void m244() { const v = c!; print(v); }
+const v245 = c!;
+void g246([Object? v = c!]) => print(v);
+void m247() { print(const [c!]); }
+void m248() { const v = c > 3 ? 1 : 2; print(v); }
+const v249 = c > 3 ? 1 : 2;
+void g250([Object? v = c > 3 ? 1 : 2]) => print(v);
+void m251() { print(const [c > 3 ? 1 : 2]); }
+void m252() { const v = true ; print(v); }
+const v253 = true ;
+void g254([Object? v = true ]) => print(v);
+void m255() { print(const [true ]); }
+void m256() { print(const []); }
+void m257() { const v = [1, if (c > 3) 2 else 3]; print(v); }
+const v258 = [1, if (c > 3) 2 else 3];
+void m259() { print(const [[1, if (c > 3) 2 else 3]]); }
+void m260() { const v = [...list]; print(v); }
+const v261 = [...list];
+void m262() { print(const [[...list]]); }
+void m263() { const v = [...?null]; print(v); }
+const v264 = [...?null];
+void m265() { print(const [[...?null]]); }
+void m266() { const v = {'a': 1, ...{'b': 2}}; print(v); }
+const v267 = {'a': 1, ...{'b': 2}};
+void m268() { print(const [{'a': 1, ...{'b': 2}}]); }
+void m269() { const v = <int>[]; print(v); }
+const v270 = <int>[];
+void m271() { print(const [<int>[]]); }
+void m272() { const v = <int, String>{}; print(v); }
+const v273 = <int, String>{};
+void m274() { print(const [<int, String>{}]); }
+void m275() { const v = const []; print(v); }
+const v276 = const [];
+void g277([Object? v = const []]) => print(v);
+void m278() { print(const [const []]); }
+void m279() { const v = (1, x: 2); print(v); }
+const v280 = (1, x: 2);
+void g281([Object? v = (1, x: 2)]) => print(v);
+void m282() { print(const [(1, x: 2)]); }
+void m283() { const v = #a.b; print(v); }
+const v284 = #a.b;
+void g285([Object? v = #a.b]) => print(v);
+void m286() { print(const [#a.b]); }
+void m287() { const v = #+; print(v); }
+const v288 = #+;
+void g289([Object? v = #+]) => print(v);
+void m290() { print(const [#+]); }
+void m291() { const v = Duration(seconds: 1); print(v); }
+const v292 = Duration(seconds: 1);
+void m293() { print(const [Duration(seconds: 1)]); }
+void m294() { const v = Duration.zero; print(v); }
+const v295 = Duration.zero;
+void g296([Object? v = Duration.zero]) => print(v);
+void m297() { print(const [Duration.zero]); }
+void m298() { const v = Object(); print(v); }
+const v299 = Object();
+void m300() { print(const [Object()]); }
+void m301() { const v = Symbol('a'); print(v); }
+const v302 = Symbol('a');
+void m303() { print(const [Symbol('a')]); }
+void m304() { const v = String.fromEnvironment('a'); print(v); }
+const v305 = String.fromEnvironment('a');
+void m306() { print(const [String.fromEnvironment('a')]); }
+void m307() { const v = bool.hasEnvironment('a'); print(v); }
+const v308 = bool.hasEnvironment('a');
+void m309() { print(const [bool.hasEnvironment('a')]); }
+void m310() { const v = int.fromEnvironment('a', defaultValue: 3) + 1; print(v); }
+const v311 = int.fromEnvironment('a', defaultValue: 3) + 1;
+void m312() { print(const [int.fromEnvironment('a', defaultValue: 3) + 1]); }
+void m313() { const v = double.infinity; print(v); }
+const v314 = double.infinity;
+void g315([Object? v = double.infinity]) => print(v);
+void m316() { print(const [double.infinity]); }
+void m317() { const v = double.nan; print(v); }
+const v318 = double.nan;
+void g319([Object? v = double.nan]) => print(v);
+void m320() { print(const [double.nan]); }
+void m321() { const v = double.maxFinite; print(v); }
+const v322 = double.maxFinite;
+void g323([Object? v = double.maxFinite]) => print(v);
+void m324() { print(const [double.maxFinite]); }
+void m325() { const v = 9007199254740992 + 1; print(v); }
+const v326 = 9007199254740992 + 1;
+void g327([Object? v = 9007199254740992 + 1]) => print(v);
+void m328() { print(const [9007199254740992 + 1]); }
+void m329() { const v = Future.value; print(v); }
+const v330 = Future.value;
+void g331([Object? v = Future.value]) => print(v);
+void m332() { print(const [Future.value]); }
+void m333() { const v = List.filled; print(v); }
+const v334 = List.filled;
+void g335([Object? v = List.filled]) => print(v);
+void m336() { print(const [List.filled]); }
+void m337() { const v = 'a'?.length; print(v); }
+const v338 = 'a'?.length;
+void g339([Object? v = 'a'?.length]) => print(v);
+void m340() { print(const ['a'?.length]); }
+void m341() { const v = null?.length; print(v); }
+const v342 = null?.length;
+void g343([Object? v = null?.length]) => print(v);
+void m344() { print(const [null?.length]); }
+void m345() { const v = Uri.parse; print(v); }
+const v346 = Uri.parse;
+void g347([Object? v = Uri.parse]) => print(v);
+void m348() { print(const [Uri.parse]); }
+void m349() { const v = StackTrace.empty; print(v); }
+const v350 = StackTrace.empty;
+void g351([Object? v = StackTrace.empty]) => print(v);
+void m352() { print(const [StackTrace.empty]); }
+void m353() { const v = Deprecated('x'); print(v); }
+const v354 = Deprecated('x');
+void m355() { print(const [Deprecated('x')]); }
+void m356() { const v = override; print(v); }
+const v357 = override;
+void g358([Object? v = override]) => print(v);
+void m359() { print(const [override]); }
+void m360() { const v = pragma('a', K(1)); print(v); }
+const v361 = pragma('a', K(1));
+void m362() { print(const [pragma('a', K(1))]); }
+void m363() { const v = K; print(v); }
+const v364 = K;
+void g365([Object? v = K]) => print(v);
+void m366() { print(const [K]); }
+void main() {}
+=== every 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214 215 216 217 218 219 220 221 222 223 224 225 226
+import 'dart:math' as m;
+enum E { a, b }
+enum F { x(1); final int n; const F(this.n); static const all = values; }
+class K { final int v; const K(this.v); const K.named({this.v = 1}); static const s = 3; static int f() => 1; static final g = 1; int get w => v; }
+class G<T> { final T t; const G(this.t); }
+extension type const X(int i) {}
+extension X2 on int { int get twice => this * 2; static const z = 1; static int sf() => 1; }
+T id<T>(T t) => t;
+int top() => 1;
+final int fin = 1;
+const c = 5;
+const List<int> list = [1, 2];
+typedef A = K;
+void m0() { const v = E.a.index; print(v); }
+const v1 = E.a.index;
+void g2([Object? v = E.a.index]) => print(v);
+void m3() { print(const [E.a.index]); }
+void m4() { const v = E.a.name; print(v); }
+const v5 = E.a.name;
+void g6([Object? v = E.a.name]) => print(v);
+void m7() { print(const [E.a.name]); }
+void m8() { const v = E.values.length; print(v); }
+const v9 = E.values.length;
+void g10([Object? v = E.values.length]) => print(v);
+void m11() { print(const [E.values.length]); }
+void m12() { const v = F.x.n; print(v); }
+const v13 = F.x.n;
+void g14([Object? v = F.x.n]) => print(v);
+void m15() { print(const [F.x.n]); }
+void g16([Object? v = [E.a, ...E.values]]) => print(v);
+void g17([Object? v = {...E.values}]) => print(v);
+void g18([Object? v = {E.a: 1, E.b: 2}]) => print(v);
+void m19() { const v = {E.a, E.a}; print(v); }
+const v20 = {E.a, E.a};
+void g21([Object? v = {E.a, E.a}]) => print(v);
+void m22() { print(const [{E.a, E.a}]); }
+void m23() { const v = {1: 1, 1: 2}; print(v); }
+const v24 = {1: 1, 1: 2};
+void g25([Object? v = {1: 1, 1: 2}]) => print(v);
+void m26() { print(const [{1: 1, 1: 2}]); }
+void m27() { const v = {1, 1.0}; print(v); }
+const v28 = {1, 1.0};
+void g29([Object? v = {1, 1.0}]) => print(v);
+void m30() { print(const [{1, 1.0}]); }
+void m31() { const v = {1.5, 2.5}; print(v); }
+const v32 = {1.5, 2.5};
+void g33([Object? v = {1.5, 2.5}]) => print(v);
+void m34() { print(const [{1.5, 2.5}]); }
+void g35([Object? v = K(1)]) => print(v);
+void m36() { const v = new K(1); print(v); }
+const v37 = new K(1);
+void g38([Object? v = new K(1)]) => print(v);
+void m39() { print(const [new K(1)]); }
+void g40([Object? v = K.named()]) => print(v);
+void m41() { const v = K(1).v; print(v); }
+const v42 = K(1).v;
+void g43([Object? v = K(1).v]) => print(v);
+void m44() { print(const [K(1).v]); }
+void m45() { const v = K.f(); print(v); }
+const v46 = K.f();
+void g47([Object? v = K.f()]) => print(v);
+void m48() { print(const [K.f()]); }
+void m49() { const v = K.g; print(v); }
+const v50 = K.g;
+void g51([Object? v = K.g]) => print(v);
+void m52() { print(const [K.g]); }
+void g53([Object? v = A(1)]) => print(v);
+void g54([Object? v = G(1)]) => print(v);
+void g55([Object? v = G<int>(1)]) => print(v);
+void m56() { const v = G<String>('a').t; print(v); }
+const v57 = G<String>('a').t;
+void g58([Object? v = G<String>('a').t]) => print(v);
+void m59() { print(const [G<String>('a').t]); }
+void g60([Object? v = X(1)]) => print(v);
+void g61([Object? v = X(1).i]) => print(v);
+void m62() { const v = 1.twice; print(v); }
+const v63 = 1.twice;
+void g64([Object? v = 1.twice]) => print(v);
+void m65() { print(const [1.twice]); }
+void m66() { const v = top(); print(v); }
+const v67 = top();
+void g68([Object? v = top()]) => print(v);
+void m69() { print(const [top()]); }
+void m70() { const v = fin; print(v); }
+const v71 = fin;
+void g72([Object? v = fin]) => print(v);
+void m73() { print(const [fin]); }
+void m74() { const v = list.length; print(v); }
+const v75 = list.length;
+void g76([Object? v = list.length]) => print(v);
+void m77() { print(const [list.length]); }
+void m78() { const v = list[0]; print(v); }
+const v79 = list[0];
+void g80([Object? v = list[0]]) => print(v);
+void m81() { print(const [list[0]]); }
+void m82() { const v = 'a$list'; print(v); }
+const v83 = 'a$list';
+void g84([Object? v = 'a$list']) => print(v);
+void m85() { print(const ['a$list']); }
+void m86() { const v = 'a${E.a}'; print(v); }
+const v87 = 'a${E.a}';
+void g88([Object? v = 'a${E.a}']) => print(v);
+void m89() { print(const ['a${E.a}']); }
+void m90() { const v = 'a' * 2; print(v); }
+const v91 = 'a' * 2;
+void g92([Object? v = 'a' * 2]) => print(v);
+void m93() { print(const ['a' * 2]); }
+void m94() { const v = m.max(1, 2); print(v); }
+const v95 = m.max(1, 2);
+void g96([Object? v = m.max(1, 2)]) => print(v);
+void m97() { print(const [m.max(1, 2)]); }
+void g98([Object? v = identical(K(1), K(1))]) => print(v);
+void g99([Object? v = K(1) == K(1)]) => print(v);
+void m100() { const v = c ~/ 0; print(v); }
+const v101 = c ~/ 0;
+void g102([Object? v = c ~/ 0]) => print(v);
+void m103() { print(const [c ~/ 0]); }
+void m104() { const v = !c; print(v); }
+const v105 = !c;
+void g106([Object? v = !c]) => print(v);
+void m107() { print(const [!c]); }
+void m108() { const v = 1 << -1; print(v); }
+const v109 = 1 << -1;
+void g110([Object? v = 1 << -1]) => print(v);
+void m111() { print(const [1 << -1]); }
+void m112() { const v = c as String; print(v); }
+const v113 = c as String;
+void g114([Object? v = c as String]) => print(v);
+void m115() { print(const [c as String]); }
+void m116() { const v = c > 9 ? 1 : 1 ~/ 0; print(v); }
+const v117 = c > 9 ? 1 : 1 ~/ 0;
+void g118([Object? v = c > 9 ? 1 : 1 ~/ 0]) => print(v);
+void m119() { print(const [c > 9 ? 1 : 1 ~/ 0]); }
+void m120() { const v = ; print(v); }
+const v121 = ;
+void g122([Object? v = ]) => print(v);
+void m123() { const v =  (1 ~/ 0 == 0); print(v); }
+const v124 =  (1 ~/ 0 == 0);
+void g125([Object? v =  (1 ~/ 0 == 0)]) => print(v);
+void m126() { print(const [ (1 ~/ 0 == 0)]); }
+void m127() { const v = false && top() == 1; print(v); }
+const v128 = false && top() == 1;
+void g129([Object? v = false && top() == 1]) => print(v);
+void m130() { print(const [false && top() == 1]); }
+void m131() { const v = true ? 1 : top(); print(v); }
+const v132 = true ? 1 : top();
+void g133([Object? v = true ? 1 : top()]) => print(v);
+void m134() { print(const [true ? 1 : top()]); }
+void g135([Object? v = [1, if (c > 3) 2 else 3]]) => print(v);
+void m136() { const v = [if (c > 9) top()]; print(v); }
+const v137 = [if (c > 9) top()];
+void g138([Object? v = [if (c > 9) top()]]) => print(v);
+void m139() { print(const [[if (c > 9) top()]]); }
+void m140() { const v = [for (var i in list) i]; print(v); }
+const v141 = [for (var i in list) i];
+void g142([Object? v = [for (var i in list) i]]) => print(v);
+void m143() { print(const [[for (var i in list) i]]); }
+void g144([Object? v = [...list]]) => print(v);
+void g145([Object? v = [...?null]]) => print(v);
+void g146([Object? v = {'a': 1, ...{'b': 2}}]) => print(v);
+void g147([Object? v = <int>[]]) => print(v);
+void m148() { const v = <String>['a', 1]; print(v); }
+const v149 = <String>['a', 1];
+void g150([Object? v = <String>['a', 1]]) => print(v);
+void m151() { print(const [<String>['a', 1]]); }
+void g152([Object? v = <int, String>{}]) => print(v);
+void m153() { const v = (1, x: 2).x; print(v); }
+const v154 = (1, x: 2).x;
+void g155([Object? v = (1, x: 2).x]) => print(v);
+void m156() { print(const [(1, x: 2).x]); }
+void m157() { const v = (1, 2).$1; print(v); }
+const v158 = (1, 2).$1;
+void g159([Object? v = (1, 2).$1]) => print(v);
+void m160() { print(const [(1, 2).$1]); }
+void m161() { const v = (1, top()); print(v); }
+const v162 = (1, top());
+void g163([Object? v = (1, top())]) => print(v);
+void m164() { print(const [(1, top())]); }
+void m165() { const v = () => 1; print(v); }
+const v166 = () => 1;
+void g167([Object? v = () => 1]) => print(v);
+void m168() { print(const [() => 1]); }
+void g169([Object? v = Duration(seconds: 1)]) => print(v);
+void m170() { const v = DateTime(1); print(v); }
+const v171 = DateTime(1);
+void g172([Object? v = DateTime(1)]) => print(v);
+void m173() { print(const [DateTime(1)]); }
+void g174([Object? v = Object()]) => print(v);
+void g175([Object? v = Symbol('a')]) => print(v);
+void g176([Object? v = String.fromEnvironment('a')]) => print(v);
+void g177([Object? v = bool.hasEnvironment('a')]) => print(v);
+void g178([Object? v = int.fromEnvironment('a', defaultValue: 3) + 1]) => print(v);
+void m179() { const v = 0x7fffffffffffffff; print(v); }
+const v180 = 0x7fffffffffffffff;
+void g181([Object? v = 0x7fffffffffffffff]) => print(v);
+void m182() { print(const [0x7fffffffffffffff]); }
+void m183() { const v = 9007199254740993; print(v); }
+const v184 = 9007199254740993;
+void g185([Object? v = 9007199254740993]) => print(v);
+void m186() { print(const [9007199254740993]); }
+void m187() { const v = 1.0.toInt(); print(v); }
+const v188 = 1.0.toInt();
+void g189([Object? v = 1.0.toInt()]) => print(v);
+void m190() { print(const [1.0.toInt()]); }
+void m191() { const v = switch (c) { _ => 1 }; print(v); }
+const v192 = switch (c) { _ => 1 };
+void g193([Object? v = switch (c) { _ => 1 }]) => print(v);
+void m194() { print(const [switch (c) { _ => 1 }]); }
+void m195() { const v = throw 1; print(v); }
+const v196 = throw 1;
+void g197([Object? v = throw 1]) => print(v);
+void m198() { print(const [throw 1]); }
+void m199() { const v = <T>(T t) => t; print(v); }
+const v200 = <T>(T t) => t;
+void g201([Object? v = <T>(T t) => t]) => print(v);
+void m202() { print(const [<T>(T t) => t]); }
+void m203() { const v = c..toString(); print(v); }
+const v204 = c..toString();
+void g205([Object? v = c..toString()]) => print(v);
+void m206() { print(const [c..toString()]); }
+void m207() { const v = c?.isEven; print(v); }
+const v208 = c?.isEven;
+void g209([Object? v = c?.isEven]) => print(v);
+void m210() { print(const [c?.isEven]); }
+void g211([Object? v = Deprecated('x')]) => print(v);
+void g212([Object? v = pragma('a', K(1))]) => print(v);
+void main() {}
+=== accepted
+extension type const X(int i) { int get self => i; int m() => i; static const s = X(1); static int sf() => 1; }
+extension type const Y._(String s) { const Y(this.s); const Y.two(String a) : s = a; Y.late_(this.s); factory Y.f() => Y('a'); }
+extension type const G<T>(T t) {}
+extension type const H(X x) implements X {}
+extension type const N(int? n) {}
+extension type P(int p) {}
+extension E on int { int get twice => 2; }
+class Z { final int? z; const Z(this.z); }
+const int? nul = null;
+const int? some = 3;
+const String? ns = null;
+const String? ss = 'abc';
+const x = X(4);
+const z = Z(1);
+typedef TX = X;
+typedef TG<T> = G<T>;
+typedef TI = G<int>;
+void m0() { const v = some!; print(v); }
+const v1 = some!;
+void g2([Object? v = some!]) => print(v);
+void m3() { print(const [some!]); }
+void m4() { const v = (some!) + 1; print(v); }
+const v5 = (some!) + 1;
+void g6([Object? v = (some!) + 1]) => print(v);
+void m7() { print(const [(some!) + 1]); }
+void m8() { const v = (nul ?? 2)!; print(v); }
+const v9 = (nul ?? 2)!;
+void g10([Object? v = (nul ?? 2)!]) => print(v);
+void m11() { print(const [(nul ?? 2)!]); }
+void m12() { const v = 'a'!; print(v); }
+const v13 = 'a'!;
+void g14([Object? v = 'a'!]) => print(v);
+void m15() { print(const ['a'!]); }
+void m16() { const v = x!; print(v); }
+const v17 = x!;
+void g18([Object? v = x!]) => print(v);
+void m19() { print(const [x!]); }
+void m20() { const v = ss!.length; print(v); }
+const v21 = ss!.length;
+void g22([Object? v = ss!.length]) => print(v);
+void m23() { print(const [ss!.length]); }
+void m24() { const v = z!; print(v); }
+const v25 = z!;
+void g26([Object? v = z!]) => print(v);
+void m27() { print(const [z!]); }
+void m28() { const v = ns?.length; print(v); }
+const v29 = ns?.length;
+void g30([Object? v = ns?.length]) => print(v);
+void m31() { print(const [ns?.length]); }
+void m32() { const v = ss?.length; print(v); }
+const v33 = ss?.length;
+void g34([Object? v = ss?.length]) => print(v);
+void m35() { print(const [ss?.length]); }
+void m36() { const v = null?.foo; print(v); }
+const v37 = null?.foo;
+void g38([Object? v = null?.foo]) => print(v);
+void m39() { print(const [null?.foo]); }
+void m40() { const v = null?.hashCode; print(v); }
+const v41 = null?.hashCode;
+void g42([Object? v = null?.hashCode]) => print(v);
+void m43() { print(const [null?.hashCode]); }
+void m44() { const v = (null)?.length; print(v); }
+const v45 = (null)?.length;
+void g46([Object? v = (null)?.length]) => print(v);
+void m47() { print(const [(null)?.length]); }
+void m48() { const v = ns?.length ?? 1; print(v); }
+const v49 = ns?.length ?? 1;
+void g50([Object? v = ns?.length ?? 1]) => print(v);
+void m51() { print(const [ns?.length ?? 1]); }
+void m52() { const v = null?.runtimeType; print(v); }
+const v53 = null?.runtimeType;
+void g54([Object? v = null?.runtimeType]) => print(v);
+void m55() { print(const [null?.runtimeType]); }
+void m56() { const v = null == ns?.length; print(v); }
+const v57 = null == ns?.length;
+void g58([Object? v = null == ns?.length]) => print(v);
+void m59() { print(const [null == ns?.length]); }
+void m60() { const v = X(1).i + 1; print(v); }
+const v61 = X(1).i + 1;
+void m62() { print(const [X(1).i + 1]); }
+void m63() { const v = H(x).x; print(v); }
+const v64 = H(x).x;
+void m65() { print(const [H(x).x]); }
+void m66() { const v = H(x).i; print(v); }
+const v67 = H(x).i;
+void m68() { print(const [H(x).i]); }
+void m69() { const v = G(1).t; print(v); }
+const v70 = G(1).t;
+void m71() { print(const [G(1).t]); }
+void m72() { const v = G<String>('a').t.length; print(v); }
+const v73 = G<String>('a').t.length;
+void m74() { print(const [G<String>('a').t.length]); }
+void m75() { const v = Y('a').s; print(v); }
+const v76 = Y('a').s;
+void m77() { print(const [Y('a').s]); }
+void m78() { const v = Y.two('b').s; print(v); }
+const v79 = Y.two('b').s;
+void m80() { print(const [Y.two('b').s]); }
+void m81() { const v = N(null).n; print(v); }
+const v82 = N(null).n;
+void m83() { print(const [N(null).n]); }
+void m84() { const v = x as int; print(v); }
+const v85 = x as int;
+void g86([Object? v = x as int]) => print(v);
+void m87() { print(const [x as int]); }
+void m88() { const v = x is X; print(v); }
+const v89 = x is X;
+void g90([Object? v = x is X]) => print(v);
+void m91() { print(const [x is X]); }
+void m92() { const v = x == 4; print(v); }
+const v93 = x == 4;
+void g94([Object? v = x == 4]) => print(v);
+void m95() { print(const [x == 4]); }
+void m96() { const v = X.new; print(v); }
+const v97 = X.new;
+void g98([Object? v = X.new]) => print(v);
+void m99() { print(const [X.new]); }
+void m100() { const v = Y.new; print(v); }
+const v101 = Y.new;
+void g102([Object? v = Y.new]) => print(v);
+void m103() { print(const [Y.new]); }
+void m104() { const v = Y.two; print(v); }
+const v105 = Y.two;
+void g106([Object? v = Y.two]) => print(v);
+void m107() { print(const [Y.two]); }
+void m108() { const v = Y.late_; print(v); }
+const v109 = Y.late_;
+void g110([Object? v = Y.late_]) => print(v);
+void m111() { print(const [Y.late_]); }
+void m112() { const v = Y._; print(v); }
+const v113 = Y._;
+void g114([Object? v = Y._]) => print(v);
+void m115() { print(const [Y._]); }
+void m116() { const v = Y.f; print(v); }
+const v117 = Y.f;
+void g118([Object? v = Y.f]) => print(v);
+void m119() { print(const [Y.f]); }
+void m120() { const v = G.new; print(v); }
+const v121 = G.new;
+void g122([Object? v = G.new]) => print(v);
+void m123() { print(const [G.new]); }
+void m124() { const v = G<int>.new; print(v); }
+const v125 = G<int>.new;
+void g126([Object? v = G<int>.new]) => print(v);
+void m127() { print(const [G<int>.new]); }
+void m128() { const v = H.new; print(v); }
+const v129 = H.new;
+void g130([Object? v = H.new]) => print(v);
+void m131() { print(const [H.new]); }
+void m132() { const v = P.new; print(v); }
+const v133 = P.new;
+void g134([Object? v = P.new]) => print(v);
+void m135() { print(const [P.new]); }
+void m136() { const v = TX.new; print(v); }
+const v137 = TX.new;
+void g138([Object? v = TX.new]) => print(v);
+void m139() { print(const [TX.new]); }
+void m140() { const v = X.sf; print(v); }
+const v141 = X.sf;
+void g142([Object? v = X.sf]) => print(v);
+void m143() { print(const [X.sf]); }
+void m144() { const v = X; print(v); }
+const v145 = X;
+void g146([Object? v = X]) => print(v);
+void m147() { print(const [X]); }
+void m148() { const v = G<int>; print(v); }
+const v149 = G<int>;
+void g150([Object? v = G<int>]) => print(v);
+void m151() { print(const [G<int>]); }
+void m152() { const v = identical(X.new, X.new); print(v); }
+const v153 = identical(X.new, X.new);
+void g154([Object? v = identical(X.new, X.new)]) => print(v);
+void m155() { print(const [identical(X.new, X.new)]); }
+void m156() { const v = X.new == X.new; print(v); }
+const v157 = X.new == X.new;
+void g158([Object? v = X.new == X.new]) => print(v);
+void m159() { print(const [X.new == X.new]); }
+void m160() { const v = TX(1); print(v); }
+const v161 = TX(1);
+void m162() { print(const [TX(1)]); }
+void m163() { const v = TX(1).i; print(v); }
+const v164 = TX(1).i;
+void m165() { print(const [TX(1).i]); }
+void m166() { const v = const X(1).i; print(v); }
+const v167 = const X(1).i;
+void g168([Object? v = const X(1).i]) => print(v);
+void m169() { print(const [const X(1).i]); }
+void m170() { const v = X(1)?.i; print(v); }
+const v171 = X(1)?.i;
+void m172() { print(const [X(1)?.i]); }
+void m173() { const v = X(1)!.i; print(v); }
+const v174 = X(1)!.i;
+void m175() { print(const [X(1)!.i]); }
+void m176() { const v = X(1).i!; print(v); }
+const v177 = X(1).i!;
+void m178() { print(const [X(1).i!]); }
+void m179() { const v = H(X(1)).i; print(v); }
+const v180 = H(X(1)).i;
+void m181() { print(const [H(X(1)).i]); }
+void m182() { const v = H(X(1)).x; print(v); }
+const v183 = H(X(1)).x;
+void m184() { print(const [H(X(1)).x]); }
+void m185() { const v = Y.two('a').s.length; print(v); }
+const v186 = Y.two('a').s.length;
+void m187() { print(const [Y.two('a').s.length]); }
+void m188() { const v = TG(1); print(v); }
+const v189 = TG(1);
+void m190() { print(const [TG(1)]); }
+void m191() { const v = TG(1).t; print(v); }
+const v192 = TG(1).t;
+void m193() { print(const [TG(1).t]); }
+void m194() { const v = TG<int>(1); print(v); }
+const v195 = TG<int>(1);
+void m196() { print(const [TG<int>(1)]); }
+void m197() { const v = TG.new; print(v); }
+const v198 = TG.new;
+void g199([Object? v = TG.new]) => print(v);
+void m200() { print(const [TG.new]); }
+void m201() { const v = TI(1).t; print(v); }
+const v202 = TI(1).t;
+void m203() { print(const [TI(1).t]); }
+void m204() { const v = TI.new; print(v); }
+const v205 = TI.new;
+void g206([Object? v = TI.new]) => print(v);
+void m207() { print(const [TI.new]); }
+void m208() { const v = TX.s; print(v); }
+const v209 = TX.s;
+void g210([Object? v = TX.s]) => print(v);
+void m211() { print(const [TX.s]); }
+void m212() { const v = x!.i; print(v); }
+const v213 = x!.i;
+void g214([Object? v = x!.i]) => print(v);
+void m215() { print(const [x!.i]); }
+void m216() { const v = X(1)!?.i; print(v); }
+const v217 = X(1)!?.i;
+void m218() { print(const [X(1)!?.i]); }
+void m219() { const v = H(x)!.x; print(v); }
+const v220 = H(x)!.x;
+void m221() { print(const [H(x)!.x]); }
+void m222() { const v = X.new == Y.two; print(v); }
+const v223 = X.new == Y.two;
+void g224([Object? v = X.new == Y.two]) => print(v);
+void m225() { print(const [X.new == Y.two]); }
+void m226() { const v = G<int>.new == G<int>.new; print(v); }
+const v227 = G<int>.new == G<int>.new;
+void g228([Object? v = G<int>.new == G<int>.new]) => print(v);
+void m229() { print(const [G<int>.new == G<int>.new]); }
+void m230() { const v = G<int>.new == G<String>.new; print(v); }
+const v231 = G<int>.new == G<String>.new;
+void g232([Object? v = G<int>.new == G<String>.new]) => print(v);
+void m233() { print(const [G<int>.new == G<String>.new]); }
+void m234() { const v = TX.new == X.new; print(v); }
+const v235 = TX.new == X.new;
+void g236([Object? v = TX.new == X.new]) => print(v);
+void m237() { print(const [TX.new == X.new]); }
+void m238() { const v = X.new == 1; print(v); }
+const v239 = X.new == 1;
+void g240([Object? v = X.new == 1]) => print(v);
+void m241() { print(const [X.new == 1]); }
+void m242() { const v = {X.new, Y._}; print(v); }
+const v243 = {X.new, Y._};
+void m244() { print(const [{X.new, Y._}]); }
+void main() {}
+=== every 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126 127 128 129 130 131 132 133 134 135 136 137 138 139 140 141 142 143 144 145 146 147 148 149 150 151 152 153 154 155 156 157 158 159 160 161 162 163 164 165 166 167 168 169 170 171 172 173 174 175 176 177 178 179 180 181 182 183 184 185 186 187 188 189 190 191 192 193 194 195 196 197 198 199 200 201 202 203 204 205 206 207 208 209 210 211 212 213 214
+extension type const X(int i) { int get self => i; int m() => i; static const s = X(1); static int sf() => 1; }
+extension type const Y._(String s) { const Y(this.s); const Y.two(String a) : s = a; Y.late_(this.s); factory Y.f() => Y('a'); }
+extension type const G<T>(T t) {}
+extension type const H(X x) implements X {}
+extension type const N(int? n) {}
+extension type P(int p) {}
+extension E on int { int get twice => 2; }
+class Z { final int? z; const Z(this.z); }
+const int? nul = null;
+const int? some = 3;
+const String? ns = null;
+const String? ss = 'abc';
+const x = X(4);
+const z = Z(1);
+typedef TX = X;
+typedef TG<T> = G<T>;
+typedef TI = G<int>;
+void m0() { const v = null!; print(v); }
+const v1 = null!;
+void g2([Object? v = null!]) => print(v);
+void m3() { print(const [null!]); }
+void m4() { const v = nul!; print(v); }
+const v5 = nul!;
+void g6([Object? v = nul!]) => print(v);
+void m7() { print(const [nul!]); }
+void m8() { const v = ns!.length; print(v); }
+const v9 = ns!.length;
+void g10([Object? v = ns!.length]) => print(v);
+void m11() { print(const [ns!.length]); }
+void m12() { const v = nul?.isEven; print(v); }
+const v13 = nul?.isEven;
+void g14([Object? v = nul?.isEven]) => print(v);
+void m15() { print(const [nul?.isEven]); }
+void m16() { const v = some?.isEven; print(v); }
+const v17 = some?.isEven;
+void g18([Object? v = some?.isEven]) => print(v);
+void m19() { print(const [some?.isEven]); }
+void m20() { const v = null?.toString(); print(v); }
+const v21 = null?.toString();
+void g22([Object? v = null?.toString()]) => print(v);
+void m23() { print(const [null?.toString()]); }
+void m24() { const v = nul?.toString(); print(v); }
+const v25 = nul?.toString();
+void g26([Object? v = nul?.toString()]) => print(v);
+void m27() { print(const [nul?.toString()]); }
+void m28() { const v = z?.z; print(v); }
+const v29 = z?.z;
+void g30([Object? v = z?.z]) => print(v);
+void m31() { print(const [z?.z]); }
+void m32() { const v = nul?.twice; print(v); }
+const v33 = nul?.twice;
+void g34([Object? v = nul?.twice]) => print(v);
+void m35() { print(const [nul?.twice]); }
+void m36() { const v = ns?.length.isEven; print(v); }
+const v37 = ns?.length.isEven;
+void g38([Object? v = ns?.length.isEven]) => print(v);
+void m39() { print(const [ns?.length.isEven]); }
+void m40() { const v = x.i; print(v); }
+const v41 = x.i;
+void g42([Object? v = x.i]) => print(v);
+void m43() { print(const [x.i]); }
+void g44([Object? v = X(1).i + 1]) => print(v);
+void m45() { const v = (x).i; print(v); }
+const v46 = (x).i;
+void g47([Object? v = (x).i]) => print(v);
+void m48() { print(const [(x).i]); }
+void m49() { const v = X.s.i; print(v); }
+const v50 = X.s.i;
+void g51([Object? v = X.s.i]) => print(v);
+void m52() { print(const [X.s.i]); }
+void m53() { const v = x.self; print(v); }
+const v54 = x.self;
+void g55([Object? v = x.self]) => print(v);
+void m56() { print(const [x.self]); }
+void m57() { const v = x.m(); print(v); }
+const v58 = x.m();
+void g59([Object? v = x.m()]) => print(v);
+void m60() { print(const [x.m()]); }
+void m61() { const v = X(1).m; print(v); }
+const v62 = X(1).m;
+void g63([Object? v = X(1).m]) => print(v);
+void m64() { print(const [X(1).m]); }
+void g65([Object? v = H(x).x]) => print(v);
+void m66() { const v = H(x).x.i; print(v); }
+const v67 = H(x).x.i;
+void g68([Object? v = H(x).x.i]) => print(v);
+void m69() { print(const [H(x).x.i]); }
+void g70([Object? v = H(x).i]) => print(v);
+void g71([Object? v = G(1).t]) => print(v);
+void g72([Object? v = G<String>('a').t.length]) => print(v);
+void g73([Object? v = Y('a').s]) => print(v);
+void g74([Object? v = Y.two('b').s]) => print(v);
+void g75([Object? v = N(null).n]) => print(v);
+void m76() { const v = N(null).n?.isEven; print(v); }
+const v77 = N(null).n?.isEven;
+void g78([Object? v = N(null).n?.isEven]) => print(v);
+void m79() { print(const [N(null).n?.isEven]); }
+void m80() { const v = P(1); print(v); }
+const v81 = P(1);
+void g82([Object? v = P(1)]) => print(v);
+void m83() { print(const [P(1)]); }
+void m84() { const v = P(1).p; print(v); }
+const v85 = P(1).p;
+void g86([Object? v = P(1).p]) => print(v);
+void m87() { print(const [P(1).p]); }
+void m88() { const v = x?.i; print(v); }
+const v89 = x?.i;
+void g90([Object? v = x?.i]) => print(v);
+void m91() { print(const [x?.i]); }
+void m92() { const v = x.i == 4; print(v); }
+const v93 = x.i == 4;
+void g94([Object? v = x.i == 4]) => print(v);
+void m95() { print(const [x.i == 4]); }
+void m96() { const v = -x.i; print(v); }
+const v97 = -x.i;
+void g98([Object? v = -x.i]) => print(v);
+void m99() { print(const [-x.i]); }
+void m100() { const v = [x.i]; print(v); }
+const v101 = [x.i];
+void g102([Object? v = [x.i]]) => print(v);
+void m103() { print(const [[x.i]]); }
+void m104() { const v = '${x.i}'; print(v); }
+const v105 = '${x.i}';
+void g106([Object? v = '${x.i}']) => print(v);
+void m107() { print(const ['${x.i}']); }
+void m108() { const v = {x: 1, 4: 2}; print(v); }
+const v109 = {x: 1, 4: 2};
+void g110([Object? v = {x: 1, 4: 2}]) => print(v);
+void m111() { print(const [{x: 1, 4: 2}]); }
+void m112() { const v = X.nope; print(v); }
+const v113 = X.nope;
+void g114([Object? v = X.nope]) => print(v);
+void m115() { print(const [X.nope]); }
+void g116([Object? v = TX(1)]) => print(v);
+void g117([Object? v = TX(1).i]) => print(v);
+void m118() { const v = (X(1)).i; print(v); }
+const v119 = (X(1)).i;
+void g120([Object? v = (X(1)).i]) => print(v);
+void m121() { print(const [(X(1)).i]); }
+void g122([Object? v = X(1)?.i]) => print(v);
+void g123([Object? v = X(1)!.i]) => print(v);
+void m124() { const v = (null)?.foo; print(v); }
+const v125 = (null)?.foo;
+void m126() { print(const [(null)?.foo]); }
+void m127() { const v = ((null))?.foo; print(v); }
+const v128 = ((null))?.foo;
+void m129() { print(const [((null))?.foo]); }
+void m130() { const v = X(1).i.isEven; print(v); }
+const v131 = X(1).i.isEven;
+void g132([Object? v = X(1).i.isEven]) => print(v);
+void m133() { print(const [X(1).i.isEven]); }
+void g134([Object? v = X(1).i!]) => print(v);
+void g135([Object? v = H(X(1)).i]) => print(v);
+void g136([Object? v = H(X(1)).x]) => print(v);
+void g137([Object? v = Y.two('a').s.length]) => print(v);
+void m138() { const v = (true ? X(1) : x).i; print(v); }
+const v139 = (true ? X(1) : x).i;
+void g140([Object? v = (true ? X(1) : x).i]) => print(v);
+void m141() { print(const [(true ? X(1) : x).i]); }
+void m142() { const v = (x as X).i; print(v); }
+const v143 = (x as X).i;
+void g144([Object? v = (x as X).i]) => print(v);
+void m145() { print(const [(x as X).i]); }
+void m146() { const v = Y.f().s; print(v); }
+const v147 = Y.f().s;
+void g148([Object? v = Y.f().s]) => print(v);
+void m149() { print(const [Y.f().s]); }
+void m150() { const v = Z(1).z; print(v); }
+const v151 = Z(1).z;
+void g152([Object? v = Z(1).z]) => print(v);
+void m153() { print(const [Z(1).z]); }
+void m154() { const v = Z(nul).z; print(v); }
+const v155 = Z(nul).z;
+void g156([Object? v = Z(nul).z]) => print(v);
+void m157() { print(const [Z(nul).z]); }
+void g158([Object? v = TG(1)]) => print(v);
+void g159([Object? v = TG(1).t]) => print(v);
+void g160([Object? v = TG<int>(1)]) => print(v);
+void g161([Object? v = TI(1).t]) => print(v);
+void m162() { const v = new X(1).i; print(v); }
+const v163 = new X(1).i;
+void g164([Object? v = new X(1).i]) => print(v);
+void m165() { print(const [new X(1).i]); }
+void m166() { const v = nul?.foo; print(v); }
+const v167 = nul?.foo;
+void g168([Object? v = nul?.foo]) => print(v);
+void m169() { print(const [nul?.foo]); }
+void m170() { const v = null?.length.foo; print(v); }
+const v171 = null?.length.foo;
+void g172([Object? v = null?.length.foo]) => print(v);
+void m173() { print(const [null?.length.foo]); }
+void m174() { const v = null?.foo.bar; print(v); }
+const v175 = null?.foo.bar;
+void g176([Object? v = null?.foo.bar]) => print(v);
+void m177() { print(const [null?.foo.bar]); }
+void m178() { const v = (x!).i; print(v); }
+const v179 = (x!).i;
+void g180([Object? v = (x!).i]) => print(v);
+void m181() { print(const [(x!).i]); }
+void m182() { const v = (X(1)!).i; print(v); }
+const v183 = (X(1)!).i;
+void g184([Object? v = (X(1)!).i]) => print(v);
+void m185() { print(const [(X(1)!).i]); }
+void m186() { const v = some!.foo; print(v); }
+const v187 = some!.foo;
+void g188([Object? v = some!.foo]) => print(v);
+void m189() { print(const [some!.foo]); }
+void g190([Object? v = X(1)!?.i]) => print(v);
+void g191([Object? v = H(x)!.x]) => print(v);
+void m192() { const v = {X.new, X.new}; print(v); }
+const v193 = {X.new, X.new};
+void g194([Object? v = {X.new, X.new}]) => print(v);
+void m195() { print(const [{X.new, X.new}]); }
+void g196([Object? v = {X.new, Y._}]) => print(v);
+void main() {}
+=== refused 1
+import 'dart:_foreign_helper' show JS;
+void main() {}
+=== refused 2
+import 'dart:core';
+import 'dart:_internal';
+void main() {}
+=== refused 1
+export 'dart:_js_helper';
+void main() {}
+=== accepted
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+import 'dart:js_util';
+void main() {}

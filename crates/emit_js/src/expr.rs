@@ -520,6 +520,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.common_ty_in_scope(id)
     }
 
+    /// Type `e`, of type `ty`, has as a receiver: that of a type variable
+    /// promoted to an intersection (`i` in `if (i is Hook) i.run()`, with `i` of
+    /// type `D`) is the promoted type, whose members are the ones accessed. The
+    /// emitter types the read as the variable itself, whose bound (`Object?`)
+    /// has none of them.
+    fn receiver_ty(&self, e: ExprId, ty: Ty) -> Ty {
+        if !matches!(ty, Ty::Param { .. }) {
+            return ty;
+        }
+        match self.promoted_bound(e) {
+            Some(bound) if !bound.is_dynamic() => bound,
+            _ => ty,
+        }
+    }
+
     /// `S` when the common inference typed `e` as the intersection `X & S`
     /// (a promoted type variable) and `S` can be reified here.
     fn promoted_bound(&self, e: ExprId) -> Option<Ty> {
@@ -1508,7 +1523,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.uncoerced.insert(*target);
                 let (tjs, tty) = self.emit_expr(*target, expected);
                 let t = self.temp();
-                self.cascade.push((t.clone(), tty.clone()));
+                let recv_ty = self.receiver_ty(*target, tty.clone());
+                self.cascade.push((t.clone(), recv_ty));
                 let mut parts = Vec::new();
                 for s in sections.iter() {
                     let (sjs, _) = self.emit_expr(*s, None);
@@ -4326,11 +4342,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             } => {
                 // As in `emit_expr`: a promoted field read has the promoted type.
                 let (js, ty, guards) = self.emit_selector(target, None);
-                (js, self.refine_by_common(target, ty), guards)
+                let ty = self.refine_by_common(target, ty);
+                (js, self.receiver_ty(target, ty), guards)
             }
             _ => {
                 let (js, ty) = self.emit_expr(target, None);
-                (js, ty, vec![])
+                (js, self.receiver_ty(target, ty), vec![])
             }
         }
     }
@@ -4495,7 +4512,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Tearoff of the constructor `C<args>.name` as a closure.
     pub fn ctor_tearoff(&mut self, c: ClassId, targs: Vec<Ty>, name: &str) -> Option<(Js, Ty)> {
-        if crate::extension_type::is_erased_extension_type(self.ctx, c) {
+        if crate::extension_type::has_support_constructor(
+            self.ctx,
+            c,
+            if name == "new" { "" } else { name },
+        ) {
             return self.ext_type_ctor_tearoff(c, targs, name);
         }
         let class = self.ctx.program.class(c);
@@ -4580,8 +4601,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         targs: Vec<Ty>,
     ) -> Option<(Js, Ty)> {
         let data = self.ctx.outline.typedefs[td.0 as usize].clone();
-        let Ty::Iface { class: c, args, .. } = self.ctx.ty_of(data.target_type) else {
-            return None;
+        let (c, args) = match self.ctx.table.get(data.target_type) {
+            // Its representation has none of its constructors.
+            dartforge_types::table::Type::ExtensionType { decl, args, .. } => {
+                (*decl, args.iter().map(|a| self.ctx.ty_of(*a)).collect())
+            }
+            _ => match self.ctx.ty_of(data.target_type) {
+                Ty::Iface { class, args, .. } => (class, args),
+                _ => return None,
+            },
         };
         let alias_params: Vec<crate::ty::TyParam> = data
             .type_params
@@ -4804,14 +4832,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         // Constructor as a tearoff: `C.new`/`C.named` (in an extension type,
         // the primary one too, which is not an element).
-        if crate::extension_type::is_erased_extension_type(self.ctx, c) {
-            if !crate::extension_type::has_constructor(
-                self.ctx,
-                c,
-                if name == "new" { "" } else { name },
-            ) {
-                return None;
-            }
+        if crate::extension_type::has_support_constructor(
+            self.ctx,
+            c,
+            if name == "new" { "" } else { name },
+        ) {
             let targs: Vec<Ty> = self.ctx.class_params[c.0 as usize]
                 .iter()
                 .map(|_| Ty::Dynamic)
@@ -5023,6 +5048,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             UnaryOp::Neg => {
                 let (v, vty) = self.emit_expr(operand, None);
+                let vty = self.receiver_ty(operand, vty);
                 if self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
                     return (
@@ -5062,6 +5088,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             UnaryOp::BitNot => {
                 let (v, vty) = self.emit_expr(operand, None);
+                let vty = self.receiver_ty(operand, vty);
                 if self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
                     return (
@@ -5730,6 +5757,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return (Js::prim(call), ret);
         }
         let (l, lt) = self.emit_expr(left, None);
+        let lt = self.receiver_ty(left, lt);
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             if let (ExprKind::Identifier(n), ExprKind::Null) =
                 (&self.expr(left).kind, &self.expr(right).kind)
@@ -5875,6 +5903,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
                 let rty = self.type_of(*recv);
+                let rty = self.receiver_ty(*recv, rty);
                 if let Some(m) = self.access_member(Some(target), &rty.non_null(), &n, true) {
                     return Some(self.ctx.member_ty(&m));
                 }
@@ -5883,6 +5912,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::Index { target: recv, .. } => {
                 let rty = self.type_of(*recv);
+                let rty = self.receiver_ty(*recv, rty);
                 match self.ctx.lookup_member(&rty.non_null(), "[]=", false) {
                     Some(m) => match self.ctx.member_ty(&m) {
                         Ty::Fn { pos, .. } => pos.get(1).cloned(),
@@ -6748,6 +6778,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (read, read_ty, write): (Js, Ty, AssignmentWriter<'m, 'a>) = match &t.kind {
             ExprKind::Identifier(_) | ExprKind::Parenthesized(_) => {
                 let (r, rt) = self.emit_expr(target, None);
+                let rt = self.receiver_ty(target, rt);
                 let tgt = target;
                 (
                     r,
@@ -7154,9 +7185,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
-        let mut t = self.resolve_type(ty);
         let is_const =
             keyword == Some(ast::CreationKeyword::Const) || (keyword.is_none() && self.in_const);
+        if let Some((class, args, explicit, name)) = self.named_creation(ty, constructor) {
+            let saved = self.in_const;
+            self.in_const |= is_const;
+            let r = self
+                .emit_constructor_call(class, args, explicit, &name, arguments, expected, is_const);
+            self.in_const = saved;
+            return r;
+        }
+        let mut t = self.resolve_type(ty);
         let mut ctor_name = constructor
             .map(|n| self.name(n.sym).to_string())
             .unwrap_or_default();
@@ -7196,6 +7235,43 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         );
         self.in_const = saved;
         r
+    }
+
+    /// The class, type arguments (`bool`: fixed) and constructor of a creation
+    /// with a keyword whose written type does not tell them: of an extension
+    /// type, which as a type is its representation, and `new A.name()` of an
+    /// alias `A`, which the parser may read as a prefixed type.
+    fn named_creation(
+        &self,
+        ty: ast::TypeId,
+        constructor: Option<&ast::Name>,
+    ) -> Option<(ClassId, Vec<Ty>, bool, String)> {
+        let ast::TypeKind::Named { name: parts, args } = &self.ast().ty(ty).kind else {
+            return None;
+        };
+        let written: Vec<Ty> = args.iter().map(|a| self.resolve_type(*a)).collect();
+        let program = self.ctx.program;
+        let named = constructor.map_or("", |n| self.name(n.sym));
+        let of_unit = |n: &ast::Name| program.lookup_in_unit(self.unit, n.sym);
+        let (binding, name, prefixed) = match &parts[..] {
+            [n] => (of_unit(n), named, false),
+            [p, n] => match program.lookup_prefixed_in_unit(self.unit, p.sym, n.sym) {
+                Some(b) => (Some(b), named, false),
+                None if constructor.is_none() => (of_unit(p), self.name(n.sym), true),
+                None => return None,
+            },
+            _ => return None,
+        };
+        let name = if name == "new" { "" } else { name };
+        let (class, args, explicit) = match binding?.getter? {
+            Element::Class(c) => (c, written, !args.is_empty()),
+            Element::Typedef(td) if prefixed => self.alias_creation(td)?,
+            Element::Typedef(td) => self.alias_extension_type(td, &written)?,
+            _ => return None,
+        };
+        let by_alias = prefixed && !matches!(binding?.getter?, Element::Class(_));
+        (by_alias || crate::extension_type::has_support_constructor(self.ctx, class, name))
+            .then(|| (class, args, explicit, name.to_string()))
     }
 
     fn explicit_type_args(&self, t: ast::TypeId) -> Vec<ast::TypeId> {
@@ -7331,7 +7407,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
-        if crate::extension_type::is_erased_extension_type(self.ctx, class) {
+        if crate::extension_type::has_support_constructor(self.ctx, class, ctor_name) {
             let _ = is_const;
             return self.ext_type_construct(
                 class,
@@ -7710,12 +7786,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         self.m.note_class(class);
         let _ = cls;
-        // Non-`external` generative constructor of an interop extension type:
-        // the static function of the class object (`emit_js_interop_class`),
-        // which returns the representation — there is no JS class for `new`.
-        let ext_interop = cls.kind == dartforge_elements::model::ClassKind::ExtensionType
-            && self.ctx.js_classes.contains_key(&class);
-        let call = if is_factory || ext_interop {
+        let call = if is_factory {
             format!("{cls_ref}.{jsname}({})", arg_js.join(", "))
         } else {
             format!("new {cls_ref}.{jsname}({})", arg_js.join(", "))

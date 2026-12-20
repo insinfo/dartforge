@@ -145,6 +145,23 @@ pub struct TypeTable {
     canonical: HashMap<TypeId, TypeId>,
     /// Enables the creation of decorated types ([`TypeTable::decorate`]).
     pub preserve_decoration: bool,
+    /// The types are for a JS compiler, which refuses a program on its errors:
+    /// where the analyzer and the CFE disagree, the verdict is the CFE's for the
+    /// web (a tear-off of an enum's constructor, a `void` scrutinee, constants
+    /// whose `int` is also a `double`…), so that no program `dart2js` accepts
+    /// is refused. It also types patterns with the full pattern flow
+    /// (`inference/patterns/matching.rs`): what a `case` that did not match says
+    /// of the scrutinee reaches the next cases (after `case null`, the value is
+    /// not null). `analyze` keeps the analyzer's verdicts (and has that flow
+    /// through [`TypeTable::preserve_decoration`]); the native back end still
+    /// reads the promotions of the simpler one.
+    pub for_js: bool,
+    /// With [`TypeTable::for_js`], the bounds written through an alias with
+    /// arguments (`X extends Finv<Y>`), decorated with it: the default types of
+    /// the parameters depend on the alias's variances
+    /// ([`crate::ops::default_types`]), which the expansion does not have. The
+    /// bound itself ([`TypeParameterData::bound`]) stays plain.
+    pub alias_bounds: HashMap<TypeParamId, TypeId>,
     /// The sentinel parameter of the unknown `_` ([`CoreTypes::unknown_param`]),
     /// displayed as `_` like in the analyzer (`B<_>`).
     pub the_unknown_param: Option<TypeParamId>,
@@ -351,6 +368,8 @@ impl TypeTable {
             decorated: HashMap::new(),
             canonical: HashMap::new(),
             preserve_decoration: false,
+            for_js: false,
+            alias_bounds: HashMap::new(),
             the_unknown_param: None,
             fresh_formals: HashMap::new(),
             without_default_type: std::collections::HashSet::new(),

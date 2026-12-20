@@ -987,40 +987,8 @@ fn write_to_target(m: &mut Engine<'_>, ctx: &Context, lhs: ExprId) {
         // (`[]`) only. The write `[]=` (of the declaration or of a type it
         // implements) is used here, or nothing keeps it but an unrelated
         // `[]=` selector somewhere in the program.
-        ExprKind::Index { target, .. }
-            if let Some(dartforge_types::table::Type::ExtensionType { decl, .. }) = e
-                .bodies
-                .units
-                .get(ctx.unit.0 as usize)
-                .and_then(|u| u.get_type(*target))
-                .map(|t| e.table.get(t)) =>
-        {
-            // The declaration's own `[]=`, or the one of an implemented
-            // extension type; an implemented class's is dispatch by selector.
-            let mut selector = false;
-            let mut seen = Vec::new();
-            let mut pending = vec![*decl];
-            while let Some(c) = pending.pop() {
-                if seen.contains(&c) {
-                    continue;
-                }
-                seen.push(c);
-                let class = e.program.class(c);
-                if class.kind != ClassKind::ExtensionType {
-                    selector = true;
-                    continue;
-                }
-                let found = class
-                    .instance_members
-                    .iter()
-                    .find(|(n, _)| e.interner.resolve(**n) == "[]=")
-                    .map(|(_, f)| *f);
-                match found {
-                    Some(f) => m.use_function(f),
-                    None => pending.extend(class.interface_classes.iter().copied()),
-                }
-            }
-            if selector && m.operators_by_selector() {
+        ExprKind::Index { target, .. } if extension_type_of(m, ctx, *target).is_some() => {
+            if use_extension_type_member(m, ctx, *target, "[]=") && m.operators_by_selector() {
                 let receiver = receiver_class(m, ctx, *target);
                 m.new_selector_with_receiver("[]=", receiver);
             }
@@ -1033,6 +1001,53 @@ fn write_to_target(m: &mut Engine<'_>, ctx: &Context, lhs: ExprId) {
         }
         _ => {}
     }
+}
+
+/// The extension type that is the static type of `x`.
+fn extension_type_of(m: &Engine<'_>, ctx: &Context, x: ExprId) -> Option<ClassId> {
+    let t = m.e.bodies.units.get(ctx.unit.0 as usize)?.get_type(x)?;
+    match m.e.table.get(t) {
+        dartforge_types::table::Type::ExtensionType { decl, .. } => Some(*decl),
+        _ => None,
+    }
+}
+
+/// Uses the member `name` (an `instance_members` key) that an operation on
+/// `receiver` runs without naming it, when the static type of `receiver` is an
+/// extension type: the declaration's own, or the one of an extension type it
+/// implements. Returns whether the search reached an implemented class, whose
+/// member is dispatch by selector.
+fn use_extension_type_member(
+    m: &mut Engine<'_>,
+    ctx: &Context,
+    receiver: ExprId,
+    name: &str,
+) -> bool {
+    let e = m.e;
+    let mut selector = false;
+    let mut seen = Vec::new();
+    let mut pending: Vec<ClassId> = extension_type_of(m, ctx, receiver).into_iter().collect();
+    while let Some(c) = pending.pop() {
+        if seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        let class = e.program.class(c);
+        if class.kind != ClassKind::ExtensionType {
+            selector = true;
+            continue;
+        }
+        let found = class
+            .instance_members
+            .iter()
+            .find(|(n, _)| e.interner.resolve(**n) == name)
+            .map(|(_, f)| *f);
+        match found {
+            Some(f) => m.use_function(f),
+            None => pending.extend(class.interface_classes.iter().copied()),
+        }
+    }
+    selector
 }
 
 /// The Dart name (the `instance_members` key) of a user-definable binary
@@ -2378,6 +2393,9 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             if let Some(StaticTarget::Class(c)) = static_target(m, ctx, *target) {
                 m.create(c, "", false);
             }
+            // `value(..)` on an extension type runs its `call`, a static
+            // function nothing else names. (`call` of a class is always live.)
+            use_extension_type_member(m, ctx, *target, "call");
             // SDK: `JS_CLASS_REF(C)` hands the class to a JS *template*, which
             // extends or constructs it (`class _Record extends #`, `new #(…)`):
             // the class counts as instantiated.

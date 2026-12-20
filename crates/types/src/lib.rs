@@ -20,6 +20,7 @@ pub mod annotations;
 pub mod best_practices;
 pub mod bound_checks;
 pub mod bounds;
+pub mod coded;
 pub mod codes;
 pub mod const_eval;
 pub mod constant;
@@ -213,6 +214,42 @@ pub fn resolve_outline_onto(
         diags,
         units,
     )
+}
+
+/// The types of the functions and variables of `libraries`, declared again in
+/// `program` after `fresh` ([`dartforge_elements::redeclare`]), over `outline`,
+/// the one of the program before that. `trees`: the units whose tree is another
+/// one, with the correspondence of their headers' annotations. Gives back the
+/// diagnostics of these elements, each with its unit.
+///
+/// The override inference over the classes of `libraries` runs with the next body
+/// inference.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_redeclared(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    mut outline: OutlineTypes,
+    libraries: &[dartforge_elements::model::LibraryId],
+    trees: &std::collections::HashMap<
+        dartforge_elements::model::UnitId,
+        dartforge_elements::incremental::TypeMap,
+    >,
+    fresh: dartforge_elements::redeclare::Fresh,
+) -> (
+    OutlineTypes,
+    Vec<(dartforge_elements::model::UnitId, Diagnostic)>,
+) {
+    outline.detach(program, trees);
+    let (mut outline, diagnostics, units) =
+        OutlineResolver::redeclared(program, interner, table, core, outline, fresh);
+    if outline.inferred_overrides {
+        let classes = &program.index().library_classes;
+        (outline.overrides_again)
+            .extend((libraries.iter()).flat_map(|l| classes[l.0 as usize].iter().copied()));
+    }
+    (outline, units.into_iter().zip(diagnostics).collect())
 }
 
 /// Entry point for type inference and body resolution in a [`Program`].

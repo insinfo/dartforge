@@ -68,12 +68,12 @@ pub(crate) struct Matching {
     pub stack: Vec<MatchedRef>,
 }
 
-/// The analyzer's pattern flow only applies in analyzer mode (the same one
-/// that preserves the display of types): it changes the promoted type seen
-/// by every body with a `switch` or `if-case`, and the JS and native emitters
-/// consume the promotions (T6.7).
+/// The pattern flow the analyzer and the CFE share applies to the analysis and
+/// to the JS compilers ([`crate::TypeTable::for_js`]): it changes the
+/// promoted type seen by every body with a `switch` or `if-case`, and the
+/// emitters consume the promotions (T6.7). The native one has not moved to it.
 pub(crate) fn enabled(inf: &BodyInferrer<'_>) -> bool {
-    inf.table.preserve_decoration
+    inf.table.preserve_decoration || inf.table.for_js
 }
 
 fn language_patterns(inf: &BodyInferrer<'_>, cx: &Body) -> bool {

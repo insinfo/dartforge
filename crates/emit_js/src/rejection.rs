@@ -1,0 +1,700 @@
+//! Which programs the compilers refuse, and how they say so.
+//!
+//! The CFE (what `dart2js`, DDC and `frontend_server` run) refuses a program on
+//! any compile-time error and lists all of them as
+//! `path:line:column: Error: message`. The verifiers that find those errors are
+//! the ones `dartforge analyze` runs, which follow the analyzer; [`errors`] runs
+//! the ones whose diagnostics are errors of the language and keeps those the CFE
+//! gives too (`analyzer_only.rs` has the analyzer's own). `compile-js`,
+//! `dartforge-jsprod` and the resident session (`dartforge dev`, `serve`) all
+//! decide through this module, so a program is refused by all or by none.
+//!
+//! The text of a message is the analyzer's and may differ from the CFE's for the
+//! same error; the position is the analyzer's range, which for a call or a
+//! member access may start a few columns before the CFE's offset.
+
+use dartforge_analysis::simple_bounds::{self, SimpleBounds};
+use dartforge_diagnostics::{Diagnostic, ErrorType, Severity, Span};
+use dartforge_elements::model::{LibraryId, Program, UnitId, UnitRole};
+use dartforge_intern::Interner;
+use dartforge_types::{BodyTypes, CoreTypes, OutlineTypes, TypeTable};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+mod analyzer_only;
+
+pub use analyzer_only::NOT_IN_THE_CFE;
+
+/// A compile-time error, with its place in a file.
+///
+/// Its `Display` is the CFE's line, with the source line and a caret below when
+/// they are known:
+///
+/// ```
+/// use dartforge_emit_js::rejection::CompileError;
+/// let e = CompileError::in_source("/a/b.dart", "int x = 'a';\n", 8, "No.", Some("invalid_assignment"));
+/// assert_eq!((e.line, e.column), (1, 9));
+/// assert_eq!(e.to_string(), "/a/b.dart:1:9: Error: No.\nint x = 'a';\n        ^");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    /// Absolute path of the file; empty when the error is not in one (no SDK
+    /// library, an unreadable entry point).
+    pub file: String,
+    /// 1-based line; 0 without a file.
+    pub line: usize,
+    /// 1-based column in UTF-16 code units, as the CFE counts; 0 without a file.
+    pub column: usize,
+    /// The error, on one line.
+    pub message: String,
+    /// The analyzer's name of the error (`invalid_assignment`), when it has one.
+    pub code: Option<&'static str>,
+    /// The text of the line, without its terminator.
+    pub source_line: String,
+}
+
+impl CompileError {
+    /// An error at byte `offset` of `source`, the text of `file`.
+    pub fn in_source(
+        file: &str,
+        source: &str,
+        offset: usize,
+        message: &str,
+        code: Option<&'static str>,
+    ) -> CompileError {
+        let (line, column, start) = line_and_column(source, offset);
+        let text = &source[start..];
+        let end = text.find(['\n', '\r']).unwrap_or(text.len());
+        CompileError {
+            file: file.to_string(),
+            line,
+            column,
+            message: message.replace(['\n', '\r'], " "),
+            code,
+            source_line: text[..end].to_string(),
+        }
+    }
+
+    /// An error with no place in a file.
+    pub fn without_place(message: impl Into<String>) -> CompileError {
+        CompileError {
+            file: String::new(),
+            line: 0,
+            column: 0,
+            message: message.into().replace(['\n', '\r'], " "),
+            code: None,
+            source_line: String::new(),
+        }
+    }
+
+    /// The first line of the `Display`: `path:line:column: Error: message`, or
+    /// `Error: message` without a file.
+    pub fn headline(&self) -> String {
+        if self.file.is_empty() {
+            format!("Error: {}", self.message)
+        } else {
+            format!(
+                "{}:{}:{}: Error: {}",
+                self.file, self.line, self.column, self.message
+            )
+        }
+    }
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.headline())?;
+        if !self.source_line.is_empty() {
+            // Tabs stay tabs, so that the caret lands under the column.
+            let mut units = 0;
+            let indent: String = self
+                .source_line
+                .chars()
+                .take_while(|c| {
+                    units += c.len_utf16();
+                    units < self.column
+                })
+                .map(|c| if c == '\t' { '\t' } else { ' ' })
+                .collect();
+            write!(f, "\n{}\n{indent}^", self.source_line)?;
+        }
+        Ok(())
+    }
+}
+
+/// The 1-based line and UTF-16 column of byte `offset` of `source`, and the byte
+/// where the line starts. A line ends at `\n`, `\r\n` or a lone `\r`.
+fn line_and_column(source: &str, offset: usize) -> (usize, usize, usize) {
+    let mut offset = offset.min(source.len());
+    while !source.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    let bytes = source.as_bytes();
+    let (mut line, mut start) = (1, 0);
+    for i in 0..offset {
+        let ends = match bytes[i] {
+            b'\n' => true,
+            b'\r' => bytes.get(i + 1) != Some(&b'\n'),
+            _ => false,
+        };
+        if ends {
+            line += 1;
+            start = i + 1;
+        }
+    }
+    let column = source[start..offset].encode_utf16().count() + 1;
+    (line, column, start)
+}
+
+/// Is `d`, reported by inference in `unit`, of a code that the constant
+/// evaluation decides?
+fn of_the_evaluation(program: &Program, unit: UnitId, d: &Diagnostic) -> bool {
+    let source = &program.unit(unit).source;
+    let text = source.get(d.span.start..d.span.end).unwrap_or("");
+    dartforge_types::coded::encode_types(d, text)
+        .code
+        .is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
+}
+
+/// The errors of a load ([`dartforge_elements::load`]), which are all fatal.
+pub fn load_errors(program: &Program, diagnostics: &[Diagnostic]) -> Vec<CompileError> {
+    let sources: HashMap<&Path, &str> = program
+        .units
+        .iter()
+        .filter_map(|u| Some((u.path.as_deref()?, u.source.as_str())))
+        .collect();
+    let mut out: Vec<CompileError> = Vec::new();
+    for d in diagnostics {
+        let code = d.code.map(|c| c.info().name);
+        let e = match &d.place {
+            None => CompileError::without_place(d.message.clone()),
+            Some(p) => {
+                // The loader repeats the place in the text.
+                let prefix = format!("{}:{}: ", p.file, d.span.start);
+                let message = d.message.strip_prefix(&prefix).unwrap_or(&d.message);
+                match sources.get(Path::new(&*p.file)) {
+                    Some(s) => CompileError::in_source(&p.file, s, p.span.start, message, code),
+                    None => {
+                        let source = std::fs::read_to_string(&*p.file).unwrap_or_default();
+                        CompileError::in_source(&p.file, &source, p.span.start, message, code)
+                    }
+                }
+            }
+        };
+        if !out.contains(&e) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+/// Is `e` the import or export of an internal library of the SDK, which
+/// `LanguageOptions::internal_libraries` allows?
+pub fn is_internal_library(e: &CompileError) -> bool {
+    matches!(
+        e.code,
+        Some("import_internal_library" | "export_internal_library")
+    )
+}
+
+/// The line that ends a refused compilation: how many errors there are and the
+/// analyzer's names of them, which the CFE's format has no place for.
+///
+/// ```
+/// use dartforge_emit_js::rejection::{CompileError, summary};
+/// let e = CompileError::in_source("/a/b.dart", "int x = 'a';\n", 8, "No.", Some("invalid_assignment"));
+/// assert_eq!(summary(&[e.clone(), e]), "2 compilation error(s): invalid_assignment");
+/// ```
+pub fn summary(errors: &[CompileError]) -> String {
+    let codes: std::collections::BTreeSet<&str> = errors.iter().filter_map(|e| e.code).collect();
+    let count = format!("{} compilation error(s)", errors.len());
+    if codes.is_empty() {
+        count
+    } else {
+        format!("{count}: {}", Vec::from_iter(codes).join(", "))
+    }
+}
+
+/// What the type phases produced for a program, for [`errors`].
+pub struct Analyzed<'a> {
+    /// The loaded program.
+    pub program: &'a Program,
+    /// Its names.
+    pub interner: &'a Interner,
+    /// The types of `outline` and `bodies`.
+    pub table: &'a mut TypeTable,
+    /// The core types.
+    pub core: &'a CoreTypes,
+    /// The declarations' types.
+    pub outline: &'a OutlineTypes,
+    /// The bodies of at least `libraries`, inferred recording the local
+    /// declarations (the constant evaluation reads them).
+    pub bodies: &'a BodyTypes,
+    /// The libraries to judge (the user's; the SDK's are not judged).
+    pub libraries: &'a [LibraryId],
+    /// The libraries whose bodies `bodies` has: a constant of another one is
+    /// unknown, not wrong.
+    pub inferred: &'a HashSet<LibraryId>,
+    /// `simple_bounds` of the program, when the caller keeps it: it depends only
+    /// on the declarations.
+    pub bounds: Option<&'a SimpleBounds>,
+}
+
+/// A diagnostic and the unit it is in, when its emitter knew it.
+pub type Found = (Option<UnitId>, Diagnostic);
+
+/// The compile-time errors of `a.libraries`: those among `typed` (what
+/// resolving the outline and inferring the bodies reported) and those of the
+/// declaration and constant verifiers, in the order of the program's units and,
+/// in each, of the source. Empty when the official compilers accept the program.
+pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
+    let (program, libraries) = (a.program, a.libraries);
+    let mut judged = vec![false; program.libraries.len()];
+    for l in libraries {
+        judged[l.0 as usize] = !program.library(*l).is_sdk;
+    }
+    let mut found: Vec<(UnitId, Diagnostic)> = Vec::new();
+    for (unit, d) in typed {
+        let unit = unit.or_else(|| containing_unit(program, libraries, d.span));
+        match unit {
+            // Inference also looks at constants, knowing less of their values:
+            // the evaluation below is the one that judges them.
+            Some(u) if of_the_evaluation(program, u, &d) => {}
+            Some(u) => found.push((u, d)),
+            // With no unit to show, a language error still refuses the program.
+            None if rejects(&d, "") => found.push((UnitId(0), d)),
+            None => {}
+        }
+    }
+    let libraries: Vec<LibraryId> = libraries
+        .iter()
+        .copied()
+        .filter(|l| judged[l.0 as usize])
+        .collect();
+    declaration_errors(a, &libraries, &mut found);
+    found.extend(dartforge_types::const_eval::verify(
+        program, a.interner, a.table, a.core, a.outline, a.bodies, a.inferred, &libraries,
+    ));
+
+    for lib in &libraries {
+        for &u in &program.library(*lib).units {
+            found.extend(inexact_integers(program, a, u).into_iter().map(|d| (u, d)));
+        }
+    }
+
+    let mut kept: Vec<(UnitId, Diagnostic)> = Vec::new();
+    for (unit, d) in found {
+        let u = program.unit(unit);
+        if !judged[u.library.0 as usize] || u.role == UnitRole::Patch {
+            continue;
+        }
+        let text = u.source.get(d.span.start..d.span.end).unwrap_or("");
+        let d = dartforge_types::coded::encode_types(&d, text);
+        if rejects(&d, text) && !analyzer_only::analyzer_only(program, a.interner, unit, &d) {
+            kept.push((unit, d));
+        }
+    }
+    kept.sort_by(|(u, d), (v, e)| {
+        (u, d.span.start, d.span.end).cmp(&(v, e.span.start, e.span.end))
+    });
+    kept.dedup_by(|(u, d), (v, e)| u == v && d.span == e.span && d.message == e.message);
+    kept.iter()
+        .map(|(unit, d)| {
+            let u = program.unit(*unit);
+            let file = program.unit_path(*unit);
+            // `language error: path:offset: message` (`types::codes`).
+            let message = d
+                .message
+                .strip_prefix(dartforge_types::codes::LANGUAGE_ERROR)
+                .unwrap_or(&d.message);
+            let prefix = format!("{file}:{}: ", d.span.start);
+            let message = message.strip_prefix(&prefix).unwrap_or(message);
+            CompileError::in_source(
+                &file,
+                &u.source,
+                d.span.start,
+                message,
+                d.code.map(|c| c.info().name),
+            )
+        })
+        .collect()
+}
+
+/// The `int` literals of `unit` that no JavaScript number represents
+/// (`9007199254740993`), which only the web targets of the CFE refuse.
+fn inexact_integers(program: &Program, a: &Analyzed<'_>, unit: UnitId) -> Vec<Diagnostic> {
+    let u = program.unit(unit);
+    let types = a.bodies.units.get(unit.0 as usize);
+    let mut out = Vec::new();
+    for (i, e) in u.ast.exprs.iter().enumerate() {
+        let dartforge_frontend::ast::ExprKind::Int(span) = e.kind else {
+            continue;
+        };
+        let text = u.source.get(span.start..span.end).unwrap_or("");
+        let Some(nearest) = nearest_js_integer(text) else {
+            continue;
+        };
+        let id = dartforge_frontend::ast::ExprId(i as u32);
+        // In a `double` context the literal is a `double`.
+        if types.and_then(|t| t.get_type(id)) == Some(a.core.double) {
+            continue;
+        }
+        out.push(Diagnostic::new(
+            format!(
+                "{}The integer literal {text} can't be represented exactly in JavaScript. Try changing the literal to something that can be represented in JavaScript. In JavaScript {nearest} is the nearest value that can be represented exactly.",
+                dartforge_types::codes::LANGUAGE_ERROR
+            ),
+            span,
+        ));
+    }
+    out
+}
+
+/// The JavaScript number nearest to the integer literal `text`, written in the
+/// same base, when it is not the literal's own value. `None` too for a literal
+/// over 64 bits, which is an error on every target.
+fn nearest_js_integer(text: &str) -> Option<String> {
+    let digits = text.replace('_', "");
+    let hex = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"));
+    let value = match hex {
+        Some(h) => u64::from_str_radix(h, 16).ok()?,
+        None => digits.parse().ok()?,
+    };
+    let nearest = value as f64 as u128;
+    (nearest != u128::from(value)).then(|| match hex {
+        Some(_) => format!("0x{nearest:x}"),
+        None => nearest.to_string(),
+    })
+}
+
+/// Is `d` an error the CFE refuses the program on? `text` is the source in its
+/// range.
+fn rejects(d: &Diagnostic, text: &str) -> bool {
+    if dartforge_types::codes::is_compile_error(&d.message) {
+        return true;
+    }
+    let Some(code) = d.code else { return false };
+    let info = code.info();
+    d.severity == Severity::Error
+        && matches!(
+            info.error_type,
+            ErrorType::CompileTimeError
+                | ErrorType::CheckedModeCompileTimeError
+                | ErrorType::SyntacticError
+        )
+        // The synthetic identifier of a syntax error is not a name.
+        && !(text.is_empty() && info.name.starts_with("undefined_"))
+}
+
+/// The unit of `libraries` whose source can have `span`, when there is only one.
+fn containing_unit(program: &Program, libraries: &[LibraryId], span: Span) -> Option<UnitId> {
+    let mut units = libraries
+        .iter()
+        .flat_map(|l| program.library(*l).units.iter().copied())
+        .filter(|u| span.end <= program.unit(*u).source.len());
+    let first = units.next()?;
+    units.next().is_none().then_some(first)
+}
+
+/// The verifiers of declarations: duplicate names, clauses, members, overrides,
+/// missing implementations, initialization, bounds…, as the `analyze` engine
+/// runs them (`dartforge_parity::analysis`), without those that only warn.
+fn declaration_errors(
+    a: &mut Analyzed<'_>,
+    libraries: &[LibraryId],
+    found: &mut Vec<(UnitId, Diagnostic)>,
+) {
+    use dartforge_types as t;
+    let Analyzed {
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        bodies,
+        bounds,
+        ..
+    } = a;
+    let (program, interner, core, outline, bodies) =
+        (*program, *interner, *core, *outline, *bodies);
+    // The clauses' gate uses the mixin decisions, which need types; they are
+    // cleared on every way out.
+    struct ClearDecisions;
+    impl Drop for ClearDecisions {
+        fn drop(&mut self) {
+            dartforge_analysis::clauses::set_mixin_decisions(None);
+        }
+    }
+    let _clear = ClearDecisions;
+    dartforge_analysis::clauses::set_mixin_decisions(Some(t::phase_mixins::decisions(
+        program, interner, table, core, outline, libraries,
+    )));
+    let computed;
+    let bounds = match *bounds {
+        Some(b) => b,
+        None => {
+            computed = simple_bounds::compute(program);
+            &computed
+        }
+    };
+    for &lib in libraries {
+        let library = program.library(lib);
+        let ids: Vec<UnitId> = library
+            .units
+            .iter()
+            .copied()
+            .filter(|u| program.unit(*u).role != UnitRole::Patch)
+            .collect();
+        let units: Vec<dartforge_analysis::Unit<'_>> = ids
+            .iter()
+            .map(|u| dartforge_analysis::Unit {
+                ast: &program.unit(*u).ast,
+                unit: &program.unit(*u).unit,
+                source: &program.unit(*u).source,
+            })
+            .collect();
+        let wildcard = library
+            .features
+            .has(dartforge_frontend::features::Feature::WildcardVariables);
+        let new_syntax =
+            program.library_reference(lib) == dartforge_diagnostics::AnalyzerReference::V3_13;
+        let paths: Vec<String> = ids.iter().map(|u| program.unit_path(*u)).collect();
+        let mut by_index = dartforge_analysis::duplicates::duplicates_with_paths(
+            &units,
+            &paths,
+            interner,
+            wildcard,
+            !new_syntax,
+        );
+        by_index.extend(dartforge_analysis::enums::without_constants(&units));
+        by_index.extend(dartforge_analysis::constructors::check(&units, interner));
+        found.extend(by_index.into_iter().map(|(i, d)| (ids[i], d)));
+        for (i, u) in units.iter().enumerate() {
+            let mut here = dartforge_analysis::externals::initializers(*u);
+            here.extend(dartforge_analysis::a_context::check(*u));
+            here.extend(dartforge_analysis::c2_syntactic::check(*u, interner));
+            here.extend(dartforge_analysis::records::check(
+                u,
+                interner,
+                library.features,
+            ));
+            here.extend(dartforge_analysis::initialization::uninitialized_constants(
+                u, interner,
+            ));
+            here.extend(dartforge_analysis::phases::colon_for_default_value(
+                *u,
+                library.features.version().major < 3,
+            ));
+            here.extend(dartforge_analysis::phases::built_in_as_type(
+                *u,
+                interner,
+                library
+                    .features
+                    .has(dartforge_frontend::features::Feature::Augmentations)
+                    || library
+                        .features
+                        .has(dartforge_frontend::features::Feature::Macros),
+            ));
+            here.extend(dartforge_analysis::operators::arity(*u, interner));
+            found.extend(here.into_iter().map(|d| (ids[i], d)));
+        }
+        found.extend(dartforge_analysis::imports::deferred_extensions(
+            program, lib,
+        ));
+        found.extend(dartforge_analysis::imports::internal_and_deferred_directives(program, lib));
+        found.extend(dartforge_analysis::imports::ambiguous_exports(
+            program, lib, interner,
+        ));
+        found.extend(dartforge_analysis::imports::deferred_types(
+            program, lib, interner,
+        ));
+        found.extend(dartforge_analysis::modifiers::outside_library(
+            program, lib, interner,
+        ));
+        found.extend(dartforge_analysis::clauses::check(program, lib, interner));
+        found.extend(dartforge_analysis::members::check(program, lib, interner));
+        found.extend(simple_bounds::check(program, lib, interner, bounds));
+
+        uninitialized_finals(
+            program, interner, table, core, outline, lib, &ids, &units, found,
+        );
+        let classes =
+            dartforge_analysis::clauses::inheritance_verifier_proceeds(program, lib, interner);
+        found.extend(t::phase_inheritance::inconsistencies(
+            program, interner, table, core, outline, &classes,
+        ));
+        found.extend(t::override_checks::invalid_overrides(
+            program, interner, table, core, outline, &classes,
+        ));
+        found.extend(t::override_checks::enum_members(
+            program, interner, table, core, outline, &classes,
+        ));
+        found.extend(t::override_checks::abstract_members(
+            program, interner, table, core, outline, &classes,
+        ));
+        found.extend(t::override_checks::conflicting_members(
+            program, interner, table, core, outline, lib,
+        ));
+        found.extend(t::override_checks::enum_statics(
+            program, interner, table, core, outline, lib,
+        ));
+        found.extend(t::override_checks::default_values_with(
+            program,
+            interner,
+            table,
+            Some(core),
+            outline,
+            Some(bodies),
+            lib,
+        ));
+        found.extend(t::override_checks::uninitialized_variables(
+            program, interner, table, outline, lib,
+        ));
+        found.extend(t::override_checks::getters_and_setters(
+            program, interner, table, core, outline, lib, &classes,
+        ));
+        found.extend(t::variance::variance(
+            program, interner, table, outline, lib,
+        ));
+        found.extend(t::variance::non_covariant_positions_in_representation(
+            program, table, outline, lib,
+        ));
+        found.extend(t::a_main::main_function(
+            program, interner, table, core, outline, lib,
+        ));
+        let open = |id| {
+            dartforge_analysis::clauses::gate(program, lib, interner, id)
+                == dartforge_analysis::clauses::Gate::Open
+        };
+        found.extend(t::phase_generics::generic_conflicts(
+            program, interner, table, core, outline, lib, &open,
+        ));
+        found.extend(t::bound_checks::enum_instantiated_to_bounds(
+            program, interner, table, core, outline, lib,
+        ));
+        found.extend(t::extension_types::verify(
+            program, interner, table, core, outline, lib,
+        ));
+        for &u in &ids {
+            let body = bodies.units.get(u.0 as usize);
+            found.extend(
+                t::bound_checks::arguments_out_of_bounds(
+                    program, interner, table, core, outline, body, u,
+                )
+                .into_iter()
+                .map(|d| (u, d)),
+            );
+            if let Some(body) = body {
+                found.extend(
+                    t::bound_checks::inferred_arguments_out_of_bounds(
+                        program, interner, table, core, outline, body, u,
+                    )
+                    .into_iter()
+                    .map(|d| (u, d)),
+                );
+            }
+        }
+    }
+}
+
+/// `final` fields and variables that nothing initializes, and the non-nullable
+/// fields the constructors leave out (which need the type of each field).
+#[allow(clippy::too_many_arguments)]
+fn uninitialized_finals(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    lib: LibraryId,
+    ids: &[UnitId],
+    units: &[dartforge_analysis::Unit<'_>],
+    found: &mut Vec<(UnitId, Diagnostic)>,
+) {
+    use dartforge_elements::model::VariableRef;
+    let mut non_nullable: HashMap<(usize, usize), bool> = HashMap::new();
+    for &v_id in &program.index().library_variables[lib.0 as usize] {
+        let var = program.variable(v_id);
+        let VariableRef::Field {
+            unit,
+            member,
+            index,
+        } = var.node
+        else {
+            continue;
+        };
+        if var.library != lib || var.static_ {
+            continue;
+        }
+        let Some(ui) = ids.iter().position(|u| *u == unit) else {
+            continue;
+        };
+        let dartforge_frontend::ast::MemberKind::Field(list) =
+            &program.unit(unit).ast.member(member).kind
+        else {
+            continue;
+        };
+        let types = &outline.variables[v_id.0 as usize];
+        let (Some(v), Some(ty)) = (
+            list.variables.get(index),
+            types.declared_type.or(types.inferred),
+        ) else {
+            continue;
+        };
+        let mut env = dartforge_types::subtyping::SubtypeEnv::new(table, &outline.hierarchy, core);
+        let nullable = dartforge_types::subtyping::is_subtype(core.null, ty, &mut env);
+        non_nullable.insert((ui, v.name.span.start), !nullable);
+    }
+    let uninitialized =
+        dartforge_analysis::initialization::uninitialized_finals_with(units, interner, &|u, s| {
+            non_nullable.get(&(u, s)).copied()
+        });
+    found.extend(uninitialized.into_iter().map(|(i, d)| (ids[i], d)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn columns_are_utf16_and_lines_take_every_terminator() {
+        let source = "a\r\nb\rc\n\u{1F600}\u{e9}x";
+        assert_eq!(line_and_column(source, 0), (1, 1, 0));
+        assert_eq!(line_and_column(source, 3), (2, 1, 3));
+        assert_eq!(line_and_column(source, 5), (3, 1, 5));
+        // A surrogate pair counts two, the accented letter one.
+        assert_eq!(line_and_column(source, source.len() - 1), (4, 4, 7));
+        // Past the end, and inside a character.
+        assert_eq!(line_and_column(source, 99).0, 4);
+        assert_eq!(line_and_column(source, 8), (4, 1, 7));
+    }
+
+    #[test]
+    fn only_inexact_integers_have_a_nearest_one() {
+        for exact in [
+            "0",
+            "9007199254740992",
+            "0x20000000000000",
+            "1_000",
+            "18446744073709551616",
+        ] {
+            assert_eq!(nearest_js_integer(exact), None, "{exact}");
+        }
+        assert_eq!(
+            nearest_js_integer("9007199254740993").unwrap(),
+            "9007199254740992"
+        );
+        assert_eq!(
+            nearest_js_integer("0x7fffffffffffffff").unwrap(),
+            "0x8000000000000000"
+        );
+    }
+
+    #[test]
+    fn caret_keeps_tabs() {
+        let e = CompileError::in_source("a.dart", "\t\tx y\r\n", 4, "m", None);
+        assert_eq!(e.to_string(), "a.dart:1:5: Error: m\n\t\tx y\n\t\t  ^");
+    }
+}

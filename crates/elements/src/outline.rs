@@ -186,447 +186,14 @@ pub(crate) fn build_outline_from_reordered(
     // -----------------------------------------------------------------------
     // Phase 1: collecting the declared elements per library
     // -----------------------------------------------------------------------
-    let num_libs = program.libraries.len();
-    for lib_idx in from.libraries..num_libs {
-        let lib_id = LibraryId(lib_idx as u32);
-        let mut unit_ids = program.libraries[lib_idx].units.clone();
-        // Makes sure source units (Library and Part) are declared before the
-        // patches
-        unit_ids.sort_by_key(|&u| {
-            if program.units[u.0 as usize].role == UnitRole::Patch {
-                1
-            } else {
-                0
-            }
-        });
-
-        let mut pools = ElementPools {
-            classes: &mut program.classes,
-            extensions: &mut program.extensions,
-            functions: &mut program.functions,
-            variables: &mut program.variables,
-        };
-
-        let mut chains: Vec<(ClassId, DeclRef)> = Vec::new();
-        let mut classes_macro: Vec<ClassId> = Vec::new();
-        // T1: each top-level declaration of the source units, in source order —
-        // (name, is it the setter slot?, kind, element). With a repeated name, what
-        // it designates comes out of `resolve_homonyms`.
-        let mut candidates: Vec<(SymbolId, bool, Species, Element, u32)> = Vec::new();
-        let has_patch = unit_ids
-            .iter()
-            .any(|u| program.units[u.0 as usize].role == UnitRole::Patch);
-        for (unit_order, unit_id) in unit_ids.into_iter().enumerate() {
-            let unit_order = unit_order as u32;
-            let role = program.units[unit_id.0 as usize].role;
-            let decl_ids = program.units[unit_id.0 as usize].unit.declarations.clone();
-            let ast = &program.units[unit_id.0 as usize].ast;
-
-            for decl_id in decl_ids {
-                let decl = ast.decl(decl_id);
-                // `augment`: attaches to the declaration of the same name that came before
-                // (docs/AUGMENTATIONS.md). The units are in application order (preorder of
-                // the parts tree, `load.rs`).
-                if decl.augment && role != UnitRole::Patch {
-                    let mut merge = crate::augmentation::Merge {
-                        units: &program.units,
-                        library: &mut program.libraries[lib_idx],
-                        lib_id,
-                        empty_sym,
-                        interner,
-                        diagnostics,
-                        chains: &mut chains,
-                    };
-                    crate::augmentation::apply(&mut merge, &mut pools, unit_id, decl_id);
-                    continue;
-                }
-                let is_patch =
-                    role == UnitRole::Patch && has_patch_annotation(&decl.metadata, interner);
-
-                match &decl.kind {
-                    DeclKind::Class(c) => {
-                        let class_name = c.name.sym;
-                        // If it is a patch, or a class in a patch, with a name that already exists
-                        // in the library: merge
-                        let existing_class = if role == UnitRole::Patch {
-                            program.libraries[lib_idx]
-                                .declared
-                                .get(&class_name)
-                                .and_then(|b| match b.getter {
-                                    Some(Element::Class(cid)) => Some(cid),
-                                    _ => None,
-                                })
-                        } else {
-                            None
-                        };
-
-                        if let Some(existing_cid) = existing_class {
-                            // Merges the patch's members into the existing class
-                            merge_class_patch(
-                                &mut pools,
-                                ast,
-                                existing_cid,
-                                unit_id,
-                                &c.members,
-                                is_patch,
-                                interner,
-                            );
-                        } else {
-                            let class_id = create_class_element(
-                                &mut pools, ast, lib_id, unit_id, decl_id, c, empty_sym, interner,
-                            );
-                            if c.modifiers.macro_ {
-                                classes_macro.push(class_id);
-                            }
-                            let entry = program.libraries[lib_idx]
-                                .declared
-                                .entry(class_name)
-                                .or_default();
-                            entry.getter = Some(Element::Class(class_id));
-                            candidates.push((
-                                class_name,
-                                false,
-                                Species::Class,
-                                Element::Class(class_id),
-                                unit_order,
-                            ));
-                        }
-                    }
-                    DeclKind::Mixin(m) => {
-                        let mixin_id = create_mixin_element(
-                            &mut pools, ast, lib_id, unit_id, decl_id, m, empty_sym, interner,
-                        );
-                        let entry = program.libraries[lib_idx]
-                            .declared
-                            .entry(m.name.sym)
-                            .or_default();
-                        entry.getter = Some(Element::Class(mixin_id));
-                        candidates.push((
-                            m.name.sym,
-                            false,
-                            Species::Mixin,
-                            Element::Class(mixin_id),
-                            unit_order,
-                        ));
-                    }
-                    DeclKind::Enum(e) => {
-                        let enum_id = create_enum_element(
-                            &mut pools, ast, lib_id, unit_id, decl_id, e, empty_sym, interner,
-                        );
-                        let entry = program.libraries[lib_idx]
-                            .declared
-                            .entry(e.name.sym)
-                            .or_default();
-                        entry.getter = Some(Element::Class(enum_id));
-                        candidates.push((
-                            e.name.sym,
-                            false,
-                            Species::Enum,
-                            Element::Class(enum_id),
-                            unit_order,
-                        ));
-                    }
-                    DeclKind::Extension(ext) => {
-                        // `@patch extension E` merges the members into the library's extension `E`
-                        // (like `merge_class_patch`).
-                        let existing_one = if role == UnitRole::Patch {
-                            ext.name.and_then(|n| {
-                                program.libraries[lib_idx].declared.get(&n.sym).and_then(
-                                    |b| match b.getter {
-                                        Some(Element::Extension(e)) => Some(e),
-                                        _ => None,
-                                    },
-                                )
-                            })
-                        } else {
-                            None
-                        };
-                        if let Some(e) = existing_one {
-                            merge_extension_patch(
-                                &mut pools, ast, e, unit_id, ext, is_patch, interner,
-                            );
-                            continue;
-                        }
-                        let ext_id = create_extension_element(
-                            &mut pools, ast, lib_id, unit_id, decl_id, ext, empty_sym, interner,
-                        );
-                        if let Some(name) = ext.name {
-                            let entry = program.libraries[lib_idx]
-                                .declared
-                                .entry(name.sym)
-                                .or_default();
-                            entry.getter = Some(Element::Extension(ext_id));
-                            candidates.push((
-                                name.sym,
-                                false,
-                                Species::Extension,
-                                Element::Extension(ext_id),
-                                unit_order,
-                            ));
-                        }
-                    }
-                    DeclKind::ExtensionType(et) => {
-                        let ext_type_id = create_extension_type_element(
-                            &mut pools, ast, lib_id, unit_id, decl_id, et, empty_sym, interner,
-                        );
-                        let entry = program.libraries[lib_idx]
-                            .declared
-                            .entry(et.name.sym)
-                            .or_default();
-                        entry.getter = Some(Element::Class(ext_type_id));
-                        candidates.push((
-                            et.name.sym,
-                            false,
-                            Species::ExtensionType,
-                            Element::Class(ext_type_id),
-                            unit_order,
-                        ));
-                    }
-                    DeclKind::Typedef(td) => {
-                        let td_id = TypedefId(program.typedefs.len() as u32);
-                        let type_params = td
-                            .type_params
-                            .iter()
-                            .map(|p| TypeParameterElement {
-                                name: p.name.sym,
-                                bound: p.bound.map(|b| (unit_id, b)),
-                            })
-                            .collect();
-                        program.typedefs.push(TypedefElement {
-                            name: td.name.sym,
-                            library: lib_id,
-                            decl: DeclRef {
-                                unit: unit_id,
-                                decl: decl_id,
-                            },
-                            type_params,
-                        });
-                        let entry = program.libraries[lib_idx]
-                            .declared
-                            .entry(td.name.sym)
-                            .or_default();
-                        entry.getter = Some(Element::Typedef(td_id));
-                        candidates.push((
-                            td.name.sym,
-                            false,
-                            Species::Typedef,
-                            Element::Typedef(td_id),
-                            unit_order,
-                        ));
-                    }
-                    DeclKind::Function(fid) => {
-                        let ast_fn = ast.function(*fid);
-                        if let Some(fn_name) = ast_fn.name {
-                            let fn_sym = fn_name.sym;
-                            let fn_kind = match ast_fn.kind {
-                                ast::FunctionKind::Getter => FunctionKind::Getter,
-                                ast::FunctionKind::Setter => FunctionKind::Setter,
-                                ast::FunctionKind::Operator => FunctionKind::Operator,
-                                _ => FunctionKind::Function,
-                            };
-                            let fn_id = FunctionElementId(pools.functions.len() as u32);
-                            pools.functions.push(FunctionElement {
-                                name: fn_sym,
-                                library: lib_id,
-                                class: None,
-                                extension: None,
-                                kind: fn_kind,
-                                static_: ast_fn.static_,
-                                abstract_: false,
-                                external: ast_fn.external,
-                                const_: false,
-                                factory: false,
-                                node: FunctionRef::Function {
-                                    unit: unit_id,
-                                    function: *fid,
-                                },
-                                variable: None,
-                                patched_by: None,
-                                public_declaration: None,
-                            });
-
-                            candidates.push(match fn_kind {
-                                FunctionKind::Getter => (
-                                    fn_sym,
-                                    false,
-                                    Species::Getter,
-                                    Element::Function(fn_id),
-                                    unit_order,
-                                ),
-                                FunctionKind::Setter => (
-                                    fn_sym,
-                                    true,
-                                    Species::Setter,
-                                    Element::Function(fn_id),
-                                    unit_order,
-                                ),
-                                _ => (
-                                    fn_sym,
-                                    false,
-                                    Species::Function,
-                                    Element::Function(fn_id),
-                                    unit_order,
-                                ),
-                            });
-                            let entry = program.libraries[lib_idx]
-                                .declared
-                                .entry(fn_sym)
-                                .or_default();
-                            match fn_kind {
-                                FunctionKind::Getter => {
-                                    if is_patch && entry.getter.is_some() {
-                                        if let Some(Element::Function(old_id)) = entry.getter {
-                                            pools.functions[old_id.0 as usize].patched_by =
-                                                Some(fn_id);
-                                            pools.functions[fn_id.0 as usize].public_declaration =
-                                                Some(
-                                                    pools.functions[old_id.0 as usize]
-                                                        .public_declaration
-                                                        .unwrap_or(old_id),
-                                                );
-                                        }
-                                    }
-                                    entry.getter = Some(Element::Function(fn_id));
-                                }
-                                FunctionKind::Setter => {
-                                    if is_patch && entry.setter.is_some() {
-                                        if let Some(Element::Function(old_id)) = entry.setter {
-                                            pools.functions[old_id.0 as usize].patched_by =
-                                                Some(fn_id);
-                                            pools.functions[fn_id.0 as usize].public_declaration =
-                                                Some(
-                                                    pools.functions[old_id.0 as usize]
-                                                        .public_declaration
-                                                        .unwrap_or(old_id),
-                                                );
-                                        }
-                                    }
-                                    entry.setter = Some(Element::Function(fn_id));
-                                }
-                                _ => {
-                                    if is_patch && entry.getter.is_some() {
-                                        if let Some(Element::Function(old_id)) = entry.getter {
-                                            pools.functions[old_id.0 as usize].patched_by =
-                                                Some(fn_id);
-                                            pools.functions[fn_id.0 as usize].public_declaration =
-                                                Some(
-                                                    pools.functions[old_id.0 as usize]
-                                                        .public_declaration
-                                                        .unwrap_or(old_id),
-                                                );
-                                        }
-                                    }
-                                    entry.getter = Some(Element::Function(fn_id));
-                                }
-                            }
-                        }
-                    }
-                    DeclKind::Variables(vars) => {
-                        for (idx, var) in vars.variables.iter().enumerate() {
-                            let var_sym = var.name.sym;
-                            let var_id = VariableId(pools.variables.len() as u32);
-
-                            // Implicit getter
-                            let getter_id = FunctionElementId(pools.functions.len() as u32);
-                            pools.functions.push(FunctionElement {
-                                name: var_sym,
-                                library: lib_id,
-                                class: None,
-                                extension: None,
-                                kind: FunctionKind::ImplicitAccessor,
-                                static_: vars.static_,
-                                abstract_: vars.abstract_,
-                                external: vars.external,
-                                const_: vars.const_,
-                                factory: false,
-                                node: FunctionRef::None,
-                                variable: Some(var_id),
-                                patched_by: None,
-                                public_declaration: None,
-                            });
-
-                            // Implicit setter if not const and not final — a `late final`
-                            // without an initializer has one, assignable once.
-                            let setter_id = if !vars.const_
-                                && (!vars.final_ || (vars.late && var.initializer.is_none()))
-                            {
-                                let sid = FunctionElementId(pools.functions.len() as u32);
-                                pools.functions.push(FunctionElement {
-                                    name: var_sym,
-                                    library: lib_id,
-                                    class: None,
-                                    extension: None,
-                                    kind: FunctionKind::ImplicitAccessor,
-                                    static_: vars.static_,
-                                    abstract_: vars.abstract_,
-                                    external: vars.external,
-                                    const_: vars.const_,
-                                    factory: false,
-                                    node: FunctionRef::None,
-                                    variable: Some(var_id),
-                                    patched_by: None,
-                                    public_declaration: None,
-                                });
-                                Some(sid)
-                            } else {
-                                None
-                            };
-
-                            pools.variables.push(VariableElement {
-                                name: var_sym,
-                                library: lib_id,
-                                class: None,
-                                extension: None,
-                                static_: vars.static_,
-                                final_: vars.final_,
-                                const_: vars.const_,
-                                late: vars.late,
-                                external: vars.external,
-                                node: VariableRef::TopLevel {
-                                    unit: unit_id,
-                                    decl: decl_id,
-                                    index: idx,
-                                },
-                                getter: Some(getter_id),
-                                setter: setter_id,
-                            });
-
-                            let entry = program.libraries[lib_idx]
-                                .declared
-                                .entry(var_sym)
-                                .or_default();
-                            entry.getter = Some(Element::Variable(var_id));
-                            candidates.push((
-                                var_sym,
-                                false,
-                                Species::Variable,
-                                Element::Variable(var_id),
-                                unit_order,
-                            ));
-                            if setter_id.is_some() {
-                                entry.setter = Some(Element::Variable(var_id));
-                                candidates.push((
-                                    var_sym,
-                                    true,
-                                    Species::Variable,
-                                    Element::Variable(var_id),
-                                    unit_order,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // A library with patches (the SDK) has no homonyms: there the patch
-        // replaces the declaration, and the order is the one the loop above gave.
-        if !has_patch {
-            resolve_homonyms(&mut program.libraries[lib_idx], &candidates);
-        }
-        for (c, d) in chains {
-            program.augmentations.entry(c).or_default().push(d);
-        }
-        program.classes_macro.append(&mut classes_macro);
+    for lib_idx in from.libraries..program.libraries.len() {
+        declare_library(
+            program,
+            interner,
+            diagnostics,
+            LibraryId(lib_idx as u32),
+            empty_sym,
+        );
     }
 
     let repair = match reorder {
@@ -740,10 +307,17 @@ pub(crate) fn build_outline_from_reordered(
                     .decl
                     .map(|d| program.units[d.unit.0 as usize].ast.decl(d.decl).span)
                     .unwrap_or(Span { start: 0, end: 0 });
-                diagnostics.push(Diagnostic::new(
+                let d = Diagnostic::new(
                     format!("inheritance cycle detected in class '{name_str}'"),
                     span,
-                ));
+                );
+                let path = program.classes[class_idx]
+                    .decl
+                    .and_then(|r| program.units[r.unit.0 as usize].path.as_ref());
+                diagnostics.push(match path {
+                    Some(p) => d.at(p.to_string_lossy(), span),
+                    None => d,
+                });
                 break;
             }
             curr = program.classes[next_id.0 as usize].supertype_class;
@@ -751,6 +325,449 @@ pub(crate) fn build_outline_from_reordered(
     }
     compute_homonym_owners(program, from.libraries);
     program.times.outline_supertypes += t_phase.elapsed();
+}
+
+/// Phase 1 for one library: creates the elements its units declare, after those
+/// the program has, and fills its [`Library::declared`].
+pub(crate) fn declare_library(
+    program: &mut Program,
+    interner: &mut Interner,
+    diagnostics: &mut Vec<Diagnostic>,
+    lib_id: LibraryId,
+    empty_sym: SymbolId,
+) {
+    let lib_idx = lib_id.0 as usize;
+    let mut unit_ids = program.libraries[lib_idx].units.clone();
+    // Makes sure source units (Library and Part) are declared before the
+    // patches
+    unit_ids.sort_by_key(|&u| {
+        if program.units[u.0 as usize].role == UnitRole::Patch {
+            1
+        } else {
+            0
+        }
+    });
+
+    let mut pools = ElementPools {
+        classes: &mut program.classes,
+        extensions: &mut program.extensions,
+        functions: &mut program.functions,
+        variables: &mut program.variables,
+    };
+
+    let mut chains: Vec<(ClassId, DeclRef)> = Vec::new();
+    let mut classes_macro: Vec<ClassId> = Vec::new();
+    // T1: each top-level declaration of the source units, in source order —
+    // (name, is it the setter slot?, kind, element). With a repeated name, what
+    // it designates comes out of `resolve_homonyms`.
+    let mut candidates: Vec<(SymbolId, bool, Species, Element, u32)> = Vec::new();
+    let has_patch = unit_ids
+        .iter()
+        .any(|u| program.units[u.0 as usize].role == UnitRole::Patch);
+    for (unit_order, unit_id) in unit_ids.into_iter().enumerate() {
+        let unit_order = unit_order as u32;
+        let role = program.units[unit_id.0 as usize].role;
+        let decl_ids = program.units[unit_id.0 as usize].unit.declarations.clone();
+        let ast = &program.units[unit_id.0 as usize].ast;
+
+        for decl_id in decl_ids {
+            let decl = ast.decl(decl_id);
+            // `augment`: attaches to the declaration of the same name that came before
+            // (docs/AUGMENTATIONS.md). The units are in application order (preorder of
+            // the parts tree, `load.rs`).
+            if decl.augment && role != UnitRole::Patch {
+                let mut merge = crate::augmentation::Merge {
+                    units: &program.units,
+                    library: &mut program.libraries[lib_idx],
+                    lib_id,
+                    empty_sym,
+                    interner,
+                    diagnostics,
+                    chains: &mut chains,
+                };
+                crate::augmentation::apply(&mut merge, &mut pools, unit_id, decl_id);
+                continue;
+            }
+            let is_patch =
+                role == UnitRole::Patch && has_patch_annotation(&decl.metadata, interner);
+
+            match &decl.kind {
+                DeclKind::Class(c) => {
+                    let class_name = c.name.sym;
+                    // If it is a patch, or a class in a patch, with a name that already exists
+                    // in the library: merge
+                    let existing_class = if role == UnitRole::Patch {
+                        program.libraries[lib_idx]
+                            .declared
+                            .get(&class_name)
+                            .and_then(|b| match b.getter {
+                                Some(Element::Class(cid)) => Some(cid),
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
+
+                    if let Some(existing_cid) = existing_class {
+                        // Merges the patch's members into the existing class
+                        merge_class_patch(
+                            &mut pools,
+                            ast,
+                            existing_cid,
+                            unit_id,
+                            &c.members,
+                            is_patch,
+                            interner,
+                        );
+                    } else {
+                        let class_id = create_class_element(
+                            &mut pools, ast, lib_id, unit_id, decl_id, c, empty_sym, interner,
+                        );
+                        if c.modifiers.macro_ {
+                            classes_macro.push(class_id);
+                        }
+                        let entry = program.libraries[lib_idx]
+                            .declared
+                            .entry(class_name)
+                            .or_default();
+                        entry.getter = Some(Element::Class(class_id));
+                        candidates.push((
+                            class_name,
+                            false,
+                            Species::Class,
+                            Element::Class(class_id),
+                            unit_order,
+                        ));
+                    }
+                }
+                DeclKind::Mixin(m) => {
+                    let mixin_id = create_mixin_element(
+                        &mut pools, ast, lib_id, unit_id, decl_id, m, empty_sym, interner,
+                    );
+                    let entry = program.libraries[lib_idx]
+                        .declared
+                        .entry(m.name.sym)
+                        .or_default();
+                    entry.getter = Some(Element::Class(mixin_id));
+                    candidates.push((
+                        m.name.sym,
+                        false,
+                        Species::Mixin,
+                        Element::Class(mixin_id),
+                        unit_order,
+                    ));
+                }
+                DeclKind::Enum(e) => {
+                    let enum_id = create_enum_element(
+                        &mut pools, ast, lib_id, unit_id, decl_id, e, empty_sym, interner,
+                    );
+                    let entry = program.libraries[lib_idx]
+                        .declared
+                        .entry(e.name.sym)
+                        .or_default();
+                    entry.getter = Some(Element::Class(enum_id));
+                    candidates.push((
+                        e.name.sym,
+                        false,
+                        Species::Enum,
+                        Element::Class(enum_id),
+                        unit_order,
+                    ));
+                }
+                DeclKind::Extension(ext) => {
+                    // `@patch extension E` merges the members into the library's extension `E`
+                    // (like `merge_class_patch`).
+                    let existing_one = if role == UnitRole::Patch {
+                        ext.name.and_then(|n| {
+                            program.libraries[lib_idx]
+                                .declared
+                                .get(&n.sym)
+                                .and_then(|b| match b.getter {
+                                    Some(Element::Extension(e)) => Some(e),
+                                    _ => None,
+                                })
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(e) = existing_one {
+                        merge_extension_patch(&mut pools, ast, e, unit_id, ext, is_patch, interner);
+                        continue;
+                    }
+                    let ext_id = create_extension_element(
+                        &mut pools, ast, lib_id, unit_id, decl_id, ext, empty_sym, interner,
+                    );
+                    if let Some(name) = ext.name {
+                        let entry = program.libraries[lib_idx]
+                            .declared
+                            .entry(name.sym)
+                            .or_default();
+                        entry.getter = Some(Element::Extension(ext_id));
+                        candidates.push((
+                            name.sym,
+                            false,
+                            Species::Extension,
+                            Element::Extension(ext_id),
+                            unit_order,
+                        ));
+                    }
+                }
+                DeclKind::ExtensionType(et) => {
+                    let ext_type_id = create_extension_type_element(
+                        &mut pools, ast, lib_id, unit_id, decl_id, et, empty_sym, interner,
+                    );
+                    let entry = program.libraries[lib_idx]
+                        .declared
+                        .entry(et.name.sym)
+                        .or_default();
+                    entry.getter = Some(Element::Class(ext_type_id));
+                    candidates.push((
+                        et.name.sym,
+                        false,
+                        Species::ExtensionType,
+                        Element::Class(ext_type_id),
+                        unit_order,
+                    ));
+                }
+                DeclKind::Typedef(td) => {
+                    let td_id = TypedefId(program.typedefs.len() as u32);
+                    let type_params = td
+                        .type_params
+                        .iter()
+                        .map(|p| TypeParameterElement {
+                            name: p.name.sym,
+                            bound: p.bound.map(|b| (unit_id, b)),
+                        })
+                        .collect();
+                    program.typedefs.push(TypedefElement {
+                        name: td.name.sym,
+                        library: lib_id,
+                        decl: DeclRef {
+                            unit: unit_id,
+                            decl: decl_id,
+                        },
+                        type_params,
+                    });
+                    let entry = program.libraries[lib_idx]
+                        .declared
+                        .entry(td.name.sym)
+                        .or_default();
+                    entry.getter = Some(Element::Typedef(td_id));
+                    candidates.push((
+                        td.name.sym,
+                        false,
+                        Species::Typedef,
+                        Element::Typedef(td_id),
+                        unit_order,
+                    ));
+                }
+                DeclKind::Function(fid) => {
+                    let ast_fn = ast.function(*fid);
+                    if let Some(fn_name) = ast_fn.name {
+                        let fn_sym = fn_name.sym;
+                        let fn_kind = match ast_fn.kind {
+                            ast::FunctionKind::Getter => FunctionKind::Getter,
+                            ast::FunctionKind::Setter => FunctionKind::Setter,
+                            ast::FunctionKind::Operator => FunctionKind::Operator,
+                            _ => FunctionKind::Function,
+                        };
+                        let fn_id = FunctionElementId(pools.functions.len() as u32);
+                        pools.functions.push(FunctionElement {
+                            name: fn_sym,
+                            library: lib_id,
+                            class: None,
+                            extension: None,
+                            kind: fn_kind,
+                            static_: ast_fn.static_,
+                            abstract_: false,
+                            external: ast_fn.external,
+                            const_: false,
+                            factory: false,
+                            node: FunctionRef::Function {
+                                unit: unit_id,
+                                function: *fid,
+                            },
+                            variable: None,
+                            patched_by: None,
+                            public_declaration: None,
+                        });
+
+                        candidates.push(match fn_kind {
+                            FunctionKind::Getter => (
+                                fn_sym,
+                                false,
+                                Species::Getter,
+                                Element::Function(fn_id),
+                                unit_order,
+                            ),
+                            FunctionKind::Setter => (
+                                fn_sym,
+                                true,
+                                Species::Setter,
+                                Element::Function(fn_id),
+                                unit_order,
+                            ),
+                            _ => (
+                                fn_sym,
+                                false,
+                                Species::Function,
+                                Element::Function(fn_id),
+                                unit_order,
+                            ),
+                        });
+                        let entry = program.libraries[lib_idx]
+                            .declared
+                            .entry(fn_sym)
+                            .or_default();
+                        match fn_kind {
+                            FunctionKind::Getter => {
+                                if is_patch && entry.getter.is_some() {
+                                    if let Some(Element::Function(old_id)) = entry.getter {
+                                        pools.functions[old_id.0 as usize].patched_by = Some(fn_id);
+                                        pools.functions[fn_id.0 as usize].public_declaration = Some(
+                                            pools.functions[old_id.0 as usize]
+                                                .public_declaration
+                                                .unwrap_or(old_id),
+                                        );
+                                    }
+                                }
+                                entry.getter = Some(Element::Function(fn_id));
+                            }
+                            FunctionKind::Setter => {
+                                if is_patch && entry.setter.is_some() {
+                                    if let Some(Element::Function(old_id)) = entry.setter {
+                                        pools.functions[old_id.0 as usize].patched_by = Some(fn_id);
+                                        pools.functions[fn_id.0 as usize].public_declaration = Some(
+                                            pools.functions[old_id.0 as usize]
+                                                .public_declaration
+                                                .unwrap_or(old_id),
+                                        );
+                                    }
+                                }
+                                entry.setter = Some(Element::Function(fn_id));
+                            }
+                            _ => {
+                                if is_patch && entry.getter.is_some() {
+                                    if let Some(Element::Function(old_id)) = entry.getter {
+                                        pools.functions[old_id.0 as usize].patched_by = Some(fn_id);
+                                        pools.functions[fn_id.0 as usize].public_declaration = Some(
+                                            pools.functions[old_id.0 as usize]
+                                                .public_declaration
+                                                .unwrap_or(old_id),
+                                        );
+                                    }
+                                }
+                                entry.getter = Some(Element::Function(fn_id));
+                            }
+                        }
+                    }
+                }
+                DeclKind::Variables(vars) => {
+                    for (idx, var) in vars.variables.iter().enumerate() {
+                        let var_sym = var.name.sym;
+                        let var_id = VariableId(pools.variables.len() as u32);
+
+                        // Implicit getter
+                        let getter_id = FunctionElementId(pools.functions.len() as u32);
+                        pools.functions.push(FunctionElement {
+                            name: var_sym,
+                            library: lib_id,
+                            class: None,
+                            extension: None,
+                            kind: FunctionKind::ImplicitAccessor,
+                            static_: vars.static_,
+                            abstract_: vars.abstract_,
+                            external: vars.external,
+                            const_: vars.const_,
+                            factory: false,
+                            node: FunctionRef::None,
+                            variable: Some(var_id),
+                            patched_by: None,
+                            public_declaration: None,
+                        });
+
+                        // Implicit setter if not const and not final — a `late final`
+                        // without an initializer has one, assignable once.
+                        let setter_id = if !vars.const_
+                            && (!vars.final_ || (vars.late && var.initializer.is_none()))
+                        {
+                            let sid = FunctionElementId(pools.functions.len() as u32);
+                            pools.functions.push(FunctionElement {
+                                name: var_sym,
+                                library: lib_id,
+                                class: None,
+                                extension: None,
+                                kind: FunctionKind::ImplicitAccessor,
+                                static_: vars.static_,
+                                abstract_: vars.abstract_,
+                                external: vars.external,
+                                const_: vars.const_,
+                                factory: false,
+                                node: FunctionRef::None,
+                                variable: Some(var_id),
+                                patched_by: None,
+                                public_declaration: None,
+                            });
+                            Some(sid)
+                        } else {
+                            None
+                        };
+
+                        pools.variables.push(VariableElement {
+                            name: var_sym,
+                            library: lib_id,
+                            class: None,
+                            extension: None,
+                            static_: vars.static_,
+                            final_: vars.final_,
+                            const_: vars.const_,
+                            late: vars.late,
+                            external: vars.external,
+                            node: VariableRef::TopLevel {
+                                unit: unit_id,
+                                decl: decl_id,
+                                index: idx,
+                            },
+                            getter: Some(getter_id),
+                            setter: setter_id,
+                        });
+
+                        let entry = program.libraries[lib_idx]
+                            .declared
+                            .entry(var_sym)
+                            .or_default();
+                        entry.getter = Some(Element::Variable(var_id));
+                        candidates.push((
+                            var_sym,
+                            false,
+                            Species::Variable,
+                            Element::Variable(var_id),
+                            unit_order,
+                        ));
+                        if setter_id.is_some() {
+                            entry.setter = Some(Element::Variable(var_id));
+                            candidates.push((
+                                var_sym,
+                                true,
+                                Species::Variable,
+                                Element::Variable(var_id),
+                                unit_order,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A library with patches (the SDK) has no homonyms: there the patch
+    // replaces the declaration, and the order is the one the loop above gave.
+    if !has_patch {
+        resolve_homonyms(&mut program.libraries[lib_idx], &candidates);
+    }
+    for (c, d) in chains {
+        program.augmentations.entry(c).or_default().push(d);
+    }
+    program.classes_macro.append(&mut classes_macro);
 }
 
 /// Phase 2 for `libraries` (whose `exported` is empty): what each declares
@@ -2196,10 +2213,14 @@ fn resolve_type_to_class(
                     .lookup_prefixed_in_unit(unit_id, prefix_sym, target_sym)
                     .and_then(|b| {
                         if b.ambiguous {
-                            diagnostics.push(Diagnostic::new(
+                            let d = Diagnostic::new(
                                 "ambiguous reference in a prefixed supertype",
                                 name[1].span,
-                            ));
+                            );
+                            diagnostics.push(match &program.units[unit_id.0 as usize].path {
+                                Some(p) => d.at(p.to_string_lossy(), name[1].span),
+                                None => d,
+                            });
                             None
                         } else {
                             match b.getter {

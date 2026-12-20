@@ -480,6 +480,9 @@ fn load_lenient_(
         u.start_load();
     }
     let mut diagnostics = Vec::new();
+    // The diagnostics of libraries that could not be read, with the library:
+    // the error is at the directive that asks for it ([`place_missing`]).
+    let mut missing: Vec<(usize, LibraryId)> = Vec::new();
     let mut cache = cache.filter(|c| c.prepare_interner(interner));
     // Libraries whose parts already came from the cache (the `part` directive
     // must not reload them).
@@ -740,6 +743,7 @@ fn load_lenient_(
                     }
                 }
             } else {
+                missing.push((diagnostics.len(), lib_id));
                 diagnostics.push(Diagnostic::new(
                     format!("SDK library '{lib_uri}' not found in the layout"),
                     Span { start: 0, end: 0 },
@@ -750,6 +754,7 @@ fn load_lenient_(
             let file_path = library_path(&lib_uri, &package_config);
 
             if let Some(path) = file_path {
+                let before = diagnostics.len();
                 let main_unit = load_unit(
                     &path,
                     &lib_uri,
@@ -769,8 +774,11 @@ fn load_lenient_(
                 );
                 if let Some(uid) = main_unit {
                     program.libraries[lib_id.0 as usize].units.push(uid);
+                } else {
+                    missing.extend((before..diagnostics.len()).map(|i| (i, lib_id)));
                 }
             } else {
+                missing.push((diagnostics.len(), lib_id));
                 diagnostics.push(Diagnostic::new(
                     format!("could not resolve a path for '{lib_uri}'"),
                     Span { start: 0, end: 0 },
@@ -958,6 +966,7 @@ fn load_lenient_(
                         } else {
                             part_roles
                         };
+                        let before = diagnostics.len();
                         let part_unit = load_unit(
                             &canonical_part,
                             &part_uri,
@@ -973,7 +982,13 @@ fn load_lenient_(
                             outline_only,
                         );
 
+                        if part_unit.is_none() {
+                            let u = &program.units[unit_id.0 as usize];
+                            let span = directive_uri_span(u, dir_idx);
+                            place(&mut diagnostics[before..], base_path, Some(span));
+                        }
                         if let Some(p_uid) = part_unit {
+                            let before = diagnostics.len();
                             if augmentation {
                                 verify_augment_library(
                                     &program,
@@ -984,6 +999,7 @@ fn load_lenient_(
                             } else {
                                 verify_part_of(&program, p_uid, lib_id, &mut diagnostics);
                             }
+                            place(&mut diagnostics[before..], &canonical_part, None);
                             // The SDK stays in the usual discovery order (the same as the SDK cache's):
                             // there are no augmentations there.
                             let libr = &mut program.libraries[lib_id.0 as usize];
@@ -1029,7 +1045,13 @@ fn load_lenient_(
                                 });
                             }
                             Err(msg) => {
-                                diagnostics.push(Diagnostic::new(msg, span));
+                                let mut d = Diagnostic::new(msg, span);
+                                if let Some(path) = &unit_path {
+                                    let u = &program.units[unit_id.0 as usize];
+                                    d = d
+                                        .at(path.to_string_lossy(), directive_uri_span(u, dir_idx));
+                                }
+                                diagnostics.push(d);
                             }
                         }
                     }
@@ -1062,7 +1084,13 @@ fn load_lenient_(
                                 });
                             }
                             Err(msg) => {
-                                diagnostics.push(Diagnostic::new(msg, span));
+                                let mut d = Diagnostic::new(msg, span);
+                                if let Some(path) = &unit_path {
+                                    let u = &program.units[unit_id.0 as usize];
+                                    d = d
+                                        .at(path.to_string_lossy(), directive_uri_span(u, dir_idx));
+                                }
+                                diagnostics.push(d);
                             }
                         }
                     }
@@ -1075,6 +1103,8 @@ fn load_lenient_(
             .saturating_sub(program.times.read - read_before)
             .saturating_sub(program.times.parse - parse_before);
     }
+
+    place_missing(&program, &mut diagnostics, &missing);
 
     // 6. Builds the outline and namespaces and resolves supertypes
     match (frozen, onto) {
@@ -1121,6 +1151,59 @@ pub fn load(
 // ---------------------------------------------------------------------------
 // Resolution and loading helpers
 // ---------------------------------------------------------------------------
+
+/// Gives `diagnostics` their file ([`Diagnostic::place`]), at `span` or, without
+/// it, at the range each one already has in that file.
+fn place(diagnostics: &mut [Diagnostic], path: &Path, span: Option<Span>) {
+    for d in diagnostics {
+        if d.place.is_none() {
+            let span = span.unwrap_or(d.span);
+            let taken = std::mem::replace(d, Diagnostic::new(String::new(), span));
+            *d = taken.at(path.to_string_lossy(), span);
+        }
+    }
+}
+
+/// The URI of directive `index` of `unit` (what the CFE marks when the file it
+/// names cannot be read), or the whole directive.
+fn directive_uri_span(unit: &Unit, index: usize) -> Span {
+    let d = &unit.unit.directives[index];
+    match &d.kind {
+        DirectiveKind::Import { uri, .. }
+        | DirectiveKind::Export { uri, .. }
+        | DirectiveKind::Part { uri }
+        | DirectiveKind::ImportAugment { uri } => uri.span,
+        _ => d.span,
+    }
+}
+
+/// Places each diagnostic of `missing` (a library that could not be read) at
+/// the first directive that imports or exports the library.
+fn place_missing(
+    program: &Program,
+    diagnostics: &mut [Diagnostic],
+    missing: &[(usize, LibraryId)],
+) {
+    for &(i, library) in missing {
+        let asked = program.libraries.iter().find_map(|l| {
+            let import = l.imports.iter().find(|i| i.library == library);
+            let export = l.exports.iter().find(|e| e.library == library);
+            import
+                .map(|i| (i.unit, i.directive))
+                .or(export.map(|e| (e.unit, e.directive)))
+        });
+        if let Some((unit, directive)) = asked {
+            let u = program.unit(unit);
+            if let Some(path) = &u.path {
+                place(
+                    &mut diagnostics[i..=i],
+                    path,
+                    Some(directive_uri_span(u, directive)),
+                );
+            }
+        }
+    }
+}
 
 /// Source and tokens of a file read and lexed off the main thread.
 type ReadFile = std::io::Result<(
@@ -1450,6 +1533,7 @@ fn load_unit(
             let features = unit_features(&u.source, uri, path, version, &mut version_diags);
             let ok = crate::unit_cache::serve(&u, uri, role) && u.features == features;
             if ok {
+                place(&mut version_diags, path, None);
                 diagnostics.extend(version_diags);
                 if role == UnitRole::Library {
                     program.libraries[lib_id.0 as usize].features = features;
@@ -1477,6 +1561,9 @@ fn load_unit(
                 format!("could not read {}: {e}", path.display()),
                 Span { start: 0, end: 0 },
             ));
+            if let Some(cache) = units {
+                cache.annotate_marker(path);
+            }
             return None;
         }
     };
@@ -1488,6 +1575,7 @@ fn load_unit(
         cache.annotate_marker(path);
     }
 
+    let before = diagnostics.len();
     let features = unit_features(&source, uri, path, version, diagnostics);
     if role == UnitRole::Library {
         program.libraries[lib_id.0 as usize].features = features;
@@ -1503,6 +1591,7 @@ fn load_unit(
         d.message = format!("{}:{}: {}", path.display(), d.span.start, d.message);
         diagnostics.push(d);
     }
+    place(&mut diagnostics[before..], path, None);
 
     let unit_id = UnitId(program.units.len() as u32);
     program.units.push(Unit {

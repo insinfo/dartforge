@@ -359,6 +359,19 @@ pub struct Diagnostic {
     /// The context messages (`contextMessages`); almost always empty.
     #[serde(default)]
     pub context: Vec<ContextMessage>,
+    /// The file and range of a load diagnostic, whose reader has no unit to
+    /// take them from ([`Diagnostic::at`]). Absent everywhere else.
+    #[serde(default)]
+    pub place: Option<Box<Place>>,
+}
+
+/// A range of a file, for a diagnostic without a unit ([`Diagnostic::place`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Place {
+    /// Path of the file, as the program loaded it.
+    pub file: Box<str>,
+    /// Range in the file's source.
+    pub span: Span,
 }
 
 impl Diagnostic {
@@ -380,6 +393,7 @@ impl Diagnostic {
             severity: Severity::Error,
             args: Box::default(),
             context: Vec::new(),
+            place: None,
         }
     }
 
@@ -415,7 +429,27 @@ impl Diagnostic {
             severity: info.severity,
             args,
             context: Vec::new(),
+            place: None,
         }
+    }
+
+    /// The diagnostic with its file and the range in it ([`Diagnostic::place`]),
+    /// unless it already has them.
+    ///
+    /// ```
+    /// use dartforge_diagnostics::{Diagnostic, Span};
+    /// let span = Span { start: 7, end: 15 };
+    /// let d = Diagnostic::new("could not read b.dart", Span { start: 0, end: 0 }).at("a.dart", span);
+    /// assert_eq!(&*d.at("c.dart", span).place.unwrap().file, "a.dart");
+    /// ```
+    pub fn at(mut self, file: impl Into<Box<str>>, span: Span) -> Self {
+        if self.place.is_none() {
+            self.place = Some(Box::new(Place {
+                file: file.into(),
+                span,
+            }));
+        }
+        self
     }
 
     /// The diagnostic as the analyzer of reference `r` reports it: for 3.6,

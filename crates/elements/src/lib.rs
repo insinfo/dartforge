@@ -19,6 +19,7 @@ pub mod load;
 pub mod model;
 mod order;
 pub mod outline;
+pub mod redeclare;
 pub mod sdk;
 pub mod sdk_cache;
 pub mod sdk_discovery;

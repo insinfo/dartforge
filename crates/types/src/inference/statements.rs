@@ -359,7 +359,10 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
         StmtKind::Switch { value, cases } => {
             let the_labels = pending_labels(cx);
             let t = infer_free(inf, cx, *value);
-            expr::void_use(inf, cx, *value, t);
+            // The CFE lets a `void` scrutinee pass.
+            if !inf.table.for_js {
+                expr::void_use(inf, cx, *value, t);
+            }
             let after_value = cx.flow.clone();
             let mut not_matched = after_value.clone();
             // All cases match the same reference to the value (T6).
@@ -1915,18 +1918,44 @@ pub(crate) enum Part<'a> {
 /// of the member, an outer variable). Without this, `x = …` in a `test(…)`
 /// closure contaminated a same-named `x` of another closure of the same
 /// `main`.
-pub(crate) type Write = (SymbolId, Option<usize>);
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Write {
+    name: SymbolId,
+    pub declared: Option<usize>,
+    /// The scanned body, when it can be resolved from inside of it: a write to
+    /// something declared outside (the field `x` of `x = …`) does not refer to
+    /// a local called `x` that some closure in the body declares.
+    body: Option<Span>,
+}
+
+impl Write {
+    /// A write to the local `id` of `cx` itself.
+    pub fn to_local(cx: &Body, name: SymbolId, id: LocalId) -> Write {
+        Write {
+            name,
+            declared: Some(cx.local(id).offset),
+            body: None,
+        }
+    }
+
+    /// [`Write::to_local`] of the local this one refers to, seen from `cx`.
+    pub fn resolved(self, cx: &Body) -> Option<Write> {
+        write_local(cx, self).map(|id| Write::to_local(cx, self.name, id))
+    }
+}
 
 /// The local of `cx` that the write refers to, as seen from the current
 /// point.
 pub(crate) fn write_local(cx: &Body, e: Write) -> Option<LocalId> {
-    let Some(MemberName::Local(id)) = cx.lookup(e.0) else {
+    let Some(MemberName::Local(id)) = cx.lookup(e.name) else {
         return None;
     };
-    match e.1 {
-        Some(o) if cx.local(id).offset != o => None,
-        _ => Some(id),
-    }
+    let offset = cx.local(id).offset;
+    let is_it = match e.declared {
+        Some(o) => offset == o,
+        None => !e.body.is_some_and(|b| (b.start..b.end).contains(&offset)),
+    };
+    is_it.then_some(id)
 }
 
 /// Locals written in the parts (and those written inside closures in them).
@@ -1986,7 +2015,13 @@ pub(crate) fn separately_written_names(
     unit: UnitId,
     body: &ast::FunctionBody,
 ) -> (Vec<Write>, Vec<Write>) {
-    let mut v = Sweep::new(&inf.program.unit(unit).ast);
+    let a = &inf.program.unit(unit).ast;
+    let mut v = Sweep::new(a);
+    v.whole = match body {
+        ast::FunctionBody::Block(s) => Some(a.stmt(*s).span),
+        ast::FunctionBody::Expression(x) => Some(a.expr(*x).span),
+        _ => None,
+    };
     v.body(body, false);
     (v.outside, v.inside)
 }
@@ -2001,6 +2036,8 @@ struct Sweep<'a> {
     /// The index of the scope where each closure or local function in progress
     /// starts: writing a variable declared in it is not a capture.
     closures: Vec<usize>,
+    /// [`Write::body`] of the writes found.
+    whole: Option<Span>,
 }
 
 impl<'a> Sweep<'a> {
@@ -2011,6 +2048,7 @@ impl<'a> Sweep<'a> {
             outside: Vec::new(),
             inside: Vec::new(),
             closures: Vec::new(),
+            whole: None,
         }
     }
 
@@ -2041,7 +2079,11 @@ impl<'a> Sweep<'a> {
         // function is an ordinary write).
         let inside =
             inside && !finding.is_some_and(|(i, _)| self.closures.last().is_some_and(|&c| i >= c));
-        let e = (n.sym, decl);
+        let e = Write {
+            name: n.sym,
+            declared: decl,
+            body: self.whole,
+        };
         let v = if inside {
             &mut self.inside
         } else {

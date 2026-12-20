@@ -25,6 +25,7 @@ pub mod module;
 mod nonnegative;
 pub mod own_sdk;
 pub mod pattern;
+pub mod rejection;
 pub mod sdk_patches;
 pub mod type_check;
 mod typed_loops;
@@ -307,6 +308,8 @@ use dartforge_types::table::{CoreTypes, TypeTable};
 pub struct Emitted {
     pub modules: Vec<(String, String)>,
     pub entry: String,
+    /// The module of every library of the program, emitted this time or not.
+    pub paths: std::sync::Arc<std::collections::BTreeSet<String>>,
 }
 
 /// The analyzed program (elements, outline, bodies), handed to callers compiling
@@ -445,6 +448,7 @@ pub fn emit_program(
 
 /// Like [`emit_program`], keeping the emitted fragments so the next compilation
 /// reuses what did not change.
+#[allow(clippy::too_many_arguments)]
 pub fn emit_program_with_cache(
     program: &Program,
     interner: &Interner,
@@ -454,7 +458,32 @@ pub fn emit_program_with_cache(
     bodies: &BodyTypes,
     cache: Option<&std::cell::RefCell<module::FragmentCache>>,
 ) -> Result<Emitted, Vec<Diagnostic>> {
-    let ctx = ctx::Ctx::new(program, interner, table, core, outline, bodies);
+    emit_program_with_facts(
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        bodies,
+        cache,
+        &mut Default::default(),
+    )
+}
+
+/// Like [`emit_program_with_cache`], for a session that keeps the program:
+/// `facts` are those of `program`, or empty, and stay for the next emission.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_program_with_facts(
+    program: &Program,
+    interner: &Interner,
+    table: &TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    bodies: &BodyTypes,
+    cache: Option<&std::cell::RefCell<module::FragmentCache>>,
+    facts: &mut ctx::FactsCache,
+) -> Result<Emitted, Vec<Diagnostic>> {
+    let ctx = ctx::Ctx::with_facts(program, interner, table, core, outline, bodies, facts);
     module::emit_with_cache(&ctx, None, cache)
 }
 
@@ -494,8 +523,34 @@ pub fn emit_modules_with_cache(
     libraries: &[dartforge_elements::model::LibraryId],
     cache: Option<&std::cell::RefCell<module::FragmentCache>>,
 ) -> Result<(Emitted, std::time::Duration), Vec<Diagnostic>> {
+    emit_modules_with_facts(
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        bodies,
+        libraries,
+        cache,
+        &mut Default::default(),
+    )
+}
+
+/// [`emit_modules_with_cache`] with the facts of [`emit_program_with_facts`].
+#[allow(clippy::too_many_arguments)]
+pub fn emit_modules_with_facts(
+    program: &Program,
+    interner: &Interner,
+    table: &TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    bodies: &BodyTypes,
+    libraries: &[dartforge_elements::model::LibraryId],
+    cache: Option<&std::cell::RefCell<module::FragmentCache>>,
+    facts: &mut ctx::FactsCache,
+) -> Result<(Emitted, std::time::Duration), Vec<Diagnostic>> {
     let t = std::time::Instant::now();
-    let ctx = ctx::Ctx::new(program, interner, table, core, outline, bodies);
+    let ctx = ctx::Ctx::with_facts(program, interner, table, core, outline, bodies, facts);
     let context = t.elapsed();
     let only: std::collections::HashSet<u32> = libraries.iter().map(|l| l.0).collect();
     module::emit_with_cache(&ctx, Some(&only), cache).map(|e| (e, context))
@@ -833,26 +888,14 @@ pub fn compile_with_options<R>(
     rel.user_units = program.units.len() - rel.sdk_units;
     rel.libraries = program.libraries.len();
     // No phase fails silently: load diagnostics (file or package not found,
-    // syntax) abort; type diagnostics are warnings for now, because inference
-    // still has gaps and the emitter falls back to dynamic dispatch where the
-    // type is unknown.
+    // syntax) abort, and so do the compile-time errors of the type phases
+    // ([`rejection`]).
     if !elements_diags.is_empty() {
-        for d in &elements_diags {
-            eprintln!("error: {d}");
+        let errors = rejection::load_errors(&program, &elements_diags);
+        for e in &errors {
+            eprintln!("{e}");
         }
-        return Err(format!(
-            "{} error(s) loading the program",
-            elements_diags.len()
-        ));
-    }
-    // A repeated `_` in a library without wildcard variables (before 3.7, or
-    // without the experiment) is a duplicate definition, as in the CFE.
-    let wildcards = dartforge_analysis::wildcards::repeated_without_wildcards(&program, &interner);
-    if !wildcards.is_empty() {
-        for d in &wildcards {
-            eprintln!("error: {d}");
-        }
-        return Err(format!("{} error(s) loading the program", wildcards.len()));
+        return Err(format!("{} error(s) loading the program", errors.len()));
     }
     // Macros (docs/MACROS-PROTOCOLO.md): only if the program declares some
     // `macro` class — without a pending application we do not start an executor.
@@ -958,9 +1001,10 @@ pub fn compile_with_options<R>(
     };
     let t = Instant::now();
     let mut table = TypeTable::new();
+    table.for_js = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
-    let (mut outline, outline_diags) =
-        dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+    let (mut outline, outline_diags, outline_units) =
+        dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);
     rel.phase("outline (types)", t);
     let t = Instant::now();
     let user_libraries: Vec<_> = program
@@ -972,68 +1016,57 @@ pub fn compile_with_options<R>(
         .collect();
     // Constant legality needs the identities of local reads and constructor
     // parameters, even when emission can resolve them in its own scopes.
-    let (bodies, body_diags) = if infer_sdk {
-        let all: Vec<dartforge_elements::model::LibraryId> = (0..program.libraries.len() as u32)
+    let all: Vec<dartforge_elements::model::LibraryId>;
+    let to_infer = if infer_sdk {
+        all = (0..program.libraries.len() as u32)
             .map(dartforge_elements::model::LibraryId)
             .collect();
-        dartforge_types::infer_library_bodies_with_locals(
-            &program,
-            &interner,
-            &mut table,
-            &core,
-            &mut outline,
-            &all,
-        )
+        &all
     } else {
-        dartforge_types::infer_library_bodies_with_locals(
-            &program,
-            &interner,
-            &mut table,
-            &core,
-            &mut outline,
-            &user_libraries,
-        )
+        &user_libraries
     };
-    rel.phase("body inference", t);
-    // Language errors of the 3.7–3.13 features (docs/VERSOES-LINGUAGEM.md §3)
-    // and reads of locals that are not definitely assigned abort like load errors
-    // (`codes::is_compile_error`); the rest of `types` is a warning.
-    let errors: Vec<&dartforge_diagnostics::Diagnostic> = outline_diags
-        .iter()
-        .chain(body_diags.iter())
-        .filter(|d| dartforge_types::codes::rejects_compilation(d))
-        .collect();
-    if !errors.is_empty() {
-        for d in &errors {
-            eprintln!("error: {d}");
-        }
-        return Err(format!("{} compilation error(s)", errors.len()));
-    }
-    // As in the native frontend, invalid constants must be refused before
-    // pruning. SDK constants remain opaque; their public declarations still
-    // determine constructor legality.
-    let t = Instant::now();
-    let inferred = user_libraries.iter().copied().collect();
-    let constant_diags = dartforge_types::const_eval::verify(
+    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
         &program,
         &interner,
         &mut table,
         &core,
-        &outline,
-        &bodies,
-        &inferred,
-        &user_libraries,
+        &mut outline,
+        to_infer,
+        true,
     );
-    rel.phase("constant verification", t);
-    let constant_errors: Vec<_> = constant_diags
-        .iter()
-        .filter(|(_, d)| d.severity == dartforge_diagnostics::Severity::Error)
+    rel.phase("body inference", t);
+    // The compile-time errors refuse the program, as with the official
+    // compilers; they are looked for before pruning. SDK constants remain
+    // opaque; their public declarations still determine constructor legality.
+    let t = Instant::now();
+    let inferred = user_libraries.iter().copied().collect();
+    let typed = (outline_units.iter().map(|u| Some(*u)).zip(&outline_diags))
+        .chain(body_units.iter().copied().zip(&body_diags))
+        .map(|(u, d)| (u, d.clone()))
         .collect();
-    if !constant_errors.is_empty() {
-        for (unit, diagnostic) in &constant_errors {
-            eprintln!("error: {}: {diagnostic}", program.unit_path(*unit));
+    let mut errors = rejection::errors(
+        &mut rejection::Analyzed {
+            program: &program,
+            interner: &interner,
+            table: &mut table,
+            core: &core,
+            outline: &outline,
+            bodies: &bodies,
+            libraries: &user_libraries,
+            inferred: &inferred,
+            bounds: None,
+        },
+        typed,
+    );
+    if language.internal_libraries {
+        errors.retain(|e| !rejection::is_internal_library(e));
+    }
+    rel.phase("compile-time errors", t);
+    if !errors.is_empty() {
+        for e in &errors {
+            eprintln!("{e}");
         }
-        return Err(format!("{} constant error(s)", constant_errors.len()));
+        return Err(rejection::summary(&errors));
     }
     rel.outline_warnings = outline_diags.len();
     rel.body_warnings = body_diags.len();

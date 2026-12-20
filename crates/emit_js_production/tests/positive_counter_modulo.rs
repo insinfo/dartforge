@@ -205,7 +205,10 @@ fn resolved_foreign_intrinsic_refuses_hidden_counter_mutation() {
             None,
             None,
             options,
-            &Default::default(),
+            &dartforge_elements::sdk::LanguageOptions {
+                internal_libraries: true,
+                ..Default::default()
+            },
         )
         .expect("SDK intrinsic compilation");
         if !minify {

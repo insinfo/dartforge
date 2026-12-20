@@ -1057,7 +1057,9 @@ pub(crate) fn switch_expression(
     ctx: TypeId,
 ) -> TypeId {
     let t = infer_free(inf, cx, the_value);
-    expr::void_use(inf, cx, the_value, t);
+    if !inf.table.for_js {
+        expr::void_use(inf, cx, the_value, t);
+    }
     let before = cx.flow.clone();
     let mut not_matched = before.clone();
     let mut types: Vec<TypeId> = Vec::new();

@@ -51,6 +51,10 @@ pub enum Refusal {
     Directives,
 }
 
+/// The type annotations of one tree → those of another one with the same
+/// declarations.
+pub type TypeMap = HashMap<TypeId, TypeId>;
+
 /// A body of the unit, by arena ids (stable in an accepted swap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UnitBody {
@@ -75,12 +79,20 @@ pub struct Previous {
     /// Old → new `TypeId` of the signatures' annotations.
     map: HashMap<TypeId, TypeId>,
     changed: Vec<UnitBody>,
+    /// The parser reported something about the new text.
+    syntax_errors: bool,
 }
 
 impl Previous {
     /// The swapped unit.
     pub fn unit(&self) -> UnitId {
         self.unit_id
+    }
+
+    /// Did the parser report something about the new text? A swap accepts it (the
+    /// error is inside a body); the diagnostic itself comes from a load.
+    pub fn has_syntax_errors(&self) -> bool {
+        self.syntax_errors
     }
 
     /// The bodies whose text changed.
@@ -242,6 +254,7 @@ pub fn swap_unit(
         reference: std::mem::replace(&mut un.reference, new_.reference),
         map,
         changed,
+        syntax_errors: !new_.diagnostics.is_empty(),
     })
 }
 
@@ -435,7 +448,15 @@ fn inside(excerpts: &[(Span, bool)], t: Span) -> bool {
 }
 
 /// A signature token: kind, text and the gluing of a `>`.
-type Lexeme<'s> = (Kind, &'s str, bool);
+pub(crate) type Lexeme<'s> = (Kind, &'s str, bool);
+
+fn lexeme<'s>(source: &'s str, t: &Token) -> Lexeme<'s> {
+    (
+        t.kind,
+        source.get(t.span.start..t.span.end).unwrap_or(""),
+        t.glued && matches!(t.kind, Kind::Op(Op::Gt)),
+    )
+}
 
 /// The directives' tokens and the declarations' signature tokens.
 fn split<'s>(
@@ -448,11 +469,7 @@ fn split<'s>(
     excerpts.sort_by_key(|(s, _)| s.start);
     let (mut d, mut s) = (Vec::new(), Vec::new());
     for t in tokens {
-        let lexeme = (
-            t.kind,
-            source.get(t.span.start..t.span.end).unwrap_or(""),
-            t.glued && matches!(t.kind, Kind::Op(Op::Gt)),
-        );
+        let lexeme = lexeme(source, t);
         if inside(directives, t.span) {
             d.push(lexeme);
         } else if !inside(&excerpts, t.span) {
@@ -462,74 +479,74 @@ fn split<'s>(
     (d, s)
 }
 
+/// The tokens of a unit's directives and those of its type declarations without
+/// their members: what [`crate::redeclare`] requires to stay the same. The place
+/// of a function or variable between two type declarations does not count.
+pub(crate) fn header_signature<'s>(
+    text: &'s str,
+    ast: &Ast,
+    unit: &CompilationUnit,
+) -> Result<(Vec<Lexeme<'s>>, Vec<Lexeme<'s>>), Refusal> {
+    let whole = |span: Span, metadata: &[ast::Annotation]| Span {
+        start: metadata
+            .first()
+            .map_or(span.start, |a| a.span.start.min(span.start)),
+        end: span.end,
+    };
+    let mut members: Vec<(Span, bool)> = Vec::new();
+    for &d in &unit.declarations {
+        let d = ast.decl(d);
+        let of_type: &[ast::MemberId] = match &d.kind {
+            DeclKind::Function(_) | DeclKind::Variables(_) => {
+                members.push((whole(d.span, &d.metadata), false));
+                continue;
+            }
+            DeclKind::Class(x) => &x.members,
+            DeclKind::Mixin(x) => &x.members,
+            DeclKind::Enum(x) => &x.members,
+            DeclKind::Extension(x) => &x.members,
+            DeclKind::ExtensionType(x) => &x.members,
+            DeclKind::Typedef(_) => &[],
+        };
+        members.extend(
+            (of_type.iter().map(|m| ast.member(*m))).map(|m| (whole(m.span, &m.metadata), false)),
+        );
+    }
+    members.sort_by_key(|(s, _)| s.start);
+    let tokens = dartforge_frontend::lexer::lex(text).map_err(|_| Refusal::Lexical)?;
+    let directives = directive_spans(unit);
+    let (mut d, mut h) = (Vec::new(), Vec::new());
+    for t in &tokens {
+        if inside(&directives, t.span) {
+            d.push(lexeme(text, t));
+        } else if !inside(&members, t.span) {
+            h.push(lexeme(text, t));
+        }
+    }
+    Ok((d, h))
+}
+
+/// The type annotations of the type declarations' headers, in an order
+/// determined by their shape.
+pub(crate) fn header_types(a: &Ast) -> Vec<TypeId> {
+    let mut v = Vec::new();
+    for d in &a.decls {
+        if !matches!(d.kind, DeclKind::Function(_) | DeclKind::Variables(_)) {
+            decl_types(a, d, &mut v);
+        }
+    }
+    v
+}
+
 /// The signatures' type annotations, in an order determined by their shape
 /// (the same in both trees when the signatures are equal).
 fn signature_types(a: &Ast) -> Vec<TypeId> {
     let mut v = Vec::new();
     let mut declared: Vec<ast::FunctionId> = Vec::new();
     for d in &a.decls {
-        annotations(a, &d.metadata, &mut v);
-        match &d.kind {
-            DeclKind::Class(c) => {
-                type_parameters(a, &c.type_params, &mut v);
-                if let Some(t) = c.extends {
-                    kind(a, t, &mut v);
-                }
-                for t in c.with.iter().chain(c.implements.iter()) {
-                    kind(a, *t, &mut v);
-                }
-            }
-            DeclKind::Mixin(m) => {
-                type_parameters(a, &m.type_params, &mut v);
-                for t in m.on.iter().chain(m.implements.iter()) {
-                    kind(a, *t, &mut v);
-                }
-            }
-            DeclKind::Enum(e) => {
-                type_parameters(a, &e.type_params, &mut v);
-                for t in e.with.iter().chain(e.implements.iter()) {
-                    kind(a, *t, &mut v);
-                }
-                for k in &e.constants {
-                    annotations(a, &k.metadata, &mut v);
-                    for t in k.type_args.iter() {
-                        kind(a, *t, &mut v);
-                    }
-                }
-            }
-            DeclKind::Extension(x) => {
-                type_parameters(a, &x.type_params, &mut v);
-                kind(a, x.on, &mut v);
-            }
-            DeclKind::ExtensionType(x) => {
-                type_parameters(a, &x.type_params, &mut v);
-                annotations(a, &x.representation_metadata, &mut v);
-                kind(a, x.representation_type, &mut v);
-                for t in x.implements.iter() {
-                    kind(a, *t, &mut v);
-                }
-            }
-            DeclKind::Typedef(t) => {
-                type_parameters(a, &t.type_params, &mut v);
-                match &t.kind {
-                    ast::TypedefKind::Alias(x) => kind(a, *x, &mut v),
-                    ast::TypedefKind::Legacy {
-                        return_type,
-                        parameters,
-                    } => {
-                        if let Some(r) = return_type {
-                            kind(a, *r, &mut v);
-                        }
-                        parameters_(a, parameters, &mut v);
-                    }
-                }
-            }
-            DeclKind::Function(f) => declared.push(*f),
-            DeclKind::Variables(l) => {
-                if let Some(t) = l.ty {
-                    kind(a, t, &mut v);
-                }
-            }
+        decl_types(a, d, &mut v);
+        if let DeclKind::Function(f) = &d.kind {
+            declared.push(*f);
         }
     }
     for m in &a.members {
@@ -560,6 +577,74 @@ fn signature_types(a: &Ast) -> Vec<TypeId> {
         }
     }
     v
+}
+
+/// The annotations of a declaration without those of its members, nor those of
+/// a function's signature.
+fn decl_types(a: &Ast, d: &ast::Decl, v: &mut Vec<TypeId>) {
+    annotations(a, &d.metadata, v);
+    match &d.kind {
+        DeclKind::Class(c) => {
+            type_parameters(a, &c.type_params, v);
+            if let Some(t) = c.extends {
+                kind(a, t, v);
+            }
+            for t in c.with.iter().chain(c.implements.iter()) {
+                kind(a, *t, v);
+            }
+        }
+        DeclKind::Mixin(m) => {
+            type_parameters(a, &m.type_params, v);
+            for t in m.on.iter().chain(m.implements.iter()) {
+                kind(a, *t, v);
+            }
+        }
+        DeclKind::Enum(e) => {
+            type_parameters(a, &e.type_params, v);
+            for t in e.with.iter().chain(e.implements.iter()) {
+                kind(a, *t, v);
+            }
+            for k in &e.constants {
+                annotations(a, &k.metadata, v);
+                for t in k.type_args.iter() {
+                    kind(a, *t, v);
+                }
+            }
+        }
+        DeclKind::Extension(x) => {
+            type_parameters(a, &x.type_params, v);
+            kind(a, x.on, v);
+        }
+        DeclKind::ExtensionType(x) => {
+            type_parameters(a, &x.type_params, v);
+            annotations(a, &x.representation_metadata, v);
+            kind(a, x.representation_type, v);
+            for t in x.implements.iter() {
+                kind(a, *t, v);
+            }
+        }
+        DeclKind::Typedef(t) => {
+            type_parameters(a, &t.type_params, v);
+            match &t.kind {
+                ast::TypedefKind::Alias(x) => kind(a, *x, v),
+                ast::TypedefKind::Legacy {
+                    return_type,
+                    parameters,
+                } => {
+                    if let Some(r) = return_type {
+                        kind(a, *r, v);
+                    }
+                    parameters_(a, parameters, v);
+                }
+            }
+        }
+        DeclKind::Function(_) => {}
+        DeclKind::Variables(l) => {
+            if let Some(t) = l.ty {
+                kind(a, t, v);
+            }
+        }
+    }
 }
 
 fn kind(a: &Ast, t: TypeId, v: &mut Vec<TypeId>) {

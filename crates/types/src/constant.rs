@@ -138,6 +138,12 @@ impl<'a> ConstantEvaluator<'a> {
             }
             ast::ExprKind::Binary { op, left, right } => {
                 let l_val = self.evaluate_expr(unit_id, *left)?;
+                // `false && (1 % 0 == 0)`: the right operand is not evaluated.
+                match (op, &l_val) {
+                    (ast::BinaryOp::And, ConstValue::Bool(false))
+                    | (ast::BinaryOp::Or, ConstValue::Bool(true)) => return Some(l_val),
+                    _ => {}
+                }
                 let r_val = self.evaluate_expr(unit_id, *right)?;
                 self.evaluate_binary(*op, l_val, r_val)
             }
