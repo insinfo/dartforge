@@ -2,8 +2,39 @@
 //! `:global` are like other pseudo-classes: Angular has no CSS modules.
 
 use super::ast::*;
+use super::equal::Urls;
 use super::lexer::T;
 use super::parser::Parser;
+
+/// Whether the `&` at the start of a selector can go (`analyzeLeadingAmpersand`).
+#[derive(Clone, Copy, PartialEq)]
+enum Ampersand {
+    Kept,
+    Removed,
+    /// When another selector of the list can come first.
+    RemovedIfNotFirst,
+}
+
+fn leading_ampersand(sel: &ComplexSelector, is_declaration_context: bool) -> Ampersand {
+    let [first, second, ..] = sel.0.as_slice() else {
+        return Ampersand::Kept;
+    };
+    if !first.is_single_ampersand() {
+        return Ampersand::Kept;
+    }
+    let rest = ComplexSelector(sel.0[1..].to_vec());
+    if second.combinator.is_none() && rest.contains_nesting_combinator() {
+        Ampersand::Kept
+    } else if second.combinator.is_some()
+        || second.type_selector.is_none()
+        || !is_declaration_context
+    {
+        Ampersand::Removed
+    } else {
+        // `& div` stays for the browsers before the relaxed syntax of nesting.
+        Ampersand::RemovedIfNotFirst
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct SelectorOptions {
@@ -56,11 +87,46 @@ impl Parser<'_> {
         loop {
             self.eat(T::Whitespace);
             if !self.eat(T::Comma) {
-                return Some(list);
+                break;
             }
             self.eat(T::Whitespace);
-            list.push(self.complex_selector(options, false)?);
+            let sel = self.complex_selector(options, false)?;
+            let urls = Urls {
+                records: &[],
+                between_files: false,
+            };
+            if self.minify_syntax && list.iter().any(|known| urls.selector(&sel, known)) {
+                continue;
+            }
+            list.push(sel);
         }
+        // `a { & b {} }` is `a { b {} }`, when the `&` can be implied.
+        if self.minify_syntax && !options.stop_on_close_paren {
+            let context = options.is_declaration_context;
+            for sel in list.iter_mut().skip(1) {
+                if leading_ampersand(sel, context) != Ampersand::Kept {
+                    sel.0.remove(0);
+                }
+            }
+            match leading_ampersand(&list[0], context) {
+                Ampersand::Removed => {
+                    list[0].0.remove(0);
+                }
+                Ampersand::RemovedIfNotFirst => {
+                    let other = list.iter().skip(1).position(|sel| {
+                        let first = &sel.0[0];
+                        first.nesting_locs.is_empty()
+                            && (first.combinator.is_some() || first.type_selector.is_none())
+                    });
+                    if let Some(other) = other {
+                        list[0].0.remove(0);
+                        list.swap(0, other + 1);
+                    }
+                }
+                Ampersand::Kept => {}
+            }
+        }
+        Some(list)
     }
 
     fn complex_selector(
@@ -68,16 +134,17 @@ impl Parser<'_> {
         options: SelectorOptions,
         is_first: bool,
     ) -> Option<ComplexSelector> {
-        let mut combinator = None;
+        let mut combinator = (None, 0);
         if !options.no_leading_combinator {
             combinator = self.combinator();
-            if combinator.is_some() {
+            if combinator.0.is_some() {
                 self.nesting_is_present = true;
                 self.eat(T::Whitespace);
             }
         }
         let mut selectors = vec![CompoundSelector {
-            combinator,
+            combinator: combinator.0,
+            combinator_loc: combinator.1,
             ..self.compound_selector(is_first)?
         }];
         let stop = if options.stop_on_close_paren {
@@ -90,12 +157,13 @@ impl Parser<'_> {
             if self.peek(T::EndOfFile) || self.peek(T::Comma) || self.peek(stop) {
                 return Some(ComplexSelector(selectors));
             }
-            let combinator = self.combinator();
+            let (combinator, combinator_loc) = self.combinator();
             if combinator.is_some() {
                 self.eat(T::Whitespace);
             }
             selectors.push(CompoundSelector {
                 combinator,
+                combinator_loc,
                 ..self.compound_selector(false)?
             });
         }
@@ -105,6 +173,7 @@ impl Parser<'_> {
         NameToken {
             text: self.decoded().into_owned(),
             kind: self.current().kind,
+            start: self.current().start,
         }
     }
 
@@ -122,6 +191,7 @@ impl Parser<'_> {
             let mut name = NameToken {
                 text: String::new(),
                 kind: T::Ident,
+                start: 0,
             };
             if !self.peek(T::DelimBar) {
                 name = self.name_token();
@@ -144,26 +214,44 @@ impl Parser<'_> {
                 T::Hash if t.is_id => {
                     let name = self.decoded().into_owned();
                     self.advance();
-                    SS::Hash(name)
+                    SS::Hash(self.symbol(t.start + 1, &name))
                 }
                 T::DelimDot => {
                     self.advance();
+                    let name_token = self.current();
                     let name = self.decoded().into_owned();
+                    let symbol = self.symbol(name_token.start, &name);
                     if !self.expect(T::Ident) {
                         return None;
                     }
-                    SS::Class(name)
+                    SS::Class(symbol)
                 }
                 T::OpenBracket => self.attribute_selector()?,
                 T::Colon if self.next().kind == T::Colon => {
                     // The pseudo-elements are the last ones.
                     while self.peek(T::Colon) {
+                        let start = self.current().start;
                         let is_element = self.next().kind == T::Colon;
                         if is_element {
                             self.advance();
                         }
-                        let data = self.pseudo_class_selector(is_element);
-                        sel.subclasses.push(SubclassSelector { data });
+                        let mut data = self.pseudo_class_selector(is_element);
+                        // Four pseudo-elements can be written with one colon.
+                        if self.minify_syntax
+                            && let SS::Pseudo {
+                                name,
+                                args,
+                                is_element: element @ true,
+                            } = &mut data
+                            && args.as_ref().is_none_or(Vec::is_empty)
+                            && matches!(
+                                name.as_str(),
+                                "before" | "after" | "first-line" | "first-letter"
+                            )
+                        {
+                            *element = false;
+                        }
+                        sel.subclasses.push(SubclassSelector { data, start });
                     }
                     break;
                 }
@@ -176,7 +264,8 @@ impl Parser<'_> {
                 }
                 _ => break,
             };
-            sel.subclasses.push(SubclassSelector { data });
+            let start = t.start;
+            sel.subclasses.push(SubclassSelector { data, start });
         }
         if sel.nesting_locs.is_empty() && sel.type_selector.is_none() && sel.subclasses.is_empty() {
             self.unexpected();
@@ -292,7 +381,14 @@ impl Parser<'_> {
                 }
             }
         }
-        self.expect_matching(T::CloseBracket, Some(matching));
+        let close = self.current();
+        let mut close_end = close.end;
+        if !self.expect_matching(T::CloseBracket, Some(matching)) {
+            close_end = close.start;
+        }
+        if close_end == matching {
+            return None;
+        }
         Some(SS::Attribute {
             name: NamespacedName { prefix, name },
             op,
@@ -352,7 +448,10 @@ impl Parser<'_> {
             };
             return Some((self.selector_list(options)?, NthIndex::default()));
         }
-        let index = self.nth_index()?;
+        let mut index = self.nth_index()?;
+        if self.minify_syntax {
+            index.minify();
+        }
         let takes_of = matches!(kind, PseudoClass::NthChild | PseudoClass::NthLastChild);
         if !takes_of || !self.peek_word("of") {
             return Some((Vec::new(), index));
@@ -394,15 +493,16 @@ impl Parser<'_> {
         (start, self.index)
     }
 
-    fn combinator(&mut self) -> Option<char> {
-        let c = match self.current().kind {
+    fn combinator(&mut self) -> (Option<char>, usize) {
+        let t = self.current();
+        let c = match t.kind {
             T::DelimGreaterThan => '>',
             T::DelimPlus => '+',
             T::DelimTilde => '~',
-            _ => return None,
+            _ => return (None, 0),
         };
         self.advance();
-        Some(c)
+        (Some(c), t.start)
     }
 
     fn nth_index(&mut self) -> Option<NthIndex> {

@@ -1,6 +1,6 @@
 //! Gradients (`internal/css_parser/css_decls_gradient.go`).
 
-use super::ast::{Token, WHITESPACE_AFTER, WHITESPACE_BEFORE, parse_float};
+use super::ast::{Token, WHITESPACE_AFTER, WHITESPACE_BEFORE, parse_float, tokens_equal};
 use super::color::{
     WouldClip, channels, degrees, lerp, looks_like_color, parse_color, to_hex_without_clipping,
 };
@@ -152,8 +152,21 @@ impl Parser<'_> {
         }
         if self.lowers(feature::GRADIENT_DOUBLE_POSITION) {
             gradient.stops = to_single_positions(gradient.stops);
+        } else if self.minify_syntax {
+            // The same color twice in a row has two positions.
+            let stops = &gradient.stops;
+            let has_double = (1..stops.len()).any(|i| {
+                let (previous, stop) = (&stops[i - 1], &stops[i]);
+                stop.positions.len() == 1
+                    && previous.positions.len() == 1
+                    && previous.midpoint.is_none()
+                    && same_token(&previous.color, &stop.color)
+            });
+            if has_double {
+                gradient.stops = to_double_positions(std::mem::take(&mut gradient.stops));
+            }
         }
-        if did_expand {
+        if self.minify_syntax || did_expand {
             remove_implied_positions(&mut gradient);
         }
         let mut children = gradient.leading;
@@ -173,6 +186,27 @@ impl Parser<'_> {
         }
         token.with_children(children)
     }
+}
+
+fn same_token(a: &Token, b: &Token) -> bool {
+    tokens_equal(std::slice::from_ref(a), std::slice::from_ref(b))
+}
+
+fn to_double_positions(single: Vec<Stop>) -> Vec<Stop> {
+    let mut result = Vec::with_capacity(single.len());
+    let mut stops = single.into_iter().peekable();
+    while let Some(mut stop) = stops.next() {
+        if stop.positions.len() == 1
+            && stop.midpoint.is_none()
+            && let Some(next) = stops
+                .next_if(|next| next.positions.len() == 1 && same_token(&stop.color, &next.color))
+        {
+            stop.positions.extend(next.positions);
+            stop.midpoint = next.midpoint;
+        }
+        result.push(stop);
+    }
+    result
 }
 
 fn to_single_positions(stops: Vec<Stop>) -> Vec<Stop> {
@@ -220,7 +254,7 @@ fn remove_implied_positions(gradient: &mut Gradient) {
                     let implied = lerp(first.value, last.value, t);
                     let value = positions[i].as_ref().map_or(f64::NAN, |v| v.value);
                     // NaN is not larger than anything.
-                    (value - implied).abs() <= 0.01
+                    (value - implied).abs().partial_cmp(&0.01) != Some(std::cmp::Ordering::Greater)
                 };
                 if !(start + 1..end).all(is_implied) {
                     break;

@@ -26,6 +26,8 @@ pub(crate) struct Ast {
     pub rules: Vec<Rule>,
     pub layers_pre_import: Vec<Vec<String>>,
     pub layers_post_import: Vec<Vec<String>>,
+    /// The URL of the `/*# sourceMappingURL=... */` comment.
+    pub source_map_comment: Option<String>,
 }
 
 /// A component value.
@@ -218,6 +220,24 @@ pub(crate) struct ImportConditions {
 pub(crate) struct KeyframeBlock {
     pub selectors: Vec<String>,
     pub rules: Vec<Rule>,
+    /// Where the first selector is.
+    pub loc: usize,
+    /// Where the `}` is; 0 without one.
+    pub close: usize,
+}
+
+/// A name that the official compiler keeps as a symbol: where it is is where the
+/// file names it first. Two are equal by the name.
+#[derive(Clone, Debug)]
+pub(crate) struct Symbol {
+    pub name: String,
+    pub loc: usize,
+}
+
+impl PartialEq for Symbol {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -237,14 +257,16 @@ pub(crate) enum R {
     },
     AtKeyframes {
         at_token: String,
-        name: String,
+        name: Symbol,
         blocks: Vec<KeyframeBlock>,
+        close: usize,
     },
     KnownAt {
         at_token: String,
         prelude: Vec<Token>,
         /// `None` without a block.
         rules: Option<Vec<Rule>>,
+        close: usize,
     },
     UnknownAt {
         at_token: String,
@@ -254,10 +276,12 @@ pub(crate) enum R {
     Selector {
         selectors: Vec<ComplexSelector>,
         rules: Vec<Rule>,
+        close: usize,
     },
     Qualified {
         prelude: Vec<Token>,
         rules: Vec<Rule>,
+        close: usize,
     },
     Declaration(Declaration),
     BadDeclaration(Vec<Token>),
@@ -266,15 +290,18 @@ pub(crate) enum R {
         names: Vec<Vec<String>>,
         /// `None` without a block.
         rules: Option<Vec<Rule>>,
+        close: usize,
     },
     AtMedia {
         queries: Vec<MediaQuery>,
         rules: Vec<Rule>,
+        close: usize,
     },
     AtScope {
         start: Option<Vec<ComplexSelector>>,
         end: Option<Vec<ComplexSelector>>,
         rules: Vec<Rule>,
+        close: usize,
     },
 }
 
@@ -314,6 +341,16 @@ impl Cmp {
         }
     }
 
+    pub fn flipped(self) -> Self {
+        match self {
+            Cmp::Lt => Cmp::Ge,
+            Cmp::Le => Cmp::Gt,
+            Cmp::Gt => Cmp::Le,
+            Cmp::Ge => Cmp::Lt,
+            c => c,
+        }
+    }
+
     pub fn reversed(self) -> Self {
         match self {
             Cmp::Lt => Cmp::Gt,
@@ -325,9 +362,25 @@ impl Cmp {
     }
 }
 
-/// A media query.
+/// A media query, and where it is.
 #[derive(Clone, Debug)]
-pub(crate) enum MediaQuery {
+pub(crate) struct MediaQuery {
+    pub loc: usize,
+    pub data: MQ,
+}
+
+impl MediaQuery {
+    pub fn new(loc: usize, data: MQ) -> Self {
+        MediaQuery { loc, data }
+    }
+
+    pub fn equal_ignoring_whitespace(&self, b: &MediaQuery) -> bool {
+        self.data.equal_ignoring_whitespace(&b.data)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum MQ {
     Type {
         op: MediaOp,
         name: String,
@@ -349,12 +402,13 @@ pub(crate) enum MediaQuery {
         name: String,
         after_cmp: Cmp,
         after: Vec<Token>,
+        name_loc: usize,
     },
 }
 
-impl MediaQuery {
-    pub fn equal_ignoring_whitespace(&self, b: &MediaQuery) -> bool {
-        use MediaQuery as Q;
+impl MQ {
+    pub fn equal_ignoring_whitespace(&self, b: &MQ) -> bool {
+        use MQ as Q;
         match (self, b) {
             (
                 Q::Type { op, name, and },
@@ -398,6 +452,7 @@ impl MediaQuery {
                     name,
                     after_cmp,
                     after,
+                    ..
                 },
                 Q::Range {
                     before: before_b,
@@ -405,6 +460,7 @@ impl MediaQuery {
                     name: name_b,
                     after_cmp: after_cmp_b,
                     after: after_b,
+                    ..
                 },
             ) => {
                 (before_cmp, after_cmp, name) == (before_cmp_b, after_cmp_b, name_b)
@@ -466,12 +522,30 @@ pub(crate) struct CompoundSelector {
     pub nesting_locs: Vec<usize>,
     /// `>`, `+` or `~`.
     pub combinator: Option<char>,
+    pub combinator_loc: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+impl CompoundSelector {
+    pub fn is_single_ampersand(&self) -> bool {
+        self.nesting_locs.len() == 1
+            && self.combinator.is_none()
+            && self.type_selector.is_none()
+            && self.subclasses.is_empty()
+    }
+}
+
+/// Two are equal without their places.
+#[derive(Clone, Debug)]
 pub(crate) struct NameToken {
     pub text: String,
     pub kind: T,
+    pub start: usize,
+}
+
+impl PartialEq for NameToken {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.text, self.kind) == (&other.text, other.kind)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -485,6 +559,7 @@ pub(crate) struct NamespacedName {
 #[derive(Clone, Debug)]
 pub(crate) struct SubclassSelector {
     pub data: SS,
+    pub start: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -550,10 +625,30 @@ pub(crate) struct NthIndex {
     pub b: String,
 }
 
+impl NthIndex {
+    /// The shortest way to write it.
+    pub fn minify(&mut self) {
+        if self.b == "even" {
+            self.a = "2".to_string();
+            self.b = String::new();
+        } else if self.a == "2" && self.b == "1" {
+            self.a = String::new();
+            self.b = "odd".to_string();
+        } else if self.a == "0" {
+            self.a = String::new();
+            if self.b.is_empty() {
+                self.b = "0".to_string();
+            }
+        } else if self.b == "0" && !self.a.is_empty() {
+            self.b = String::new();
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum SS {
-    Hash(String),
-    Class(String),
+    Hash(Symbol),
+    Class(Symbol),
     Attribute {
         name: NamespacedName,
         /// Empty, or one of `=`, `~=`, `|=`, `^=`, `$=` and `*=`.

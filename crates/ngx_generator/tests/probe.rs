@@ -102,12 +102,11 @@ fn style_options_of_the_project_are_respected() {
     let config = root.join("ngx.json");
     fs::write(&config, r#"{"inlineStyleLanguage": "scss"}"#).unwrap();
     assert!(refusal(&root, "styles")[0].contains("inline styles in a language other than CSS"));
-    fs::write(&config, r#"{"optimization": true}"#).unwrap();
-    assert!(refusal(&root, "styles")[0].contains("'optimization'"));
     for wrong in [
         "[]",
         "{",
-        r#"{"optimization": {"styles": true}}"#,
+        r#"{"optimization": {"styles": 1}}"#,
+        r#"{"sourceMap": {"style": true}}"#,
         r#"{"inlineStyleLanguage": "stylus"}"#,
     ] {
         fs::write(&config, wrong).unwrap();
@@ -250,6 +249,42 @@ fn warnings_are_those_of_the_official_compiler() {
             let fixed = [Some("NG8017"), Some("NGX0006"), None];
             assert!(warnings.iter().all(|w| fixed.contains(&w.code)));
         }
+    }
+}
+
+/// `tests/configured/<name>` has what the official compiler writes with `ngx build
+/// -c <name>` where it is not what it writes for the probes without it.
+#[test]
+fn styles_of_the_configurations_are_those_of_the_official_compiler() {
+    let (_dir, root) = package();
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for configuration in ["production", "development"] {
+        let c = Compiler::open_with(&root, &[configuration.to_string()]).unwrap();
+        let configured = manifest.join("tests/configured").join(configuration);
+        let (mut checked, mut differ) = (0, 0);
+        for source in discover_sources(&root).unwrap() {
+            let name = source.file_stem().unwrap().to_str().unwrap();
+            if name.starts_with("refused_") {
+                continue;
+            }
+            let relative = source.strip_prefix(root.join("lib")).unwrap();
+            let own = configured.join(relative.with_extension("ngx.dart"));
+            let expected = fs::read_to_string(&own)
+                .or_else(|_| fs::read_to_string(source.with_extension("ngx.dart")));
+            differ += usize::from(own.exists());
+            match (compile(&c, &source), expected) {
+                (Outcome::Generated { text, .. }, Ok(expected)) => {
+                    assert_eq!(expected, text, "{configuration}: {name}.ngx.dart");
+                }
+                (Outcome::Nothing(_), Err(_)) => {}
+                (other, _) => panic!("{configuration}: {name}: {other:?}"),
+            }
+            checked += 1;
+        }
+        assert!(
+            checked >= 80 && differ >= 3,
+            "{configuration}: {checked} {differ}"
+        );
     }
 }
 

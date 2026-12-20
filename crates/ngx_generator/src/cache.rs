@@ -118,11 +118,12 @@ fn key(root: &Path, options: &Options) -> Option<String> {
         (state, None) => (state.kind == Kind::Missing).then(String::new),
     };
     Some(format!(
-        "{} {:x?}\n{}\nsass {}\npackages {}\nngx.json {}",
+        "{} {:x?}\n{}\nsass {}\nconfigurations {:?}\npackages {}\nngx.json {}",
         program.to_str()?,
         state.stat,
         root.to_str()?,
         options.allow_sass,
+        options.configurations,
         hash(".dart_tool/package_config.json")?,
         hash("ngx.json")?,
     ))

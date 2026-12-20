@@ -290,7 +290,9 @@ fn options_of_the_package_build_everything_again() {
     fs::write(&config, r#"{"optimization": true}"#).unwrap();
     let update = g.update(std::slice::from_ref(&config)).unwrap();
     assert_eq!(update.compiled.len(), 4);
-    assert_eq!(update.refused.len(), 1);
+    // The styles are minified.
+    assert!(update.refused.is_empty());
+    assert_eq!(changed(&update), ["leaf.ngx.dart"]);
     // The state survives a configuration that is not valid.
     fs::write(&config, "{").unwrap();
     assert!(g.update(std::slice::from_ref(&config)).is_err());

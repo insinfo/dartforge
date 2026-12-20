@@ -133,7 +133,12 @@ impl Sheets<'_, '_> {
         base: Base,
         origin: Origin,
     ) -> usize {
-        self.files.push(css::File { css, name, package });
+        self.files.push(css::File {
+            css,
+            name,
+            package,
+            input_map: None,
+        });
         self.sources.push(Source {
             base,
             origin,
@@ -193,6 +198,47 @@ impl Sheets<'_, '_> {
         }
     }
 
+    /// The source map of a bundle of these sheets, as the official compiler writes
+    /// it.
+    fn source_map(&self, bundle: &css::Bundle, mappings: &str) -> String {
+        let styles = &self.c.styles;
+        let mut sources = Vec::new();
+        let mut contents: Vec<Option<String>> = Vec::new();
+        let mut ignore = Vec::new();
+        for (index, input) in &bundle.sources {
+            let (file, source) = (&self.files[*index], &self.sources[*index]);
+            if let Origin::Data(url) = &source.origin {
+                sources.push(format!("dataurl:{url}"));
+                contents.push(Some(file.css.clone()));
+                continue;
+            }
+            match input {
+                Some(map) => {
+                    contents.extend(map.sources_content.iter().cloned());
+                    for url in &map.sources {
+                        let (name, third_party) = match file_path(url) {
+                            Some(path) => (self.name_of(&path), !self.package_of(&path).is_empty()),
+                            None => (url.clone(), false),
+                        };
+                        if third_party && !styles.source_map_vendor {
+                            ignore.push(sources.len());
+                        }
+                        sources.push(name);
+                    }
+                }
+                None => {
+                    contents.push(Some(file.css.clone()));
+                    if !file.package.is_empty() && !styles.source_map_vendor {
+                        ignore.push(sources.len());
+                    }
+                    sources.push(file.name.clone().unwrap_or_default());
+                }
+            }
+        }
+        let contents = styles.sources_content.then_some(contents.as_slice());
+        css::source_map_json(&sources, contents, mappings, &bundle.names, &ignore)
+    }
+
     fn resolve(&mut self, from: usize, url: &str, at: usize) -> Option<Import> {
         let source = &mut self.sources[from];
         let (base, messages) = (&source.base, &mut source.messages);
@@ -204,6 +250,38 @@ impl Sheets<'_, '_> {
 impl css::Files for Sheets<'_, '_> {
     fn file(&self, index: usize) -> &css::File {
         &self.files[index]
+    }
+
+    fn load_source_map(&mut self, from: usize, url: &str) -> Option<css::InputSourceMap> {
+        // Not for an inline sheet, nor one of a `data:` URL.
+        let Origin::File(path) = &self.sources[from].origin else {
+            return None;
+        };
+        if from == 0 && self.entry.order.is_some() {
+            return None;
+        }
+        // Those of other packages, only with `sourceMap.vendor`.
+        if !self.package_of(path).is_empty() && !self.c.styles.source_map_vendor {
+            return None;
+        }
+        let (json, map_path) = if let Some(data) = url.strip_prefix("data:") {
+            (data_url_text(data)?, path.clone())
+        } else {
+            let Some(map_path) = resolve_relative(path, url) else {
+                self.failure.get_or_insert((
+                    Some(format!("the sourceMappingURL \"{url}\" of a style sheet")),
+                    String::new(),
+                ));
+                return None;
+            };
+            (read_resource(&map_path)?, map_path)
+        };
+        let mut map = css::InputSourceMap::parse(&json)?;
+        let base = crate::paths::file_uri(Path::new(&map_path));
+        for source in &mut map.sources {
+            *source = resolve_uri(&base, source);
+        }
+        Some(map)
     }
 
     fn rewrite(&mut self, from: usize, url: &str, at: usize, kind: Url) -> String {
@@ -252,6 +330,9 @@ impl css::Files for Sheets<'_, '_> {
                 let language = Language::of_path(&path);
                 let compiled = if language == Language::Css {
                     Ok(source)
+                } else if self.c.styles.maps() {
+                    let feature = "source maps of Sass style sheets".to_string();
+                    Err((Some(feature), String::new()))
                 } else if self.c.sass {
                     sass::compile(&source, Path::new(&path), language).map_err(|f| match f {
                         Failure::Unsupported(feature) => (Some(feature.to_string()), String::new()),
@@ -307,6 +388,8 @@ impl Compilation<'_> {
         let is_css = sheet.language == Language::Css;
         let css = if is_css {
             Cow::Borrowed(&sheet.source)
+        } else if c.sass && c.styles.maps() {
+            return Err(self.unsupported("source maps of Sass style sheets"));
         } else if c.sass {
             let file = Path::new(sheet.file);
             let css = sass::compile(&sheet.source, file, sheet.language);
@@ -325,7 +408,8 @@ impl Compilation<'_> {
             windows.any(|w| w.eq_ignore_ascii_case(text))
         };
         let has_imports = contains(b"@import");
-        if !lowers && !has_imports && !contains(b"url(") {
+        let processes = c.styles.processes();
+        if !lowers && !processes && !has_imports && !contains(b"url(") {
             return Ok(css);
         }
         c.resources.record_web();
@@ -346,13 +430,25 @@ impl Compilation<'_> {
         };
         sheets.add_entry(&css, self.m);
         let bundles = lowers
+            || processes
             || has_imports
                 && css::imports(&css)
                     .iter()
                     .any(|(url, at)| sheets.resolve(0, url, *at).is_some());
+        let mut map = None;
         let out = if bundles {
             sheets.sources[0].messages.clear();
-            let bundle = css::bundle(&mut sheets, 0, Some(&c.targets));
+            let options = css::BundleOptions {
+                targets: Some(&c.targets),
+                minify: c.styles.minify,
+                legal_comments: css::LegalComments::EndOfFile,
+                source_map: c.styles.maps(),
+            };
+            let bundle = css::bundle(&mut sheets, 0, options);
+            map = bundle
+                .mappings
+                .as_ref()
+                .map(|mappings| sheets.source_map(&bundle, mappings));
             for source in &mut sheets.sources {
                 std::mem::swap(&mut source.url_messages, &mut source.messages);
                 source.messages.clear();
@@ -383,6 +479,14 @@ impl Compilation<'_> {
                 None => self.error(message),
             });
         }
+        // The map goes in the sheet, as a `data:` URL; the CLI links a file.
+        let out = match map {
+            Some(map) => format!(
+                "{out}/*# sourceMappingURL=data:application/json;base64,{} */\n",
+                css::base64_encoded(map.as_bytes())
+            ),
+            None => out,
+        };
         self.media.extend(resolver.media);
         for (i, (file, source)) in files.iter().zip(&sources).enumerate() {
             for message in source.messages.iter().chain(&source.url_messages) {
@@ -566,15 +670,6 @@ pub(super) fn compile(
         }
     }
     styles.media = compilation.media;
-    if let Some(option) = c.style_option
-        && !sheets.is_empty()
-    {
-        problems.push(Problem::unsupported(
-            unit,
-            at,
-            format!("styles with the ngx.json option '{option}'"),
-        ));
-    }
     let encapsulation = component.encapsulation;
     if encapsulation.is_shadow()
         && let Some(e) = m.selector.as_deref().and_then(shadow_selector_error)
@@ -598,4 +693,91 @@ pub(super) fn compile(
         styles.encapsulation = encapsulation;
     }
     styles
+}
+
+/// The path of a `file:` URL.
+fn file_path(url: &str) -> Option<String> {
+    crate::paths::file_path(url)
+}
+
+/// `reference`, a path relative to the file `path` or a `file:` URL; `None` for
+/// another kind of URL, or one with a query or a fragment.
+fn resolve_relative(path: &str, reference: &str) -> Option<String> {
+    if reference.contains(['?', '#', '%']) {
+        return None;
+    }
+    if reference.starts_with("file:") {
+        return file_path(reference);
+    }
+    let scheme = reference.split_once(':').map(|(s, _)| s);
+    if scheme.is_some_and(|s| {
+        s.len() > 1
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    }) {
+        return None;
+    }
+    let base = crate::paths::file_uri(Path::new(path));
+    file_path(&resolve_uri(&base, reference))
+}
+
+/// `reference` resolved against the URL `base`, as `Uri.resolve` of Dart does
+/// for paths.
+fn resolve_uri(base: &str, reference: &str) -> String {
+    let has_scheme = reference.split_once(':').is_some_and(|(s, _)| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+            && !s.contains('/')
+    });
+    if has_scheme {
+        return reference.to_string();
+    }
+    let (origin, path) = match base.find("://") {
+        Some(i) => {
+            let after = &base[i + 3..];
+            let end = after.find('/').map_or(base.len(), |j| i + 3 + j);
+            (&base[..end], &base[end..])
+        }
+        None => ("", base),
+    };
+    let merged = if reference.starts_with('/') {
+        reference.to_string()
+    } else {
+        let directory = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+        format!("{directory}{reference}")
+    };
+    // Removes the dot segments.
+    let mut out: Vec<&str> = Vec::new();
+    let segments: Vec<&str> = merged.split('/').collect();
+    for (i, segment) in segments.iter().enumerate() {
+        match *segment {
+            "." => {
+                if i + 1 == segments.len() {
+                    out.push("");
+                }
+            }
+            ".." => {
+                if out.len() > 1 {
+                    out.pop();
+                }
+                if i + 1 == segments.len() {
+                    out.push("");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    format!("{origin}{}", out.join("/"))
+}
+
+/// The text of the data of a `data:` URL, as `Uri.data` of Dart reads it.
+fn data_url_text(data: &str) -> Option<String> {
+    let (kind, payload) = data.split_once(',')?;
+    let bytes = if kind.ends_with(";base64") {
+        css::base64_decoded(payload).ok()?
+    } else {
+        css::percent_decoded(payload).ok()?
+    };
+    String::from_utf8(bytes).ok()
 }

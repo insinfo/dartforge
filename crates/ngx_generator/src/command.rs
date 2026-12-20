@@ -26,7 +26,7 @@ pub const PROTOCOL: &str = "dfdev/1";
 /// The arguments that [`run`] accepts.
 pub const USAGE: &str =
     "usage: dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--no-cache]
-                    [--threads <n>]
+                    [--threads <n>] [-c <name>[,<name>...]]
 
 Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
 
@@ -35,7 +35,9 @@ Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
                  default is to write nothing
   --sass         compile Sass, which is not proven equal to the official one
   --no-cache     generate everything, and leave nothing for the next time
-  --threads <n>  threads that compile (default: one per processor)";
+  --threads <n>  threads that compile (default: one per processor)
+  -c, --configuration <name>[,<name>...]
+                 apply these configurations of ngx.json in order, as `ngx build -c`";
 
 /// What the command line asks for.
 #[derive(Debug)]
@@ -62,6 +64,16 @@ impl Command {
                 Some("--partial") => command.partial = true,
                 Some("--sass") => command.options.allow_sass = true,
                 Some("--no-cache") => command.options.cache = false,
+                Some("-c" | "--configuration") => {
+                    let value = args
+                        .next()
+                        .ok_or("-c requires the names of configurations")?;
+                    let value = value.to_string_lossy().into_owned();
+                    command
+                        .options
+                        .configurations
+                        .extend(crate::project::configurations([value.as_str()]));
+                }
                 Some("--threads") => {
                     command.options.threads = args
                         .next()

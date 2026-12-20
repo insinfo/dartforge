@@ -6,7 +6,26 @@
    "f0.css": "@import \"./f1.css\" supports(display: flex);\n@import \"./f0.css\";\n@layer l3;\n@import url(./f0.css);\n@layer l3;\n@layer l1;\n",
    "f1.css": "@import url(./f1.css) layer(l2.x);\n@layer l1 { .q { color: red } } @media print { .a { color: blue } }\n\n"
   },
-  "css": "@layer l2, l1;\n\n/* f1.css */\n@supports (display: flex) {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f0.css */\n@layer l3;\n@import url(./f0.css);\n@layer l3;\n@layer l1;\n\n/* a.css */\n.a {\n  color: red;\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@layer l2, l3;\n/*! legal two */\n"
+  "plain": {
+   "css": "@layer l2, l1;\n\n/* f1.css */\n@supports (display: flex) {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f0.css */\n@layer l3;\n@import url(./f0.css);\n@layer l3;\n@layer l1;\n\n/* a.css */\n.a {\n  color: red;\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@layer l2, l3;\n/*! legal two */\n",
+   "mappings": ";;;AAAA;AACA;AAAY,KAAC;AAAI,aAAO;AAAI;AAAE;AAAE,SAAO;AAAQ,KAAC;AAAI,aAAO;AAAK;AAAE;AAAA;;;ACClE;AACA,QAAQ;AACR;AACA;;;ACHA,CAAC;AAAI,SAAO;AAAI;AAChB,CAAC;AAAI,OAAK;AAAK,QAAM,KAAK,IAAI,EAAE;AAAK;AAAE;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2,l1;@supports (display: flex){@layer l1{.q{color:red}}@media print{.a{color:#00f}}}@layer l3;@import url(./f0.css);@layer l3;@layer l1;.a{color:red}.e{top:0;left:3px}@layer l2,l3;\n/*! legal two */\n",
+   "mappings": "aAAA,0BACA,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAAE,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,ECClE,UACA,QAAQ,cACR,UACA,UCHA,CAAC,EAAI,MAAO,GAAI,CAChB,CAAC,EAAI,IAAK,EAAK,KAAM,GAAgB,CAAE",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-1",
@@ -20,7 +39,22 @@
    "node_modules/p/x.css": "@layer l1;\n\n",
    "node_modules/p2/y.css": "@import url(../../f3.css) supports(not (color: red)); @media print { .a { color: blue } }\n@layer l1 { .q { color: red } } .k { animation: k 1s }\n.c { background: url(/j.png); color: #ff0000 }\n\n"
   },
-  "css": "@import \"//x.y/f.css\";\n\n/* a.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\";\n\n/* a.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n",
+   "mappings": ";;;AAAuB,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AACtE,WADkC;AACnB;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AAAE,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\";@keyframes k{0%{top:0}to{top:1px}}.n{.m &{color:red}&:hover{top:0}}\n",
+   "mappings": "qBACA,WADkC,EACnB,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-2",
@@ -30,7 +64,22 @@
    "f1.css": "",
    "f2.css": "@import url(./f0.css);\n@import url(./f1.css) supports(display: grid);\n@layer l3;\n@import url(https://x.y/e.css) layer(l1);\n/*! legal one */\n.d { top: 0 }\n.a { color: red } @media print { .a { color: blue } }\n\n@keyframes k { from { top: 0 } to { top: 1px } }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\";\n\n/* f1.css */\n\n/* a.css */\n@layer l2, l3;\n@layer l1;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\";\n\n/* f1.css */\n\n/* a.css */\n@layer l2, l3;\n@layer l1;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n",
+   "mappings": ";;;;;;AAE0G;AAAe;AAAW,CAAC,GAAC;AAAU,WAAS;AAAO;",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"https://x.y/e.css\";@layer l2,l3;@layer l1;.\\e9:after{content:\"\\e9n\\2192\"}\n",
+   "mappings": "4CAE0G,aAAe,UAAW,CAAC,GAAC,OAAU,QAAS,WAAO",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-3",
@@ -39,7 +88,26 @@
    "f0.css": "",
    "f1.css": "@layer l1;\n@import url(./f0.css) layer(l1); /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n.a { color: red }\n\n.b { background: url(/i.png) }\n\n@layer l1;\n\n"
   },
-  "css": "@layer l1 {\n  @layer l1;\n}\n\n/* f0.css */\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .a {\n    color: red;\n  }\n  .b {\n    background: url(/i.png);\n  }\n  @layer l1;\n}\n\n/* a.css */\n@layer l3;\n@import \"./f0.css\" layer(l2.x);\n@import \"./a.css\" layer;\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@layer l1 {\n  @layer l1;\n}\n\n/* f0.css */\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .a {\n    color: red;\n  }\n  .b {\n    background: url(/i.png);\n  }\n  @layer l1;\n}\n\n/* a.css */\n@layer l3;\n@import \"./f0.css\" layer(l2.x);\n@import \"./a.css\" layer;\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal two */\n",
+   "mappings": ";;;;;AAAA;AAAA;AAAA;;;ACAA;AAEA,GAAC;AAAI,SAAK;AAAK,UAAM,KAAK,IAAI,EAAE;AAAK;AAErC,GAAC;AAAI,WAAO;AAAI;AAEhB,GAAC;AAAI,gBAAY;AAAY;AAE7B;AAAA;;;ACNA;AACA,QAAQ,WAAW,MAAM,EAAE,CAAC;AAC5B,QAAQ,UAAU;AAClB;AACA,CAAC,GAAC;AAAU,WAAS;AAAO;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l1{@layer l1;}@layer l1{@layer l1;}@layer l1{.e{top:0;left:3px}.a{color:red}.b{background:url(/i.png)}@layer l1;}@layer l3;@import \"./f0.css\" layer(l2.x);@import \"./a.css\" layer;@layer l3;.\\e9:after{content:\"\\e9n\\2192\"}\n/*! legal two */\n",
+   "mappings": "qBAAA,qBCAA,UAEA,CAAC,EAAI,IAAK,EAAK,KAAM,GAAgB,CAErC,CAAC,EAAI,MAAO,GAAI,CAEhB,CAAC,EAAI,WAAY,WAAY,CAE7B,WCNA,UACA,QAAQ,WAAW,MAAM,EAAE,CAAC,GAC5B,QAAQ,UAAU,MAClB,UACA,CAAC,GAAC,OAAU,QAAS,WAAO",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-4",
@@ -49,7 +117,28 @@
    "f1.css": "@import url(./a.css) layer;\n.k { animation: k 1s }\n.b { background: url(/i.png) } ",
    "f2.css": "@layer l1 { .q { color: red } }\n\n.c { background: url(/j.png); color: #ff0000 }\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@supports (display: grid) {\n  .k {\n    animation: k 1s;\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f1.css */\n@layer {\n  @supports (display: flex) {\n    @layer {\n      .k {\n        animation: k 1s;\n      }\n      .b {\n        background: url(/i.png);\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f0.css */\n@layer {\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f1.css */\n@supports (display: flex) {\n  @layer l2.x {\n    @supports (display: flex) {\n      @layer {\n        .k {\n          animation: k 1s;\n        }\n        .b {\n          background: url(/i.png);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@supports (display: flex) {\n  @layer l2.x {\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @layer l2.x {\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.b {\n  background: url(/i.png);\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@supports (display: grid) {\n  .k {\n    animation: k 1s;\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f1.css */\n@layer {\n  @supports (display: flex) {\n    @layer {\n      .k {\n        animation: k 1s;\n      }\n      .b {\n        background: url(/i.png);\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f0.css */\n@layer {\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f1.css */\n@supports (display: flex) {\n  @layer l2.x {\n    @supports (display: flex) {\n      @layer {\n        .k {\n          animation: k 1s;\n        }\n        .b {\n          background: url(/i.png);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@supports (display: flex) {\n  @layer l2.x {\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @layer l2.x {\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.b {\n  background: url(/i.png);\n}\n",
+   "mappings": ";;;AAAA;AACA,GAAC;AAAI,eAAW,EAAE;AAAG;AACrB,GAAC;AAAI,gBAAY;AAAY;AAAA;;;AAF7B;AAAA;AAAA;AACA,OAAC;AAAI,mBAAW,EAAE;AAAG;AACrB,OAAC;AAAI,oBAAY;AAAY;AAAA;AAAA;AAAA;;;ACF7B;AAAA;AAAY,KAAC;AAAI,aAAO;AAAI;AAAE;AAE9B,GAAC;AAAI,gBAAY;AAAa,WAAO;AAAQ;AAAA;;;ACF7C;AAGA,GAAC;AAAI,gBAAY;AAAa,WAAO;AAAQ;AAAA;;;AFH7C;AAAA;AAAA;AAAA;AACA,SAAC;AAAI,qBAAW,EAAE;AAAG;AACrB,SAAC;AAAI,sBAAY;AAAY;AAAA;AAAA;AAAA;AAAA;;;ACF7B;AAAA;AAAA;AAAY,OAAC;AAAI,eAAO;AAAI;AAAE;AAE9B,KAAC;AAAI,kBAAY;AAAa,aAAO;AAAQ;AAAA;AAAA;;;ACF7C;AAAA;AAGA,KAAC;AAAI,kBAAY;AAAa,aAAO;AAAQ;AAAA;AAAA;;;ACC7C,CAAC,GAAC;AAAU,WAAS;AAAO;AAAE,CAAC;AAAI,cAAY;AAAY;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f2.css",
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@supports (display: grid){.k{animation:k 1s}.b{background:url(/i.png)}}@layer{@supports (display: flex){@layer{.k{animation:k 1s}.b{background:url(/i.png)}}}}@layer{@layer l1{.q{color:red}}.c{background:url(/j.png);color:red}}@layer{.c{background:url(/j.png);color:red}}@supports (display: flex){@layer l2.x{@supports (display: flex){@layer{.k{animation:k 1s}.b{background:url(/i.png)}}}}}@supports (display: flex){@layer l2.x{@layer l1{.q{color:red}}.c{background:url(/j.png);color:red}}}@supports (display: flex){@layer l2.x{.c{background:url(/j.png);color:red}}}.\\e9:after{content:\"\\e9n\\2192\"}.b{background:url(/i.png)}\n",
+   "mappings": "iBAAA,0BACA,CAAC,EAAI,UAAW,EAAE,EAAG,CACrB,CAAC,EAAI,WAAY,WAAY,EAF7B,wCACA,CAAC,EAAI,UAAW,EAAE,EAAG,CACrB,CAAC,EAAI,WAAY,WAAY,ICF7B,iBAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAE9B,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,ECF7C,OAGA,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,EFH7C,uEACA,CAAC,EAAI,UAAW,EAAE,EAAG,CACrB,CAAC,EAAI,WAAY,WAAY,KCF7B,gDAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAE9B,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,GCF7C,sCAGA,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,GCC7C,CAAC,GAAC,OAAU,QAAS,WAAO,CAAE,CAAC,EAAI,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f2.css",
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-5",
@@ -60,7 +149,30 @@
    "node_modules/p/x.css": "@import \"../../f1.css\";\n@import url(./x.css) layer(l1) supports(display: grid);\n@import url(../../f0.css) supports(display: grid);\n.b { background: url(/i.png) }\n.é::after { content: \"é\\n→\" }\n",
    "node_modules/p2/y.css": "@layer z.w;\n@keyframes k { from { top: 0 } to { top: 1px } } @font-face { font-family: x; src: url(/f.woff2) } "
   },
-  "css": "/* node_modules/p2/y.css */\n@supports (not (color: red)) {\n  @layer {\n    @layer z.w;\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n@layer {\n  @layer z.w;\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* f0.css */\n.b {\n  background: url(/i.png);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n\n/* node_modules/p2/y.css */\n@supports (display: grid) {\n  @layer {\n    @layer z.w;\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .b {\n    background: url(/i.png);\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* node_modules/p/x.css */\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n"
+  "plain": {
+   "css": "/* node_modules/p2/y.css */\n@supports (not (color: red)) {\n  @layer {\n    @layer z.w;\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n@layer {\n  @layer z.w;\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* f0.css */\n.b {\n  background: url(/i.png);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n\n/* node_modules/p2/y.css */\n@supports (display: grid) {\n  @layer {\n    @layer z.w;\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .b {\n    background: url(/i.png);\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* node_modules/p/x.css */\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n",
+   "mappings": ";AAAA;AAAA;AAAA;AACA,eAAW;AAAI;AAAO,aAAK;AAAE;AAAE;AAAK,aAAK;AAAI;AAAE;AAAE;AAAa,mBAAa;AAAG,WAAK;AAAc;AAAA;AAAA;;;AADjG;AAAA;AACA,aAAW;AAAI;AAAO,WAAK;AAAE;AAAE;AAAK,WAAK;AAAI;AAAE;AAAE;AAAa,iBAAa;AAAG,SAAK;AAAc;AAAA;;;ACC/D,CAAC;AAAI,cAAY;AAAY;AAE/D;AAAa,eAAa;AAAG,OAAK;AAAc;;;ACHhD,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAAE,CAA7C;AAAkD,GAA7C,EAAgD;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAE1F,CAAC;AAAI,SAAO;AAAI;AAChB,CAAC;AAAI,aAAW,EAAE;AAAG;;;AFJrB;AAAA;AAAA;AACA,eAAW;AAAI;AAAO,aAAK;AAAE;AAAE;AAAK,aAAK;AAAI;AAAE;AAAE;AAAa,mBAAa;AAAG,WAAK;AAAc;AAAA;AAAA;;;ACDjG;AAEkC,GAAC;AAAI,gBAAY;AAAY;AAE/D;AAAa,iBAAa;AAAG,SAAK;AAAc;AAAA;;;AEDhD,CAAC;AAAI,cAAY;AAAY;AAC7B,CAAC,GAAC;AAAU,WAAS;AAAO;;;ACFS,CAAC;AAAI,cAAY;AAAY;",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css",
+    "f0.css",
+    "f1.css",
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@supports (not (color: red)){@layer{@layer z.w;@keyframes k{0%{top:0}to{top:1px}}@font-face{font-family:x;src:url(/f.woff2)}}}@layer{@layer z.w;@keyframes k{0%{top:0}to{top:1px}}@font-face{font-family:x;src:url(/f.woff2)}}@font-face{font-family:x;src:url(/f.woff2)}.n{.m &{color:red}&:hover{top:0}}.a{color:red}.k{animation:k 1s}@supports (display: grid){@layer{@layer z.w;@keyframes k{0%{top:0}to{top:1px}}@font-face{font-family:x;src:url(/f.woff2)}}}@supports (display: grid){.b{background:url(/i.png)}@font-face{font-family:x;src:url(/f.woff2)}}.\\e9:after{content:\"\\e9n\\2192\"}.b{background:url(/i.png)}\n",
+   "mappings": "AAAA,+CACA,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,WAAa,YAAa,EAAG,IAAK,aAAc,GADjG,kBACA,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,WAAa,YAAa,EAAG,IAAK,aAAc,ECGjG,WAAa,YAAa,EAAG,IAAK,aAAc,CCHhD,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAE5C,CAAC,EAAI,MAAO,GAAI,CAChB,CAAC,EAAI,UAAW,EAAE,EAAG,CFJrB,4CACA,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,WAAa,YAAa,EAAG,IAAK,aAAc,GCDjG,0BAEkC,CAAC,EAAI,WAAY,WAAY,CAE/D,WAAa,YAAa,EAAG,IAAK,aAAc,EEAhD,CAAC,GAAC,OAAU,QAAS,WAAO,CCFS,CAAC,EAAI,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css",
+    "f0.css",
+    "f1.css",
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-6",
@@ -69,7 +181,18 @@
    "f0.css": "@import url(./f0.css) layer(l1) supports(display: grid);\n@font-face { font-family: x; src: url(/f.woff2) } ",
    "f1.css": "@layer l1;\n@import url(./f1.css) supports(not (color: red)); @import url(./f0.css) supports(not (color: red));\n@import \"./f0.css\" layer;\n.é::after { content: \"é\\n→\" }\n\n@keyframes k { from { top: 0 } to { top: 1px } }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n\n"
   },
-  "css": "/* a.css */\n"
+  "plain": {
+   "css": "/* a.css */\n",
+   "mappings": "",
+   "names": [],
+   "sources": []
+  },
+  "min": {
+   "css": "",
+   "mappings": "",
+   "names": [],
+   "sources": []
+  }
  },
  {
   "name": "fz2-7",
@@ -78,7 +201,22 @@
    "f0.css": "@import url(./f0.css);\n@import url(./f0.css) layer(l1) supports(display: grid);\n.b { background: url(/i.png) }\n\n@media print { .a { color: blue } }\n\n.a { color: red } ",
    "f1.css": "@layer z.w;\n@import \"//x.y/f.css\" layer(l1);\n@layer l3;\n@import url(./a.css);\n"
   },
-  "css": "@layer z.w;\n@import \"//x.y/f.css\" layer(l1);\n@import 'data:text/css,@import \"//x.y/f.css\" layer(l1);' layer(l1);\n\n/* f1.css */\n@layer l3;\n@import url(./a.css);\n\n/* f1.css */\n@layer l1 {\n  @layer l3;\n  @import url(./a.css);\n}\n\n/* a.css */\n"
+  "plain": {
+   "css": "@layer z.w;\n@import \"//x.y/f.css\" layer(l1);\n@import 'data:text/css,@import \"//x.y/f.css\" layer(l1);' layer(l1);\n\n/* f1.css */\n@layer l3;\n@import url(./a.css);\n\n/* f1.css */\n@layer l1 {\n  @layer l3;\n  @import url(./a.css);\n}\n\n/* a.css */\n",
+   "mappings": ";;;;;AAEA;AACA,QAAQ;;;AAHR;AAEA;AACA,UAAQ;AAAA;",
+   "names": [],
+   "sources": [
+    "f1.css"
+   ]
+  },
+  "min": {
+   "css": "@layer z.w;@import\"//x.y/f.css\"layer(l1);@import'data:text/css,@import\"//x.y/f.css\"layer(l1);'layer(l1);@layer l3;@import url(./a.css);@layer l1{@layer l3;@import url(./a.css);}\n",
+   "mappings": "wGAEA,UACA,QAAQ,aAHR,UAEA,UACA,QAAQ",
+   "names": [],
+   "sources": [
+    "f1.css"
+   ]
+  }
  },
  {
   "name": "fz2-8",
@@ -86,7 +224,24 @@
    "a.css": "@import \"//x.y/f.css\";\n@import url(./f0.css) layer(l1) supports(display: grid); @import url(./a.css);\n@layer l3;\n",
    "f0.css": "@layer l2, l1;\n.a { color: red }\n\n.é::after { content: \"é\\n→\" }\n\n:is() { color: red }\n@media print { .a { color: blue } } "
   },
-  "css": "@import \"//x.y/f.css\";\n\n/* f0.css */\n@supports (display: grid) {\n  @layer l1 {\n    @layer l2, l1;\n    .a {\n      color: red;\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    :is() {\n      color: red;\n    }\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\";\n\n/* f0.css */\n@supports (display: grid) {\n  @layer l1 {\n    @layer l2, l1;\n    .a {\n      color: red;\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    :is() {\n      color: red;\n    }\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n",
+   "mappings": ";;;AAAA;AAAA;AAAA;AACA,KAAC;AAAI,aAAO;AAAI;AAEhB,KAAC,GAAC;AAAU,eAAS;AAAO;AAE5B;AAAQ,aAAO;AAAI;AACnB,WAAO;AAAQ,OALd;AAKmB,eAAO;AAAK;AAAE;AAAA;AAAA;;;ACJlC;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\";@supports (display: grid){@layer l1{@layer l2,l1;.a{color:red}.\\e9:after{content:\"\\e9n\\2192\"}:is(){color:red}@media print{.a{color:#00f}}}}@layer l3;\n",
+   "mappings": "qBAAA,iDACA,CAAC,EAAI,MAAO,GAAI,CAEhB,CAAC,GAAC,OAAU,QAAS,WAAO,CAE5B,MAAQ,MAAO,GAAI,CACnB,OAAO,MAAQ,CALd,EAKmB,MAAO,IAAK,CAAE,GCJlC",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-9",
@@ -98,7 +253,28 @@
    "f3.css": "@import \"./f4.css\" layer(l1);\n@import \"./f0.css\";\n.b { background: url(/i.png) } .a { color: red } ",
    "f4.css": "@import \"https://x.y/e.css\" layer(l2.x);\n.n { .m & { color: red } &:hover { top: 0 } }\n\n@keyframes k { from { top: 0 } to { top: 1px } } .b { background: url(/i.png) }\n"
   },
-  "css": "@layer l1 {\n  @layer l2.x;\n}\n@import \"https://x.y/e.css\";\n@import 'data:text/css,@import \"https://x.y/e.css\" layer(l2.x);' layer;\n\n/* f0.css */\n\n/* f3.css */\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n\n/* f1.css */\n\n/* f4.css */\n@layer l1 {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f4.css */\n@layer {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f2.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  "plain": {
+   "css": "@layer l1 {\n  @layer l2.x;\n}\n@import \"https://x.y/e.css\";\n@import 'data:text/css,@import \"https://x.y/e.css\" layer(l2.x);' layer;\n\n/* f0.css */\n\n/* f3.css */\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n\n/* f1.css */\n\n/* f4.css */\n@layer l1 {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f4.css */\n@layer {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* f2.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n",
+   "mappings": ";;;;;;;;;AAEA,CAAC;AAAI,cAAY;AAAY;AAAE,CAAC;AAAI,SAAO;AAAI;;;;;ACF/C;AACA,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAE5C,aAAW;AAAI;AAAO,WAAK;AAAE;AAAE;AAAK,WAAK;AAAI;AAAE;AAAE,GAAC;AAAI,gBAAY;AAAY;AAAA;;;AAH9E;AACA,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAE5C,aAAW;AAAI;AAAO,WAAK;AAAE;AAAE;AAAK,WAAK;AAAI;AAAE;AAAE,GAAC;AAAI,gBAAY;AAAY;AAAA;;;ACA9E,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAC5C,CAAC;AAAI,cAAY;AAAY;AAC7B,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;;;ACJ0B,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;",
+   "names": [],
+   "sources": [
+    "f3.css",
+    "f4.css",
+    "f2.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l1{@layer l2.x;}@import\"https://x.y/e.css\";@import'data:text/css,@import\"https://x.y/e.css\"layer(l2.x);'layer;.a{color:red}@layer l1{.n{.m &{color:red}&:hover{top:0}}@keyframes k{0%{top:0}to{top:1px}}.b{background:url(/i.png)}}@layer{.n{.m &{color:red}&:hover{top:0}}@keyframes k{0%{top:0}to{top:1px}}.b{background:url(/i.png)}}.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}.n{.m &{color:red}&:hover{top:0}}\n",
+   "mappings": "qHAE+B,CAAC,EAAI,MAAO,GAAI,CCF/C,UACA,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAE5C,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,CAAC,EAAI,WAAY,WAAY,EAH9E,OACA,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAE5C,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAAE,CAAC,EAAI,WAAY,WAAY,ECC9E,CAAC,EAAI,WAAY,WAAY,CAC7B,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CCJ0B,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE",
+   "names": [],
+   "sources": [
+    "f3.css",
+    "f4.css",
+    "f2.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-10",
@@ -110,7 +286,24 @@
    "node_modules/p/x.css": "@media print { .a { color: blue } }\n\n/*! legal one */\n.d { top: 0 } .b { background: url(/i.png) }\n\n",
    "node_modules/p2/y.css": "@layer z.w;\n@import url(../../a.css);\n@import url(../p/x.css); @import url(../p/x.css) layer(l1) supports(display: grid);\n.a { color: red }\n@keyframes k { from { top: 0 } to { top: 1px } } "
   },
-  "css": "@layer l1;\n\n/* node_modules/p/x.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f1.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* f2.css */\n\n/* node_modules/p/x.css */\n@layer l2.x {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n"
+  "plain": {
+   "css": "@layer l1;\n\n/* node_modules/p/x.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f1.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* f2.css */\n\n/* node_modules/p/x.css */\n@layer l2.x {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n",
+   "mappings": ";;;AAAA,OAAO;AAAQ,GAAC;AAAI,WAAO;AAAK;AAAE;AAGlC,CAAC;AAAI,OAAK;AAAE;AAAE,CAAC;AAAI,cAAY;AAAY;;;ACDpB,CAAC,GAAC;AAAU,WAAS;AAAO;;;;;ADFnD;AAAA,SAAO;AAAQ,KAAC;AAAI,aAAO;AAAK;AAAE;AAGlC,GAAC;AAAI,SAAK;AAAE;AAAE,GAAC;AAAI,gBAAY;AAAY;AAAA;",
+   "names": [],
+   "sources": [
+    "node_modules/p/x.css",
+    "f1.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l1;@media print{.a{color:#00f}}.d{top:0}.b{background:url(/i.png)}.\\e9:after{content:\"\\e9n\\2192\"}@layer l2.x{@media print{.a{color:#00f}}.d{top:0}.b{background:url(/i.png)}}\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n",
+   "mappings": "UAAA,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,CAGlC,CAAC,EAAI,IAAK,CAAE,CAAE,CAAC,EAAI,WAAY,WAAY,CCDpB,CAAC,GAAC,OAAU,QAAS,WAAO,CDFnD,mBAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,CAGlC,CAAC,EAAI,IAAK,CAAE,CAAE,CAAC,EAAI,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "node_modules/p/x.css",
+    "f1.css"
+   ]
+  }
  },
  {
   "name": "fz2-11",
@@ -119,7 +312,26 @@
    "f0.css": "@layer l2, l3;\n:is() { color: red } /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n",
    "f1.css": "@import \"./f1.css\" layer(l1);\n@import url(./f1.css);\n@import \"./f0.css\"; @layer l2, l3;\n"
   },
-  "css": "@layer l2, l1;\n\n/* f0.css */\n@layer l2.x {\n  @layer l2, l3;\n  :is() {\n    color: red;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @layer l2, l3;\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.k {\n  animation: k 1s;\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@layer l2, l1;\n\n/* f0.css */\n@layer l2.x {\n  @layer l2, l3;\n  :is() {\n    color: red;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @layer l2, l3;\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.k {\n  animation: k 1s;\n}\n/*! legal two */\n",
+   "mappings": ";;;AAAA;AAAA;AACA;AAAQ,WAAO;AAAI;AACnB,GAAC;AAAI,SAAK;AAAK,UAAM,KAAK,IAAI,EAAE;AAAK;AAAA;;;ACFrC;AAEoB;AAAA;;;ACCpB;AAAa,eAAa;AAAG,OAAK;AAAc;AAChD;AAAa,eAAa;AAAG,OAAK;AAAc;AAAE,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AACjG,CAD6D;AACxD,aAAW,EAAE;AAAG;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2,l1;@layer l2.x{@layer l2,l3;:is(){color:red}.e{top:0;left:3px}}@layer l2.x{@layer l2,l3;}@font-face{font-family:x;src:url(/f.woff2)}@font-face{font-family:x;src:url(/f.woff2)}@keyframes k{0%{top:0}to{top:1px}}.k{animation:k 1s}\n/*! legal two */\n",
+   "mappings": "aAAA,yBACA,MAAQ,MAAO,GAAI,CACnB,CAAC,EAAI,IAAK,EAAK,KAAM,GAAgB,ECFrC,YAEoB,cCCpB,WAAa,YAAa,EAAG,IAAK,aAAc,CAChD,WAAa,YAAa,EAAG,IAAK,aAAc,CAAE,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CACjG,CAD6D,EACxD,UAAW,EAAE,EAAG",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-12",
@@ -127,7 +339,24 @@
    "a.css": "@charset \"UTF-8\";\n@import \"./f0.css\" layer(l1) supports(display: flex);\n:is() { color: red }\n\n@layer l1; :is() { color: red }\n",
    "f0.css": "@layer l2, l1;\n@import url(./a.css) supports(display: grid);\n@import url(./a.css);\n@keyframes k { from { top: 0 } to { top: 1px } }\n.b { background: url(/i.png) }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@supports (display: flex) {\n  @layer l1 {\n    @layer l2, l1;\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @layer l1 {\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n@layer l1;\n:is() {\n  color: red;\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@supports (display: flex) {\n  @layer l1 {\n    @layer l2, l1;\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @layer l1 {\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n@layer l1;\n:is() {\n  color: red;\n}\n",
+   "mappings": ";;;;;;;;AAAA;AAAA;AAGA,eAAW;AAAI;AAAO,aAAK;AAAE;AAAE;AAAK,aAAK;AAAI;AAAE;AAC/C,KAAC;AAAI,kBAAY;AAAY;AAAA;AAAA;;;ACF7B;AAAQ,SAAO;AAAI;AAEnB;AAAW;AAAQ,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@supports (display: flex){@layer l1{@layer l2,l1;}}@supports (display: flex){@layer l1{@keyframes k{0%{top:0}to{top:1px}}.b{background:url(/i.png)}}}@layer l1;\n",
+   "mappings": "oEAAA,oCAGA,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAC/C,CAAC,EAAI,WAAY,WAAY,GCA7B",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-13",
@@ -137,7 +366,28 @@
    "f1.css": "@import url(./f0.css) supports(not (color: red));\n@media print { .a { color: blue } }\n\n",
    "f2.css": "@layer l2, l1;\n@import url(https://x.y/e.css) supports(display: flex); @import \"https://x.y/e.css\";\n.b { background: url(/i.png) }\n\n:is() { color: red }\n\n.a { color: red }\n@font-face { font-family: x; src: url(/f.woff2) } "
   },
-  "css": "@supports (not (color: red)) {\n  @layer l2.x {\n    @layer l2, l1;\n  }\n}\n@import \"https://x.y/e.css\" layer(l2.x) supports(not (color: red));\n\n/* f2.css */\n@supports (not (color: red)) {\n  @layer l2.x {\n    .b {\n      background: url(/i.png);\n    }\n    :is() {\n      color: red;\n    }\n    .a {\n      color: red;\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f0.css */\n@layer l1;\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n:is() {\n  color: red;\n}\n"
+  "plain": {
+   "css": "@supports (not (color: red)) {\n  @layer l2.x {\n    @layer l2, l1;\n  }\n}\n@import \"https://x.y/e.css\" layer(l2.x) supports(not (color: red));\n\n/* f2.css */\n@supports (not (color: red)) {\n  @layer l2.x {\n    .b {\n      background: url(/i.png);\n    }\n    :is() {\n      color: red;\n    }\n    .a {\n      color: red;\n    }\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f0.css */\n@layer l1;\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n:is() {\n  color: red;\n}\n",
+   "mappings": ";;;;;;;;AAAA;AAAA;AAEA,KAAC;AAAI,kBAAY;AAAY;AAE7B;AAAQ,aAAO;AAAI;AAEnB,KAAC;AAAI,aAAO;AAAI;AAChB;AAAa,mBAAa;AAAG,WAAK;AAAc;AAAA;AAAA;;;;;;ACPhD;AACA,SAAO;AAAQ,KAAC;AAAI,aAAO;AAAK;AAAE;AAAA;;;ACDlC;;;ACEA;AAAY,GAAC;AAAI,WAAO;AAAI;AAAE;AAAE;AAAQ,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@supports (not (color: red)){@layer l2.x{@layer l2,l1;}}@import\"https://x.y/e.css\"layer(l2.x) supports(not (color: red));@supports (not (color: red)){@layer l2.x{.b{background:url(/i.png)}:is(){color:red}.a{color:red}@font-face{font-family:x;src:url(/f.woff2)}}}@layer l1{@layer l1;}@layer l1{@media print{.a{color:#00f}}}@layer l1;@layer l1{.q{color:red}}\n",
+   "mappings": "yHAAA,yCAEA,CAAC,EAAI,WAAY,WAAY,CAE7B,MAAQ,MAAO,GAAI,CAEnB,CAAC,EAAI,MAAO,GAAI,CAChB,WAAa,YAAa,EAAG,IAAK,aAAc,wBCPhD,UACA,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,ECDlC,UCEA,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-14",
@@ -148,7 +398,24 @@
    "node_modules/p/x.css": "@layer l1;\n",
    "node_modules/p2/y.css": "@import url(./y.css) layer(l1);\n.n { .m & { color: red } &:hover { top: 0 } }\n.a { color: red }\n\n"
   },
-  "css": "/* f1.css */\n@layer l2.x {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* node_modules/p2/y.css */\n@layer l1 {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n/*! legal one */\n"
+  "plain": {
+   "css": "/* f1.css */\n@layer l2.x {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* node_modules/p2/y.css */\n@layer l1 {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n/*! legal one */\n",
+   "mappings": ";AAAA;AACA;AAAY,KAAC;AAAI,aAAO;AAAI;AAAE;AAG9B,GAAC;AAAI,SAAK;AAAE;AACZ,GAAC;AAAI,eAAW,EAAE;AAAG;AAAA;;;ACLrB;AACA,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAC5C,GAAC;AAAI,WAAO;AAAI;AAAA;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "node_modules/p2/y.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2.x{@layer l1{.q{color:red}}.d{top:0}.k{animation:k 1s}}@layer l1{.n{.m &{color:red}&:hover{top:0}}.a{color:red}}\n/*! legal one */\n",
+   "mappings": "AAAA,YACA,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAG9B,CAAC,EAAI,IAAK,CAAE,CACZ,CAAC,EAAI,UAAW,EAAE,EAAG,ECLrB,UACA,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAC5C,CAAC,EAAI,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "node_modules/p2/y.css"
+   ]
+  }
  },
  {
   "name": "fz2-15",
@@ -158,7 +425,22 @@
    "f1.css": "@layer l1;\n",
    "f2.css": "@layer l1;\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n",
+   "mappings": ";;;AACsB;AAAa,eAAa;AAAG,OAAK;AAAc;",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@font-face{font-family:x;src:url(/f.woff2)}\n",
+   "mappings": "iBACsB,WAAa,YAAa,EAAG,IAAK,aAAc",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-16",
@@ -170,7 +452,26 @@
    "f3.css": "@import url(./f4.css);\n@import \"./f4.css\";\n",
    "f4.css": "@layer l1;\n@import \"./f3.css\";\n.n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "/* f1.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.d {\n  top: 0;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f2.css */\n:is() {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n:is() {\n  color: red;\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "/* f1.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.d {\n  top: 0;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f2.css */\n:is() {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n:is() {\n  color: red;\n}\n/*! legal one */\n",
+   "mappings": ";AAAA,OAAO;AAAQ,GAAC;AAAI,WAAO;AAAK;AAAE;AAAE,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAGjF,CAAC;AAAI,OAAK;AAAE;AAEZ,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;;;ACL/C;AAAQ,SAAO;AAAI;AACnB,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;;;ACG5C,CAAC;AAAI,cAAY;AAAY;AAAE;AAAQ,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f2.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@media print{.a{color:#00f}}.c{background:url(/j.png);color:red}.d{top:0}@keyframes k{0%{top:0}to{top:1px}}.n{.m &{color:red}&:hover{top:0}}.b{background:url(/i.png)}\n/*! legal one */\n",
+   "mappings": "AAAA,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,CAAE,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAGjF,CAAC,EAAI,IAAK,CAAE,CAEZ,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CCJ/C,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CCG5C,CAAC,EAAI,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f2.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-17",
@@ -182,7 +483,22 @@
    "f3.css": "/*! legal one */\n.d { top: 0 }\n\n.a { color: red } ",
    "f4.css": "@import url(./a.css) supports(display: grid); @import url(./f3.css) supports(display: flex);\n@import \"./f1.css\";\n@media print { .a { color: blue } } .k { animation: k 1s } .a { color: red }\n.k { animation: k 1s }\n\n"
   },
-  "css": "/* f3.css */\n.d {\n  top: 0;\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n/*! legal one */\n"
+  "plain": {
+   "css": "/* f3.css */\n.d {\n  top: 0;\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n/*! legal one */\n",
+   "mappings": ";AACA,CAAC;AAAI,OAAK;AAAE;AAEZ,CAAC;AAAI,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f3.css"
+   ]
+  },
+  "min": {
+   "css": ".d{top:0}.a{color:red}\n/*! legal one */\n",
+   "mappings": "AACA,CAAC,EAAI,IAAK,CAAE,CAEZ,CAAC,EAAI,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "f3.css"
+   ]
+  }
  },
  {
   "name": "fz2-18",
@@ -190,7 +506,18 @@
    "a.css": "@layer z.w;\n@import \"//x.y/f.css\"; @import url(./a.css);\n",
    "f0.css": "@charset \"UTF-8\";\n@layer l1;\n@import \"//x.y/f.css\" layer supports(display: flex);\n@font-face { font-family: x; src: url(/f.woff2) } "
   },
-  "css": "@layer z.w;\n@import \"//x.y/f.css\";\n\n/* a.css */\n"
+  "plain": {
+   "css": "@layer z.w;\n@import \"//x.y/f.css\";\n\n/* a.css */\n",
+   "mappings": "",
+   "names": [],
+   "sources": []
+  },
+  "min": {
+   "css": "@layer z.w;@import\"//x.y/f.css\";\n",
+   "mappings": "",
+   "names": [],
+   "sources": []
+  }
  },
  {
   "name": "fz2-19",
@@ -199,7 +526,26 @@
    "f0.css": "@import url(./a.css) layer(l1);\n@import \"./f1.css\" layer;\n@layer l1; .a { color: red }\n\n@layer l1;\n.k { animation: k 1s }\n\n",
    "f1.css": "@import url(./a.css) layer(l1); @layer l3;\n@layer l2, l3;\n"
   },
-  "css": "/* f1.css */\n@layer {\n  @layer {\n    @layer l3;\n    @layer l2, l3;\n  }\n}\n\n/* f0.css */\n@layer {\n  @layer l1;\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n"
+  "plain": {
+   "css": "/* f1.css */\n@layer {\n  @layer {\n    @layer l3;\n    @layer l2, l3;\n  }\n}\n\n/* f0.css */\n@layer {\n  @layer l1;\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n",
+   "mappings": ";AAAA;AAAA;AAAgC;AAChC;AAAA;AAAA;;;ACDA;AAEA;AAAW,GAAC;AAAI,WAAO;AAAI;AAE3B;AACA,GAAC;AAAI,eAAW,EAAE;AAAG;AAAA;;;ACJrB,CAAC;AAAI,SAAO;AAAI;AAAE;AAAQ,SAAO;AAAI;AACrC,CAAC;AAAI,cAAY;AAAY;AAAE,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer{@layer{@layer l3;@layer l2,l3;}}@layer{@layer l1;.a{color:red}@layer l1;.k{animation:k 1s}}.a{color:red}.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}\n",
+   "mappings": "AAAA,cAAgC,UAChC,eCDA,OAEA,UAAW,CAAC,EAAI,MAAO,GAAI,CAE3B,UACA,CAAC,EAAI,UAAW,EAAE,EAAG,ECJrB,CAAC,EAAI,MAAO,GAAI,CAChB,CAAC,EAAI,WAAY,WAAY,CAAE,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-20",
@@ -210,7 +556,24 @@
    "f2.css": "@import url(./f3.css) layer(l1);\n@import \"./f3.css\";\n/*! legal one */\n.d { top: 0 }\n\n:is() { color: red }\n.b { background: url(/i.png) }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } ",
    "f3.css": "@import \"//x.y/f.css\";\n@layer l3;\n@import url(./f3.css) layer(l1);\n"
   },
-  "css": "@import \"//x.y/f.css\";\n\n/* f3.css */\n@layer l3;\n@import url(./f3.css) layer(l1);\n\n/* a.css */\n@layer l1;\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\";\n\n/* f3.css */\n@layer l3;\n@import url(./f3.css) layer(l1);\n\n/* a.css */\n@layer l1;\n",
+   "mappings": ";;;AACA;AACA,QAAQ,cAAc,MAAM;;;ACFR;",
+   "names": [],
+   "sources": [
+    "f3.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\";@layer l3;@import url(./f3.css) layer(l1);@layer l1;\n",
+   "mappings": "qBACA,UACA,QAAQ,cAAc,MAAM,ICFR",
+   "names": [],
+   "sources": [
+    "f3.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-21",
@@ -222,7 +585,24 @@
    "f3.css": ":is() { color: red }\n\n",
    "f4.css": "@import \"./f4.css\"; @font-face { font-family: x; src: url(/f.woff2) }\n\n"
   },
-  "css": "@layer l1 {\n  @layer z.w;\n}\n\n/* f2.css */\n@layer l1;\n\n/* f0.css */\n@layer l1 {\n  :is() {\n    color: red;\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* a.css */\n/*! legal one */\n"
+  "plain": {
+   "css": "@layer l1 {\n  @layer z.w;\n}\n\n/* f2.css */\n@layer l1;\n\n/* f0.css */\n@layer l1 {\n  :is() {\n    color: red;\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* a.css */\n/*! legal one */\n",
+   "mappings": ";;;;;AAAA;;;ACAA;AAEA;AAAQ,WAAO;AAAI;AACnB,GAAC,GAAC;AAAU,aAAS;AAAO;AAG5B,GAAC;AAAI,SAAK;AAAE;AAAA;",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f0.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l1{@layer z.w;}@layer l1;@layer l1{:is(){color:red}.\\e9:after{content:\"\\e9n\\2192\"}.d{top:0}}\n/*! legal one */\n",
+   "mappings": "sBAAA,UCAA,UAEA,MAAQ,MAAO,GAAI,CACnB,CAAC,GAAC,OAAU,QAAS,WAAO,CAG5B,CAAC,EAAI,IAAK,CAAE",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f0.css"
+   ]
+  }
  },
  {
   "name": "fz2-22",
@@ -236,7 +616,22 @@
    "node_modules/p/x.css": "@import \"../../f1.css\"; @import \"./x.css\"; @layer l3;\n@import \"../../f4.css\";\n",
    "node_modules/p2/y.css": "@charset \"UTF-8\";\n"
   },
-  "css": "@layer l2, l1;\n\n/* f4.css */\n@supports (not (color: red)) {\n  .a {\n    color: red;\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* a.css */\n"
+  "plain": {
+   "css": "@layer l2, l1;\n\n/* f4.css */\n@supports (not (color: red)) {\n  .a {\n    color: red;\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* a.css */\n",
+   "mappings": ";;;AAAA;AAAA,GAAC;AAAI,WAAO;AAAI;AAEhB;AAAY,KAAC;AAAI,aAAO;AAAI;AAAE;AAAE,GAAC,GAAC;AAAU,aAAS;AAAO;AAAA;",
+   "names": [],
+   "sources": [
+    "f4.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2,l1;@supports (not (color: red)){.a{color:red}@layer l1{.q{color:red}}.\\e9:after{content:\"\\e9n\\2192\"}}\n",
+   "mappings": "aAAA,8BAAC,EAAI,MAAO,GAAI,CAEhB,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAAE,CAAC,GAAC,OAAU,QAAS,WAAO",
+   "names": [],
+   "sources": [
+    "f4.css"
+   ]
+  }
  },
  {
   "name": "fz2-23",
@@ -247,7 +642,27 @@
    "f2.css": ".c { background: url(/j.png); color: #ff0000 }\n\n.a { color: red } ",
    "f3.css": "@layer l2, l1;\n.b { background: url(/i.png) } :is() { color: red }\n.k { animation: k 1s }\n:is() { color: red } "
   },
-  "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\";\n\n/* f0.css */\n@supports (not (color: red)) {\n  @layer {\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n  }\n}\n\n/* f2.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.a {\n  color: red;\n}\n\n/* f1.css */\n:is() {\n  color: red;\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n.a {\n  color: red;\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\";\n\n/* f0.css */\n@supports (not (color: red)) {\n  @layer {\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n  }\n}\n\n/* f2.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.a {\n  color: red;\n}\n\n/* f1.css */\n:is() {\n  color: red;\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n.a {\n  color: red;\n}\n",
+   "mappings": ";;;;AAAA;AAAA;AAAkD,WAAO;AAAQ,OAAC;AAAI,eAAO;AAAK;AAAE;AAAA;AAAA;;;ACApF,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAE7C,CAAC;AAAI,SAAO;AAAI;;;ACChB;AAAQ,SAAO;AAAI;;;ACDG,CAAC;AAAI,SAAO;AAAI;AAAE,CAAC;AAAI,aAAW,EAAE;AAAG;AAE7D,CAFuB;AAElB,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f2.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"https://x.y/e.css\";@supports (not (color: red)){@layer{@media print{.a{color:#00f}}}}.c{background:url(/j.png);color:red}.k{animation:k 1s}.a{color:red}\n",
+   "mappings": "4CAAA,oCAAkD,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,GCApF,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CCEL,CAAC,EAAI,UAAW,EAAE,EAAG,CAE7D,CAFuB,EAElB,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f2.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-24",
@@ -258,7 +673,28 @@
    "f2.css": "/*! legal one */\n.d { top: 0 }\n@media print { .a { color: blue } } .a { color: red } ",
    "f3.css": "@import url(./f2.css);\n@import url(./a.css);\n@keyframes k { from { top: 0 } to { top: 1px } }\n.b { background: url(/i.png) }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@layer l1;\n\n/* f2.css */\n.d {\n  top: 0;\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n\n/* f3.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f1.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@layer l1;\n\n/* f2.css */\n.d {\n  top: 0;\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n\n/* f3.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f1.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! legal one */\n",
+   "mappings": ";;;;;AACA,CAAC;AAAI,OAAK;AAAE;AACZ,OAAO;AAAQ,GAAC;AAAI,WAAO;AAAK;AAAE;AAAE,CAApB;AAAyB,SAAO;AAAI;;;ACApD,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AAC/C,CAAC;AAAI,cAAY;AAAY;;;ACF7B;AAAY,GAAC;AAAI,WAAO;AAAI;AAAE;AAE9B,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAAE,CAAC;AAAI,SAAO;AAAI;;;ACFhB,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAAE,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AACzI,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f3.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"//x.y/f.css\";@layer l1;.d{top:0}@media print{.a{color:#00f}}.b{background:url(/i.png)}@layer l1{.q{color:red}}.a{color:red}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}\n/*! legal one */\n",
+   "mappings": "gDACA,CAAC,EAAI,IAAK,CAAE,CACZ,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,CCClC,CAAC,EAAI,WAAY,WAAY,CCF7B,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAEgB,CAAC,EAAI,MAAO,GAAI,CCFhB,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAAE,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CACzI,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f3.css",
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-25",
@@ -270,7 +706,30 @@
    "node_modules/p/x.css": "@charset \"UTF-8\";\n@import \"../p2/y.css\" supports(not (color: red));\n@font-face { font-family: x; src: url(/f.woff2) } /*! legal one */\n.d { top: 0 }\n.n { .m & { color: red } &:hover { top: 0 } }\n",
    "node_modules/p2/y.css": "@layer l1;\n@import \"../../a.css\";\n@import \"../p/x.css\" supports(not (color: red));\n@import \"../../f2.css\" layer(l1);\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f2.css */\n@layer l2, l3;\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@layer l1;\n\n/* node_modules/p/x.css */\n@supports (not (color: red)) {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  .d {\n    top: 0;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f2.css */\n@layer l1 {\n  @layer l2, l3;\n  .b {\n    background: url(/i.png);\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n\n/* f2.css */\n@supports (display: flex) {\n  @layer l1 {\n    @supports (not (color: red)) {\n      @layer l1 {\n        @layer l2, l3;\n        .b {\n          background: url(/i.png);\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n@supports (display: flex) {\n  @layer l1;\n}\n\n/* node_modules/p/x.css */\n@supports (display: flex) {\n  @layer l1 {\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n    .d {\n      top: 0;\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n  }\n}\n\n/* f0.css */\n.d {\n  top: 0;\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.d {\n  top: 0;\n}\n/*! legal one */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f2.css */\n@layer l2, l3;\n.b {\n  background: url(/i.png);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@layer l1;\n\n/* node_modules/p/x.css */\n@supports (not (color: red)) {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  .d {\n    top: 0;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f2.css */\n@layer l1 {\n  @layer l2, l3;\n  .b {\n    background: url(/i.png);\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n\n/* f2.css */\n@supports (display: flex) {\n  @layer l1 {\n    @supports (not (color: red)) {\n      @layer l1 {\n        @layer l2, l3;\n        .b {\n          background: url(/i.png);\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* node_modules/p2/y.css */\n@supports (display: flex) {\n  @layer l1;\n}\n\n/* node_modules/p/x.css */\n@supports (display: flex) {\n  @layer l1 {\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n    .d {\n      top: 0;\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n  }\n}\n\n/* f0.css */\n.d {\n  top: 0;\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.d {\n  top: 0;\n}\n/*! legal one */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n",
+   "mappings": ";;;AACA;AACA,CAAC;AAAI,cAAY;AAAY;AAE7B,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;;;;ACJ/C;AAEA;AAAa,iBAAa;AAAG,SAAK;AAAc;AAChD,GAAC;AAAI,SAAK;AAAE;AACZ,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAAA;;;ADJ5C;AACA;AACA,GAAC;AAAI,gBAAY;AAAY;AAE7B,aAAW;AAAI;AAAO,WAAK;AAAE;AAAE;AAAK,WAAK;AAAI;AAAE;AAAA;;;;;AAJ/C;AAAA;AAAA;AAAA;AACA;AACA,SAAC;AAAI,sBAAY;AAAY;AAE7B,mBAAW;AAAI;AAAO,iBAAK;AAAE;AAAE;AAAK,iBAAK;AAAI;AAAE;AAAA;AAAA;AAAA;AAAA;;;AEJ/C;AAAA;AAAA;;;ADAA;AAAA;AAEA;AAAa,mBAAa;AAAG,WAAK;AAAc;AAChD,KAAC;AAAI,WAAK;AAAE;AACZ,KAAC;AAAI,OAAC,EAAE;AAAI,eAAO;AAAI;AAAE,OAAC;AAAS,aAAK;AAAE;AAAE;AAAA;AAAA;;;AED5C,CAAC;AAAI,OAAK;AAAE;AAAE,OAAO;AAAQ,GAAC;AAAI,WAAO;AAAK;AAAE;AAEhD,CAF8B;AAEzB,SAAO;AAAI;AAEhB;AAAQ,SAAO;AAAI;;;ACJnB,CAAC;AAAI,aAAW,EAAE;AAAG;AAErB,CAAC;AAAI,OAAK;AAAE;",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "node_modules/p/x.css",
+    "node_modules/p2/y.css",
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer l2,l3;.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}@layer l1;@supports (not (color: red)){@font-face{font-family:x;src:url(/f.woff2)}.d{top:0}.n{.m &{color:red}&:hover{top:0}}}@layer l1{@layer l2,l3;.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}}@supports (display: flex){@layer l1{@supports (not (color: red)){@layer l1{@layer l2,l3;.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}}}}}@supports (display: flex){@layer l1;}@supports (display: flex){@layer l1{@font-face{font-family:x;src:url(/f.woff2)}.d{top:0}.n{.m &{color:red}&:hover{top:0}}}}@media print{.a{color:#00f}}.a{color:red}.k{animation:k 1s}.d{top:0}\n/*! legal one */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n",
+   "mappings": "iBACA,aACA,CAAC,EAAI,WAAY,WAAY,CAE7B,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,WCJ/C,6BAEA,WAAa,YAAa,EAAG,IAAK,aAAc,CAChD,CAAC,EAAI,IAAK,CAAE,CACZ,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,EDJ5C,UACA,aACA,CAAC,EAAI,WAAY,WAAY,CAE7B,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,EAJ/C,2EACA,aACA,CAAC,EAAI,WAAY,WAAY,CAE7B,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,KEJ/C,qCDAA,oCAEA,WAAa,YAAa,EAAG,IAAK,aAAc,CAChD,CAAC,EAAI,IAAK,CAAE,CACZ,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,GED9B,OAAO,MAAQ,CAAC,EAAI,MAAO,IAAK,CAAE,CAEhD,CAF8B,EAEzB,MAAO,GAAI,CCFhB,CAAC,EAAI,UAAW,EAAE,EAAG,CAErB,CAAC,EAAI,IAAK,CAAE",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "node_modules/p/x.css",
+    "node_modules/p2/y.css",
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-26",
@@ -284,7 +743,30 @@
    "node_modules/p/x.css": "@import url(../../a.css) layer(l1) supports(display: flex);\n@import url(../../f3.css);\n@keyframes k { from { top: 0 } to { top: 1px } }\n",
    "node_modules/p2/y.css": "@import url(//x.y/f.css) layer(l1) supports(display: grid); .a { color: red }\n.b { background: url(/i.png) } @keyframes k { from { top: 0 } to { top: 1px } } .é::after { content: \"é\\n→\" }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f0.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.a {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f0.css */\n@supports (not (color: red)) {\n  @layer {\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    .a {\n      color: red;\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer l1;\n  .a {\n    color: red;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* f3.css */\n@layer l3;\n\n/* node_modules/p/x.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer {\n    @layer l1;\n    .a {\n      color: red;\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n  }\n}\n\n/* f3.css */\n@layer {\n  @layer l3;\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.b {\n  background: url(/i.png);\n}\n.k {\n  animation: k 1s;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f0.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.a {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n\n/* f0.css */\n@supports (not (color: red)) {\n  @layer {\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    .a {\n      color: red;\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer l1;\n  .a {\n    color: red;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* f3.css */\n@layer l3;\n\n/* node_modules/p/x.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f2.css */\n@layer {\n  @layer {\n    @layer l1;\n    .a {\n      color: red;\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n  }\n}\n\n/* f3.css */\n@layer {\n  @layer l3;\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.b {\n  background: url(/i.png);\n}\n.k {\n  animation: k 1s;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n",
+   "mappings": ";;;;AAEA,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAC7C,CAAC;AAAI,SAAO;AAAI;AAEhB,CAAC;AAAI,cAAY;AAAY;;;AAL7B;AAAA;AAEA,KAAC;AAAI,kBAAY;AAAa,aAAO;AAAQ;AAC7C,KAAC;AAAI,aAAO;AAAI;AAEhB,KAAC;AAAI,kBAAY;AAAY;AAAA;AAAA;;;ACL7B;AAAA;AACA,GAAC;AAAI,WAAO;AAAI;AAEhB,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAC5C,GAAC,GAAC;AAAU,aAAS;AAAO;AAAA;;;ACF5B;;;ACAA,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;;;AFF/C;AAAA;AAAA;AACA,KAAC;AAAI,aAAO;AAAI;AAEhB,KAAC;AAAI,OAAC,EAAE;AAAI,eAAO;AAAI;AAAE,OAAC;AAAS,aAAK;AAAE;AAAE;AAC5C,KAAC,GAAC;AAAU,eAAS;AAAO;AAAA;AAAA;;;ACJ5B;AAEA;AAAA;;;AECA,CAAC;AAAI,aAAW,EAAE;AAAG;AAAE,CAAC;AAAI,cAAY;AAAY;AAEpD,CAFC;AAEI,aAAW,EAAE;AAAG;AAErB,CAAC,GAAC;AAAU,WAAS;AAAO;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f2.css",
+    "f3.css",
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer z.w;.c{background:url(/j.png);color:red}.a{color:red}@supports (not (color: red)){@layer{.c{background:url(/j.png);color:red}.a{color:red}.b{background:url(/i.png)}}}@layer{@layer l1;.a{color:red}.n{.m &{color:red}&:hover{top:0}}.\\e9:after{content:\"\\e9n\\2192\"}}@layer l3;@keyframes k{0%{top:0}to{top:1px}}@layer{@layer{@layer l1;.a{color:red}.n{.m &{color:red}&:hover{top:0}}.\\e9:after{content:\"\\e9n\\2192\"}}}@layer{@layer l3;}.b{background:url(/i.png)}.k{animation:k 1s}.\\e9:after{content:\"\\e9n\\2192\"}\n",
+   "mappings": "4BAEA,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAC7C,CAAC,EAAI,MAAO,GAAI,CAHhB,oCAEA,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAC7C,CAAC,EAAI,MAAO,GAAI,CAEhB,CAAC,EAAI,WAAY,WAAY,GCL7B,iBACA,CAAC,EAAI,MAAO,GAAI,CAEhB,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAC5C,CAAC,GAAC,OAAU,QAAS,WAAO,ECF5B,UCAA,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CFF/C,wBACA,CAAC,EAAI,MAAO,GAAI,CAEhB,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAC5C,CAAC,GAAC,OAAU,QAAS,WAAO,GCJ5B,OAEA,WECuB,CAAC,EAAI,WAAY,WAAY,CAEpD,CAFC,EAEI,UAAW,EAAE,EAAG,CAErB,CAAC,GAAC,OAAU,QAAS,WAAO",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f2.css",
+    "f3.css",
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-27",
@@ -293,7 +775,22 @@
    "f0.css": "@import url(./f1.css); .a { color: red } :is() { color: red }\n\n.b { background: url(/i.png) } ",
    "f1.css": ""
   },
-  "css": "@charset \"UTF-8\";\n@layer z.w;\n@import \"//x.y/f.css\";\n\n/* a.css */\n@layer l3;\n@import \"./f1.css\";\n@import \"./a.css\";\n.d {\n  top: 0;\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer z.w;\n@import \"//x.y/f.css\";\n\n/* a.css */\n@layer l3;\n@import \"./f1.css\";\n@import \"./a.css\";\n.d {\n  top: 0;\n}\n/*! legal one */\n",
+   "mappings": ";;;;;AAE0C;AAC1C,QAAQ;AACR,QAAQ;AAER,CAAC;AAAI,OAAK;AAAE;",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer z.w;@import\"//x.y/f.css\";@layer l3;@import \"./f1.css\";@import \"./a.css\";.d{top:0}\n/*! legal one */\n",
+   "mappings": "iDAE0C,UAC1C,QAAQ,WACR,QAAQ,UAER,CAAC,EAAI,IAAK,CAAE",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-28",
@@ -301,7 +798,24 @@
    "a.css": "@charset \"UTF-8\";\n@import url(./f0.css);\n@import url(./a.css);\n.b { background: url(/i.png) }\n\n",
    "f0.css": "@layer l2, l3;\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f0.css */\n@layer l2, l3;\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f0.css */\n@layer l2, l3;\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n",
+   "mappings": ";;;AAAA;;;ACGA,CAAC;AAAI,cAAY;AAAY;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer l2,l3;.b{background:url(/i.png)}\n",
+   "mappings": "iBAAA,aCGA,CAAC,EAAI,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-29",
@@ -310,7 +824,26 @@
    "f0.css": "@charset \"UTF-8\";\n@import url(./f0.css);\n@import url(./f0.css) supports(display: flex);\n@import url(./a.css);\n.k { animation: k 1s }\n.k { animation: k 1s } ",
    "f1.css": "@import \"//x.y/f.css\";\n@import url(https://x.y/e.css);\n@import \"./f0.css\" supports(display: grid); .n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@import \"https://x.y/e.css\";\n\n/* f0.css */\n.k {\n  animation: k 1s;\n}\n.k {\n  animation: k 1s;\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .k {\n    animation: k 1s;\n  }\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@layer l1;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@import \"https://x.y/e.css\";\n\n/* f0.css */\n.k {\n  animation: k 1s;\n}\n.k {\n  animation: k 1s;\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .k {\n    animation: k 1s;\n  }\n  .k {\n    animation: k 1s;\n  }\n}\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@layer l1;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n",
+   "mappings": ";;;;;AAIA,CAAC;AAAI,aAAW,EAAE;AAAG;AACrB,CADC;AACI,aAAW,EAAE;AAAG;;;AALrB;AAIA,GAAC;AAAI,eAAW,EAAE;AAAG;AACrB,GADC;AACI,eAAW,EAAE;AAAG;AAAA;;;ACHuB,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;;;ACDjE;AACvB,CAAC,GAAC;AAAU,WAAS;AAAO;AAC5B;AAAY,GAAC;AAAI,WAAO;AAAI;AAAE;AAC9B;AACA,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"//x.y/f.css\";@import\"https://x.y/e.css\";.k{animation:k 1s}@supports (display: grid){.k{animation:k 1s}}.n{.m &{color:red}&:hover{top:0}}@layer l3;.\\e9:after{content:\"\\e9n\\2192\"}@layer l1{.q{color:red}}@layer l1;.c{background:url(/j.png);color:red}\n",
+   "mappings": "iEAIA,CAAC,EAAI,UAAW,EAAE,EAAG,CAJrB,0BAIA,CAAC,EAAI,UAAW,EAAE,EAAG,ECFuB,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CCDjE,UACvB,CAAC,GAAC,OAAU,QAAS,WAAO,CAC5B,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAC9B,UACA,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-30",
@@ -320,7 +853,22 @@
    "f1.css": "@layer l1;\n@import \"./f0.css\" layer(l2.x); .é::after { content: \"é\\n→\" } ",
    "f2.css": ".n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "@import \"//x.y/f.css\" supports(display: grid);\n@import \"https://x.y/e.css\";\n\n/* f2.css */\n@layer l2.x {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n\n/* a.css */\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\" supports(display: grid);\n@import \"https://x.y/e.css\";\n\n/* f2.css */\n@layer l2.x {\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n\n/* a.css */\n",
+   "mappings": ";;;;AAAA;AAAA,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAAA;",
+   "names": [],
+   "sources": [
+    "f2.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\"supports(display: grid);@import\"https://x.y/e.css\";@layer l2.x{.n{.m &{color:red}&:hover{top:0}}}\n",
+   "mappings": "uEAAA,aAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE",
+   "names": [],
+   "sources": [
+    "f2.css"
+   ]
+  }
  },
  {
   "name": "fz2-31",
@@ -333,7 +881,24 @@
    "node_modules/p/x.css": "@layer l1 { .q { color: red } }\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n@layer l1 { .q { color: red } } .a { color: red } ",
    "node_modules/p2/y.css": "@layer l1;\n"
   },
-  "css": "/* node_modules/p/x.css */\n@layer l2.x {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n:is() {\n  color: red;\n}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\n  (*! legal two *)\n*/\n"
+  "plain": {
+   "css": "/* node_modules/p/x.css */\n@layer l2.x {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n:is() {\n  color: red;\n}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\n  (*! legal two *)\n*/\n",
+   "mappings": ";AAAA;AAAA;AAAY,KAAC;AAAI,aAAO;AAAI;AAAE;AAE9B,GAAC;AAAI,SAAK;AAAK,UAAM,KAAK,IAAI,EAAE;AAAK;AACrC;AAAY,KAHC;AAGI,aAAO;AAAI;AAAE;AAAE,GAAC;AAAI,WAAO;AAAI;AAAA;;;ACDhD,CAAC;AAAI,OAAK;AAAK,QAAM,KAAK,IAAI,EAAE;AAAK;AAAE,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AAEtF,CAFC;AAEI,OAAK;AAAK,QAAM,KAAK,IAAI,EAAE;AAAK;AAAE;AAAQ,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2.x{@layer l1{.q{color:red}}.e{top:0;left:3px}@layer l1{.q{color:red}}.a{color:red}}@keyframes k{0%{top:0}to{top:1px}}.e{top:0;left:3px}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\n  (*! legal two *)\n*/\n",
+   "mappings": "AAAA,sBAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAE9B,CAAC,EAAI,IAAK,EAAK,KAAM,GAAgB,CACrC,UAAY,CAHC,EAGI,MAAO,GAAI,CAAE,CAAE,CAAC,EAAI,MAAO,GAAI,ECDT,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAEtF,CAFC,EAEI,IAAK,EAAK,KAAM,GAAgB",
+   "names": [],
+   "sources": [
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-32",
@@ -342,7 +907,24 @@
    "f0.css": "@import \"./f0.css\";\n.b { background: url(/i.png) }\n\n",
    "f1.css": ".a { color: red }\n@layer l2, l3;\n\n.n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "/* f1.css */\n.a {\n  color: red;\n}\n@layer l2, l3;\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n@layer l1;\n.a {\n  color: red;\n}\n.a {\n  color: red;\n}\n"
+  "plain": {
+   "css": "/* f1.css */\n.a {\n  color: red;\n}\n@layer l2, l3;\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* a.css */\n@layer l1;\n.a {\n  color: red;\n}\n.a {\n  color: red;\n}\n",
+   "mappings": ";AAAA,CAAC;AAAI,SAAO;AAAI;AAChB;AAEA,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;;;ACF5C;AACA,CAAC;AAAI,SAAO;AAAI;AAEhB,CAFC;AAEI,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2,l3;.n{.m &{color:red}&:hover{top:0}}@layer l1;.a{color:red}\n",
+   "mappings": "AACA,aAEA,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CCF5C,UACA,CAAC,EAAI,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-33",
@@ -354,7 +936,22 @@
    "f3.css": "@charset \"UTF-8\";\n@import url(./f3.css) supports(display: grid);\n@import url(./f1.css) supports(not (color: red));\n.b { background: url(/i.png) }\n\n@layer l1 { .q { color: red } }\n\n@media print { .a { color: blue } }\n\n",
    "f4.css": "@import url(./f3.css) layer(l1);\n@import \"./a.css\"; .b { background: url(/i.png) }\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n"
   },
-  "css": "/* a.css */\n@layer l3;\n@import \"./f3.css\" supports(display: flex);\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n:is() {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n"
+  "plain": {
+   "css": "/* a.css */\n@layer l3;\n@import \"./f3.css\" supports(display: flex);\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n:is() {\n  color: red;\n}\n.b {\n  background: url(/i.png);\n}\n",
+   "mappings": ";AACA;AACA,QAAQ,WAAW,SAAS,OAAO,EAAE;AACrC,CAAC;AAAI,cAAY;AAAY;AAC7B,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;AAE5C;AAAQ,SAAO;AAAI;AACnB,CAJC;AAII,cAAY;AAAY;",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l3;@import \"./f3.css\" supports(display: flex);.b{background:url(/i.png)}.n{.m &{color:red}&:hover{top:0}}.b{background:url(/i.png)}\n",
+   "mappings": "AACA,UACA,QAAQ,WAAW,SAAS,OAAO,EAAE,MACrC,CAAC,EAAI,WAAY,WAAY,CAC7B,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CAG5C,CAJC,EAII,WAAY,WAAY",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-34",
@@ -365,7 +962,28 @@
    "f2.css": "@import url(./f2.css) layer(l2.x); @import url(./f1.css) layer(l1);\n@layer l1;\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } .é::after { content: \"é\\n→\" }\n@keyframes k { from { top: 0 } to { top: 1px } }\n",
    "f3.css": "@charset \"UTF-8\";\n@import \"./a.css\" layer(l1);\n@import \"//x.y/f.css\";\n@import \"./f1.css\";\n.c { background: url(/j.png); color: #ff0000 } @font-face { font-family: x; src: url(/f.woff2) } "
   },
-  "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@supports (not (color: red)) {\n  @layer l1, l2, l3;\n}\n\n/* f2.css */\n@layer l1;\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f1.css */\n@layer l2, l3;\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* f3.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"//x.y/f.css\";\n@supports (not (color: red)) {\n  @layer l1, l2, l3;\n}\n\n/* f2.css */\n@layer l1;\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n\n/* f1.css */\n@layer l2, l3;\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* f3.css */\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n/*! legal two */\n",
+   "mappings": ";;;;;;;AACA;AAEA,CAAC;AAAI,OAAK;AAAK,QAAM,KAAK,IAAI,EAAE;AAAK;AAAE,CAAC,GAAC;AAAU,WAAS;AAAO;AACnE,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;;;ACH/C;AAAe,CAAC;AAAI,SAAO;AAAI;AAC/B;AAAQ,SAAO;AAAI;;;ACEnB,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAAE;AAAa,eAAa;AAAG,OAAK;AAAc;;;ACA/F,CAAC;AAAI,aAAW,EAAE;AAAG;",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f1.css",
+    "f3.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"//x.y/f.css\";@supports (not (color: red)){@layer l1,l2,l3;}@layer l1;.e{top:0;left:3px}.\\e9:after{content:\"\\e9n\\2192\"}@keyframes k{0%{top:0}to{top:1px}}@layer l2,l3;.a{color:red}.c{background:url(/j.png);color:red}@font-face{font-family:x;src:url(/f.woff2)}.k{animation:k 1s}\n/*! legal two */\n",
+   "mappings": "oFACA,UAEA,CAAC,EAAI,IAAK,EAAK,KAAM,GAAgB,CAAE,CAAC,GAAC,OAAU,QAAS,WAAO,CACnE,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CCH/C,aAAe,CAAC,EAAI,MAAO,GAAI,CCG/B,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAAE,WAAa,YAAa,EAAG,IAAK,aAAc,CCA/F,CAAC,EAAI,UAAW,EAAE,EAAG",
+   "names": [],
+   "sources": [
+    "f2.css",
+    "f1.css",
+    "f3.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-35",
@@ -375,7 +993,22 @@
    "node_modules/p/x.css": "@charset \"UTF-8\";\n@import \"./x.css\" supports(display: flex); @layer l3;\n@keyframes k { from { top: 0 } to { top: 1px } }\n\n/*! legal one */\n.d { top: 0 } @font-face { font-family: x; src: url(/f.woff2) } @layer l1 { .q { color: red } }\n\n",
    "node_modules/p2/y.css": "@import url(https://x.y/e.css);\n@import \"./y.css\" supports(display: grid); @keyframes k { from { top: 0 } to { top: 1px } }\n\n.c { background: url(/j.png); color: #ff0000 }\n@font-face { font-family: x; src: url(/f.woff2) } .a { color: red } "
   },
-  "css": "@import \"https://x.y/e.css\";\n\n/* node_modules/p2/y.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n"
+  "plain": {
+   "css": "@import \"https://x.y/e.css\";\n\n/* node_modules/p2/y.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n\n/* a.css */\n",
+   "mappings": ";;;AAC2C,WAAW;AAAI;AAAO,SAAK;AAAE;AAAE;AAAK,SAAK;AAAI;AAAE;AAE1F,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAC7C;AAAa,eAAa;AAAG,OAAK;AAAc;AAAE,CAAC;AAAI,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"https://x.y/e.css\";@keyframes k{0%{top:0}to{top:1px}}.c{background:url(/j.png);color:red}@font-face{font-family:x;src:url(/f.woff2)}.a{color:red}\n",
+   "mappings": "2BAC2C,WAAW,EAAI,GAAO,IAAK,CAAE,CAAE,GAAK,IAAK,GAAI,CAAE,CAE1F,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAC7C,WAAa,YAAa,EAAG,IAAK,aAAc,CAAE,CAAC,EAAI,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css"
+   ]
+  }
  },
  {
   "name": "fz2-36",
@@ -385,7 +1018,23 @@
    "node_modules/p/x.css": "@import \"//x.y/f.css\";\n.a { color: red }\n:is() { color: red }\n\n",
    "node_modules/p2/y.css": "@import \"./y.css\"; @import \"../../a.css\" supports(not (color: red)); .a { color: red } "
   },
-  "css": "@import \"//x.y/f.css\";\n\n/* node_modules/p/x.css */\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\";\n\n/* node_modules/p/x.css */\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n",
+   "mappings": ";;;AACA,CAAC;AAAI,SAAO;AAAI;AAChB;AAAQ,SAAO;AAAI;;;ACDnB,CAAC;AAAI,SAAO;AAAI;",
+   "names": [],
+   "sources": [
+    "node_modules/p/x.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\";.a{color:red}\n",
+   "mappings": "qBACA,CAAC,EAAI,MAAO,GAAI",
+   "names": [],
+   "sources": [
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-37",
@@ -394,7 +1043,26 @@
    "f0.css": "@layer l1;\n@import url(./a.css); @import \"./f0.css\";\n@import url(./a.css) layer(l1); ",
    "f1.css": "@import url(./f0.css) layer(l1) supports(not (color: red)); @import \"./f1.css\";\n@import \"./f1.css\" supports(not (color: red));\n.a { color: red } @layer l1; .n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "@layer l1;\n\n/* f0.css */\n\n/* f0.css */\n\n/* f0.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n@layer {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer {\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "@layer l1;\n\n/* f0.css */\n\n/* f0.css */\n\n/* f0.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n@layer {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer {\n  .a {\n    color: red;\n  }\n  @layer l1;\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n",
+   "mappings": ";;;;;;;AAAA;AAAA;AAAA;AAAA;AAAA;;;ACAA;AAEA,GAAC;AAAI,WAAO;AAAI;AAAE;AAAW,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAAA;;;ADFzE;AAAA;AAAA;AAAA;AAAA;;;ACAA;AAEA,GAAC;AAAI,WAAO;AAAI;AAAE;AAAW,GAAC;AAAI,KAAC,EAAE;AAAI,aAAO;AAAI;AAAE,KAAC;AAAS,WAAK;AAAE;AAAE;AAAA;;;ACAzE,CAAC;AAAI,aAAW,EAAE;AAAG;AAErB;AAAY,GAAC;AAAI,WAAO;AAAI;AAAE;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l1;@layer l2.x{@supports (not (color: red)){@layer l1;}}@layer l2.x{.a{color:red}@layer l1;.n{.m &{color:red}&:hover{top:0}}}@layer{@supports (not (color: red)){@layer l1;}}@layer{.a{color:red}@layer l1;.n{.m &{color:red}&:hover{top:0}}}.k{animation:k 1s}@layer l1{.q{color:red}}\n",
+   "mappings": "UAAA,qDCAA,YAEA,CAAC,EAAI,MAAO,GAAI,CAAE,UAAW,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,EDFzE,gDCAA,OAEA,CAAC,EAAI,MAAO,GAAI,CAAE,UAAW,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,ECAzE,CAAC,EAAI,UAAW,EAAE,EAAG,CAErB,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "f1.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-38",
@@ -408,7 +1076,26 @@
    "node_modules/p/x.css": "@import \"../../f3.css\" supports(not (color: red));\n",
    "node_modules/p2/y.css": ".a { color: red }\n\n@layer l1;\n.é::after { content: \"é\\n→\" }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n\n"
   },
-  "css": "@layer l2, l1;\n\n/* node_modules/p2/y.css */\n.a {\n  color: red;\n}\n@layer l1;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* f3.css */\n@layer l1;\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "@layer l2, l1;\n\n/* node_modules/p2/y.css */\n.a {\n  color: red;\n}\n@layer l1;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n\n/* f3.css */\n@layer l1;\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n",
+   "mappings": ";;;AAAA,CAAC;AAAI,SAAO;AAAI;AAEhB;AACA,CAAC,GAAC;AAAU,WAAS;AAAO;AAE5B,CAAC;AAAI,GAAC,EAAE;AAAI,WAAO;AAAI;AAAE,GAAC;AAAS,SAAK;AAAE;AAAE;;;ACL5C;;;ACEA;AAAY,GAAC;AAAI,WAAO;AAAI;AAAE;AAE9B;AAAY,GAFC;AAEI,WAAO;AAAI;AAAE;",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css",
+    "f3.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@layer l2,l1;.a{color:red}@layer l1;.\\e9:after{content:\"\\e9n\\2192\"}.n{.m &{color:red}&:hover{top:0}}@layer l1;@layer l1{.q{color:red}}@layer l1{.q{color:red}}\n",
+   "mappings": "aAAA,CAAC,EAAI,MAAO,GAAI,CAEhB,UACA,CAAC,GAAC,OAAU,QAAS,WAAO,CAE5B,CAAC,EAAI,CAAC,EAAE,EAAI,MAAO,GAAI,CAAE,CAAC,OAAS,IAAK,CAAE,CAAE,CCL5C,UCEA,UAAY,CAAC,EAAI,MAAO,GAAI,CAAE,CAE9B,UAAY,CAFC,EAEI,MAAO,GAAI,CAAE",
+   "names": [],
+   "sources": [
+    "node_modules/p2/y.css",
+    "f3.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz2-39",
@@ -416,7 +1103,24 @@
    "a.css": "@charset \"UTF-8\";\n@import url(./a.css);\n@import \"./f0.css\";\n@font-face { font-family: x; src: url(/f.woff2) }\n.c { background: url(/j.png); color: #ff0000 }\n\n.c { background: url(/j.png); color: #ff0000 }\n\n",
    "f0.css": "@charset \"UTF-8\";\n/*! legal one */\n.d { top: 0 }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f0.css */\n.d {\n  top: 0;\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f0.css */\n.d {\n  top: 0;\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n/*! legal one */\n",
+   "mappings": ";;;AAEA,CAAC;AAAI,OAAK;AAAE;;;ACCZ;AAAa,eAAa;AAAG,OAAK;AAAc;AAChD,CAAC;AAAI,cAAY;AAAa,SAAO;AAAQ;AAE7C,CAFC;AAEI,cAAY;AAAa,SAAO;AAAQ;",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";.d{top:0}@font-face{font-family:x;src:url(/f.woff2)}.c{background:url(/j.png);color:red}.c{background:url(/j.png);color:red}\n/*! legal one */\n",
+   "mappings": "iBAEA,CAAC,EAAI,IAAK,CAAE,CCCZ,WAAa,YAAa,EAAG,IAAK,aAAc,CAChD,CAAC,EAAI,WAAY,YAAa,MAAO,GAAQ,CAE7C,CAFC,EAEI,WAAY,YAAa,MAAO,GAAQ",
+   "names": [],
+   "sources": [
+    "f0.css",
+    "a.css"
+   ]
+  }
  },
  {
   "name": "fz-0",
@@ -425,7 +1129,12 @@
    "f0.css": "@import \"./f1.css\"; @import \"./f0.css\";\n.b { background: url(/i.png) }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n",
    "f1.css": "@import \"./f1.css\"; @import \"./a.css\"; @media print { .a { color: blue } }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n\n.é::after { content: \"é\\n→\" }\n\n@layer l1 { .q { color: red } } "
   },
-  "css": "@layer l1;\n\n/* f1.css */\n@supports (display: grid) {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .b {\n    background: url(/i.png);\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n@import url(./a.css);\n@import \"./f0.css\";\n.b {\n  background: url(/i.png);\n}\n@layer l2, l3;\n@layer l1;\n"
+  "plain": {
+   "css": "@layer l1;\n\n/* f1.css */\n@supports (display: grid) {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: grid) {\n  .b {\n    background: url(/i.png);\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n@import url(./a.css);\n@import \"./f0.css\";\n.b {\n  background: url(/i.png);\n}\n@layer l2, l3;\n@layer l1;\n"
+  },
+  "min": {
+   "css": "@layer l1;@supports (display: grid){@media print{.a{color:#00f}}.n{.m &{color:red}&:hover{top:0}}.\\e9:after{content:\"\\e9n\\2192\"}@layer l1{.q{color:red}}}@supports (display: grid){.b{background:url(/i.png)}.n{.m &{color:red}&:hover{top:0}}}@layer l3;@import url(./a.css);@import \"./f0.css\";.b{background:url(/i.png)}@layer l2,l3;@layer l1;\n"
+  }
  },
  {
   "name": "fz-1",
@@ -435,7 +1144,12 @@
    "node_modules/p/x.css": "@import url(../p2/y.css); @import \"./x.css\" supports(not (color: red)) screen;\n@import \"../../a.css\" supports(display: grid);\n",
    "node_modules/p2/y.css": "@charset \"UTF-8\";\n"
   },
-  "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f0.css */\n@supports (display: flex) {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* node_modules/p/x.css */\n\n/* node_modules/p2/y.css */\n\n/* a.css */\n@layer l1;\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f0.css */\n@supports (display: flex) {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n  .d {\n    top: 0;\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* node_modules/p/x.css */\n\n/* node_modules/p2/y.css */\n\n/* a.css */\n@layer l1;\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer z.w;@supports (display: flex){@font-face{font-family:x;src:url(/f.woff2)}@media print{.a{color:#00f}}.d{top:0}@layer l1{.q{color:red}}}@layer l1;\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-2",
@@ -444,7 +1158,12 @@
    "f0.css": "@charset \"UTF-8\";\n@import url(./f0.css); @media print { .a { color: blue } }\n\n.a { color: red }\n\n/*! legal one */\n.d { top: 0 } @layer l1; ",
    "f1.css": "@layer l1 { .q { color: red } }\n\n.b { background: url(/i.png) }\n:is() { color: red } :is() { color: red }\n"
   },
-  "css": "@import \"//x.y/f.css\";\n\n/* f1.css */\n@media print {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n  :is() {\n    color: red;\n  }\n  :is() {\n    color: red;\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\";\n\n/* f1.css */\n@media print {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .b {\n    background: url(/i.png);\n  }\n  :is() {\n    color: red;\n  }\n  :is() {\n    color: red;\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\";@media print{@layer l1{.q{color:red}}.b{background:url(/i.png)}:is(){color:red}:is(){color:red}}.\\e9:after{content:\"\\e9n\\2192\"}\n"
+  }
  },
  {
   "name": "fz-3",
@@ -453,7 +1172,12 @@
    "f0.css": "@layer l1 { .q { color: red } }\n/*! legal one */\n.d { top: 0 }\n\n",
    "f1.css": "@import url(//x.y/f.css) screen and (color), print;\n@layer l2, l3;\n@layer l2, l3; @layer l2, l3; /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n"
   },
-  "css": "@import \"https://x.y/e.css\" (min-width: 100px);\n\n/* a.css */\n"
+  "plain": {
+   "css": "@import \"https://x.y/e.css\" (min-width: 100px);\n\n/* a.css */\n"
+  },
+  "min": {
+   "css": "@import\"https://x.y/e.css\"(min-width:100px);\n"
+  }
  },
  {
   "name": "fz-4",
@@ -467,7 +1191,12 @@
    "node_modules/p/x.css": "@import url(../../f1.css);\n@import \"../../f1.css\"; /*! legal one */\n.d { top: 0 }\n:is() { color: red }\n\n",
    "node_modules/p2/y.css": "@import \"../../f4.css\";\n@import url(../../f3.css) (min-width: 100px);\n@import url(../../f4.css) layer(l1);\n@font-face { font-family: x; src: url(/f.woff2) }\n\n"
   },
-  "css": "@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      @layer l1;\n    }\n  }\n}\n\n/* f1.css */\n@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      @supports (not (color: red)) {\n        @layer l2.x {\n          @layer l3;\n          @import url(./f4.css) supports(display: grid);\n          .b {\n            background: url(/i.png);\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f3.css */\n@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      .a {\n        color: red;\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* f2.css */\n@supports (display: flex) {\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l1;\n  .b {\n    background: url(/i.png);\n  }\n  @layer l1;\n}\n\n/* a.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      @layer l1;\n    }\n  }\n}\n\n/* f1.css */\n@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      @supports (not (color: red)) {\n        @layer l2.x {\n          @layer l3;\n          @import url(./f4.css) supports(display: grid);\n          .b {\n            background: url(/i.png);\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f3.css */\n@supports (display: flex) {\n  @media screen {\n    @layer l1 {\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      .a {\n        color: red;\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* f2.css */\n@supports (display: flex) {\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l1;\n  .b {\n    background: url(/i.png);\n  }\n  @layer l1;\n}\n\n/* a.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@supports (display: flex){@media screen{@layer l1{@layer l1;}}}@supports (display: flex){@media screen{@layer l1{@supports (not (color: red)){@layer l2.x{@layer l3;@import url(./f4.css) supports(display: grid);.b{background:url(/i.png)}}}}}}@supports (display: flex){@media screen{@layer l1{.c{background:url(/j.png);color:red}.a{color:red}@layer l1;}}}@supports (display: flex){.\\e9:after{content:\"\\e9n\\2192\"}@layer l1;.b{background:url(/i.png)}@layer l1;}@media print{.a{color:#00f}}.e{top:0;left:3px}@layer l1{.q{color:red}}@keyframes k{0%{top:0}to{top:1px}}\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-5",
@@ -479,7 +1208,12 @@
    "f3.css": "",
    "f4.css": "@charset \"UTF-8\";\n@layer z.w;\n@import url(//x.y/f.css);\n:is() { color: red } :is() { color: red }\n\n"
   },
-  "css": "@import \"//x.y/f.css\" supports(display: flex);\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n@layer l1;\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\" supports(display: flex);\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n@layer l1;\n"
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\"supports(display: flex);.b{background:url(/i.png)}@layer l1{.q{color:red}}.b{background:url(/i.png)}@layer l1;\n"
+  }
  },
  {
   "name": "fz-6",
@@ -489,7 +1223,12 @@
    "f1.css": "@import \"./f1.css\" layer(l2.x) supports(display: flex) screen and (color), print;\n@layer l3;\n",
    "f2.css": "@import url(./f1.css);\n"
   },
-  "css": "@layer z.w;\n\n/* a.css */\n"
+  "plain": {
+   "css": "@layer z.w;\n\n/* a.css */\n"
+  },
+  "min": {
+   "css": "@layer z.w;\n"
+  }
  },
  {
   "name": "fz-7",
@@ -498,7 +1237,12 @@
    "f0.css": "@import url(./f1.css) layer;\n@import url(./a.css) print; @layer l3;\n",
    "f1.css": "@layer z.w;\n@import url(./f0.css);\n@import url(./f1.css);\n.n { .m & { color: red } &:hover { top: 0 } }\n\n.n { .m & { color: red } &:hover { top: 0 } } "
   },
-  "css": "@layer l1;\n@import \"//x.y/f.css\" supports(display: flex);\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "@layer l1;\n@import \"//x.y/f.css\" supports(display: flex);\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  },
+  "min": {
+   "css": "@layer l1;@import\"//x.y/f.css\"supports(display: flex);.b{background:url(/i.png)}@media print{.a{color:#00f}}@layer l1{.q{color:red}}\n"
+  }
  },
  {
   "name": "fz-8",
@@ -509,7 +1253,12 @@
    "f2.css": "@layer l1;\n@import \"./f2.css\";\n@import \"./f3.css\" layer(l1); @import url(https://x.y/e.css) supports(not (color: red)); .b { background: url(/i.png) }\n\n.b { background: url(/i.png) } .é::after { content: \"é\\n→\" }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n",
    "f3.css": "@layer l1;\n.k { animation: k 1s }\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n"
   },
-  "css": "@layer z.w, l1;\n@import \"https://x.y/e.css\" supports(not (color: red));\n\n/* f3.css */\n@layer l1 {\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f2.css */\n.b {\n  background: url(/i.png);\n}\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.d {\n  top: 0;\n}\n.a {\n  color: red;\n}\n/*! legal two */\n/*! legal one */\n"
+  "plain": {
+   "css": "@layer z.w, l1;\n@import \"https://x.y/e.css\" supports(not (color: red));\n\n/* f3.css */\n@layer l1 {\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f2.css */\n.b {\n  background: url(/i.png);\n}\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n\n/* a.css */\n.k {\n  animation: k 1s;\n}\n.d {\n  top: 0;\n}\n.a {\n  color: red;\n}\n/*! legal two */\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@layer z.w,l1;@import\"https://x.y/e.css\"supports(not (color: red));@layer l1{@layer l1;.k{animation:k 1s}.e{top:0;left:3px}}.b{background:url(/i.png)}.b{background:url(/i.png)}.\\e9:after{content:\"\\e9n\\2192\"}.e{top:0;left:3px}.k{animation:k 1s}.d{top:0}.a{color:red}\n/*! legal two */\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-9",
@@ -523,7 +1272,12 @@
    "node_modules/p/x.css": "@charset \"UTF-8\";\n/*! legal one */\n.d { top: 0 } :is() { color: red }\n",
    "node_modules/p2/y.css": "/*! legal one */\n.d { top: 0 }\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n"
   },
-  "css": "@layer l2, l1;\n@import 'data:text/css,@import \"data:text/css,@import \\'data:text/css,@import \\\\\"https://x.y/e.css\\\\\" screen and (color), print;\\' supports(display: flex);\" (min-width: 100px);' (min-width: 100px);\n@import \"data:text/css,@import 'data:text/css,@import \\\"data:text/css,@import \\\\'data:text/css,@import \\\\\\\\\\\"https://x.y/e.css\\\\\\\\\\\" screen and (color), print;\\\\' supports(display: flex);\\\" (min-width: 100px);' supports(display: grid);\" print;\n@import 'data:text/css,@import \"https://x.y/e.css\" screen and (color), print;' supports(not (color: red));\n\n/* f3.css */\n@media (min-width: 100px) {\n  @media (min-width: 100px) {\n    @supports (display: flex) {\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      .k {\n        animation: k 1s;\n      }\n      @font-face {\n        font-family: x;\n        src: url(/f.woff2);\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media (min-width: 100px) {\n  @media (min-width: 100px) {\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    :is() {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@media (min-width: 100px) {\n  @supports (not (color: red)) {\n    .b {\n      background: url(/i.png);\n    }\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* f1.css */\n@media (min-width: 100px) {\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  .k {\n    animation: k 1s;\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* f3.css */\n@media print {\n  @supports (display: grid) {\n    @media (min-width: 100px) {\n      @supports (display: flex) {\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        .k {\n          animation: k 1s;\n        }\n        @font-face {\n          font-family: x;\n          src: url(/f.woff2);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  @supports (display: grid) {\n    @media (min-width: 100px) {\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      :is() {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f0.css */\n@media print {\n  @supports (display: grid) {\n    @supports (not (color: red)) {\n      .b {\n        background: url(/i.png);\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n    }\n  }\n}\n\n/* f1.css */\n@media print {\n  @supports (display: grid) {\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    .k {\n      animation: k 1s;\n    }\n    .a {\n      color: red;\n    }\n  }\n}\n\n/* f4.css */\n\n/* node_modules/p2/y.css */\n@media screen {\n  .d {\n    top: 0;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f3.css */\n@supports (not (color: red)) {\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n  .k {\n    animation: k 1s;\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* a.css */\n@layer l1;\n.d {\n  top: 0;\n}\n.k {\n  animation: k 1s;\n}\n.a {\n  color: red;\n}\n/*! legal one */\n/*! Bundled license information:\n\np2/y.css:\n  (*! legal one *)\n  (*! legal two *)\n*/\n"
+  "plain": {
+   "css": "@layer l2, l1;\n@import 'data:text/css,@import \"data:text/css,@import \\'data:text/css,@import \\\\\"https://x.y/e.css\\\\\" screen and (color), print;\\' supports(display: flex);\" (min-width: 100px);' (min-width: 100px);\n@import \"data:text/css,@import 'data:text/css,@import \\\"data:text/css,@import \\\\'data:text/css,@import \\\\\\\\\\\"https://x.y/e.css\\\\\\\\\\\" screen and (color), print;\\\\' supports(display: flex);\\\" (min-width: 100px);' supports(display: grid);\" print;\n@import 'data:text/css,@import \"https://x.y/e.css\" screen and (color), print;' supports(not (color: red));\n\n/* f3.css */\n@media (min-width: 100px) {\n  @media (min-width: 100px) {\n    @supports (display: flex) {\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      .k {\n        animation: k 1s;\n      }\n      @font-face {\n        font-family: x;\n        src: url(/f.woff2);\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media (min-width: 100px) {\n  @media (min-width: 100px) {\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    :is() {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@media (min-width: 100px) {\n  @supports (not (color: red)) {\n    .b {\n      background: url(/i.png);\n    }\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n  }\n}\n\n/* f1.css */\n@media (min-width: 100px) {\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  .k {\n    animation: k 1s;\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* f3.css */\n@media print {\n  @supports (display: grid) {\n    @media (min-width: 100px) {\n      @supports (display: flex) {\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        .k {\n          animation: k 1s;\n        }\n        @font-face {\n          font-family: x;\n          src: url(/f.woff2);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  @supports (display: grid) {\n    @media (min-width: 100px) {\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      :is() {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f0.css */\n@media print {\n  @supports (display: grid) {\n    @supports (not (color: red)) {\n      .b {\n        background: url(/i.png);\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n    }\n  }\n}\n\n/* f1.css */\n@media print {\n  @supports (display: grid) {\n    .\\e9::after {\n      content: \"\\e9n\\2192\";\n    }\n    .k {\n      animation: k 1s;\n    }\n    .a {\n      color: red;\n    }\n  }\n}\n\n/* f4.css */\n\n/* node_modules/p2/y.css */\n@media screen {\n  .d {\n    top: 0;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f3.css */\n@supports (not (color: red)) {\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n  .k {\n    animation: k 1s;\n  }\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n}\n\n/* a.css */\n@layer l1;\n.d {\n  top: 0;\n}\n.k {\n  animation: k 1s;\n}\n.a {\n  color: red;\n}\n/*! legal one */\n/*! Bundled license information:\n\np2/y.css:\n  (*! legal one *)\n  (*! legal two *)\n*/\n"
+  },
+  "min": {
+   "css": "@layer l2,l1;@import'data:text/css,@import\"data:text/css,@import\\'data:text/css,@import\\\\\"https://x.y/e.css\\\\\"screen and (color),print;\\'supports(display: flex);\"(min-width:100px);'(min-width:100px);@import\"data:text/css,@import'data:text/css,@import\\\"data:text/css,@import\\\\'data:text/css,@import\\\\\\\\\\\"https://x.y/e.css\\\\\\\\\\\"screen and (color),print;\\\\'supports(display: flex);\\\"(min-width:100px);'supports(display: grid);\"print;@import'data:text/css,@import\"https://x.y/e.css\"screen and (color),print;'supports(not (color: red));@media(min-width:100px){@media(min-width:100px){@supports (display: flex){.c{background:url(/j.png);color:red}.k{animation:k 1s}@font-face{font-family:x;src:url(/f.woff2)}}}}@media(min-width:100px){@media(min-width:100px){.n{.m &{color:red}&:hover{top:0}}:is(){color:red}}}@media(min-width:100px){@supports (not (color: red)){.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}.\\e9:after{content:\"\\e9n\\2192\"}.c{background:url(/j.png);color:red}}}@media(min-width:100px){.\\e9:after{content:\"\\e9n\\2192\"}.k{animation:k 1s}.a{color:red}}@media print{@supports (display: grid){@media(min-width:100px){@supports (display: flex){.c{background:url(/j.png);color:red}.k{animation:k 1s}@font-face{font-family:x;src:url(/f.woff2)}}}}}@media print{@supports (display: grid){@media(min-width:100px){.n{.m &{color:red}&:hover{top:0}}:is(){color:red}}}}@media print{@supports (display: grid){@supports (not (color: red)){.b{background:url(/i.png)}@keyframes k{0%{top:0}to{top:1px}}.\\e9:after{content:\"\\e9n\\2192\"}.c{background:url(/j.png);color:red}}}}@media print{@supports (display: grid){.\\e9:after{content:\"\\e9n\\2192\"}.k{animation:k 1s}.a{color:red}}}@media screen{.d{top:0}.e{top:0;left:3px}}@supports (not (color: red)){.c{background:url(/j.png);color:red}.k{animation:k 1s}@font-face{font-family:x;src:url(/f.woff2)}}@layer l1;.d{top:0}.k{animation:k 1s}.a{color:red}\n/*! legal one */\n/*! Bundled license information:\n\np2/y.css:\n  (*! legal one *)\n  (*! legal two *)\n*/\n"
+  }
  },
  {
   "name": "fz-10",
@@ -534,7 +1288,12 @@
    "f2.css": "@layer l2, l3;\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n",
    "f3.css": "@import \"./f0.css\" supports(not (color: red));\n@import \"./f0.css\" layer(l1); @import \"./f2.css\" print; /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } @keyframes k { from { top: 0 } to { top: 1px } }\n\n.b { background: url(/i.png) }\n\n.a { color: red }\n"
   },
-  "css": "@charset \"UTF-8\";\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media print {\n      @layer {\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n        .n {\n          .m & {\n            color: red;\n          }\n          &:hover {\n            top: 0;\n          }\n        }\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media screen {\n      @layer l1 {\n        @layer l2, l3;\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n      }\n    }\n  }\n}\n@layer l2.x;\n@layer l2.x {\n  @layer l1 {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @layer l1 {\n    @media print {\n      @layer {\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n        .n {\n          .m & {\n            color: red;\n          }\n          &:hover {\n            top: 0;\n          }\n        }\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @layer l1 {\n    @media screen {\n      @layer l1 {\n        @layer l2, l3;\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @media print {\n    @layer l2, l3;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n  }\n}\n@supports (not (color: red)) {\n  @layer l1;\n}\n\n/* f1.css */\n@supports (not (color: red)) {\n  @media print {\n    @layer {\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@supports (not (color: red)) {\n  @media screen {\n    @layer l1 {\n      @layer l2, l3;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n    }\n  }\n}\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  @media print {\n    @layer {\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l1 {\n  @media screen {\n    @layer l1 {\n      @layer l2, l3;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n    }\n  }\n}\n@layer l1;\n\n/* f2.css */\n@media print {\n  @layer l2, l3;\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f3.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n@layer l1;\n\n/* f1.css */\n@media print {\n  @layer {\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media screen {\n  @layer l1 {\n    @layer l2, l3;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n  }\n}\n\n/* f0.css */\n.b {\n  background: url(/i.png);\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media print {\n      @layer {\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n        .n {\n          .m & {\n            color: red;\n          }\n          &:hover {\n            top: 0;\n          }\n        }\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media screen {\n      @layer l1 {\n        @layer l2, l3;\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n      }\n    }\n  }\n}\n@layer l2.x;\n@layer l2.x {\n  @layer l1 {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @layer l1 {\n    @media print {\n      @layer {\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n        .n {\n          .m & {\n            color: red;\n          }\n          &:hover {\n            top: 0;\n          }\n        }\n        .c {\n          background: url(/j.png);\n          color: #ff0000;\n        }\n        @keyframes k {\n          from {\n            top: 0;\n          }\n          to {\n            top: 1px;\n          }\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @layer l1 {\n    @media screen {\n      @layer l1 {\n        @layer l2, l3;\n        .e {\n          top: 0px;\n          left: calc(1px + 2px);\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @media print {\n    @layer l2, l3;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n  }\n}\n@supports (not (color: red)) {\n  @layer l1;\n}\n\n/* f1.css */\n@supports (not (color: red)) {\n  @media print {\n    @layer {\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@supports (not (color: red)) {\n  @media screen {\n    @layer l1 {\n      @layer l2, l3;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n    }\n  }\n}\n@layer l1 {\n  @layer l1;\n}\n\n/* f1.css */\n@layer l1 {\n  @media print {\n    @layer {\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .c {\n        background: url(/j.png);\n        color: #ff0000;\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l1 {\n  @media screen {\n    @layer l1 {\n      @layer l2, l3;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n    }\n  }\n}\n@layer l1;\n\n/* f2.css */\n@media print {\n  @layer l2, l3;\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f3.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n@layer l1;\n\n/* f1.css */\n@media print {\n  @layer {\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n    .n {\n      .m & {\n        color: red;\n      }\n      &:hover {\n        top: 0;\n      }\n    }\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    @keyframes k {\n      from {\n        top: 0;\n      }\n      to {\n        top: 1px;\n      }\n    }\n  }\n}\n\n/* f2.css */\n@media screen {\n  @layer l1 {\n    @layer l2, l3;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n  }\n}\n\n/* f0.css */\n.b {\n  background: url(/i.png);\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer l2.x{@supports (not (color: red)){@layer l1;}}@layer l2.x{@supports (not (color: red)){@media print{@layer{.e{top:0;left:3px}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}}}}}@layer l2.x{@supports (not (color: red)){@media screen{@layer l1{@layer l2,l3;.e{top:0;left:3px}}}}}@layer l2.x;@layer l2.x{@layer l1{@layer l1;}}@layer l2.x{@layer l1{@media print{@layer{.e{top:0;left:3px}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}}}}}@layer l2.x{@layer l1{@media screen{@layer l1{@layer l2,l3;.e{top:0;left:3px}}}}}@layer l2.x{@media print{@layer l2,l3;.e{top:0;left:3px}}}@supports (not (color: red)){@layer l1;}@supports (not (color: red)){@media print{@layer{.e{top:0;left:3px}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}}}}@supports (not (color: red)){@media screen{@layer l1{@layer l2,l3;.e{top:0;left:3px}}}}@layer l1{@layer l1;}@layer l1{@media print{@layer{.e{top:0;left:3px}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}}}}@layer l1{@media screen{@layer l1{@layer l2,l3;.e{top:0;left:3px}}}}@layer l1;@media print{@layer l2,l3;.e{top:0;left:3px}}.e{top:0;left:3px}@keyframes k{0%{top:0}to{top:1px}}.a{color:red}@layer l1;@media print{@layer{.e{top:0;left:3px}.n{.m &{color:red}&:hover{top:0}}.c{background:url(/j.png);color:red}@keyframes k{0%{top:0}to{top:1px}}}}@media screen{@layer l1{@layer l2,l3;.e{top:0;left:3px}}}.b{background:url(/i.png)}@layer l1{.q{color:red}}@media print{.a{color:#00f}}\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-11",
@@ -547,7 +1306,12 @@
    "node_modules/p/x.css": "@import url(../../f2.css) supports(not (color: red));\n@import \"../../f3.css\";\n/*! legal one */\n.d { top: 0 }\n.c { background: url(/j.png); color: #ff0000 }\n.a { color: red }\n",
    "node_modules/p2/y.css": "@import url(../p/x.css) layer(l1); @import url(../../f0.css) supports(display: flex); "
   },
-  "css": "@charset \"UTF-8\";\n\n/* f0.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media print {\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l3;\n    @import \"./node_modules/p/x.css\" layer screen;\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    @layer l1;\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @supports (display: flex) {\n    .b {\n      background: url(/i.png);\n    }\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f3.css */\n@layer l2.x;\n\n/* node_modules/p/x.css */\n@layer l2.x {\n  .d {\n    top: 0;\n  }\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n@layer l3;\n@import url(./f2.css) layer(l1) supports(display: grid) (min-width: 100px);\n@import \"./a.css\" screen and (color), print;\n@import url(./f0.css);\n.b {\n  background: url(/i.png);\n}\n.k {\n  animation: k 1s;\n}\n:is() {\n  color: red;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! Bundled license information:\n\np/x.css:\n  (*! legal one *)\n*/\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f0.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @media print {\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      @keyframes k {\n        from {\n          top: 0;\n        }\n        to {\n          top: 1px;\n        }\n      }\n    }\n  }\n}\n\n/* f2.css */\n@layer l2.x {\n  @supports (not (color: red)) {\n    @layer l3;\n    @import \"./node_modules/p/x.css\" layer screen;\n    .c {\n      background: url(/j.png);\n      color: #ff0000;\n    }\n    @layer l1;\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* f1.css */\n@layer l2.x {\n  @supports (display: flex) {\n    .b {\n      background: url(/i.png);\n    }\n    @media print {\n      .a {\n        color: blue;\n      }\n    }\n    .b {\n      background: url(/i.png);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f3.css */\n@layer l2.x;\n\n/* node_modules/p/x.css */\n@layer l2.x {\n  .d {\n    top: 0;\n  }\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n  .a {\n    color: red;\n  }\n}\n\n/* a.css */\n@layer l3;\n@import url(./f2.css) layer(l1) supports(display: grid) (min-width: 100px);\n@import \"./a.css\" screen and (color), print;\n@import url(./f0.css);\n.b {\n  background: url(/i.png);\n}\n.k {\n  animation: k 1s;\n}\n:is() {\n  color: red;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n/*! Bundled license information:\n\np/x.css:\n  (*! legal one *)\n*/\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer l2.x{@supports (not (color: red)){@media print{.\\e9:after{content:\"\\e9n\\2192\"}@keyframes k{0%{top:0}to{top:1px}}}}}@layer l2.x{@supports (not (color: red)){@layer l3;@import \"./node_modules/p/x.css\" layer screen;.c{background:url(/j.png);color:red}@layer l1;@layer l1{.q{color:red}}.b{background:url(/i.png)}}}@layer l2.x{@supports (display: flex){.b{background:url(/i.png)}@media print{.a{color:#00f}}.b{background:url(/i.png)}@layer l1{.q{color:red}}}}@layer l2.x;@layer l2.x{.d{top:0}.c{background:url(/j.png);color:red}.a{color:red}}@layer l3;@import url(./f2.css) layer(l1) supports(display: grid) (min-width: 100px);@import \"./a.css\" screen and (color),print;@import url(./f0.css);.b{background:url(/i.png)}.k{animation:k 1s}@keyframes k{0%{top:0}to{top:1px}}\n/*! Bundled license information:\n\np/x.css:\n  (*! legal one *)\n*/\n"
+  }
  },
  {
   "name": "fz-12",
@@ -559,7 +1323,12 @@
    "node_modules/p/x.css": "/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n.b { background: url(/i.png) }\n",
    "node_modules/p2/y.css": "@import \"../p/x.css\"; @layer l3;\n@import url(../../a.css);\n@import \"../../a.css\" supports(not (color: red)); /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n"
   },
-  "css": "/* node_modules/p/x.css */\n@media screen {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* node_modules/p2/y.css */\n@media screen {\n  @layer l3;\n  @import url(../../a.css);\n  @import \"../../a.css\" supports(not (color: red));\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.k {\n  animation: k 1s;\n}\n/*! Bundled license information:\n\np/x.css:\np2/y.css:\n  (*! legal two *)\n*/\n"
+  "plain": {
+   "css": "/* node_modules/p/x.css */\n@media screen {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* node_modules/p2/y.css */\n@media screen {\n  @layer l3;\n  @import url(../../a.css);\n  @import \"../../a.css\" supports(not (color: red));\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.k {\n  animation: k 1s;\n}\n/*! Bundled license information:\n\np/x.css:\np2/y.css:\n  (*! legal two *)\n*/\n"
+  },
+  "min": {
+   "css": "@media screen{.e{top:0;left:3px}.b{background:url(/i.png)}}@media screen{@layer l3;@import url(../../a.css);@import \"../../a.css\" supports(not (color: red));.e{top:0;left:3px}}@font-face{font-family:x;src:url(/f.woff2)}.k{animation:k 1s}\n/*! Bundled license information:\n\np/x.css:\np2/y.css:\n  (*! legal two *)\n*/\n"
+  }
  },
  {
   "name": "fz-13",
@@ -567,7 +1336,12 @@
    "a.css": "@import url(https://x.y/e.css); @import url(./a.css) layer(l1) print;\n/*! legal one */\n.d { top: 0 }\n.b { background: url(/i.png) }\n",
    "f0.css": "@layer l2, l1;\n@keyframes k { from { top: 0 } to { top: 1px } } @font-face { font-family: x; src: url(/f.woff2) } .b { background: url(/i.png) } "
   },
-  "css": "@import \"https://x.y/e.css\";\n\n/* a.css */\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@import \"https://x.y/e.css\";\n\n/* a.css */\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@import\"https://x.y/e.css\";.d{top:0}.b{background:url(/i.png)}\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-14",
@@ -578,7 +1352,12 @@
    "node_modules/p/x.css": ".n { .m & { color: red } &:hover { top: 0 } }\n\n.c { background: url(/j.png); color: #ff0000 }\n",
    "node_modules/p2/y.css": "@layer l2, l3;\n\n.n { .m & { color: red } &:hover { top: 0 } }\n/*! legal one */\n.d { top: 0 } "
   },
-  "css": "@layer l1;\n@import \"//x.y/f.css\" (min-width: 100px);\n\n/* a.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  "plain": {
+   "css": "@layer l1;\n@import \"//x.y/f.css\" (min-width: 100px);\n\n/* a.css */\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n"
+  },
+  "min": {
+   "css": "@layer l1;@import\"//x.y/f.css\"(min-width:100px);@keyframes k{0%{top:0}to{top:1px}}.\\e9:after{content:\"\\e9n\\2192\"}\n"
+  }
  },
  {
   "name": "fz-15",
@@ -588,7 +1367,12 @@
    "f1.css": "@layer z.w;\n@media print { .a { color: blue } }\n\n",
    "f2.css": "@layer l1;\n@import \"./f2.css\" layer;\n@layer l3;\n@import \"./a.css\" (min-width: 100px);\n"
   },
-  "css": "/* f1.css */\n@supports (display: flex) {\n  @layer z.w;\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* a.css */\n@layer l2, l3;\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n"
+  "plain": {
+   "css": "/* f1.css */\n@supports (display: flex) {\n  @layer z.w;\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* a.css */\n@layer l2, l3;\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n"
+  },
+  "min": {
+   "css": "@supports (display: flex){@layer z.w;@media print{.a{color:#00f}}}@layer l2,l3;@media print{.a{color:#00f}}@layer l1{.q{color:red}}.c{background:url(/j.png);color:red}\n"
+  }
  },
  {
   "name": "fz-16",
@@ -600,7 +1384,12 @@
    "f3.css": "@import url(./f4.css) layer(l2.x) (min-width: 100px);\n@import url(./f4.css) layer(l1) print; @import url(./f2.css) screen; @layer l3;\n/*! legal one */\n.d { top: 0 }\n\n@font-face { font-family: x; src: url(/f.woff2) }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n:is() { color: red }\n\n",
    "f4.css": "@charset \"UTF-8\";\n@layer l1;\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n@layer l1 { .q { color: red } }\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f4.css */\n@supports (not (color: red)) {\n  @layer {\n    @layer l1;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f4.css */\n@media print {\n  @supports (display: grid) {\n    @layer {\n      @layer l1;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      @layer l1 {\n        .q {\n          color: red;\n        }\n      }\n    }\n  }\n}\n\n/* a.css */\n/*! legal two */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f4.css */\n@supports (not (color: red)) {\n  @layer {\n    @layer l1;\n    .e {\n      top: 0px;\n      left: calc(1px + 2px);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f4.css */\n@media print {\n  @supports (display: grid) {\n    @layer {\n      @layer l1;\n      .e {\n        top: 0px;\n        left: calc(1px + 2px);\n      }\n      @layer l1 {\n        .q {\n          color: red;\n        }\n      }\n    }\n  }\n}\n\n/* a.css */\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@supports (not (color: red)){@layer{@layer l1;.e{top:0;left:3px}@layer l1{.q{color:red}}}}@media print{@supports (display: grid){@layer{@layer l1;.e{top:0;left:3px}@layer l1{.q{color:red}}}}}\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-17",
@@ -611,7 +1400,12 @@
    "node_modules/p/x.css": ".k { animation: k 1s }\n/*! legal one */\n.d { top: 0 } .k { animation: k 1s }\n.n { .m & { color: red } &:hover { top: 0 } } ",
    "node_modules/p2/y.css": ""
   },
-  "css": "@media print {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n@layer l1, l2, l3;\n\n/* node_modules/p/x.css */\n@media screen {\n  .k {\n    animation: k 1s;\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* node_modules/p/x.css */\n@supports (not (color: red)) {\n  .k {\n    animation: k 1s;\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n\n/* f1.css */\n@layer l1;\n@layer l2, l3;\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n"
+  "plain": {
+   "css": "@media print {\n  @supports (not (color: red)) {\n    @layer l1;\n  }\n}\n@layer l1, l2, l3;\n\n/* node_modules/p/x.css */\n@media screen {\n  .k {\n    animation: k 1s;\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* node_modules/p/x.css */\n@supports (not (color: red)) {\n  .k {\n    animation: k 1s;\n  }\n  .d {\n    top: 0;\n  }\n  .k {\n    animation: k 1s;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n}\n\n/* f0.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n\n/* f1.css */\n@layer l1;\n@layer l2, l3;\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n"
+  },
+  "min": {
+   "css": "@media print{@supports (not (color: red)){@layer l1;}}@layer l1,l2,l3;@media screen{.k{animation:k 1s}.d{top:0}.k{animation:k 1s}.n{.m &{color:red}&:hover{top:0}}}@supports (not (color: red)){.k{animation:k 1s}.d{top:0}.k{animation:k 1s}.n{.m &{color:red}&:hover{top:0}}}.n{.m &{color:red}&:hover{top:0}}.b{background:url(/i.png)}@layer l1;@layer l2,l3;.e{top:0;left:3px}\n/*! legal two */\n/*! Bundled license information:\n\np/x.css:\np/x.css:\n  (*! legal one *)\n*/\n"
+  }
  },
  {
   "name": "fz-18",
@@ -619,7 +1413,12 @@
    "a.css": "@import \"https://x.y/e.css\" supports(display: flex);\n@import \"./f0.css\" supports(display: grid);\n@import \"./a.css\" supports(not (color: red));\n@import url(./a.css) layer;\n.b { background: url(/i.png) } @font-face { font-family: x; src: url(/f.woff2) }\n@font-face { font-family: x; src: url(/f.woff2) }\n\n",
    "f0.css": "@import \"./f0.css\" supports(display: grid);\n@import \"./f0.css\" print;\n@import \"./a.css\" layer(l2.x) supports(display: grid);\n"
   },
-  "css": "@import \"https://x.y/e.css\" supports(display: flex);\n\n/* f0.css */\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n"
+  "plain": {
+   "css": "@import \"https://x.y/e.css\" supports(display: flex);\n\n/* f0.css */\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n"
+  },
+  "min": {
+   "css": "@import\"https://x.y/e.css\"supports(display: flex);.b{background:url(/i.png)}@font-face{font-family:x;src:url(/f.woff2)}@font-face{font-family:x;src:url(/f.woff2)}\n"
+  }
  },
  {
   "name": "fz-19",
@@ -630,7 +1429,12 @@
    "node_modules/p/x.css": "@import url(./x.css) print;\n@layer l1;\n.b { background: url(/i.png) } .b { background: url(/i.png) }\n@layer l1;\n\n",
    "node_modules/p2/y.css": "@import \"../../a.css\" layer supports(not (color: red));\n.k { animation: k 1s }\n\n"
   },
-  "css": "@media (min-width: 100px) {\n  @layer l2, l3;\n}\n\n/* f0.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n@layer l2, l3;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n\n/* node_modules/p/x.css */\n@media (min-width: 100px) {\n  @supports (display: grid) {\n    @layer l1 {\n      @layer l1;\n      .b {\n        background: url(/i.png);\n      }\n      .b {\n        background: url(/i.png);\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n"
+  "plain": {
+   "css": "@media (min-width: 100px) {\n  @layer l2, l3;\n}\n\n/* f0.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.a {\n  color: red;\n}\n@layer l2, l3;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n\n/* node_modules/p/x.css */\n@media (min-width: 100px) {\n  @supports (display: grid) {\n    @layer l1 {\n      @layer l1;\n      .b {\n        background: url(/i.png);\n      }\n      .b {\n        background: url(/i.png);\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n"
+  },
+  "min": {
+   "css": "@media(min-width:100px){@layer l2,l3;}@media print{.a{color:#00f}}.a{color:red}@layer l2,l3;.c{background:url(/j.png);color:red}@media(min-width:100px){@supports (display: grid){@layer l1{@layer l1;.b{background:url(/i.png)}.b{background:url(/i.png)}@layer l1;}}}@layer l1{.q{color:red}}.b{background:url(/i.png)}\n"
+  }
  },
  {
   "name": "fz-20",
@@ -639,7 +1443,12 @@
    "f0.css": ".a { color: red }\n.b { background: url(/i.png) }\n",
    "f1.css": "@layer l1;\n@import url(./f0.css) layer;\n@import \"//x.y/f.css\" layer(l2.x);\n@import url(./f0.css);\n"
   },
-  "css": "/* f0.css */\n@media screen and (color), print {\n  @supports (display: grid) {\n    .a {\n      color: red;\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* a.css */\n"
+  "plain": {
+   "css": "/* f0.css */\n@media screen and (color), print {\n  @supports (display: grid) {\n    .a {\n      color: red;\n    }\n    .b {\n      background: url(/i.png);\n    }\n  }\n}\n\n/* a.css */\n"
+  },
+  "min": {
+   "css": "@media screen and (color),print{@supports (display: grid){.a{color:red}.b{background:url(/i.png)}}}\n"
+  }
  },
  {
   "name": "fz-21",
@@ -650,7 +1459,12 @@
    "node_modules/p/x.css": "@charset \"UTF-8\";\n@font-face { font-family: x; src: url(/f.woff2) }\n.b { background: url(/i.png) }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n@layer l2, l3; ",
    "node_modules/p2/y.css": ".b { background: url(/i.png) } @layer l1 { .q { color: red } }\n"
   },
-  "css": "/* node_modules/p2/y.css */\n@layer {\n  @layer l2.x {\n    .b {\n      background: url(/i.png);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f1.css */\n@layer {\n  @layer l3;\n  @import \"./f0.css\" supports(display: grid) screen and (color), print;\n  @import url(./f0.css) layer(l1);\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.a {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "/* node_modules/p2/y.css */\n@layer {\n  @layer l2.x {\n    .b {\n      background: url(/i.png);\n    }\n    @layer l1 {\n      .q {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f1.css */\n@layer {\n  @layer l3;\n  @import \"./f0.css\" supports(display: grid) screen and (color), print;\n  @import url(./f0.css) layer(l1);\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.a {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  },
+  "min": {
+   "css": "@layer{@layer l2.x{.b{background:url(/i.png)}@layer l1{.q{color:red}}}}@layer{@layer l3;@import \"./f0.css\" supports(display: grid) screen and (color),print;@import url(./f0.css) layer(l1);}.a{color:red}@layer l1{.q{color:red}}\n"
+  }
  },
  {
   "name": "fz-22",
@@ -660,7 +1474,12 @@
    "f1.css": "@import url(https://x.y/e.css) layer(l1);\n@import \"./a.css\" print; @import url(./f0.css) supports(display: flex);\n",
    "f2.css": "@font-face { font-family: x; src: url(/f.woff2) } .b { background: url(/i.png) }\n\n.a { color: red }\n\n:is() { color: red }\n"
   },
-  "css": "@charset \"UTF-8\";\n@import 'data:text/css,@import \"https://x.y/e.css\" layer(l1);' screen and (color), print;\n@media screen and (color), print {\n  @supports (display: flex) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n\n/* f2.css */\n@media screen {\n  @layer l2.x {\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n    .b {\n      background: url(/i.png);\n    }\n    .a {\n      color: red;\n    }\n    :is() {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@layer l1;\n\n/* a.css */\n@layer l1;\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import 'data:text/css,@import \"https://x.y/e.css\" layer(l1);' screen and (color), print;\n@media screen and (color), print {\n  @supports (display: flex) {\n    @layer l1;\n  }\n}\n\n/* f1.css */\n\n/* f2.css */\n@media screen {\n  @layer l2.x {\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n    .b {\n      background: url(/i.png);\n    }\n    .a {\n      color: red;\n    }\n    :is() {\n      color: red;\n    }\n  }\n}\n\n/* f0.css */\n@layer l1;\n\n/* a.css */\n@layer l1;\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import'data:text/css,@import\"https://x.y/e.css\"layer(l1);'screen and (color),print;@media screen and (color),print{@supports (display: flex){@layer l1;}}@media screen{@layer l2.x{@font-face{font-family:x;src:url(/f.woff2)}.b{background:url(/i.png)}.a{color:red}:is(){color:red}}}@layer l1;@layer l1;\n"
+  }
  },
  {
   "name": "fz-23",
@@ -671,7 +1490,12 @@
    "f2.css": "@layer l1;\n@import \"./f3.css\";\n.b { background: url(/i.png) } ",
    "f3.css": "@import \"./f2.css\";\n@import url(./f3.css);\n@layer l3;\n@import url(./f1.css) (min-width: 100px); :is() { color: red } .n { .m & { color: red } &:hover { top: 0 } }\n\n@keyframes k { from { top: 0 } to { top: 1px } }\n"
   },
-  "css": "@import \"https://x.y/e.css\";\n@media print {\n  @layer l1;\n}\n\n/* f3.css */\n@media print {\n  @layer l3;\n  @import url(./f1.css) (min-width: 100px);\n  :is() {\n    color: red;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n@layer l2, l3;\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "@import \"https://x.y/e.css\";\n@media print {\n  @layer l1;\n}\n\n/* f3.css */\n@media print {\n  @layer l3;\n  @import url(./f1.css) (min-width: 100px);\n  :is() {\n    color: red;\n  }\n  .n {\n    .m & {\n      color: red;\n    }\n    &:hover {\n      top: 0;\n    }\n  }\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n@layer l2, l3;\n.b {\n  background: url(/i.png);\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  },
+  "min": {
+   "css": "@import\"https://x.y/e.css\";@media print{@layer l1;}@media print{@layer l3;@import url(./f1.css) (min-width: 100px);:is(){color:red}.n{.m &{color:red}&:hover{top:0}}@keyframes k{0%{top:0}to{top:1px}}}@media print{.b{background:url(/i.png)}}@layer l2,l3;.b{background:url(/i.png)}@layer l1{.q{color:red}}\n"
+  }
  },
  {
   "name": "fz-24",
@@ -682,7 +1506,12 @@
    "f2.css": "@charset \"UTF-8\";\n/*! legal one */\n.d { top: 0 } @layer l1;\n",
    "f3.css": "@import url(./f0.css) layer print; @import \"./f0.css\" layer print;\n@layer l3;\n@import url(./a.css) layer(l1);\n@layer l1 { .q { color: red } }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@layer l2, l1;\n@import \"//x.y/f.css\" layer(l2.x) supports(display: grid);\n\n/* f2.css */\n@supports (display: flex) {\n  @media print {\n    @layer {\n      .d {\n        top: 0;\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @media print {\n    @layer {\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      :is() {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f3.css */\n@supports (display: flex) {\n  @layer l3;\n  @import url(./a.css) layer(l1);\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n@import \"./f3.css\";\n.k {\n  animation: k 1s;\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer l2, l1;\n@import \"//x.y/f.css\" layer(l2.x) supports(display: grid);\n\n/* f2.css */\n@supports (display: flex) {\n  @media print {\n    @layer {\n      .d {\n        top: 0;\n      }\n      @layer l1;\n    }\n  }\n}\n\n/* f0.css */\n@supports (display: flex) {\n  @media print {\n    @layer {\n      .n {\n        .m & {\n          color: red;\n        }\n        &:hover {\n          top: 0;\n        }\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      .\\e9::after {\n        content: \"\\e9n\\2192\";\n      }\n      :is() {\n        color: red;\n      }\n    }\n  }\n}\n\n/* f3.css */\n@supports (display: flex) {\n  @layer l3;\n  @import url(./a.css) layer(l1);\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n}\n\n/* a.css */\n@layer l3;\n@import \"./f3.css\";\n.k {\n  animation: k 1s;\n}\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer l2,l1;@import\"//x.y/f.css\"layer(l2.x) supports(display: grid);@supports (display: flex){@media print{@layer{.d{top:0}@layer l1;}}}@supports (display: flex){@media print{@layer{.n{.m &{color:red}&:hover{top:0}}.\\e9:after{content:\"\\e9n\\2192\"}.\\e9:after{content:\"\\e9n\\2192\"}:is(){color:red}}}}@supports (display: flex){@layer l3;@import url(./a.css) layer(l1);@layer l1{.q{color:red}}}@layer l3;@import \"./f3.css\";.k{animation:k 1s}\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-25",
@@ -691,7 +1520,12 @@
    "f0.css": "@layer l1;\n\n.k { animation: k 1s }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n",
    "f1.css": "@import \"./f0.css\" layer supports(not (color: red));\n@layer l3;\n@import \"//x.y/f.css\";\n@import \"./f1.css\" layer;\n.é::after { content: \"é\\n→\" } .k { animation: k 1s }\n\n"
   },
-  "css": "/* f0.css */\n@media screen and (color), print {\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.a {\n  color: red;\n}\n@layer l2, l3;\n/*! legal two */\n"
+  "plain": {
+   "css": "/* f0.css */\n@media screen and (color), print {\n  @layer l1;\n  .k {\n    animation: k 1s;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* a.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.a {\n  color: red;\n}\n@layer l2, l3;\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@media screen and (color),print{@layer l1;.k{animation:k 1s}.e{top:0;left:3px}}.\\e9:after{content:\"\\e9n\\2192\"}.a{color:red}@layer l2,l3;\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-26",
@@ -702,7 +1536,12 @@
    "f2.css": "@layer l2, l1;\n.b { background: url(/i.png) }\n.a { color: red }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n",
    "f3.css": ".k { animation: k 1s }\n\n@font-face { font-family: x; src: url(/f.woff2) } .a { color: red }\n.é::after { content: \"é\\n→\" } "
   },
-  "css": "@layer l1;\n\n/* f2.css */\n@media print {\n  @layer l2, l1;\n  .b {\n    background: url(/i.png);\n  }\n  .a {\n    color: red;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f1.css */\n@media print {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  @layer l2, l3;\n}\n\n/* f3.css */\n.k {\n  animation: k 1s;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@layer l1;\n\n/* f2.css */\n@media print {\n  @layer l2, l1;\n  .b {\n    background: url(/i.png);\n  }\n  .a {\n    color: red;\n  }\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n}\n\n/* f1.css */\n@media print {\n  @font-face {\n    font-family: x;\n    src: url(/f.woff2);\n  }\n  @layer l2, l3;\n}\n\n/* f3.css */\n.k {\n  animation: k 1s;\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@layer l1;@media print{@layer l2,l1;.b{background:url(/i.png)}.a{color:red}.e{top:0;left:3px}}@media print{@font-face{font-family:x;src:url(/f.woff2)}@layer l2,l3;}.k{animation:k 1s}@font-face{font-family:x;src:url(/f.woff2)}.\\e9:after{content:\"\\e9n\\2192\"}.a{color:red}.n{.m &{color:red}&:hover{top:0}}\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-27",
@@ -710,7 +1549,12 @@
    "a.css": "@import url(//x.y/f.css) layer(l1);\n@import \"//x.y/f.css\" layer(l2.x);\n.n { .m & { color: red } &:hover { top: 0 } } @layer l1 { .q { color: red } } @media print { .a { color: blue } } @font-face { font-family: x; src: url(/f.woff2) }\n",
    "f0.css": "@import \"./f0.css\" screen; /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n\n"
   },
-  "css": "@import \"//x.y/f.css\" layer(l1);\n@import \"//x.y/f.css\" layer(l2.x);\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n"
+  "plain": {
+   "css": "@import \"//x.y/f.css\" layer(l1);\n@import \"//x.y/f.css\" layer(l2.x);\n\n/* a.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n@media print {\n  .a {\n    color: blue;\n  }\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n"
+  },
+  "min": {
+   "css": "@import\"//x.y/f.css\"layer(l1);@import\"//x.y/f.css\"layer(l2.x);.n{.m &{color:red}&:hover{top:0}}@layer l1{.q{color:red}}@media print{.a{color:#00f}}@font-face{font-family:x;src:url(/f.woff2)}\n"
+  }
  },
  {
   "name": "fz-28",
@@ -724,7 +1568,12 @@
    "node_modules/p/x.css": "@import \"../../a.css\" layer supports(display: grid);\n@media print { .a { color: blue } }\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } @media print { .a { color: blue } }\n\n",
    "node_modules/p2/y.css": ".b { background: url(/i.png) } @layer l1 { .q { color: red } }\n\n@media print { .a { color: blue } } .k { animation: k 1s }\n"
   },
-  "css": "@media screen and (color), print {\n  @layer l1;\n}\n\n/* f4.css */\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1;\n"
+  "plain": {
+   "css": "@media screen and (color), print {\n  @layer l1;\n}\n\n/* f4.css */\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n@layer l1;\n"
+  },
+  "min": {
+   "css": "@media screen and (color),print{@layer l1;}.b{background:url(/i.png)}@layer l1;\n"
+  }
  },
  {
   "name": "fz-29",
@@ -736,7 +1585,12 @@
    "f3.css": "@import url(./f3.css); @import url(//x.y/f.css) layer(l1) supports(display: flex); @import url(./f0.css) screen and (color), print;\n@layer l2, l3; .a { color: red }\n\n",
    "f4.css": "@import url(./f1.css);\n@import \"./a.css\" layer supports(display: grid) (min-width: 100px);\n/*! legal one */\n.d { top: 0 } .é::after { content: \"é\\n→\" } @layer l2, l3;\n.é::after { content: \"é\\n→\" }\n"
   },
-  "css": "@import 'data:text/css,@import \"//x.y/f.css\" layer(l1) supports(display: flex);' supports(not (color: red));\n\n/* f1.css */\n@media screen and (color), print {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* f4.css */\n@media screen and (color), print {\n  .d {\n    top: 0;\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l2, l3;\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* f3.css */\n@supports (not (color: red)) {\n  @layer l2, l3;\n  .a {\n    color: red;\n  }\n}\n\n/* f0.css */\n@layer l2, l3;\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.d {\n  top: 0;\n}\n@layer l1;\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@import 'data:text/css,@import \"//x.y/f.css\" layer(l1) supports(display: flex);' supports(not (color: red));\n\n/* f1.css */\n@media screen and (color), print {\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  @layer l1 {\n    .q {\n      color: red;\n    }\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* f4.css */\n@media screen and (color), print {\n  .d {\n    top: 0;\n  }\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n  @layer l2, l3;\n  .\\e9::after {\n    content: \"\\e9n\\2192\";\n  }\n}\n\n/* f3.css */\n@supports (not (color: red)) {\n  @layer l2, l3;\n  .a {\n    color: red;\n  }\n}\n\n/* f0.css */\n@layer l2, l3;\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.d {\n  top: 0;\n}\n@layer l1;\n\n/* a.css */\n.b {\n  background: url(/i.png);\n}\n.a {\n  color: red;\n}\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@import'data:text/css,@import\"//x.y/f.css\"layer(l1) supports(display: flex);'supports(not (color: red));@media screen and (color),print{@layer l1{.q{color:red}}@layer l1{.q{color:red}}.d{top:0}}@media screen and (color),print{.d{top:0}.\\e9:after{content:\"\\e9n\\2192\"}@layer l2,l3;.\\e9:after{content:\"\\e9n\\2192\"}}@supports (not (color: red)){@layer l2,l3;.a{color:red}}@layer l2,l3;.n{.m &{color:red}&:hover{top:0}}.d{top:0}@layer l1;.b{background:url(/i.png)}.a{color:red}\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-30",
@@ -744,7 +1598,12 @@
    "a.css": "@layer l1;\n@import \"./a.css\" layer screen and (color), print; @import \"./a.css\" layer(l2.x) screen and (color), print;\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } ",
    "f0.css": "@import \"./a.css\" supports(display: flex) screen and (color), print; @import url(//x.y/f.css) layer(l1) (min-width: 100px);\n@import \"./f0.css\";\n@layer l2, l3;\n/*! legal one */\n.d { top: 0 }\n.a { color: red } .é::after { content: \"é\\n→\" } "
   },
-  "css": "@layer l1;\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n/*! legal two */\n"
+  "plain": {
+   "css": "@layer l1;\n\n/* a.css */\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@layer l1;.e{top:0;left:3px}\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-31",
@@ -752,7 +1611,12 @@
    "a.css": "@import \"./a.css\" screen and (color), print;\n@import \"./a.css\" (min-width: 100px);\n.b { background: url(/i.png) }\n.n { .m & { color: red } &:hover { top: 0 } }\n",
    "f0.css": "@import url(./a.css) layer(l2.x);\n@import \"./f0.css\" (min-width: 100px);\n@layer l2, l3;\n\n.b { background: url(/i.png) }\n\n.a { color: red }\n"
   },
-  "css": "/* a.css */\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  "plain": {
+   "css": "/* a.css */\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  },
+  "min": {
+   "css": ".b{background:url(/i.png)}.n{.m &{color:red}&:hover{top:0}}\n"
+  }
  },
  {
   "name": "fz-32",
@@ -766,7 +1630,12 @@
    "node_modules/p/x.css": "",
    "node_modules/p2/y.css": "@import url(../../f1.css) layer(l2.x);\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) }\n@layer l1 { .q { color: red } }\n/*! legal one */\n.d { top: 0 }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n"
   },
-  "css": "@layer l1;\n@layer l1;\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n\n/* f3.css */\n@layer l1;\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* f4.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n@layer l3;\n@layer l2, l3;\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@layer l1;\n@layer l1;\n\n/* f1.css */\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n:is() {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n\n/* f3.css */\n@layer l1;\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* f4.css */\n@media print {\n  .a {\n    color: blue;\n  }\n}\n.b {\n  background: url(/i.png);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n:is() {\n  color: red;\n}\n\n/* a.css */\n@layer l3;\n@layer l2, l3;\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n.d {\n  top: 0;\n}\n.b {\n  background: url(/i.png);\n}\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@layer l1;@layer l1;.n{.m &{color:red}&:hover{top:0}}.a{color:red}@layer l1{.q{color:red}}@layer l1;@font-face{font-family:x;src:url(/f.woff2)}@media print{.a{color:#00f}}.\\e9:after{content:\"\\e9n\\2192\"}@layer l3;@layer l2,l3;@keyframes k{0%{top:0}to{top:1px}}.d{top:0}.b{background:url(/i.png)}\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-33",
@@ -778,7 +1647,12 @@
    "f3.css": "@import \"./a.css\" layer(l1); @layer l1 { .q { color: red } } ",
    "f4.css": "/*! legal one */\n.d { top: 0 } .é::after { content: \"é\\n→\" } @keyframes k { from { top: 0 } to { top: 1px } }\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@media print {\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@media print {\n  @keyframes k {\n    from {\n      top: 0;\n    }\n    to {\n      top: 1px;\n    }\n  }\n}\n\n/* a.css */\n.a {\n  color: red;\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n.a {\n  color: red;\n}\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@media print{@keyframes k{0%{top:0}to{top:1px}}}.n{.m &{color:red}&:hover{top:0}}.a{color:red}@layer l1{.q{color:red}}\n"
+  }
  },
  {
   "name": "fz-34",
@@ -790,7 +1664,12 @@
    "f3.css": "@layer l1;\n",
    "f4.css": "@import url(./f4.css); @import \"./f2.css\";\n@import url(//x.y/f.css); .é::after { content: \"é\\n→\" } @font-face { font-family: x; src: url(/f.woff2) } @keyframes k { from { top: 0 } to { top: 1px } }\n@font-face { font-family: x; src: url(/f.woff2) } "
   },
-  "css": "/* f3.css */\n@layer l1;\n\n/* f3.css */\n@media screen and (color), print {\n  @layer l1;\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n.a {\n  color: red;\n}\n"
+  "plain": {
+   "css": "/* f3.css */\n@layer l1;\n\n/* f3.css */\n@media screen and (color), print {\n  @layer l1;\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n.a {\n  color: red;\n}\n"
+  },
+  "min": {
+   "css": "@layer l1;@media screen and (color),print{@layer l1;}.a{color:red}\n"
+  }
  },
  {
   "name": "fz-35",
@@ -802,7 +1681,12 @@
    "node_modules/p/x.css": "@layer l1;\n@font-face { font-family: x; src: url(/f.woff2) } ",
    "node_modules/p2/y.css": "/*! legal one */\n.d { top: 0 }\n\n.b { background: url(/i.png) } .a { color: red }\n\n@media print { .a { color: blue } }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n@media print {\n  @layer l2, l1;\n}\n\n/* node_modules/p/x.css */\n@media print {\n  @layer l2.x {\n    @layer l1;\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  .d {\n    top: 0;\n  }\n  @layer l1;\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f0.css */\n@layer l1 {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal one */\n/*! legal two */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@media print {\n  @layer l2, l1;\n}\n\n/* node_modules/p/x.css */\n@media print {\n  @layer l2.x {\n    @layer l1;\n    @font-face {\n      font-family: x;\n      src: url(/f.woff2);\n    }\n  }\n}\n\n/* f2.css */\n@media print {\n  .d {\n    top: 0;\n  }\n  @layer l1;\n  .c {\n    background: url(/j.png);\n    color: #ff0000;\n  }\n}\n\n/* f0.css */\n@layer l1 {\n  .e {\n    top: 0px;\n    left: calc(1px + 2px);\n  }\n  .d {\n    top: 0;\n  }\n}\n\n/* a.css */\n:is() {\n  color: red;\n}\n.e {\n  top: 0px;\n  left: calc(1px + 2px);\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal one */\n/*! legal two */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@media print{@layer l2,l1;}@media print{@layer l2.x{@layer l1;@font-face{font-family:x;src:url(/f.woff2)}}}@media print{.d{top:0}@layer l1;.c{background:url(/j.png);color:red}}@layer l1{.e{top:0;left:3px}.d{top:0}}.e{top:0;left:3px}.\\e9:after{content:\"\\e9n\\2192\"}\n/*! legal one */\n/*! legal two */\n"
+  }
  },
  {
   "name": "fz-36",
@@ -816,7 +1700,12 @@
    "node_modules/p/x.css": "@layer l2, l3;\n\n.a { color: red } /*! legal one */\n.d { top: 0 } @layer l2, l3;\n",
    "node_modules/p2/y.css": "@import url(../../a.css) layer supports(display: grid);\n@layer l3;\n@import \"../../f3.css\" layer(l1); @layer l1 { .q { color: red } } .a { color: red } /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } @layer l2, l3; "
   },
-  "css": "/* f4.css */\n@supports (not (color: red)) {\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n"
+  "plain": {
+   "css": "/* f4.css */\n@supports (not (color: red)) {\n  .b {\n    background: url(/i.png);\n  }\n}\n\n/* a.css */\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n.a {\n  color: red;\n}\n.k {\n  animation: k 1s;\n}\n"
+  },
+  "min": {
+   "css": "@supports (not (color: red)){.b{background:url(/i.png)}}@font-face{font-family:x;src:url(/f.woff2)}.a{color:red}.k{animation:k 1s}\n"
+  }
  },
  {
   "name": "fz-37",
@@ -827,7 +1716,12 @@
    "f2.css": "@charset \"UTF-8\";\n@font-face { font-family: x; src: url(/f.woff2) }\n.c { background: url(/j.png); color: #ff0000 }\n\n.c { background: url(/j.png); color: #ff0000 } @layer l1 { .q { color: red } }\n",
    "f3.css": "@charset \"UTF-8\";\n"
   },
-  "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f3.css */\n\n/* f3.css */\n\n/* f1.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.a {\n  color: red;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.d {\n  top: 0;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal one */\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@layer z.w;\n\n/* f3.css */\n\n/* f3.css */\n\n/* f1.css */\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.a {\n  color: red;\n}\n@keyframes k {\n  from {\n    top: 0;\n  }\n  to {\n    top: 1px;\n  }\n}\n@font-face {\n  font-family: x;\n  src: url(/f.woff2);\n}\n\n/* a.css */\n@layer l1 {\n  .q {\n    color: red;\n  }\n}\n.d {\n  top: 0;\n}\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n/*! legal one */\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@layer z.w;.a{color:red}@keyframes k{0%{top:0}to{top:1px}}@font-face{font-family:x;src:url(/f.woff2)}@layer l1{.q{color:red}}.d{top:0}.\\e9:after{content:\"\\e9n\\2192\"}\n/*! legal one */\n"
+  }
  },
  {
   "name": "fz-38",
@@ -838,7 +1732,12 @@
    "node_modules/p/x.css": "@charset \"UTF-8\";\n@import url(../p2/y.css); @import \"./x.css\" print;\n:is() { color: red }\n\n.n { .m & { color: red } &:hover { top: 0 } }\n\n/*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } /*! legal two */\n.e { top: 0px; left: calc(1px + 2px) } ",
    "node_modules/p2/y.css": "@import \"../../f0.css\" layer screen; "
   },
-  "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\" screen;\n\n/* f1.css */\n\n/* a.css */\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n@import \"https://x.y/e.css\" screen;\n\n/* f1.css */\n\n/* a.css */\n@layer l3;\n.\\e9::after {\n  content: \"\\e9n\\2192\";\n}\n.b {\n  background: url(/i.png);\n}\n.n {\n  .m & {\n    color: red;\n  }\n  &:hover {\n    top: 0;\n  }\n}\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@import\"https://x.y/e.css\"screen;@layer l3;.\\e9:after{content:\"\\e9n\\2192\"}.b{background:url(/i.png)}.n{.m &{color:red}&:hover{top:0}}\n"
+  }
  },
  {
   "name": "fz-39",
@@ -849,6 +1748,11 @@
    "f2.css": "@import url(./f2.css);\n@layer l3;\n",
    "f3.css": ".b { background: url(/i.png) } .k { animation: k 1s }\n.a { color: red }\n\n"
   },
-  "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@media print {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f2.css */\n@media screen {\n  @supports (display: flex) {\n    @layer l1 {\n      @layer l3;\n    }\n  }\n}\n\n/* a.css */\n@layer l1;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n"
+  "plain": {
+   "css": "@charset \"UTF-8\";\n\n/* f1.css */\n@media print {\n  @media print {\n    .a {\n      color: blue;\n    }\n  }\n}\n\n/* f2.css */\n@media screen {\n  @supports (display: flex) {\n    @layer l1 {\n      @layer l3;\n    }\n  }\n}\n\n/* a.css */\n@layer l1;\n.c {\n  background: url(/j.png);\n  color: #ff0000;\n}\n"
+  },
+  "min": {
+   "css": "@charset \"UTF-8\";@media print{@media print{.a{color:#00f}}}@media screen{@supports (display: flex){@layer l1{@layer l3;}}}@layer l1;.c{background:url(/j.png);color:red}\n"
+  }
  }
 ]

@@ -1,26 +1,15 @@
 //! What changes in the declarations of a rule (`internal/css_parser/css_decls.go`).
 
 use super::ast::*;
-use super::color::{WouldClip, looks_like_color};
+use super::color::WouldClip;
 use super::compat::{feature, prefix};
 use super::decl_table::{D, known};
 use super::lexer::T;
+use super::mangle::{
+    BorderRadiusTracker, BoxTracker, expand_token_quad, is_removed, mangle_font_weight,
+};
 use super::names;
 use super::parser::Parser;
-
-/// The sides of a box: top, right, bottom and left.
-fn sides(tokens: &[Token]) -> Option<[&Token; 4]> {
-    if tokens.iter().any(|t| !t.kind.is_numeric()) {
-        return None;
-    }
-    match tokens {
-        [a] => Some([a, a, a, a]),
-        [a, b] => Some([a, b, a, b]),
-        [a, b, c] => Some([a, b, c, b]),
-        [a, b, c, d] => Some([a, b, c, d]),
-        _ => None,
-    }
-}
 
 const PREFIXES: [(u32, &str); 5] = [
     (prefix::WEBKIT, "-webkit-"),
@@ -39,45 +28,116 @@ fn declaration(rule: &Rule) -> Option<&Declaration> {
 
 impl Parser<'_> {
     pub fn process_declarations(&self, mut rules: Vec<Rule>) -> Vec<Rule> {
+        let minify = self.minify_syntax;
+        let ws = self.minify_whitespace;
+        let mut margin = BoxTracker::new("margin", "margin", true);
+        let mut padding = BoxTracker::new("padding", "padding", false);
+        // No `inset` for the browsers that do not have it.
         let lowers_inset = self.lowers(feature::INSET_PROPERTY);
+        let (inset_key, inset_text) = if lowers_inset {
+            ("", "")
+        } else {
+            ("inset", "inset")
+        };
+        let mut inset = BoxTracker::new(inset_key, inset_text, true);
+        let mut radius = BorderRadiusTracker::new();
         let mut out: Vec<Rule> = Vec::with_capacity(rules.len());
         let mut keys: Option<Vec<String>> = None;
-        // Whether the rule is being read again, to add the nearest colors of sRGB
-        // before the ones that some browsers do not have.
-        let mut clips = false;
+        // Set when a color would have to be clipped: the declaration is read again
+        // to write a clipped copy before it.
+        let mut clip_flag = false;
         let mut i = 0;
         while i < rules.len() {
-            let loc = rules[i].loc;
-            let Some(mut decl) = declaration(&rules[i]).cloned() else {
-                out.push(rules[i].clone());
+            let rule = rules[i].clone();
+            let loc = rule.loc;
+            out.push(rule);
+            let Some(mut decl) = declaration(&out[out.len() - 1]).cloned() else {
                 i += 1;
                 continue;
             };
+            let mut at = out.len() - 1;
+            let is_copy = clip_flag;
+            if clip_flag {
+                clip_flag = false;
+                let n = out.len() - 2;
+                let unclipped = out[n].clone();
+                out.truncate(n);
+                out.push(Rule::new(loc, R::Declaration(decl.clone())));
+                out.push(unclipped);
+                at = n;
+            }
             let mut would_clip = false;
-            self.process_value(&mut decl, if clips { None } else { Some(&mut would_clip) });
-            let rule = |decl: Declaration| Rule::new(loc, R::Declaration(decl));
-            if clips {
-                let unclipped = out.len() - 1;
-                out.insert(unclipped, rule(decl.clone()));
-            } else {
-                rules[i] = rule(decl.clone());
-                let lowered = (lowers_inset && decl.key == "inset")
-                    .then(|| sides(&decl.value))
-                    .flatten();
-                match lowered {
-                    Some(sides) => {
-                        for (name, side) in ["top", "right", "bottom", "left"].iter().zip(sides) {
-                            let mut side = side.clone();
-                            side.whitespace &= !WHITESPACE_AFTER;
-                            out.push(rule(Declaration {
-                                key: known(name),
-                                key_text: (*name).to_string(),
-                                value: vec![side],
-                                important: decl.important,
-                            }));
+            let clip = if is_copy { None } else { Some(&mut would_clip) };
+            self.process_value(&mut decl, clip);
+            // The declaration is the same object in both lists.
+            let sync = |out: &mut Vec<Rule>, rules: &mut Vec<Rule>, decl: &Declaration| {
+                if let Some(rule) = out.get_mut(at)
+                    && matches!(rule.data, R::Declaration(_))
+                {
+                    rule.data = R::Declaration(decl.clone());
+                }
+                if !is_copy {
+                    rules[i] = Rule::new(loc, R::Declaration(decl.clone()));
+                }
+            };
+            sync(&mut out, &mut rules, &decl);
+            if minify || decl.key == "inset" {
+                const SIDES: [(&str, usize); 4] =
+                    [("top", 0), ("right", 1), ("bottom", 2), ("left", 3)];
+                let side = |name: &str| SIDES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s);
+                match decl.key {
+                    "margin" => margin.mangle_sides(&mut out, &decl, ws),
+                    "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
+                        let side = side(&decl.key["margin-".len()..]).unwrap_or(0);
+                        margin.mangle_side(&mut out, &mut decl, at, ws, side);
+                    }
+                    "padding" => padding.mangle_sides(&mut out, &decl, ws),
+                    "padding-top" | "padding-right" | "padding-bottom" | "padding-left" => {
+                        let side = side(&decl.key["padding-".len()..]).unwrap_or(0);
+                        padding.mangle_side(&mut out, &mut decl, at, ws, side);
+                    }
+                    "inset" => {
+                        let lowered = if lowers_inset {
+                            self.lower_inset(&decl)
+                        } else {
+                            None
+                        };
+                        match lowered {
+                            Some(sides) => {
+                                out.pop();
+                                for (side, mut side_decl) in sides.into_iter().enumerate() {
+                                    out.push(Rule::new(loc, R::Declaration(side_decl.clone())));
+                                    if minify {
+                                        let last = out.len() - 1;
+                                        inset.mangle_side(&mut out, &mut side_decl, last, ws, side);
+                                    }
+                                }
+                            }
+                            None if minify => inset.mangle_sides(&mut out, &decl, ws),
+                            None => {}
                         }
                     }
-                    None => out.push(rule(decl.clone())),
+                    "top" | "right" | "bottom" | "left" => {
+                        let side = side(decl.key).unwrap_or(0);
+                        inset.mangle_side(&mut out, &mut decl, at, ws, side);
+                    }
+                    "border-radius" => radius.mangle_corners(&mut out, &decl, ws),
+                    "border-top-left-radius" => {
+                        radius.mangle_corner(&mut out, &mut decl, at, ws, 0)
+                    }
+                    "border-top-right-radius" => {
+                        radius.mangle_corner(&mut out, &mut decl, at, ws, 1)
+                    }
+                    "border-bottom-right-radius" => {
+                        radius.mangle_corner(&mut out, &mut decl, at, ws, 2);
+                    }
+                    "border-bottom-left-radius" => {
+                        radius.mangle_corner(&mut out, &mut decl, at, ws, 3);
+                    }
+                    _ => {}
+                }
+                if !is_copy {
+                    rules[i] = Rule::new(loc, R::Declaration(decl.clone()));
                 }
             }
             let prefixes = self.targets.map_or(0, |t| t.prefixes(decl.key));
@@ -92,18 +152,44 @@ impl Parser<'_> {
                     }
                 }
             }
-            clips = false;
             if would_clip && self.lowers(feature::COLOR_FUNCTIONS) {
                 // A value before this one is already for those browsers.
-                let before = &out[..out.len() - 1];
-                let mut before = before.iter().filter_map(declaration);
-                clips = !before.any(|d| d.key == decl.key);
+                let before = &out[..out.len().saturating_sub(1)];
+                let has_fallback = before
+                    .iter()
+                    .filter_map(declaration)
+                    .any(|d| d.key == decl.key);
+                if !has_fallback {
+                    clip_flag = true;
+                    continue;
+                }
             }
-            if !clips {
-                i += 1;
-            }
+            i += 1;
+        }
+        if minify {
+            out.retain(|rule| !is_removed(rule));
         }
         out
+    }
+
+    /// The `top`, `right`, `bottom` and `left` declarations of an `inset` one.
+    fn lower_inset(&self, decl: &Declaration) -> Option<[Declaration; 4]> {
+        let sides = expand_token_quad(&decl.value, "")?;
+        let names = ["top", "right", "bottom", "left"];
+        Some(std::array::from_fn(|i| {
+            let mut side = sides[i].clone();
+            if self.minify_whitespace {
+                side.whitespace = 0;
+            } else {
+                side.whitespace &= !WHITESPACE_AFTER;
+            }
+            Declaration {
+                key: known(names[i]),
+                key_text: names[i].to_string(),
+                value: vec![side],
+                important: decl.important,
+            }
+        }))
     }
 
     fn process_value(&self, decl: &mut Declaration, mut clip: WouldClip) {
@@ -147,34 +233,46 @@ impl Parser<'_> {
             {
                 each(&|t, clip| self.lower_color(t, clip));
             }
+            "transform" if self.minify_syntax => {
+                let value = std::mem::take(&mut decl.value);
+                decl.value = self.mangle_transforms(value);
+            }
             "box-shadow" => {
                 let value = std::mem::take(&mut decl.value);
                 decl.value = self.box_shadows(value, clip);
             }
-            "container" => names::container(&mut decl.value),
-            "container-name" => names::container_names(&mut decl.value),
-            "animation" => names::animation(&mut decl.value),
-            "animation-name" => names::animation_names(&mut decl.value),
-            "list-style" => names::list_style(&mut decl.value),
-            "list-style-type" => names::list_style_type(&mut decl.value),
+            "container" => self.names(&mut decl.value, names::container),
+            "container-name" => self.names(&mut decl.value, names::container_names),
+            "animation" => self.names(&mut decl.value, names::animation),
+            "animation-name" => self.names(&mut decl.value, names::animation_names),
+            "list-style" => self.names(&mut decl.value, names::list_style),
+            "list-style-type" => self.names(&mut decl.value, names::list_style_type),
+            "font" if self.minify_syntax => {
+                let value = std::mem::take(&mut decl.value);
+                decl.value = self.mangle_font(value);
+            }
+            "font-family" if self.minify_syntax => {
+                if let Some(value) = self.mangle_font_family(&decl.value) {
+                    decl.value = value;
+                }
+            }
+            "font-weight" if is_single && self.minify_syntax => {
+                let token = std::mem::replace(&mut decl.value[0], Token::new(T::Ident, "", 0));
+                decl.value[0] = mangle_font_weight(token);
+            }
             _ => {}
         }
     }
 
-    fn box_shadows(&self, tokens: Vec<Token>, mut clip: WouldClip) -> Vec<Token> {
-        let kinds: Vec<T> = tokens.iter().map(|t| t.kind).collect();
-        let is_comma = |i: usize| kinds.get(i) == Some(&T::Comma);
-        let shadow = |(i, mut t): (usize, Token)| {
-            if is_comma(i) {
-                return t;
+    /// Runs `f`, which makes symbols of names, and notes where the names are.
+    fn names(&self, tokens: &mut [Token], f: fn(&mut [Token])) {
+        let before: Vec<bool> = tokens.iter().map(|t| t.kind == T::Symbol).collect();
+        f(tokens);
+        for (t, was) in tokens.iter().zip(before) {
+            if t.kind == T::Symbol && !was {
+                self.symbol(t.loc, &t.text);
             }
-            if !matches!(t.kind, T::Number | T::Dimension) && looks_like_color(&t) {
-                t = self.lower_color(t, clip.as_deref_mut());
-            }
-            let is_last = i + 1 == kinds.len() || is_comma(i + 1);
-            t.with_whitespace(WHITESPACE_BEFORE | if is_last { 0 } else { WHITESPACE_AFTER })
-        };
-        tokens.into_iter().enumerate().map(shadow).collect()
+        }
     }
 }
 

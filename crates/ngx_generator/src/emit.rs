@@ -32,6 +32,7 @@ use crate::program::{
     ClassRef, Declaration, DeclarationKind, Invalidation, Library, PackageResolver, Program,
     ProgramError,
 };
+use crate::project::{self, StyleOptions};
 use crate::scanner::{
     ConstExpr, Constructor, DirectiveKind, ExprKind, MethodKind, might_contain_angular_annotations,
 };
@@ -200,8 +201,8 @@ pub struct Compiler {
     pub(crate) inline_language: Language,
     /// Whether Sass sheets are compiled.
     pub(crate) sass: bool,
-    /// An option of `ngx.json` that changes the styles.
-    pub(crate) style_option: Option<&'static str>,
+    /// How the styles are written: `optimization` and `sourceMap` of `ngx.json`.
+    pub(crate) styles: StyleOptions,
     /// The browsers that the styles are for.
     pub(crate) targets: Targets,
     pub(crate) lowering: LoweringFilter,
@@ -211,33 +212,25 @@ pub struct Compiler {
     pub(crate) checks: CheckOptions,
 }
 
-/// The language of the inline styles, and the option that changes the styles.
-fn style_options(json: &serde_json::Value) -> Result<(Language, Option<&'static str>), String> {
-    let json = json.as_object().ok_or("expected a JSON object")?;
+/// The language of the inline styles, and how the styles are written.
+fn style_options(
+    json: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(Language, StyleOptions), String> {
     let get = |key: &str| json.get(key).filter(|v| !v.is_null());
-    if get("configurations").is_some_and(|c| !c.is_object()) {
-        return Err("\"configurations\" must be an object".to_string());
-    }
     let language = match get("inlineStyleLanguage") {
         None => Language::Css,
         Some(v) => v
             .as_str()
             .and_then(Language::of_name)
-            .ok_or("inlineStyleLanguage must be css, scss, sass or less")?,
+            .ok_or("ngx.json: inlineStyleLanguage must be css, scss, sass or less")?,
     };
-    let mut option = None;
-    for key in ["optimization", "sourceMap", "stylePreprocessorOptions"] {
-        match get(key) {
-            None | Some(serde_json::Value::Bool(false)) if key != "stylePreprocessorOptions" => {}
-            None => {}
-            Some(serde_json::Value::Bool(true)) if key != "stylePreprocessorOptions" => {
-                option = Some(key)
-            }
-            // The official compiler validates the nested options and can fail here.
-            Some(_) => return Err(format!("the value of \"{key}\" is not supported yet")),
-        }
+    // The official compiler validates the nested options and can fail here.
+    if get("stylePreprocessorOptions").is_some() {
+        return Err(
+            "ngx.json: the value of \"stylePreprocessorOptions\" is not supported yet".to_string(),
+        );
     }
-    Ok((language, option))
+    Ok((language, StyleOptions::read(json)?))
 }
 
 impl Compiler {
@@ -257,7 +250,10 @@ impl Compiler {
             templates: TemplateCache::default(),
             inline_language: Language::Css,
             sass: false,
-            style_option: None,
+            styles: StyleOptions {
+                sources_content: true,
+                ..StyleOptions::default()
+            },
             checks: CheckOptions::default(),
         }
     }
@@ -269,23 +265,33 @@ impl Compiler {
     ///
     /// Returns an error when one of the configurations is not valid.
     pub fn open(root: &Path) -> Result<Self, ProgramError> {
-        let browsers = browserslist::load(root).map_err(ProgramError)?;
-        Self::open_for(root, browsers.targets)
+        Self::open_with(root, &[])
     }
 
-    /// As [`Compiler::open`], for browsers that are known.
-    pub(crate) fn open_for(root: &Path, targets: Targets) -> Result<Self, ProgramError> {
+    /// As [`Compiler::open`], with the configurations of `ngx.json` that `-c` names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Compiler::open`], and for a configuration that is not there.
+    pub fn open_with(root: &Path, configurations: &[String]) -> Result<Self, ProgramError> {
+        let options = project::options(root, configurations).map_err(ProgramError)?;
+        let browsers = browserslist::load(root, &options).map_err(ProgramError)?;
+        Self::open_for(root, &options, browsers.targets)
+    }
+
+    /// As [`Compiler::open_with`], for the options and the browsers that were read.
+    pub(crate) fn open_for(
+        root: &Path,
+        options: &serde_json::Map<String, serde_json::Value>,
+        targets: Targets,
+    ) -> Result<Self, ProgramError> {
         let program = Program::new(PackageResolver::load(root)?);
         let mut c = Self::with(root, program, targets);
-        if let Ok(text) = std::fs::read_to_string(root.join("ngx.json")) {
-            let json: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| ProgramError(format!("ngx.json: invalid JSON: {e}")))?;
-            (c.inline_language, c.style_option) =
-                style_options(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
-            c.checks =
-                CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
-            c.templates.normalize_icus = c.checks.normalize_icus;
-        }
+        (c.inline_language, c.styles) = style_options(options).map_err(ProgramError)?;
+        c.resources.production = c.styles.minify;
+        let json = serde_json::Value::Object(options.clone());
+        c.checks = CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
+        c.templates.normalize_icus = c.checks.normalize_icus;
         Ok(c)
     }
 

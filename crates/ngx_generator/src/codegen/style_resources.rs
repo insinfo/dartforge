@@ -42,6 +42,9 @@ pub(crate) struct StyleResources {
     web_state: FileState,
     assets: Known<Asset>,
     packages: Known<Package>,
+    /// Whether the condition `production` of packages is taken instead of
+    /// `development`.
+    pub production: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,6 +226,7 @@ impl StyleResources {
             web: paths::file_path(&paths::file_uri(&web)).unwrap_or_default(),
             assets: Mutex::default(),
             packages: Mutex::default(),
+            production: false,
         }
     }
 

@@ -204,7 +204,12 @@ pub(crate) fn parse_color(token: &Token) -> Option<ParsedColor> {
 
 impl Parser<'_> {
     pub fn comma(&self, loc: usize) -> Token {
-        Token::new(T::Comma, ",", loc).with_whitespace(super::ast::WHITESPACE_AFTER)
+        let whitespace = if self.minify_whitespace {
+            0
+        } else {
+            super::ast::WHITESPACE_AFTER
+        };
+        Token::new(T::Comma, ",", loc).with_whitespace(whitespace)
     }
 
     /// Writes a new syntax as an old one for the browsers that do not have it.
@@ -231,7 +236,7 @@ impl Parser<'_> {
                 let is_lowered = match text.to_lowercase().as_str() {
                     "rgb" | "rgba" | "hsl" | "hsla" => {
                         if self.lowers(feature::MODERN_RGB_HSL) {
-                            return self.lower_modern_rgb_hsl(token);
+                            token = self.lower_modern_rgb_hsl(token);
                         }
                         false
                     }
@@ -246,6 +251,12 @@ impl Parser<'_> {
                 }
             }
             _ => {}
+        }
+        // The shortest way to write the color.
+        if self.minify_syntax
+            && let Some(color) = parse_color(&token)
+        {
+            token = self.generate_color(token, color, clip);
         }
         token
     }
@@ -329,10 +340,31 @@ impl Parser<'_> {
         };
         let [r, g, b, a] = channels(hex);
         if a == 255 {
-            return hash(format!("{:06x}", hex >> 8));
+            if self.minify_syntax
+                && let Some((_, name)) = SHORT_NAMES.iter().find(|(h, _)| *h == hex)
+            {
+                return Token {
+                    kind: T::Ident,
+                    text: (*name).to_string(),
+                    children: None,
+                    ..token
+                };
+            }
+            let hex = hex >> 8;
+            let compact = compact_hex(hex);
+            return hash(if self.minify_syntax && hex == expand_hex(compact) {
+                format!("{compact:03x}")
+            } else {
+                format!("{hex:06x}")
+            });
         }
         if !self.lowers(feature::HEX_RGBA) {
-            return hash(format!("{hex:08x}"));
+            let compact = compact_hex(hex);
+            return hash(if self.minify_syntax && hex == expand_hex(compact) {
+                format!("{compact:04x}")
+            } else {
+                format!("{hex:08x}")
+            });
         }
         let mut children = Vec::with_capacity(7);
         for v in [r, g, b] {
@@ -424,3 +456,43 @@ pub(crate) fn to_hex_without_clipping(xyz: Color, alpha: u32) -> Option<u32> {
     }
     Some(pack(rgb, alpha))
 }
+
+/// `0xAABBCCDD` as `0xABCD`.
+fn compact_hex(v: u32) -> u32 {
+    ((v & 0x0FF0_0000) >> 12) | ((v & 0x0000_0FF0) >> 4)
+}
+
+/// The colors whose name is shorter than their hexadecimal form.
+const SHORT_NAMES: [(u32, &str); 31] = [
+    (0x000080ff, "navy"),
+    (0x008000ff, "green"),
+    (0x008080ff, "teal"),
+    (0x4b0082ff, "indigo"),
+    (0x800000ff, "maroon"),
+    (0x800080ff, "purple"),
+    (0x808000ff, "olive"),
+    (0x808080ff, "gray"),
+    (0xa0522dff, "sienna"),
+    (0xa52a2aff, "brown"),
+    (0xc0c0c0ff, "silver"),
+    (0xcd853fff, "peru"),
+    (0xd2b48cff, "tan"),
+    (0xda70d6ff, "orchid"),
+    (0xdda0ddff, "plum"),
+    (0xee82eeff, "violet"),
+    (0xf0e68cff, "khaki"),
+    (0xf0ffffff, "azure"),
+    (0xf5deb3ff, "wheat"),
+    (0xf5f5dcff, "beige"),
+    (0xfa8072ff, "salmon"),
+    (0xfaf0e6ff, "linen"),
+    (0xff0000ff, "red"),
+    (0xff6347ff, "tomato"),
+    (0xff7f50ff, "coral"),
+    (0xffa500ff, "orange"),
+    (0xffc0cbff, "pink"),
+    (0xffd700ff, "gold"),
+    (0xffe4c4ff, "bisque"),
+    (0xfffafaff, "snow"),
+    (0xfffff0ff, "ivory"),
+];

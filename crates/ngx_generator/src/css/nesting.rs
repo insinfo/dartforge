@@ -34,13 +34,14 @@ fn term_count(selectors: &[ComplexSelector]) -> usize {
         .sum()
 }
 
-fn is_pseudo_class(selectors: Vec<ComplexSelector>) -> SubclassSelector {
+fn is_pseudo_class(selectors: Vec<ComplexSelector>, start: usize) -> SubclassSelector {
     SubclassSelector {
         data: SS::PseudoList {
             kind: PseudoClass::Is,
             selectors,
             index: NthIndex::default(),
         },
+        start,
     }
 }
 
@@ -49,16 +50,21 @@ impl Parser<'_> {
     pub fn lower_nesting(&mut self, rule: Rule, results: &mut Vec<Rule>) {
         let loc = rule.loc;
         let data = match rule.data {
-            R::Selector { selectors, rules } => {
+            R::Selector {
+                selectors,
+                rules,
+                close,
+            } => {
                 // At the top level `&` is `:scope`.
-                let mut scope = |_| {
+                let mut scope = |loc| {
                     let data = SS::Pseudo {
                         name: "scope".to_string(),
                         args: None,
                         is_element: false,
                     };
+                    let subclass = SubclassSelector { data, start: loc };
                     ComplexSelector(vec![CompoundSelector {
-                        subclasses: vec![SubclassSelector { data }],
+                        subclasses: vec![subclass],
                         ..CompoundSelector::default()
                     }])
                 };
@@ -88,6 +94,7 @@ impl Parser<'_> {
                     results[start].data = R::Selector {
                         selectors: with_pseudo,
                         rules,
+                        close,
                     };
                 }
                 return;
@@ -96,18 +103,30 @@ impl Parser<'_> {
                 at_token,
                 prelude,
                 rules,
+                close,
             } => R::KnownAt {
                 at_token,
                 prelude,
                 rules: self.lower_block(rules),
+                close,
             },
-            R::AtLayer { names, rules } => R::AtLayer {
+            R::AtLayer {
+                names,
+                rules,
+                close,
+            } => R::AtLayer {
                 names,
                 rules: self.lower_block(rules),
+                close,
             },
-            R::AtMedia { queries, rules } => R::AtMedia {
+            R::AtMedia {
+                queries,
+                rules,
+                close,
+            } => R::AtMedia {
                 queries,
                 rules: self.lower_all(rules),
+                close,
             },
             data => data,
         };
@@ -147,9 +166,18 @@ impl Parser<'_> {
     fn lower_child(&mut self, rule: Rule, context: &mut Context) -> Option<Rule> {
         let loc = rule.loc;
         match rule.data {
-            R::Selector { selectors, rules } => {
+            R::Selector {
+                selectors,
+                rules,
+                close,
+            } => {
                 let selectors = self.nested_selectors(loc, selectors, context.no_pseudo)?;
-                let rule = Rule::new(loc, R::Selector { selectors, rules });
+                let data = R::Selector {
+                    selectors,
+                    rules,
+                    close,
+                };
+                let rule = Rule::new(loc, data);
                 self.lower_nesting(rule, context.lowered);
                 context.had_style_rules = true;
             }
@@ -157,6 +185,7 @@ impl Parser<'_> {
                 at_token,
                 prelude,
                 rules,
+                close,
             } => {
                 let (rules, _) = self.lower_at_rule(loc, rules.unwrap_or_default(), context);
                 if !rules.is_empty() {
@@ -164,23 +193,40 @@ impl Parser<'_> {
                         at_token,
                         prelude,
                         rules: Some(rules),
+                        close,
                     };
                     context.lowered.push(Rule::new(loc, data));
                 }
             }
-            R::AtMedia { queries, rules } => {
+            R::AtMedia {
+                queries,
+                rules,
+                close,
+            } => {
                 let (rules, _) = self.lower_at_rule(loc, rules, context);
                 if !rules.is_empty() {
-                    let data = R::AtMedia { queries, rules };
+                    let data = R::AtMedia {
+                        queries,
+                        rules,
+                        close,
+                    };
                     context.lowered.push(Rule::new(loc, data));
                 }
             }
             // An empty layer still has an effect.
-            R::AtLayer { names, rules } => {
+            R::AtLayer {
+                names,
+                rules,
+                close,
+            } => {
                 let (rules, had_style_rules) =
                     self.lower_at_rule(loc, rules.unwrap_or_default(), context);
                 let rules = Some(rules).filter(|r| !r.is_empty() || had_style_rules);
-                let data = R::AtLayer { names, rules };
+                let data = R::AtLayer {
+                    names,
+                    rules,
+                    close,
+                };
                 context.lowered.push(Rule::new(loc, data));
             }
             data => return Some(Rule::new(loc, data)),
@@ -209,6 +255,7 @@ impl Parser<'_> {
             let data = R::Selector {
                 selectors: context.with_pseudo.to_vec(),
                 rules: remaining,
+                close: 0,
             };
             lowered.insert(0, Rule::new(loc, data));
         }
@@ -240,16 +287,20 @@ impl Parser<'_> {
         let mut out = Vec::new();
         if !self.lowers(feature::IS_PSEUDO_CLASS) || parents.len() <= 1 {
             // `&` is the parent, or `:is(...)` for several ones.
-            let single = match parents {
+            let single = |loc| match parents {
                 [parent] => parent.clone(),
-                _ => ComplexSelector(vec![CompoundSelector {
-                    combinator: parents.last().and_then(|p| p.0[0].combinator),
-                    subclasses: vec![is_pseudo_class(parents.to_vec())],
-                    ..CompoundSelector::default()
-                }]),
+                _ => {
+                    let last = parents.last().map(|p| &p.0[0]);
+                    ComplexSelector(vec![CompoundSelector {
+                        combinator: last.and_then(|c| c.combinator),
+                        combinator_loc: last.map_or(0, |c| c.combinator_loc),
+                        subclasses: vec![is_pseudo_class(parents.to_vec(), loc)],
+                        ..CompoundSelector::default()
+                    }])
+                }
             };
             for complex in &mut canonical {
-                out.push(self.substitute(complex, &mut |_| single.clone()));
+                out.push(self.substitute(complex, &mut |loc| single(loc)));
             }
         } else {
             // Every combination of the parents: a dimension for each `&`.
@@ -315,6 +366,7 @@ impl Parser<'_> {
         let mut type_selector = sel.type_selector.clone();
         let mut subclasses = Vec::new();
         let mut combinator = sel.combinator;
+        let mut combinator_loc = sel.combinator_loc;
         for &loc in &sel.nesting_locs {
             let mut replacement = with(loc);
             let single = if combinator.is_none() && (replacement.0.len() == 1 || results.is_empty())
@@ -322,25 +374,35 @@ impl Parser<'_> {
                 let single = replacement.0.pop().unwrap_or_default();
                 results.append(&mut replacement.0);
                 combinator = single.combinator.filter(|_| !strip_leading_combinator);
+                combinator_loc = if strip_leading_combinator {
+                    0
+                } else {
+                    single.combinator_loc
+                };
                 single
             } else if replacement.0.len() == 1 {
                 replacement.0.remove(0)
             } else {
                 self.warn_about_is(loc);
                 CompoundSelector {
-                    subclasses: vec![is_pseudo_class(vec![replacement])],
+                    subclasses: vec![is_pseudo_class(vec![replacement], loc)],
                     ..CompoundSelector::default()
                 }
             };
             let mut prefix = Vec::new();
             if single.type_selector.is_some() {
-                if type_selector.is_some() {
+                if let Some(existing) = &type_selector {
                     self.warn_about_is(loc);
+                    let start = existing
+                        .prefix
+                        .as_ref()
+                        .map_or(existing.name.start, |p| p.start);
                     let selector = CompoundSelector {
-                        type_selector,
+                        type_selector: type_selector.clone(),
                         ..CompoundSelector::default()
                     };
-                    prefix.push(is_pseudo_class(vec![ComplexSelector(vec![selector])]));
+                    let list = vec![ComplexSelector(vec![selector])];
+                    prefix.push(is_pseudo_class(list, start));
                 }
                 type_selector = single.type_selector;
             }
@@ -366,6 +428,7 @@ impl Parser<'_> {
             subclasses,
             nesting_locs: Vec::new(),
             combinator,
+            combinator_loc,
         });
     }
 

@@ -39,6 +39,7 @@ use crate::fingerprint::FileState;
 use crate::media::MediaFiles;
 use crate::paths;
 use crate::program::{Invalidation, ProgramError, discover};
+use crate::project;
 
 /// The first line of every generated file.
 const HEADER: &str = "// GENERATED CODE - DO NOT MODIFY BY HAND.";
@@ -57,6 +58,8 @@ pub struct Options {
     /// `.dart_tool/dartforge/ngx_cache.bin` and leaves its own state there.
     /// [`Generator::open`] does neither.
     pub cache: bool,
+    /// The configurations of `ngx.json` applied in order, as `ngx build -c`.
+    pub configurations: Vec<String>,
 }
 
 impl Default for Options {
@@ -65,6 +68,7 @@ impl Default for Options {
             threads: std::thread::available_parallelism().map_or(1, usize::from),
             allow_sass: false,
             cache: true,
+            configurations: Vec::new(),
         }
     }
 }
@@ -273,9 +277,9 @@ pub(crate) fn start(
 ) -> Result<Start, ProgramError> {
     // They may depend on the date and on the environment, so the cache does not
     // have them.
-    let targets = targets(root)?;
+    let read = project_of(root, options)?;
     if let Some(store) = store
-        && let Some(mut cache) = store.load(&targets)
+        && let Some(mut cache) = store.load(&read.targets)
     {
         let checks = cache.check(options.threads);
         if let Some(partial) = partial
@@ -285,11 +289,11 @@ pub(crate) fn start(
             return Ok(Start::Same(report));
         }
         if let Some((snapshot, changed)) = cache.snapshot(&checks) {
-            let (generator, update) = Generator::resume(root, options, targets, snapshot, changed)?;
+            let (generator, update) = Generator::resume(root, options, read, snapshot, changed)?;
             return Ok(Start::Generated(Box::new(generator), update));
         }
     }
-    let (generator, update) = Generator::open_for(root, options, targets)?;
+    let (generator, update) = Generator::open_for(root, options, read)?;
     Ok(Start::Generated(Box::new(generator), update))
 }
 
@@ -325,20 +329,34 @@ fn companion_path(source: &Path) -> PathBuf {
 
 /// The browsers of the package at `root`. What is odd in their configuration is
 /// said on stderr, also when nothing changed.
-fn targets(root: &Path) -> Result<Targets, ProgramError> {
-    let browsers = browserslist::load(root).map_err(ProgramError)?;
+/// The options of `ngx.json` and the browsers of a package.
+pub(crate) struct ProjectRead {
+    project: serde_json::Map<String, serde_json::Value>,
+    targets: Targets,
+}
+
+/// The options and the browsers of the package at `root`. What is odd in the
+/// configuration of the browsers is said on stderr, also when nothing changed:
+/// they may depend on the date and on the environment, so the cache does not have
+/// them.
+fn project_of(root: &Path, options: &Options) -> Result<ProjectRead, ProgramError> {
+    let project = project::options(root, &options.configurations).map_err(ProgramError)?;
+    let browsers = browserslist::load(root, &project).map_err(ProgramError)?;
     for warning in &browsers.warnings {
         eprintln!("warning: {warning}");
     }
-    Ok(browsers.targets)
+    Ok(ProjectRead {
+        project,
+        targets: browsers.targets,
+    })
 }
 
 fn open_compiler(
     root: &Path,
     options: &Options,
-    targets: Targets,
+    read: ProjectRead,
 ) -> Result<Compiler, ProgramError> {
-    let mut compiler = Compiler::open_for(root, targets)?;
+    let mut compiler = Compiler::open_for(root, &read.project, read.targets)?;
     if options.allow_sass {
         compiler.allow_sass();
     }
@@ -358,26 +376,26 @@ impl Generator {
     pub fn open(root: &Path, options: Options) -> Result<(Self, Update), ProgramError> {
         let root =
             paths::canonical(root).map_err(|e| ProgramError(format!("{}: {e}", root.display())))?;
-        let targets = targets(&root)?;
-        Self::open_for(&root, &options, targets)
+        let read = project_of(&root, &options)?;
+        Self::open_for(&root, &options, read)
     }
 
     fn open_for(
         root: &Path,
         options: &Options,
-        targets: Targets,
+        read: ProjectRead,
     ) -> Result<(Self, Update), ProgramError> {
-        let mut generator = Self::empty(root, options, targets)?;
+        let mut generator = Self::empty(root, options, read)?;
         let sources = generator.discover()?;
         let update = generator.compile(sources);
         Ok((generator, update))
     }
 
-    fn empty(root: &Path, options: &Options, targets: Targets) -> Result<Self, ProgramError> {
+    fn empty(root: &Path, options: &Options, read: ProjectRead) -> Result<Self, ProgramError> {
         Ok(Generator {
             root: root.to_path_buf(),
             options: options.clone(),
-            compiler: open_compiler(root, options, targets)?,
+            compiler: open_compiler(root, options, read)?,
             outputs: BTreeMap::new(),
             directories: Vec::new(),
             written: FxHashMap::default(),
@@ -391,11 +409,11 @@ impl Generator {
     fn resume(
         root: &Path,
         options: &Options,
-        targets: Targets,
+        read: ProjectRead,
         snapshot: Snapshot,
         changed: Changed,
     ) -> Result<(Self, Update), ProgramError> {
-        let mut g = Self::empty(root, options, targets)?;
+        let mut g = Self::empty(root, options, read)?;
         g.compiler
             .program
             .resume(snapshot.libraries.into_iter().collect());
@@ -574,7 +592,8 @@ impl Generator {
     ///
     /// As [`Generator::open`]. The state stays as it was.
     pub fn rebuild(&mut self) -> Result<Update, ProgramError> {
-        let compiler = open_compiler(&self.root, &self.options, targets(&self.root)?)?;
+        let read = project_of(&self.root, &self.options)?;
+        let compiler = open_compiler(&self.root, &self.options, read)?;
         let sources = self.discover()?;
         self.compiler = compiler;
         Ok(self.update_sources(Some(sources.clone()), sources))

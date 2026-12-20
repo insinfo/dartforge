@@ -37,6 +37,7 @@ pub mod metadata;
 pub mod names;
 pub mod paths;
 pub mod program;
+mod project;
 pub mod scanner;
 pub mod selector;
 mod source_names;

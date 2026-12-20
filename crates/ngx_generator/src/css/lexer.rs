@@ -176,6 +176,8 @@ impl Log {
 pub(crate) struct Tokens {
     pub tokens: Vec<LexToken>,
     pub legal_comments: Vec<LegalComment>,
+    /// The URL of the last `/*# sourceMappingURL=... */` comment.
+    pub source_map_comment: Option<String>,
 }
 
 const END: i32 = -1;
@@ -197,6 +199,7 @@ pub(crate) fn tokenize(log: &mut Log, contents: &str) -> Tokens {
         warned: false,
         single_line_comment_end: 0,
         comments: Vec::new(),
+        source_map_comment: None,
     };
     let mut tokens = Vec::new();
     let mut legal_comments = Vec::new();
@@ -224,6 +227,7 @@ pub(crate) fn tokenize(log: &mut Log, contents: &str) -> Tokens {
     Tokens {
         tokens,
         legal_comments,
+        source_map_comment: lexer.source_map_comment,
     }
 }
 
@@ -241,6 +245,7 @@ struct Lexer<'a, 'l> {
     single_line_comment_end: usize,
     /// The legal comments before the token.
     comments: Vec<(String, usize)>,
+    source_map_comment: Option<String>,
 }
 
 impl Lexer<'_, '_> {
@@ -382,6 +387,19 @@ impl Lexer<'_, '_> {
             return self.log.error(self.at, text);
         };
         self.at = body + length + 2;
+        const URL: &str = " sourceMappingURL=";
+        if matches!(self.bytes.get(body), Some(b'#' | b'@'))
+            && self.contents[body + 1..].starts_with(URL)
+        {
+            let url = body + 1 + URL.len();
+            let end = (body + length).max(url);
+            let text = &self.contents[url..end];
+            let length = text
+                .bytes()
+                .position(|b| is_whitespace(i32::from(b)))
+                .unwrap_or(text.len());
+            self.source_map_comment = Some(text[..length].to_string());
+        }
         let text = &self.contents[start..self.at];
         let is_legal = is_legal
             || text.match_indices('@').any(|(i, _)| {

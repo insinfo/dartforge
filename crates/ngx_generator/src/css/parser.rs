@@ -1,32 +1,47 @@
 //! The rules of a style sheet (`internal/css_parser/css_parser.go`).
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::ast::*;
 use super::compat::{Targets, feature};
 use super::decl_table;
+use super::equal::{DeadRuleRemover, Urls};
 use super::lexer::{LegalComment, LexToken, Log, T, Tokens, tokenize};
 use super::names::is_invalid_animation_name;
 use super::selectors::SelectorOptions;
 
-/// Parses `contents` for the browsers of `targets`, or for those that have
-/// everything. The imports and the URLs go to the end of `records`.
+/// How a style sheet is read.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Options<'a> {
+    /// The browsers it is for; `None` for those that have everything.
+    pub targets: Option<&'a Targets>,
+    pub minify_syntax: bool,
+    pub minify_whitespace: bool,
+}
+
+/// Parses `contents`. The imports and the URLs go to the end of `records`.
 pub(crate) fn parse(
     log: &mut Log,
     contents: &str,
-    targets: Option<&Targets>,
+    options: Options,
     records: &mut Vec<ImportRecord>,
 ) -> Ast {
     let Tokens {
         tokens,
         legal_comments,
+        source_map_comment,
     } = tokenize(log, contents);
     let mut p = Parser {
         log,
         contents,
-        targets,
+        targets: options.targets,
+        minify_syntax: options.minify_syntax,
+        minify_whitespace: options.minify_whitespace,
+        global_scope: RefCell::default(),
+        enclosing_at_media: Vec::new(),
         tokens,
         legal_comments,
         records,
@@ -48,6 +63,7 @@ pub(crate) fn parse(
         rules,
         layers_pre_import: p.layers_pre_import,
         layers_post_import: p.layers_post_import,
+        source_map_comment,
     }
 }
 
@@ -117,6 +133,8 @@ struct Context {
     /// Whether the rule is among declarations.
     is_declaration_list: bool,
     is_top_level: bool,
+    /// Whether `& { ... }` in it can be written without the selector.
+    can_inline_no_op_nesting: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -140,6 +158,12 @@ pub(crate) struct Parser<'a> {
     pub log: &'a mut Log,
     pub contents: &'a str,
     pub targets: Option<&'a Targets>,
+    pub minify_syntax: bool,
+    pub minify_whitespace: bool,
+    /// Where the file first names each name of a symbol.
+    global_scope: RefCell<FxHashMap<String, usize>>,
+    /// The queries of the `@media` rules around.
+    enclosing_at_media: Vec<Vec<MediaQuery>>,
     tokens: Vec<LexToken>,
     legal_comments: Vec<LegalComment>,
     records: &'a mut Vec<ImportRecord>,
@@ -157,6 +181,16 @@ pub(crate) struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
+    /// `name` as a symbol: where the file names it first.
+    pub fn symbol(&self, loc: usize, name: &str) -> Symbol {
+        let mut scope = self.global_scope.borrow_mut();
+        let loc = *scope.entry(name.to_string()).or_insert(loc);
+        Symbol {
+            name: name.to_string(),
+            loc,
+        }
+    }
+
     pub fn lowers(&self, features: u32) -> bool {
         self.targets.is_some_and(|t| t.lowers(features))
     }
@@ -363,6 +397,9 @@ impl<'a> Parser<'a> {
             let rule = self.selector_rule(is_top_level, SelectorOptions::default());
             self.push_rule(rule, is_top_level, &mut rules);
         }
+        if self.minify_syntax {
+            rules = self.mangle_rules(rules, is_top_level);
+        }
         rules
     }
 
@@ -374,18 +411,46 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn declarations(&mut self) -> Vec<Rule> {
+    fn declarations(&mut self, can_inline_no_op_nesting: bool) -> Vec<Rule> {
         let mut list = Vec::new();
+        let mut found_nesting = false;
         loop {
             match self.current().kind {
                 T::Whitespace | T::Semicolon => self.advance(),
-                T::EndOfFile | T::CloseBrace => return self.process_declarations(list),
+                T::EndOfFile | T::CloseBrace => {
+                    list = self.process_declarations(list);
+                    if self.minify_syntax {
+                        list = self.mangle_rules(list, false);
+                        // `a { & { b: c } d: e }` is `a { d: e; b: c }`.
+                        if can_inline_no_op_nesting && found_nesting {
+                            let mut inline = Vec::new();
+                            let mut kept = Vec::new();
+                            for rule in list {
+                                match rule.data {
+                                    R::Selector {
+                                        selectors, rules, ..
+                                    } if selectors.len() == 1
+                                        && selectors[0].0.len() == 1
+                                        && selectors[0].0[0].is_single_ampersand() =>
+                                    {
+                                        inline.extend(rules);
+                                    }
+                                    data => kept.push(Rule::new(rule.loc, data)),
+                                }
+                            }
+                            kept.extend(inline);
+                            list = kept;
+                        }
+                    }
+                    return list;
+                }
                 T::AtKeyword => {
                     if self.in_selector > 0 {
                         self.nesting_is_present = true;
                     }
                     let context = Context {
                         is_declaration_list: true,
+                        can_inline_no_op_nesting,
                         ..Context::default()
                     };
                     list.push(self.at_rule(context));
@@ -393,6 +458,7 @@ impl<'a> Parser<'a> {
                 _ => {
                     if self.scan_for_end_of_rule() == EndOfRule::OpenBrace {
                         self.nesting_is_present = true;
+                        found_nesting = true;
                         let options = SelectorOptions {
                             is_declaration_context: true,
                             ..SelectorOptions::default()
@@ -549,11 +615,11 @@ impl<'a> Parser<'a> {
                 let matching = self.current().start;
                 self.expect(T::OpenBrace);
                 let rules = if kind == AtRule::Declarations {
-                    self.declarations()
+                    self.declarations(false)
                 } else {
                     self.context_rules(context)
                 };
-                self.expect_matching(T::CloseBrace, Some(matching));
+                let close = self.close_brace(matching);
                 let names_first = match name.as_str() {
                     "counter-style" => prelude.len() == 1,
                     "container" => prelude.first().is_some_and(|t| !equal_fold(&t.text, "not")),
@@ -564,27 +630,30 @@ impl<'a> Parser<'a> {
                     && t.kind == T::Ident
                 {
                     t.kind = T::Symbol;
+                    self.symbol(t.loc, &t.text);
                 }
                 is(R::KnownAt {
                     at_token,
                     prelude,
                     rules: Some(rules),
+                    close,
                 })
             }
             AtRule::QualifiedOrEmpty => {
                 let matching = self.current().start;
-                let rules = if self.eat(T::OpenBrace) {
+                let (rules, close) = if self.eat(T::OpenBrace) {
                     let rules = self.rules(false);
-                    self.expect_matching(T::CloseBrace, Some(matching));
-                    Some(rules)
+                    let close = self.close_brace(matching);
+                    (Some(rules), close)
                 } else {
                     self.expect(T::Semicolon);
-                    None
+                    (None, 0)
                 };
                 is(R::KnownAt {
                     at_token,
                     prelude,
                     rules,
+                    close,
                 })
             }
             AtRule::Unknown => {
@@ -606,9 +675,20 @@ impl<'a> Parser<'a> {
     /// The rules of a block that has what is around it.
     fn context_rules(&mut self, context: Context) -> Vec<Rule> {
         if context.is_declaration_list {
-            self.declarations()
+            self.declarations(context.can_inline_no_op_nesting)
         } else {
             self.rules(false)
+        }
+    }
+
+    /// Where the `}` that goes with the `{` at `matching` is; 0 when it is not
+    /// there.
+    fn close_brace(&mut self, matching: usize) -> usize {
+        let close = self.current().start;
+        if self.expect_matching(T::CloseBrace, Some(matching)) {
+            close
+        } else {
+            0
         }
     }
 
@@ -667,6 +747,7 @@ impl<'a> Parser<'a> {
 
     fn keyframes_rule(&mut self, at_token: &str, prelude_start: usize) -> Result<R, Abort> {
         self.eat(T::Whitespace);
+        let name_loc = self.current().start;
         let name = self.decoded().into_owned();
         if self.peek(T::Ident) {
             if is_invalid_animation_name(&name) {
@@ -693,11 +774,12 @@ impl<'a> Parser<'a> {
         if !self.expect(T::OpenBrace) {
             return Err(Abort);
         }
-        if let Some(blocks) = self.keyframe_blocks() {
+        if let Some((blocks, close)) = self.keyframe_blocks() {
             return Ok(R::AtKeyframes {
                 at_token: at_token.to_string(),
-                name,
+                name: self.symbol(name_loc, &name),
                 blocks,
+                close,
             });
         }
         while !self.peek(T::CloseBrace) && !self.peek(T::EndOfFile) {
@@ -717,8 +799,8 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `None` after a syntax error.
-    fn keyframe_blocks(&mut self) -> Option<Vec<KeyframeBlock>> {
+    /// The blocks and where the `}` is. `None` after a syntax error.
+    fn keyframe_blocks(&mut self) -> Option<(Vec<KeyframeBlock>, usize)> {
         let mut blocks = Vec::new();
         loop {
             match self.current().kind {
@@ -727,8 +809,9 @@ impl<'a> Parser<'a> {
                     continue;
                 }
                 T::CloseBrace => {
+                    let close = self.current().start;
                     self.advance();
-                    return Some(blocks);
+                    return Some((blocks, close));
                 }
                 T::EndOfFile => return None,
                 T::OpenBrace => {
@@ -738,15 +821,24 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
             let mut selectors = Vec::new();
+            let mut first_loc = 0;
             loop {
                 let t = self.current();
                 match t.kind {
                     T::Whitespace => self.advance(),
                     T::OpenBrace => {
                         self.advance();
-                        let rules = self.declarations();
-                        self.expect_matching(T::CloseBrace, Some(t.start));
-                        blocks.push(KeyframeBlock { selectors, rules });
+                        let rules = self.declarations(false);
+                        let close = self.close_brace(t.start);
+                        // `from {}` does nothing.
+                        if !self.minify_syntax || !rules.is_empty() {
+                            blocks.push(KeyframeBlock {
+                                selectors,
+                                rules,
+                                loc: first_loc,
+                                close,
+                            });
+                        }
                         break;
                     }
                     T::CloseBrace | T::EndOfFile => {
@@ -754,12 +846,20 @@ impl<'a> Parser<'a> {
                         return None;
                     }
                     T::Ident | T::Percentage => {
-                        let text = self.decoded().into_owned();
-                        if t.kind == T::Ident
-                            && !equal_fold(&text, "from")
-                            && !equal_fold(&text, "to")
-                        {
-                            self.expect(T::Percentage);
+                        if first_loc == 0 {
+                            first_loc = t.start;
+                        }
+                        let mut text = self.decoded().into_owned();
+                        if t.kind == T::Ident {
+                            if equal_fold(&text, "from") {
+                                if self.minify_syntax {
+                                    text = "0%".to_string();
+                                }
+                            } else if !equal_fold(&text, "to") {
+                                self.expect(T::Percentage);
+                            }
+                        } else if self.minify_syntax && text == "100%" {
+                            text = "to".to_string();
                         }
                         selectors.push(text);
                         self.advance();
@@ -822,10 +922,11 @@ impl<'a> Parser<'a> {
                 self.anonymous_layers -= 1;
             }
             self.enclosing_layer = enclosing;
-            self.expect_matching(T::CloseBrace, Some(matching));
+            let close = self.close_brace(matching);
             return Ok(R::AtLayer {
                 names,
                 rules: Some(rules),
+                close,
             });
         }
         let has_end = !names.is_empty() && self.eat(T::Semicolon);
@@ -851,7 +952,11 @@ impl<'a> Parser<'a> {
             }
         }
         self.record_layers(&names);
-        Ok(R::AtLayer { names, rules: None })
+        Ok(R::AtLayer {
+            names,
+            rules: None,
+            close: 0,
+        })
     }
 
     fn layer_name(&mut self) -> Result<String, Abort> {
@@ -875,9 +980,15 @@ impl<'a> Parser<'a> {
         if !self.expect(T::OpenBrace) {
             return Err(Abort);
         }
+        self.enclosing_at_media.push(queries.clone());
         let rules = self.context_rules(context);
-        self.expect_matching(T::CloseBrace, Some(matching));
-        Ok(R::AtMedia { queries, rules })
+        self.enclosing_at_media.pop();
+        let close = self.close_brace(matching);
+        Ok(R::AtMedia {
+            queries,
+            rules,
+            close,
+        })
     }
 
     fn scope_rule(&mut self, context: Context) -> Result<R, Abort> {
@@ -912,8 +1023,13 @@ impl<'a> Parser<'a> {
             return Err(Abort);
         }
         let rules = self.context_rules(context);
-        self.expect_matching(T::CloseBrace, Some(matching));
-        Ok(R::AtScope { start, end, rules })
+        let close = self.close_brace(matching);
+        Ok(R::AtScope {
+            start,
+            end,
+            rules,
+            close,
+        })
     }
 
     pub fn convert_any(&mut self, start: usize, end: usize) -> Vec<Token> {
@@ -990,7 +1106,31 @@ impl<'a> Parser<'a> {
                         self.log.warning(t.start, message);
                     }
                 }
-                T::Dimension => token.unit_offset = t.unit_offset,
+                T::Number if self.minify_syntax => {
+                    if let Some(mangled) = mangle_number(&token.text) {
+                        token.text = mangled;
+                    }
+                }
+                T::Percentage if self.minify_syntax => {
+                    if let Some(mangled) = mangle_number(token.percentage()) {
+                        token.text = mangled + "%";
+                    }
+                }
+                T::Dimension => {
+                    token.unit_offset = t.unit_offset;
+                    if self.minify_syntax {
+                        if let Some(mangled) = mangle_number(token.dimension_value()) {
+                            token.text = mangled.clone() + token.dimension_unit();
+                            token.unit_offset = mangled.len();
+                        }
+                        let dimension =
+                            mangle_dimension(token.dimension_value(), token.dimension_unit());
+                        if let Some((value, unit)) = dimension {
+                            token.unit_offset = value.len();
+                            token.text = value + &unit;
+                        }
+                    }
+                }
                 T::Url => {
                     token.record =
                         self.add_url(std::mem::take(&mut token.text), t.start, t.end, options);
@@ -1001,6 +1141,15 @@ impl<'a> Parser<'a> {
                     nested.is_inside_calc |= equal_fold(&token.text, "calc");
                     let (mut children, rest) = self.convert_until(i, end, T::CloseParen, nested);
                     i = rest;
+                    if self.minify_syntax && equal_fold(&token.text, "calc") {
+                        token.children = Some(children);
+                        token = self.try_to_reduce_calc(token);
+                        children = token.children.take().unwrap_or_default();
+                        if token.kind != T::Function {
+                            result.push(token);
+                            continue;
+                        }
+                    }
                     if equal_fold(&token.text, "url")
                         && children.len() == 1
                         && children[0].kind == T::String
@@ -1022,7 +1171,10 @@ impl<'a> Parser<'a> {
                     };
                     let (mut children, rest) = self.convert_until(i, end, close, options);
                     i = rest;
-                    if t.kind == T::OpenBrace && !options.verbatim_whitespace {
+                    if t.kind == T::OpenBrace
+                        && !options.verbatim_whitespace
+                        && !self.minify_whitespace
+                    {
                         if let Some(first) = children.first_mut() {
                             first.whitespace |= WHITESPACE_BEFORE;
                         }
@@ -1045,12 +1197,20 @@ impl<'a> Parser<'a> {
                     result[i].whitespace &= !WHITESPACE_AFTER;
                 }
                 if result[i].kind == T::Comma {
-                    result[i].whitespace = WHITESPACE_AFTER;
+                    result[i].whitespace &= !WHITESPACE_BEFORE;
                     if i > 0 {
                         result[i - 1].whitespace &= !WHITESPACE_AFTER;
                     }
-                    if let Some(next) = result.get_mut(i + 1) {
-                        next.whitespace |= WHITESPACE_BEFORE;
+                    if self.minify_whitespace {
+                        result[i].whitespace &= !WHITESPACE_AFTER;
+                        if let Some(next) = result.get_mut(i + 1) {
+                            next.whitespace &= !WHITESPACE_BEFORE;
+                        }
+                    } else {
+                        result[i].whitespace |= WHITESPACE_AFTER;
+                        if let Some(next) = result.get_mut(i + 1) {
+                            next.whitespace |= WHITESPACE_BEFORE;
+                        }
                     }
                 }
             }
@@ -1075,14 +1235,21 @@ impl<'a> Parser<'a> {
     fn selector_rule(&mut self, is_top_level: bool, options: SelectorOptions) -> Rule {
         let prelude_start = self.index;
         if let Some(selectors) = self.selector_list(options) {
+            // `a, b::before { & { ... } }` applies to `a` only.
+            let can_inline = !selectors.iter().any(ComplexSelector::uses_pseudo_element);
             let matching = self.current().start;
             if self.expect(T::OpenBrace) {
                 self.in_selector += 1;
-                let rules = self.declarations();
+                let rules = self.declarations(can_inline);
                 self.in_selector -= 1;
-                self.expect_matching(T::CloseBrace, Some(matching));
+                let close = self.close_brace(matching);
                 let start = self.tokens[prelude_start].start;
-                return Rule::new(start, R::Selector { selectors, rules });
+                let data = R::Selector {
+                    selectors,
+                    rules,
+                    close,
+                };
+                return Rule::new(start, data);
             }
         }
         // The problem was already reported.
@@ -1102,11 +1269,17 @@ impl<'a> Parser<'a> {
         let prelude = self.convert(prelude_start, self.index, Convert::default());
         let matching = self.current().start;
         let mut rules = Vec::new();
+        let mut close = 0;
         if self.eat(T::OpenBrace) {
-            rules = self.declarations();
-            self.expect_matching(T::CloseBrace, Some(matching));
+            rules = self.declarations(false);
+            close = self.close_brace(matching);
         }
-        Rule::new(start, R::Qualified { prelude, rules })
+        let data = R::Qualified {
+            prelude,
+            rules,
+            close,
+        };
+        Rule::new(start, data)
     }
 
     fn scan_for_end_of_rule(&self) -> EndOfRule {
@@ -1208,7 +1381,11 @@ impl<'a> Parser<'a> {
         };
         let mut value = self.convert(value_start, value_end, options);
         if let Some(first) = value.first_mut().filter(|_| !verbatim_whitespace) {
-            first.whitespace |= WHITESPACE_BEFORE;
+            if self.minify_whitespace {
+                first.whitespace &= !WHITESPACE_BEFORE;
+            } else {
+                first.whitespace |= WHITESPACE_BEFORE;
+            }
         }
         let lower = key_text.to_lowercase();
         let known = decl_table::known(&lower);
@@ -1255,4 +1432,332 @@ impl<'a> Parser<'a> {
             self.component_value();
         }
     }
+
+    /// Removes empty rules and joins rules with the same content.
+    fn mangle_rules(&mut self, rules: Vec<Rule>, is_top_level: bool) -> Vec<Rule> {
+        let mut mangled: Vec<Rule> = Vec::with_capacity(rules.len());
+        // Where the last rule that is not a comment is in `mangled`.
+        let mut previous: Option<usize> = None;
+        for mut rule in rules {
+            let mut is_comment = false;
+            match &mut rule.data {
+                // Empty keyframes still dispatch the events of animations.
+                R::AtKeyframes { .. } => {}
+                R::AtLayer { names, rules, .. } => {
+                    if rules.as_ref().is_none_or(Vec::is_empty) && !names.is_empty() {
+                        // It still sets the order of the layers.
+                        *rules = None;
+                    } else if names.len() == 1
+                        && let Some([only]) = rules.as_deref()
+                        && let R::AtLayer {
+                            names: inner_names,
+                            rules: inner_rules,
+                            ..
+                        } = &only.data
+                        && inner_names.len() == 1
+                    {
+                        // `@layer a { @layer b { ... } }` is `@layer a.b { ... }`.
+                        let mut name = names[0].clone();
+                        name.extend(inner_names[0].iter().cloned());
+                        let inner = inner_rules.clone();
+                        names[0] = name;
+                        *rules = inner;
+                    }
+                }
+                R::KnownAt {
+                    at_token, rules, ..
+                } => {
+                    if rules.as_ref().is_none_or(Vec::is_empty) && can_be_removed_if_empty(at_token)
+                    {
+                        continue;
+                    }
+                }
+                R::AtMedia { queries, rules, .. } => {
+                    if rules.is_empty() {
+                        continue;
+                    }
+                    // The conditions of a `@media` around it.
+                    let urls = Urls {
+                        records: self.records,
+                        between_files: false,
+                    };
+                    if self
+                        .enclosing_at_media
+                        .iter()
+                        .any(|q| urls.queries(queries, q))
+                    {
+                        mangled.append(rules);
+                        continue;
+                    }
+                }
+                R::Selector {
+                    selectors, rules, ..
+                } => {
+                    if rules.is_empty() {
+                        continue;
+                    }
+                    // `a { color: red } b { color: red }` is `a, b { color: red }`.
+                    let urls = Urls {
+                        records: self.records,
+                        between_files: false,
+                    };
+                    if let Some(at) = previous
+                        && let R::Selector {
+                            selectors: previous_selectors,
+                            rules: previous_rules,
+                            ..
+                        } = &mut mangled[at].data
+                        && urls.rules(rules, previous_rules)
+                        && is_safe_selectors(selectors)
+                        && is_safe_selectors(previous_selectors)
+                    {
+                        for sel in selectors.drain(..) {
+                            if !previous_selectors.iter().any(|p| urls.selector(&sel, p)) {
+                                previous_selectors.push(sel);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                R::Comment(_) => is_comment = true,
+                _ => {}
+            }
+            if !is_comment {
+                previous = Some(mangled.len());
+            }
+            mangled.push(rule);
+        }
+        // The rules of the top level are mangled by the linker.
+        if !is_top_level {
+            mangled = DeadRuleRemover::default().remove(mangled, self.records);
+        }
+        mangled
+    }
+}
+
+fn can_be_removed_if_empty(at_token: &str) -> bool {
+    matches!(
+        at_token,
+        "media"
+            | "supports"
+            | "font-face"
+            | "page"
+            | "bottom-center"
+            | "bottom-left-corner"
+            | "bottom-left"
+            | "bottom-right-corner"
+            | "bottom-right"
+            | "left-bottom"
+            | "left-middle"
+            | "left-top"
+            | "right-bottom"
+            | "right-middle"
+            | "right-top"
+            | "top-center"
+            | "top-left-corner"
+            | "top-left"
+            | "top-right-corner"
+            | "top-right"
+            | "scope"
+            | "font-palette-values"
+            | "container"
+    )
+}
+
+/// Whether the selectors work in any browser that a user may still have (IE 7
+/// and later): a rule joined with them is never dropped.
+pub(crate) fn is_safe_selectors(selectors: &[ComplexSelector]) -> bool {
+    const ELEMENTS: [&str; 75] = [
+        "a",
+        "abbr",
+        "address",
+        "area",
+        "b",
+        "base",
+        "blockquote",
+        "body",
+        "br",
+        "button",
+        "caption",
+        "cite",
+        "code",
+        "col",
+        "colgroup",
+        "dd",
+        "del",
+        "dfn",
+        "div",
+        "dl",
+        "dt",
+        "em",
+        "embed",
+        "fieldset",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "hr",
+        "html",
+        "i",
+        "iframe",
+        "img",
+        "input",
+        "ins",
+        "kbd",
+        "label",
+        "legend",
+        "li",
+        "link",
+        "map",
+        "menu",
+        "meta",
+        "noscript",
+        "object",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "pre",
+        "q",
+        "ruby",
+        "s",
+        "samp",
+        "script",
+        "select",
+        "small",
+        "span",
+        "strong",
+        "style",
+        "sub",
+        "sup",
+        "table",
+        "tbody",
+        "td",
+        "textarea",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+    ];
+    const MORE: [&str; 4] = ["tr", "u", "ul", "var"];
+    selectors.iter().flat_map(|c| &c.0).all(|compound| {
+        if !compound.nesting_locs.is_empty() || compound.combinator.is_some() {
+            return false;
+        }
+        if let Some(ts) = &compound.type_selector {
+            if ts.prefix.is_some() {
+                return false;
+            }
+            let name = ts.name.text.as_str();
+            if ts.name.kind == T::Ident && !ELEMENTS.contains(&name) && !MORE.contains(&name) {
+                return false;
+            }
+        }
+        compound.subclasses.iter().all(|ss| match &ss.data {
+            SS::Attribute { modifier, .. } => modifier.is_none(),
+            SS::Pseudo {
+                name,
+                args,
+                is_element,
+            } => {
+                args.is_none()
+                    && !is_element
+                    && matches!(
+                        name.as_str(),
+                        "active" | "first-child" | "hover" | "link" | "visited"
+                    )
+            }
+            SS::PseudoList { .. } => false,
+            SS::Hash(_) | SS::Class(_) => true,
+        })
+    })
+}
+
+/// Moves the point of a number by `offset` places (`shiftDot`).
+pub(crate) fn shift_dot(text: &str, offset: isize) -> Option<String> {
+    if text.contains(['e', 'E']) {
+        return None;
+    }
+    let (sign, text) = match text.as_bytes().first() {
+        Some(b'-' | b'+') => text.split_at(1),
+        _ => ("", text),
+    };
+    let mut digits: Vec<u8> = text.bytes().collect();
+    let mut dot = match digits.iter().position(|b| *b == b'.') {
+        Some(at) => {
+            digits.remove(at);
+            at as isize
+        }
+        None => digits.len() as isize,
+    };
+    dot += offset;
+    while !digits.is_empty() && dot > 0 && digits[0] == b'0' {
+        digits.remove(0);
+        dot -= 1;
+    }
+    while !digits.is_empty() && digits.len() as isize > dot && digits[digits.len() - 1] == b'0' {
+        digits.pop();
+    }
+    let digits = String::from_utf8(digits).ok()?;
+    if dot >= digits.len() as isize {
+        let zeros = "0".repeat((dot - digits.len() as isize) as usize);
+        return Some(format!("{sign}{digits}{zeros}"));
+    }
+    let (digits, dot) = if dot < 0 {
+        (format!("{}{digits}", "0".repeat((-dot) as usize)), 0)
+    } else {
+        (digits, dot as usize)
+    };
+    Some(format!("{sign}{}.{}", &digits[..dot], &digits[dot..]))
+}
+
+/// Writes a time in `s` or `ms`, whichever is shorter (`mangleDimension`).
+pub(crate) fn mangle_dimension(value: &str, unit: &str) -> Option<(String, String)> {
+    if equal_fold(unit, "ms")
+        && let Some(shifted) = shift_dot(value, -3)
+        && shifted.len() + 1 < value.len() + 2
+    {
+        return Some((shifted, "s".to_string()));
+    }
+    if equal_fold(unit, "s")
+        && let Some(shifted) = shift_dot(value, 3)
+        && shifted.len() + 2 < value.len() + 1
+    {
+        return Some((shifted, "ms".to_string()));
+    }
+    None
+}
+
+/// A shorter way to write a number (`mangleNumber`); `None` when there is none.
+pub(crate) fn mangle_number(original: &str) -> Option<String> {
+    let mut t = original.to_string();
+    if let Some(dot) = t.find('.') {
+        while t.ends_with('0') {
+            t.pop();
+        }
+        if dot + 1 == t.len() {
+            t.truncate(dot);
+            if t.is_empty() || t == "+" || t == "-" {
+                t.push('0');
+            }
+        } else {
+            let b = t.as_bytes();
+            if b.len() >= 3 && b[0] == b'0' && b[1] == b'.' && b[2].is_ascii_digit() {
+                t.remove(0);
+            } else if b.len() >= 4
+                && matches!(b[0], b'+' | b'-')
+                && b[1] == b'0'
+                && b[2] == b'.'
+                && b[3].is_ascii_digit()
+            {
+                t.remove(1);
+            }
+        }
+    }
+    (t != original).then_some(t)
 }

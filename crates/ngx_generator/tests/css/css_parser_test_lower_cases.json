@@ -1,0 +1,1977 @@
+[
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; color: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: #ff0f0e;\n  color: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; color: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: #ff0f0e;\n  color: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; color: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: rgba(255, 15, 14, .5);\n  color: color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; color: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  color: rgba(255, 15, 14, .5);\n  color: color(display-p3 1 0 0 / .5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; background: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: #ff0f0e;\n  background: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; background: color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: #ff0f0e;\n  background: color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; background: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: rgba(255, 15, 14, .5);\n  background: color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; background: color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  background: rgba(255, 15, 14, .5);\n  background: color(display-p3 1 0 0 / .5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px #ff0f0e;\n  box-shadow: 1px color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px #ff0f0e;\n  box-shadow: 1px color(display-p3 1 0 0);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px rgba(255, 15, 14, .5);\n  box-shadow: 1px color(display-p3 1 0 0 / 0.5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { before: 0; box-shadow: 1px color(display-p3 1 0 0 / 0.5); after: 1 }",
+  "expected": "a {\n  before: 0;\n  box-shadow: 1px rgba(255, 15, 14, .5);\n  box-shadow: 1px color(display-p3 1 0 0 / .5);\n  after: 1;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: red; color: color(display-p3 1 0 0) }",
+  "expected": "a {\n  color: red;\n  color: color(display-p3 1 0 0);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(display-p3 1 0 0); color: color(display-p3 0 1 0) }",
+  "expected": "a {\n  color: #ff0f0e;\n  color: color(display-p3 1 0 0);\n  color: color(display-p3 0 1 0);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb 0.87 0.98 0.807) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "A { Color: Color(Srgb 0.87 0.98 0.807) }",
+  "expected": "A {\n  Color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "A { COLOR: COLOR(SRGB 0.87 0.98 0.807) }",
+  "expected": "A {\n  COLOR: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(a98-rgb 0.9 0.98 0.81) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(a98-rgb 90% 98% 81%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(display-p3 0.89 0.977 0.823) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(display-p3 89% 97.7% 82.3%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(prophoto-rgb 0.877 0.959 0.793) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(prophoto-rgb 87.7% 95.9% 79.3%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(rec2020 0.895 0.968 0.805) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(rec2020 89.5% 96.8% 80.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb 0.87 0.98 0.807) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb 87% 98% 80.7%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb-linear 0.73 0.96 0.62) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb-linear 73% 96% 62%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz 0.754 0.883 0.715) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz 75.4% 88.3% 71.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz-d50 0.773 0.883 0.545) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz-d50 77.3% 88.3% 54.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz-d65 0.754 0.883 0.715) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(xyz-d65 75.4% 88.3% 71.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lab(95.38 -15 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lab(95.38% -15 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lab(95.38 -12% 18) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lab(95.38% -15 14.4%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lch(95.38 23.57 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lch(95.38% 23.57 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lch(95.38 19% 130.22) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lch(95.38 23.57 0.362turn) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklab(0.953 -0.045 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklab(95.3% -0.045 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklab(0.953 -11.2% 0.046) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklab(0.953 -0.045 11.5%) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.953 0.064 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(95.3% 0.064 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.953 16% 134) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.953 0.064 0.372turn) }",
+  "expected": "a {\n  color: #deface;\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.65 0.3 50) }",
+  "expected": "a {\n  color: #e56300;\n  color: oklch(0.65 0.3 50);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.8 0.3 200) }",
+  "expected": "a {\n  color: #00dae4;\n  color: oklch(0.8 0.3 200);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: color(srgb 0.87 0.98 0.807 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lab(95.38 -15 18 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: lch(95.38 23.57 130.22 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklab(0.953 -0.045 0.046 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "test": "TestColorFunctions",
+  "kind": "expectPrintedLower",
+  "input": "a { color: oklch(0.953 0.064 134 / 0.5) }",
+  "expected": "a {\n  color: rgba(222, 250, 206, .5);\n}\n"
+ },
+ {
+  "test": "TestColorRGBA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: rgb(1, 2, 3, 0.4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, .4);\n}\n"
+ },
+ {
+  "test": "TestColorRGBA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: rgba(1, 2, 3, 40%) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, .4);\n}\n"
+ },
+ {
+  "test": "TestColorRGBA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: rgb(var(--x) var(--y) var(--z)) }",
+  "expected": "a {\n  color: rgb(var(--x) var(--y) var(--z));\n}\n"
+ },
+ {
+  "test": "TestColorHSLA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: hsl(1, 2%, 3%, 0.4) }",
+  "expected": "a {\n  color: rgba(8, 8, 7, .4);\n}\n"
+ },
+ {
+  "test": "TestColorHSLA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: hsla(1, 2%, 3%, 40%) }",
+  "expected": "a {\n  color: rgba(8, 8, 7, .4);\n}\n"
+ },
+ {
+  "test": "TestColorHSLA",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: hsl(var(--x) var(--y) var(--z)) }",
+  "expected": "a {\n  color: hsl(var(--x) var(--y) var(--z));\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rebeccapurple }",
+  "expected": "a {\n  color: #663399;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: ReBeCcApUrPlE }",
+  "expected": "a {\n  color: #663399;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #0123 }",
+  "expected": "a {\n  color: rgba(0, 17, 34, .2);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #1230 }",
+  "expected": "a {\n  color: rgba(17, 34, 51, 0);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #1234 }",
+  "expected": "a {\n  color: rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #123f }",
+  "expected": "a {\n  color: #112233;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #12345678 }",
+  "expected": "a {\n  color: rgba(18, 52, 86, .47);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: #ff00007f }",
+  "expected": "a {\n  color: rgba(255, 0, 0, .498);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgb(1 2 3) }",
+  "expected": "a {\n  color: rgb(1, 2, 3);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsl(1 2% 3%) }",
+  "expected": "a {\n  color: hsl(1, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgba(1% 2% 3%) }",
+  "expected": "a {\n  color: rgb(1%, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(1deg 2% 3%) }",
+  "expected": "a {\n  color: hsl(1, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(6.28319rad 2% 3%) }",
+  "expected": "a {\n  color: hsl(360, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(0.5turn 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(+200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(180, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(-200grad 2% 3%) }",
+  "expected": "a {\n  color: hsl(-180, 2%, 3%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgb(1 2 3 / 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: RGB(1 2 3 / 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgba(1% 2% 3% / 4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: RGBA(1% 2% 3% / 4%) }",
+  "expected": "a {\n  color: RGBA(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsl(1 2% 3% / 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: HSL(1 2% 3% / 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(1 2% 3% / 4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: HSLA(1 2% 3% / 4%) }",
+  "expected": "a {\n  color: HSLA(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgb(1, 2, 3, 4) }",
+  "expected": "a {\n  color: rgba(1, 2, 3, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgba(1%, 2%, 3%, 4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: rgb(1%, 2%, 3%, 0.4%) }",
+  "expected": "a {\n  color: rgba(1%, 2%, 3%, 0.004);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsl(1, 2%, 3%, 4) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 4);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsla(1deg, 2%, 3%, 4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.04);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hsl(1deg, 2%, 3%, 0.4%) }",
+  "expected": "a {\n  color: hsla(1, 2%, 3%, 0.004);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(90deg 20% 40%) }",
+  "expected": "a {\n  color: #669933;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: HWB(90deg 20% 40%) }",
+  "expected": "a {\n  color: #669933;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(90deg 20% 40% / 0.2) }",
+  "expected": "a {\n  color: rgba(102, 153, 51, .2);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(1deg 40% 80%) }",
+  "expected": "a {\n  color: #555555;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(1deg 9000% 50%) }",
+  "expected": "a {\n  color: #aaaaaa;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(1deg 9000% 50% / 0.6) }",
+  "expected": "a {\n  color: rgba(170, 170, 170, .6);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(90deg, 20%, 40%) }",
+  "expected": "a {\n  color: hwb(90deg, 20%, 40%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(none 20% 40%) }",
+  "expected": "a {\n  color: hwb(none 20% 40%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(90deg none 40%) }",
+  "expected": "a {\n  color: hwb(90deg none 40%);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLower",
+  "input": "a { color: hwb(90deg 20% none) }",
+  "expected": "a {\n  color: hwb(90deg 20% none);\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: hwb(90deg 20% 40%) }",
+  "expected": "a {\n  color: #693;\n}\n"
+ },
+ {
+  "test": "TestLowerColor",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: hwb(0.75turn 20% 40% / 0.75) }",
+  "expected": "a {\n  color: rgba(102, 51, 153, .75);\n}\n"
+ },
+ {
+  "test": "TestBackground",
+  "kind": "expectPrintedLower",
+  "input": "a { background: #11223344 }",
+  "expected": "a {\n  background: rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "test": "TestBackground",
+  "kind": "expectPrintedLower",
+  "input": "a { background: border-box #11223344 }",
+  "expected": "a {\n  background: border-box rgba(17, 34, 51, .267);\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { .bar { color: red } }",
+  "expected": ".foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &.bar { color: red } }",
+  "expected": ".foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { & .bar { color: red } }",
+  "expected": ".foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { .baz { color: red } }",
+  "expected": ".foo .bar .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { &.baz { color: red } }",
+  "expected": ".foo .bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { & .baz { color: red } }",
+  "expected": ".foo .bar .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { & > .baz { color: red } }",
+  "expected": ".foo .bar > .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { .baz & { color: red } }",
+  "expected": ".baz :is(.foo .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { & .baz & { color: red } }",
+  "expected": ".foo .bar .baz :is(.foo .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, .bar { .baz & { color: red } }",
+  "expected": ".baz :is(.foo, .bar) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".foo, .bar { .baz & { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, [bar~='abc'] { .baz { color: red } }",
+  "expected": ":is(.foo, [bar~=abc]) .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".foo, [bar~='abc'] { .baz { color: red } }",
+  "expected": ".foo .baz,\n[bar~=abc] .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, [bar~='a b c'] { .baz { color: red } }",
+  "expected": ":is(.foo, [bar~=\"a b c\"]) .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".foo, [bar~='a b c'] { .baz { color: red } }",
+  "expected": ".foo .baz,\n[bar~=\"a b c\"] .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { & .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { & .foo, .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { & .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { & .foo, & .bar { color: red } }",
+  "expected": ".baz .foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { .foo, &.bar { color: red } }",
+  "expected": ".baz .foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { &.foo, .bar { color: red } }",
+  "expected": ".baz.foo,\n.baz .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".baz { &.foo, &.bar { color: red } }",
+  "expected": ".baz.foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".baz { &.foo, &.bar { color: red } }",
+  "expected": ".baz.foo,\n.baz.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { color: blue; & .bar { color: red } }",
+  "expected": ".foo {\n  color: blue;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { & .bar { color: red } color: blue }",
+  "expected": ".foo {\n  color: blue;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { color: blue; & .bar { color: red } zoom: 2 }",
+  "expected": ".foo {\n  color: blue;\n  zoom: 2;\n}\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a, .b { .c, .d { color: red } }",
+  "expected": ":is(.a, .b) .c,\n:is(.a, .b) .d {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".a, .b { .c, .d { color: red } }",
+  "expected": ".a .c,\n.a .d,\n.b .c,\n.b .d {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a, .b { & > & { color: red } }",
+  "expected": ":is(.a, .b) > :is(.a, .b) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".a, .b { & > & { color: red } }",
+  "expected": ".a > .a,\n.a > .b,\n.b > .a,\n.b > .b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a { color: red; > .b { color: green; > .c { color: blue } } }",
+  "expected": ".a {\n  color: red;\n}\n.a > .b {\n  color: green;\n}\n.a > .b > .c {\n  color: blue;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "> .a { color: red; > .b { color: green; > .c { color: blue } } }",
+  "expected": "> .a {\n  color: red;\n}\n> .a > .b {\n  color: green;\n}\n> .a > .b > .c {\n  color: blue;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, .bar, .foo:before, .bar:after { &:hover { color: red } }",
+  "expected": ":is(.foo, .bar):hover {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".foo, .bar, .foo:before, .bar:after { &:hover { color: red } }",
+  "expected": ".foo:hover,\n.bar:hover {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, .bar:before { &:hover { color: red } }",
+  "expected": ".foo:hover {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo, .bar:before { :hover & { color: red } }",
+  "expected": ":hover .foo {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".bar:before { &:hover { color: red } }",
+  "expected": ":is():hover {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".bar:before { :hover & { color: red } }",
+  "expected": ":hover :is() {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &:after, & .bar { color: red } }",
+  "expected": ".foo:after,\n.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { & .bar, &:after { color: red } }",
+  "expected": ".foo .bar,\n.foo:after {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(&.foo) { color: red } }",
+  "expected": ":where(.xy.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(&.foo) { color: red } }",
+  "expected": ":where(div.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(.foo&) { color: red } }",
+  "expected": ":where(.xy.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(.foo&) { color: red } }",
+  "expected": ":where(div.foo) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where([href]&) { color: red } }",
+  "expected": ":where(.xy[href]) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where([href]&) { color: red } }",
+  "expected": ":where(div[href]) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(:hover&) { color: red } }",
+  "expected": ":where(.xy:hover) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(:hover&) { color: red } }",
+  "expected": ":where(div:hover) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(:is(.foo)&) { color: red } }",
+  "expected": ":where(.xy:is(.foo)) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(:is(.foo)&) { color: red } }",
+  "expected": ":where(div:is(.foo)) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(.foo + &) { color: red } }",
+  "expected": ":where(.foo + .xy) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(.foo + &) { color: red } }",
+  "expected": ":where(.foo + div) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".xy { :where(&, span:is(.foo &)) { color: red } }",
+  "expected": ":where(.xy, span:is(.foo .xy)) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "div { :where(&, span:is(.foo &)) { color: red } }",
+  "expected": ":where(div, span:is(.foo div)) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "&, a { color: red }",
+  "expected": ":scope,\na {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "&, a { .b { color: red } }",
+  "expected": ":is(:scope, a) .b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "&, a { .b { color: red } }",
+  "expected": ":scope .b,\na .b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "&, a { .b { .c { color: red } } }",
+  "expected": ":is(:scope, a) .b .c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "&, a { .b { .c { color: red } } }",
+  "expected": ":scope .b .c,\na .b .c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > b, > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "a { > b, > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > b, + c { color: red } }",
+  "expected": "a > b,\na + c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { & > b, & > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "a { & > b, & > c { color: red } }",
+  "expected": "a > b,\na > c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { & > b, & + c { color: red } }",
+  "expected": "a > b,\na + c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > b&, > c& { color: red } }",
+  "expected": "a > a:is(b),\na > a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "a { > b&, > c& { color: red } }",
+  "expected": "a > a:is(b),\na > a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > b&, + c& { color: red } }",
+  "expected": "a > a:is(b),\na + a:is(c) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > &.b, > &.c { color: red } }",
+  "expected": "a > a.b,\na > a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "a { > &.b, > &.c { color: red } }",
+  "expected": "a > a.b,\na > a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { > &.b, + &.c { color: red } }",
+  "expected": "a > a.b,\na + a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a { > b&, > c& { color: red } }",
+  "expected": ".a > b.a,\n.a > c.a {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".a { > b&, > c& { color: red } }",
+  "expected": ".a > b.a,\n.a > c.a {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a { > b&, + c& { color: red } }",
+  "expected": ".a > b.a,\n.a + c.a {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a { > &.b, > &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".a { > &.b, > &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a { > &.b, + &.c { color: red } }",
+  "expected": ".a > .a.b,\n.a + .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "~ .a { > &.b, > &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": "~ .a { > &.b, > &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a > .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "~ .a { > &.b, + &.c { color: red } }",
+  "expected": "~ .a > .a.b,\n~ .a + .a.c {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { > &.a, > &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar > :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "everything",
+  "input": ".foo .bar { > &.a, > &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar > :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo .bar { > &.a, + &.b { color: red } }",
+  "expected": ".foo .bar > :is(.foo .bar).a,\n.foo .bar + :is(.foo .bar).b {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".demo { .lg { &.triangle, &.circle { color: red } } }",
+  "expected": ".demo .lg.triangle,\n.demo .lg.circle {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".demo { .lg { .triangle, .circle { color: red } } }",
+  "expected": ".demo .lg .triangle,\n.demo .lg .circle {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".card { .featured & & & { color: red } }",
+  "expected": ".featured .card .card .card {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".a :has(> .c) { .b & { color: red } }",
+  "expected": ".b :is(.a :has(> .c)) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { :has(&) { color: red } }",
+  "expected": ":has(a) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { :has(> &) { color: red } }",
+  "expected": ":has(> a) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &&&.bar { color: red } }",
+  "expected": ".foo.foo.foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &&& .bar { color: red } }",
+  "expected": ".foo.foo.foo .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { .bar&&& { color: red } }",
+  "expected": ".foo.foo.foo.bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { .bar &&& { color: red } }",
+  "expected": ".bar .foo.foo.foo {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &.bar&.baz& { color: red } }",
+  "expected": ".foo.foo.foo.bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { &&&.bar { color: red } }",
+  "expected": "a:is(a):is(a).bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { &&& .bar { color: red } }",
+  "expected": "a:is(a):is(a) .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { .bar&&& { color: red } }",
+  "expected": "a:is(a):is(a).bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { .bar &&& { color: red } }",
+  "expected": ".bar a:is(a):is(a) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a { &.bar&.baz& { color: red } }",
+  "expected": "a:is(a):is(a).bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a, b { &&&.bar { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a, b { &&& .bar { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b) .bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a, b { .bar&&& { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a, b { .bar &&& { color: red } }",
+  "expected": ".bar :is(a, b):is(a, b):is(a, b) {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": "a, b { &.bar&.baz& { color: red } }",
+  "expected": ":is(a, b):is(a, b):is(a, b).bar.baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLowerUnsupported",
+  "features": "nesting",
+  "input": ".foo { &, &&.bar, &&& .baz { color: red } }",
+  "expected": ".foo,\n.foo.foo.bar,\n.foo.foo.foo .baz {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".card { &--header { color: red } }",
+  "expected": ".card {\n  &--header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".card { &__header { color: red } }",
+  "expected": ".card {\n  &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".card { .nav &--header { color: red } }",
+  "expected": ".card {\n  .nav &--header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".card { .nav &__header { color: red } }",
+  "expected": ".card {\n  .nav &__header {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "a, b::before { &.foo { color: red } }",
+  "expected": "a.foo {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "a, b::before { & .foo { color: red } }",
+  "expected": "a .foo {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "a { &.foo, &::before { color: red } }",
+  "expected": "a.foo,\na::before {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "a { & .foo, & ::before { color: red } }",
+  "expected": "a .foo,\na ::before {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "a, b::before { color: blue; &.foo, &::after { color: red } }",
+  "expected": "a,\nb::before {\n  color: blue;\n}\na.foo,\na::after {\n  color: red;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @media screen {} }",
+  "expected": ""
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @media screen { color: red } }",
+  "expected": "@media screen {\n  .foo {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @media screen { &:hover { color: red } } }",
+  "expected": "@media screen {\n  .foo:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @media screen { :hover { color: red } } }",
+  "expected": "@media screen {\n  .foo :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @media screen { color: red } }",
+  "expected": "@media screen {\n  .foo,\n  .bar {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @media screen { &:hover { color: red } } }",
+  "expected": "@media screen {\n  .foo:hover,\n  .bar:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @media screen { :hover { color: red } } }",
+  "expected": "@media screen {\n  .foo :hover,\n  .bar :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @layer xyz {} }",
+  "expected": "@layer xyz;\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @layer xyz { color: red } }",
+  "expected": "@layer xyz {\n  .foo {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @layer xyz { &:hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo { @layer xyz { :hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @layer xyz { color: red } }",
+  "expected": "@layer xyz {\n  .foo,\n  .bar {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @layer xyz { &:hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo:hover,\n  .bar:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".foo, .bar { @layer xyz { :hover { color: red } } }",
+  "expected": "@layer xyz {\n  .foo :hover,\n  .bar :hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "@media screen { @media (min-width: 900px) { a, b { &:hover { color: red } } } }",
+  "expected": "@media screen {\n  @media (min-width: 900px) {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "@supports (display: flex) { @supports selector(h2 > p) { a, b { &:hover { color: red } } } }",
+  "expected": "@supports (display: flex) {\n  @supports selector(h2 > p) {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "@layer foo { @layer bar { a, b { &:hover { color: red } } } }",
+  "expected": "@layer foo {\n  @layer bar {\n    a:hover,\n    b:hover {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": ".card { @supports (selector(&)) { &:hover { color: red } } }",
+  "expected": "@supports (selector(&)) {\n  .card:hover {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "html { @layer base { color: blue; @layer support { & body { color: red } } } }",
+  "expected": "@layer base {\n  html {\n    color: blue;\n  }\n  @layer support {\n    html body {\n      color: red;\n    }\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "::placeholder { color: red; body & { color: green } }",
+  "expected": "::placeholder {\n  color: red;\n}\nbody :is() {\n  color: green;\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "::placeholder { color: red; @supports (color: green) { color: green } }",
+  "expected": "::placeholder {\n  color: red;\n}\n@supports (color: green) {\n  ::placeholder {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "test": "TestNestedSelector",
+  "kind": "expectPrintedLower",
+  "input": "::placeholder { opacity: 0.5; @layer base { color: green } }",
+  "expected": "::placeholder {\n  opacity: 0.5;\n}\n@layer base {\n  ::placeholder {\n    color: green;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtImportMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@import \"foo.css\" (1px<=width<=2px);",
+  "expected": "@import \"foo.css\" (min-width: 1px) and (max-width: 2px);\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { top: 0; right: 0; bottom: 0; left: 0; }",
+  "expected": "a {\n  top: 0;\n  right: 0;\n  bottom: 0;\n  left: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLower",
+  "input": "a { inset: 0; }",
+  "expected": "a {\n  top: 0;\n  right: 0;\n  bottom: 0;\n  left: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLower",
+  "input": "a { inset: 0px; }",
+  "expected": "a {\n  top: 0px;\n  right: 0px;\n  bottom: 0px;\n  left: 0px;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLower",
+  "input": "a { inset: 1px 2px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 1px;\n  left: 2px;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLower",
+  "input": "a { inset: 1px 2px 3px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 3px;\n  left: 2px;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLower",
+  "input": "a { inset: 1px 2px 3px 4px; }",
+  "expected": "a {\n  top: 1px;\n  right: 2px;\n  bottom: 3px;\n  left: 4px;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { top: 0px; }",
+  "expected": "a {\n  top: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { right: 0px; }",
+  "expected": "a {\n  right: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { bottom: 0px; }",
+  "expected": "a {\n  bottom: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { left: 0px; }",
+  "expected": "a {\n  left: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { inset: 0px; }",
+  "expected": "a {\n  top: 0;\n  right: 0;\n  bottom: 0;\n  left: 0;\n}\n"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { top: 0px; }",
+  "expected": "a{top:0px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { right: 0px; }",
+  "expected": "a{right:0px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { bottom: 0px; }",
+  "expected": "a{bottom:0px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { left: 0px; }",
+  "expected": "a{left:0px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { inset: 0px; }",
+  "expected": "a{top:0px;right:0px;bottom:0px;left:0px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { inset: 1px 2px; }",
+  "expected": "a{top:1px;right:2px;bottom:1px;left:2px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { inset: 1px 2px 3px; }",
+  "expected": "a{top:1px;right:2px;bottom:3px;left:2px}"
+ },
+ {
+  "test": "TestMarginAndPaddingAndInset",
+  "kind": "expectPrintedLowerMinify",
+  "input": "a { inset: 1px 2px 3px 4px; }",
+  "expected": "a{top:1px;right:2px;bottom:3px;left:4px}"
+ },
+ {
+  "test": "TestMangleAlpha",
+  "kind": "expectPrintedLowerMangle",
+  "input": "a { color: #000000FF }",
+  "expected": "a {\n  color: #000;\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (width = 1px) { a { color: red } }",
+  "expected": "@media (width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (width < 1px) { a { color: red } }",
+  "expected": "@media not (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (width <= 1px) { a { color: red } }",
+  "expected": "@media (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (width > 1px) { a { color: red } }",
+  "expected": "@media not (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (width >= 1px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px > width) { a { color: red } }",
+  "expected": "@media not (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px >= width) { a { color: red } }",
+  "expected": "@media (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px < width) { a { color: red } }",
+  "expected": "@media not (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px <= width) { a { color: red } }",
+  "expected": "@media (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px < width < 2px) { a { color: red } }",
+  "expected": "@media (not (max-width: 1px)) and (not (min-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (2px > width > 1px) { a { color: red } }",
+  "expected": "@media (not (min-width: 2px)) and (not (max-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px <= width <= 2px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) and (max-width: 2px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (2px >= width >= 1px) { a { color: red } }",
+  "expected": "@media (max-width: 2px) and (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px < width <= 2px) { a { color: red } }",
+  "expected": "@media (not (max-width: 1px)) and (max-width: 2px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (2px > width >= 1px) { a { color: red } }",
+  "expected": "@media (not (min-width: 2px)) and (min-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (1px <= width < 2px) { a { color: red } }",
+  "expected": "@media (min-width: 1px) and (not (min-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media (2px >= width > 1px) { a { color: red } }",
+  "expected": "@media (max-width: 2px) and (not (max-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media not (1px < width < 2px) { a { color: red } }",
+  "expected": "@media not ((not (max-width: 1px)) and (not (min-width: 2px))) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media not (2px > width > 1px) { a { color: red } }",
+  "expected": "@media not ((not (min-width: 2px)) and (not (max-width: 1px))) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media not (1px <= width <= 2px) { a { color: red } }",
+  "expected": "@media not ((min-width: 1px) and (max-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLower",
+  "input": "@media not (2px >= width >= 1px) { a { color: red } }",
+  "expected": "@media not ((max-width: 2px) and (min-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLowerMangle",
+  "input": "@media not (1px < width < 2px) { a { color: red } }",
+  "expected": "@media (max-width: 1px) or (min-width: 2px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLowerMangle",
+  "input": "@media not (2px > width > 1px) { a { color: red } }",
+  "expected": "@media (min-width: 2px) or (max-width: 1px) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLowerMangle",
+  "input": "@media not (1px <= width <= 2px) { a { color: red } }",
+  "expected": "@media not ((min-width: 1px) and (max-width: 2px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestLowerAtMediaRange",
+  "kind": "expectPrintedLowerMangle",
+  "input": "@media not (2px >= width >= 1px) { a { color: red } }",
+  "expected": "@media not ((max-width: 2px) and (min-width: 1px)) {\n  a {\n    color: red;\n  }\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { appearance: none }",
+  "expected": "a {\n  -webkit-appearance: none;\n  -moz-appearance: none;\n  appearance: none;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { background-clip: not-text }",
+  "expected": "a {\n  background-clip: not-text;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { background-clip: text !important }",
+  "expected": "a {\n  -webkit-background-clip: text !important;\n  -ms-background-clip: text !important;\n  background-clip: text !important;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { background-clip: text }",
+  "expected": "a {\n  -webkit-background-clip: text;\n  -ms-background-clip: text;\n  background-clip: text;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { hyphens: auto }",
+  "expected": "a {\n  -webkit-hyphens: auto;\n  -moz-hyphens: auto;\n  -ms-hyphens: auto;\n  hyphens: auto;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { position: absolute }",
+  "expected": "a {\n  position: absolute;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { position: sticky !important }",
+  "expected": "a {\n  position: -webkit-sticky !important;\n  position: sticky !important;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { position: sticky }",
+  "expected": "a {\n  position: -webkit-sticky;\n  position: sticky;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { tab-size: 2 }",
+  "expected": "a {\n  -moz-tab-size: 2;\n  -o-tab-size: 2;\n  tab-size: 2;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { text-decoration-color: none }",
+  "expected": "a {\n  -webkit-text-decoration-color: none;\n  -moz-text-decoration-color: none;\n  text-decoration-color: none;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { text-decoration-line: none }",
+  "expected": "a {\n  -webkit-text-decoration-line: none;\n  -moz-text-decoration-line: none;\n  text-decoration-line: none;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { text-size-adjust: none }",
+  "expected": "a {\n  -webkit-text-size-adjust: none;\n  -ms-text-size-adjust: none;\n  text-size-adjust: none;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { user-select: none }",
+  "expected": "a {\n  -webkit-user-select: none;\n  -khtml-user-select: none;\n  -moz-user-select: -moz-none;\n  -ms-user-select: none;\n  user-select: none;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { mask-composite: add, subtract, intersect, exclude }",
+  "expected": "a {\n  -webkit-mask-composite:\n    source-over,\n    source-out,\n    source-in,\n    xor;\n  mask-composite:\n    add,\n    subtract,\n    intersect,\n    exclude;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { width: stretch }",
+  "expected": "a {\n  width: -webkit-fill-available;\n  width: stretch;\n}\n"
+ },
+ {
+  "test": "TestPrefixInsertion",
+  "kind": "expectPrintedWithAllPrefixes",
+  "input": "a { width: -webkit-fill-available; width: stretch }",
+  "expected": "a {\n  width: -webkit-fill-available;\n  width: stretch;\n}\n"
+ }
+]

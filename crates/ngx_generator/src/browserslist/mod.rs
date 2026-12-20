@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::time::SystemTime;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use self::config::{Config, strings};
 use self::query::Browserslist;
@@ -30,24 +30,17 @@ pub(crate) struct Browsers {
 /// The browsers of the package at `root`, a path without symbolic links: those of
 /// the option of its `ngx.json`, those of its browserslist configuration, or those
 /// that Angular supports.
-pub(crate) fn load(root: &Path) -> Result<Browsers, String> {
+pub(crate) fn load(root: &Path, options: &Map<String, Value>) -> Result<Browsers, String> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let now = now.map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     let variable =
         |name: &str| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
-    find(root, option(root)?.as_deref(), now, &variable)
+    find(root, option(options)?.as_deref(), now, &variable)
 }
 
 /// The option `browserslist` of `ngx.json`.
-fn option(root: &Path) -> Result<Option<Vec<String>>, String> {
-    // The errors of the file are reported by who reads the other options.
-    let text = std::fs::read_to_string(root.join("ngx.json")).unwrap_or_default();
-    if !text.contains("browserslist") && !text.contains('\\') {
-        return Ok(None);
-    }
-    let json: Option<Value> = serde_json::from_str(&text).ok();
-    let value = json.as_ref().and_then(|j| j.get("browserslist"));
-    let Some(value) = value.filter(|v| !v.is_null()) else {
+fn option(options: &Map<String, Value>) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = options.get("browserslist").filter(|v| !v.is_null()) else {
         return Ok(None);
     };
     let queries = strings(value);

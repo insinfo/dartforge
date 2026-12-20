@@ -16,13 +16,15 @@ impl Parser<'_> {
                 None => {
                     // Any tokens.
                     self.index = start;
+                    let loc = self.current().start;
                     while !self.peek(T::EndOfFile)
                         && !stop(self.current().kind)
                         && !self.peek(T::Comma)
                     {
                         self.component_value();
                     }
-                    MediaQuery::Tokens(self.convert_any(start, self.index))
+                    let tokens = self.convert_any(start, self.index);
+                    MediaQuery::new(loc, MQ::Tokens(tokens))
                 }
             };
             queries.push(query);
@@ -36,6 +38,7 @@ impl Parser<'_> {
     }
 
     fn media_query(&mut self) -> Option<MediaQuery> {
+        let loc = self.current().start;
         if self.looks_like_condition() {
             return self.media_condition(true);
         }
@@ -65,7 +68,7 @@ impl Parser<'_> {
             self.eat(T::Whitespace);
             and = Some(Box::new(self.media_condition(false)?));
         }
-        Some(MediaQuery::Type { op, name, and })
+        Some(MediaQuery::new(loc, MQ::Type { op, name, and }))
     }
 
     /// The word at the current place, which stays the current one.
@@ -86,10 +89,12 @@ impl Parser<'_> {
     }
 
     fn media_condition(&mut self, allows_or: bool) -> Option<MediaQuery> {
+        let loc = self.current().start;
         if self.peek_word("not") {
             self.advance();
             self.eat(T::Whitespace);
-            return Some(MediaQuery::Not(Box::new(self.media_in_parentheses()?)));
+            let inner = self.media_in_parentheses()?;
+            return Some(self.simplified_not(loc, inner));
         }
         let first = self.media_in_parentheses()?;
         self.eat(T::Whitespace);
@@ -98,14 +103,26 @@ impl Parser<'_> {
             return Some(first);
         }
         let keyword = if is_or { "or" } else { "and" };
-        let mut terms = vec![first];
+        let mut terms = Vec::new();
+        self.append_media_term(&mut terms, first, is_or);
         while self.peek_word(keyword) {
             self.advance();
             self.eat(T::Whitespace);
-            terms.push(self.media_in_parentheses()?);
+            let next = self.media_in_parentheses()?;
+            self.append_media_term(&mut terms, next, is_or);
             self.eat(T::Whitespace);
         }
-        Some(MediaQuery::Binary { is_or, terms })
+        Some(MediaQuery::new(loc, MQ::Binary { is_or, terms }))
+    }
+
+    fn append_media_term(&self, terms: &mut Vec<MediaQuery>, term: MediaQuery, is_or: bool) {
+        match term.data {
+            MQ::Binary {
+                is_or: inner_is_or,
+                terms: inner,
+            } if inner_is_or == is_or && self.minify_syntax => terms.extend(inner),
+            data => terms.push(MediaQuery::new(term.loc, data)),
+        }
     }
 
     fn media_in_parentheses(&mut self) -> Option<MediaQuery> {
@@ -129,22 +146,59 @@ impl Parser<'_> {
             return None;
         }
         let mut tokens = self.convert_any(start, end);
+        let loc = tokens[0].loc;
         if !is_function
             && let [token] = tokens.as_mut_slice()
             && let Some(children) = &mut token.children
         {
             if let Some(plain) = plain_feature(children) {
-                return Some(plain);
+                return Some(MediaQuery::new(loc, plain));
             }
             if let Some(range) = range_feature(children) {
                 return Some(if self.lowers(feature::MEDIA_RANGE) {
-                    lower_range(range)
+                    lower_range(loc, range)
                 } else {
-                    range.into()
+                    MediaQuery::new(loc, range.into())
                 });
             }
         }
-        Some(MediaQuery::Tokens(tokens))
+        Some(MediaQuery::new(loc, MQ::Tokens(tokens)))
+    }
+
+    /// `not` before `inner`, written without the `not` when it can be.
+    fn simplified_not(&self, loc: usize, mut inner: MediaQuery) -> MediaQuery {
+        if self.minify_syntax {
+            match &mut inner.data {
+                MQ::Not(inside) => return *inside.clone(),
+                MQ::Binary { is_or, terms } => {
+                    let negated: Option<Vec<MediaQuery>> = terms
+                        .iter()
+                        .map(|t| match &t.data {
+                            MQ::Not(inside) => Some((**inside).clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(negated) = negated {
+                        *is_or = !*is_or;
+                        *terms = negated;
+                        return inner;
+                    }
+                }
+                MQ::Range {
+                    before_cmp,
+                    after_cmp,
+                    ..
+                } if *before_cmp == Cmp::None && *after_cmp != Cmp::Eq
+                    || *after_cmp == Cmp::None && *before_cmp != Cmp::Eq =>
+                {
+                    *before_cmp = before_cmp.flipped();
+                    *after_cmp = after_cmp.flipped();
+                    return inner;
+                }
+                _ => {}
+            }
+        }
+        MediaQuery::new(loc, MQ::Not(Box::new(inner)))
     }
 }
 
@@ -152,33 +206,39 @@ struct Range {
     before: Vec<Token>,
     before_cmp: Cmp,
     name: String,
+    name_loc: usize,
     after_cmp: Cmp,
     after: Vec<Token>,
 }
 
-impl From<Range> for MediaQuery {
+impl From<Range> for MQ {
     fn from(r: Range) -> Self {
-        MediaQuery::Range {
+        MQ::Range {
             before: r.before,
             before_cmp: r.before_cmp,
             name: r.name,
             after_cmp: r.after_cmp,
             after: r.after,
+            name_loc: r.name_loc,
         }
     }
 }
 
-fn lower_range(r: Range) -> MediaQuery {
+fn lower_range(loc: usize, r: Range) -> MediaQuery {
+    let at = r.name_loc;
     let bound = |cmp: Cmp, value: Vec<Token>| {
-        let plain = |prefix: &str| MediaQuery::Plain {
-            name: format!("{prefix}{}", r.name),
-            value: Some(value),
+        let plain = |prefix: &str| {
+            let data = MQ::Plain {
+                name: format!("{prefix}{}", r.name),
+                value: Some(value),
+            };
+            MediaQuery::new(at, data)
         };
         match cmp {
             Cmp::Le => plain("max-"),
             Cmp::Ge => plain("min-"),
-            Cmp::Lt => MediaQuery::Not(Box::new(plain("min-"))),
-            Cmp::Gt => MediaQuery::Not(Box::new(plain("max-"))),
+            Cmp::Lt => MediaQuery::new(at, MQ::Not(Box::new(plain("min-")))),
+            Cmp::Gt => MediaQuery::new(at, MQ::Not(Box::new(plain("max-")))),
             Cmp::Eq | Cmp::None => plain(""),
         }
     };
@@ -192,23 +252,24 @@ fn lower_range(r: Range) -> MediaQuery {
     if terms.len() == 1 {
         terms.remove(0)
     } else {
-        MediaQuery::Binary {
+        let data = MQ::Binary {
             is_or: false,
             terms,
-        }
+        };
+        MediaQuery::new(loc, data)
     }
 }
 
-fn plain_feature(tokens: &mut [Token]) -> Option<MediaQuery> {
+fn plain_feature(tokens: &mut [Token]) -> Option<MQ> {
     let name = tokens.first().filter(|t| t.kind == T::Ident)?.text.clone();
     if tokens.len() == 1 {
-        return Some(MediaQuery::Plain { name, value: None });
+        return Some(MQ::Plain { name, value: None });
     }
     if tokens.len() < 3 || tokens[1].kind != T::Colon {
         return None;
     }
     let (value, rest) = scan_value(tokens, 2);
-    (rest == tokens.len()).then_some(MediaQuery::Plain {
+    (rest == tokens.len()).then_some(MQ::Plain {
         name,
         value: Some(value),
     })
@@ -216,7 +277,7 @@ fn plain_feature(tokens: &mut [Token]) -> Option<MediaQuery> {
 
 fn range_feature(tokens: &mut [Token]) -> Option<Range> {
     let single = |value: &[Token]| match value {
-        [t] if t.kind == T::Ident => Some(t.text.clone()),
+        [t] if t.kind == T::Ident => Some((t.text.clone(), t.loc)),
         _ => None,
     };
     let (first, i) = scan_value(tokens, 0);
@@ -232,24 +293,27 @@ fn range_feature(tokens: &mut [Token]) -> Option<Range> {
         return None;
     }
     if i == tokens.len() {
-        if let Some(name) = single(&first) {
+        if let Some((name, name_loc)) = single(&first) {
             return Some(Range {
                 before: Vec::new(),
                 before_cmp: Cmp::None,
                 name,
+                name_loc,
                 after_cmp: first_cmp,
                 after: second,
             });
         }
+        let (name, name_loc) = single(&second)?;
         return Some(Range {
             before: first,
             before_cmp: first_cmp,
-            name: single(&second)?,
+            name,
+            name_loc,
             after_cmp: Cmp::None,
             after: Vec::new(),
         });
     }
-    let name = single(&second)?;
+    let (name, name_loc) = single(&second)?;
     let (second_cmp, i) = scan_comparison(tokens, i);
     if second_cmp == Cmp::None || first_cmp.direction() * second_cmp.direction() != 1 {
         return None;
@@ -259,6 +323,7 @@ fn range_feature(tokens: &mut [Token]) -> Option<Range> {
         before: first,
         before_cmp: first_cmp,
         name,
+        name_loc,
         after_cmp: second_cmp,
         after: third,
     })

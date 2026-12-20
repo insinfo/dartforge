@@ -20,6 +20,7 @@ the files on disk, which `ngx build` must have written before.
   --summary      only print the totals
   --warnings     also list the warnings of the generated libraries
   --sass         compile Sass, which is not proven equal to the official one
+  -c NAME[,NAME] apply the configurations of ngx.json, as `ngx build -c`
   --filter TEXT  only check sources whose path contains TEXT
   --time N       also measure the generator: best of N runs, without comparing
   --jobs N       threads of the measured runs (default 1)";
@@ -35,6 +36,7 @@ struct Options {
     summary: bool,
     warnings: bool,
     sass: bool,
+    configurations: Vec<String>,
     filter: Option<String>,
     runs: usize,
     jobs: usize,
@@ -47,6 +49,7 @@ fn options() -> Option<Options> {
         summary: false,
         warnings: false,
         sass: false,
+        configurations: Vec::new(),
         filter: None,
         runs: 0,
         jobs: 1,
@@ -59,6 +62,16 @@ fn options() -> Option<Options> {
             "--summary" => o.summary = true,
             "--warnings" => o.warnings = true,
             "--sass" => o.sass = true,
+            "-c" | "--configuration" => {
+                let value = args.next()?;
+                o.configurations.extend(
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_string),
+                );
+            }
             "--filter" => o.filter = Some(args.next()?),
             "--time" => o.runs = args.next()?.parse().ok()?,
             "--jobs" => o.jobs = args.next()?.parse().ok().filter(|n| *n > 0)?,
@@ -69,8 +82,8 @@ fn options() -> Option<Options> {
     (!o.roots.is_empty()).then_some(o)
 }
 
-fn open(root: &Path, sass: bool) -> Result<Compiler, String> {
-    let mut c = Compiler::open(root).map_err(|e| e.0)?;
+fn open(root: &Path, sass: bool, configurations: &[String]) -> Result<Compiler, String> {
+    let mut c = Compiler::open_with(root, configurations).map_err(|e| e.0)?;
     if sass {
         c.allow_sass();
     }
@@ -137,7 +150,7 @@ fn compare(
     o: &Options,
     features: &mut BTreeMap<String, usize>,
 ) -> Result<[usize; 3], String> {
-    let c = open(root, o.sass)?;
+    let c = open(root, o.sass, &o.configurations)?;
     let mut totals = [0; 3];
     let mut sources = discover_sources(root).map_err(|e| e.to_string())?;
     sources.sort();
@@ -209,7 +222,7 @@ fn compare(
 /// Generates the whole package once, from a cold cache.
 fn generate(root: &Path, o: &Options) -> Result<(Duration, usize), String> {
     let start = Instant::now();
-    let c = open(root, o.sass)?;
+    let c = open(root, o.sass, &o.configurations)?;
     let sources = discover_sources(root).map_err(|e| e.to_string())?;
     let (next, bytes) = (AtomicUsize::new(0), AtomicUsize::new(0));
     std::thread::scope(|s| {

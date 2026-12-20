@@ -5,9 +5,13 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::ast::*;
 use super::compat::Targets;
+use super::equal::DeadRuleRemover;
 use super::lexer::{Log, Message, T};
-use super::parser::parse;
-use super::printer::{escape_closing_tag, print, print_url};
+use super::parser::{Options, parse};
+use super::printer::{
+    IMPORT_CONDITIONS_LOC, LegalComments, Printer, escape_closing_tag, print_url,
+};
+use super::source_map::{ChunkBuilder, InputSourceMap, MappingsJoiner};
 
 /// What a URL of a style sheet is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +45,8 @@ pub(crate) struct File {
     /// The path in `node_modules` of one that is not of the project. Empty for the
     /// others.
     pub package: String,
+    /// The map of `css` back to its own sources, as the one of a Sass sheet.
+    pub input_map: Option<InputSourceMap>,
 }
 
 /// The style sheets of a bundle, by index. An index always has the same one.
@@ -51,6 +57,22 @@ pub(crate) trait Files {
     /// The style sheet that the `@import` of `url` at the offset `at` names. `None`
     /// when the browser loads it.
     fn import(&mut self, from: usize, url: &str, at: usize) -> Option<usize>;
+    /// The map that the `sourceMappingURL` comment `url` of a style sheet names,
+    /// when it is taken.
+    fn load_source_map(&mut self, _from: usize, _url: &str) -> Option<InputSourceMap> {
+        None
+    }
+}
+
+/// How a bundle is written.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BundleOptions<'a> {
+    /// The browsers; `None` for those that have everything.
+    pub targets: Option<&'a Targets>,
+    /// Minifies the syntax and the white space.
+    pub minify: bool,
+    pub legal_comments: LegalComments,
+    pub source_map: bool,
 }
 
 #[derive(Debug, Default)]
@@ -58,6 +80,12 @@ pub(crate) struct Bundle {
     pub css: String,
     /// Each one with the index of its style sheet.
     pub messages: Vec<(usize, Message)>,
+    /// The mappings, when they were asked for. Their sources are those of the
+    /// files of `sources` in that order, or the file itself without a map.
+    pub mappings: Option<String>,
+    pub names: Vec<String>,
+    /// The files that have mappings, with the map of their sources.
+    pub sources: Vec<(usize, Option<InputSourceMap>)>,
 }
 
 /// The records in the order of the style sheet. The parser may read a token twice.
@@ -70,7 +98,7 @@ fn in_order(mut records: Vec<ImportRecord>) -> Vec<ImportRecord> {
 
 fn records_of(css: &str) -> Vec<ImportRecord> {
     let mut records = Vec::new();
-    parse(&mut Log::default(), css, None, &mut records);
+    parse(&mut Log::default(), css, Options::default(), &mut records);
     in_order(records)
 }
 
@@ -120,7 +148,12 @@ pub(crate) fn lowered(css: &str, targets: Option<&Targets>) -> String {
         css: css.to_string(),
         ..File::default()
     };
-    bundle(&mut One(file), 0, targets).css
+    let options = BundleOptions {
+        targets,
+        legal_comments: LegalComments::EndOfFile,
+        ..BundleOptions::default()
+    };
+    bundle(&mut One(file), 0, options).css
 }
 
 struct Parsed {
@@ -131,7 +164,7 @@ struct Parsed {
 
 struct Scan<'a> {
     files: &'a mut dyn Files,
-    targets: Option<&'a Targets>,
+    options: Options<'a>,
     records: Vec<ImportRecord>,
     parsed: FxHashMap<usize, Parsed>,
     seen: FxHashSet<usize>,
@@ -146,7 +179,7 @@ impl Scan<'_> {
         let mut log = Log::default();
         let first = self.records.len();
         let css = &self.files.file(index).css;
-        let ast = parse(&mut log, css, self.targets, &mut self.records);
+        let ast = parse(&mut log, css, self.options, &mut self.records);
         let last = self.records.len();
         let messages = log.0.into_iter().map(|m| (index, m));
         self.messages.extend(messages);
@@ -187,10 +220,14 @@ enum Kind {
 }
 
 /// Writes the style sheet `entry` and the ones that it imports.
-pub(crate) fn bundle(files: &mut dyn Files, entry: usize, targets: Option<&Targets>) -> Bundle {
+pub(crate) fn bundle(files: &mut dyn Files, entry: usize, options: BundleOptions) -> Bundle {
     let mut scan = Scan {
         files,
-        targets,
+        options: Options {
+            targets: options.targets,
+            minify_syntax: options.minify,
+            minify_whitespace: options.minify,
+        },
         records: Vec::new(),
         parsed: FxHashMap::default(),
         seen: FxHashSet::default(),
@@ -206,15 +243,22 @@ pub(crate) fn bundle(files: &mut dyn Files, entry: usize, targets: Option<&Targe
         ..
     } = scan;
 
+    // Duplicate rules go, from the last file to the first one.
+    let mut remover = options.minify.then(DeadRuleRemover::default);
     let mut has_charset = false;
-    let mut asts: Vec<(Vec<Rule>, Option<usize>)> = Vec::new();
-    for e in order {
+    let mut asts: Vec<(Vec<Rule>, Option<usize>)> = Vec::with_capacity(order.len());
+    for e in order.into_iter().rev() {
         match e.kind {
             Kind::Layers(names) => {
                 let rules = if names.is_empty() {
                     Vec::new()
                 } else {
-                    vec![Rule::new(0, R::AtLayer { names, rules: None })]
+                    let data = R::AtLayer {
+                        names,
+                        rules: None,
+                        close: 0,
+                    };
+                    vec![Rule::new(0, data)]
                 };
                 asts.push((wrap(rules, &e.conditions), None));
             }
@@ -233,7 +277,9 @@ pub(crate) fn bundle(files: &mut dyn Files, entry: usize, targets: Option<&Targe
                         conditions: conditions.cloned(),
                     };
                     let rule = Rule::new(0, data);
-                    let (css, _) = print(std::slice::from_ref(&rule), &records);
+                    let mut printer = Printer::new(&records, options.minify, LegalComments::Inline);
+                    printer.rules(std::slice::from_ref(&rule));
+                    let css = printer.out;
                     (rule, css)
                 };
                 // Conditions in others are kept with style sheets in URLs.
@@ -263,39 +309,113 @@ pub(crate) fn bundle(files: &mut dyn Files, entry: usize, targets: Option<&Targe
                         _ => kept.push(rule),
                     }
                 }
-                asts.push((wrap(kept, &e.conditions), Some(file)));
+                let mut rules = wrap(kept, &e.conditions);
+                if let Some(remover) = &mut remover {
+                    rules = remover.remove(rules, &records);
+                }
+                asts.push((rules, Some(file)));
             }
         }
     }
+    asts.reverse();
 
-    let mut css = String::new();
+    let mut out = String::new();
+    let mut map = options.source_map.then(MappingsJoiner::new);
+    let write = |out: &mut String, map: &mut Option<MappingsJoiner>, text: &str| {
+        out.push_str(text);
+        if let Some(map) = map {
+            map.advance(text);
+        }
+    };
     let mut newline_before_comment = false;
+    // `@charset` is the only thing before `@import`.
     if has_charset {
-        css.push_str("@charset \"UTF-8\";\n");
+        let mut printer = Printer::new(&[], options.minify, options.legal_comments);
+        printer.rules(&[Rule::new(0, R::AtCharset("UTF-8".to_string()))]);
+        write(&mut out, &mut map, &printer.out);
         newline_before_comment = true;
     }
+    let mut sources: Vec<(usize, Option<InputSourceMap>)> = Vec::new();
+    let mut sources_index: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut next_sources_index = 0;
     let mut legal_comments = Vec::new();
-    for (rules, file) in asts {
-        let (text, comments) = print(&rules, &records);
-        if let Some(file) = file.map(|i| files.file(i)) {
-            if !comments.is_empty() {
-                legal_comments.push((file.package.clone(), comments));
-            }
-            if let Some(name) = &file.name {
-                if newline_before_comment {
-                    css.push('\n');
-                }
-                css.push_str(&format!("/* {name} */\n"));
+    for (rules, file) in &asts {
+        let mut input_map = None;
+        if let (Some(file), Some(_)) = (file, &map) {
+            input_map = files.file(*file).input_map.clone();
+            let comment = parsed
+                .get(file)
+                .and_then(|p| p.ast.source_map_comment.clone());
+            if input_map.is_none()
+                && let Some(comment) = comment
+            {
+                input_map = files.load_source_map(*file, &comment);
             }
         }
-        newline_before_comment |= !text.is_empty();
-        css.push_str(&text);
+        let file_data = file.map(|i| files.file(i).clone());
+        let mut printer = Printer::new(&records, options.minify, options.legal_comments);
+        if let (Some(data), Some(_)) = (&file_data, &map) {
+            printer.builder = Some(ChunkBuilder::new(&data.css, input_map.as_ref()));
+        }
+        printer.rules(rules);
+        let mappings = printer.mappings();
+        let extracted = std::mem::take(&mut printer.extracted);
+        let builder = printer.builder.take();
+        let css = std::mem::take(&mut printer.out);
+        if let Some(data) = &file_data {
+            if !extracted.is_empty() {
+                legal_comments.push((data.package.clone(), extracted));
+            }
+            if !options.minify
+                && let Some(name) = &data.name
+            {
+                let newline = if newline_before_comment { "\n" } else { "" };
+                write(&mut out, &mut map, &format!("{newline}/* {name} */\n"));
+            }
+        }
+        if !css.is_empty() {
+            newline_before_comment = true;
+        }
+        if let (Some(builder), Some(mappings), Some(map), Some(file)) =
+            (&builder, &mappings, &mut map, file)
+        {
+            if mappings.bytes().all(|b| b == b';') {
+                // Nothing to map: what follows the last file is not of it.
+                if !css.is_empty() {
+                    map.add_null_mapping();
+                }
+            } else {
+                let index = *sources_index.entry(*file).or_insert_with(|| {
+                    let index = next_sources_index;
+                    next_sources_index += input_map.as_ref().map_or(1, |m| m.sources.len());
+                    sources.push((*file, input_map.clone()));
+                    index
+                });
+                map.add(builder, mappings, index);
+            }
+        }
+        write(&mut out, &mut map, &css);
     }
-    if !css.is_empty() && !css.ends_with('\n') {
-        css.push('\n');
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
     }
-    write_legal_comments(&legal_comments, &mut css);
-    Bundle { css, messages }
+    if options.legal_comments == LegalComments::EndOfFile {
+        write_legal_comments(&legal_comments, &mut out);
+    }
+    let (mappings, names) = match map {
+        Some(map) => {
+            let (mappings, names) = map.mappings();
+            (Some(mappings), names)
+        }
+        None => (None, Vec::new()),
+    };
+    Bundle {
+        css: out,
+        messages,
+        mappings,
+        names,
+        sources,
+    }
 }
 
 /// The parts of the bundle in the order that the cascade needs.
@@ -488,14 +608,13 @@ fn is_redundant(earlier: &[ImportConditions], later: &[ImportConditions]) -> boo
 fn wrap(mut rules: Vec<Rule>, conditions: &[ImportConditions]) -> Vec<Rule> {
     let known = |at_token: &str, prelude, rules| {
         let at_token = at_token.to_string();
-        vec![Rule::new(
-            0,
-            R::KnownAt {
-                at_token,
-                prelude,
-                rules,
-            },
-        )]
+        let data = R::KnownAt {
+            at_token,
+            prelude,
+            rules,
+            close: 0,
+        };
+        vec![Rule::new(IMPORT_CONDITIONS_LOC, data)]
     };
     for item in conditions.iter().rev() {
         // An empty layer still has an effect.
@@ -520,7 +639,12 @@ fn wrap(mut rules: Vec<Rule>, conditions: &[ImportConditions]) -> Vec<Rule> {
         }
         if !item.queries.is_empty() {
             let queries = item.queries.clone();
-            rules = vec![Rule::new(0, R::AtMedia { queries, rules })];
+            let data = R::AtMedia {
+                queries,
+                rules,
+                close: 0,
+            };
+            rules = vec![Rule::new(IMPORT_CONDITIONS_LOC, data)];
         }
     }
     rules
@@ -603,6 +727,13 @@ pub(crate) fn shortest_data_url(mime: &str, contents: &[u8]) -> String {
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// `bytes` in base64, with padding.
+pub(crate) fn base64_encoded(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    base64(bytes, &mut out);
+    out
+}
+
 fn base64(bytes: &[u8], out: &mut String) {
     for group in bytes.chunks(3) {
         let byte = |i: usize| u32::from(group.get(i).copied().unwrap_or(0));
@@ -632,7 +763,7 @@ pub(crate) fn css_of_data_url(url: &str) -> Option<Result<String, String>> {
     Some(bytes.map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
 
-fn percent_decoded(data: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn percent_decoded(data: &str) -> Result<Vec<u8>, String> {
     let bytes = data.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -657,7 +788,7 @@ fn percent_decoded(data: &str) -> Result<Vec<u8>, String> {
 }
 
 /// The messages are those of `base64.decode` of Dart.
-fn base64_decoded(data: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn base64_decoded(data: &str) -> Result<Vec<u8>, String> {
     let digits: Vec<u32> = data
         .bytes()
         .take_while(|b| *b != b'=' && *b != b'%')

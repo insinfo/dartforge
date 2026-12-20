@@ -396,6 +396,9 @@ fn the_oldest_version_of_each_browser_counts() {
 #[test]
 fn the_option_of_the_project() {
     let project = Project::new();
+    // What `ngx.json` has; an invalid file is reported by who reads it.
+    let read = |root: &std::path::Path| crate::project::options(root, &[]).unwrap_or_default();
+    let option = |root: &std::path::Path| option(&read(root));
     assert_eq!(option(&project.root), Ok(None));
     for (text, expected) in [
         (

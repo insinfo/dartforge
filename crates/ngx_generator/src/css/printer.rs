@@ -1,10 +1,9 @@
-//! Writes the rules of a style sheet (`internal/css_printer`), without
-//! minification and in ASCII.
-
-use std::fmt::Write;
+//! Writes the rules of a style sheet (`internal/css_printer`), minified or not,
+//! with the source mappings of what it writes when asked to.
 
 use super::ast::*;
 use super::lexer::{T, is_name_continue, would_start_identifier_without_escapes};
+use super::source_map::ChunkBuilder;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Escape {
@@ -28,59 +27,84 @@ enum Quote {
     Url,
 }
 
-/// What surrounds a media query.
-#[derive(Clone, Copy, PartialEq)]
-enum Around {
-    Nothing,
-    NeedsParentheses,
+/// Where the legal comments go (`config.LegalComments`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum LegalComments {
+    /// For the global style sheets with `removeSpecialComments`, which this
+    /// command does not write; the tests of the official port check it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    None,
+    Inline,
+    #[default]
+    EndOfFile,
 }
 
-/// Writes rules, and takes the legal comments out of them.
-#[derive(Default)]
-struct Printer<'a> {
-    out: String,
+/// What a media query is next to.
+const NEEDS_PARENS: u8 = 1;
+const AFTER_IDENTIFIER: u8 = 2;
+
+/// Where the rule made of the conditions of an `@import` is: its prelude is in
+/// another file, so it has no mappings (`importConditionsLoc`).
+pub(crate) const IMPORT_CONDITIONS_LOC: usize = usize::MAX;
+
+/// Writes rules. One printer can write several lists, with one output.
+pub(crate) struct Printer<'a> {
+    pub out: String,
     records: &'a [ImportRecord],
+    minify: bool,
     /// Whether the characters that are not ASCII stay.
     unicode: bool,
-    #[cfg(test)]
-    inline_comments: bool,
-    /// Each one once, in order.
-    legal_comments: Vec<String>,
+    legal_comments: LegalComments,
+    /// The legal comments taken out for the end of the file, each one once.
+    pub extracted: Vec<String>,
+    pub builder: Option<ChunkBuilder<'a>>,
+    /// How much of `out` the builder has seen.
+    seen: usize,
+    in_conditions: bool,
 }
 
-pub(crate) fn print(rules: &[Rule], records: &[ImportRecord]) -> (String, Vec<String>) {
-    let mut printer = Printer {
-        records,
-        ..Printer::default()
-    };
-    for rule in rules {
-        printer.rule(rule, 0);
+impl<'a> Printer<'a> {
+    pub fn new(records: &'a [ImportRecord], minify: bool, legal_comments: LegalComments) -> Self {
+        Printer {
+            out: String::new(),
+            records,
+            minify,
+            unicode: false,
+            legal_comments,
+            extracted: Vec::new(),
+            builder: None,
+            seen: 0,
+            in_conditions: false,
+        }
     }
-    (printer.out, printer.legal_comments)
+
+    pub fn rules(&mut self, rules: &[Rule]) {
+        for rule in rules {
+            self.rule(rule, 0, false);
+        }
+    }
+
+    /// The mappings of what was written.
+    pub fn mappings(&mut self) -> Option<String> {
+        self.flush();
+        Some(self.builder.as_mut()?.generate())
+    }
 }
 
 /// Prints as the tests of esbuild do: with the comments in their place, and
 /// without escapes.
 #[cfg(test)]
-pub(super) fn print_for_test(rules: &[Rule], records: &[ImportRecord]) -> String {
-    let mut printer = Printer {
-        records,
-        unicode: true,
-        inline_comments: true,
-        ..Printer::default()
-    };
-    for rule in rules {
-        printer.rule(rule, 0);
-    }
+pub(super) fn print_for_test(rules: &[Rule], records: &[ImportRecord], minify: bool) -> String {
+    let mut printer = Printer::new(records, minify, LegalComments::Inline);
+    printer.unicode = true;
+    printer.rules(rules);
     printer.out
 }
 
 /// The `url()` of `url`, with quotes.
 pub(crate) fn print_url(url: &str) -> String {
-    let mut printer = Printer {
-        unicode: true,
-        ..Printer::default()
-    };
+    let mut printer = Printer::new(&[], false, LegalComments::Inline);
+    printer.unicode = true;
     printer.print("url(");
     printer.quoted(url);
     printer.print(")");
@@ -92,59 +116,105 @@ impl Printer<'_> {
         self.out.push_str(text);
     }
 
+    fn push(&mut self, c: char) {
+        self.out.push(c);
+    }
+
+    /// Gives the builder what was written since the last time.
+    fn flush(&mut self) {
+        if let Some(builder) = &mut self.builder {
+            builder.output(&self.out[self.seen..]);
+            self.seen = self.out.len();
+        }
+    }
+
+    fn add_mapping(&mut self, loc: usize) {
+        if self.in_conditions || self.builder.is_none() {
+            return;
+        }
+        self.flush();
+        if let Some(builder) = &mut self.builder {
+            builder.add_source_mapping(loc, "");
+        }
+    }
+
     fn indent(&mut self, n: usize) {
         for _ in 0..n {
             self.print("  ");
         }
     }
 
-    fn list<T>(&mut self, items: &[T], mut print: impl FnMut(&mut Self, &T)) {
-        for (i, item) in items.iter().enumerate() {
-            if i > 0 {
-                self.print(", ");
-            }
-            print(self, item);
-        }
+    /// `,` between items, with a space unless minified.
+    fn comma(&mut self) {
+        self.print(if self.minify { "," } else { ", " });
     }
 
-    fn rule(&mut self, rule: &Rule, indent: usize) {
+    fn rule(&mut self, rule: &Rule, indent: usize, omit_trailing_semicolon: bool) {
         if let R::Comment(text) = &rule.data {
-            #[cfg(test)]
-            if self.inline_comments {
-                self.indent(indent);
-                let lines = escape_closing_tag(text, "/style");
-                let separator = format!("\n{}", "  ".repeat(indent));
-                self.print(&lines.replace('\n', &separator));
-                self.print("\n");
-                return;
+            match self.legal_comments {
+                LegalComments::None => return,
+                LegalComments::EndOfFile => {
+                    if !self.extracted.contains(text) {
+                        self.extracted.push(text.clone());
+                    }
+                    return;
+                }
+                LegalComments::Inline => {}
             }
-            if !self.legal_comments.contains(text) {
-                self.legal_comments.push(text.clone());
-            }
-            return;
         }
-        self.indent(indent);
+        if self.builder.is_some() {
+            let begins_with_mapping = (indent == 0 || self.minify)
+                && matches!(
+                    rule.data,
+                    R::Selector { .. } | R::Qualified { .. } | R::BadDeclaration(_)
+                );
+            if !begins_with_mapping {
+                let loc = if rule.loc == IMPORT_CONDITIONS_LOC {
+                    0
+                } else {
+                    rule.loc
+                };
+                self.add_mapping(loc);
+            }
+            if rule.loc == IMPORT_CONDITIONS_LOC {
+                self.in_conditions = true;
+            }
+        }
+        if !self.minify {
+            self.indent(indent);
+        }
         match &rule.data {
-            R::Comment(_) => {}
             R::AtCharset(encoding) => {
+                // The space must stay, and the quotes must be double.
                 self.print("@charset ");
                 self.quoted_with(encoding, Quote::Char('"'));
                 self.print(";");
             }
             R::AtImport { record, conditions } => {
-                self.print("@import ");
+                self.print(if self.minify { "@import" } else { "@import " });
                 let path = self.records[*record].path.clone();
                 self.quoted(&path);
                 if let Some(c) = conditions {
+                    let mut space = !self.minify;
                     for tokens in [&c.layers, &c.supports] {
                         if !tokens.is_empty() {
-                            self.print(" ");
+                            if space {
+                                self.print(" ");
+                            }
                             self.tokens(tokens, 0, false, 0);
+                            space = true;
                         }
                     }
                     if !c.queries.is_empty() {
-                        self.print(" ");
-                        self.list(&c.queries, |p, q| p.media_query(q, Around::Nothing));
+                        if space {
+                            self.print(" ");
+                        }
+                        for (i, q) in c.queries.iter().enumerate() {
+                            if i > 0 {
+                                self.comma();
+                            }
+                            self.media_query(q, 0);
+                        }
                     }
                 }
                 self.print(";");
@@ -153,40 +223,66 @@ impl Printer<'_> {
                 at_token,
                 name,
                 blocks,
+                close,
             } => {
                 self.print("@");
                 self.ident(at_token, Ident::Normal, true);
                 self.print(" ");
-                self.ident(name, Ident::Normal, false);
-                self.print(" {\n");
-                for block in blocks {
-                    self.indent(indent + 1);
-                    self.list(&block.selectors, |p, s| p.print(s));
+                self.add_mapping(name.loc);
+                self.ident(&name.name, Ident::Normal, false);
+                if !self.minify {
                     self.print(" ");
-                    self.block(&block.rules, indent + 1);
-                    self.print("\n");
                 }
-                self.indent(indent);
+                self.print(if self.minify { "{" } else { "{\n" });
+                for block in blocks {
+                    self.add_mapping(block.loc);
+                    if !self.minify {
+                        self.indent(indent + 1);
+                    }
+                    for (i, s) in block.selectors.iter().enumerate() {
+                        if i > 0 {
+                            self.comma();
+                        }
+                        self.print(s);
+                    }
+                    if !self.minify {
+                        self.print(" ");
+                    }
+                    self.block(&block.rules, indent + 1, block.close);
+                    if !self.minify {
+                        self.print("\n");
+                    }
+                }
+                if *close != 0 {
+                    self.add_mapping(*close);
+                }
+                if !self.minify {
+                    self.indent(indent);
+                }
                 self.print("}");
             }
             R::KnownAt {
                 at_token,
                 prelude,
                 rules,
+                close,
             } => {
                 self.print("@");
                 self.ident(at_token, Ident::Normal, !prelude.is_empty());
-                if rules.is_some() || !prelude.is_empty() {
+                if !self.minify && rules.is_some() || !prelude.is_empty() {
                     self.print(" ");
                 }
                 self.tokens(prelude, 0, false, 0);
                 match rules {
-                    None => self.print(";"),
+                    None => {
+                        self.print(";");
+                        self.in_conditions = false;
+                    }
                     Some(rules) => {
-                        if !prelude.is_empty() {
+                        if !self.minify && !prelude.is_empty() {
                             self.print(" ");
                         }
-                        self.block(rules, indent);
+                        self.block(rules, indent, *close);
                     }
                 }
             }
@@ -198,11 +294,11 @@ impl Printer<'_> {
                 self.print("@");
                 self.ident(at_token, Ident::Normal, !prelude.is_empty());
                 let block = block.as_deref().unwrap_or_default();
-                if !block.is_empty() || !prelude.is_empty() {
+                if !self.minify && !block.is_empty() || !prelude.is_empty() {
                     self.print(" ");
                 }
                 self.tokens(prelude, 0, false, 0);
-                if !block.is_empty() && !prelude.is_empty() {
+                if !self.minify && !block.is_empty() && !prelude.is_empty() {
                     self.print(" ");
                 }
                 if block.is_empty() {
@@ -211,87 +307,169 @@ impl Printer<'_> {
                     self.tokens(block, 0, false, 0);
                 }
             }
-            R::Selector { selectors, rules } => {
-                self.selectors(selectors, Some(indent));
-                self.print(" ");
-                self.block(rules, indent);
-            }
-            R::Qualified { prelude, rules } => {
-                if !self.tokens(prelude, 0, false, 0) {
+            R::Selector {
+                selectors,
+                rules,
+                close,
+            } => {
+                self.selectors(selectors, indent, true);
+                if !self.minify {
                     self.print(" ");
                 }
-                self.block(rules, indent);
+                self.block(rules, indent, *close);
+            }
+            R::Qualified {
+                prelude,
+                rules,
+                close,
+            } => {
+                let has_whitespace_after = self.tokens(prelude, 0, false, 0);
+                if !has_whitespace_after && !self.minify {
+                    self.print(" ");
+                }
+                self.block(rules, indent, *close);
             }
             R::Declaration(d) => {
                 self.ident(&d.key_text, Ident::Normal, false);
                 self.print(":");
                 let has_whitespace_after = self.tokens(&d.value, indent, true, 0);
                 if d.important {
-                    if !has_whitespace_after && !d.value.is_empty() {
+                    if !has_whitespace_after && !self.minify && !d.value.is_empty() {
                         self.print(" ");
                     }
                     self.print("!important");
                 }
-                self.print(";");
+                if !omit_trailing_semicolon {
+                    self.print(";");
+                }
             }
             R::BadDeclaration(tokens) => {
                 self.tokens(tokens, 0, false, 0);
-                self.print(";");
+                if !omit_trailing_semicolon {
+                    self.print(";");
+                }
             }
-            R::AtLayer { names, rules } => {
+            R::Comment(text) => self.indented_comment(indent, text),
+            R::AtLayer {
+                names,
+                rules,
+                close,
+            } => {
                 self.print("@layer");
                 for (i, name) in names.iter().enumerate() {
-                    self.print(if i == 0 { " " } else { ", " });
+                    if i == 0 {
+                        self.print(" ");
+                    } else {
+                        self.comma();
+                    }
                     self.print(&name.join("."));
                 }
                 match rules {
                     None => self.print(";"),
                     Some(rules) => {
-                        self.print(" ");
-                        self.block(rules, indent);
+                        if !self.minify {
+                            self.print(" ");
+                        }
+                        self.block(rules, indent, *close);
                     }
                 }
             }
-            R::AtMedia { queries, rules } => {
-                self.print("@media ");
-                self.list(queries, |p, q| p.media_query(q, Around::Nothing));
-                if !queries.is_empty() {
+            R::AtMedia {
+                queries,
+                rules,
+                close,
+            } => {
+                self.print("@media");
+                let mut flags = 0;
+                if self.minify {
+                    flags = AFTER_IDENTIFIER;
+                } else {
                     self.print(" ");
                 }
-                self.block(rules, indent);
-            }
-            R::AtScope { start, end, rules } => {
-                self.print("@scope");
-                for (word, limit) in [(" (", start), (" to (", end)] {
-                    if let Some(limit) = limit.as_ref().filter(|l| !l.is_empty()) {
-                        self.print(word);
-                        self.selectors(limit, None);
-                        self.print(")");
+                for (i, q) in queries.iter().enumerate() {
+                    if i > 0 {
+                        self.comma();
                     }
+                    self.media_query(q, flags);
+                    flags = 0;
                 }
-                self.print(" ");
-                self.block(rules, indent);
+                if !self.minify && !queries.is_empty() {
+                    self.print(" ");
+                }
+                self.block(rules, indent, *close);
+            }
+            R::AtScope {
+                start,
+                end,
+                rules,
+                close,
+            } => {
+                self.print("@scope");
+                if let Some(start) = start.as_ref().filter(|l| !l.is_empty()) {
+                    self.print(if self.minify { "(" } else { " (" });
+                    self.selectors(start, indent, false);
+                    self.print(")");
+                }
+                if let Some(end) = end.as_ref().filter(|l| !l.is_empty()) {
+                    self.print(if self.minify { "to (" } else { " to (" });
+                    self.selectors(end, indent, false);
+                    self.print(")");
+                }
+                if !self.minify {
+                    self.print(" ");
+                }
+                self.block(rules, indent, *close);
             }
         }
-        self.print("\n");
+        if !self.minify {
+            self.print("\n");
+        }
     }
 
-    fn block(&mut self, rules: &[Rule], indent: usize) {
-        self.print("{\n");
-        for rule in rules {
-            self.rule(rule, indent + 1);
+    fn indented_comment(&mut self, indent: usize, text: &str) {
+        // A comment must not have `</style`.
+        let text = escape_closing_tag(text, "/style");
+        let mut lines = text.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            self.print(line);
+            if lines.peek().is_some() {
+                self.print("\n");
+                if !self.minify {
+                    self.indent(indent);
+                }
+            }
         }
-        self.indent(indent);
+    }
+
+    fn block(&mut self, rules: &[Rule], indent: usize, close: usize) {
+        self.in_conditions = false;
+        self.print(if self.minify { "{" } else { "{\n" });
+        for (i, rule) in rules.iter().enumerate() {
+            let omit_trailing_semicolon = self.minify && i + 1 == rules.len();
+            self.rule(rule, indent + 1, omit_trailing_semicolon);
+        }
+        if close != 0 {
+            self.add_mapping(close);
+        }
+        if !self.minify {
+            self.indent(indent);
+        }
         self.print("}");
     }
 
-    fn media_query(&mut self, query: &MediaQuery, around: Around) {
-        let has_parentheses = around == Around::NeedsParentheses;
-        match query {
-            MediaQuery::Tokens(tokens) => {
+    fn media_query(&mut self, query: &MediaQuery, flags: u8) {
+        match &query.data {
+            MQ::Tokens(tokens) => {
+                if flags & AFTER_IDENTIFIER != 0 {
+                    self.print(" ");
+                }
                 self.tokens(tokens, 0, false, 0);
             }
-            MediaQuery::Type { op, name, and } => {
+            MQ::Type { op, name, and } => {
+                if flags & AFTER_IDENTIFIER != 0 {
+                    self.print(" ");
+                }
+                self.add_mapping(query.loc);
                 match op {
                     MediaOp::None => {}
                     MediaOp::Not => self.print("not "),
@@ -300,65 +478,72 @@ impl Printer<'_> {
                 self.ident(name, Ident::Normal, true);
                 if let Some(and) = and {
                     self.print(" and ");
-                    let is_or = matches!(**and, MediaQuery::Binary { is_or: true, .. });
-                    self.media_query(
-                        and,
-                        if is_or {
-                            Around::NeedsParentheses
-                        } else {
-                            Around::Nothing
-                        },
-                    );
+                    let is_or = matches!(and.data, MQ::Binary { is_or: true, .. });
+                    self.media_query(and, if is_or { NEEDS_PARENS } else { 0 });
                 }
             }
-            MediaQuery::Not(inner) => {
-                if has_parentheses {
+            MQ::Not(inner) => {
+                if flags & NEEDS_PARENS != 0 {
                     self.print("(");
+                } else if flags & AFTER_IDENTIFIER != 0 {
+                    self.print(" ");
                 }
+                self.add_mapping(query.loc);
                 self.print("not ");
-                self.media_query(inner, Around::NeedsParentheses);
-                if has_parentheses {
+                self.media_query(inner, NEEDS_PARENS);
+                if flags & NEEDS_PARENS != 0 {
                     self.print(")");
                 }
             }
-            MediaQuery::Binary { is_or, terms } => {
-                if has_parentheses {
+            MQ::Binary { is_or, terms } => {
+                if flags & NEEDS_PARENS != 0 {
                     self.print("(");
                 }
                 for (i, term) in terms.iter().enumerate() {
                     if i > 0 {
-                        self.print(if *is_or { " or " } else { " and " });
+                        if !self.minify {
+                            self.print(" ");
+                        }
+                        self.print(if *is_or { "or " } else { "and " });
                     }
-                    self.media_query(term, Around::NeedsParentheses);
+                    self.media_query(term, NEEDS_PARENS);
                 }
-                if has_parentheses {
+                if flags & NEEDS_PARENS != 0 {
                     self.print(")");
                 }
             }
-            MediaQuery::Plain { name, value } => {
+            MQ::Plain { name, value } => {
                 self.print("(");
+                self.add_mapping(query.loc);
                 self.ident(name, Ident::Normal, true);
                 if let Some(value) = value {
-                    self.print(": ");
+                    self.print(if self.minify { ":" } else { ": " });
                     self.tokens(value, 0, false, 0);
                 }
                 self.print(")");
             }
-            MediaQuery::Range {
+            MQ::Range {
                 before,
                 before_cmp,
                 name,
                 after_cmp,
                 after,
+                name_loc,
             } => {
+                let space = if self.minify { "" } else { " " };
                 self.print("(");
                 if *before_cmp != Cmp::None {
                     self.tokens(before, 0, false, 0);
-                    let _ = write!(self.out, " {} ", before_cmp.text());
+                    self.print(space);
+                    self.print(before_cmp.text());
+                    self.print(space);
                 }
+                self.add_mapping(*name_loc);
                 self.ident(name, Ident::Normal, true);
                 if *after_cmp != Cmp::None {
-                    let _ = write!(self.out, " {} ", after_cmp.text());
+                    self.print(space);
+                    self.print(after_cmp.text());
+                    self.print(space);
                     self.tokens(after, 0, false, 0);
                 }
                 self.print(")");
@@ -366,49 +551,61 @@ impl Printer<'_> {
         }
     }
 
-    /// Writes selectors in lines with an indentation, or in one.
-    fn selectors(&mut self, selectors: &[ComplexSelector], indent: Option<usize>) {
+    /// Writes selectors in lines with an indentation (`multi_line`), or in one.
+    fn selectors(&mut self, selectors: &[ComplexSelector], indent: usize, multi_line: bool) {
         for (i, complex) in selectors.iter().enumerate() {
             if i > 0 {
-                match indent {
-                    Some(indent) => {
-                        self.print(",\n");
-                        self.indent(indent);
-                    }
-                    None => self.print(", "),
+                if self.minify {
+                    self.print(",");
+                } else if multi_line {
+                    self.print(",\n");
+                    self.indent(indent);
+                } else {
+                    self.print(", ");
                 }
             }
             for (j, compound) in complex.0.iter().enumerate() {
-                self.compound_selector(compound, j == 0);
+                self.compound_selector(compound, j == 0, indent);
             }
         }
     }
 
-    fn compound_selector(&mut self, sel: &CompoundSelector, is_first: bool) {
-        if !is_first {
+    fn compound_selector(&mut self, sel: &CompoundSelector, is_first: bool, indent: usize) {
+        // A space is the combinator when there is none.
+        if !is_first && sel.combinator.is_none() {
             self.print(" ");
         }
         if let Some(c) = sel.combinator {
-            self.out.push(c);
-            self.print(" ");
+            if !is_first && !self.minify {
+                self.print(" ");
+            }
+            self.add_mapping(sel.combinator_loc);
+            self.push(c);
+            if !self.minify {
+                self.print(" ");
+            }
         }
         if let Some(name) = &sel.type_selector {
             self.namespaced_name(name, sel.subclasses.is_empty());
         }
-        for _ in &sel.nesting_locs {
+        for loc in &sel.nesting_locs {
+            self.add_mapping(*loc);
             self.print("&");
         }
         for (i, ss) in sel.subclasses.iter().enumerate() {
             // There is no white space between them.
             let whitespace = i + 1 == sel.subclasses.len();
+            self.add_mapping(ss.start);
             match &ss.data {
                 SS::Hash(name) => {
                     self.print("#");
-                    self.ident(name, Ident::Normal, whitespace);
+                    self.add_mapping(name.loc);
+                    self.ident(&name.name, Ident::Normal, whitespace);
                 }
                 SS::Class(name) => {
                     self.print(".");
-                    self.ident(name, Ident::Normal, whitespace);
+                    self.add_mapping(name.loc);
+                    self.ident(&name.name, Ident::Normal, whitespace);
                 }
                 SS::Attribute {
                     name,
@@ -430,7 +627,7 @@ impl Printer<'_> {
                     }
                     if let Some(c) = modifier {
                         self.print(" ");
-                        self.out.push(*c);
+                        self.push(*c);
                     }
                     self.print("]");
                 }
@@ -452,14 +649,21 @@ impl Printer<'_> {
                     selectors,
                     index,
                 } => {
-                    let _ = write!(self.out, ":{}(", kind.name());
+                    self.print(":");
+                    self.print(kind.name());
+                    self.print("(");
                     if !index.a.is_empty() || !index.b.is_empty() {
                         self.nth_index(index);
                         if !selectors.is_empty() {
-                            self.print(" of ");
+                            let first_has_type = selectors[0].0[0].type_selector.is_some();
+                            self.print(if self.minify && !first_has_type {
+                                " of"
+                            } else {
+                                " of "
+                            });
                         }
                     }
-                    self.selectors(selectors, None);
+                    self.selectors(selectors, indent, false);
                     self.print(")");
                 }
             }
@@ -486,6 +690,7 @@ impl Printer<'_> {
 
     fn namespaced_name(&mut self, name: &NamespacedName, whitespace: bool) {
         if let Some(prefix) = &name.prefix {
+            self.add_mapping(prefix.start);
             if prefix.kind == T::Ident {
                 self.ident(&prefix.text, Ident::Normal, false);
             } else {
@@ -493,6 +698,7 @@ impl Printer<'_> {
             }
             self.print("|");
         }
+        self.add_mapping(name.name.start);
         match name.name.kind {
             T::Ident => self.ident(&name.name.text, Ident::Normal, whitespace),
             T::DelimAmpersand => self.print("&"),
@@ -507,15 +713,15 @@ impl Printer<'_> {
     fn escaped(&mut self, c: char, escape: Escape, rest: &str, needs_whitespace_after: bool) {
         let is_hex = c.is_ascii_hexdigit();
         match escape {
-            Escape::None => self.out.push(c),
+            Escape::None => self.push(c),
             Escape::Backslash if !is_hex => {
-                self.out.push('\\');
-                self.out.push(c);
+                self.push('\\');
+                self.push(c);
             }
             _ => {
-                let start = self.out.len();
-                let _ = write!(self.out, "\\{:x}", c as u32);
-                if self.out.len() - start < 7 {
+                let hex = format!("\\{:x}", c as u32);
+                self.print(&hex);
+                if hex.len() < 7 {
                     // The next character must not be read as part of it.
                     let is_ambiguous = match rest.bytes().next() {
                         Some(b) => matches!(b, b' ' | b'\t') || b.is_ascii_hexdigit(),
@@ -531,7 +737,7 @@ impl Printer<'_> {
 
     fn quoted_with(&mut self, text: &str, quote: Quote) {
         if let Quote::Char(q) = quote {
-            self.out.push(q);
+            self.push(q);
         }
         for (i, c) in text.char_indices() {
             let escape = match c {
@@ -554,7 +760,7 @@ impl Printer<'_> {
             self.escaped(c, escape, &text[i + c.len_utf8()..], false);
         }
         if let Quote::Char(q) = quote {
-            self.out.push(q);
+            self.push(q);
         }
     }
 
@@ -605,10 +811,20 @@ impl Printer<'_> {
             .first()
             .is_some_and(|t| t.whitespace & WHITESPACE_BEFORE != 0);
         // A long list gets a line for each item.
-        if is_declaration {
-            let commas = tokens.iter().filter(|t| t.kind == T::Comma).count();
-            if commas >= 2 || tokens.iter().any(|t| function_comma_period(t) > 0) {
-                comma_period = 1;
+        if !self.minify && is_declaration {
+            let mut commas = 0;
+            for t in tokens {
+                if t.kind == T::Comma {
+                    commas += 1;
+                    if commas >= 2 {
+                        comma_period = 1;
+                        break;
+                    }
+                }
+                if t.kind == T::Function && function_comma_period(t) > 0 {
+                    comma_period = 1;
+                    break;
+                }
             }
         }
         let mut commas = 0;
@@ -633,6 +849,7 @@ impl Printer<'_> {
                     .get(i + 1)
                     .is_some_and(|t| t.whitespace & WHITESPACE_BEFORE != 0);
             let whitespace = has_whitespace_after;
+            self.add_mapping(t.loc);
             match t.kind {
                 T::Ident | T::Symbol => self.ident(&t.text, Ident::Normal, whitespace),
                 T::Function => {
@@ -670,7 +887,9 @@ impl Printer<'_> {
                     // The line end is what keeps it unterminated.
                     self.print(&t.text);
                     self.print("\n");
-                    self.indent(indent);
+                    if !self.minify {
+                        self.indent(indent);
+                    }
                     has_whitespace_after = false;
                 }
                 _ => self.print(&t.text),
@@ -685,8 +904,10 @@ impl Printer<'_> {
             };
             if period > 0 {
                 indent += 1;
-                self.print("\n");
-                self.indent(indent + 1);
+                if !self.minify {
+                    self.print("\n");
+                    self.indent(indent + 1);
+                }
             }
             self.tokens(children, indent, false, period);
             if period > 0 {

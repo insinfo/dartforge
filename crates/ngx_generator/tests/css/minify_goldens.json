@@ -1,0 +1,102 @@
+[
+ {
+  "name": "custom properties",
+  "input": ":root {\n  --brand: #FF0000;\n  --space:  4px  8px ;\n  --empty: ;\n  --json: { \"a\": [1, 2] };\n  --Mixed-Case: 0.50;\n}\na { color: var( --brand , #ff0000 ); margin: var(--space); }\n",
+  "expected": ":root{--brand: #FF0000;--space: 4px 8px ;--empty: ;--json: { \"a\": [1, 2] };--Mixed-Case: .5}a{color:var( --brand , #ff0000 );margin:var(--space)}\n"
+ },
+ {
+  "name": "calc and var",
+  "input": "a {\n  width: calc(100% - (2 * 10px));\n  height: calc( 1px + 2px );\n  left: calc(var(--x) * 2 + 0px);\n  top: calc(1px - -2px);\n  min-width: min(10px, 5vw, calc(2 * 3px));\n  padding: clamp(1rem, 2.5vw, 2rem);\n}\n",
+  "expected": "a{width:calc(100% - 20px);height:3px;left:calc(var(--x) * 2 + 0px);top:3px;min-width:min(10px,5vw,6px);padding:clamp(1rem,2.5vw,2rem)}\n"
+ },
+ {
+  "name": "supports and media",
+  "input": "@supports (display: grid) and (not (display: inline-grid)) {\n  a { display: grid }\n}\n@media screen and (min-width: 768px), print and (orientation: landscape) {\n  a { color: red }\n}\n@media (width >= 600px) and (width <= 900px) { b { color: blue } }\n@media not all and (monochrome) { c { color: green } }\n@media (min-width: 0) {}\n",
+  "expected": "@supports (display: grid) and (not (display: inline-grid)){a{display:grid}}@media screen and (min-width:768px),print and (orientation:landscape){a{color:red}}@media(width>=600px)and (width<=900px){b{color:#00f}}@media not all and (monochrome){c{color:green}}\n"
+ },
+ {
+  "name": "container and layer",
+  "input": "@layer base, components;\n@layer base {\n  html { color: black }\n}\n@layer components {\n  @layer buttons { .btn { padding: 0 } }\n}\n@container sidebar (min-width: 400px) {\n  .card { display: grid }\n}\n.sidebar { container: sidebar / inline-size; container-name: sidebar }\n@layer empty {}\n",
+  "expected": "@layer base,components;@layer base{html{color:#000}}@layer components.buttons{.btn{padding:0}}@container sidebar (min-width: 400px){.card{display:grid}}.sidebar{container:sidebar / inline-size;container-name:sidebar}@layer empty;\n"
+ },
+ {
+  "name": "nesting",
+  "input": ".parent {\n  color: blue;\n  & > .child { color: red }\n  &:hover { color: green }\n  .x & { color: black }\n  & { margin: 0 }\n  @media (min-width: 100px) { padding: 1px }\n}\n",
+  "expected": ".parent{color:#00f;>.child{color:red}&:hover{color:green}.x &{color:#000}@media(min-width:100px){padding:1px}margin:0}\n"
+ },
+ {
+  "name": "is and where",
+  "input": ":is(h1, h2, h1) :where(.a, .b) { margin: 0 }\n:is() { color: red }\n:where(.x):not(.y, .z) { color: blue }\nli:nth-child(2n+1 of .item) { color: red }\nli:nth-child(even), li:nth-of-type(0n+1), li:nth-last-child(1n+0) { color: blue }\n",
+  "expected": ":is(h1,h2) :where(.a,.b){margin:0}:where(.x):not(.y,.z){color:#00f}li:nth-child(odd of.item){color:red}li:nth-child(2n),li:nth-of-type(1),li:nth-last-child(n){color:#00f}\n"
+ },
+ {
+  "name": "unicode-range and font-face",
+  "input": "@font-face {\n  font-family: \"Open Sans\";\n  src: url(\"/fonts/OpenSans.woff2\") format(\"woff2\"), url('/fonts/OpenSans.woff') format('woff');\n  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC;\n  font-weight: bold;\n  font-display: swap;\n}\na { font-family: \"Helvetica Neue\", Arial, \"sans-serif\", sans-serif; font: italic bold 12px/30px Georgia, serif; }\n",
+  "expected": "@font-face{font-family:Open Sans;src:url(/fonts/OpenSans.woff2) format(\"woff2\"),url(/fonts/OpenSans.woff) format(\"woff\");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC;font-weight:700;font-display:swap}a{font-family:Helvetica Neue,Arial,\"sans-serif\",sans-serif;font:italic 700 12px/30px Georgia,serif}\n"
+ },
+ {
+  "name": "ie hacks",
+  "input": "a {\n  *zoom: 1;\n  _height: 1px;\n  color: red\\9;\n  filter: progid:DXImageTransform.Microsoft.gradient(startColorstr='#80000000', endColorstr='#80000000');\n  -ms-filter: \"progid:DXImageTransform.Microsoft.Alpha(Opacity=50)\";\n}\n* html .x { height: 1% }\n",
+  "expected": "a{*zoom: 1;_height:1px;color:red\\\t;filter:progid:DXImageTransform.Microsoft.gradient(startColorstr=\"#80000000\",endColorstr=\"#80000000\");-ms-filter:\"progid:DXImageTransform.Microsoft.Alpha(Opacity=50)\"}* html .x{height:1%}\n"
+ },
+ {
+  "name": "strings urls escapes",
+  "input": "a::before { content: \"\\201C\"; }\nb::after { content: 'it\\'s \"quoted\"'; }\nc { background: url( \"image.png\" ) no-repeat, url(data:image/png;base64,iVBORw0KGgo=), url('a b.png'); }\n.\\31 23 { color: red }\n.a\\:hover\\:b:hover { color: blue }\nd { content: \"\\e9 t\\00E9\" ; quotes: \"\\00ab\" \"\\00bb\"; }\ne { content: \"</style>\"; }\n",
+  "expected": "a:before{content:\"\\201c\"}b:after{content:'it\\'s \"quoted\"'}c{background:url(image.png) no-repeat,url(data:image/png;base64,iVBORw0KGgo=),url(a\\ b.png)}.\\31 23{color:red}.a\\:hover\\:b:hover{color:#00f}d{content:\"\\e9t\\e9\";quotes:\"\\ab\" \"\\bb\"}e{content:\"<\\/style>\"}\n"
+ },
+ {
+  "name": "colors",
+  "input": "a {\n  color: #FFFFFF;\n  background-color: rgba(255, 0, 0, 0.5);\n  border-color: rgb(0 128 255 / 50%);\n  outline-color: hsl(120deg 100% 50%);\n  caret-color: transparent;\n  fill: lab(50% 40 59.5);\n  stroke: oklch(70% 0.1 200);\n  text-decoration-color: #aabbccdd;\n  box-shadow: 0 0 0 1px rgba(0,0,0,.1), inset 0px 1px 2px #000000;\n}\n",
+  "expected": "a{color:#fff;background-color:#ff000080;border-color:#0080ff7f;outline-color:#0f0;caret-color:transparent;fill:#bf5700;stroke:#40b1b7;text-decoration-color:#abcd;box-shadow:0 0 0 1px #0000001a,inset 0 1px 2px #000}\n"
+ },
+ {
+  "name": "gradients",
+  "input": "a { background-image: linear-gradient(to bottom, #fff 0%, #000 100%); }\nb { background: linear-gradient(90deg, red 0%, red 50%, blue 50%, blue 100%), radial-gradient(circle at center, #ff0000, #0000ff); }\n",
+  "expected": "a{background-image:linear-gradient(to bottom,#fff,#000)}b{background:linear-gradient(90deg,red 0% 50%,#00f 50% 100%),radial-gradient(circle at center,red,#00f)}\n"
+ },
+ {
+  "name": "numbers and units",
+  "input": "a {\n  margin: 0px 0px 0px 0px;\n  padding: 10px 20px 10px 20px;\n  transition: opacity 300ms ease-in-out, transform .5s;\n  line-height: 1.50;\n  opacity: 0.80;\n  width: +.5em;\n  height: -0.0px;\n  z-index: 010;\n  transform: translate(0px, 0px) scale(1, 1) rotate(0deg);\n  font-weight: normal;\n}\n",
+  "expected": "a{margin:0;padding:10px 20px;transition:opacity .3s ease-in-out,transform .5s;line-height:1.5;opacity:.8;width:+.5em;height:-0px;z-index:010;transform:translate(0) scale(1) rotate(0);font-weight:400}\n"
+ },
+ {
+  "name": "keyframes",
+  "input": "@keyframes spin {\n  from { transform: rotate(0deg) }\n  to { transform: rotate(360deg) }\n}\n@keyframes fade { 0% { opacity: 0 } 50% {} 100% { opacity: 1 } }\n@-webkit-keyframes \"quoted\" { from { opacity: 0 } }\na { animation: spin 1s linear infinite; animation-name: fade }\n",
+  "expected": "@keyframes spin{0%{transform:rotate(0)}to{transform:rotate(360deg)}}@keyframes fade{0%{opacity:0}to{opacity:1}}@-webkit-keyframes quoted{0%{opacity:0}}a{animation:spin 1s linear infinite;animation-name:fade}\n"
+ },
+ {
+  "name": "merging and dedupe",
+  "input": "a { color: red }\nb { color: red }\nc::-moz-placeholder { color: red }\nd { color: blue }\nd { color: blue }\n.x { margin: 0; margin: 1px }\n.y { color: red; color: red !important }\n",
+  "expected": "a,b{color:red}c::-moz-placeholder{color:red}d{color:#00f}.x{margin:1px}.y{color:red;color:red!important}\n"
+ },
+ {
+  "name": "angular selectors",
+  "input": ":host { display: block }\n:host(.active) .item { color: red }\n:host-context(.dark) h1 { color: white }\n::ng-deep .mat-button { padding: 0 }\n:host ::ng-deep .x > .y { margin: 0 }\n[_ngcontent-%COMP%] { color: red }\n",
+  "expected": ":host{display:block}:host(.active) .item{color:red}:host-context(.dark) h1{color:#fff}::ng-deep .mat-button{padding:0}:host ::ng-deep .x>.y{margin:0}[_ngcontent-%COMP%]{color:red}\n"
+ },
+ {
+  "name": "comments",
+  "input": "/*! license: keep me */\n/* drop me */\na { /* inner */ color: red; }\n/** @license MIT */\n/*# sourceMappingURL=foo.css.map */\n",
+  "expected": "a{color:red}\n/*! license: keep me */\n/** @license MIT */\n"
+ },
+ {
+  "name": "charset and import",
+  "input": "@charset \"UTF-8\";\n@import url(\"https://fonts.googleapis.com/css?family=Roboto\");\n@import \"theme.css\" screen;\na { content: \"é\" }\n",
+  "expected": "@charset \"UTF-8\";@import\"https://fonts.googleapis.com/css?family=Roboto\";@import\"theme.css\"screen;a{content:\"\\e9\"}\n"
+ },
+ {
+  "name": "attribute selectors",
+  "input": "a[href^='http'], a[target=\"_blank\" i], [data-x=\"a b\"], [data-y='1'] { color: red }\ninput[type=checkbox]:checked + label::before { content: '' }\n",
+  "expected": "a[href^=http],a[target=_blank i],[data-x=\"a b\"],[data-y=\"1\"]{color:red}input[type=checkbox]:checked+label:before{content:\"\"}\n"
+ },
+ {
+  "name": "empty and important",
+  "input": "a {}\nb { color: red !important; margin: 0 !important }\n@media print { c {} }\n@page :first { margin: 1in }\n@font-face {}\n",
+  "expected": "b{color:red!important;margin:0!important}@page :first{margin:1in}\n"
+ },
+ {
+  "name": "whitespace in values",
+  "input": "a {\n  grid-template-areas: \"header header\"\n                       \"sidebar main\";\n  grid-template-columns: repeat( 2 , 1fr );\n  font-family: Times   New   Roman, serif;\n  margin: -1px -2px;\n  width: calc(100% - var(--a, 10px));\n}\n",
+  "expected": "a{grid-template-areas:\"header header\" \"sidebar main\";grid-template-columns:repeat(2,1fr);font-family:Times New Roman,serif;margin:-1px -2px;width:calc(100% - var(--a, 10px))}\n"
+ }
+]

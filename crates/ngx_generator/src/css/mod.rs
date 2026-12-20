@@ -3,33 +3,40 @@
 //! `lib/src/third_party/esbuild_css` in ngx_next). It bundles the style sheets that
 //! another one imports and writes what some browsers do not have in another way.
 //!
-//! Only what a build without `optimization` and `sourceMap` needs is here: no
-//! minification and no source maps. A project that asks for them is refused.
+//! It also minifies and writes the source mappings of what it writes, as
+//! `optimization` and `sourceMap` ask.
 
 mod ast;
 mod bundle;
+mod calc;
 mod color;
 mod color_spaces;
 mod color_tables;
 mod compat;
 mod decl_table;
 mod decls;
+mod equal;
 mod go_math;
 mod gradient;
 mod lexer;
+mod mangle;
 mod media;
 mod names;
 mod nesting;
 mod parser;
 mod printer;
 mod selectors;
+mod source_map;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use bundle::{
-    File, Files, Url, bundle, css_of_data_url, data_url_name, imports, lowered, rewrite_urls,
+    Bundle, BundleOptions, File, Files, Url, base64_decoded, base64_encoded, bundle,
+    css_of_data_url, data_url_name, imports, lowered, percent_decoded, rewrite_urls,
     shortest_data_url,
 };
 pub(crate) use compat::{Engine, Targets, Version, feature};
 pub(crate) use decl_table::KNOWN;
 pub(crate) use lexer::Message;
+pub(crate) use printer::LegalComments;
+pub(crate) use source_map::{InputSourceMap, source_map_json};
