@@ -1,9 +1,11 @@
 //! Code of component views.
 
+mod checks;
 pub(crate) mod defer_usage;
 mod expression;
 mod host;
 mod i18n;
+mod locations;
 mod members;
 pub(crate) mod sass;
 mod shadow_css;
@@ -13,16 +15,19 @@ pub mod writer;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use defer_usage::DeferUsage;
+use locations::{Location, Locations};
 
 use crate::diagnostics::Problem;
 use crate::emit::{CompilationScope, Compiler, resource_path};
-use crate::metadata::{DirectiveMeta, Encapsulation, Literal};
+use crate::expr::Position;
+use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::program::PackageResolver;
+use crate::source_names::SourceNames;
 use crate::template::ml::TemplateError;
 use crate::template::{self, Template};
 use writer::CodeWriter;
@@ -33,57 +38,57 @@ pub(crate) struct TemplateInfo {
     path: Option<String>,
     text: String,
     parsed: Result<Template, TemplateError>,
+    locations: OnceLock<Locations>,
 }
 
 impl TemplateInfo {
-    /// A problem at a byte offset of the template.
+    /// The source of the template, without the escapes of a literal.
+    fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Where a place of the template is in the file that holds it.
+    fn location(&self, m: &DirectiveMeta, at: Position) -> Location {
+        self.locations
+            .get_or_init(|| match &self.path {
+                Some(_) => Locations::new(&self.text, &self.text, None),
+                None => {
+                    let component = m.component.as_ref();
+                    let literal = component.and_then(|c| c.template.as_ref());
+                    Locations::new(&m.class.unit().source, &self.text, literal)
+                }
+            })
+            .of(&self.text, at)
+    }
+
+    /// The file that holds the template.
+    fn file<'p>(&'p self, m: &'p DirectiveMeta) -> &'p str {
+        self.path.as_deref().unwrap_or(&m.class.unit().path)
+    }
+
+    /// A problem at a place of the template.
     fn problem(
         &self,
         m: &DirectiveMeta,
-        offset: usize,
+        at: impl Into<Position>,
         message: String,
         unsupported: bool,
     ) -> Problem {
-        if let Some(path) = &self.path {
-            return Problem::at(path, &self.text, offset, message, unsupported);
-        }
-        let unit = m.class.unit();
-        let start = m
-            .component
-            .as_ref()
-            .and_then(|c| c.template.as_ref())
-            .map_or(0, |l| literal_content(&unit.source, l) + offset);
-        Problem::at(
-            &unit.path,
-            &unit.source,
-            start.min(unit.source.len()),
+        let location = self.location(m, at.into());
+        Problem {
             message,
+            path: self.file(m).to_string(),
+            line: location.line + 1,
+            column: location.column + 1,
             unsupported,
-        )
+            code: None,
+            is_warning: false,
+        }
     }
 
     fn error(&self, m: &DirectiveMeta, e: &TemplateError) -> Problem {
         self.problem(m, e.offset, e.message.clone(), e.unsupported)
     }
-}
-
-/// Where the content of a string literal starts.
-fn literal_content(source: &str, l: &Literal) -> usize {
-    let text = &source[l.offset..];
-    let raw = usize::from(text.starts_with(['r', 'R']));
-    let quotes = &text[raw..];
-    let Some(rest) = quotes
-        .strip_prefix("'''")
-        .or_else(|| quotes.strip_prefix("\"\"\""))
-    else {
-        return l.offset + raw + 1;
-    };
-    let line_end = if rest.starts_with("\r\n") {
-        2
-    } else {
-        usize::from(rest.starts_with('\n'))
-    };
-    l.offset + raw + 3 + line_end
 }
 
 thread_local! {
@@ -169,7 +174,12 @@ impl TemplateCache {
         };
         let preserve = component.is_some_and(|c| c.preserve_whitespaces);
         let parsed = template::parse(&text, preserve, m.is_compat);
-        let info = Arc::new(TemplateInfo { path, text, parsed });
+        let info = Arc::new(TemplateInfo {
+            path,
+            text,
+            parsed,
+            locations: OnceLock::new(),
+        });
         Ok(Arc::clone(lock().entry(key).or_insert(info)))
     }
 
@@ -231,12 +241,14 @@ pub(crate) fn analyze_defer_usage(
 }
 
 /// Writes the view classes of a component.
-pub fn compile_component(
+pub(crate) fn compile_component(
     c: &Compiler,
     m: &Arc<DirectiveMeta>,
     scope: &CompilationScope,
+    names: &RefCell<SourceNames>,
     out: &mut CodeWriter,
     problems: &mut Vec<Problem>,
+    warnings: &mut Vec<Problem>,
 ) -> CompiledTemplate {
     let mut compiled = CompiledTemplate {
         view_class: String::new(),
@@ -266,7 +278,8 @@ pub fn compile_component(
         .clone_from(&template.content_selectors);
     let applied = view::AppliedDirectives::default();
     (compiled.view_class, compiled.uses_web_types) =
-        view::Component::new(c, m, scope, &info, &applied, problems).compile(&template.nodes, out);
+        view::Component::new(c, m, scope, names, &info, &applied, (problems, warnings))
+            .compile(&template.nodes, out);
     compiled
 }
 

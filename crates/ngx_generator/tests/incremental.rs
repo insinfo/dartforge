@@ -202,6 +202,38 @@ fn files_come_and_go() {
 }
 
 #[test]
+fn every_update_has_the_warnings_of_now() {
+    let (_dir, root) = chain();
+    let other = root.join("lib/other.dart");
+    let (mut g, first) = open(&root);
+    assert!(first.warnings.is_empty(), "{:?}", first.warnings);
+    let warnings = |u: &Update| -> Vec<(usize, usize)> {
+        let problems = u.warnings.iter().flat_map(|w| &w.problems);
+        problems.map(|p| (p.line, p.column)).collect()
+    };
+
+    edit(&other, "template: 'a'", "template: '<i attr.x></i>'");
+    let update = g.update(std::slice::from_ref(&other)).unwrap();
+    assert_eq!(warnings(&update), [(2, 47)]);
+    assert!(update.warnings[0].source.ends_with("lib/other.dart"));
+
+    // A library that did not change keeps its warnings.
+    edit(&root.join("lib/leaf.css"), "red", "blue");
+    let update = g.update(&[PathBuf::from("lib/leaf.css")]).unwrap();
+    assert_eq!(names(&update.compiled), ["leaf.dart"]);
+    assert_eq!(warnings(&update), [(2, 47)]);
+
+    // Their places follow the source, also when the output does not change.
+    edit(&other, "@Component", "\n\n  @Component");
+    let update = g.update(std::slice::from_ref(&other)).unwrap();
+    assert_eq!(warnings(&update), [(4, 49)]);
+
+    edit(&other, "<i attr.x></i>", "a");
+    let update = g.update(&[other]).unwrap();
+    assert!(update.warnings.is_empty());
+}
+
+#[test]
 fn options_of_the_package_build_everything_again() {
     let (_dir, root) = chain();
     let (mut g, _) = open(&root);

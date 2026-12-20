@@ -67,6 +67,13 @@ pub struct Refusal {
     pub problems: Vec<Problem>,
 }
 
+/// What looks wrong in a library that is generated.
+#[derive(Clone, Debug)]
+pub struct Warnings {
+    pub source: PathBuf,
+    pub problems: Vec<Problem>,
+}
+
 /// The result of a build.
 #[derive(Debug, Default)]
 pub struct Update {
@@ -75,6 +82,9 @@ pub struct Update {
     /// Every library that is refused now, changed or not, by path. Its files on
     /// disk are not touched: they belong to the official compiler.
     pub refused: Vec<Refusal>,
+    /// The warnings of every library that has some now, changed or not, by
+    /// path.
+    pub warnings: Vec<Warnings>,
     /// The sources that were compiled, by path.
     pub compiled: Vec<PathBuf>,
 }
@@ -137,6 +147,7 @@ struct Output {
     uri: String,
     /// `None` when the library is refused.
     files: Option<Files>,
+    /// Why the library is refused, or the warnings of one that is not.
     problems: Vec<Problem>,
     /// The templates and style sheets that the output depends on, whether or
     /// not they exist.
@@ -159,6 +170,7 @@ fn normalized(root: &Path, path: &Path) -> PathBuf {
     {
         return parent.join(name);
     }
+    let path = paths::normal(path);
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {
@@ -280,7 +292,7 @@ impl Generator {
                 self.outputs.get(*s).is_none_or(|o| {
                     invalidation.recompile.contains(&o.uri)
                         // The problems have positions, which move in any change.
-                        || (o.files.is_none() && invalidation.stale.contains(&o.uri))
+                        || (!o.problems.is_empty() && invalidation.stale.contains(&o.uri))
                         || o.resources.iter().any(|r| changed.contains(r))
                 })
             })
@@ -356,12 +368,16 @@ impl Generator {
                 });
                 let (files, problems) = match outcome {
                     Outcome::Nothing => (Some(Files::default()), Vec::new()),
-                    Outcome::Generated { text, companion } => (
+                    Outcome::Generated {
+                        text,
+                        companion,
+                        warnings,
+                    } => (
                         Some(Files {
                             main: Some(text.into()),
                             companion: companion.map(Into::into),
                         }),
-                        Vec::new(),
+                        warnings,
                     ),
                     Outcome::Refused(problems) => (None, problems),
                 };
@@ -405,6 +421,15 @@ impl Generator {
             .iter()
             .filter(|(_, o)| o.files.is_none())
             .map(|(source, o)| Refusal {
+                source: source.clone(),
+                problems: o.problems.clone(),
+            })
+            .collect();
+        update.warnings = self
+            .outputs
+            .iter()
+            .filter(|(_, o)| o.files.is_some() && !o.problems.is_empty())
+            .map(|(source, o)| Warnings {
                 source: source.clone(),
                 problems: o.problems.clone(),
             })

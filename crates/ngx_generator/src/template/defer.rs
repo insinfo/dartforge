@@ -4,8 +4,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::ast::{DomTrigger, Triggers, Viewport};
+use super::ast::{DomTrigger, TriggerKind, Triggers, Viewport};
 use crate::expr::{Ast, Kind, MapKey, Token, parse_binding, tokenize};
+use crate::names::trim;
 
 static TIME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([0-9]+\.?[0-9]*)(ms|s)?$").expect("the time pattern is valid"));
@@ -40,20 +41,21 @@ fn define<T>(slot: &mut Option<T>, name: &str, value: T) -> Checked<()> {
     Ok(())
 }
 
-/// Adds a `when` trigger.
-pub(super) fn when(expression: &str, triggers: &mut Triggers) -> Checked<()> {
+/// Adds the `when` trigger of a parameter at `offset`.
+pub(super) fn when(expression: &str, offset: usize, triggers: &mut Triggers) -> Checked<()> {
     let start = expression
         .find("when")
         .and_then(|i| after_keyword(expression, i));
-    let ast = parse_binding(
-        start.ok_or("Could not find \"when\" keyword in expression")?,
-        false,
-    )?;
-    define(&mut triggers.when, "when", ast)
+    let text = start.ok_or("Could not find \"when\" keyword in expression")?;
+    let ast = parse_binding(text, offset + expression.len() - text.len(), false)?;
+    define(&mut triggers.when, "when", ast)?;
+    triggers.when_source = trim(text).to_string();
+    triggers.places.push((TriggerKind::When, offset));
+    Ok(())
 }
 
-/// Adds the triggers of an `on` parameter.
-pub(super) fn on(expression: &str, triggers: &mut Triggers) -> Checked<()> {
+/// Adds the triggers of an `on` parameter at `offset`.
+pub(super) fn on(expression: &str, offset: usize, triggers: &mut Triggers) -> Checked<()> {
     let text = expression
         .find("on")
         .and_then(|i| after_keyword(expression, i));
@@ -62,14 +64,18 @@ pub(super) fn on(expression: &str, triggers: &mut Triggers) -> Checked<()> {
     let hydrate = expression.starts_with("hydrate");
     let unexpected = |i: usize| Err(format!("Unexpected token \"{}\"", tokens[i].text));
     let last = tokens.len().wrapping_sub(1);
+    let start = offset + expression.len() - text.len();
     let mut i = 0;
     while i < tokens.len() {
         let name = &tokens[i];
         if name.kind != Kind::Identifier {
             return unexpected(i);
         }
+        // The first one starts at its keywords.
+        let at = if i == 0 { offset } else { start + name.start };
         if i == last || tokens[i + 1].is_char(",") {
-            trigger(&name.text, &[], hydrate, triggers)?;
+            let kind = trigger(&name.text, &[], hydrate, triggers)?;
+            triggers.places.push((kind, at));
             i += 2;
         } else if tokens[i + 1].is_char("(") {
             let close = closing(&tokens, i + 1)?;
@@ -77,7 +83,8 @@ pub(super) fn on(expression: &str, triggers: &mut Triggers) -> Checked<()> {
                 return unexpected(close + 1);
             }
             let parameters = split_parameters(text, &tokens[i + 2..close]);
-            trigger(&name.text, &parameters, hydrate, triggers)?;
+            let kind = trigger(&name.text, &parameters, hydrate, triggers)?;
+            triggers.places.push((kind, at));
             i = close + 2;
         } else {
             return unexpected(i + 1);
@@ -134,7 +141,12 @@ fn split_parameters<'a>(text: &'a str, tokens: &[Token]) -> Vec<&'a str> {
     out
 }
 
-fn trigger(name: &str, parameters: &[&str], hydrate: bool, triggers: &mut Triggers) -> Checked<()> {
+fn trigger(
+    name: &str,
+    parameters: &[&str],
+    hydrate: bool,
+    triggers: &mut Triggers,
+) -> Checked<TriggerKind> {
     let dom = || -> Checked<DomTrigger> {
         if hydrate && !parameters.is_empty() {
             return Err(format!(
@@ -162,23 +174,35 @@ fn trigger(name: &str, parameters: &[&str], hydrate: bool, triggers: &mut Trigge
                 &mut triggers.idle,
                 name,
                 parameters.first().map(|p| time(p)).transpose()?,
-            )
+            )?;
+            Ok(TriggerKind::Idle)
         }
         "timer" => {
             let [p] = parameters else {
                 return Err("\"timer\" trigger must have exactly one parameter".to_string());
             };
-            define(&mut triggers.timer, name, time(p)?)
+            define(&mut triggers.timer, name, time(p)?)?;
+            Ok(TriggerKind::Timer)
         }
         "immediate" => {
             if !parameters.is_empty() {
                 return Err("\"immediate\" trigger cannot have parameters".to_string());
             }
-            define(&mut triggers.immediate, name, ())
+            define(&mut triggers.immediate, name, ())?;
+            Ok(TriggerKind::Immediate)
         }
-        "hover" => define(&mut triggers.hover, name, dom()?),
-        "interaction" => define(&mut triggers.interaction, name, dom()?),
-        "viewport" => define(&mut triggers.viewport, name, viewport(parameters, hydrate)?),
+        "hover" => {
+            define(&mut triggers.hover, name, dom()?)?;
+            Ok(TriggerKind::Hover)
+        }
+        "interaction" => {
+            define(&mut triggers.interaction, name, dom()?)?;
+            Ok(TriggerKind::Interaction)
+        }
+        "viewport" => {
+            define(&mut triggers.viewport, name, viewport(parameters, hydrate)?)?;
+            Ok(TriggerKind::Viewport)
+        }
         _ => Err(format!("Unrecognized trigger type \"{name}\"")),
     }
 }
@@ -193,7 +217,7 @@ fn viewport(parameters: &[&str], hydrate: bool) -> Checked<Viewport> {
         None => {}
         Some(p) if !p.starts_with('{') => reference = Some((*p).to_string()),
         Some(p) => {
-            let Ast::Map(mut entries) = parse_binding(p, false)? else {
+            let Ast::Map(mut entries) = parse_binding(p, 0, false)? else {
                 let message =
                     "Options parameter of the \"viewport\" trigger must be an object literal";
                 return Err(message.to_string());
@@ -256,10 +280,13 @@ mod tests {
         let mut t = Triggers::default();
         on(
             "on timer(2s), hover(button), viewport({trigger: box, rootMargin: '1px'})",
+            10,
             &mut t,
         )
         .unwrap();
-        when("when ready()", &mut t).unwrap();
+        when("when ready()", 90, &mut t).unwrap();
+        let places: Vec<usize> = t.places.iter().map(|p| p.1).collect();
+        assert_eq!(places, [10, 24, 39, 90]);
         assert_eq!(t.timer, Some(2000));
         assert_eq!(t.hover.unwrap().reference.as_deref(), Some("button"));
         let v = t.viewport.unwrap();
@@ -269,7 +296,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_triggers() {
-        let parse = |s: &str| on(s, &mut Triggers::default());
+        let parse = |s: &str| on(s, 0, &mut Triggers::default());
         assert!(parse("on hover(a, b)").is_err());
         assert!(parse("on timer").is_err());
         assert!(parse("on idle, idle").is_err());

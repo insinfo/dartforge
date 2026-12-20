@@ -4,9 +4,11 @@
 //! `ngx build --no-cache` wrote the `.ngx.dart` files. docs/GERADOR-NGX.md names
 //! the version of ngx_next.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use dartforge_ngx_generator::diagnostics::Problem;
 use dartforge_ngx_generator::emit::{Compiler, Outcome};
 use dartforge_ngx_generator::program::discover_sources;
 use support::package;
@@ -54,6 +56,7 @@ fn output_is_identical_to_the_official_compiler() {
             Outcome::Generated {
                 text: actual,
                 companion,
+                ..
             } => {
                 for (i, (e, a)) in expected.lines().zip(actual.lines()).enumerate() {
                     assert_eq!(e, a, "{name}.ngx.dart, line {}", i + 1);
@@ -66,7 +69,7 @@ fn output_is_identical_to_the_official_compiler() {
         }
         checked += 1;
     }
-    assert!(checked >= 48, "only {checked} probes were found");
+    assert!(checked >= 55, "only {checked} probes were found");
 }
 
 #[test]
@@ -110,6 +113,7 @@ fn check_options_of_the_project_are_respected() {
     for right in [
         r#"{"strictUnclaimedEventNames": false, "extendedDiagnostics": null}"#,
         r#"{"enableTemplateSourceLocations": false}"#,
+        r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#,
         r#"{"extendedDiagnostics": {"defaultCategory": "suppress",
             "checks": {"unusedLetDeclaration": "warning"}}}"#,
     ] {
@@ -117,10 +121,6 @@ fn check_options_of_the_project_are_respected() {
         assert!(Compiler::open(&root).is_ok(), "{right}");
     }
     for (wrong, message) in [
-        (
-            r#"{"enableTemplateSourceLocations": true}"#,
-            "\"enableTemplateSourceLocations\" is not supported yet",
-        ),
         (
             r#"{"enableTemplateSourceLocations": "yes"}"#,
             "must be true or false",
@@ -132,8 +132,8 @@ fn check_options_of_the_project_are_respected() {
         (r#"{"extendedDiagnostics": []}"#, "must be an object"),
         (r#"{"extendedDiagnostics": {"a": 1}}"#, "unknown option"),
         (
-            r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#,
-            "is not supported yet",
+            r#"{"extendedDiagnostics": {"defaultCategory": "fatal"}}"#,
+            "must be warning, error or suppress",
         ),
         (
             r#"{"extendedDiagnostics": {"checks": {"unusedLetDeclaration": 1}}}"#,
@@ -165,6 +165,117 @@ fn check_options_of_the_project_are_respected() {
         problems[0].contains("is not emitted by any directive"),
         "{problems:?}"
     );
+}
+
+/// The problems as the official command prints them, from the root of the package.
+fn printed(root: &Path, problems: &[Problem]) -> Vec<String> {
+    let root = format!("{}/", root.to_str().unwrap().replace('\\', "/"));
+    problems
+        .iter()
+        .map(|p| p.to_string().replacen(&root, "", 1))
+        .collect()
+}
+
+/// `warnings.json` holds what the official command prints for the probes.
+#[test]
+fn warnings_are_those_of_the_official_compiler() {
+    let (_dir, root) = package();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings.json");
+    let expected: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+    assert!(expected.values().map(Vec::len).sum::<usize>() > 90);
+    // By the file with the problem: the one of a template may not be the library.
+    let by_file = |lines: Vec<String>| {
+        let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for line in lines {
+            let file = line.split(':').next().unwrap().to_string();
+            files.entry(file).or_default().push(line);
+        }
+        files
+    };
+    let sources = discover_sources(&root).unwrap();
+    let c = Compiler::open(&root).unwrap();
+    let mut found = Vec::new();
+    for source in &sources {
+        if let Outcome::Generated { warnings, .. } = compile(&c, source) {
+            found.extend(printed(&root, &warnings));
+        }
+    }
+    assert_eq!(expected, by_file(found));
+
+    // As errors they refuse the library.
+    let options = r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#;
+    fs::write(root.join("ngx.json"), options).unwrap();
+    let c = Compiler::open(&root).unwrap();
+    let mut found = Vec::new();
+    for source in &sources {
+        let name = source.file_stem().unwrap().to_str().unwrap();
+        match compile(&c, source) {
+            Outcome::Refused(problems) if !name.starts_with("refused_") => {
+                found.extend(printed(&root, &problems));
+            }
+            _ => {}
+        }
+    }
+    let expected = expected
+        .into_values()
+        .flatten()
+        .filter(|w| !w.contains(": warning NG8017: "))
+        .map(|w| w.replacen(": warning ", ": error ", 1));
+    assert_eq!(by_file(expected.collect()), by_file(found));
+
+    let options = r#"{"extendedDiagnostics": {"defaultCategory": "suppress"}}"#;
+    fs::write(root.join("ngx.json"), options).unwrap();
+    let c = Compiler::open(&root).unwrap();
+    for source in &sources {
+        if let Outcome::Generated { warnings, .. } = compile(&c, source) {
+            assert!(warnings.iter().all(|w| w.code == Some("NG8017")));
+        }
+    }
+}
+
+/// `source_locations.ngx.dart` is what the official compiler writes for the
+/// probe of that name with the option.
+#[test]
+fn elements_get_their_location_when_the_project_asks_for_it() {
+    let (_dir, root) = package();
+    let options = r#"{"enableTemplateSourceLocations": true}"#;
+    fs::write(root.join("ngx.json"), options).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/source_locations.ngx.dart");
+    let expected = fs::read_to_string(file).unwrap();
+    let c = Compiler::open(&root).unwrap();
+    match compile(&c, &root.join("lib/source_locations.dart")) {
+        Outcome::Generated { text, .. } => assert_eq!(expected, text),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_name_imported_from_two_libraries_is_refused() {
+    let (_dir, root) = package();
+    let declarations = "import 'package:ngx_next/core.dart';\n\
+        @Directive(selector: '[a]')\nclass Dir {}\nclass noErrorsSchema {}\n";
+    for name in ["one", "two"] {
+        fs::write(root.join(format!("lib/{name}.dart")), declarations).unwrap();
+    }
+    for (metadata, name) in [
+        ("imports: [Dir]", "Dir"),
+        ("schemas: [noErrorsSchema]", "noErrorsSchema"),
+    ] {
+        let library = format!(
+            "import 'package:ngx_next/core.dart' hide noErrorsSchema;\nimport 'one.dart';\n\
+             import 'two.dart';\n\
+             @Component(selector: 'a-cmp', template: '', {metadata})\nclass A {{}}\n"
+        );
+        fs::write(root.join("lib/ambiguous.dart"), library).unwrap();
+        let problems = refusal(&root, "ambiguous");
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains(&format!("'{name}' is imported from both "))),
+            "{metadata}: {problems:?}"
+        );
+    }
 }
 
 /// `rejected.json` holds templates and libraries that the official compiler

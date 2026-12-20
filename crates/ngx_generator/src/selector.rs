@@ -142,6 +142,107 @@ impl CssSelector {
     }
 }
 
+/// What a selector asks of a node, in the order in which the official compiler
+/// looks at it.
+#[derive(Clone, Copy, PartialEq)]
+enum Part<'a> {
+    Element(&'a str),
+    Class(&'a str),
+    Attribute(&'a str, &'a str),
+}
+
+impl CssSelector {
+    fn parts(&self) -> Vec<Part<'_>> {
+        let element = self.element.as_deref().filter(|e| !e.is_empty());
+        let classes = self.class_names.iter().map(|c| Part::Class(c));
+        let attributes = self.attrs.iter().map(|(n, v)| Part::Attribute(n, v));
+        element
+            .map(Part::Element)
+            .into_iter()
+            .chain(classes)
+            .chain(attributes)
+            .collect()
+    }
+}
+
+/// The lists of selectors that match a node, in the order in which the official
+/// compiler finds them. A list of one selector is found each time the node has
+/// what it asks for.
+pub fn matches_in_order(lists: &[&[CssSelector]], node: &CssSelector) -> Vec<usize> {
+    let selectors: Vec<(usize, &CssSelector)> = lists
+        .iter()
+        .enumerate()
+        .flat_map(|(i, list)| list.iter().map(move |s| (i, s)))
+        .collect();
+    let parts: Vec<(usize, Vec<Part<'_>>)> = selectors
+        .iter()
+        .enumerate()
+        .map(|(i, (_, s))| (i, s.parts()))
+        .collect();
+    let candidates: Vec<(usize, &[Part<'_>])> =
+        parts.iter().map(|(i, p)| (*i, p.as_slice())).collect();
+    let mut found = Vec::new();
+    visit(&candidates, node, &mut |i| {
+        let (list, selector) = selectors[i];
+        let is_once = lists[list].len() > 1;
+        if !(is_once && found.contains(&list))
+            && !selector
+                .not_selectors
+                .iter()
+                .any(|n| n.matches_positive(node))
+        {
+            found.push(list);
+        }
+    });
+    found
+}
+
+/// Calls `found` with each of `candidates` whose parts `node` has.
+fn visit(candidates: &[(usize, &[Part<'_>])], node: &CssSelector, found: &mut impl FnMut(usize)) {
+    let mut steps: Vec<(Vec<Part<'_>>, Vec<Part<'_>>)> = Vec::new();
+    if let Some(e) = node.element.as_deref() {
+        steps.push((
+            vec![Part::Element(e), Part::Element("*")],
+            vec![Part::Element(e)],
+        ));
+    }
+    for c in &node.class_names {
+        steps.push((vec![Part::Class(c)], vec![Part::Class(c)]));
+    }
+    for (name, value) in &node.attrs {
+        // The last attribute of a selector may have any value.
+        let any = Part::Attribute(name, "*");
+        let mut last = Vec::new();
+        let mut others = Vec::new();
+        if !value.is_empty() {
+            last.extend([Part::Attribute(name, ""), any]);
+            others.push(Part::Attribute(name, ""));
+        }
+        last.extend([Part::Attribute(name, value), any]);
+        others.push(Part::Attribute(name, value));
+        steps.push((last, others));
+    }
+    for (last, others) in steps {
+        for part in last {
+            for (i, parts) in candidates {
+                if **parts == [part] {
+                    found(*i);
+                }
+            }
+        }
+        for part in others {
+            let inner: Vec<(usize, &[Part<'_>])> = candidates
+                .iter()
+                .filter(|(_, p)| p.len() > 1 && p[0] == part)
+                .map(|(i, p)| (*i, &p[1..]))
+                .collect();
+            if !inner.is_empty() {
+                visit(&inner, node, found);
+            }
+        }
+    }
+}
+
 fn unescape_attribute(attr: &str) -> Result<String, String> {
     let mut out = String::new();
     let mut escaping = false;
@@ -172,7 +273,7 @@ pub fn split_ns_name(name: &str) -> (Option<&str>, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CssSelector, split_ns_name};
+    use super::{CssSelector, matches_in_order, split_ns_name};
 
     fn node(element: &str, attrs: &[(&str, &str)]) -> CssSelector {
         let mut s = CssSelector {
@@ -224,5 +325,27 @@ mod tests {
         assert!(!matches("input:not([type=text])", &n));
         assert!(matches(":not(span)", &n));
         assert!(!matches("[type=radio]", &n));
+    }
+
+    #[test]
+    fn finds_lists_in_the_order_of_the_official_matcher() {
+        let n = node("div", &[("class", "c"), ("a", "1")]);
+        let lists: Vec<Vec<CssSelector>> = [
+            "[a]",
+            "div",
+            ":not(b)",
+            ".c",
+            "div[a]",
+            "[a], div",
+            "[a]:not(.c)",
+            "b",
+        ]
+        .iter()
+        .map(|s| CssSelector::parse(s).expect("valid selector"))
+        .collect();
+        let lists: Vec<&[CssSelector]> = lists.iter().map(Vec::as_slice).collect();
+        // The element first, then the classes and the attributes. A list is found
+        // once.
+        assert_eq!(matches_in_order(&lists, &n), [1, 5, 2, 4, 3, 0]);
     }
 }

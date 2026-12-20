@@ -38,6 +38,9 @@ pub struct InputMeta {
     pub ty: Option<String>,
     /// The source of the `transform:` function.
     pub transform_source: Option<String>,
+    /// The file whose source `transform_source` is: that of the class that
+    /// declares the input, which may be a superclass of another library.
+    pub transform_unit: Option<Arc<Library>>,
     pub transform_input_type: Option<String>,
 }
 
@@ -177,6 +180,9 @@ pub enum Predicate {
 /// A view or content query.
 #[derive(Clone, Debug)]
 pub struct QueryMeta {
+    /// The file of the class that declares the query: the locator and the `read`
+    /// token are in its source.
+    pub unit: Arc<Library>,
     pub property_name: String,
     pub predicate: Predicate,
     pub first: bool,
@@ -200,6 +206,10 @@ pub enum CompatDependencyKind {
 #[derive(Clone, Debug)]
 pub struct DependencyMeta {
     pub token: String,
+    /// The file whose source the token is, when it is not that of the
+    /// constructor: the type of a `super.x` parameter is in the library of the
+    /// superclass.
+    pub unit: Option<Arc<Library>>,
     pub name: String,
     pub is_named: bool,
     pub optional: bool,
@@ -1270,11 +1280,24 @@ impl Extractor<'_> {
         class: &str,
         what: &str,
     ) {
+        self.check_exported_of(lib, lib, text, offset, class, what);
+    }
+
+    /// Reports in `lib` the private names in a piece of the source of `scope`.
+    fn check_exported_of(
+        &mut self,
+        lib: &Arc<Library>,
+        scope: &Arc<Library>,
+        text: &str,
+        offset: usize,
+        class: &str,
+        what: &str,
+    ) {
         if !text.contains('_') {
             return;
         }
         let tokens = tokenize(text);
-        let owner = lib.owner();
+        let owner = scope.owner();
         for i in 0..tokens.eof_index {
             if tokens.kinds[i] != Tk::Identifier {
                 continue;
@@ -1595,6 +1618,7 @@ impl Extractor<'_> {
                 ty: None,
                 transform_source: None,
                 transform_input_type: None,
+                transform_unit: None,
             });
         }
         for s in self.string_list(lib, named("outputs"), "outputs") {
@@ -1799,6 +1823,7 @@ impl Extractor<'_> {
                             required: callee.contains("required"),
                             ty: type_args.first().cloned(),
                             transform_source,
+                            transform_unit: None,
                             transform_input_type: type_args.get(1).cloned(),
                         });
                         continue;
@@ -1817,6 +1842,7 @@ impl Extractor<'_> {
                             required: callee == "model.required",
                             ty: type_args.first().cloned(),
                             transform_source: None,
+                            transform_unit: None,
                             transform_input_type: None,
                         });
                         continue;
@@ -1929,6 +1955,7 @@ impl Extractor<'_> {
             .get("read")
             .map(|r| self.exported(lib, r, class, "query read token"));
         Some(QueryMeta {
+            unit: Arc::clone(lib),
             property_name: f.name.clone(),
             predicate,
             first: !children,
@@ -1977,6 +2004,7 @@ impl Extractor<'_> {
                         required: pos.get(1).and_then(ConstExpr::as_bool).unwrap_or(false),
                         ty: ty.map(str::to_string),
                         transform_source,
+                        transform_unit: Some(Arc::clone(lib)),
                         transform_input_type: None,
                     });
                 }
@@ -2040,6 +2068,7 @@ impl Extractor<'_> {
                         .map(|r| self.exported(lib, r, &class_name, "query read token"));
                     let flag = |n: &str| a.named(n).and_then(ConstExpr::as_bool);
                     let query = QueryMeta {
+                        unit: Arc::clone(lib),
                         property_name: name.to_string(),
                         predicate,
                         first: !q.ends_with("Children"),
@@ -2132,7 +2161,7 @@ impl Extractor<'_> {
         p: &Parameter,
         index: usize,
         seen: &mut Vec<ClassRef>,
-    ) -> Option<String> {
+    ) -> Option<(String, Arc<Library>)> {
         let (prefix, name) = split_type_name(c.superclass.as_deref()?);
         let class = self
             .program
@@ -2153,13 +2182,13 @@ impl Extractor<'_> {
         } else {
             ctor.parameters.iter().filter(|q| !q.is_named).nth(index)?
         };
-        if target.ty.is_some() {
-            return target.ty.clone();
+        if let Some(ty) = &target.ty {
+            return Some((ty.clone(), class.unit));
         }
         if target.is_initializing_formal
             && let Some(f) = sc.fields.iter().find(|f| f.name == target.name)
         {
-            return f.ty.clone();
+            return Some((f.ty.clone()?, class.unit));
         }
         if target.is_super_formal {
             let index = super_index(&ctor.parameters, target);
@@ -2225,6 +2254,7 @@ impl Extractor<'_> {
         let mut skip_positional = false;
         for p in parameters {
             let mut token = p.ty.clone();
+            let mut unit = lib.clone();
             let mut inject_token = false;
             let mut optional = p.ty.as_deref().is_some_and(|t| t.ends_with('?'));
             let (mut is_self, mut skip_self, mut host, mut optional_annotation) =
@@ -2286,19 +2316,17 @@ impl Extractor<'_> {
                 && p.is_super_formal
                 && let Some(c) = c
             {
-                token = self.super_parameter_type(
-                    lib,
-                    c,
-                    p,
-                    super_index(parameters, p),
-                    &mut Vec::new(),
-                );
+                let index = super_index(parameters, p);
+                let found = self.super_parameter_type(lib, c, p, index, &mut Vec::new());
+                if let Some((ty, library)) = found {
+                    (token, unit) = (Some(ty), library);
+                }
             }
             if let Some(t) = &token
                 && !inject_token
                 && attr.is_none()
             {
-                self.check_exported(lib, &t.clone(), p.offset, owner, WHAT);
+                self.check_exported_of(lib, &unit, &t.clone(), p.offset, owner, WHAT);
             }
             if token.is_none() && attr.is_none() {
                 if p.default_value.is_some() || (p.is_named && !p.is_required) {
@@ -2320,14 +2348,14 @@ impl Extractor<'_> {
                 p.ty.as_deref().or(token.as_deref())
             };
             let declared = declared.filter(|_| attr.is_none());
-            let compat_kind = if self.is_compat_injector(lib, declared) {
+            let compat_kind = if self.is_compat_injector(&unit, declared) {
                 Some(CompatDependencyKind::Injector)
             } else if let Some(ty) = declared.filter(|_| compat && !inject_token) {
                 let (prefix, name) = split_type_name(ty);
-                if is_host_element_type(self.program, lib, ty) {
+                if is_host_element_type(self.program, &unit, ty) {
                     Some(CompatDependencyKind::HostElement)
                 } else if !service && name == "ComponentLoader" {
-                    let r = self.program.resolve(lib, name, prefix);
+                    let r = self.program.resolve(&unit, name, prefix);
                     self.resolved(lib, r)
                         .filter(|d| is_compat_library(&d.library.uri))
                         .map(|_| CompatDependencyKind::ComponentLoader)
@@ -2349,6 +2377,7 @@ impl Extractor<'_> {
             }
             deps.push(DependencyMeta {
                 token: token.unwrap_or_else(|| "String".to_string()),
+                unit: (!Arc::ptr_eq(&unit, lib)).then_some(unit),
                 name: p.name.clone(),
                 is_named: p.is_named,
                 optional,

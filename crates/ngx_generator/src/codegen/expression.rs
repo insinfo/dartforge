@@ -182,7 +182,7 @@ impl<'s, S: Scope> Translator<'s, S> {
     /// The expression as a Dart `bool`.
     pub fn condition(&mut self, a: &Ast) -> String {
         match a.unwrapped() {
-            Ast::Binary { op, operands } if op == "&&" || op == "||" => {
+            Ast::Binary { op, operands, .. } if op == "&&" || op == "||" => {
                 let left = self.condition(&operands.0);
                 let right = self.condition(&operands.1);
                 format!("({left} {op} {right})")
@@ -313,22 +313,36 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    fn compared(&mut self, p: &(Ast, Ast), is_operand: fn(&Ast) -> bool) -> Vec<String> {
+    fn compared(&mut self, left: &Ast, right: &Ast, is_operand: fn(&Ast) -> bool) -> Vec<String> {
         let mut out = Vec::new();
-        if is_operand(&p.1) {
-            self.path_and_receivers(&p.0, &mut out);
+        if is_operand(right) {
+            self.path_and_receivers(left, &mut out);
         }
-        if is_operand(&p.0) {
-            self.path_and_receivers(&p.1, &mut out);
+        if is_operand(left) {
+            self.path_and_receivers(right, &mut out);
         }
         out
+    }
+
+    /// The paths that are not null where `left` and `right` are equal: one of them
+    /// is a literal that is not null.
+    pub fn when_equal(&mut self, left: &Ast, right: &Ast) -> Vec<String> {
+        self.compared(left, right, is_value_literal)
+    }
+
+    /// The paths that are not null where `left` and `right` are different: one of
+    /// them is the null literal.
+    pub fn when_different(&mut self, left: &Ast, right: &Ast) -> Vec<String> {
+        self.compared(left, right, is_null_literal)
     }
 
     /// The paths that are not null when the expression is true.
     pub fn when_truthy(&mut self, a: &Ast) -> Vec<String> {
         match a.unwrapped() {
             Ast::Not(e) => self.when_falsy(e),
-            Ast::Binary { op, operands: p } => match op.as_str() {
+            Ast::Binary {
+                op, operands: p, ..
+            } => match op.as_str() {
                 "&&" => {
                     let left = self.when_truthy(&p.0);
                     union(left, self.when_truthy(&p.1))
@@ -337,8 +351,8 @@ impl<'s, S: Scope> Translator<'s, S> {
                     let left = self.when_truthy(&p.0);
                     intersection(left, &self.when_truthy(&p.1))
                 }
-                "!=" | "!==" => self.compared(p, is_null_literal),
-                "==" | "===" => self.compared(p, is_value_literal),
+                "!=" | "!==" => self.when_different(&p.0, &p.1),
+                "==" | "===" => self.when_equal(&p.0, &p.1),
                 _ => Vec::new(),
             },
             a => {
@@ -353,7 +367,9 @@ impl<'s, S: Scope> Translator<'s, S> {
     pub fn when_falsy(&mut self, a: &Ast) -> Vec<String> {
         match a.unwrapped() {
             Ast::Not(e) => self.when_truthy(e),
-            Ast::Binary { op, operands: p } => match op.as_str() {
+            Ast::Binary {
+                op, operands: p, ..
+            } => match op.as_str() {
                 "||" => {
                     let left = self.when_falsy(&p.0);
                     union(left, self.when_falsy(&p.1))
@@ -362,7 +378,7 @@ impl<'s, S: Scope> Translator<'s, S> {
                     let left = self.when_falsy(&p.0);
                     intersection(left, &self.when_falsy(&p.1))
                 }
-                "==" | "===" => self.compared(p, is_null_literal),
+                "==" | "===" => self.when_different(&p.0, &p.1),
                 _ => Vec::new(),
             },
             _ => Vec::new(),
@@ -496,7 +512,7 @@ impl<'s, S: Scope> Translator<'s, S> {
             Ast::Spread(e) => Code::from(format!("...{}", self.v(e).code)),
             Ast::Named(name, e) => Code::from(format!("{name}: {}", self.v(e).code)),
             Ast::Map(entries) => self.map(a, entries),
-            Ast::Binary { op, operands } => self.binary(op, operands),
+            Ast::Binary { op, operands, .. } => self.binary(op, operands),
             Ast::Unary {
                 op,
                 operand,

@@ -1,4 +1,4 @@
-//! Why a library is refused.
+//! Why a library is refused, and what looks wrong in one that is not.
 
 use crate::program::{Library, location_in};
 
@@ -14,6 +14,10 @@ pub struct Problem {
     /// Whether the message names a feature this crate does not support yet. The
     /// official compiler reports the other problems as errors.
     pub unsupported: bool,
+    /// The code of an extended diagnostic, as in `NG8113`.
+    pub code: Option<&'static str>,
+    /// Whether the library is generated all the same.
+    pub is_warning: bool,
 }
 
 impl Problem {
@@ -36,21 +40,21 @@ impl Problem {
             line,
             column,
             unsupported,
+            code: None,
+            is_warning: false,
         }
     }
 }
 
 impl std::fmt::Display for Problem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let kind = if self.unsupported {
-            "unsupported: "
-        } else {
-            ""
-        };
-        write!(
-            f,
-            "{}:{}:{}: {kind}{}",
-            self.path, self.line, self.column, self.message
-        )
+        write!(f, "{}:{}:{}: ", self.path, self.line, self.column)?;
+        if let Some(code) = self.code {
+            let kind = if self.is_warning { "warning" } else { "error" };
+            write!(f, "{kind} {code}: ")?;
+        } else if self.unsupported {
+            f.write_str("unsupported: ")?;
+        }
+        f.write_str(&self.message)
     }
 }

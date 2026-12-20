@@ -1,5 +1,6 @@
 //! Writes the `.ngx.dart` library of a Dart library.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -14,13 +15,14 @@ use crate::compat::ProviderScanner;
 use crate::component_id::compute_component_id;
 use crate::deferred::{DeferredSymbolTracker, ImportRef};
 use crate::diagnostics::Problem;
+use crate::extended_diagnostics::CheckOptions;
 use crate::host_directives::{HostDirectiveUse, Resolver};
 use crate::metadata::{
     ClassMeta, CompatDependencyKind, DependencyMeta, DirectiveMeta, InjectableMeta, InputMeta,
     LibraryMeta, OrderedMap, PipeMeta, check_initializers, extract, provided_class,
     provided_function,
 };
-use crate::names::{is_word, parse_type_parameters, trim};
+use crate::names::{parse_type_parameters, trim};
 use crate::paths;
 use crate::program::{
     ClassRef, Declaration, DeclarationKind, Invalidation, Library, PackageResolver, Program,
@@ -29,6 +31,7 @@ use crate::program::{
 use crate::scanner::{
     ConstExpr, Constructor, DirectiveKind, ExprKind, MethodKind, might_contain_angular_annotations,
 };
+use crate::source_names::SourceNames;
 use crate::template::ast::Defer;
 
 /// What happened to a library.
@@ -42,6 +45,9 @@ pub enum Outcome {
         text: String,
         /// The content of the `.template.dart` file of an AngularDart library.
         companion: Option<String>,
+        /// What looks wrong in the templates, in the order of the official
+        /// compiler.
+        warnings: Vec<Problem>,
     },
     /// The official compiler must handle this library.
     Refused(Vec<Problem>),
@@ -102,6 +108,11 @@ impl ScopeEntry {
         self.origin.deferred.as_ref().unwrap_or(&self.prefix)
     }
 
+    /// Where the entry of `imports` that names only this class is.
+    pub(crate) fn import_offset(&self) -> Option<usize> {
+        self.origin.import.as_ref().map(|i| i.offset)
+    }
+
     /// The definition constant.
     pub fn def_ref(&self) -> String {
         format!("{}{}NgDef", self.def_prefix(), self.meta.name())
@@ -141,6 +152,11 @@ pub struct PipeEntry {
 }
 
 impl PipeEntry {
+    /// Where the entry of `imports` that names only this class is.
+    pub(crate) fn import_offset(&self) -> Option<usize> {
+        self.origin.import.as_ref().map(|i| i.offset)
+    }
+
     /// The definition constant.
     pub fn def_ref(&self) -> String {
         format!(
@@ -178,93 +194,8 @@ pub struct Compiler {
     pub(crate) sass: bool,
     /// An option of `ngx.json` that changes the styles.
     pub(crate) style_option: Option<&'static str>,
-    /// Whether an event that looks like a misspelled output is an error.
-    pub(crate) strict_events: bool,
-}
-
-/// The extended diagnostics of the official compiler, as `ngx.json` names them.
-const EXTENDED_CHECKS: [&str; 19] = [
-    "controlFlowPreventingContentProjection",
-    "deferTriggerMisconfiguration",
-    "invalidBananaInBox",
-    "nullishCoalescingNotNullable",
-    "missingControlFlowDirective",
-    "textAttributeNotBinding",
-    "missingNgForOfLet",
-    "suffixNotSupported",
-    "optionalChainNotNullable",
-    "skipHydrationNotStatic",
-    "interpolatedSignalNotInvoked",
-    "uninvokedFunctionInEventBinding",
-    "unusedLetDeclaration",
-    "unusedStandaloneImports",
-    "unparenthesizedNullishCoalescing",
-    "uninvokedTrackFunction",
-    "missingStructuralDirective",
-    "uninvokedFunctionInTextInterpolation",
-    "numericCssPropertyRequiresUnit",
-];
-
-/// Reads the options of the template checks. The result is
-/// `strictUnclaimedEventNames`.
-///
-/// This generator does not have the extended diagnostics. As warnings they do
-/// not change what is accepted, but as errors they do, so that is refused.
-fn check_options(json: &serde_json::Value) -> Result<bool, String> {
-    use serde_json::Value;
-
-    let get = |json: &Value, key: &str| json.get(key).filter(|v| !v.is_null()).cloned();
-    let flag = |key: &str| match get(json, key) {
-        None => Ok(false),
-        Some(Value::Bool(on)) => Ok(on),
-        Some(_) => Err(format!("\"{key}\" must be true or false")),
-    };
-    let strict_events = flag("strictUnclaimedEventNames")?;
-    if flag("enableTemplateSourceLocations")? {
-        return Err("\"enableTemplateSourceLocations\" is not supported yet".to_string());
-    }
-    let Some(extended) = get(json, "extendedDiagnostics") else {
-        return Ok(strict_events);
-    };
-    let Value::Object(options) = &extended else {
-        return Err("\"extendedDiagnostics\" must be an object".to_string());
-    };
-    if let Some(key) = options
-        .keys()
-        .find(|k| !matches!(k.as_str(), "defaultCategory" | "checks"))
-    {
-        return Err(format!(
-            "unknown option \"extendedDiagnostics.{key}\" (expected defaultCategory, checks)"
-        ));
-    }
-    let category = |value: &Value, what: &str| match value.as_str() {
-        Some("warning" | "suppress") => Ok(()),
-        Some("error") => Err(format!(
-            "the value error of \"extendedDiagnostics.{what}\" is not supported yet"
-        )),
-        _ => Err(format!(
-            "\"extendedDiagnostics.{what}\" must be warning, error or suppress"
-        )),
-    };
-    if let Some(value) = get(&extended, "defaultCategory") {
-        category(&value, "defaultCategory")?;
-    }
-    match get(&extended, "checks") {
-        None => {}
-        Some(Value::Object(checks)) => {
-            for (name, value) in &checks {
-                if !EXTENDED_CHECKS.contains(&name.as_str()) {
-                    return Err(format!(
-                        "unknown check \"extendedDiagnostics.checks.{name}\" (expected {})",
-                        EXTENDED_CHECKS.join(", ")
-                    ));
-                }
-                category(value, &format!("checks.{name}"))?;
-            }
-        }
-        Some(_) => return Err("\"extendedDiagnostics.checks\" must be an object".to_string()),
-    }
-    Ok(strict_events)
+    /// The options of the checks of templates.
+    pub(crate) checks: CheckOptions,
 }
 
 /// The language of the inline styles, and the option that changes the styles.
@@ -306,7 +237,7 @@ impl Compiler {
             inline_language: Language::Css,
             sass: false,
             style_option: None,
-            strict_events: false,
+            checks: CheckOptions::default(),
         }
     }
 
@@ -322,8 +253,8 @@ impl Compiler {
                 .map_err(|e| ProgramError(format!("ngx.json: invalid JSON: {e}")))?;
             (c.inline_language, c.style_option) =
                 style_options(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
-            c.strict_events =
-                check_options(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
+            c.checks =
+                CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
         }
         Ok(c)
     }
@@ -407,15 +338,14 @@ impl Compiler {
             lib,
             meta: &meta,
             problems: meta.problems.iter().chain(&meta.fatal).cloned().collect(),
+            warnings: Vec::new(),
             generated_imports: Vec::new(),
             deferred_imports: Vec::new(),
             deferred_directives: Vec::new(),
             type_aliases: Vec::new(),
             uses_compat: false,
             uses_web_types: false,
-            scope_imports: Vec::new(),
-            dart_scopes: Vec::new(),
-            dart_scope_imports: Vec::new(),
+            names: RefCell::new(SourceNames::new(lib)),
         };
         e.check_supported();
         if !e.problems.is_empty() {
@@ -426,6 +356,7 @@ impl Compiler {
             Outcome::Generated {
                 text,
                 companion: e.companion(),
+                warnings: e.warnings,
             }
         } else {
             Outcome::Refused(e.problems)
@@ -438,6 +369,7 @@ struct Emitter<'a> {
     lib: &'a Arc<Library>,
     meta: &'a LibraryMeta,
     problems: Vec<Problem>,
+    warnings: Vec<Problem>,
     /// URIs of generated libraries and their prefixes.
     generated_imports: Vec<(String, String)>,
     /// URIs of the generated libraries that `@defer` blocks load and their prefixes.
@@ -448,26 +380,17 @@ struct Emitter<'a> {
     uses_compat: bool,
     /// Whether the views name classes of `package:web`.
     uses_web_types: bool,
-    /// URIs of the libraries that the factories of providers name and their prefixes.
-    scope_imports: Vec<(String, String)>,
-    /// The scopes whose names only a Dart library can declare and their prefixes.
-    dart_scopes: Vec<(String, String)>,
-    dart_scope_imports: Vec<String>,
+    /// The names of other libraries that the generated code copies.
+    names: RefCell<SourceNames>,
 }
 
-const RESERVED_WORDS: [&str; 13] = [
-    "as", "const", "dynamic", "false", "Function", "is", "Never", "new", "null", "super", "this",
-    "true", "void",
-];
-
-/// The end of the identifier at `start`.
-fn identifier_end(text: &str, start: usize) -> usize {
-    let rest = &text.as_bytes()[start..];
-    start + rest.iter().take_while(|c| is_word(**c)).count()
-}
-
-fn starts_identifier(c: u8) -> bool {
-    is_word(c) && !c.is_ascii_digit()
+/// The URI with which `lib` imports `declaring`.
+pub(crate) fn import_uri(lib: &Library, declaring: &Library) -> String {
+    if declaring.uri.starts_with("package:") {
+        paths::escaped(&declaring.uri).into_owned()
+    } else {
+        relative_path(&lib.path, &declaring.path)
+    }
 }
 
 fn generated_uri(uri: &str) -> String {
@@ -519,18 +442,9 @@ impl Emitter<'_> {
         }
     }
 
-    /// The URI that imports `declaring`.
-    fn import_uri(&self, declaring: &Library) -> String {
-        if declaring.uri.starts_with("package:") {
-            declaring.uri.clone()
-        } else {
-            relative_path(&self.lib.path, &declaring.path)
-        }
-    }
-
     /// The URI that imports the generated library of `declaring`.
     fn generated_uri(&self, declaring: &Library) -> String {
-        generated_uri(&self.import_uri(declaring))
+        generated_uri(&import_uri(self.lib, declaring))
     }
 
     fn deferred_prefix(&mut self, declaring: &Library) -> String {
@@ -760,17 +674,9 @@ impl Emitter<'_> {
         if self.uses_web_types {
             out.line("import 'package:web/web.dart' as ngxw;");
         }
-        for (uri, prefix) in &self.scope_imports {
-            out.line(format!("import '{uri}' as {prefix};"));
+        for directive in self.names.borrow().directives() {
+            out.line(directive);
         }
-        if self
-            .dart_scope_imports
-            .iter()
-            .any(|i| i.starts_with("import 'dart:core'"))
-        {
-            out.line("import 'dart:core';");
-        }
-        self.dart_scope_imports.iter().for_each(|i| out.line(i));
         out.line(format!("export '{file}';"));
         out.blank();
         out.raw(body);
@@ -885,9 +791,10 @@ impl Emitter<'_> {
             self.uses_compat = true;
             return code;
         }
-        let token = match unit {
-            Some(u) => self.in_scope_of(u, &d.token),
-            None => d.token.clone(),
+        let token = match (&d.unit, unit) {
+            (Some(u), _) => self.source_text(u, &d.token),
+            (None, Some(u)) => self.in_scope_of(u, &d.token),
+            (None, None) => d.token.clone(),
         };
         let inject = format!("ngx.inject({token}{options})");
         if d.token_value {
@@ -897,130 +804,14 @@ impl Emitter<'_> {
         inject
     }
 
-    /// Rewrites the names in a piece of the source of `unit` so that they mean
-    /// the same in the generated library.
-    fn in_scope_of(&mut self, unit: &Arc<Library>, text: &str) -> String {
-        let owner = unit.owner();
-        if owner.uri == self.lib.uri {
-            return text.to_string();
-        }
-        let b = text.as_bytes();
-        let mut out = String::new();
-        // The last byte written that is not white space.
-        let mut previous = 0u8;
-        let mut i = 0;
-        while i < b.len() {
-            let c = b[i];
-            if matches!(c, b'\'' | b'"') {
-                let mut j = i + 1;
-                while j < b.len() && b[j] != c {
-                    j += 1 + usize::from(b[j] == b'\\');
-                }
-                let j = (j + 1).min(b.len());
-                out.push_str(&text[i..j]);
-                (previous, i) = (c, j);
-                continue;
-            }
-            if !starts_identifier(c) || previous == b'.' || i > 0 && is_word(b[i - 1]) {
-                let end = (i + 1..=b.len())
-                    .find(|n| text.is_char_boundary(*n))
-                    .unwrap_or(b.len());
-                out.push_str(&text[i..end]);
-                if !matches!(c, b' ' | b'\n' | b'\t' | b'\r') {
-                    previous = c;
-                }
-                i = end;
-                continue;
-            }
-            let mut j = identifier_end(text, i);
-            let mut name = &text[i..j];
-            let mut prefix = None;
-            if b.get(j) == Some(&b'.')
-                && b.get(j + 1).is_some_and(|c| starts_identifier(*c))
-                && owner
-                    .info
-                    .directives
-                    .iter()
-                    .any(|d| d.kind == DirectiveKind::Import && d.prefix.as_deref() == Some(name))
-            {
-                let end = identifier_end(text, j + 1);
-                prefix = Some(name);
-                name = &text[j + 1..end];
-                j = end;
-            }
-            let is_label = prefix.is_none()
-                && matches!(previous, b'(' | b',')
-                && text[j..].trim_start_matches(' ').starts_with(':');
-            let scoped = if is_label {
-                None
-            } else {
-                self.scoped_name(&owner, name, prefix)
-            };
-            out.push_str(scoped.as_deref().unwrap_or(&text[i..j]));
-            (previous, i) = (b'a', j);
-        }
-        out
+    fn in_scope_of(&self, unit: &Arc<Library>, text: &str) -> String {
+        let mut names = self.names.borrow_mut();
+        names.in_scope_of(&self.c.program, unit, text, false)
     }
 
-    /// The name that reaches `name` of the scope of `owner`. `None` for a word
-    /// of the language.
-    fn scoped_name(
-        &mut self,
-        owner: &Arc<Library>,
-        name: &str,
-        prefix: Option<&str>,
-    ) -> Option<String> {
-        if prefix.is_none() && RESERVED_WORDS.contains(&name) {
-            return None;
-        }
-        if let Ok(Some(decl)) = self.c.program.resolve(owner, name, prefix) {
-            let declaring = decl.library.owner();
-            if declaring.uri == self.lib.uri {
-                return Some(name.to_string());
-            }
-            let uri = self.import_uri(&declaring);
-            let p = match self.scope_imports.iter().find(|(u, _)| *u == uri) {
-                Some((_, p)) => p.clone(),
-                None => {
-                    let p = format!("_ngxs{}", self.scope_imports.len());
-                    self.scope_imports.push((uri, p.clone()));
-                    p
-                }
-            };
-            return Some(format!("{p}.{name}"));
-        }
-        let key = format!("{}|{}", owner.uri, prefix.unwrap_or(""));
-        if let Some((_, p)) = self.dart_scopes.iter().find(|(k, _)| *k == key) {
-            return Some(format!("{p}.{name}"));
-        }
-        let p = format!("_ngxd{}", self.dart_scopes.len());
-        if prefix.is_none() {
-            self.dart_scope_imports
-                .push(format!("import 'dart:core' as {p};"));
-        }
-        for d in &owner.info.directives {
-            if d.kind != DirectiveKind::Import
-                || d.prefix.as_deref() != prefix
-                || !d.uri.starts_with("dart:")
-            {
-                continue;
-            }
-            let names = |keyword: &str, l: &[String]| {
-                if l.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {keyword} {}", l.join(", "))
-                }
-            };
-            self.dart_scope_imports.push(format!(
-                "import '{}' as {p}{}{};",
-                d.uri,
-                names("show", &d.show),
-                names("hide", &d.hide)
-            ));
-        }
-        self.dart_scopes.push((key, p.clone()));
-        Some(format!("{p}.{name}"))
+    fn source_text(&self, unit: &Arc<Library>, text: &str) -> String {
+        let mut names = self.names.borrow_mut();
+        names.source_text(&self.c.program, unit, text)
     }
 
     fn check_public_target(&mut self, unit: &Library, name: &str, offset: usize) -> bool {
@@ -1170,9 +961,12 @@ impl Emitter<'_> {
                 .program
                 .packages
                 .package_relative_path(&unit.uri)
-                .unwrap_or_else(|| unit.file_name().to_string())
+                .map_or_else(
+                    || unit.file_name().to_string(),
+                    |path| paths::escaped(&path).into_owned(),
+                )
         } else {
-            unit.uri.clone()
+            paths::escaped(&unit.uri).into_owned()
         }
     }
 
@@ -1270,7 +1064,15 @@ impl Emitter<'_> {
                     .push(Problem::error(m.class.unit(), m.class.info().offset, e));
                 String::new()
             });
-            let template = codegen::compile_component(self.c, m, scope, w, &mut self.problems);
+            let template = codegen::compile_component(
+                self.c,
+                m,
+                scope,
+                &self.names,
+                w,
+                &mut self.problems,
+                &mut self.warnings,
+            );
             self.uses_web_types |= template.uses_web_types;
             compiled = Some(template);
         }
@@ -1367,7 +1169,7 @@ impl Emitter<'_> {
         ));
         w.dedent();
         w.line(");");
-        set_input(m, w);
+        self.set_input(m, w);
         self.debug_info(m, w);
         if let Some(s) = &m.providers_source {
             self.providers(m, "providers", s, m.providers_expr.as_ref(), w);
@@ -1434,6 +1236,80 @@ impl Emitter<'_> {
             }
         }
         out
+    }
+
+    fn set_input(&self, m: &DirectiveMeta, w: &mut CodeWriter) {
+        let (name, ty) = (m.name(), m.class.type_name());
+        let mut reader = |kind: &str, cases: &[String]| {
+            w.line(format!(
+                "Object? _{name}$read{kind}({ty} instance, String name) => switch (name) {{ {}, _ => null }};",
+                cases.join(", ")
+            ));
+        };
+        if !m.outputs.is_empty() {
+            let cases: Vec<String> = m
+                .outputs
+                .iter()
+                .map(|o| {
+                    let binding = quoted(&o.binding_property_name);
+                    format!("{binding} => instance.{}", o.class_property_name)
+                })
+                .collect();
+            reader("Output", &cases);
+        }
+        if m.inputs.is_empty() {
+            return;
+        }
+        let readable: Vec<String> = m
+            .inputs
+            .iter()
+            .filter(|i| m.is_component() && m.is_readable(i))
+            .map(|i| {
+                format!(
+                    "{} => instance.{}{}",
+                    quoted(&i.binding_property_name),
+                    i.class_property_name,
+                    if i.is_signal() { "()" } else { "" }
+                )
+            })
+            .collect();
+        if !readable.is_empty() {
+            reader("Input", &readable);
+        }
+        for i in m.inputs.iter().filter(|i| !i.is_signal()) {
+            let (Some(source), Some(unit)) = (&i.transform_source, &i.transform_unit) else {
+                continue;
+            };
+            let source = self.source_text(unit, source);
+            let constant = i.transform_constant();
+            w.line(format!("const {name}{constant} = {source};"));
+            w.line(format!(
+                "Object? _{name}$transform${}(Object? value) => {name}{constant}(ngx.typedValue(value));",
+                i.class_property_name
+            ));
+        }
+        w.open(format!(
+            "void _{name}$setInput({ty} instance, String name, Object? value)"
+        ));
+        w.open("switch (name)");
+        for i in &m.inputs {
+            w.line(format!("case {}:", quoted(&i.binding_property_name)));
+            w.indent();
+            if i.is_signal() {
+                w.line(format!(
+                    "instance.{}.applyValue(ngx.typedValue(value));",
+                    i.class_property_name
+                ));
+            } else {
+                w.line(format!(
+                    "instance.{} = ngx.typedValue(value);",
+                    i.class_property_name
+                ));
+            }
+            w.dedent();
+        }
+        w.close();
+        w.close();
     }
 
     fn type_ctor(&mut self, m: &DirectiveMeta, view_class: Option<&str>, w: &mut CodeWriter) {
@@ -1875,79 +1751,6 @@ fn io_maps(m: &DirectiveMeta, w: &mut CodeWriter) {
             .collect();
         w.line(format!("outputs: {{{}}},", pairs.join(", ")));
     }
-}
-
-fn set_input(m: &DirectiveMeta, w: &mut CodeWriter) {
-    let (name, ty) = (m.name(), m.class.type_name());
-    let mut reader = |kind: &str, cases: &[String]| {
-        w.line(format!(
-            "Object? _{name}$read{kind}({ty} instance, String name) => switch (name) {{ {}, _ => null }};",
-            cases.join(", ")
-        ));
-    };
-    if !m.outputs.is_empty() {
-        let cases: Vec<String> = m
-            .outputs
-            .iter()
-            .map(|o| {
-                let binding = quoted(&o.binding_property_name);
-                format!("{binding} => instance.{}", o.class_property_name)
-            })
-            .collect();
-        reader("Output", &cases);
-    }
-    if m.inputs.is_empty() {
-        return;
-    }
-    let readable: Vec<String> = m
-        .inputs
-        .iter()
-        .filter(|i| m.is_component() && m.is_readable(i))
-        .map(|i| {
-            format!(
-                "{} => instance.{}{}",
-                quoted(&i.binding_property_name),
-                i.class_property_name,
-                if i.is_signal() { "()" } else { "" }
-            )
-        })
-        .collect();
-    if !readable.is_empty() {
-        reader("Input", &readable);
-    }
-    for i in m.inputs.iter().filter(|i| !i.is_signal()) {
-        let Some(source) = &i.transform_source else {
-            continue;
-        };
-        let constant = i.transform_constant();
-        w.line(format!("const {name}{constant} = {source};"));
-        w.line(format!(
-            "Object? _{name}$transform${}(Object? value) => {name}{constant}(ngx.typedValue(value));",
-            i.class_property_name
-        ));
-    }
-    w.open(format!(
-        "void _{name}$setInput({ty} instance, String name, Object? value)"
-    ));
-    w.open("switch (name)");
-    for i in &m.inputs {
-        w.line(format!("case {}:", quoted(&i.binding_property_name)));
-        w.indent();
-        if i.is_signal() {
-            w.line(format!(
-                "instance.{}.applyValue(ngx.typedValue(value));",
-                i.class_property_name
-            ));
-        } else {
-            w.line(format!(
-                "instance.{} = ngx.typedValue(value);",
-                i.class_property_name
-            ));
-        }
-        w.dedent();
-    }
-    w.close();
-    w.close();
 }
 
 /// The path of a resource named by a component, resolved against its file.

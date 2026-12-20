@@ -18,6 +18,7 @@ the files on disk, which `ngx build` must have written before.
 
   --all          also list the identical libraries
   --summary      only print the totals
+  --warnings     also list the warnings of the generated libraries
   --sass         compile Sass, which is not proven equal to the official one
   --filter TEXT  only check sources whose path contains TEXT
   --time N       also measure the generator: best of N runs, without comparing
@@ -32,6 +33,7 @@ enum Verdict {
 struct Options {
     all: bool,
     summary: bool,
+    warnings: bool,
     sass: bool,
     filter: Option<String>,
     runs: usize,
@@ -43,6 +45,7 @@ fn options() -> Option<Options> {
     let mut o = Options {
         all: false,
         summary: false,
+        warnings: false,
         sass: false,
         filter: None,
         runs: 0,
@@ -54,6 +57,7 @@ fn options() -> Option<Options> {
         match a.as_str() {
             "--all" => o.all = true,
             "--summary" => o.summary = true,
+            "--warnings" => o.warnings = true,
             "--sass" => o.sass = true,
             "--filter" => o.filter = Some(args.next()?),
             "--time" => o.runs = args.next()?.parse().ok()?,
@@ -97,11 +101,7 @@ fn uri(path: &Path) -> String {
     file_uri(path)
 }
 
-fn verdict(c: &Compiler, source: &Path) -> Option<Verdict> {
-    let outcome = match c.program.load(&uri(source)) {
-        Some(lib) => c.compile(&lib),
-        None => Outcome::Nothing,
-    };
+fn verdict(outcome: Outcome, source: &Path) -> Option<Verdict> {
     let expected = std::fs::read_to_string(source.with_extension("ngx.dart")).ok();
     Some(match (outcome, expected) {
         (Outcome::Nothing, None) => return None,
@@ -157,7 +157,14 @@ fn compare(
         {
             continue;
         }
-        match verdict(&c, &s) {
+        let outcome = match c.program.load(&uri(&s)) {
+            Some(lib) => c.compile(&lib),
+            None => Outcome::Nothing,
+        };
+        if let (Outcome::Generated { warnings, .. }, true) = (&outcome, o.warnings) {
+            warnings.iter().for_each(|w| println!("  {w}"));
+        }
+        match verdict(outcome, &s) {
             None => {}
             Some(Verdict::Identical) => {
                 totals[0] += 1;
@@ -208,7 +215,10 @@ fn generate(root: &Path, o: &Options) -> Result<(Duration, usize), String> {
                     let Some(lib) = c.program.load(&uri(source)) else {
                         continue;
                     };
-                    if let Outcome::Generated { text, companion } = c.compile(&Arc::clone(&lib)) {
+                    if let Outcome::Generated {
+                        text, companion, ..
+                    } = c.compile(&Arc::clone(&lib))
+                    {
                         let len = text.len() + companion.map_or(0, |c| c.len());
                         bytes.fetch_add(len, Ordering::Relaxed);
                     }

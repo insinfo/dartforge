@@ -12,12 +12,13 @@ use super::ast::{
 use super::defer;
 use super::i18n::{Message, Meta};
 use super::ml::{
-    self, Attribute, Block, Parameter, Parsed, TemplateError, merge_ns_and_name, replace_ngsp,
+    self, Attribute, Block, Parameter, Parsed, TRIVIA, TemplateError, TextKind, TextSource, mapped,
+    merge_ns_and_name, replace_ngsp, unit_map,
 };
 use super::schema::{SecurityContext, mapped_property, possible_security_contexts};
 use crate::expr::{
-    Ast, TemplateBinding, parse_action, parse_binding, parse_interpolation, parse_simple_binding,
-    parse_template_bindings,
+    Ast, Position, TemplateBinding, parse_action, parse_binding, parse_interpolation,
+    parse_simple_binding, parse_template_bindings,
 };
 use crate::names::trim;
 use crate::selector::split_ns_name;
@@ -46,7 +47,8 @@ const LOOP_VARIABLES: [&str; 6] = ["$index", "$first", "$last", "$even", "$odd",
 struct Property {
     name: String,
     value: PropertyValue,
-    offset: usize,
+    offset: Position,
+    key: Position,
 }
 
 enum PropertyValue {
@@ -136,7 +138,7 @@ pub(crate) fn host_property(
         } else {
             expression
         };
-        let ast = parse_binding(expression, named)?;
+        let ast = parse_binding(expression, 0, named)?;
         return Ok((
             Target {
                 name: n.to_string(),
@@ -158,17 +160,19 @@ pub(crate) fn host_property(
     Ok((property_target(name, false), ast))
 }
 
-/// Parses `name` and `handler` of an event binding.
+/// Parses `name` and `handler` of an event binding. `at` is where the handler is
+/// in the template.
 pub(crate) fn parse_event(
     name: &str,
     handler: &str,
+    at: usize,
     two_way: bool,
     named: bool,
 ) -> Result<BoundEvent, String> {
     if name.is_empty() {
         return Err("Event name is missing in binding".to_string());
     }
-    let ast = parse_action(handler, named)?;
+    let ast = parse_action(handler, at, named)?;
     if matches!(ast, Ast::Empty) {
         return Err("Empty expressions are not allowed".to_string());
     }
@@ -179,6 +183,7 @@ pub(crate) fn parse_event(
         handler: ast,
         target,
         offset: 0,
+        end: 0,
     };
     if let Some(name) = name.strip_prefix('@') {
         let Some((name, phase)) = name.split_once('.') else {
@@ -294,21 +299,46 @@ fn preparse(e: &ml::Element) -> PreparsedElement {
     }
 }
 
-struct Transformer<'a> {
-    source: &'a str,
-    out: super::Template,
-    in_message: bool,
+/// The text of a template and how its expressions are read.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    text: &'a str,
     /// Whether calls accept named arguments.
     named: bool,
+}
+
+impl Source<'_> {
+    /// Parses `value`, a text that `source` describes and that starts at `start`.
+    fn interpolation(
+        self,
+        value: &str,
+        start: usize,
+        source: &TextSource,
+        collapsed: bool,
+    ) -> Result<Option<Ast>, String> {
+        if !value.contains("{{") {
+            return Ok(None);
+        }
+        let map = unit_map(self.text, source, collapsed).map_err(|e| e.message)?;
+        parse_interpolation(value, start, |n| mapped(&map, n), self.named)
+    }
+}
+
+struct Transformer<'a> {
+    source: Source<'a>,
+    out: super::Template,
+    in_message: bool,
 }
 
 /// Transforms the nodes of a template. `named` allows named arguments.
 pub(super) fn transform(source: &str, nodes: &[ml::Node], named: bool) -> Parsed<super::Template> {
     let mut t = Transformer {
-        source,
+        source: Source {
+            text: source,
+            named,
+        },
         out: super::Template::default(),
         in_message: false,
-        named,
     };
     let mut result = t.siblings(nodes)?;
     number_slots(&mut result, &mut 0, &mut t.out.content_selectors);
@@ -370,7 +400,7 @@ fn number_slots(nodes: &mut [Node], next: &mut usize, selectors: &mut Vec<String
     visit(nodes, next, &finished, selectors);
 }
 
-impl Transformer<'_> {
+impl<'a> Transformer<'a> {
     fn unsupported(&mut self, offset: usize, feature: &str) {
         self.out
             .unsupported
@@ -390,23 +420,39 @@ impl Transformer<'_> {
                 ml::Node::Text {
                     value,
                     offset,
+                    source,
+                    collapsed,
                     i18n,
-                    ..
                 } => {
                     let names = if let Some(Meta::Text(names)) = i18n {
                         names.clone()
                     } else {
                         Vec::new()
                     };
-                    out.push(self.text(value, *offset, names)?);
+                    let error = |m| TemplateError::new(*offset, m);
+                    let start = if source.kind == TextKind::Raw {
+                        *offset
+                    } else {
+                        source.start
+                    };
+                    let value = replace_ngsp(value);
+                    let ast = self
+                        .source
+                        .interpolation(&value, start, source, *collapsed)
+                        .map_err(error)?;
+                    out.push(match ast {
+                        Some(ast) => Node::BoundText(ast, names),
+                        None => Node::Text(value.into_owned()),
+                    });
                 }
                 ml::Node::Expansion(x) => out.extend(self.icu(x)?),
                 ml::Node::Let {
                     name,
                     value,
                     offset,
+                    value_offset,
                 } => {
-                    let value = parse_binding(value, self.named)
+                    let value = parse_binding(value, *value_offset, self.source.named)
                         .map_err(|m| TemplateError::new(*offset, m))?;
                     if matches!(value, Ast::Empty) {
                         return Err(TemplateError::new(
@@ -455,11 +501,18 @@ impl Transformer<'_> {
         let (mut variables, mut placeholders) = (Vec::new(), Vec::new());
         for (name, text, offset) in &message.placeholders {
             if name.starts_with("VAR_") {
-                let ast =
-                    parse_binding(text, self.named).map_err(|m| TemplateError::new(*offset, m))?;
+                let ast = parse_binding(text, *offset, self.source.named)
+                    .map_err(|m| TemplateError::new(*offset, m))?;
                 variables.push((trim(name).to_string(), ast));
             } else {
-                placeholders.push((name.clone(), self.text(text, *offset, Vec::new())?));
+                let text = replace_ngsp(text);
+                let ast = parse_interpolation(&text, *offset, |n| n, self.source.named)
+                    .map_err(|m| TemplateError::new(*offset, m))?;
+                let node = match ast {
+                    Some(ast) => Node::BoundText(ast, Vec::new()),
+                    None => Node::Text(text.into_owned()),
+                };
+                placeholders.push((name.clone(), node));
             }
         }
         Ok(Some(Node::Icu(Box::new(Icu {
@@ -467,16 +520,6 @@ impl Transformer<'_> {
             variables,
             placeholders,
         }))))
-    }
-
-    fn text(&self, value: &str, offset: usize, names: Vec<String>) -> Parsed<Node> {
-        let value = replace_ngsp(value);
-        let ast =
-            parse_interpolation(&value, self.named).map_err(|m| TemplateError::new(offset, m))?;
-        Ok(match ast {
-            Some(ast) => Node::BoundText(ast, names),
-            None => Node::Text(value.into_owned()),
-        })
     }
 
     fn block(&mut self, b: &Block, connected: &[&Block]) -> Parsed<Node> {
@@ -528,8 +571,8 @@ impl Transformer<'_> {
                 _ => &mut triggers,
             };
             let parsed = match part(2) {
-                Some("when") => defer::when(e, target),
-                Some("on") => defer::on(e, target),
+                Some("when") => defer::when(e, p.offset, target),
+                Some("on") => defer::on(e, p.offset, target),
                 _ if HYDRATE_NEVER.is_match(e) => {
                     let again = std::mem::replace(&mut hydrate.never, true);
                     if again {
@@ -616,6 +659,7 @@ impl Transformer<'_> {
         Ok(Node::Boundary {
             children: self.siblings(&b.children)?,
             errors,
+            offset: b.offset,
             i18n: b.i18n.clone(),
         })
     }
@@ -661,8 +705,9 @@ impl Transformer<'_> {
                     return Err(error("@error block can only have one \"when\" expression"));
                 }
                 // The official compiler drops what follows a line end.
+                let at = p.offset + p.expression.find(&m[1]).unwrap_or(0);
                 expression = Some(
-                    parse_binding(&m[1], self.named)
+                    parse_binding(&m[1], at, self.source.named)
                         .map_err(|m| TemplateError::new(p.offset, m))?,
                 );
             } else {
@@ -698,6 +743,7 @@ impl Transformer<'_> {
                     expression: None,
                     alias: None,
                     children,
+                    offset: b.offset,
                     i18n: b.i18n.clone(),
                 });
             } else {
@@ -741,6 +787,7 @@ impl Transformer<'_> {
             expression: Some(expression),
             alias,
             children,
+            offset: b.offset,
             i18n: b.i18n.clone(),
         })
     }
@@ -810,7 +857,7 @@ impl Transformer<'_> {
                 "@for loop must have a \"track\" expression",
             ));
         };
-        let (mut empty, mut empty_i18n) = (None, None);
+        let (mut empty, mut empty_i18n, mut empty_offset) = (None, None, 0);
         for e in connected {
             if empty.is_some() {
                 return Err(TemplateError::new(
@@ -826,6 +873,7 @@ impl Transformer<'_> {
             }
             empty = Some(self.siblings(&e.children)?);
             empty_i18n.clone_from(&e.i18n);
+            empty_offset = e.offset;
         }
         let children = self.siblings(&b.children)?;
         let i18n = b.i18n.clone();
@@ -835,7 +883,9 @@ impl Transformer<'_> {
             track,
             context,
             children,
+            offset: b.offset,
             empty,
+            empty_offset,
             i18n,
             empty_i18n,
         })))
@@ -911,6 +961,7 @@ impl Transformer<'_> {
                 groups.push(SwitchGroup {
                     cases: std::mem::take(&mut cases),
                     children,
+                    offset: c.offset,
                     i18n: c.i18n.clone(),
                 });
             }
@@ -988,7 +1039,7 @@ impl Transformer<'_> {
                     && let Some(b) = inputs.iter().find(|b| b.kind == BindingKind::Attribute)
                 {
                     let message = "Attribute bindings are not supported on ng-container. Use property bindings instead.";
-                    return Err(TemplateError::new(b.offset, message));
+                    return Err(TemplateError::new(b.offset.base, message));
                 }
                 Node::Element(Element {
                     name: e.name.clone(),
@@ -1061,7 +1112,9 @@ impl Transformer<'_> {
                     }));
                 }
                 ml::Node::Block(b) => {
-                    out.push(Node::Text(self.source[b.offset..b.start_end].to_string()));
+                    out.push(Node::Text(
+                        self.source.text[b.offset..b.start_end].to_string(),
+                    ));
                     out.append(&mut self.non_bindable(&b.children));
                     out.push(Node::Text(if b.no_body { "" } else { "}" }.to_string()));
                 }
@@ -1070,10 +1123,15 @@ impl Transformer<'_> {
         out
     }
 
-    fn attributes(&mut self, attrs: &[Attribute], is_template: bool) -> Parsed<Attributes> {
+    fn attributes(&self, attrs: &[Attribute], is_template: bool) -> Parsed<Attributes<'a>> {
         let mut out = Attributes {
-            named: self.named,
-            ..Attributes::default()
+            source: self.source,
+            attributes: Vec::new(),
+            properties: Vec::new(),
+            events: Vec::new(),
+            references: Vec::new(),
+            variables: Vec::new(),
+            template: None,
         };
         for a in attrs {
             let error = |m: String| TemplateError::new(a.offset, m);
@@ -1089,7 +1147,14 @@ impl Transformer<'_> {
                 ));
             }
             let (mut properties, mut variables) = (Vec::new(), Vec::new());
-            for b in parse_template_bindings(key, &a.value, self.named).map_err(error)? {
+            let start = if a.source.kind == TextKind::Raw {
+                a.offset + a.name.len()
+            } else {
+                a.source.start
+            };
+            for b in
+                parse_template_bindings(key, &a.value, start, self.source.named).map_err(error)?
+            {
                 match b {
                     TemplateBinding::Variable { key, value } => {
                         variables.push(Variable {
@@ -1097,11 +1162,15 @@ impl Transformer<'_> {
                             value: value.unwrap_or_else(|| "$implicit".to_string()),
                         });
                     }
-                    TemplateBinding::Expression { key, value } => properties.push(Property {
-                        name: key,
-                        value: value.map_or(PropertyValue::Literal, PropertyValue::Default),
-                        offset: a.offset,
-                    }),
+                    TemplateBinding::Expression { key, value, at } => {
+                        let at = at.unwrap_or_else(|| (a.offset + 1).into());
+                        properties.push(Property {
+                            name: key,
+                            value: value.map_or(PropertyValue::Literal, PropertyValue::Default),
+                            offset: at,
+                            key: at,
+                        });
+                    }
                 }
             }
             out.template = Some((properties, variables));
@@ -1114,24 +1183,22 @@ fn text_attribute(a: &Attribute) -> TextAttribute {
     TextAttribute {
         name: a.name.clone(),
         value: a.value.clone(),
-        offset: a.offset,
+        offset: a.offset.into(),
         i18n: a.i18n.clone(),
     }
 }
 
-#[derive(Default)]
-struct Attributes {
+struct Attributes<'a> {
+    source: Source<'a>,
     attributes: Vec<TextAttribute>,
     properties: Vec<Property>,
     events: Vec<BoundEvent>,
     references: Vec<Reference>,
     variables: Vec<Variable>,
     template: Option<(Vec<Property>, Vec<Variable>)>,
-    /// Whether calls accept named arguments.
-    named: bool,
 }
 
-impl Attributes {
+impl Attributes<'_> {
     /// Reads an attribute; returns whether it is a binding.
     fn attribute(&mut self, a: &Attribute, is_template: bool) -> Parsed<bool> {
         let error = |m: String| TemplateError::new(a.offset, m);
@@ -1142,7 +1209,7 @@ impl Attributes {
                 .filter(|n| !n.is_empty())
         };
         if let Some(n) = name.strip_prefix("bind-") {
-            self.property(n, a, false)?;
+            self.property(n, a, 5, false)?;
         } else if let Some(n) = name.strip_prefix("let-") {
             if !is_template {
                 return Err(error(
@@ -1173,7 +1240,7 @@ impl Attributes {
         } else if let Some(n) = name.strip_prefix("on-") {
             self.event(n, a, false)?;
         } else if let Some(n) = name.strip_prefix("bindon-") {
-            self.property(n, a, true)?;
+            self.property(n, a, 7, true)?;
             self.event(&format!("{n}Change"), a, true)?;
         } else if let Some(n) = name.strip_prefix('@') {
             if !a.value.is_empty() || n.is_empty() {
@@ -1187,10 +1254,10 @@ impl Attributes {
             let Some(n) = wrapped("[(", ")]") else {
                 return self.interpolated(a);
             };
-            self.property(n, a, true)?;
+            self.property(n, a, 2, true)?;
             self.event(&format!("{n}Change"), a, true)?;
         } else if let Some(n) = wrapped("[", "]") {
-            self.property(n, a, false)?;
+            self.property(n, a, 1, false)?;
         } else if let Some(n) = wrapped("(", ")") {
             self.event(n, a, false)?;
         } else {
@@ -1200,7 +1267,9 @@ impl Attributes {
     }
 
     fn interpolated(&mut self, a: &Attribute) -> Parsed<bool> {
-        let Some(ast) = parse_interpolation(&a.value, self.named)
+        let Some(ast) = self
+            .source
+            .interpolation(&a.value, a.value_offset(), &a.source, false)
             .map_err(|m| TemplateError::new(a.offset, m))?
         else {
             return Ok(false);
@@ -1208,7 +1277,8 @@ impl Attributes {
         self.properties.push(Property {
             name: a.name.clone(),
             value: PropertyValue::Default(ast),
-            offset: a.offset,
+            offset: a.offset.into(),
+            key: a.offset.into(),
         });
         Ok(true)
     }
@@ -1222,18 +1292,20 @@ impl Attributes {
         } else {
             expression
         };
-        let ast =
-            parse_binding(expression, self.named).map_err(|m| TemplateError::new(a.offset, m))?;
+        let ast = parse_binding(expression, a.value_offset(), self.source.named)
+            .map_err(|m| TemplateError::new(a.offset, m))?;
         let value = PropertyValue::LegacyAnimation(ast);
         self.properties.push(Property {
             name: name.to_string(),
             value,
-            offset: a.offset,
+            offset: a.offset.into(),
+            key: a.offset.into(),
         });
         Ok(())
     }
 
-    fn property(&mut self, name: &str, a: &Attribute, two_way: bool) -> Parsed<()> {
+    /// Reads the binding of `name`, which is `prefix` bytes after the start.
+    fn property(&mut self, name: &str, a: &Attribute, prefix: usize, two_way: bool) -> Parsed<()> {
         if name.is_empty() {
             return Err(TemplateError::new(
                 a.offset,
@@ -1246,8 +1318,8 @@ impl Attributes {
         {
             return self.animation(n, a, &a.value);
         }
-        let ast =
-            parse_binding(&a.value, self.named).map_err(|m| TemplateError::new(a.offset, m))?;
+        let ast = parse_binding(&a.value, a.value_offset(), self.source.named)
+            .map_err(|m| TemplateError::new(a.offset, m))?;
         let value = if name.starts_with("animate.") {
             PropertyValue::Animation(ast)
         } else if two_way {
@@ -1258,16 +1330,21 @@ impl Attributes {
         self.properties.push(Property {
             name: name.to_string(),
             value,
-            offset: a.offset,
+            offset: a.offset.into(),
+            key: (a.offset + prefix).into(),
         });
         Ok(())
     }
 
     fn event(&mut self, name: &str, a: &Attribute, two_way: bool) -> Parsed<()> {
-        let e = parse_event(name, &a.value, two_way, self.named)
+        // Unlike a binding, a handler starts after the white space.
+        let value = &self.source.text[a.source.start..a.source.end];
+        let at = a.value_offset() + value.len() - value.trim_start_matches(TRIVIA).len();
+        let e = parse_event(name, &a.value, at, two_way, self.source.named)
             .map_err(|m| TemplateError::new(a.offset, m))?;
         self.events.push(BoundEvent {
             offset: a.offset,
+            end: a.end,
             ..e
         });
         Ok(())
@@ -1289,7 +1366,7 @@ fn bindings(
     };
     let (mut bound, mut fixed) = (Vec::new(), Vec::new());
     for p in properties {
-        let offset = p.offset;
+        let (offset, key) = (p.offset, p.key);
         let i18n = message(&p.name);
         let (value, two_way) = match p.value {
             PropertyValue::Literal => {
@@ -1311,6 +1388,7 @@ fn bindings(
                     value,
                     unit: None,
                     offset,
+                    key,
                     i18n,
                 });
                 continue;
@@ -1329,7 +1407,7 @@ fn bindings(
         {
             let message =
                 format!("Binding to event attribute '{name}' is disallowed for security reasons");
-            return Err(TemplateError::new(offset, message));
+            return Err(TemplateError::new(offset.base, message));
         }
         let t = property_target(&p.name, two_way);
         let security = match t.kind {
@@ -1351,6 +1429,7 @@ fn bindings(
             value,
             unit: t.unit,
             offset,
+            key,
             i18n,
         });
     }
@@ -1359,7 +1438,8 @@ fn bindings(
 
 fn parameter(p: &Parameter, text: &str) -> Parsed<Ast> {
     // The dialect with named arguments has no blocks.
-    parse_binding(text, false).map_err(|m| TemplateError::new(p.offset, m))
+    let at = p.offset + p.expression.rfind(text).unwrap_or(0);
+    parse_binding(text, at, false).map_err(|m| TemplateError::new(p.offset, m))
 }
 
 fn strip_parentheses(p: &Parameter) -> Parsed<&str> {

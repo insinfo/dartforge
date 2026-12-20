@@ -565,7 +565,7 @@ impl<'a> Builder<'a> {
             Source::Expansion(x) => vec![b.expansion(x)?],
             Source::Attribute(a) => {
                 let parts = ml::text_parts(b.src, &a.source, false)?;
-                vec![b.text(parts, &a.value, a.offset)]
+                vec![b.text(parts, &a.value)]
             }
         };
         Ok(Message {
@@ -590,13 +590,13 @@ impl<'a> Builder<'a> {
                 ml::Node::Comment | ml::Node::Let { .. } => {}
                 ml::Node::Text {
                     value,
-                    offset,
                     source,
                     collapsed,
                     i18n,
+                    ..
                 } => {
                     let parts = ml::text_parts(self.src, source, *collapsed)?;
-                    let node = self.text(parts, value, *offset);
+                    let node = self.text(parts, value);
                     if self.mark {
                         let mut names = Vec::new();
                         if let Node::Container(c) = &node {
@@ -617,7 +617,7 @@ impl<'a> Builder<'a> {
         Ok(out)
     }
 
-    fn text(&mut self, parts: Option<Vec<TextPart>>, value: &str, offset: usize) -> Node {
+    fn text(&mut self, parts: Option<Vec<TextPart>>, value: &str) -> Node {
         let Some(parts) = parts else {
             return Node::Text(value.to_string());
         };
@@ -627,7 +627,11 @@ impl<'a> Builder<'a> {
             match p {
                 TextPart::Text(t) if t.is_empty() => {}
                 TextPart::Text(t) => nodes.push(Node::Text(t)),
-                TextPart::Expression { text, expression } => {
+                TextPart::Expression {
+                    text,
+                    expression,
+                    offset,
+                } => {
                     interpolated = true;
                     let base = custom_name(&expression)
                         .unwrap_or("INTERPOLATION")
@@ -715,7 +719,7 @@ impl<'a> Builder<'a> {
         };
         if self.is_icu || self.depth > 0 {
             let name = self.names.unique(&format!("VAR_{}", x.kind).to_uppercase());
-            self.placeholder(&name, x.switch_value.clone(), x.offset);
+            self.placeholder(&name, x.switch_value.clone(), x.switch_offset);
             icu.placeholder = Some(name);
             if self.mark {
                 x.i18n = Some(Meta::Icu);

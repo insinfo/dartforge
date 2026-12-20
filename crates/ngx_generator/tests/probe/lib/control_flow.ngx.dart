@@ -606,7 +606,7 @@ final class _ControlFlowProbeCase15 extends ngx.EmbeddedView<_ControlFlowProbeVi
   void updateView() {
     final r = renderer;
     final ctx = this.ctx;
-    final v2 = ' few ${ngx.str(ctx.n)} ';
+    final v2 = ' few ${ngx.str(ctx.n!)} ';
     if (ngx.bindingUpdated(_b1, v2)) {
       r.setValue(_t0, v2);
       _b1 = v2;

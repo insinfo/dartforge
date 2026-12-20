@@ -4,7 +4,7 @@
 //! makes the official compiler fail, so this parser stops at the first one.
 
 use super::lexer::{Kind, Token, tokenize};
-use super::{Ast, Literal, MapKey, is_assignment};
+use super::{Ast, Literal, MapKey, Name, Position, is_assignment};
 use crate::names::trim;
 
 type Parsed<T> = Result<T, String>;
@@ -17,12 +17,19 @@ pub type InterpolatedText = Ast;
 pub enum TemplateBinding {
     /// `let key = value` or `expression as key`.
     Variable { key: String, value: Option<String> },
-    /// `key: expression`.
-    Expression { key: String, value: Option<Ast> },
+    /// `key: expression`. `at` is where the key is in the value of the
+    /// attribute, or `None` for the key in its name.
+    Expression {
+        key: String,
+        value: Option<Ast>,
+        at: Option<Position>,
+    },
 }
 
 struct Parser<'a> {
     input: &'a str,
+    /// Where the input is in the template.
+    at: Position,
     tokens: Vec<Token>,
     i: usize,
     /// Whether assignments and chains are allowed.
@@ -31,14 +38,14 @@ struct Parser<'a> {
     named: bool,
 }
 
-/// Parses an event handler. `named` allows the named arguments of the
-/// AngularDart dialect, as in the other functions.
+/// Parses an event handler at `at` in the template. `named` allows the named
+/// arguments of the AngularDart dialect, as in the other functions.
 ///
 /// # Errors
 ///
 /// Returns the message of the first syntax error.
-pub fn parse_action(input: &str, named: bool) -> Parsed<Ast> {
-    parse(input, true, named)
+pub fn parse_action(input: &str, at: usize, named: bool) -> Parsed<Ast> {
+    parse(input, at, true, named)
 }
 
 /// Parses a binding expression.
@@ -46,8 +53,8 @@ pub fn parse_action(input: &str, named: bool) -> Parsed<Ast> {
 /// # Errors
 ///
 /// Returns the message of the first syntax error.
-pub fn parse_binding(input: &str, named: bool) -> Parsed<Ast> {
-    parse(input, false, named)
+pub fn parse_binding(input: &str, at: usize, named: bool) -> Parsed<Ast> {
+    parse(input, at, false, named)
 }
 
 /// Parses a host binding, which cannot use pipes.
@@ -56,7 +63,7 @@ pub fn parse_binding(input: &str, named: bool) -> Parsed<Ast> {
 ///
 /// Returns the message of the first syntax error.
 pub fn parse_simple_binding(input: &str, named: bool) -> Parsed<Ast> {
-    let ast = parse(input, false, named)?;
+    let ast = parse(input, 0, false, named)?;
     let mut pipes = false;
     ast.walk(&mut |a| pipes |= matches!(a, Ast::Pipe { .. }));
     if pipes {
@@ -68,14 +75,21 @@ pub fn parse_simple_binding(input: &str, named: bool) -> Parsed<Ast> {
     }
 }
 
-fn parse(input: &str, action: bool, named: bool) -> Parsed<Ast> {
+fn parse(input: &str, at: usize, action: bool, named: bool) -> Parsed<Ast> {
     check_no_interpolation(input)?;
-    parse_stripped(input, strip_comments(input), action, named)
+    parse_stripped(input, strip_comments(input), at.into(), action, named)
 }
 
-fn parse_stripped(input: &str, source: &str, action: bool, named: bool) -> Parsed<Ast> {
+fn parse_stripped(
+    input: &str,
+    source: &str,
+    at: Position,
+    action: bool,
+    named: bool,
+) -> Parsed<Ast> {
     Parser {
         input,
+        at,
         tokens: tokenize(source)?,
         i: 0,
         action,
@@ -84,12 +98,28 @@ fn parse_stripped(input: &str, source: &str, action: bool, named: bool) -> Parse
     .chain()
 }
 
-/// Parses a text with `{{ }}`, or returns `None` when it has no expression.
+/// The length of `text` in UTF-16 units.
+pub(crate) fn units(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
+    }
+}
+
+/// Parses a text with `{{ }}` at `at` in the template, or returns `None` when it
+/// has no expression. `units_of` gives the units before an interpolation in the
+/// template from those in `input`.
 ///
 /// # Errors
 ///
 /// Returns the message of the first syntax error.
-pub fn parse_interpolation(input: &str, named: bool) -> Parsed<Option<InterpolatedText>> {
+pub fn parse_interpolation(
+    input: &str,
+    at: usize,
+    units_of: impl Fn(usize) -> usize,
+    named: bool,
+) -> Parsed<Option<InterpolatedText>> {
     let mut strings = Vec::new();
     let mut expressions = Vec::new();
     let mut i = 0;
@@ -116,7 +146,11 @@ pub fn parse_interpolation(input: &str, named: bool) -> Parsed<Option<Interpolat
                 "Interpolation expression cannot only contain a comment [{input}]"
             ));
         }
-        expressions.push(parse_stripped(text, source, false, named)?);
+        let at = Position {
+            base: at,
+            units: units_of(units(&input[..open])) + 2,
+        };
+        expressions.push(parse_stripped(text, source, at, false, named)?);
         i = end + 2;
     }
     if expressions.is_empty() {
@@ -128,7 +162,7 @@ pub fn parse_interpolation(input: &str, named: bool) -> Parsed<Option<Interpolat
     }))
 }
 
-/// Parses the microsyntax `*key="value"`.
+/// Parses the microsyntax `*key="value"`, whose value is at `at`.
 ///
 /// # Errors
 ///
@@ -136,17 +170,19 @@ pub fn parse_interpolation(input: &str, named: bool) -> Parsed<Option<Interpolat
 pub fn parse_template_bindings(
     key: &str,
     value: &str,
+    at: usize,
     named: bool,
 ) -> Parsed<Vec<TemplateBinding>> {
     let mut p = Parser {
         input: value,
+        at: at.into(),
         tokens: tokenize(value)?,
         i: 0,
         action: false,
         named,
     };
     let mut out = Vec::new();
-    p.directive_keyword_bindings(key, &mut out)?;
+    p.directive_keyword_bindings(key, None, &mut out)?;
     while p.i < p.tokens.len() {
         if p.take_keyword("let") {
             let name = p.template_binding_key()?;
@@ -157,6 +193,7 @@ pub fn parse_template_bindings(
             };
             out.push(TemplateBinding::Variable { key: name, value });
         } else {
+            let at = p.position(p.i);
             let k = p.template_binding_key()?;
             if let Some(b) = p.as_binding(&k)? {
                 out.push(b);
@@ -167,7 +204,7 @@ pub fn parse_template_bindings(
                     full.extend(c.to_uppercase());
                     full.push_str(chars.as_str());
                 }
-                p.directive_keyword_bindings(&full, &mut out)?;
+                p.directive_keyword_bindings(&full, Some(at), &mut out)?;
             }
         }
         p.statement_terminator();
@@ -248,6 +285,15 @@ fn strip_comments(input: &str) -> &str {
 impl Parser<'_> {
     fn next(&self) -> Option<&Token> {
         self.tokens.get(self.i)
+    }
+
+    /// Where a token is in the template.
+    fn position(&self, token: usize) -> Position {
+        let start = self.tokens.get(token).map_or(self.input.len(), |t| t.start);
+        Position {
+            units: self.at.units + units(&self.input[..start]),
+            ..self.at
+        }
     }
 
     fn error<T>(&self, message: &str) -> Parsed<T> {
@@ -392,12 +438,14 @@ impl Parser<'_> {
     }
 
     fn binary(&mut self, ops: &[&str], operand: fn(&mut Self) -> Parsed<Ast>) -> Parsed<Ast> {
+        let start = self.i;
         let mut result = operand(self)?;
         while let Some(op) = self.take_op(ops) {
             let right = operand(self)?;
             result = Ast::Binary {
                 op,
                 operands: Box::new((result, right)),
+                at: self.position(start),
             };
         }
         Ok(result)
@@ -420,6 +468,7 @@ impl Parser<'_> {
     }
 
     fn relational(&mut self) -> Parsed<Ast> {
+        let start = self.i;
         let mut result = self.additive()?;
         loop {
             let op = if self.is_keyword("in") || self.is_keyword("instanceof") {
@@ -433,6 +482,7 @@ impl Parser<'_> {
             result = Ast::Binary {
                 op,
                 operands: Box::new((result, right)),
+                at: self.position(start),
             };
         }
     }
@@ -446,6 +496,7 @@ impl Parser<'_> {
     }
 
     fn exponentiation(&mut self) -> Parsed<Ast> {
+        let start = self.i;
         let mut result = self.prefix()?;
         while self.is_op("**") {
             let unary = match &result {
@@ -462,6 +513,7 @@ impl Parser<'_> {
             result = Ast::Binary {
                 op: "**".to_string(),
                 operands: Box::new((result, right)),
+                at: self.position(start),
             };
         }
         Ok(result)
@@ -508,20 +560,21 @@ impl Parser<'_> {
     }
 
     fn call_chain(&mut self) -> Parsed<Ast> {
+        let start = self.i;
         let mut result = self.primary()?;
         loop {
             if self.eat(".") {
-                result = self.member(result, false)?;
+                result = self.member(result, false, start)?;
             } else if self.eat_op("?.") {
                 result = if self.eat("(") {
                     Ast::SafeCall(Box::new(result), self.arguments()?)
                 } else if self.eat("[") {
-                    self.keyed(result, true)?
+                    self.keyed(result, true, start)?
                 } else {
-                    self.member(result, true)?
+                    self.member(result, true, start)?
                 };
             } else if self.eat("[") {
-                result = self.keyed(result, false)?;
+                result = self.keyed(result, false, start)?;
             } else if self.eat("(") {
                 result = Ast::Call(Box::new(result), self.arguments()?);
             } else if self.eat_op("!") {
@@ -572,7 +625,7 @@ impl Parser<'_> {
                 }
                 _ => return self.unexpected(""),
             },
-            Kind::Identifier => return self.member(Ast::ImplicitReceiver, false),
+            Kind::Identifier => return self.member(Ast::ImplicitReceiver, false, self.i),
             Kind::Number => Literal::Number(t.text.clone()),
             Kind::Str => Literal::Str(t.text.clone()),
             Kind::TemplatePart | Kind::TemplateEnd => {
@@ -618,13 +671,18 @@ impl Parser<'_> {
                 entries.push((MapKey::Spread, self.pipe()?));
             } else {
                 let quoted = self.is_kind(Kind::Str);
+                let at = self.position(self.i);
                 let key = self.identifier_keyword_or_string()?;
                 let value = if self.eat(":") {
                     self.pipe()?
                 } else if quoted {
                     return self.error("Missing expected :");
                 } else {
-                    Ast::PropertyRead(Box::new(Ast::ImplicitReceiver), key.clone())
+                    let name = Name {
+                        text: key.clone(),
+                        at,
+                    };
+                    Ast::PropertyRead(Box::new(Ast::ImplicitReceiver), name)
                 };
                 entries.push((MapKey::Property(key), value));
             }
@@ -655,24 +713,27 @@ impl Parser<'_> {
         Ok(Some(op))
     }
 
-    fn member(&mut self, receiver: Ast, safe: bool) -> Parsed<Ast> {
+    /// A member of `receiver`, which starts at the token `start`.
+    fn member(&mut self, receiver: Ast, safe: bool, start: usize) -> Parsed<Ast> {
+        let at = self.position(self.i);
         let name = self.identifier_or_keyword()?;
         let receiver = Box::new(receiver);
         let assignment = self.assignment(safe)?;
         if safe {
             return Ok(Ast::SafePropertyRead(receiver, name));
         }
-        let read = Ast::PropertyRead(receiver, name);
+        let read = Ast::PropertyRead(receiver, Name { text: name, at });
         match assignment {
             Some(op) => Ok(Ast::Binary {
                 op,
                 operands: Box::new((read, self.conditional()?)),
+                at: self.position(start),
             }),
             None => Ok(read),
         }
     }
 
-    fn keyed(&mut self, receiver: Ast, safe: bool) -> Parsed<Ast> {
+    fn keyed(&mut self, receiver: Ast, safe: bool, start: usize) -> Parsed<Ast> {
         let key = self.pipe()?;
         self.expect("]")?;
         // A keyed write is accepted by the official parser even in a binding.
@@ -693,6 +754,7 @@ impl Parser<'_> {
             Some(op) => Ok(Ast::Binary {
                 op,
                 operands: Box::new((Ast::KeyedRead(pair), self.conditional()?)),
+                at: self.position(start),
             }),
             None => Ok(Ast::KeyedRead(pair)),
         }
@@ -860,6 +922,7 @@ impl Parser<'_> {
     fn directive_keyword_bindings(
         &mut self,
         key: &str,
+        at: Option<Position>,
         out: &mut Vec<TemplateBinding>,
     ) -> Parsed<()> {
         self.eat(":");
@@ -875,6 +938,7 @@ impl Parser<'_> {
         out.push(TemplateBinding::Expression {
             key: key.to_string(),
             value,
+            at,
         });
         out.extend(binding);
         Ok(())
@@ -890,7 +954,7 @@ mod tests {
         let Ok(Some(Ast::Interpolation {
             strings,
             expressions,
-        })) = parse_interpolation("a {{ b | c: 1 }} d {{e}}", false)
+        })) = parse_interpolation("a {{ b | c: 1 }} d {{e}}", 0, |n| n, false)
         else {
             panic!("an interpolation is expected")
         };
@@ -899,18 +963,22 @@ mod tests {
             matches!(&expressions[0], Ast::Pipe { name, args, .. } if name == "c" && args.len() == 1)
         );
         assert!(
-            parse_interpolation("plain", false)
+            parse_interpolation("plain", 0, |n| n, false)
                 .expect("valid")
                 .is_none()
         );
-        assert!(parse_interpolation("{{ }}", false).is_err());
+        assert!(parse_interpolation("{{ }}", 0, |n| n, false).is_err());
     }
 
     #[test]
     fn parses_microsyntax() {
-        let b =
-            parse_template_bindings("ngFor", "let item of items; index as i; trackBy: f", false)
-                .expect("valid");
+        let b = parse_template_bindings(
+            "ngFor",
+            "let item of items; index as i; trackBy: f",
+            0,
+            false,
+        )
+        .expect("valid");
         let names: Vec<String> = b
             .iter()
             .map(|b| match b {
@@ -929,12 +997,12 @@ mod tests {
     #[test]
     fn rejects_invalid_expressions() {
         for s in ["a =", "a +", "a = 1", "a; b", "#a", "{{a}}"] {
-            assert!(parse_binding(s, false).is_err(), "{s}");
+            assert!(parse_binding(s, 0, false).is_err(), "{s}");
         }
-        assert!(parse_action("a = 1; b()", false).is_ok());
-        assert!(parse_binding("f(1, a: 2, )", false).is_err());
-        assert!(parse_binding("f(1, a: 2, )", true).is_ok());
-        assert!(parse_binding("f(a: 2, 1)", true).is_err());
-        assert!(parse_binding("f(a: 2, a: 1)", true).is_err());
+        assert!(parse_action("a = 1; b()", 0, false).is_ok());
+        assert!(parse_binding("f(1, a: 2, )", 0, false).is_err());
+        assert!(parse_binding("f(1, a: 2, )", 0, true).is_ok());
+        assert!(parse_binding("f(a: 2, 1)", 0, true).is_err());
+        assert!(parse_binding("f(a: 2, a: 1)", 0, true).is_err());
     }
 }

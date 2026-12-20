@@ -1,28 +1,32 @@
 //! The view classes of a component.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::Path;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
-use super::TemplateInfo;
 use super::expression::{Scope, Translator, pure_call, read_only};
 use super::i18n::{BranchSlot, Messages, is_placeholder, node_key};
 use super::members;
 use super::writer::{CodeWriter, dart_string};
+use super::{TemplateInfo, checks};
 use crate::compat::is_dom_element_type;
 use crate::diagnostics::Problem;
 use crate::emit::{CompilationScope, Compiler, HostDirectiveEntry, ScopeEntry};
-use crate::expr::Ast;
+use crate::expr::{Ast, Position};
+use crate::extended_diagnostics::{Category, Check, CheckOptions};
 use crate::host_directives::{HostDirectiveUse, dedupe};
 use crate::metadata::{
     DirectiveMeta, HostMeta, InputKind, InputMeta, OrderedMap, OutputKind, OutputMeta, Predicate,
     QueryMeta, Schemas, TemplateGuardKind, is_framework_library,
 };
 use crate::names::{is_identifier, parse_type_parameters, trim};
+use crate::paths;
 use crate::program::{DeclarationKind, Library};
 use crate::scanner::{ConstExpr, DirectiveKind, ExprKind, MethodKind, scan_dart_library};
-use crate::selector::{CssSelector, split_ns_name};
+use crate::selector::{CssSelector, matches_in_order, split_ns_name};
+use crate::source_names::SourceNames;
 use crate::template::ast::{
     BindingKind, BoundAttribute, BoundEvent, BoundaryError, Content, Defer, DomTrigger, Element,
     EventKind, ForLoop, IfBranch, Node, Reference, SwitchGroup, Template, TextAttribute, Triggers,
@@ -477,6 +481,7 @@ pub(super) struct Component<'a> {
     compiler: &'a Compiler,
     meta: &'a DirectiveMeta,
     scope: &'a CompilationScope,
+    names: &'a RefCell<SourceNames>,
     /// The directives of the scope, then the host directives in use.
     entries: Vec<&'a ScopeEntry>,
     /// What each host directive in use exposes.
@@ -485,7 +490,11 @@ pub(super) struct Component<'a> {
     applied: &'a AppliedDirectives,
     template: &'a TemplateInfo,
     problems: &'a mut Vec<Problem>,
+    warnings: &'a mut Vec<Problem>,
     matcher: Matcher,
+    /// Whether the template uses each directive and each pipe of the scope.
+    used_directives: Vec<Cell<bool>>,
+    used_pipes: Vec<Cell<bool>>,
     defer_references: Vec<&'a str>,
     pub(super) messages: Messages,
     /// The node being generated.
@@ -599,10 +608,13 @@ impl Scope for ViewScope<'_, '_> {
     }
 
     fn pipe(&mut self, name: &str, args: Vec<String>) -> String {
-        let Some(entry) = self.component.scope.pipe(name) else {
+        let scope = self.component.scope;
+        let Some(index) = scope.pipes.iter().position(|(n, _)| n == name) else {
             self.error(format!("No pipe found with name '{name}'."));
             return "null".to_string();
         };
+        self.component.used_pipes[index].set(true);
+        let entry = &scope.pipes[index].1;
         let (c, v) = (&mut *self.component, self.view);
         let instance = format!(
             "ngx.instantiatePipe({}, {}, this)",
@@ -787,6 +799,18 @@ fn node_selector(node: Target<'_>) -> CssSelector {
         }
     }
     s
+}
+
+/// The slots that a node matches, as the official compiler finds them.
+pub(super) fn matching_slots<'s>(
+    node: Target<'_>,
+    slots: &'s [(String, Vec<CssSelector>)],
+) -> Vec<&'s str> {
+    let lists: Vec<&[CssSelector]> = slots.iter().map(|(_, s)| s.as_slice()).collect();
+    matches_in_order(&lists, &node_selector(node))
+        .into_iter()
+        .map(|i| slots[i].0.as_str())
+        .collect()
 }
 
 fn add_projection_attribute(s: &mut CssSelector, name: &str, value: &str) {
@@ -1123,9 +1147,10 @@ impl<'a> Component<'a> {
         compiler: &'a Compiler,
         meta: &'a DirectiveMeta,
         scope: &'a CompilationScope,
+        names: &'a RefCell<SourceNames>,
         template: &'a TemplateInfo,
         applied: &'a AppliedDirectives,
-        problems: &'a mut Vec<Problem>,
+        (problems, warnings): (&'a mut Vec<Problem>, &'a mut Vec<Problem>),
     ) -> Self {
         let matcher = Matcher::new(scope);
         let type_parameters =
@@ -1148,12 +1173,16 @@ impl<'a> Component<'a> {
             compiler,
             meta,
             scope,
+            names,
             entries: scope.directives.iter().collect(),
             exposed: Vec::new(),
             applied,
             template,
             problems,
+            warnings,
             matcher,
+            used_directives: vec![Cell::new(false); scope.directives.len()],
+            used_pipes: vec![Cell::new(false); scope.pipes.len()],
             defer_references: Vec::new(),
             messages: Messages::default(),
             node: 0,
@@ -1186,6 +1215,7 @@ impl<'a> Component<'a> {
         self.build(root, nodes, &Parent::Host);
         self.type_constructors();
         self.emit_messages(root);
+        checks::run(&mut self, nodes);
         for v in 0..self.views.len() {
             if self.is_static(v) {
                 self.emit_static(v, out);
@@ -1221,11 +1251,82 @@ impl<'a> Component<'a> {
         self.views[v].members.push(text);
     }
 
-    pub(super) fn error(&mut self, offset: usize, message: impl Into<String>) {
-        self.problems.push(
-            self.template
-                .problem(self.meta, offset, message.into(), false),
-        );
+    pub(super) fn error(&mut self, at: impl Into<Position>, message: impl Into<String>) {
+        self.problems
+            .push(self.template.problem(self.meta, at, message.into(), false));
+    }
+
+    // What the checks of the template need to know.
+
+    pub(super) fn meta(&self) -> &'a DirectiveMeta {
+        self.meta
+    }
+
+    pub(super) fn checks(&self) -> &'a CheckOptions {
+        &self.compiler.checks
+    }
+
+    pub(super) fn template_info(&self) -> &'a TemplateInfo {
+        self.template
+    }
+
+    /// Adds what `check` found: a warning, or an error when the project asks for
+    /// it.
+    pub(super) fn found(&mut self, check: Check, mut problem: Problem) {
+        problem.code = Some(check.code());
+        match self.checks().category(check) {
+            Category::Warning => {
+                problem.is_warning = true;
+                self.warnings.push(problem);
+            }
+            Category::Error => self.problems.push(problem),
+            Category::Suppress => {}
+        }
+    }
+
+    /// The directives that match a node, each one before its host directives,
+    /// which have only the inputs and outputs that they expose.
+    pub(super) fn node_directives(&self, node: Target<'_>) -> Vec<Arc<DirectiveMeta>> {
+        let mut out = Vec::new();
+        for d in self.match_directives(node) {
+            let entry = self.directive(d);
+            out.push(Arc::clone(&entry.meta));
+            out.extend(entry.host_directives.iter().map(|h| {
+                let exposed = h.used.meta.exposing(&h.used.inputs, &h.used.outputs);
+                Arc::new(exposed)
+            }));
+        }
+        out
+    }
+
+    /// Whether the template keeps the text that is only white space.
+    pub(super) fn keeps_blanks(&self) -> bool {
+        let component = self.meta.component.as_ref();
+        component.is_some_and(|c| c.preserve_whitespaces)
+    }
+
+    /// The name and the content slots of the component of an element.
+    pub(super) fn component_slots(&self, n: &Element) -> Option<(String, Vec<String>)> {
+        let directives = self.node_directives(Target::Element(n));
+        let component = directives.iter().find(|d| d.is_component())?;
+        let c = self.compiler;
+        let slots = c
+            .templates
+            .content_selectors(&c.program.packages, component);
+        // An error of that template is one of its own library.
+        Some((component.name().to_string(), slots.unwrap_or_default()))
+    }
+
+    /// The entries of `imports` that name a class: where each one is, the class
+    /// and whether the template uses it.
+    pub(super) fn direct_imports(&self) -> Vec<(usize, String, bool)> {
+        let directives = self.scope.directives.iter().zip(&self.used_directives);
+        let pipes = self.scope.pipes.iter().zip(&self.used_pipes);
+        directives
+            .map(|(e, used)| (e.import_offset(), e.meta.name(), used))
+            .chain(pipes.map(|((_, e), used)| (e.import_offset(), e.meta.class.name(), used)))
+            .filter_map(|(at, name, used)| Some((at?, name.to_string(), used.get())))
+            .collect()
     }
 
     fn directive(&self, d: DirectiveId) -> &'a ScopeEntry {
@@ -1372,6 +1473,9 @@ impl<'a> Component<'a> {
     /// The directives that match a node, components first.
     fn match_directives(&self, node: Target<'_>) -> Vec<DirectiveId> {
         let mut found = self.matcher.matches(node);
+        for d in &found {
+            self.used_directives[*d].set(true);
+        }
         found.sort_by_key(|d| !self.directive(*d).meta.is_component());
         found
     }
@@ -1518,8 +1622,15 @@ impl<'a> Component<'a> {
                     .insert(std::ptr::from_ref(r), field.clone());
                 // Expressions read the first one; queries match them all. In
                 // AngularDart templates they read the last one, with a warning.
-                if self.views[v].locals.contains_key(&r.name) && !self.meta.is_compat {
-                    continue;
+                if self.views[v].locals.contains_key(&r.name) {
+                    if !self.meta.is_compat {
+                        continue;
+                    }
+                    let message = format!("Reference \"#{}\" is defined several times", r.name);
+                    let mut problem = self.template.problem(self.meta, r.offset, message, false);
+                    problem.code = Some("NG8017");
+                    problem.is_warning = true;
+                    self.warnings.push(problem);
                 }
                 let local = self.set_local(v, &r.name, field, Vec::new());
                 self.locals[local].kind = LocalKind::Reference;
@@ -1588,6 +1699,7 @@ impl<'a> Component<'a> {
                 children,
                 errors,
                 i18n,
+                ..
             } => {
                 self.boundary_block(v, children, errors, i18n.as_ref(), parent, injector);
             }
@@ -1695,6 +1807,39 @@ impl<'a> Component<'a> {
         anchor
     }
 
+    /// Writes where the tag of an element is, when the project asks for it. The
+    /// attribute does not take part in the matching of directives, nor does it
+    /// replace one of the template.
+    fn source_location(&mut self, v: ViewId, n: &Element, el: &str) {
+        const NAME: &str = "data-ng-source-location";
+        if !self.checks().enable_template_source_locations
+            || n.attributes.iter().any(|a| a.name == NAME)
+        {
+            return;
+        }
+        let uri = paths::file_uri(Path::new(self.template.file(self.meta)));
+        let packages = &self.compiler.program.packages;
+        let Some(path) = packages.package_relative_path(&uri) else {
+            return;
+        };
+        let at = self.template.location(self.meta, n.offset.into());
+        let location = format!(
+            "{}@o:{},l:{},c:{}",
+            paths::escaped(&path),
+            at.offset,
+            at.line,
+            at.column
+        );
+        self.create(
+            v,
+            format!(
+                "r.setAttribute({el}, {}, {});",
+                dart_string(NAME),
+                dart_string(&location)
+            ),
+        );
+    }
+
     fn element(&mut self, v: ViewId, n: &'a Element, parent: &Parent, injector: &str) {
         let (ns, local) = split_ns_name(&n.name);
         let matched = self.match_directives(Target::Element(n));
@@ -1779,6 +1924,7 @@ impl<'a> Component<'a> {
                 }
             }
         }
+        self.source_location(v, n, &el);
         if let (Some(t), None) = (&tag, component) {
             self.message_node(v, t, "element", &el);
         }
@@ -1954,11 +2100,11 @@ impl<'a> Component<'a> {
     }
 
     fn animations(&mut self, v: ViewId, n: &'a Element, native: &str, host: &Host, injector: &str) {
-        let kind_of = |c: &mut Self, name: &str, offset: usize| match name {
+        let kind_of = |c: &mut Self, name: &str, at: Position| match name {
             "animate.enter" => Some("Enter"),
             "animate.leave" => Some("Leave"),
             _ => {
-                c.error(offset, format!("Can't bind to '{name}'"));
+                c.error(at, format!("Can't bind to '{name}'"));
                 None
             }
         };
@@ -1985,7 +2131,7 @@ impl<'a> Component<'a> {
         for e in n.outputs.iter().filter(|e| e.kind == EventKind::Animation) {
             let injector = host.injector.as_deref().unwrap_or(injector);
             let body = self.handler_body(v, e, injector, false);
-            if let Some(kind) = kind_of(self, &e.name, e.offset) {
+            if let Some(kind) = kind_of(self, &e.name, e.offset.into()) {
                 self.create(
                     v,
                     format!("ngx.animate{kind}Listener(this, {native}, ($event) {{{body}}});"),
@@ -3415,7 +3561,7 @@ impl<'a> Component<'a> {
         let is_candidate = e.name.starts_with(|c: char| c.is_ascii_alphabetic())
             && is_identifier(&e.name)
             && e.name.contains(|c: char| c.is_ascii_uppercase());
-        if !self.compiler.strict_events
+        if !self.checks().strict_unclaimed_event_names
             || self.meta.is_compat
             || schemas.no_errors
             || schemas.custom_elements && host.component.is_none()
@@ -3703,11 +3849,7 @@ impl<'a> Component<'a> {
                 .or(wildcard)
         };
         let slot_of = |child: &Node| slot_of_selector(projection_selector(child));
-        let keeps_blanks = self
-            .meta
-            .component
-            .as_ref()
-            .is_some_and(|c| c.preserve_whitespaces);
+        let keeps_blanks = self.keeps_blanks();
         let slot_of_branch =
             |children: &[Node]| slot_of_selector(branch_selector(children, keeps_blanks));
         // Each branch of a block is projected on its own.
@@ -4112,6 +4254,17 @@ impl<'a> Component<'a> {
         self.query_views(v, &c, "views", views);
     }
 
+    /// The paths of the scope of `v` that `find` knows not to be null.
+    fn narrowing(
+        &mut self,
+        v: ViewId,
+        injector: &str,
+        find: impl FnOnce(&mut Translator<'_, ViewScope<'_, 'a>>) -> Vec<String>,
+    ) -> Vec<String> {
+        let mut scope = self.view_scope(v, injector);
+        find(&mut Translator::new(&mut scope, None))
+    }
+
     fn switch_block(
         &mut self,
         v: ViewId,
@@ -4138,9 +4291,39 @@ impl<'a> Component<'a> {
         let mut views = Vec::new();
         let mut default = "-1".to_string();
         let mut first = true;
+        // As in a `switch`, a case is narrowed by the expression being equal to one
+        // of its values and different from the preceding ones, and `@default` by it
+        // being different from all of them.
+        let mut all_different = Vec::new();
+        for e in groups.iter().flat_map(|g| g.cases.iter().flatten()) {
+            all_different.extend(self.narrowing(v, injector, |t| t.when_different(expression, e)));
+        }
+        let mut different: Vec<String> = Vec::new();
         for (i, g) in groups.iter().enumerate() {
             let view = self.new_view(v, "Case", ViewKind::Embedded, injector);
             views.push(view);
+            let mut narrowed: Option<Vec<String>> = None;
+            for case in &g.cases {
+                let keys = match case {
+                    None => all_different.clone(),
+                    Some(e) => {
+                        let mut keys = different.clone();
+                        keys.extend(self.narrowing(v, injector, |t| t.when_equal(expression, e)));
+                        keys
+                    }
+                };
+                narrowed = Some(match narrowed {
+                    None => keys,
+                    Some(previous) => previous.into_iter().filter(|k| keys.contains(k)).collect(),
+                });
+                if let Some(e) = case {
+                    let keys = self.narrowing(v, injector, |t| t.when_different(expression, e));
+                    different.extend(keys);
+                }
+            }
+            for key in narrowed.into_iter().flatten() {
+                self.views[view].narrowings.insert(key, Narrowing::NonNull);
+            }
             let mut conditions = Vec::new();
             for case in &g.cases {
                 match case {
@@ -4279,10 +4462,10 @@ impl<'a> Component<'a> {
         if let Ast::PropertyRead(r, name) = n.track.unwrapped()
             && matches!(**r, Ast::ImplicitReceiver)
         {
-            if *name == n.item {
+            if name.text == n.item {
                 return "ngx.trackByItem".to_string();
             }
-            if name == "$index" || index_names().any(|x| x == name) {
+            if name == "$index" || index_names().any(|x| name == x) {
                 return "ngx.trackByIndex".to_string();
             }
         }
@@ -4345,11 +4528,7 @@ impl<'a> Component<'a> {
             .chain(n.prefetch.dom())
             .any(|t| t.reference.is_none())
         {
-            let keeps_blanks = self
-                .meta
-                .component
-                .as_ref()
-                .is_some_and(|c| c.preserve_whitespaces);
+            let keeps_blanks = self.keeps_blanks();
             let placeholder = n.placeholder.iter().flat_map(|p| &p.children);
             let mut roots = placeholder.filter(|n| keeps_blanks || !n.is_blank());
             if let (Some(Node::Element(e)), None) = (roots.next(), roots.next()) {
@@ -4838,12 +5017,13 @@ impl<'a> Component<'a> {
         of_view.chain(of_content).collect()
     }
 
-    /// The token with the source `token`, or the string `text`, when one of the
-    /// directives provides it.
+    /// The token with the source `token` in `unit`, or the string `text`, when one
+    /// of the directives provides it.
     fn provided_token(
         &self,
         directives: &[DirectiveId],
         token: &str,
+        unit: Option<&Arc<Library>>,
         text: Option<&str>,
     ) -> Option<Found> {
         let decoded = if text.is_none() && is_string_literal(token) {
@@ -4862,7 +5042,12 @@ impl<'a> Component<'a> {
             let m = &self.directive(*d).meta;
             let providers = m.providers_expr.as_ref()?;
             let is_multi = self.provides(m.class.unit(), providers, &wanted, &mut Vec::new())?;
-            Some(Found::Token(token.to_string(), is_multi))
+            let program = &self.compiler.program;
+            let token = match unit {
+                Some(unit) => self.names.borrow_mut().source_text(program, unit, token),
+                None => token.to_string(),
+            };
+            Some(Found::Token(token, is_multi))
         })
     }
 
@@ -4934,7 +5119,10 @@ impl<'a> Component<'a> {
                 .iter()
                 .find(|d| meta(**d).name() == read)
                 .map(|d| Found::Directive(*d))
-                .or_else(|| self.provided_token(directives, q.meta.read.as_deref()?, None)),
+                .or_else(|| {
+                    let read = q.meta.read.as_deref()?;
+                    self.provided_token(directives, read, Some(&q.meta.unit), None)
+                }),
         };
         if let Some(names) = &q.references {
             let mut out = Vec::new();
@@ -4953,7 +5141,9 @@ impl<'a> Component<'a> {
                     }
                 }
                 // Strings can be tokens too.
-                if let Some(t) = self.provided_token(directives, &dart_string(name), Some(name)) {
+                if let Some(t) =
+                    self.provided_token(directives, &dart_string(name), None, Some(name))
+                {
                     out.extend(if q.read_name.is_none() {
                         Some(t)
                     } else {
@@ -4979,13 +5169,15 @@ impl<'a> Component<'a> {
         let Predicate::Type(t) = &q.meta.predicate else {
             return Vec::new();
         };
-        let provided = self.provided_token(directives, t, None).and_then(|t| {
-            if q.read_name.is_none() {
-                Some(t)
-            } else {
-                found(None)
-            }
-        });
+        let provided = self
+            .provided_token(directives, t, Some(&q.meta.unit), None)
+            .and_then(|t| {
+                if q.read_name.is_none() {
+                    Some(t)
+                } else {
+                    found(None)
+                }
+            });
         provided.into_iter().collect()
     }
 

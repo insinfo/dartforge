@@ -166,7 +166,7 @@ pub(super) fn compile(
         }
     }
     for (name, handler) in &m.host.listeners.0 {
-        let event = match parse_event(name, handler, false, m.is_compat) {
+        let event = match parse_event(name, handler, 0, false, m.is_compat) {
             Ok(e) => e,
             Err(e) => {
                 o.errors.push(e);

@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use super::i18n::{Message, Meta};
 use super::schema::SecurityContext;
-use crate::expr::Ast;
+use crate::expr::{Ast, Position};
 
 /// An attribute with a fixed value.
 #[derive(Clone, Debug)]
 pub struct TextAttribute {
     pub name: String,
     pub value: String,
-    pub offset: usize,
+    pub offset: Position,
     pub i18n: Option<Arc<Message>>,
 }
 
@@ -35,7 +35,9 @@ pub struct BoundAttribute {
     pub security: SecurityContext,
     pub value: Ast,
     pub unit: Option<String>,
-    pub offset: usize,
+    pub offset: Position,
+    /// Where the name starts, after the brackets.
+    pub key: Position,
     pub i18n: Option<Arc<Message>>,
 }
 
@@ -58,6 +60,7 @@ pub struct BoundEvent {
     /// of an animation event.
     pub target: Option<String>,
     pub offset: usize,
+    pub end: usize,
 }
 
 /// `#name="value"`.
@@ -124,6 +127,7 @@ pub struct IfBranch {
     pub expression: Option<Ast>,
     pub alias: Option<String>,
     pub children: Vec<Node>,
+    pub offset: usize,
     pub i18n: Option<Meta>,
 }
 
@@ -132,6 +136,8 @@ pub struct IfBranch {
 pub struct SwitchGroup {
     pub cases: Vec<Option<Ast>>,
     pub children: Vec<Node>,
+    /// Where the last case starts.
+    pub offset: usize,
     pub i18n: Option<Meta>,
 }
 
@@ -144,7 +150,9 @@ pub struct ForLoop {
     /// Names and the context variables they stand for.
     pub context: Vec<Variable>,
     pub children: Vec<Node>,
+    pub offset: usize,
     pub empty: Option<Vec<Node>>,
+    pub empty_offset: usize,
     pub i18n: Option<Meta>,
     pub empty_i18n: Option<Meta>,
 }
@@ -173,6 +181,19 @@ pub struct Viewport {
     pub options: Option<Ast>,
 }
 
+/// What starts a `@defer` block.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TriggerKind {
+    Idle,
+    Immediate,
+    Timer,
+    Hover,
+    Interaction,
+    Viewport,
+    When,
+    Never,
+}
+
 /// The triggers of one kind of a `@defer` block.
 #[derive(Debug, Default)]
 pub struct Triggers {
@@ -183,7 +204,11 @@ pub struct Triggers {
     pub interaction: Option<DomTrigger>,
     pub viewport: Option<Viewport>,
     pub when: Option<Ast>,
+    /// The text of `when`.
+    pub when_source: String,
     pub never: bool,
+    /// Each trigger and where it starts, in the order of the source.
+    pub places: Vec<(TriggerKind, usize)>,
 }
 
 impl Triggers {
@@ -268,6 +293,7 @@ pub enum Node {
     Boundary {
         children: Vec<Node>,
         errors: Vec<BoundaryError>,
+        offset: usize,
         i18n: Option<Meta>,
     },
     /// A block that cannot be generated; the component is refused.

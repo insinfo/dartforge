@@ -103,7 +103,7 @@ pub(super) fn apply(src: &str, nodes: &mut Vec<Node>, minimize: bool) -> Parsed<
         *value = tokens
             .iter()
             .map(|t| match t {
-                Token::Text(t) | Token::Other(t) => t.as_str(),
+                Token::Text(t) | Token::Interpolation(t) | Token::Entity(t, _) => t.as_str(),
             })
             .collect();
         removed[i] = value.is_empty();

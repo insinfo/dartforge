@@ -38,34 +38,45 @@ final class _ElementsProbeView extends ngx.ComponentView<ElementsProbe> {
     r.setAttribute(e7, 'href', '#x', 'xlink');
     nr.appendChild(e4, e7);
     appendText(nr, e7, 'x');
-    final e8 = nr.createElement('math', 'math');
+    final e8 = nr.createElement('svg', 'svg');
     nr.appendChild(host, e8);
-    final e9 = nr.createElement('mi', 'math');
+    final e9 = nr.createElement('ng-container', 'svg');
     nr.appendChild(e8, e9);
-    appendText(nr, e9, 'x');
-    final e10 = appendElement(nr, host, 'pre');
-    appendText(nr, e10, '  keep\n    this');
-    final e11 = appendElement(nr, host, 'textarea');
-    appendText(nr, e11, ' text ');
-    final e12 = appendElement(nr, host, 'p');
-    appendText(nr, e12, 'a b c d');
-    final e13 = appendElementWithAttributes(nr, host, 'div', const ['ngNonBindable', '']);
-    appendText(nr, e13, '{{ raw }} ');
-    final e14 = appendElementWithAttributes(nr, e13, 'b', const ['[x]', 'y']);
-    appendText(nr, e14, 'b');
-    appendText(nr, e13, '@if (x) {');
-    appendText(nr, e13, ' y ');
-    appendText(nr, e13, '}');
-    final a15 = nr.createComment('');
-    final e16 = appendElement(nr, host, 'i');
-    appendText(nr, e16, '1');
-    final e17 = appendElement(nr, host, 'i');
-    appendText(nr, e17, '2');
-    nr.appendChild(host, a15);
-    final e18 = appendElement(nr, host, 'table');
-    final e19 = appendElement(nr, e18, 'tr');
-    final e20 = appendElement(nr, e19, 'td');
-    appendText(nr, e20, 'cell');
+    final e10 = nr.createElement('g', 'svg');
+    nr.appendChild(e9, e10);
+    final e11 = nr.createElement('math', 'math');
+    nr.appendChild(host, e11);
+    final e12 = nr.createElement('ng-container', 'math');
+    nr.appendChild(e11, e12);
+    appendText(nr, e12, 'm');
+    final e13 = nr.createElement('math', 'math');
+    nr.appendChild(host, e13);
+    final e14 = nr.createElement('mi', 'math');
+    nr.appendChild(e13, e14);
+    appendText(nr, e14, 'x');
+    final e15 = appendElement(nr, host, 'pre');
+    appendText(nr, e15, '  keep\n    this');
+    final e16 = appendElement(nr, host, 'textarea');
+    appendText(nr, e16, ' text ');
+    final e17 = appendElement(nr, host, 'p');
+    appendText(nr, e17, 'a b c d');
+    final e18 = appendElementWithAttributes(nr, host, 'div', const ['ngNonBindable', '']);
+    appendText(nr, e18, '{{ raw }} ');
+    final e19 = appendElementWithAttributes(nr, e18, 'b', const ['[x]', 'y']);
+    appendText(nr, e19, 'b');
+    appendText(nr, e18, '@if (x) {');
+    appendText(nr, e18, ' y ');
+    appendText(nr, e18, '}');
+    final a20 = nr.createComment('');
+    final e21 = appendElement(nr, host, 'i');
+    appendText(nr, e21, '1');
+    final e22 = appendElement(nr, host, 'i');
+    appendText(nr, e22, '2');
+    nr.appendChild(host, a20);
+    final e23 = appendElement(nr, host, 'table');
+    final e24 = appendElement(nr, e23, 'tr');
+    final e25 = appendElement(nr, e24, 'td');
+    appendText(nr, e25, 'cell');
   }
 }
 
@@ -75,12 +86,12 @@ const ElementsProbeNgDef = ngx.ComponentDef<ElementsProbe>(
   selector: 'elements-probe',
   factory: _ElementsProbe$factory,
   template: _ElementsProbeView.new,
-  id: 'c2582554127',
+  id: 'c172173671',
   encapsulation: ngx.ViewEncapsulation.none,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ElementsProbe$debugInfo : null,
 );
-const _ElementsProbe$debugInfo = ngx.ClassDebugInfo(className: 'ElementsProbe', filePath: 'package:probe/elements.dart', lineNumber: 24, properties: _ElementsProbe$debugProps);
+const _ElementsProbe$debugInfo = ngx.ClassDebugInfo(className: 'ElementsProbe', filePath: 'package:probe/elements.dart', lineNumber: 25, properties: _ElementsProbe$debugProps);
 List<ngx.DebugProperty> _ElementsProbe$debugProps() {
   return [
   ];
@@ -109,7 +120,7 @@ const MyElementNgDef = ngx.ComponentDef<MyElement>(
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _MyElement$debugInfo : null,
 );
-const _MyElement$debugInfo = ngx.ClassDebugInfo(className: 'MyElement', filePath: 'package:probe/elements.dart', lineNumber: 27, properties: _MyElement$debugProps);
+const _MyElement$debugInfo = ngx.ClassDebugInfo(className: 'MyElement', filePath: 'package:probe/elements.dart', lineNumber: 28, properties: _MyElement$debugProps);
 List<ngx.DebugProperty> _MyElement$debugProps() {
   return [
   ];
@@ -145,7 +156,7 @@ const SpacesProbeNgDef = ngx.ComponentDef<SpacesProbe>(
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SpacesProbe$debugInfo : null,
 );
-const _SpacesProbe$debugInfo = ngx.ClassDebugInfo(className: 'SpacesProbe', filePath: 'package:probe/elements.dart', lineNumber: 30, properties: _SpacesProbe$debugProps);
+const _SpacesProbe$debugInfo = ngx.ClassDebugInfo(className: 'SpacesProbe', filePath: 'package:probe/elements.dart', lineNumber: 31, properties: _SpacesProbe$debugProps);
 List<ngx.DebugProperty> _SpacesProbe$debugProps() {
   return [
   ];

@@ -99,6 +99,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
     }
     let start = Instant::now();
     let (_, update) = Generator::open(&command.root, command.options)?;
+    log_warnings(&update);
     log_refusals(&update.refused);
     if !update.refused.is_empty() && !command.partial {
         return Err(format!(
@@ -130,6 +131,14 @@ fn milliseconds(start: Instant) -> f64 {
 /// Lists the problems of every refused library on stderr.
 fn log_refusals(refused: &[Refusal]) {
     for problem in refused.iter().flat_map(|r| &r.problems) {
+        eprintln!("{problem}");
+    }
+}
+
+/// Lists the warnings of every generated library on stderr. The protocol has no
+/// place for them: its diagnostics are errors.
+fn log_warnings(update: &Update) {
+    for problem in update.warnings.iter().flat_map(|w| &w.problems) {
         eprintln!("{problem}");
     }
 }
@@ -269,7 +278,7 @@ impl Session {
                 update
             })
         };
-        let update = match result {
+        let mut update = match result {
             Ok(update) => update,
             Err(e) => {
                 self.owed = changes;
@@ -281,14 +290,16 @@ impl Session {
             let all = generator.outputs().map(|(p, t)| (p, Some(Arc::from(t))));
             self.pending.extend(all);
         }
+        let changed = std::mem::take(&mut update.changes);
         self.pending
-            .extend(update.changes.into_iter().map(|c| (c.path, c.text)));
+            .extend(changed.into_iter().map(|c| (c.path, c.text)));
         if !update.refused.is_empty() {
             if !self.partial {
                 return Err(Failure::Refused(update.refused));
             }
             log_refusals(&update.refused);
         }
+        log_warnings(&update);
         let pending = std::mem::take(&mut self.pending);
         let update = Update {
             changes: pending
@@ -389,7 +400,7 @@ fn diagnostic(file: &Path, problem: &Problem, text: &str) -> Value {
         "file": file,
         "line": line,
         "column": column,
-        "code": problem.unsupported.then_some("ngx_unsupported"),
+        "code": problem.code.or(problem.unsupported.then_some("ngx_unsupported")),
         "message": message,
         "rendered": rendered,
     })

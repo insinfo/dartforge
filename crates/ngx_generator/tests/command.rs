@@ -153,6 +153,33 @@ fn one_generation_writes_everything_or_nothing() {
 }
 
 #[test]
+fn warnings_go_to_stderr_and_the_output_is_written() {
+    let (_dir, root) = app();
+    fs::write(root.join("lib/app.html"), "<i attr.x></i>").unwrap();
+    let done = once(&root, &[]);
+    assert!(done.status.success(), "{done:?}");
+    let text = String::from_utf8(done.stderr).unwrap();
+    assert!(
+        text.contains("app.html:1:4: warning NG8104: Static attributes should be written"),
+        "{text}"
+    );
+    assert!(root.join("lib/app.ngx.dart").exists());
+
+    let mut r = Resident::start(&root, &[]);
+    let answer = r.ask(&json!({"t": "compile", "id": 1}));
+    assert_eq!(
+        (&answer["success"], &answer["diagnostics"]),
+        (&json!(true), &json!([]))
+    );
+    let options = r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#;
+    fs::write(root.join("ngx.json"), options).unwrap();
+    let answer = r.ask(&json!({"t": "compile", "id": 2, "changed": ["ngx.json"]}));
+    assert_eq!(answer["success"], false);
+    assert_eq!(answer["diagnostics"][0]["code"], "NG8104");
+    r.end();
+}
+
+#[test]
 fn a_wrong_command_line_fails() {
     let (_dir, root) = app();
     assert_eq!(once(&root, &["--watch"]).status.code(), Some(1));

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use super::entity_table::ENTITIES;
 use super::i18n::{Message, Meta};
 use super::schema::is_known_tag;
+use crate::expr::units;
 use crate::names::trim;
 use crate::selector::split_ns_name;
 
@@ -70,8 +71,21 @@ pub struct Attribute {
     pub name: String,
     pub value: String,
     pub offset: usize,
+    /// The end of the attribute, after its closing quote.
+    pub end: usize,
     pub source: TextSource,
     pub i18n: Option<Arc<Message>>,
+}
+
+impl Attribute {
+    /// Where the value starts, or the attribute when it has none.
+    pub fn value_offset(&self) -> usize {
+        if self.source.kind == TextKind::Raw {
+            self.offset
+        } else {
+            self.source.start
+        }
+    }
 }
 
 /// An element of the source.
@@ -90,6 +104,8 @@ pub struct Element {
 #[derive(Debug)]
 pub struct Expansion {
     pub switch_value: String,
+    /// Where the value starts, without the white space before it.
+    pub switch_offset: usize,
     pub kind: String,
     pub cases: Vec<(String, Vec<Node>)>,
     pub offset: usize,
@@ -137,6 +153,7 @@ pub enum Node {
         name: String,
         value: String,
         offset: usize,
+        value_offset: usize,
     },
 }
 
@@ -389,6 +406,7 @@ pub(super) enum TextPart {
     Expression {
         text: String,
         expression: String,
+        offset: usize,
     },
 }
 
@@ -436,6 +454,7 @@ pub(super) fn text_parts(
             parts.push(TextPart::Expression {
                 text: whole,
                 expression,
+                offset: start,
             });
             (tokens, plain) = (tokens + 1, p.pos);
         } else if p.peek() == '&' {
@@ -460,8 +479,10 @@ pub(super) fn text_parts(
 /// The tokens of a text as the lexer splits it.
 pub(super) enum Token {
     Text(String),
-    /// An entity or an interpolation, which keeps its source.
-    Other(String),
+    /// An interpolation, which keeps its source.
+    Interpolation(String),
+    /// A decoded entity and the length of its source.
+    Entity(String, usize),
 }
 
 /// Splits a text of markup into the tokens of the lexer, the first and the last
@@ -488,26 +509,72 @@ pub(super) fn text_tokens(src: &str, source: &TextSource) -> Parsed<Option<Vec<T
     };
     while p.pos < p.src.len() {
         let start = p.pos;
-        let mut other = String::new();
-        if p.rest().starts_with("{{") {
+        let token = if p.rest().starts_with("{{") {
             p.interpolation(End::Text, &mut String::new())?;
-            other.push_str(&normalize_lines(&src[start..p.pos]));
+            Token::Interpolation(normalize_lines(&src[start..p.pos]).into_owned())
         } else if p.peek() == '&' {
-            p.entity(&mut other)?;
+            let mut decoded = String::new();
+            p.entity(&mut decoded)?;
             if p.pos == start + 1 {
                 // A lone ampersand is part of the text around it.
                 continue;
             }
+            Token::Entity(decoded, p.pos - start)
         } else {
             p.advance()?;
             continue;
-        }
+        };
         out.push(text(plain, start));
-        out.push(Token::Other(other));
+        out.push(token);
         plain = p.pos;
     }
     out.push(text(plain, p.pos));
     Ok(Some(out))
+}
+
+/// The UTF-16 units before some places of the source of a text, by the units
+/// before them in its value.
+pub(super) type UnitMap = Vec<(usize, usize)>;
+
+/// What the official compiler knows about the places of a text: where its
+/// tokens end. It counts an interpolation with an entity as written, although
+/// the value has it decoded.
+pub(super) fn unit_map(src: &str, source: &TextSource, collapsed: bool) -> Parsed<UnitMap> {
+    // Only an entity is longer in the source than in the value.
+    if source.kind != TextKind::Markup || !src[source.start..source.end].contains('&') {
+        return Ok(Vec::new());
+    }
+    let (mut value, mut written) = (0, 0);
+    let mut out = Vec::new();
+    for t in text_tokens(src, source)?.unwrap_or_default() {
+        let (decoded, encoded) = match &t {
+            Token::Text(t) if collapsed => {
+                let n = units(&collapse(t));
+                (n, n)
+            }
+            Token::Text(t) | Token::Interpolation(t) => (units(t), units(t)),
+            Token::Entity(t, encoded) => (units(t), *encoded),
+        };
+        value += decoded;
+        written += encoded;
+        out.push((value, written));
+    }
+    Ok(out)
+}
+
+/// The units in the source for `n` units of the value.
+pub(super) fn mapped(map: &UnitMap, n: usize) -> usize {
+    map.iter()
+        .rev()
+        .find(|(value, _)| *value == n)
+        .map_or(n, |(_, written)| *written)
+}
+
+/// The name of the block that starts at `offset`, with its `@`, as written.
+pub(crate) fn block_label(src: &str, offset: usize) -> &str {
+    let mut p = Parser::new(src, offset + 1);
+    p.block_name();
+    trim(&src[offset..p.pos])
 }
 
 /// Parses a template. Without `blocks`, the syntax of blocks, `@let` and ICU
@@ -554,6 +621,7 @@ impl<'a> Parser<'a> {
         let offset = self.pos;
         self.pos += 1;
         let switch_value = self.until(",")?.to_string();
+        let blank = switch_value.len() - switch_value.trim_start_matches(TRIVIA).len();
         self.skip_whitespace();
         let kind = self.until(",")?.to_string();
         self.skip_whitespace();
@@ -581,6 +649,7 @@ impl<'a> Parser<'a> {
         }
         let expansion = Expansion {
             switch_value,
+            switch_offset: offset + 1 + blank,
             kind,
             cases,
             offset,
@@ -895,7 +964,7 @@ impl<'a> Parser<'a> {
         self.interpolated(End::Text, &mut out)?;
         let offset = start
             + self.src[start..self.pos]
-                .find(|c| !matches!(c, ' ' | '\n' | '\r' | '\t'))
+                .find(|c| !TRIVIA.contains(&c))
                 .unwrap_or(0);
         let source = TextSource {
             start,
@@ -1156,6 +1225,7 @@ impl<'a> Parser<'a> {
         self.skip_whitespace();
         let mut value = String::new();
         let mut source = RAW;
+        let mut end = self.src[..self.pos].trim_end_matches(TRIVIA).len();
         if self.eat('=') {
             self.skip_whitespace();
             let quote = self.peek();
@@ -1171,12 +1241,14 @@ impl<'a> Parser<'a> {
                 source.end = self.pos;
             }
             source.kind = TextKind::Markup;
+            end = self.pos;
         }
         self.skip_whitespace();
         Ok(Attribute {
             name: merge_ns_and_name(&prefix, &name),
             value,
             offset,
+            end,
             source,
             i18n: None,
         })
@@ -1352,9 +1424,9 @@ impl<'a> Parser<'a> {
             return Err(TemplateError::new(start, message));
         }
         self.skip_whitespace();
-        let value = self.pos;
+        let value_offset = self.pos;
         self.until_unquoted(|c| c == ';')?;
-        let value = self.src[value..self.pos].to_string();
+        let value = self.src[value_offset..self.pos].to_string();
         if !self.eat(';') {
             return Err(incomplete());
         }
@@ -1362,10 +1434,14 @@ impl<'a> Parser<'a> {
             name,
             value,
             offset: start,
+            value_offset,
         });
         Ok(())
     }
 }
+
+/// The characters that the places of texts skip.
+pub(super) const TRIVIA: [char; 4] = [' ', '\n', '\r', '\t'];
 
 const RAW: TextSource = TextSource {
     start: 0,

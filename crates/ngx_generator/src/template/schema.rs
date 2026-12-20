@@ -38,6 +38,14 @@ fn normalize_tag(tag: &str) -> String {
     }
 }
 
+/// Whether the tag belongs to the templates, in any namespace.
+fn is_angular_tag(tag: &str) -> bool {
+    matches!(
+        split_ns_name(tag).1,
+        "ng-container" | "ng-content" | "ng-template"
+    )
+}
+
 /// Whether `name`, a lower-case name without namespace, is an HTML element.
 pub fn is_known_tag(name: &str) -> bool {
     element(name).is_some()
@@ -49,7 +57,7 @@ pub fn has_element(tag: &str, schemas: Schemas) -> bool {
     if schemas.no_errors || schemas.custom_elements && tag.contains('-') {
         return true;
     }
-    matches!(tag.as_str(), "ng-container" | "ng-content" | "ng-template") || element(&tag).is_some()
+    is_angular_tag(&tag) || element(&tag).is_some()
 }
 
 /// Whether the element has the property.
@@ -58,7 +66,7 @@ pub fn has_property(tag: &str, property: &str, schemas: Schemas) -> bool {
         return true;
     }
     let tag = normalize_tag(tag);
-    if matches!(tag.as_str(), "ng-container" | "ng-content" | "ng-template") {
+    if is_angular_tag(&tag) {
         return false;
     }
     if schemas.custom_elements && tag.contains('-') {

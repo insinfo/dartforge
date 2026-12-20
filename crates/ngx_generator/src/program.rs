@@ -100,6 +100,12 @@ pub struct Library {
     owner: OnceLock<Weak<Library>>,
 }
 
+impl std::fmt::Debug for Library {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Library").field(&self.uri).finish()
+    }
+}
+
 impl Library {
     fn new(uri: String, path: String, source: Arc<str>, info: Arc<LibraryInfo>) -> Self {
         let is_part = info
@@ -202,10 +208,8 @@ impl PackageResolver {
         let mut roots: Vec<(String, String)> = Vec::new();
         for p in json["packages"].as_array().ok_or_else(bad)? {
             let name = p["name"].as_str().ok_or_else(bad)?;
-            let root_uri = resolve_uri(
-                &config,
-                &dir_uri(&decode(p["rootUri"].as_str().ok_or_else(bad)?)),
-            );
+            let root_uri = decode(p["rootUri"].as_str().ok_or_else(bad)?);
+            let root_uri = paths::normal_uri(resolve_uri(&config, &dir_uri(&root_uri)));
             let lib = resolve_uri(
                 &root_uri,
                 &dir_uri(&decode(p["packageUri"].as_str().unwrap_or("lib/"))),

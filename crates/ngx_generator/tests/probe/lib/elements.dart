@@ -8,6 +8,7 @@ import 'package:ngx_next/core.dart';
 <img src="a.png" alt=""><br>
 <input disabled type="text" value="it's">
 <svg viewBox="0 0 10 10"><g><circle cx="5" cy="5" r="4"/></g><a xlink:href="#x">x</a></svg>
+<svg><ng-container><g></g></ng-container></svg><math><ng-container>m</ng-container></math>
 <math><mi>x</mi></math>
 <pre>
   keep

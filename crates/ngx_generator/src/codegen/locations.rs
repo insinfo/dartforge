@@ -1,0 +1,320 @@
+//! Where the places of a template are in the file that holds it.
+
+use crate::expr::{Position, units};
+use crate::metadata::Literal;
+
+/// The places of a template, counted in UTF-16 units as the official compiler
+/// counts them.
+#[derive(Debug)]
+pub(super) struct Locations {
+    /// Where each line of the file starts.
+    lines: Vec<usize>,
+    /// The length of the file.
+    length: usize,
+    /// The place in the file of each unit of an inline template, and of its end.
+    /// `None` for a template that is a file.
+    inline: Option<Vec<usize>>,
+    /// Whether the units of the template are its bytes.
+    is_ascii: bool,
+}
+
+/// A place in a file. All of them start at zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Location {
+    pub offset: usize,
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Locations {
+    /// The places of `template` in `file`, which holds it in `literal` unless it
+    /// is the template.
+    pub fn new(file: &str, template: &str, literal: Option<&Literal>) -> Self {
+        let mut lines = vec![0];
+        let mut length = 0;
+        for c in file.chars() {
+            length += c.len_utf16();
+            if c == '\n' {
+                lines.push(length);
+            }
+        }
+        Locations {
+            lines,
+            length,
+            inline: literal.map(|l| inline_offsets(file, template, l)),
+            is_ascii: template.is_ascii(),
+        }
+    }
+
+    /// Where `at`, a place of `template`, is in the file.
+    pub fn of(&self, template: &str, at: Position) -> Location {
+        let mut base = at.base.min(template.len());
+        while !template.is_char_boundary(base) {
+            base -= 1;
+        }
+        let place = at.units
+            + if self.is_ascii {
+                base
+            } else {
+                units(&template[..base])
+            };
+        let offset = match &self.inline {
+            Some(offsets) => offsets[place.min(offsets.len() - 1)],
+            None => place,
+        };
+        let offset = offset.min(self.length);
+        let line = self.lines.partition_point(|start| *start <= offset) - 1;
+        Location {
+            offset,
+            line,
+            column: offset - self.lines[line],
+        }
+    }
+}
+
+/// The place in the file of each unit of `template` and of its end: exact when
+/// the literal has the value of the template, else after the start of its
+/// content.
+fn inline_offsets(file: &str, template: &str, literal: &Literal) -> Vec<usize> {
+    let start = units(&file[..literal.offset]);
+    let source: Vec<u16> = file[literal.offset..literal.end].encode_utf16().collect();
+    let (value, offsets) = decode(&source);
+    if value.iter().copied().eq(template.encode_utf16()) {
+        offsets.iter().map(|o| start + o).collect()
+    } else {
+        let content = start + content_start(&source);
+        (0..=units(template)).map(|i| content + i).collect()
+    }
+}
+
+const QUOTE: u16 = b'\'' as u16;
+const DOUBLE_QUOTE: u16 = b'"' as u16;
+const BACKSLASH: u16 = b'\\' as u16;
+const LF: u16 = b'\n' as u16;
+const CR: u16 = b'\r' as u16;
+
+fn is(c: u16, chars: &str) -> bool {
+    u8::try_from(c).is_ok_and(|c| chars.as_bytes().contains(&c))
+}
+
+fn starts_with(source: &[u16], text: &str) -> bool {
+    source.len() >= text.len()
+        && source
+            .iter()
+            .zip(text.bytes())
+            .all(|(a, b)| *a == u16::from(b))
+}
+
+/// Where the content of the first literal starts.
+fn content_start(source: &[u16]) -> usize {
+    let raw = usize::from(source.first().is_some_and(|c| is(*c, "rR")));
+    let rest = &source[raw.min(source.len())..];
+    if !starts_with(rest, "'''") && !starts_with(rest, "\"\"\"") {
+        return (raw + 1).min(source.len());
+    }
+    let line_end = if starts_with(&rest[3..], "\r\n") {
+        2
+    } else {
+        usize::from(starts_with(&rest[3..], "\n"))
+    };
+    raw + 3 + line_end
+}
+
+/// Decodes the adjacent string literals of `source`. Returns their value and the
+/// place of each unit of it, then the end of the last content.
+fn decode(source: &[u16]) -> (Vec<u16>, Vec<usize>) {
+    let (mut value, mut offsets, mut content_end) = (Vec::new(), Vec::new(), 0);
+    let at = |i: usize| source.get(i).copied();
+    let mut i = 0;
+    while let Some(c) = at(i) {
+        if is(c, " \t\n\r") {
+            i += 1;
+            continue;
+        }
+        if starts_with(&source[i..], "//") {
+            i += source[i..]
+                .iter()
+                .position(|c| *c == LF)
+                .unwrap_or(source.len() - i);
+            continue;
+        }
+        if starts_with(&source[i..], "/*") {
+            let body = i + 2;
+            i = (body..source.len())
+                .find(|i| starts_with(&source[*i..], "*/"))
+                .map_or(source.len(), |i| i + 2);
+            continue;
+        }
+        let raw = is(c, "rR");
+        let open = i + usize::from(raw);
+        let Some(quote @ (QUOTE | DOUBLE_QUOTE)) = at(open) else {
+            break;
+        };
+        let triple = at(open + 1) == Some(quote) && at(open + 2) == Some(quote);
+        let width = if triple { 3 } else { 1 };
+        let mut start = open + width;
+        let mut end = start;
+        while let Some(c) = at(end) {
+            if !raw && c == BACKSLASH {
+                end += 2;
+            } else if c == quote
+                && (!triple || at(end + 1) == Some(quote) && at(end + 2) == Some(quote))
+                || !triple && (c == LF || c == CR)
+            {
+                break;
+            } else {
+                end += 1;
+            }
+        }
+        let closed = at(end) == Some(quote);
+        end = end.min(source.len());
+        if triple {
+            start = skip_first_line(source, start, end);
+        }
+        while start < end {
+            if source[start] == BACKSLASH && !raw {
+                start = decode_escape(source, start, end, &mut value, &mut offsets);
+            } else {
+                value.push(source[start]);
+                offsets.push(start);
+                start += 1;
+            }
+        }
+        content_end = end;
+        i = if closed { end + width } else { end };
+    }
+    offsets.push(content_end);
+    (value, offsets)
+}
+
+/// The content after the line end that can follow the quotes, and the white
+/// space before it, which are not part of the value.
+fn skip_first_line(source: &[u16], start: usize, end: usize) -> usize {
+    let mut i = start;
+    while i < end && is(source[i], " \t") {
+        i += 1;
+    }
+    match source[i..end] {
+        [CR, LF, ..] => i + 2,
+        [CR | LF, ..] => i + 1,
+        _ => start,
+    }
+}
+
+/// Decodes the escape at `i` and returns the place after it.
+fn decode_escape(
+    source: &[u16],
+    i: usize,
+    end: usize,
+    value: &mut Vec<u16>,
+    offsets: &mut Vec<usize>,
+) -> usize {
+    let mut emit = |code: u32| {
+        // A surrogate half is a unit of its own.
+        let half = u16::try_from(code).ok();
+        let mut buffer = [0; 2];
+        let pair = char::from_u32(code)
+            .or_else(|| half.is_none().then_some(char::REPLACEMENT_CHARACTER))
+            .map(|c| &*c.encode_utf16(&mut buffer));
+        for unit in pair.map_or_else(|| half.into_iter().collect(), <[u16]>::to_vec) {
+            value.push(unit);
+            offsets.push(i);
+        }
+    };
+    if i + 1 >= end {
+        emit(BACKSLASH.into());
+        return end;
+    }
+    let hex = |from: usize, to: usize| {
+        let digits = String::from_utf16(source.get(from..to).filter(|_| to <= end)?).ok()?;
+        u32::from_str_radix(&digits, 16)
+            .ok()
+            .filter(|_| !digits.starts_with('+'))
+    };
+    let c = source[i + 1];
+    let mut next = i + 2;
+    let mut number = |from: usize, to: usize, after: usize| {
+        let code = hex(from, to);
+        if code.is_some() {
+            next = after;
+        }
+        code.unwrap_or(c.into())
+    };
+    let code = match u8::try_from(c).unwrap_or(0) {
+        b'n' => 0x0A,
+        b'r' => 0x0D,
+        b't' => 0x09,
+        b'b' => 0x08,
+        b'f' => 0x0C,
+        b'v' => 0x0B,
+        b'x' => number(i + 2, i + 4, i + 4),
+        b'u' if source.get(i + 2) == Some(&b'{'.into()) => {
+            match (i + 3..end).find(|k| source[*k] == u16::from(b'}')) {
+                Some(close) => number(i + 3, close, close + 1),
+                None => c.into(),
+            }
+        }
+        b'u' => number(i + 2, i + 6, i + 6),
+        b'\r' if i + 2 < end && source[i + 2] == LF => {
+            emit(CR.into());
+            emit(LF.into());
+            return i + 3;
+        }
+        _ => c.into(),
+    };
+    emit(code);
+    next
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Location, Locations, decode};
+    use crate::metadata::Literal;
+
+    fn decoded(source: &str) -> (String, Vec<usize>) {
+        let units: Vec<u16> = source.encode_utf16().collect();
+        let (value, offsets) = decode(&units);
+        (String::from_utf16(&value).unwrap(), offsets)
+    }
+
+    #[test]
+    fn decodes_literals() {
+        assert_eq!(decoded("'ab'"), ("ab".into(), vec![1, 2, 3]));
+        assert_eq!(decoded(r"r'a\n'"), (r"a\n".into(), vec![2, 3, 4, 5]));
+        assert_eq!(
+            decoded(r"'\n\x41\u0042\u{1F600}c'"),
+            ("\nAB\u{1F600}c".into(), vec![1, 3, 7, 13, 13, 22, 23])
+        );
+        assert_eq!(
+            decoded("'a' // '\n /* */ \"b\""),
+            ("ab".into(), vec![1, 17, 18])
+        );
+        assert_eq!(decoded("'''  \r\na'b'''").0, "a'b");
+        assert_eq!(decoded("'''  a'''").0, "  a");
+    }
+
+    #[test]
+    fn finds_places_through_escapes() {
+        let file = "é\nx = '\\'<b>\\'';";
+        let literal = Literal {
+            value: "'<b>'".to_string(),
+            offset: file.find('\'').unwrap(),
+            end: file.len() - 1,
+        };
+        let inline = Locations::new(file, &literal.value, Some(&literal));
+        let expected = Location {
+            offset: 9,
+            line: 1,
+            column: 7,
+        };
+        assert_eq!(inline.of(&literal.value, 1.into()), expected);
+        let external = Locations::new("é\r\n<b>", "é\r\n<b>", None);
+        let expected = Location {
+            offset: 3,
+            line: 1,
+            column: 0,
+        };
+        assert_eq!(external.of("é\r\n<b>", 4.into()), expected);
+        assert_eq!(external.of("é\r\n<b>", 400.into()).offset, 6);
+    }
+}
