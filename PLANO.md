@@ -632,6 +632,43 @@ fração pequena do total — a mesma aritmética que já orientou o incremento 
 Frontend incremental → JavaScript modular → protocolo de recarga no navegador.
 ORC não entra nesse caminho.
 
+#### Hot reload do Dart no navegador, para aplicações ngx_next
+
+Pedido do dono em 2026-12-20. **Começa depois de a compilação de produção
+vencer o dart2js em tempo e em memória.** O objetivo é o comportamento do
+Flutter: editar a lógica de uma classe atualiza a página aberta, sem recarregar
+e sem perder o estado. O HMR do Angular só faz isso com templates e estilos.
+
+O que já existe: a sessão residente reemite só as bibliotecas alteradas; o
+protocolo `dfdev/1` diz quais módulos mudaram; o `ngx serve` troca as views de
+um template em uso (`replaceMetadata`); o `reload` do JIT tem a regra do que
+aceitar e recusar, tirada da VM (`docs/PESQUISA-HOT-RELOAD.md`, §4.9).
+
+O que falta, em ordem:
+
+1. **Identidade da biblioteca entre versões.** O módulo novo é carregado ao lado
+   do que está em uso e entrega as declarações a ele; quem já importou a
+   biblioteca não pode ficar com a versão antiga.
+2. **Trocar membros nas classes em uso**: métodos, getters, setters e estáticos
+   passam para o protótipo e a classe existentes, de modo que os objetos vivos
+   executam o código novo. Funções de topo seguem a mesma regra. Um closure ou
+   tear-off já criado segue a semântica da VM.
+3. **Campos e estáticos como na VM**: um campo novo é inicializado nos objetos
+   vivos no primeiro acesso; um estático já inicializado mantém o valor.
+4. **Constantes e tipos**: a canonicalização e as regras de rti da versão nova
+   precisam coincidir com as da antiga, para `identical` e `is` não mudarem.
+5. **Recusa antes de trocar qualquer coisa**, com recarga da página e o motivo
+   no terminal: mudança de hierarquia, de parâmetros de tipo, de enum para
+   classe, e o que mais a VM recusar. A troca é inteira ou não acontece.
+6. **Redesenho**: depois da troca, o ngx_next recria as views dos componentes
+   afetados e roda a detecção de mudanças (o papel do `reassemble`). É trabalho
+   no ngx_next, com o gancho do HMR de templates.
+
+Aceite: um corpus de recarga com a VM como oráculo, executado no navegador; uma
+aplicação ngx_next em que o estado sobrevive à edição de um método; a latência
+da edição até a tela medida e mais rápida que a do `frontend_server`; nenhum
+custo na saída de produção.
+
 ### Decisão: o backend consome a HIR, não assembly escrito à mão
 
 Três bibliotecas de geração de código foram avaliadas como backend de JIT —
