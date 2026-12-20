@@ -1,0 +1,12 @@
+/* a comment
+   on two lines */
+.a .b, .c:not(.d):is(.e, .f > .g) > .h::before { content: "a, b; {c}"; }
+a[href="x, y"]:nth-child(2n + 1) { color: red }
+.esc\:aped, .w-1\/2 { color: blue }
+@supports (display: grid) { .grid { display: grid; } }
+@font-face { font-family: "F"; src: url(f.woff) }
+@page { margin: 1cm }
+.parent { color: red; .nested { color: green } &:hover { color: blue } }
+:host-context(.a, .b):host(.c) .d { top: 0 }
+:host:hover > b, :host [x] { top: 0 }
+/*# sourceMappingURL=x.css.map */

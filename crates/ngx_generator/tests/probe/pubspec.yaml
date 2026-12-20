@@ -1,0 +1,7 @@
+name: probe
+publish_to: none
+environment:
+  sdk: '>=3.6.2 <4.0.0'
+dependencies:
+  ngx_next:
+    path: ngx_next

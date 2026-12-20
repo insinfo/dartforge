@@ -1,0 +1,4 @@
+name: ngx_next
+publish_to: none
+environment:
+  sdk: '>=3.6.2 <4.0.0'

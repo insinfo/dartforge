@@ -117,3 +117,18 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
+
+`crates/ngx_generator` is a port of the template compiler of
+[ngx_next](https://github.com/insinfo/ngx_next), which is itself derived from
+[Angular](https://github.com/angular/angular). Its AngularDart dialect follows
+[ngdart and ngast](https://github.com/angulardart-community/angular). They are
+used under the MIT license above, with these copyright notices:
+
+```text
+Copyright (c) 2026 The ngx_next Authors
+Copyright (c) 2010-2026 Google LLC
+Copyright (c) 2014-2020 Dart Project Authors https://dart.dev
+```
+
+That dialect also follows ngcompiler, of the same repository (Copyright 2017,
+the Dart project authors), under the BSD license above.

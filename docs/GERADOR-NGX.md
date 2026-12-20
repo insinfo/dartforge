@@ -1,0 +1,383 @@
+# O gerador do ngx_next — modelo, conferência e o que falta
+
+Este documento é o que se tem de saber antes de mexer em
+`crates/ngx_generator`. O crate lê os fontes Dart de um pacote do
+[ngx_next](https://github.com/insinfo/ngx_next) e gera o `.ngx.dart` de cada
+biblioteca, **byte a byte igual** ao do `ngx build`. Para as bibliotecas no
+dialeto do AngularDart, gera também o `.template.dart`. É a segunda etapa do item
+NG11 de `docs/PENDENCIAS.md`.
+
+Oráculo: o `ngx build` do commit `4959f6d` do ngx_next. Tudo o que entrar no
+ngx_next depois disso fica de fora até o oráculo ser atualizado.
+
+## 1. Regras
+
+1. **Nunca adivinhar.** Uma biblioteca que usa algo não coberto é recusada, com
+   o nome da forma, o arquivo, a linha e a coluna. Saída quase certa compila e
+   faz outra coisa.
+2. **Erro do oficial também é recusa.** O crate confere os mesmos erros que
+   impediriam a geração, mas não repete as mensagens do oficial ao usuário: quem
+   as publica é o `ngx build`.
+3. **Três contagens, nunca duas.** Igual, diferente e recusada são relatadas em
+   separado. Recusada não conta como acerto.
+
+## 2. Arquitetura
+
+```
+.dart_tool/package_config.json ──► program (bibliotecas, exports, nomes)
+                                      │
+scanner (port do scanner do ngx) ─────┤
+                                      ▼
+                metadata (componentes, diretivas, pipes, injetáveis)
+                                      │
+template: ml ──► i18n ──► transform ──► ast
+                                      │
+codegen: view, host, styles, i18n ────┤
+                                      ▼
+                            emit (o texto do .ngx.dart)
+```
+
+| Módulo | O que faz |
+| --- | --- |
+| `scanner` | Declarações e anotações, sem analisar corpos |
+| `program` | Resolve URIs, exports e nomes entre bibliotecas |
+| `metadata` | Lê as anotações e monta o que cada classe declara |
+| `host_directives` | Resolve `hostDirectives`: ordem, inputs e outputs expostos, conflitos |
+| `template` | HTML, blocos de controle, mensagens ICU e metadados de i18n |
+| `template::dialect`, `compat` | O que muda no dialeto do AngularDart: espaço em branco, `<template>`, provedores e tipos do DOM |
+| `expr` | Expressões de template |
+| `codegen` | Classes de visão, ligações do host, consultas e folhas de estilo |
+| `deferred` | Imports que só um `@defer` usa |
+| `emit` | Escopo do componente e o texto da biblioteca |
+| `initializer_checks` | Onde `input()`, `output()`, `model()` e as consultas por signal podem ser chamados |
+| `paths` | Caminhos como URIs `file:`, também no Windows |
+| `incremental` | Regenera só o que uma mudança afeta (seção 4) |
+| `command` | A linha de comando e o processo residente (seção 5) |
+
+### Por que o scanner foi portado
+
+O compilador do ngx tem um scanner próprio, pequeno, que pula os corpos. O crate
+porta esse scanner em vez de usar o `frontend`: a saída copia trechos do fonte
+(tipos, argumentos de provedores) e depende do que o scanner oficial aceita e
+ignora. Com outro analisador, cada diferença de tolerância seria uma diferença
+de saída.
+
+## 3. Conferência
+
+`ngx_compare` gera em memória e compara com os `.ngx.dart` e `.template.dart` que
+o `ngx build` deixou no disco:
+
+```
+cargo run -p dartforge-ngx-generator --bin ngx_compare -- <pacote>...
+```
+
+| Opção | Efeito |
+| --- | --- |
+| `--all` | lista também as iguais |
+| `--summary` | só os totais e os motivos de recusa |
+| `--sass` | compila Sass, que por padrão é recusado (veja a cobertura) |
+| `--filter TEXTO` | só os fontes cujo caminho contém o texto |
+| `--time N` | mede a geração do pacote inteiro, melhor de N |
+| `--jobs N` | threads da medição |
+
+O código de saída é 0 quando nada difere, 1 quando algo difere e 2 em erro de
+uso ou de configuração.
+
+`tests/probe` é um pacote pequeno com uma biblioteca por forma e a saída do
+oficial ao lado. Para refazer a saída, rode `ngx build --no-cache` numa cópia
+dele. As bibliotecas `refused_*` não têm saída: o teste confere o motivo da
+recusa.
+
+### Placar
+
+Conferido contra o `ngx build --no-cache` do oráculo acima. Nenhuma biblioteca
+difere.
+
+| Corpus | Iguais | Diferentes | Recusadas |
+| --- | ---: | ---: | ---: |
+| ngx_next (a raiz do repositório) | 177 | 0 | 0 |
+| `e2e/apps` (extras, forms, router, showcase) | 16 | 0 | 9 |
+| `test/compiler/e2e/fixture*` e `test/devtools/fixture` | 20 | 0 | 0 |
+| App sintético, 1.000 componentes | 1.003 | 0 | 0 |
+| App sintético, 100 componentes | 103 | 0 | 0 |
+| App sintético, 20 componentes | 23 | 0 | 0 |
+| App sintético, 20 componentes com CSS | 23 | 0 | 0 |
+| App sintético, 20 componentes com SCSS | 3 | 0 | 20 |
+| Sondas (`tests/probe`) | 48 | 0 | 2 |
+
+Com `--sass`, as 29 recusas do corpus também ficam iguais, mas a seção seguinte
+explica por que a opção não é o padrão.
+
+O `ngx build` escreve o arquivo mesmo quando relata erro, e por isso a comparação
+de arquivos não mostra um erro que o crate deixe passar. `tests/rejected.json`
+cobre isso: são 452 templates e bibliotecas que o oficial rejeita, 53 deles no
+dialeto do AngularDart, e o teste exige que todos sejam recusados.
+
+O contrário é raro, mas existe: o crate recusa `@defer (on )`, um template com o
+caractere NUL e dois fontes Dart com erro de sintaxe, que o oficial aceita.
+
+### Cobertura
+
+Cobertos: interpolação; ligações de propriedade, atributo, classe e estilo;
+eventos e ligação nos dois sentidos; componentes filhos, inputs e outputs;
+`@if`, `@for`, `@switch`, `@let`, `@defer` e `@boundary`; pipes; diretivas e
+diretivas estruturais; projeção; consultas por anotação e por signal; injeção e
+injetáveis, com o registro dos que só uma lista de provedores cita;
+`hostDirectives`, `readInput` e `readOutput`, e transformações de input;
+ligações do host; animações; estilos CSS com encapsulamento; i18n e
+ICU, sem traduções aplicadas; formulários e roteador, que não têm nada próprio no
+gerador.
+
+O dialeto do AngularDart também está coberto: `<template>` e as regras de espaço
+em branco, argumentos nomeados, `$pipe`, `exports`, membros estáticos, métodos
+passados sem chamar, ordem dos inputs e da destruição, `Visibility`, consultas
+com tipo do DOM, provedores e `Module`, `ComponentLoader` e `@GenerateInjector`.
+Uma biblioteca pode misturar os dois dialetos: quem decide é a anotação de cada
+classe.
+
+Recusados, por ordem de impacto no corpus:
+
+| Forma | Bibliotecas recusadas |
+| --- | ---: |
+| Arquivo de estilo Sass ou Less | 23 |
+| Estilo embutido em linguagem diferente de CSS | 6 |
+| `@content`, bloco dentro de ICU | só nas sondas |
+| `optimization` ou `sourceMap` ligados no `ngx.json`, em componente com estilo | só no teste |
+
+As sondas não entram nesta tabela.
+
+### Opções do `ngx.json`
+
+| Opção | Neste gerador |
+| --- | --- |
+| `strictUnclaimedEventNames` | respeitada |
+| `extendedDiagnostics` | validada; `warning` e `suppress` não mudam nada, porque o crate não emite avisos; `error` é recusado |
+| `enableTemplateSourceLocations` | `false` é aceito; `true` é recusado, porque muda a saída e ainda não há suporte |
+| `configurations` | validada e ignorada, como no `ngx build` sem `-c` |
+
+Uma opção recusada aqui impede a geração do pacote inteiro, com a mensagem
+`ngx.json: ...`. `enableTemplateSourceLocations` é posterior ao oráculo: entrou no
+ngx_next depois do commit conferido.
+
+### Sass
+
+O Sass fica de fora por padrão. O do ngx_next é port do Dart Sass 1.108.2, e o
+`dartforge-sass` só tem um modo parcial para essa versão
+(`DartSassVersion::V1_108_2`). Duas medidas, contra o port do ngx_next:
+
+| Folhas | Total | De acordo | Saída diferente | Aceita sem dever | Só este rejeita |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Trechos escritos na primeira busca | 113 | 113 | 0 | 0 | 0 |
+| Trechos escritos na segunda busca | 158 | 145 | 7 | 2 | 4 |
+| Folhas de entrada do sass-spec | 14.243 | 13.265 | 376 | 131 | 468 |
+
+"De acordo" é CSS igual byte a byte ou erro nos dois. Das 468 rejeitadas só por
+este, 8 são pânico. Outras 3 folhas derrubam o port do ngx_next e não contam em
+nenhuma coluna. Antes das correções, 12.716 folhas do sass-spec estavam de acordo.
+
+A primeira busca não bastava para ligar o padrão: ela acertou tudo, e o sass-spec
+ainda achou código comum que saía errado. O que falta, do mais ao menos provável
+numa aplicação:
+
+* `meta.load-css` com `$with` ou dentro de uma regra; `@import` de uma folha que usa
+  `@use`/`@forward`, quando aninhado, configurado ou com `@extend`.
+* `&` no nível de cima e em `@at-root`, recusado aqui.
+* A sintaxe indentada (`.sass`) com expressões em várias linhas e `;`.
+* `@extend`: a ordem dos seletores em ciclos, em `@import` de módulos e na
+  unificação de `+` e `~`; seletores com combinadores repetidos, que o 1.108.2
+  descarta.
+* Escapes em identificadores, o maior code point e `\0`.
+* Espaços, comentários e vírgula final em lugares que o 1.108.2 passou a aceitar.
+* `meta.get-mixin`, `meta.apply`, `meta.get-module`, `meta.css` e `meta.load`.
+* Erros que faltam: parâmetro repetido, nomes reservados (`type`), membros em
+  conflito no `@forward`, nome global chamado pelo módulo (`map.map-get`),
+  unidades incompatíveis nos cálculos.
+* CSS puro carregado por `@use`: aninhamento, `if()` e `@function`.
+* `url()` numa folha de outro diretório, que o oficial reescreve e o crate recusa.
+
+Com `--sass`, as 29 recusas do corpus ficam iguais. Quem quiser medir usa
+`Compiler::allow_sass`, `incremental::Options::allow_sass` ou `ngx_compare --sass`.
+
+### Tempo (provisório)
+
+Estes números são do oráculo anterior (`f04713b`) e não foram refeitos depois da
+atualização.
+
+Medido com outro trabalho na máquina (carga entre 5 e 6,5), só para dar a ordem de
+grandeza. O oficial é o `ngx` compilado com AOT. Os números não são do mesmo
+escopo: o do crate gera em memória, melhor de 10, e o do oficial também lê os
+arquivos existentes para ver se mudaram, mediana de 5. Nenhum dos dois inclui a
+partida do processo.
+
+| App | Crate, 1 thread | Crate, 4 threads | `ngx build` |
+| --- | ---: | ---: | ---: |
+| 20 componentes | 6,6 ms | 4,8 ms | 31 ms |
+| 100 componentes | 21,3 ms | 10,7 ms | 91 ms |
+| 1.000 componentes | 193,7 ms | 78,2 ms | 803 ms |
+| ngx_next (a raiz) | 124,3 ms | 48,9 ms | 360 ms |
+
+O processo residente (seção 5) no app de 1.000 componentes, com uma thread por
+processador. O tempo é o `ms` da resposta, mediana de 11 edições (5 no último caso):
+
+| Pedido | Tempo |
+| --- | ---: |
+| O primeiro, com a saída já em dia no disco | 110 ms |
+| Template de um componente, 1 arquivo gravado | 2,9 ms |
+| Corpo de um método, nada a gravar | 2,5 ms |
+| Campo novo num pipe compartilhado: recompila quem o usa, nada a gravar | 66 ms |
+| Sem lista de arquivos: gera tudo de novo | 95 ms |
+
+Não há medida do `ngx build` incremental nas mesmas edições.
+
+## 4. Regeneração incremental
+
+`dartforge_ngx_generator::incremental` é a API para quem vigia os arquivos. O
+comando da seção 5 é feito com ela.
+
+```rust
+let (mut generator, first) = Generator::open(Path::new("app"), Options::default())?;
+first.write()?;
+let update = generator.update(&[PathBuf::from("lib/hero.html")])?;
+update.write()?;
+```
+
+| Chamada | O que faz |
+| --- | --- |
+| `Generator::open(root, options)` | lê o pacote, gera tudo e devolve a primeira `Update` |
+| `Generator::update(&paths)` | recebe os caminhos que mudaram, apareceram ou sumiram |
+| `Generator::rebuild()` | gera tudo de novo |
+| `Update::changes` | os arquivos cujo conteúdo é outro agora; `text: None` é um que não deve mais existir |
+| `Update::refused` | as bibliotecas recusadas, com os motivos |
+| `Update::compiled` | as bibliotecas compiladas de novo |
+| `Update::write()` | grava no disco, sem tocar no que já é igual |
+
+O que precisa ser compilado de novo segue a regra do oficial:
+
+* A saída de uma biblioteca depende do próprio fonte e da **forma** (tudo menos
+  os corpos) das que ela alcança por `import`, `export` e `part`. Editar só o
+  corpo de um método recompila só aquela biblioteca.
+* Um template ou uma folha de estilo recompila quem os usa. Um template também
+  recompila os componentes que usam aquele, porque eles leem os `<ng-content>`.
+* `ngx.json`, `pubspec.yaml` e `package_config.json` recompilam tudo.
+
+Três cuidados para quem chama:
+
+* Uma biblioteca **recusada** não muda nada no disco: o arquivo que está lá é do
+  compilador oficial. Quem chama precisa rodar o oficial para ela.
+* `write` só apaga arquivos com o cabeçalho de código gerado. A primeira geração
+  também apaga os que sobraram de um fonte que não gera mais nada, como o oficial.
+* Um caminho pode ser um diretório, e caminhos relativos partem da raiz do
+  pacote.
+
+`tests/incremental.rs` aplica 120 edições pseudoaleatórias e, depois de cada uma,
+compara o resultado com o de uma geração completa.
+
+## 5. O comando
+
+O binário `dartforge-ngx` do crate gera o pacote no disco. O `dartforge ngx` chama o
+mesmo código (`dartforge_ngx_generator::command::run`).
+
+```
+cargo run -p dartforge-ngx-generator --bin dartforge-ngx -- [<pacote>]
+    [--protocol] [--partial] [--sass] [--threads N]
+```
+
+| Opção | Efeito |
+| --- | --- |
+| (nenhuma) | gera uma vez; uma recusa impede a escrita de tudo e sai com código 1 |
+| `--partial` | grava as outras bibliotecas e lista as recusadas, que ficam para o `ngx build` |
+| `--protocol` | fica residente e atende pedidos pela stdin e pela stdout |
+| `--sass` | compila Sass (seção 3) |
+| `--threads N` | threads que compilam |
+
+### Residente
+
+O protocolo é o `dfdev/1` do `dartforge dev --protocol`
+([`DEV-PROTOCOLO.md`](DEV-PROTOCOLO.md)), com as mesmas mensagens. O código que o
+lê é outro, porque o do `crates/dev` só atende a sessão do compilador de
+JavaScript: uma mudança no protocolo precisa ser feita nos dois. O que é próprio
+do gerador:
+
+* O diretório de saída é o próprio pacote: `input` e `output` do `hello` são a
+  raiz, e `changed` e `removed` da resposta são relativos a ela. `entry` é `null`.
+* `changed` traz só o que foi gravado. Um arquivo que já tinha o conteúdo certo não
+  aparece, nem na primeira geração.
+* Um pedido sem `changed` nem `removed` gera tudo de novo e também refaz os
+  arquivos gerados que alguém editou ou apagou. Com uma das listas, só o que ela
+  afeta, e mudanças nos próprios arquivos gerados são ignoradas.
+* Uma mudança no `package_config.json` ou no `ngx.json` não pede um processo novo:
+  basta citar o arquivo.
+* Na recusa, o que já estava certo fica na memória e é gravado pelo próximo pedido
+  que der certo.
+* `refused` é um campo a mais: os fontes recusados. Com `--partial` o pedido dá certo
+  mesmo com recusas, o campo diz para quais falta rodar o oficial, e os motivos
+  vão para a stderr.
+* `code` é `ngx_unsupported` quando falta suporte neste gerador, e `null` quando o
+  erro é do programa.
+
+### Checkout sem arquivos gerados
+
+Um fonte pode importar o `.ngx.dart` de outra biblioteca (`import 'x.ngx.dart'`).
+Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
+
+### O que o `ngx build` faz e o comando não
+
+* As folhas globais (`web/**/*.scss` para `.css`).
+* Os mapas de template em `.dart_tool/ngx/template_maps`, com que o `ngx check`, o
+  `ngx serve` e o editor levam um erro do código gerado até o template.
+* O cache de build em `.dart_tool/ngx` e a leitura de traduções.
+* Avisos: o comando só mostra o que recusa.
+
+## 6. Armadilhas
+
+* **Ordem dos contadores.** Os nomes `_b0`, `_t1` e `a2` vêm de um contador por
+  visão. Trocar a ordem de duas chamadas muda todos os nomes seguintes.
+* **i18n visita a árvore duas vezes**, antes e depois de tirar o espaço em
+  branco. O identificador da mensagem vem da primeira visita e o texto, da
+  segunda.
+* **Cada uso de um atributo traduzido declara uma mensagem.** O mesmo atributo
+  pode gerar várias: no elemento, no injetor e em cada input.
+* **As chaves dos casos de ICU** seguem a ordem do JavaScript: primeiro as que
+  são índices de array.
+* **`@defer` depende do import inteiro.** Uma biblioteca só é adiada quando todos
+  os símbolos importados dela são usados só em blocos adiados.
+* **Gere cada fixture da sua própria raiz.** Um `ngx build` na raiz do ngx_next
+  também reescreve os `.ngx.dart` das fixtures aninhadas, com outros caminhos, e
+  a comparação delas passa a acusar diferenças que não existem.
+* **No dialeto do AngularDart a mesma expressão gera outro código.** A escolha
+  segue a classe do componente para o template e a classe da diretiva para o
+  host, os inputs e as consultas de conteúdo. Trocar uma pela outra só aparece
+  numa biblioteca que mistura os dois dialetos (`tests/probe/lib/compat_mixed.dart`).
+* **Um caminho do Windows não vira URI com `format!("file://{}")`.** Use o módulo
+  `paths`: ele tira o prefixo `\\?\` do `canonicalize` e troca as barras. Os
+  testes dele cobrem os dois sistemas em qualquer máquina.
+* **Opções do `ngx.json` mudam os estilos.** `optimization` e `sourceMap` ligados
+  fazem o componente com estilo ser recusado.
+
+## 7. Dois geradores em sincronia
+
+O ngx_next continua mudando, e o gerador em Dart é a referência. Toda mudança de
+saída lá exige a mesma mudança aqui. O que protege:
+
+* o `.ngx.dart` do oficial é conferido byte a byte, e não por comportamento;
+* as sondas têm a saída do oficial no repositório;
+* uma forma nova que o crate não conhece deve virar recusa, não saída velha.
+
+O terceiro ponto não é automático: uma mudança na saída de uma forma **já
+coberta** só aparece quando as sondas e o corpus são refeitos com o ngx_next
+novo. Ao atualizar o oráculo, refaça as duas coisas antes de usar o gerador.
+
+## 8. Próximos passos
+
+1. Dirigir o gerador e o `dev --protocol` pelo mesmo processo, com o `ngx build`
+   para as bibliotecas recusadas.
+2. Sass: fechar a lista da seção 3 até o sass-spec ficar sem diferença e só então
+   ligar por padrão. É o único motivo de recusa que resta no corpus.
+3. Refazer a conferência a cada mudança do gerador no ngx_next (seção 7).
+4. Os mapas de template (seção 5), de que o `ngx serve` precisa para apontar o erro
+   no template.
+5. Os avisos do oficial (`NG8011`, `NG8021`, `NG8113` e os outros diagnósticos
+   estendidos), com o mesmo código, posição e texto. Depois deles, a categoria
+   `error` do `extendedDiagnostics`.
+6. `enableTemplateSourceLocations`.
+7. `optimization` e `sourceMap` dos estilos, `@content` e traduções aplicadas.

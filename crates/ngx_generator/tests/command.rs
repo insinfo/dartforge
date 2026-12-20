@@ -1,0 +1,322 @@
+//! The command: one generation and a conversation with the resident process.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use support::package;
+
+mod support;
+
+const APP: &str = "import 'package:ngx_next/core.dart';\n\
+    @Component(selector: 'x-app', templateUrl: 'app.html')\nclass App { int n = 0; }\n";
+const OTHER: &str = "import 'package:ngx_next/core.dart';\n\
+    @Component(selector: 'x-other', template: 'uno')\nclass Other {}\n";
+const REFUSED: &str = "import 'package:ngx_next/core.dart';\n\
+    @Component(selector: 'x-sass', template: '', styleUrl: 'a.scss')\nclass Sass {}\n";
+
+/// A package with two components.
+fn app() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = package();
+    let lib = root.join("lib");
+    fs::remove_dir_all(&lib).unwrap();
+    fs::create_dir_all(&lib).unwrap();
+    fs::write(lib.join("app.dart"), APP).unwrap();
+    fs::write(lib.join("app.html"), "{{ n }}").unwrap();
+    fs::write(lib.join("other.dart"), OTHER).unwrap();
+    (dir, root)
+}
+
+fn program(root: &Path, options: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_dartforge-ngx"));
+    c.arg(root).args(options);
+    c
+}
+
+fn once(root: &Path, options: &[&str]) -> Output {
+    program(root, options).output().unwrap()
+}
+
+struct Resident {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+}
+
+impl Resident {
+    fn start(root: &Path, options: &[&str]) -> Self {
+        let mut child = program(root, &[&["--protocol"][..], options].concat())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut r = Resident {
+            child,
+            input,
+            output,
+        };
+        let hello = r.read();
+        assert_eq!(
+            (&hello["t"], &hello["protocol"]),
+            (&json!("hello"), &json!("dfdev/1"))
+        );
+        assert_eq!(hello["output"], json!(root));
+        r
+    }
+
+    fn read(&mut self) -> Value {
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn ask(&mut self, request: &Value) -> Value {
+        writeln!(self.input, "{request}").unwrap();
+        let answer = self.read();
+        assert_eq!(answer["id"], request["id"]);
+        answer
+    }
+
+    /// `(success, changed, removed, refused)` of a compilation.
+    fn compile(&mut self, request: Value) -> (bool, Value, Value, Value) {
+        let a = self.ask(&request);
+        assert_eq!(a["t"], "compiled", "{a}");
+        (
+            a["success"].as_bool().unwrap(),
+            a["changed"].clone(),
+            a["removed"].clone(),
+            a["refused"].clone(),
+        )
+    }
+
+    fn end(mut self) {
+        writeln!(self.input, "{}", json!({"t": "end"})).unwrap();
+        assert_eq!(self.read(), json!({"t": "end"}));
+        assert!(self.child.wait().unwrap().success());
+    }
+}
+
+#[test]
+fn one_generation_writes_everything_or_nothing() {
+    let (_dir, root) = app();
+    let lib = root.join("lib");
+    // A library that declares nothing has no generated file, as in `ngx build`.
+    fs::write(lib.join("plain.dart"), "class Plain {}\n").unwrap();
+    let stale = "// GENERATED CODE - DO NOT MODIFY BY HAND.\n";
+    fs::write(lib.join("plain.ngx.dart"), stale).unwrap();
+    fs::write(lib.join("other.template.dart"), stale).unwrap();
+    fs::write(lib.join("plain.template.dart"), "// Mine.\n").unwrap();
+    let first = once(&root, &[]);
+    assert!(first.status.success(), "{first:?}");
+    let text = String::from_utf8(first.stdout).unwrap();
+    assert!(
+        text.starts_with("ngx: 2 written, 0 unchanged, 2 deleted, 0 libraries refused"),
+        "{text}"
+    );
+    assert!(lib.join("app.ngx.dart").exists() && lib.join("other.ngx.dart").exists());
+    assert!(!lib.join("plain.ngx.dart").exists() && !lib.join("other.template.dart").exists());
+    assert!(lib.join("plain.template.dart").exists());
+
+    fs::write(lib.join("sass.dart"), REFUSED).unwrap();
+    fs::write(lib.join("a.scss"), "").unwrap();
+    fs::write(lib.join("app.html"), "<b>{{ n }}</b>").unwrap();
+    let before = fs::read_to_string(lib.join("app.ngx.dart")).unwrap();
+    let strict = once(&root, &[]);
+    assert_eq!(strict.status.code(), Some(1));
+    let text = String::from_utf8(strict.stderr).unwrap();
+    assert!(
+        text.contains("sass.dart:2:1: unsupported: Sass or Less style file"),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 library refused; nothing was written"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(lib.join("app.ngx.dart")).unwrap(),
+        before
+    );
+
+    let partial = once(&root, &["--partial"]);
+    assert!(partial.status.success(), "{partial:?}");
+    let text = String::from_utf8(partial.stdout).unwrap();
+    assert!(
+        text.starts_with("ngx: 1 written, 1 unchanged, 0 deleted, 1 library refused"),
+        "{text}"
+    );
+    assert!(!lib.join("sass.ngx.dart").exists());
+}
+
+#[test]
+fn a_wrong_command_line_fails() {
+    let (_dir, root) = app();
+    assert_eq!(once(&root, &["--watch"]).status.code(), Some(1));
+    let missing = root.join("missing");
+    assert_eq!(once(&missing, &[]).status.code(), Some(1));
+    let resident = once(&missing, &["--protocol"]);
+    assert_eq!(resident.status.code(), Some(1));
+    assert!(resident.stdout.is_empty());
+}
+
+#[test]
+fn a_refused_request_keeps_the_last_good_output() {
+    let (_dir, root) = app();
+    let lib = root.join("lib");
+    let mut r = Resident::start(&root, &[]);
+    assert!(!lib.join("app.ngx.dart").exists());
+    let none = json!([]);
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 1, "changed": []})),
+        (
+            true,
+            json!(["lib/app.ngx.dart", "lib/other.ngx.dart"]),
+            none.clone(),
+            none.clone()
+        )
+    );
+
+    // An edit of one library is refused, and the good edit of another waits.
+    let good = fs::read_to_string(lib.join("app.ngx.dart")).unwrap();
+    fs::write(lib.join("app.html"), "<b>{{ n }}</b>").unwrap();
+    fs::write(lib.join("other.dart"), OTHER.replace("uno", "{{ ) }}")).unwrap();
+    let request =
+        json!({"t": "compile", "id": 2, "changed": ["lib/app.html", lib.join("other.dart")]});
+    let answer = r.ask(&request);
+    assert_eq!(answer["success"], false);
+    assert_eq!(
+        (&answer["changed"], &answer["removed"]),
+        (&json!([]), &json!([]))
+    );
+    assert_eq!(answer["refused"], json!(["lib/other.dart"]));
+    let d = &answer["diagnostics"][0];
+    assert_eq!(d["severity"], "error");
+    assert_eq!(d["file"], json!(lib.join("other.dart")));
+    assert_eq!(d["line"], 2);
+    let rendered = d["rendered"].as_str().unwrap();
+    assert!(
+        rendered.contains("other.dart:2:") && rendered.ends_with('^'),
+        "{rendered}"
+    );
+    assert_eq!(fs::read_to_string(lib.join("app.ngx.dart")).unwrap(), good);
+
+    // What the refused request named does not have to be named again.
+    fs::write(lib.join("other.dart"), OTHER).unwrap();
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 3, "changed": ["lib/other.dart"]})),
+        (
+            true,
+            json!(["lib/app.ngx.dart"]),
+            none.clone(),
+            none.clone()
+        )
+    );
+    assert_ne!(fs::read_to_string(lib.join("app.ngx.dart")).unwrap(), good);
+
+    fs::remove_file(lib.join("other.dart")).unwrap();
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 4, "removed": ["lib/other.dart"]})),
+        (
+            true,
+            none.clone(),
+            json!(["lib/other.ngx.dart"]),
+            none.clone()
+        )
+    );
+    r.end();
+}
+
+#[test]
+fn a_request_without_files_looks_at_everything() {
+    let (_dir, root) = app();
+    let lib = root.join("lib");
+    let mut r = Resident::start(&root, &[]);
+    assert!(r.compile(json!({"t": "compile", "id": 1})).0);
+    fs::write(lib.join("app.html"), "<b>{{ n }}</b>").unwrap();
+    fs::remove_file(lib.join("other.ngx.dart")).unwrap();
+    let none = json!([]);
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 2})),
+        (
+            true,
+            json!(["lib/app.ngx.dart", "lib/other.ngx.dart"]),
+            none.clone(),
+            none.clone()
+        )
+    );
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 3})),
+        (true, none.clone(), none.clone(), none)
+    );
+    r.end();
+}
+
+#[test]
+fn a_package_that_cannot_be_read_is_an_answer() {
+    let (_dir, root) = app();
+    let config = root.join(".dart_tool/package_config.json");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, "{").unwrap();
+    let mut r = Resident::start(&root, &[]);
+    let answer = r.ask(&json!({"t": "compile", "id": 1}));
+    assert_eq!(answer["success"], false);
+    assert_eq!(answer["diagnostics"][0]["file"], Value::Null);
+    fs::write(&config, &text).unwrap();
+    assert!(r.compile(json!({"t": "compile", "id": 2, "changed": []})).0);
+
+    // The generator keeps its state, and the changes it could not take.
+    fs::write(root.join("lib/app.html"), "<b>{{ n }}</b>").unwrap();
+    fs::write(&config, "{").unwrap();
+    let named = [".dart_tool/package_config.json", "lib/app.html"];
+    assert!(
+        !r.compile(json!({"t": "compile", "id": 3, "changed": named}))
+            .0
+    );
+    fs::write(&config, &text).unwrap();
+    let answer = r.compile(json!({"t": "compile", "id": 4, "changed": []}));
+    assert_eq!((answer.0, answer.1), (true, json!(["lib/app.ngx.dart"])));
+    r.end();
+}
+
+#[test]
+fn partial_mode_writes_the_others_and_names_the_refused() {
+    let (_dir, root) = app();
+    fs::write(root.join("lib/sass.dart"), REFUSED).unwrap();
+    fs::write(root.join("lib/a.scss"), "").unwrap();
+    let mut r = Resident::start(&root, &["--partial"]);
+    let refused = json!(["lib/sass.dart"]);
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 1})),
+        (
+            true,
+            json!(["lib/app.ngx.dart", "lib/other.ngx.dart"]),
+            json!([]),
+            refused.clone()
+        )
+    );
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 2, "changed": []})),
+        (true, json!([]), json!([]), refused)
+    );
+    r.end();
+}
+
+#[test]
+fn an_invalid_request_does_not_end_the_conversation() {
+    let (_dir, root) = app();
+    let mut r = Resident::start(&root, &[]);
+    for request in [
+        json!({"t": "dance", "id": 1}),
+        json!({"t": "compile", "id": -1}),
+        json!({"t": "compile", "id": 2, "changed": "lib/app.dart"}),
+        json!([]),
+    ] {
+        assert_eq!(r.ask(&request)["t"], "error");
+    }
+    assert!(r.compile(json!({"t": "compile", "id": 3})).0);
+    r.end();
+}

@@ -1,0 +1,315 @@
+//! An incremental build must end in the same state as a build from nothing.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dartforge_ngx_generator::incremental::{Generator, Options, Update};
+use support::package;
+
+mod support;
+
+fn open(root: &Path) -> (Generator, Update) {
+    Generator::open(root, Options::default()).unwrap()
+}
+
+fn names(paths: &[PathBuf]) -> Vec<&str> {
+    paths
+        .iter()
+        .map(|p| p.file_name().unwrap().to_str().unwrap())
+        .collect()
+}
+
+fn changed(update: &Update) -> Vec<String> {
+    update
+        .changes
+        .iter()
+        .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
+        .collect()
+}
+
+fn outputs(g: &Generator) -> BTreeMap<PathBuf, String> {
+    g.outputs().map(|(p, t)| (p, t.to_string())).collect()
+}
+
+fn refusals(update: &Update) -> Vec<(PathBuf, Vec<String>)> {
+    update
+        .refused
+        .iter()
+        .map(|r| {
+            let problems = r.problems.iter().map(ToString::to_string).collect();
+            (r.source.clone(), problems)
+        })
+        .collect()
+}
+
+fn edit(path: &Path, from: &str, to: &str) {
+    let text = fs::read_to_string(path).unwrap();
+    assert!(text.contains(from), "{}: {from}", path.display());
+    fs::write(path, text.replace(from, to)).unwrap();
+}
+
+/// A package with a chain of libraries and one external template.
+fn chain() -> (tempfile::TempDir, PathBuf) {
+    let (dir, root) = package();
+    let lib = root.join("lib");
+    fs::remove_dir_all(&lib).unwrap();
+    fs::create_dir_all(&lib).unwrap();
+    for (name, text) in [
+        (
+            "leaf.dart",
+            "import 'package:ngx_next/core.dart';\n\
+             @Component(selector: 'x-leaf', templateUrl: 'leaf.html', styleUrl: 'leaf.css')\n\
+             class Leaf { @Input() int value = 0; int twice() { return value * 2; } }\n",
+        ),
+        ("leaf.html", "<b>{{ value }}</b><ng-content/>"),
+        ("leaf.css", "b { color: red; }"),
+        ("barrel.dart", "export 'leaf.dart';\n"),
+        (
+            "parent.dart",
+            "import 'package:ngx_next/core.dart';\nimport 'barrel.dart';\n\
+             @Component(selector: 'x-parent', template: '<x-leaf [value]=\"1\">a</x-leaf>', imports: [Leaf])\n\
+             class Parent {}\n",
+        ),
+        (
+            "other.dart",
+            "import 'package:ngx_next/core.dart';\n\
+             @Component(selector: 'x-other', template: 'a')\nclass Other {}\n",
+        ),
+    ] {
+        fs::write(lib.join(name), text).unwrap();
+    }
+    (dir, root)
+}
+
+#[test]
+fn the_first_build_equals_the_official_output() {
+    let (_dir, root) = package();
+    let (generator, update) = open(&root);
+    assert!(update.changes.len() >= 41);
+    assert_eq!(update.changes.len(), outputs(&generator).len());
+    let done = update.write().unwrap();
+    assert_eq!(done.written, Vec::<PathBuf>::new());
+    assert_eq!(done.deleted, Vec::<PathBuf>::new());
+    assert_eq!(done.unchanged.len(), update.changes.len());
+    assert_eq!(update.refused.len(), 2, "{:?}", update.refused);
+}
+
+#[test]
+fn only_what_a_change_affects_is_compiled() {
+    let (_dir, root) = chain();
+    let lib = root.join("lib");
+    let (mut g, first) = open(&root);
+    assert!(first.refused.is_empty(), "{:?}", first.refused);
+    assert_eq!(
+        changed(&first),
+        ["leaf.ngx.dart", "other.ngx.dart", "parent.ngx.dart"]
+    );
+    first.write().unwrap();
+
+    // Nothing depends on the generated files or on an unknown file.
+    let none = g
+        .update(&[
+            lib.join("leaf.ngx.dart"),
+            lib.join("unknown.txt"),
+            lib.join("leaf.dart"),
+        ])
+        .unwrap();
+    assert!(none.compiled.is_empty() && none.changes.is_empty());
+
+    // The body of a method is not observable, not even in its own output.
+    edit(&lib.join("leaf.dart"), "value * 2", "value + value");
+    let body = g.update(&[PathBuf::from("lib/leaf.dart")]).unwrap();
+    assert_eq!(names(&body.compiled), ["leaf.dart"]);
+    assert!(body.changes.is_empty());
+
+    // The parent reads the content slots of the child's template.
+    fs::write(lib.join("leaf.html"), "<i>{{ value }}</i><ng-content/>").unwrap();
+    let template = g.update(&[lib.join("leaf.html")]).unwrap();
+    assert_eq!(names(&template.compiled), ["leaf.dart", "parent.dart"]);
+    assert_eq!(changed(&template), ["leaf.ngx.dart"]);
+
+    fs::write(lib.join("leaf.css"), "b { color: blue; }").unwrap();
+    let style = g.update(&[lib.join("leaf.css")]).unwrap();
+    assert_eq!(names(&style.compiled), ["leaf.dart"]);
+    assert_eq!(changed(&style), ["leaf.ngx.dart"]);
+
+    // A renamed input is an error in the parent, behind the barrel.
+    edit(&lib.join("leaf.dart"), "@Input()", "@Input('other')");
+    let input = g.update(&[lib.join("leaf.dart")]).unwrap();
+    assert_eq!(changed(&input), ["leaf.ngx.dart"]);
+    assert_eq!(input.refused.len(), 1);
+    assert!(input.refused[0].source.ends_with("lib/parent.dart"));
+
+    // A library that comes back is a change even if its text is the old one.
+    edit(&lib.join("leaf.dart"), "@Input('other')", "@Input()");
+    let back = g.update(&[lib.join("leaf.dart")]).unwrap();
+    assert!(back.refused.is_empty());
+    assert_eq!(changed(&back), ["leaf.ngx.dart", "parent.ngx.dart"]);
+}
+
+#[test]
+fn files_come_and_go() {
+    let (_dir, root) = chain();
+    let lib = root.join("lib");
+    let (mut g, first) = open(&root);
+    first.write().unwrap();
+
+    let leaf = fs::read_to_string(lib.join("leaf.dart")).unwrap();
+    fs::remove_file(lib.join("leaf.dart")).unwrap();
+    let gone = g.update(&[lib.join("leaf.dart")]).unwrap();
+    assert_eq!(gone.refused.len(), 1);
+    assert_eq!(gone.changes.len(), 1);
+    assert_eq!(gone.changes[0].text, None);
+    let done = gone.write().unwrap();
+    assert_eq!(names(&done.deleted), ["leaf.ngx.dart"]);
+    assert!(!lib.join("leaf.ngx.dart").exists());
+
+    fs::write(lib.join("leaf.dart"), leaf).unwrap();
+    let back = g.update(&[lib.join("leaf.dart")]).unwrap();
+    // The barrel can export it again.
+    assert_eq!(
+        names(&back.compiled),
+        ["barrel.dart", "leaf.dart", "parent.dart"]
+    );
+    let done = back.write().unwrap();
+    assert_eq!(names(&done.written), ["leaf.ngx.dart"]);
+    assert_eq!(names(&done.unchanged), ["parent.ngx.dart"]);
+
+    // A template that was missing, and a whole directory.
+    fs::create_dir(lib.join("sub")).unwrap();
+    fs::write(
+        lib.join("sub/new.dart"),
+        "import 'package:ngx_next/core.dart';\n\
+         @Component(selector: 'x-new', templateUrl: 'new.html')\nclass New {}\n",
+    )
+    .unwrap();
+    let new = g.update(&[lib.join("sub")]).unwrap();
+    assert_eq!(names(&new.compiled), ["new.dart"]);
+    assert_eq!(new.refused.len(), 1);
+    fs::write(lib.join("sub/new.html"), "a").unwrap();
+    let found = g.update(&[lib.join("sub/new.html")]).unwrap();
+    assert!(found.refused.is_empty());
+    assert_eq!(changed(&found), ["new.ngx.dart"]);
+
+    // A library without annotations has no output.
+    fs::write(lib.join("other.dart"), "class Other {}\n").unwrap();
+    let plain = g.update(&[lib.join("other.dart")]).unwrap();
+    assert_eq!(changed(&plain), ["other.ngx.dart"]);
+    fs::write(lib.join("other.ngx.dart"), "// Written by hand.\n").unwrap();
+    assert!(plain.write().unwrap().deleted.is_empty());
+    assert!(lib.join("other.ngx.dart").exists());
+}
+
+#[test]
+fn options_of_the_package_build_everything_again() {
+    let (_dir, root) = chain();
+    let (mut g, _) = open(&root);
+    let config = root.join("ngx.json");
+    fs::write(&config, r#"{"optimization": true}"#).unwrap();
+    let update = g.update(std::slice::from_ref(&config)).unwrap();
+    assert_eq!(update.compiled.len(), 4);
+    assert_eq!(update.refused.len(), 1);
+    // The state survives a configuration that is not valid.
+    fs::write(&config, "{").unwrap();
+    assert!(g.update(std::slice::from_ref(&config)).is_err());
+    fs::remove_file(&config).unwrap();
+    let update = g.update(&[config]).unwrap();
+    assert!(update.refused.is_empty());
+    assert_eq!(changed(&update), ["leaf.ngx.dart"]);
+}
+
+/// Edits the files of the probe package in many ways, one or more at a time,
+/// and compares every state with a build from nothing.
+#[test]
+fn any_sequence_of_changes_ends_as_a_full_build() {
+    let (_dir, root) = package();
+    let (mut g, _) = open(&root);
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut queue = vec![root.join("lib")];
+    while let Some(dir) = queue.pop() {
+        for e in fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.to_str().unwrap();
+            if path.is_dir() {
+                queue.push(path);
+            } else if !name.ends_with(".ngx.dart") && !name.ends_with(".template.dart") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let originals: Vec<String> = files
+        .iter()
+        .map(|f| fs::read_to_string(f).unwrap())
+        .collect();
+    // Replacements that keep most files valid, and some that do not.
+    let edits: [(&str, &str); 12] = [
+        ("=> ", "=> /* body */ "),
+        ("@Input()", "@Input('renamed')"),
+        ("selector: '", "selector: 'y-"),
+        ("{{ ", "{{ 1 + "),
+        ("final ", "late final "),
+        ("import '", "// a comment\nimport '"),
+        ("class ", "class Extra {}\nclass "),
+        ("</", "x</"),
+        ("@Output()", "@Output() @Input()"),
+        ("export '", "// export '"),
+        ("imports: [", "imports: [Missing, "),
+        ("color", "background"),
+    ];
+    // A linear congruential generator: the test repeats itself.
+    let mut state = 20_261_219_u64;
+    let mut random = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap() % n
+    };
+    for step in 0..120 {
+        let mut touched = Vec::new();
+        for _ in 0..=random(3) {
+            let i = random(files.len());
+            let file = &files[i];
+            match random(6) {
+                0 => {
+                    let _ = fs::remove_file(file);
+                }
+                1 | 2 => fs::write(file, &originals[i]).unwrap(),
+                _ => {
+                    let (from, to) = edits[random(edits.len())];
+                    fs::write(file, originals[i].replace(from, to)).unwrap();
+                }
+            }
+            touched.push(file.clone());
+        }
+        let before = outputs(&g);
+        let update = g.update(&touched).unwrap();
+        let (fresh, full) = open(&root);
+        let state = outputs(&g);
+        let place = format!("step {step}, {touched:?}");
+        assert_eq!(state, outputs(&fresh), "{place}");
+        assert_eq!(refusals(&update), refusals(&full), "{place}");
+        // The changes lead from the last state to this one.
+        let refused = |p: &Path| {
+            let source =
+                |extension| Some(p.to_str()?.strip_suffix(extension)?.to_string() + ".dart");
+            let source = source(".ngx.dart")
+                .or_else(|| source(".template.dart"))
+                .unwrap();
+            update
+                .refused
+                .iter()
+                .any(|r| r.source == Path::new(&source))
+        };
+        let mut applied = before;
+        applied.retain(|p, _| !refused(p));
+        for change in &update.changes {
+            match &change.text {
+                Some(text) => applied.insert(change.path.clone(), text.to_string()),
+                None => applied.remove(&change.path),
+            };
+        }
+        assert_eq!(state, applied, "{place}");
+    }
+}

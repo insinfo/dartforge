@@ -1,0 +1,13 @@
+//! The generator as a program of its own. See [`dartforge_ngx_generator::command`].
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    match dartforge_ngx_generator::command::run(std::env::args_os().skip(1)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

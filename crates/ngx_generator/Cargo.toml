@@ -1,0 +1,26 @@
+[package]
+name = "dartforge-ngx-generator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dartforge-ngx"
+path = "src/bin/dartforge_ngx.rs"
+
+[[bin]]
+name = "ngx_compare"
+path = "src/bin/ngx_compare.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+dartforge-sass = { path = "../sass" }
+regex = "1"
+rustc-hash = "2"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

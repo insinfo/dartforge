@@ -751,6 +751,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dartforge-ngx-generator"
+version = "0.1.0"
+dependencies = [
+ "dartforge-sass",
+ "regex",
+ "rustc-hash",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "dartforge-parity"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,30 @@
+//! Native generator for ngx_next templates.
+//!
+//! The crate reads the Dart sources of a package, finds the components,
+//! directives, pipes and injectables they declare and writes the `.ngx.dart`
+//! library of each one. The output is byte for byte the output of the official
+//! `ngx build`. A library that uses something this crate does not support yet
+//! is refused with the name and the location of the feature; a guess is never
+//! written.
+//!
+//! The compiler is a port of the ngx_next compiler, which itself is a port of
+//! the Angular compiler (MIT, Google LLC).
+
+pub mod codegen;
+pub mod command;
+pub mod compat;
+pub mod component_id;
+mod deferred;
+pub mod diagnostics;
+pub mod emit;
+pub mod expr;
+pub mod host_directives;
+pub mod incremental;
+mod initializer_checks;
+pub mod metadata;
+pub mod names;
+pub mod paths;
+pub mod program;
+pub mod scanner;
+pub mod selector;
+pub mod template;
