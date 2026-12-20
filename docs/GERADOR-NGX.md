@@ -58,7 +58,8 @@ codegen: view, host, styles, i18n ────┤
 | `initializer_checks` | Onde `input()`, `output()`, `model()` e as consultas por signal podem ser chamados |
 | `paths` | Caminhos como URIs `file:`, também no Windows |
 | `codegen::style_resources`, `codegen::node_modules` | Os arquivos que os `url()` e `@import` de uma folha nomeiam, também em `node_modules` |
-| `css` | Port do processador de CSS do esbuild 0.28.2, pelo port do ngx_next: lê, converte para os navegadores do projeto, junta os `@import` e escreve. Só o modo que o gerador usa, sem minificar e sem mapas |
+| `css` | Port do processador de CSS do esbuild 0.28.2, pelo port do ngx_next: lê, converte para os navegadores do projeto, junta os `@import`, minifica e escreve, com os mapas de fontes quando pedidos |
+| `project` | O `ngx.json` com as configurações de `-c` aplicadas, e as opções `optimization` e `sourceMap` |
 | `codegen::lowering` | O filtro que acha as folhas que os navegadores do projeto podem obrigar a converter. As outras não passam pelo `css` |
 | `media` | As cópias em `web/media` dos arquivos que os estilos citam |
 | `browserslist` | Port do browserslist 4.29.6: acha a configuração do projeto e diz a versão mais antiga de cada navegador |
@@ -89,6 +90,7 @@ cargo run -p dartforge-ngx-generator --bin ngx_compare -- <pacote>...
 | `--summary` | só os totais e os motivos de recusa |
 | `--warnings` | lista também os avisos das bibliotecas geradas |
 | `--sass` | compila Sass, que por padrão é recusado (veja a cobertura) |
+| `-c NOME[,NOME]` | aplica as configurações do `ngx.json`, como o `ngx build -c` |
 | `--filter TEXTO` | só os fontes cujo caminho contém o texto |
 | `--time N` | mede a geração do pacote inteiro, melhor de N |
 | `--jobs N` | threads da medição |
@@ -101,7 +103,9 @@ oficial ao lado. Para refazer a saída, rode `ngx build --no-cache` numa cópia
 dele. As bibliotecas `refused_*` não têm saída: o teste confere o motivo da
 recusa. `tests/warnings.json` tem os avisos que o oficial imprime para as sondas, e
 `tests/source_locations.ngx.dart`, a saída da sonda desse nome com
-`enableTemplateSourceLocations`.
+`enableTemplateSourceLocations`. `tests/configured/production` e `tests/configured/development`
+têm a saída do oficial com `-c production` e `-c development` onde ela não é a das
+sondas sem configuração.
 
 ### Placar
 
@@ -134,6 +138,13 @@ foram comparados uma vez com o oráculo:
 | Folhas pseudoaleatórias que citam arquivos, num pacote com `web` | 1.500 | 0 | 0 | 0 |
 | Folhas pseudoaleatórias que citam arquivos, num pacote sem `web` | 1.500 | 0 | 0 | 0 |
 | Folhas pseudoaleatórias para o processador de CSS (aninhamento, cores, gradientes, prefixos, `@import` com condições, URLs `data:`, comentários legais, erros de sintaxe), em 5 pacotes: sem configuração, `package.json`, `.browserslistrc` com navegadores antigos, `"browserslist": []` e as consultas padrão do browserslist | 3.500 | 0 | 0 | 0 |
+
+Os mesmos conjuntos (a raiz do ngx_next, as `e2e/apps`, as fixtures, os apps
+sintéticos, as sondas e os conjuntos pseudoaleatórios) também foram gerados pelo
+oráculo com `-c production` e com `-c development`, e comparados com `ngx_compare -c`:
+nenhuma biblioteca difere nas duas configurações, e as contagens são as da tabela. A
+única recusa a mais é uma folha com comentário sem fim, que só é erro quando passa pelo
+processador, e é erro nos dois.
 
 Nas bibliotecas sem erro os avisos também são os mesmos, inclusive os do processador
 de CSS. A única recusa a mais é um fonte Dart com erro de sintaxe. Depois de um erro nos metadados de uma classe
@@ -178,7 +189,6 @@ Recusados, por ordem de impacto no corpus:
 | Arquivo de estilo Sass ou Less | 23 |
 | Estilo embutido em linguagem diferente de CSS | 6 |
 | `@content`, bloco dentro de ICU | só nas sondas |
-| `optimization` ou `sourceMap` ligados no `ngx.json`, em componente com estilo | só no teste |
 
 As sondas não entram nesta tabela.
 
@@ -186,10 +196,17 @@ As folhas CSS passam pelo port do processador do esbuild (`css`), como no oficia
 regras aninhadas, cores e gradientes novos e propriedades com prefixo são escritos
 para os navegadores do projeto; o `@import` de um arquivo do projeto, de um pacote
 npm ou de uma URL `data:` é embutido, com as condições (`layer`, `supports`, mídia);
-os comentários legais (`/*!`) seguem a regra do esbuild. O port cobre só o modo que o
-gerador usa: sem minificar e sem mapas (por isso `optimization` e `sourceMap`
-continuam recusados). Ele passa nos 976 casos de `css_parser_test.go` e nos 96 de
-conversão e de junção que o ngx_next tirou do esbuild (`tests/css`).
+os comentários legais (`/*!`) seguem a regra do esbuild. Com `optimization`, cada folha
+é minificada como no `esbuild --minify`; com `sourceMap`, a folha leva o seu mapa no
+fim, num comentário com uma URL `data:` em base64, como no oficial (o CLI liga um
+arquivo). O port passa nos testes que o ngx_next tirou do esbuild (`tests/css`): os
+1.307 casos de `css_parser_test.go`, minificados ou não, os 311 de conversão, as 16
+folhas de conversão nos dois modos e três conjuntos de navegadores, com os mapas, as
+80 junções de `@import`, com os mapas, e as 20 de minificação.
+
+Recusados ainda: o mapa de uma folha Sass (com `--sass` e `sourceMap`), porque o
+`dartforge-sass` não escreve mapas, e um `sourceMappingURL` de folha CSS que não é um
+caminho relativo, um `file:` ou uma URL `data:` (com `?`, `#` ou `%`).
 
 Um `url()` comum é coberto: o arquivo é copiado para `web/media` com o nome que o
 oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
@@ -202,7 +219,9 @@ oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
 | `extendedDiagnostics` | respeitada: `warning` avisa, `error` recusa a biblioteca e `suppress` desliga a verificação |
 | `enableTemplateSourceLocations` | respeitada |
 | `i18nNormalizeLineEndingsInICUs` | respeitada |
-| `configurations` | validada e ignorada, como no `ngx build` sem `-c` |
+| `configurations` | aplicadas na ordem com `-c`, como no `ngx build -c`; `production` e `development` existem sempre, a não ser que o `ngx.json` as redefina |
+| `optimization` | respeitada: `true` ou `{"styles": true}` minifica as folhas dos componentes |
+| `sourceMap` | respeitada: `true` ou `{"styles": true}` põe o mapa na folha; `hidden`, `vendor` e `sourcesContent` como no oficial |
 | `browserslist` | respeitada, como a configuração do browserslist do projeto (`.browserslistrc`, `browserslist`, `package.json` e as variáveis `BROWSERSLIST*`); sem nenhuma, os navegadores do Angular 22 |
 
 Uma opção recusada aqui impede a geração do pacote inteiro, com a mensagem
@@ -322,6 +341,25 @@ A segunda execução custa mais que as seguintes (22 ms no app de 1.000, contra 
 oficial): os arquivos que a primeira acabou de gravar são conferidos pelo conteúdo. Com
 `--no-cache`, um processo sem nada a fazer custa o mesmo que a frio.
 
+Com `-c production` (folhas minificadas) e `-c development` (folhas com o mapa), nos
+dois lados, com as mesmas medidas:
+
+| Cenário | App | Crate, produção | `ngx build`, produção | Crate, desenvolvimento | `ngx build`, desenvolvimento |
+| --- | --- | ---: | ---: | ---: | ---: |
+| A frio | 20 | 18 ms / 21 MB | 54 ms / 64 MB | 18 ms / 21 MB | 55 ms / 64 MB |
+| A frio | 100 | 33 ms / 33 MB | 134 ms / 73 MB | 33 ms / 34 MB | 140 ms / 73 MB |
+| A frio | 1.000 | 194 ms / 111 MB | 1.026 ms / 166 MB | 186 ms / 112 MB | 1.078 ms / 167 MB |
+| Sem mudanças | 1.000 | 8,2 ms / 4 MB | 40 ms / 36 MB | 8,0 ms / 4 MB | 39 ms / 36 MB |
+| Um template, processo novo | 1.000 | 19 ms / 18 MB | 56 ms / 49 MB | 19 ms / 18 MB | 56 ms / 49 MB |
+| Um fonte Dart, processo novo | 1.000 | 17 ms / 17 MB | 54 ms / 46 MB | 17 ms / 17 MB | 53 ms / 45 MB |
+| Partida do residente, sem mudanças | 1.000 | 23 ms / 12 MB | 47 ms / 36 MB | 21 ms / 13 MB | 49 ms / 36 MB |
+| Um template, residente | 1.000 | 5,2 ms / 20 MB | 27 ms / 90 MB | 5,7 ms / 20 MB | 28 ms / 91 MB |
+| Folhas para o CSS, navegadores antigos (700 componentes) | 700 | 137 ms / 51 MB | 663 ms / 73 MB | 152 ms / 60 MB | 1.165 ms / 84 MB |
+| Folhas para o CSS, Angular 22 (700 componentes) | 700 | 136 ms / 40 MB | 474 ms / 72 MB | 141 ms / 42 MB | 597 ms / 74 MB |
+| Folhas que citam arquivos, com `web` (1.500 componentes) | 1.500 | 516 ms / 86 MB | 1.046 ms / 95 MB | 522 ms / 87 MB | 1.129 ms / 97 MB |
+
+Os apps de 20 e de 100 componentes ficam na mesma proporção.
+
 ### Browserslist
 
 O módulo `browserslist` é port do port do ngx_next (browserslist 4.29.6, com os dados
@@ -418,7 +456,7 @@ mesmo código (`dartforge_ngx_generator::command::run`).
 
 ```
 cargo run -p dartforge-ngx-generator --bin dartforge-ngx -- [<pacote>]
-    [--protocol] [--partial] [--sass] [--no-cache] [--threads N]
+    [--protocol] [--partial] [--sass] [--no-cache] [--threads N] [-c NOME[,NOME]]
 ```
 
 | Opção | Efeito |
@@ -429,6 +467,7 @@ cargo run -p dartforge-ngx-generator --bin dartforge-ngx -- [<pacote>]
 | `--sass` | compila Sass (seção 3) |
 | `--no-cache` | gera tudo e não deixa cache (seção 4) |
 | `--threads N` | threads que compilam |
+| `-c NOME[,NOME]` | aplica as configurações do `ngx.json` na ordem, como o `ngx build -c` (pode repetir) |
 
 ### Residente
 
@@ -493,8 +532,11 @@ Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
   letra do drive em maiúscula. O `package_config.json` pode dizer `file:///c:/...`
   onde o sistema diz `C:\...`; sem isso, a mesma biblioteca teria dois nomes. Os
   testes dele cobrem os dois sistemas em qualquer máquina.
-* **Opções do `ngx.json` mudam os estilos.** `optimization` e `sourceMap` ligados
-  fazem o componente com estilo ser recusado.
+* **Opções do `ngx.json` mudam os estilos.** Com `optimization` ou `sourceMap`, toda
+  folha passa pelo processador, também a que não tem nada a converter.
+* **Um nome de símbolo tem o lugar do primeiro uso.** No esbuild, classes, ids e nomes
+  de `@keyframes` são símbolos do arquivo, e o mapa usa o lugar onde o arquivo cita o
+  nome pela primeira vez (`symbolForName`), também nos usos seguintes.
 * **O esbuild muda listas de seletores no lugar.** Ao converter `&` sem `:is()`, a
   primeira combinação dos pais troca o `&` de dentro de um `:is(&)` no seletor
   original, e as seguintes já o encontram trocado. O port repete isso
@@ -523,4 +565,4 @@ novo. Ao atualizar o oráculo, refaça as duas coisas antes de usar o gerador.
 4. Refazer a conferência a cada mudança do gerador no ngx_next (seção 7).
 5. Os mapas de template (seção 5), de que o `ngx serve` precisa para apontar o erro
    no template.
-6. `optimization` e `sourceMap` dos estilos, `@content` e traduções aplicadas.
+6. `@content`, traduções aplicadas e as folhas globais (`web/*.scss`).
