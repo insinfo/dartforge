@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::emit::import_uri;
-use crate::names::is_word;
+use crate::names::{is_word, substitute_type_parameters};
 use crate::program::{Declaration, Library, Program};
 use crate::scanner::{Directive, DirectiveKind};
 
@@ -68,18 +68,47 @@ impl SourceNames {
     /// the same meaning in the library it is generated for, whose imports it
     /// copies, stay as they are.
     pub fn source_text(&mut self, program: &Program, unit: &Arc<Library>, text: &str) -> String {
-        self.in_scope_of(program, unit, text, true)
+        self.in_scope_of(program, unit, text, true, &[])
+    }
+
+    /// A type written in `unit`, where a superclass is, in the scope of the
+    /// generated library, with its type parameters `names` replaced. See
+    /// [`crate::metadata::InheritedTypeScope::resolve`].
+    pub fn inherited_type(
+        &mut self,
+        program: &Program,
+        unit: &Arc<Library>,
+        text: &str,
+        names: &[(String, String)],
+    ) -> String {
+        // The names are replaced by placeholders (no identifier of a source has
+        // them), which keep the rest of the type in the scope of `unit`.
+        let marks: Vec<String> = (0..names.len()).map(|i| format!("$$ngx{i}")).collect();
+        let marked: Vec<(String, String)> = names
+            .iter()
+            .zip(&marks)
+            .map(|((name, _), mark)| (name.clone(), mark.clone()))
+            .collect();
+        let ty = substitute_type_parameters(text, &marked);
+        let ty = self.in_scope_of(program, unit, &ty, true, &marks);
+        let values: Vec<(String, String)> = names
+            .iter()
+            .zip(marks)
+            .map(|((_, value), mark)| (mark, value.clone()))
+            .collect();
+        substitute_type_parameters(&ty, &values)
     }
 
     /// Rewrites the names in a piece of the source of `unit` so that they mean
     /// the same in the generated library. With `keep_visible`, see
-    /// [`Self::source_text`].
+    /// [`Self::source_text`]. The names in `except` stay as they are.
     pub fn in_scope_of(
         &mut self,
         program: &Program,
         unit: &Arc<Library>,
         text: &str,
         keep_visible: bool,
+        except: &[String],
     ) -> String {
         let owner = unit.owner();
         if owner.uri == self.lib.uri {
@@ -132,7 +161,9 @@ impl SourceNames {
             let is_label = prefix.is_none()
                 && matches!(previous, b'(' | b',')
                 && text[j..].trim_start_matches(' ').starts_with(':');
-            let scoped = if is_label {
+            let scoped = if except.iter().any(|e| e == name) {
+                Some(name.to_string())
+            } else if is_label {
                 None
             } else {
                 self.scoped_name(program, &owner, name, prefix, keep_visible)
@@ -210,7 +241,7 @@ impl SourceNames {
         if let Some((_, p)) = self.dart_scopes.iter().find(|(k, _)| *k == key) {
             return Some(format!("{p}.{name}"));
         }
-        let p = format!("_ngxd{}", self.dart_scopes.len());
+        let p = format!("_ngxl{}", self.dart_scopes.len());
         if prefix.is_none() {
             self.dart_imports
                 .push(format!("import 'dart:core' as {p};"));

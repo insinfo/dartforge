@@ -364,10 +364,10 @@ impl Generator {
                     compiler
                         .program
                         .load(&uri)
-                        .map_or(Outcome::Nothing, |lib| compiler.compile(&lib))
+                        .map_or(Outcome::Nothing(Vec::new()), |lib| compiler.compile(&lib))
                 });
                 let (files, problems) = match outcome {
-                    Outcome::Nothing => (Some(Files::default()), Vec::new()),
+                    Outcome::Nothing(warnings) => (Some(Files::default()), warnings),
                     Outcome::Generated {
                         text,
                         companion,

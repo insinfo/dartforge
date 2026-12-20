@@ -1,11 +1,13 @@
 //! The host bindings class of a directive.
 
-use super::expression::{Scope, Translator, pure_call};
-use super::members;
-use super::view::{COMPAT_DOM_EVENT, raw_body};
+use super::expression::{COMPAT_DOM_EVENT, Scope, Translator, pure_call};
+use super::view::raw_body;
 use super::writer::{CodeWriter, dart_string};
-use crate::diagnostics::Problem;
-use crate::expr::Ast;
+use super::{HostBindings, members};
+use crate::certain_types::CertainTypes;
+use crate::diagnostics::{Problem, missing_member_message, private_member_message};
+use crate::emit::Compiler;
+use crate::expr::{Ast, Name};
 use crate::metadata::{DirectiveMeta, Schemas};
 use crate::names::trim;
 use crate::selector::{CssSelector, split_ns_name};
@@ -15,20 +17,38 @@ use crate::template::schema::{
 };
 use crate::template::{host_property, parse_event};
 
+/// The messages of the errors and their codes.
+#[derive(Default)]
+struct Errors(Vec<(Option<&'static str>, String)>);
+
+impl Errors {
+    fn push(&mut self, message: String) {
+        self.0.push((None, message));
+    }
+
+    fn append(&mut self, other: &mut Errors) {
+        self.0.append(&mut other.0);
+    }
+}
+
 struct HostScope<'a> {
     meta: &'a DirectiveMeta,
+    types: &'a CertainTypes<'a>,
     fields: Vec<String>,
-    errors: Vec<String>,
+    errors: Errors,
     slots: usize,
+    uses_web_types: bool,
 }
 
 impl<'a> HostScope<'a> {
-    fn new(meta: &'a DirectiveMeta) -> Self {
+    fn new(meta: &'a DirectiveMeta, types: &'a CertainTypes<'a>) -> Self {
         HostScope {
             meta,
+            types,
             fields: Vec::new(),
-            errors: Vec::new(),
+            errors: Errors::default(),
             slots: 0,
+            uses_web_types: false,
         }
     }
 }
@@ -53,6 +73,31 @@ impl Scope for HostScope<'_> {
 
     fn method_tear_off(&mut self, _: &str) -> Option<String> {
         None
+    }
+
+    fn web_event(&mut self, class: &str) -> String {
+        self.uses_web_types = true;
+        format!("($event.native as ngxw.{class})")
+    }
+
+    fn private_member(&mut self, name: &Name) {
+        let message = private_member_message(name, "the host bindings");
+        self.errors.0.push((Some("NGX0003"), message));
+    }
+
+    fn check_member(&mut self, _: &Ast, name: &Name, is_root: bool) {
+        if !is_root || name.is_empty() || name.starts_with('_') {
+            return;
+        }
+        let m = self.meta;
+        let class = &m.class.class;
+        if self
+            .types
+            .is_missing(&m.class.library, &class.unit, class, name)
+        {
+            let message = missing_member_message(name, m.name());
+            self.errors.0.push((Some("NGX2339"), message));
+        }
     }
 
     fn pure_function(&mut self, args: &[String], build: &dyn Fn(&[String]) -> String) -> String {
@@ -88,7 +133,7 @@ struct Output {
     create: CodeWriter,
     update: CodeWriter,
     fields: Vec<String>,
-    errors: Vec<String>,
+    errors: Errors,
     next: usize,
     is_compat: bool,
 }
@@ -127,15 +172,18 @@ impl Output {
     }
 }
 
-/// Writes the host bindings class and returns its name.
+/// Writes the host bindings class.
 pub(super) fn compile(
+    c: &Compiler,
     m: &DirectiveMeta,
     out: &mut CodeWriter,
     problems: &mut Vec<Problem>,
-) -> Option<String> {
+) -> Option<HostBindings> {
     if m.host.is_empty() {
         return None;
     }
+    let types = CertainTypes::new(&c.program);
+    let mut uses_web_types = false;
     let mut o = Output {
         is_compat: m.is_compat,
         ..Output::default()
@@ -173,24 +221,28 @@ pub(super) fn compile(
                 continue;
             }
         };
-        let mut scope = HostScope::new(m);
+        let mut scope = HostScope::new(m, &types);
         let is_dom = matches!(event.kind, EventKind::Regular | EventKind::TwoWay);
         let event_var = if is_dom && m.is_compat {
             COMPAT_DOM_EVENT
         } else {
             "$event"
         };
-        let mut translator = Translator::new(&mut scope, Some(event_var));
-        let body = translator.statements(&event.handler).join(" ");
+        let event_class = (is_dom && m.is_compat && members::uses_package_web(m))
+            .then(|| members::web_event_class(&event.name));
+        let mut translator =
+            Translator::new(&mut scope, Some(event_var)).with_event_class(event_class);
         match event.kind {
             EventKind::Animation => {
                 if let Some(kind) = o.animation(&event.name) {
+                    let body = translator.statements(&event.handler).join(" ");
                     o.create.line(format!(
                         "ngx.animate{kind}Listener(view, hostElement, ($event) {{ {body} }});"
                     ));
                 }
             }
             EventKind::LegacyAnimation => {
+                let body = translator.statements(&event.handler).join(" ");
                 let name = dart_string(&format!(
                     "@{}.{}",
                     event.name,
@@ -207,6 +259,7 @@ pub(super) fn compile(
                     .map_or_else(|| "hostElement".to_string(), dart_string);
                 let handler = event.handler.unwrapped();
                 let listener = if matches!(handler, Ast::Chain(_) | Ast::Empty) {
+                    let body = translator.statements(&event.handler).join(" ");
                     format!("($event) {{ {body} }}")
                 } else {
                     format!("($event) => {}", translator.action(handler))
@@ -218,8 +271,9 @@ pub(super) fn compile(
             }
         }
         o.errors.append(&mut scope.errors);
+        uses_web_types |= scope.uses_web_types;
     }
-    let mut scope = HostScope::new(m);
+    let mut scope = HostScope::new(m, &types);
     let (mut has_class, mut has_style) = (false, false);
     let fixed = |name: &str| dart_string(m.host.attributes.get(name).unwrap_or(""));
     let class_styling = format!(
@@ -328,13 +382,10 @@ pub(super) fn compile(
     }
     o.fields.append(&mut scope.fields);
     o.errors.append(&mut scope.errors);
-    for e in &o.errors {
+    for (code, e) in o.errors.0 {
         let message = format!("{} host: {e}", m.name());
-        problems.push(Problem::error(
-            m.class.unit(),
-            m.class.info().offset,
-            message,
-        ));
+        let problem = Problem::error(m.class.unit(), m.class.info().offset, message);
+        problems.push(Problem { code, ..problem });
     }
     let name = format!("_{}$HostBindings", m.name());
     let ty = m.class.type_name();
@@ -353,11 +404,14 @@ pub(super) fn compile(
     }
     out.close();
     out.blank();
-    Some(name)
+    Some(HostBindings {
+        name,
+        uses_web_types,
+    })
 }
 
 /// Checks that the elements the directive can be on have a property.
-fn check_property(m: &DirectiveMeta, name: &str, errors: &mut Vec<String>) {
+fn check_property(m: &DirectiveMeta, name: &str, errors: &mut Errors) {
     if m.is_compat {
         return;
     }
@@ -415,7 +469,7 @@ fn sanitize(
     name: &str,
     is_attribute: bool,
     code: String,
-    errors: &mut Vec<String>,
+    errors: &mut Errors,
 ) -> String {
     use SecurityContext as C;
     let contexts = security_contexts(m, name, is_attribute);

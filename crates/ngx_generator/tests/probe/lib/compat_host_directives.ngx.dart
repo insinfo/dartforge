@@ -342,6 +342,7 @@ CompatService _CompatService$factory() => (() => CompatService())();
 
 /// The AngularDart factory of [CompatHostDirectives].
 const CompatHostDirectivesNgFactory = ngxc.ComponentFactory<CompatHostDirectives>(CompatHostDirectivesNgDef);
+ngxc.ComponentFactory<CompatHostDirectives> createCompatHostDirectivesFactory() => CompatHostDirectivesNgFactory;
 
 bool _ngxInitialized = false;
 

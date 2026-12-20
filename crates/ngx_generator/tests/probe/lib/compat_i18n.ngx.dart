@@ -325,9 +325,11 @@ List<ngx.DebugProperty> _CompatI18n$debugProps() {
 
 /// The AngularDart factory of [I18nSlot].
 const I18nSlotNgFactory = ngxc.ComponentFactory<I18nSlot>(I18nSlotNgDef);
+ngxc.ComponentFactory<I18nSlot> createI18nSlotFactory() => I18nSlotNgFactory;
 
 /// The AngularDart factory of [CompatI18n].
 const CompatI18nNgFactory = ngxc.ComponentFactory<CompatI18n>(CompatI18nNgDef);
+ngxc.ComponentFactory<CompatI18n> createCompatI18nFactory() => CompatI18nNgFactory;
 
 bool _ngxInitialized = false;
 

@@ -4,27 +4,31 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::expression::{Scope, Translator, pure_call, read_only};
+use super::expression::{COMPAT_DOM_EVENT, Scope, Translator, pure_call, read_only};
 use super::i18n::{BranchSlot, Messages, is_placeholder, node_key};
 use super::members;
 use super::writer::{CodeWriter, dart_string};
 use super::{TemplateInfo, checks};
+use crate::certain_types::{CertainMember, CertainType, CertainTypes, displayed_type};
 use crate::compat::is_dom_element_type;
-use crate::diagnostics::Problem;
+use crate::diagnostics::{
+    Problem, missing_member_message, private_member_message, private_query_message,
+};
 use crate::emit::{CompilationScope, Compiler, HostDirectiveEntry, ScopeEntry};
-use crate::expr::{Ast, Position};
+use crate::expr::{Ast, Name, Position};
 use crate::extended_diagnostics::{Category, Check, CheckOptions};
 use crate::host_directives::{HostDirectiveUse, dedupe};
+use crate::member_types::{MemberType, SourceType, member_of, member_of_type};
 use crate::metadata::{
     DirectiveMeta, HostMeta, InputKind, InputMeta, OrderedMap, OutputKind, OutputMeta, Predicate,
     QueryMeta, Schemas, TemplateGuardKind, is_framework_library,
 };
-use crate::names::{is_identifier, parse_type_parameters, trim};
+use crate::names::{is_identifier, mentions, parse_type_parameters, trim};
 use crate::paths;
 use crate::program::{DeclarationKind, Library};
-use crate::scanner::{ConstExpr, DirectiveKind, ExprKind, MethodKind, scan_dart_library};
+use crate::scanner::{ConstExpr, ExprKind, MethodKind, scan_dart_library};
 use crate::selector::{CssSelector, matches_in_order, split_ns_name};
 use crate::source_names::SourceNames;
 use crate::template::ast::{
@@ -59,10 +63,20 @@ enum LocalKind {
     },
 }
 
+/// What gives a template variable its value: an expression of a view, or the
+/// items of one.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    ast: &'a Ast,
+    view: ViewId,
+    is_item: bool,
+}
+
 /// A template variable.
-struct Local {
+struct Local<'a> {
     code: String,
     kind: LocalKind,
+    source: Option<Source<'a>>,
     /// The type guard that reads the variable: the code before and after the path.
     guard: Option<(String, String)>,
     site: Option<usize>,
@@ -92,6 +106,8 @@ struct Site {
     view: ViewId,
     directive: DirectiveId,
     field: String,
+    /// The type arguments that `directiveTypes` gives: nothing is inferred then.
+    type_arguments: Option<String>,
     arguments: Vec<SiteArgument>,
 }
 
@@ -410,6 +426,7 @@ struct NodeInfo<'n> {
     injector: &'n str,
     attributes: &'n [TextAttribute],
     inputs: &'n [BoundAttribute],
+    references: &'n [Reference],
     has_container: bool,
     is_template: bool,
 }
@@ -500,7 +517,7 @@ pub(super) struct Component<'a> {
     /// The node being generated.
     node: usize,
     views: Vec<View>,
-    locals: Vec<Local>,
+    locals: Vec<Local<'a>>,
     sites: Vec<Site>,
     queries: Vec<Query<'a>>,
     active_queries: Vec<usize>,
@@ -513,6 +530,10 @@ pub(super) struct Component<'a> {
     participation: RefCell<FxHashMap<(ViewId, usize), bool>>,
     /// Whether the views name classes of `package:web`.
     uses_web_types: bool,
+    types: CertainTypes<'a>,
+    /// The reads whose members were checked: an expression may be translated
+    /// more than once.
+    checked: FxHashSet<*const Ast>,
 }
 
 /// What a two-way binding writes to.
@@ -666,7 +687,7 @@ impl Scope for ViewScope<'_, '_> {
 
     fn method_tear_off(&mut self, name: &str) -> Option<String> {
         let (c, v) = (&mut *self.component, self.view);
-        if !members::is_method(&c.meta.class, name) {
+        if !c.own_member(name).is_some_and(|m| m.is_method) {
             return None;
         }
         if let Some(f) = c.views[v].tear_offs.get(name) {
@@ -676,6 +697,30 @@ impl Scope for ViewScope<'_, '_> {
         c.field(v, format!("late final {f} = ctx.{name};"));
         c.views[v].tear_offs.insert(name.to_string(), f.clone());
         Some(f)
+    }
+
+    fn web_event(&mut self, class: &str) -> String {
+        self.component.uses_web_types = true;
+        format!("($event.native as ngxw.{class})")
+    }
+
+    fn private_member(&mut self, name: &Name) {
+        let place = format!("the template of {}", self.component.meta.name());
+        let message = private_member_message(name, &place);
+        self.component.coded_error(name.at, "NGX0003", message);
+    }
+
+    /// The variables of a loop are not those of its view, so only the members of
+    /// the component are checked in a track expression.
+    fn check_member(&mut self, read: &Ast, name: &Name, is_root: bool) {
+        if let Some(track) = &self.track
+            && (!is_root
+                || track.forbidden.contains(&name.text)
+                || self.component.lookup(self.view, name).is_some())
+        {
+            return;
+        }
+        self.component.check_member(self.view, read, name, is_root);
     }
 
     fn pure_function(&mut self, args: &[String], build: &dyn Fn(&[String]) -> String) -> String {
@@ -721,9 +766,6 @@ impl Scope for ViewScope<'_, '_> {
         })
     }
 }
-
-/// What `$event` stands for in the DOM listeners of AngularDart classes.
-pub(super) const COMPAT_DOM_EVENT: &str = "($event.native as dynamic)";
 
 const CONTROL_PROPERTIES: [(&str, &[BindingKind], bool); 4] = [
     ("formField", &[BindingKind::Property], false),
@@ -1199,6 +1241,8 @@ impl<'a> Component<'a> {
             type_arguments,
             participation: RefCell::default(),
             uses_web_types: false,
+            types: CertainTypes::new(&compiler.program),
+            checked: FxHashSet::default(),
         }
     }
 
@@ -1233,15 +1277,6 @@ impl<'a> Component<'a> {
         self.meta.is_compat && (name == self.meta.name() || exports.into_iter().any(|e| e == name))
     }
 
-    /// Whether the library of the component uses `package:web`.
-    fn uses_package_web(&self) -> bool {
-        self.meta.class.library.info.directives.iter().any(|d| {
-            d.kind == DirectiveKind::Import
-                && (d.uri.starts_with("package:web/")
-                    || d.uri.starts_with("package:ngx_next/compat/ngx_"))
-        })
-    }
-
     /// The class of the component view.
     pub(super) fn root_class(&self) -> &str {
         &self.views[0].class_name
@@ -1254,6 +1289,14 @@ impl<'a> Component<'a> {
     pub(super) fn error(&mut self, at: impl Into<Position>, message: impl Into<String>) {
         self.problems
             .push(self.template.problem(self.meta, at, message.into(), false));
+    }
+
+    fn coded_error(&mut self, at: Position, code: &'static str, message: String) {
+        let problem = self.template.problem(self.meta, at, message, false);
+        self.problems.push(Problem {
+            code: Some(code),
+            ..problem
+        });
     }
 
     // What the checks of the template need to know.
@@ -1435,6 +1478,7 @@ impl<'a> Component<'a> {
         self.locals.push(Local {
             code,
             kind: LocalKind::Variable,
+            source: None,
             guard: None,
             site: None,
             uses,
@@ -1613,6 +1657,7 @@ impl<'a> Component<'a> {
             let (references, children) = match n {
                 Node::Element(e) => (&e.references, e.children.as_slice()),
                 Node::Template(t) => (&t.references, [].as_slice()),
+                Node::Content(c) => (&c.references, [].as_slice()),
                 _ => continue,
             };
             for r in references {
@@ -1658,6 +1703,11 @@ impl<'a> Component<'a> {
                     }
                     let local = self.set_local(v, name, format!("v${name}"), Vec::new());
                     self.locals[local].kind = LocalKind::Let { defined: false };
+                    self.locals[local].source = Some(Source {
+                        ast: value,
+                        view: v,
+                        is_item: false,
+                    });
                     self.views[v].lets.insert(std::ptr::from_ref(value), local);
                 }
                 _ => {}
@@ -1708,18 +1758,21 @@ impl<'a> Component<'a> {
     }
 
     /// Updates something only when a value changes. `name` is the binding in
-    /// error messages.
+    /// error messages, `ty` the type that the value is created for when its
+    /// expression does not tell it.
     fn binding(
         &mut self,
         v: ViewId,
         code: &str,
         name: Option<&str>,
+        ty: Option<&str>,
         apply: impl FnOnce(&mut Self, &str, &str),
     ) {
         let previous = self.next(v, "_b");
         self.field(v, format!("Object? {previous} = ngx.unset;"));
         let value = self.next(v, "v");
-        self.update(v, format!("final {value} = {code};"));
+        let ty = ty.map_or(String::new(), |t| format!("{t} "));
+        self.update(v, format!("final {ty}{value} = {code};"));
         self.views[v].update.open(if self.meta.is_compat {
             format!("if (ngxc.bindingUpdated({previous}, {value}))")
         } else {
@@ -1738,7 +1791,7 @@ impl<'a> Component<'a> {
         name: Option<&str>,
         line: impl FnOnce(&str) -> String,
     ) {
-        self.binding(v, code, name, |c, value, _| c.update(v, line(value)));
+        self.binding(v, code, name, None, |c, value, _| c.update(v, line(value)));
     }
 
     fn bound_text(&mut self, v: ViewId, ast: &Ast, parent: &Parent, injector: &str) {
@@ -1936,6 +1989,7 @@ impl<'a> Component<'a> {
                 injector,
                 attributes: &n.attributes,
                 inputs: &n.inputs,
+                references: &n.references,
                 has_container: false,
                 is_template: false,
             },
@@ -2051,6 +2105,7 @@ impl<'a> Component<'a> {
                 injector,
                 attributes: &n.attributes,
                 inputs: &n.inputs,
+                references: &n.references,
                 has_container: true,
                 is_template: false,
             },
@@ -2183,23 +2238,25 @@ impl<'a> Component<'a> {
             before_directives(self, None);
             return host;
         }
+        let inputs = n.inputs.iter().filter(|b| is_input_binding(b));
+        let bound: Vec<&str> = inputs
+            .map(|b| b.name.as_str())
+            .chain(n.attributes.iter().map(|a| a.name.as_str()))
+            .collect();
+        let references: Vec<&str> = n.references.iter().map(|r| r.name.as_str()).collect();
         for d in host.all().collect::<Vec<_>>() {
             let m = &self.directive(d).meta;
-            let bound = |name: &str| {
-                n.attributes.iter().any(|a| a.name == name)
-                    || n.inputs
-                        .iter()
-                        .any(|b| is_input_binding(b) && b.name == name)
-            };
-            if m.type_ctor_inputs()
-                .iter()
-                .any(|i| bound(&m.inputs[i.input].binding_property_name))
-            {
+            let component = self.meta.component.as_ref();
+            let type_arguments = component
+                .filter(|_| m.has_type_ctor())
+                .and_then(|c| c.explicit_type_arguments(m, &references));
+            if type_arguments.is_some() || m.infers_type_arguments_from(&bound) {
                 let field = self.next(v, "_tc");
                 self.sites.push(Site {
                     view: v,
                     directive: d,
                     field,
+                    type_arguments,
                     arguments: Vec::new(),
                 });
                 host.sites.push((d, self.sites.len() - 1));
@@ -2726,13 +2783,16 @@ impl<'a> Component<'a> {
             let directive = if r.value.is_empty() {
                 match target {
                     ReferenceTarget::Template { template, .. } => {
-                        let ty = if self.meta.is_compat {
-                            "dynamic"
+                        // AngularDart has its own type over the one of Angular.
+                        let template = template.unwrap_or("null");
+                        let (ty, code) = if self.meta.is_compat {
+                            let code = format!("ngxc.TemplateRef({template})");
+                            ("ngxc.TemplateRef", code)
                         } else {
-                            "ngx.TemplateRef<Object?>"
+                            ("ngx.TemplateRef<Object?>", template.to_string())
                         };
                         self.field(v, format!("late final {ty} {field};"));
-                        self.create(v, format!("{field} = {};", template.unwrap_or("null")));
+                        self.create(v, format!("{field} = {code};"));
                         continue;
                     }
                     _ => host.component,
@@ -2774,7 +2834,7 @@ impl<'a> Component<'a> {
                         namespace,
                     },
                 ) if self.meta.is_compat => {
-                    let (ty, code) = if self.uses_package_web() {
+                    let (ty, code) = if members::uses_package_web(self.meta) {
                         self.uses_web_types = true;
                         let ty = format!("ngxw.{}", members::web_element_class(tag, *namespace));
                         let code = format!("{native} as {ty}");
@@ -3005,6 +3065,10 @@ impl<'a> Component<'a> {
                 "final {sub} = {source}.listen({listener}); addCleanup(() {{ {sub}.cancel(); }});"
             );
         }
+        if o.kind == OutputKind::Unknown {
+            let name = dart_string(&o.binding_property_name);
+            return format!("{source}.ngxOutput.listen(this, {native}, {name}, {handler});");
+        }
         format!("addCleanup({source}.subscribe({listener}).unsubscribe);")
     }
 
@@ -3088,6 +3152,9 @@ impl<'a> Component<'a> {
         uses: &[usize],
     ) {
         let Some(site) = host.site(d) else { return };
+        if self.sites[site].type_arguments.is_some() {
+            return;
+        }
         let m = &self.directive(d).meta;
         let arguments = &mut self.sites[site].arguments;
         for i in m
@@ -3108,6 +3175,40 @@ impl<'a> Component<'a> {
         }
     }
 
+    /// The type of the input of `d` that a literal or a function bound by `b` is
+    /// created for. `None` for other expressions and for types that are unknown.
+    fn context_type(&self, b: &BoundAttribute, d: DirectiveId) -> Option<SourceType> {
+        let is_literal = matches!(
+            b.value.unwrapped(),
+            Ast::Array(_) | Ast::Map(_) | Ast::Arrow { .. }
+        );
+        if self.meta.is_compat || b.kind != BindingKind::Property || !is_literal {
+            return None;
+        }
+        let m = &self.directive(d).meta;
+        let input = m.input_by_binding(&b.name)?;
+        let ty = m.input_write_type(input)?;
+        if members::is_top_type(&ty) || members::has_private_name(&ty) {
+            return None;
+        }
+        let own = parse_type_parameters(m.class.info().type_parameters.as_deref());
+        let own = own.unwrap_or_default();
+        let scope = input.type_scope.as_ref();
+        let inherited = scope.map_or(&[][..], |s| s.parameters());
+        let parameters: Vec<&str> = own
+            .iter()
+            .map(|p| p.name.as_str())
+            .chain(inherited.iter().map(String::as_str))
+            .collect();
+        if mentions(&ty, &parameters) {
+            return None;
+        }
+        Some(SourceType::new(
+            ty,
+            scope.map_or(m.class.unit(), |s| s.unit()),
+        ))
+    }
+
     fn directive_input(
         &mut self,
         v: ViewId,
@@ -3117,9 +3218,17 @@ impl<'a> Component<'a> {
         host: &Host,
     ) {
         let injector = host.injector.as_deref().unwrap_or("injector");
+        let ty = match consumers {
+            [d] => self.context_type(b, *d),
+            _ => None,
+        };
         let ((mut code, mut witness), uses) = self.record_locals(|c| {
             if b.kind == BindingKind::TwoWay {
                 c.two_way_value(v, &b.value, injector)
+            } else if ty.as_ref().is_some_and(|t| t.name() == "Map") {
+                let mut scope = c.view_scope(v, injector);
+                let code = Translator::new(&mut scope, None).map_value(&b.value);
+                (code.clone(), Some(code))
             } else {
                 let code = c.binding_value(v, b, injector);
                 (code.clone(), Some(code))
@@ -3140,64 +3249,76 @@ impl<'a> Component<'a> {
                 self.bind_site(host, *d, input, &w, &uses);
             }
         }
-        self.binding(v, &code, Some(&b.name), |c, variable, previous| {
-            let value = if is_typed {
-                variable.to_string()
-            } else {
-                format!("ngx.typedValue({variable})")
-            };
-            if let [(d, input)] = consumers.as_slice()
-                && input.is_signal()
-                && c.record_change(host, *d, input, previous, variable)
-                    .is_none()
-            {
-                let property = &input.class_property_name;
-                c.update(
-                    v,
-                    format!(
-                        "{}.{property}.applyValueUntracked({value});",
-                        host.instance(*d)
-                    ),
-                );
-                if host.component == Some(*d) {
-                    c.update(v, format!("{}.markInputChanged();", host.component_field));
-                }
-                return;
-            }
-            c.update(
-                v,
-                format!("final c{variable} = ngx.setActiveConsumer(null);"),
-            );
-            c.views[v].update.open("try");
-            for (d, input) in &consumers {
-                let mut value = value.clone();
-                let mut recorded = variable.to_string();
-                let mut previous = previous.to_string();
-                if input.has_decorator_transform() {
-                    let entry = c.directive(*d);
-                    let raw = std::mem::replace(&mut value, c.next(v, "v"));
+        let ty = ty.map(|t| {
+            let program = &self.compiler.program;
+            let mut names = self.names.borrow_mut();
+            names.source_text(program, &t.unit, &t.text)
+        });
+        self.binding(
+            v,
+            &code,
+            Some(&b.name),
+            ty.as_deref(),
+            |c, variable, previous| {
+                let value = if is_typed {
+                    variable.to_string()
+                } else {
+                    format!("ngx.typedValue({variable})")
+                };
+                if let [(d, input)] = consumers.as_slice()
+                    && input.is_signal()
+                    && c.record_change(host, *d, input, previous, variable)
+                        .is_none()
+                {
+                    let property = &input.class_property_name;
                     c.update(
                         v,
-                        format!("final {value} = {};", transformed(entry, input, &raw)),
+                        format!(
+                            "{}.{property}.applyValueUntracked({value});",
+                            host.instance(*d)
+                        ),
                     );
-                    recorded.clone_from(&value);
-                    let before = transformed(entry, input, &format!("ngx.typedValue({previous})"));
-                    previous = format!("identical({previous}, ngx.unset) ? null : {before}");
+                    if host.component == Some(*d) {
+                        c.update(v, format!("{}.markInputChanged();", host.component_field));
+                    }
+                    return;
                 }
-                if let Some(r) = c.record_change(host, *d, input, &previous, &recorded) {
-                    c.update(v, r);
+                c.update(
+                    v,
+                    format!("final c{variable} = ngx.setActiveConsumer(null);"),
+                );
+                c.views[v].update.open("try");
+                for (d, input) in &consumers {
+                    let mut value = value.clone();
+                    let mut recorded = variable.to_string();
+                    let mut previous = previous.to_string();
+                    if input.has_decorator_transform() {
+                        let entry = c.directive(*d);
+                        let raw = std::mem::replace(&mut value, c.next(v, "v"));
+                        c.update(
+                            v,
+                            format!("final {value} = {};", transformed(entry, input, &raw)),
+                        );
+                        recorded.clone_from(&value);
+                        let before =
+                            transformed(entry, input, &format!("ngx.typedValue({previous})"));
+                        previous = format!("identical({previous}, ngx.unset) ? null : {before}");
+                    }
+                    if let Some(r) = c.record_change(host, *d, input, &previous, &recorded) {
+                        c.update(v, r);
+                    }
+                    c.update(v, assign_input(&host.instance(*d), input, &value));
+                    if host.component == Some(*d) {
+                        c.update(v, format!("{}.markInputChanged();", host.component_field));
+                    }
                 }
-                c.update(v, assign_input(&host.instance(*d), input, &value));
-                if host.component == Some(*d) {
-                    c.update(v, format!("{}.markInputChanged();", host.component_field));
-                }
-            }
-            let w = &mut c.views[v].update;
-            w.close_with("} finally {");
-            w.indent();
-            w.line(format!("ngx.setActiveConsumer(c{variable});"));
-            w.close();
-        });
+                let w = &mut c.views[v].update;
+                w.close_with("} finally {");
+                w.indent();
+                w.line(format!("ngx.setActiveConsumer(c{variable});"));
+                w.close();
+            },
+        );
     }
 
     fn inputs(
@@ -3499,6 +3620,177 @@ impl<'a> Component<'a> {
         }
     }
 
+    /// The member `name` of the component, as far as the declarations tell.
+    fn own_member(&self, name: &str) -> Option<MemberType> {
+        let class = &self.meta.class.class;
+        member_of(&self.compiler.program, &class.unit, class, name)
+    }
+
+    /// The member that `ast` reads, which is not a template variable.
+    fn member_type(&mut self, v: ViewId, ast: &Ast) -> Option<MemberType> {
+        let (Ast::PropertyRead(receiver, name) | Ast::SafePropertyRead(receiver, name)) =
+            ast.unwrapped()
+        else {
+            return None;
+        };
+        if matches!(**receiver, Ast::ImplicitReceiver | Ast::ThisReceiver) {
+            return self.own_member(name);
+        }
+        let ty = self.declared_type(v, receiver)?;
+        member_of_type(&self.compiler.program, &ty, name)
+    }
+
+    /// The type of `ast`, as far as the declarations tell.
+    fn declared_type(&mut self, v: ViewId, ast: &Ast) -> Option<SourceType> {
+        let ast = ast.unwrapped();
+        match ast {
+            Ast::NonNull(e) => return self.declared_type(v, e),
+            Ast::PropertyRead(receiver, name) if matches!(**receiver, Ast::ImplicitReceiver) => {
+                if let Some((owner, _)) = self.lookup(v, name) {
+                    let local = self.views[owner].locals[name.text.as_str()];
+                    let source = self.locals[local].source?;
+                    let ty = self.declared_type(source.view, source.ast)?;
+                    return if source.is_item {
+                        ty.element()
+                    } else {
+                        Some(ty)
+                    };
+                }
+            }
+            Ast::Call(receiver, _) | Ast::SafeCall(receiver, _) => {
+                let member = self.member_type(v, receiver);
+                let ty = match member {
+                    Some(m) if m.is_method => return m.ty,
+                    Some(MemberType { ty: Some(ty), .. }) => ty,
+                    _ => self.declared_type(v, receiver)?,
+                };
+                return ty.is_signal().then(|| ty.argument(0)).flatten();
+            }
+            Ast::KeyedRead(p) | Ast::SafeKeyedRead(p) => {
+                let ty = self.declared_type(v, &p.0)?;
+                return if ty.name() == "Map" {
+                    ty.argument(1)
+                } else {
+                    ty.element()
+                };
+            }
+            _ => {}
+        }
+        self.member_type(v, ast)
+            .filter(|m| !m.is_method)
+            .and_then(|m| m.ty)
+    }
+
+    /// The type of `ast`, when the declarations tell it for certain. Unlike
+    /// [`Component::declared_type`], it has no effect on the code generated.
+    fn certain_type(&self, v: ViewId, ast: &Ast) -> Option<CertainType> {
+        let ast = ast.unwrapped();
+        match ast {
+            Ast::NonNull(e) => self.certain_type(v, e),
+            Ast::PropertyRead(receiver, name) => {
+                if matches!(**receiver, Ast::ImplicitReceiver)
+                    && let Some(local) = self.local_named(v, name)
+                {
+                    let source = self.locals[local].source?;
+                    let ty = self.certain_type(source.view, source.ast)?;
+                    if !source.is_item {
+                        return Some(ty);
+                    }
+                    let element = self.types.element_of(&ty.ty?)?;
+                    return Some(self.types.of(element));
+                }
+                self.certain_property(v, ast)
+            }
+            Ast::SafePropertyRead(..) => self.certain_property(v, ast),
+            Ast::Call(receiver, _) => {
+                if let Some(m) = self.certain_member(v, receiver).filter(|m| m.is_method) {
+                    return m.ty;
+                }
+                let result = self.certain_type(v, receiver)?.call_result?;
+                Some(self.types.of(result))
+            }
+            Ast::KeyedRead(p) => {
+                let ty = self.certain_type(v, &p.0)?.ty?;
+                Some(self.types.of(self.types.entry_of(&ty)?))
+            }
+            _ => None,
+        }
+    }
+
+    fn certain_property(&self, v: ViewId, ast: &Ast) -> Option<CertainType> {
+        self.certain_member(v, ast).filter(|m| !m.is_method)?.ty
+    }
+
+    fn certain_member(&self, v: ViewId, ast: &Ast) -> Option<CertainMember> {
+        let (Ast::PropertyRead(receiver, name) | Ast::SafePropertyRead(receiver, name)) =
+            ast.unwrapped()
+        else {
+            return None;
+        };
+        let class = &self.meta.class.class;
+        match **receiver {
+            Ast::ImplicitReceiver if self.local_named(v, name).is_some() => None,
+            Ast::ImplicitReceiver | Ast::ThisReceiver => {
+                self.types.member(&class.unit, class, name)
+            }
+            _ => {
+                let ty = self.certain_type(v, receiver)?.ty?;
+                let (unit, class) = self.types.class_of(&ty)?;
+                self.types.member(&unit, &class, name)
+            }
+        }
+    }
+
+    /// The template variable that a view sees under a name.
+    fn local_named(&self, v: ViewId, name: &str) -> Option<usize> {
+        self.chain(v)
+            .find_map(|v| self.views[v].locals.get(name).copied())
+    }
+
+    /// Reports the read or the write of a member that the type of its receiver
+    /// does not have (TypeScript's error 2339).
+    fn check_member(&mut self, v: ViewId, read: &Ast, name: &Name, is_root: bool) {
+        if name.is_empty()
+            || name.starts_with('_')
+            || !self.checked.insert(std::ptr::from_ref(read))
+        {
+            return;
+        }
+        let (Ast::PropertyRead(receiver, _) | Ast::SafePropertyRead(receiver, _)) = read else {
+            return;
+        };
+        let class = &self.meta.class.class;
+        let (unit, class, type_name) =
+            if matches!(**receiver, Ast::ImplicitReceiver | Ast::ThisReceiver) {
+                let name = self.meta.name().to_string();
+                (Arc::clone(&class.unit), class.clone(), name)
+            } else {
+                let Some(ty) = self.certain_type(v, receiver).and_then(|t| t.ty) else {
+                    return;
+                };
+                let Some((unit, class)) = self.types.class_of(&ty) else {
+                    return;
+                };
+                (unit, class, displayed_type(&ty).to_string())
+            };
+        let library = &self.meta.class.library;
+        if !self.types.is_missing(library, &unit, &class, name)
+            || !is_root && self.has_guarded_types(v)
+        {
+            return;
+        }
+        self.coded_error(name.at, "NGX2339", missing_member_message(name, &type_name));
+    }
+
+    /// Whether the guard of a directive gives another type to some reads of a
+    /// view.
+    fn has_guarded_types(&self, v: ViewId) -> bool {
+        let mut narrowings = self
+            .chain(v)
+            .flat_map(|v| self.views[v].narrowings.values());
+        narrowings.any(|n| matches!(n, Narrowing::Guard { .. }))
+    }
+
     /// The value of a two-way binding and the code that shows its type.
     fn two_way_value(&mut self, v: ViewId, ast: &Ast, injector: &str) -> (String, Option<String>) {
         let code = self.value(v, ast, injector);
@@ -3608,6 +3900,8 @@ impl<'a> Component<'a> {
             v,
             if !uses_event {
                 format!("listen({native}, {name}, {handler});")
+            } else if output.kind == OutputKind::Unknown {
+                format!("{source}.ngxOutput.listenAs(this, {native}, {name}, {handler});")
             } else if output.kind == OutputKind::Stream {
                 format!("listenAsStream({source}, {native}, {name}, {handler});")
             } else {
@@ -3671,6 +3965,11 @@ impl<'a> Component<'a> {
                         ),
                     );
                     self.create(v, format!("addCleanup(() {{ {sub}.cancel(); }});"));
+                } else if output.kind == OutputKind::Unknown {
+                    let line = format!(
+                        "{source}.ngxOutput.listen(this, {native}, {name}, ($event) {{{body}}});"
+                    );
+                    self.create(v, line);
                 } else {
                     self.create(
                         v,
@@ -3697,24 +3996,31 @@ impl<'a> Component<'a> {
     /// expression.
     fn dom_handler(&mut self, v: ViewId, e: &BoundEvent, injector: &str) -> String {
         let handler = e.handler.unwrapped();
-        if let Some(call) = self.tear_off(v, e, injector, COMPAT_DOM_EVENT) {
+        if let Some(call) = self.tear_off(v, e, injector, true) {
             return format!("($event) => {call}");
         }
         if e.kind == EventKind::TwoWay || matches!(handler, Ast::Chain(_) | Ast::Empty) {
             return format!("($event) {{{}}}", self.handler_body(v, e, injector, true));
         }
-        let event = self.event_variable(true);
+        let (event, class) = self.event_variable(e, true);
         let mut scope = self.view_scope(v, injector);
-        let code = Translator::new(&mut scope, Some(event)).action(handler);
+        let code = Translator::new(&mut scope, Some(event))
+            .with_event_class(class)
+            .action(handler);
         format!("($event) => {code}")
     }
 
-    /// What `$event` stands for in a handler.
-    fn event_variable(&self, is_dom: bool) -> &'static str {
+    /// What `$event` stands for in a handler, and the class of `package:web` that
+    /// its members are read from.
+    fn event_variable(&self, e: &BoundEvent, is_dom: bool) -> (&'static str, Option<&'static str>) {
         match (self.meta.is_compat, is_dom) {
-            (false, _) => "$event",
-            (true, true) => COMPAT_DOM_EVENT,
-            (true, false) => "ngx.typedValue($event)",
+            (false, _) => ("$event", None),
+            (true, true) => {
+                let class =
+                    members::uses_package_web(self.meta).then(|| members::web_event_class(&e.name));
+                (COMPAT_DOM_EVENT, class)
+            }
+            (true, false) => ("ngx.typedValue($event)", None),
         }
     }
 
@@ -3724,7 +4030,7 @@ impl<'a> Component<'a> {
         v: ViewId,
         e: &BoundEvent,
         injector: &str,
-        event: &'static str,
+        is_dom: bool,
     ) -> Option<String> {
         if !self.meta.is_compat || e.kind == EventKind::TwoWay {
             return None;
@@ -3735,6 +4041,7 @@ impl<'a> Component<'a> {
         if self.lookup(v, name).is_some() {
             return None;
         }
+        let (event, _) = self.event_variable(e, is_dom);
         let argument = match &method.event_type {
             _ if !method.takes_event => String::new(),
             Some(t) if t != "dynamic" => format!("{event} as {t}"),
@@ -3745,10 +4052,10 @@ impl<'a> Component<'a> {
     }
 
     fn handler_body(&mut self, v: ViewId, e: &BoundEvent, injector: &str, is_dom: bool) -> String {
-        let event = self.event_variable(is_dom);
-        if let Some(call) = self.tear_off(v, e, injector, event) {
+        if let Some(call) = self.tear_off(v, e, injector, is_dom) {
             return format!(" {call}; ");
         }
+        let (event, class) = self.event_variable(e, is_dom);
         if e.kind == EventKind::TwoWay {
             let code =
                 Translator::new(&mut self.view_scope(v, injector), Some(event)).action(&e.handler);
@@ -3756,15 +4063,26 @@ impl<'a> Component<'a> {
                 TwoWayTarget::Signal => format!(" {code}.set(ngx.typedValue($event)); "),
                 TwoWayTarget::Plain => format!(" {code} = ngx.typedValue($event); "),
                 TwoWayTarget::Local => format!(" ngx.twoWayLocalSet({code}, $event); "),
-                TwoWayTarget::Unknown => format!(
-                    " if (!ngx.twoWaySet({code}, $event)) {{ {code} = ngx.typedValue($event); }} "
-                ),
+                // A property without a setter can only hold a writable signal, which
+                // the type of the parameter checks.
+                TwoWayTarget::Unknown => match self.member_type(v, &e.handler) {
+                    Some(m) if m.ty.as_ref().is_some_and(SourceType::is_writable_signal) => {
+                        format!(" {code}.set(ngx.typedValue($event)); ")
+                    }
+                    Some(m) if m.is_read_only => {
+                        format!(" ngx.twoWayLocalSet({code}, $event); ")
+                    }
+                    _ => format!(
+                        " if (!ngx.twoWaySet({code}, $event)) {{ {code} = ngx.typedValue($event); }} "
+                    ),
+                },
             };
         }
         let mut scope = self.view_scope(v, injector);
         format!(
             " {} ",
             Translator::new(&mut scope, Some(event))
+                .with_event_class(class)
                 .statements(&e.handler)
                 .join(" ")
         )
@@ -3906,6 +4224,9 @@ impl<'a> Component<'a> {
         } else {
             vec!["declaration"; depth].join(".")
         };
+        if !n.references.is_empty() {
+            self.content_references(v, n, &component);
+        }
         if self.message_content(v, n, parent, self.node, &component) {
             return;
         }
@@ -3929,6 +4250,51 @@ impl<'a> Component<'a> {
         self.branch_factory(v, factory, vec![view]);
         self.create(v, format!("if (!{has}) {c}.branch(0);"));
         self.query_views(v, &c, "views", vec![view]);
+    }
+
+    /// The references to an `<ng-content>` of an AngularDart template and the view
+    /// queries that find it, by a reference or by `NgContentRef`. Without
+    /// references no query finds it.
+    fn content_references(&mut self, v: ViewId, n: &'a Content, component: &str) {
+        let content = self.next(v, "_nc");
+        let slot = n.slot;
+        self.field(
+            v,
+            format!(
+                "late final ngxc.NgContentRef {content} = ngxc.NgContentRef({component}, {slot});"
+            ),
+        );
+        for r in &n.references {
+            let field = self.views[v].references[&std::ptr::from_ref(r)].clone();
+            if !r.value.is_empty() {
+                let message = format!("No directive found with exportAs '{}'.", r.value);
+                self.error(r.offset, message);
+                self.field(v, format!("late final Object? {field} = null;"));
+                continue;
+            }
+            self.field(
+                v,
+                format!("late final ngxc.NgContentRef {field} = {content};"),
+            );
+        }
+        let is_named = |name: &String| n.references.iter().any(|r| r.name == *name);
+        let found: Vec<(usize, Vec<String>)> = self
+            .visible_queries()
+            .into_iter()
+            .filter(|q| {
+                let q = &self.queries[*q];
+                let reads = q.read_name.as_deref().is_none_or(|r| r == "NgContentRef");
+                reads
+                    && match &q.references {
+                        Some(names) => names.iter().any(is_named),
+                        None => q.type_name.as_deref() == Some("NgContentRef"),
+                    }
+            })
+            .map(|q| (q, vec![content.clone()]))
+            .collect();
+        if !found.is_empty() {
+            self.views[v].query_entries.push(QueryEntry::Match(found));
+        }
     }
 
     /// `anchors` are those of the branches in a message.
@@ -4008,6 +4374,7 @@ impl<'a> Component<'a> {
                 injector,
                 attributes,
                 inputs,
+                references: &n.references,
                 has_container: true,
                 is_template: true,
             },
@@ -4222,7 +4589,12 @@ impl<'a> Component<'a> {
                         self.views[view]
                             .update_prologue
                             .push(format!("v${alias} = declaration.{f}!;"));
-                        self.set_local(view, alias, format!("v${alias}"), uses);
+                        let local = self.set_local(view, alias, format!("v${alias}"), uses);
+                        self.locals[local].source = Some(Source {
+                            ast: e,
+                            view: v,
+                            is_item: false,
+                        });
                         format!("ngx.truthy({f} = {code})")
                     } else {
                         self.condition(v, e, injector)
@@ -4379,7 +4751,12 @@ impl<'a> Component<'a> {
         self.views[view]
             .implicit_changed
             .push(format!("{item} = declaration.{cast}($implicit);"));
-        self.set_local(view, &n.item, item, uses);
+        let local = self.set_local(view, &n.item, item, uses);
+        self.locals[local].source = Some(Source {
+            ast: &n.expression,
+            view: v,
+            is_item: true,
+        });
         for (name, member) in LOOP_CONTEXT {
             self.set_local(view, name, member.to_string(), Vec::new());
         }
@@ -4924,14 +5301,8 @@ impl<'a> Component<'a> {
     fn check_query_member(&mut self, q: &QueryMeta) -> bool {
         let private = q.property_name.starts_with('_');
         if private {
-            self.error(
-                0,
-                format!(
-                    "Query '{}' of {} must be a public member",
-                    q.property_name,
-                    self.meta.name()
-                ),
-            );
+            let message = private_query_message(&q.property_name, self.meta.name());
+            self.coded_error(0.into(), "NGX0003", message);
         }
         !private
     }
@@ -5061,7 +5432,7 @@ impl<'a> Component<'a> {
         visited: &mut Vec<String>,
     ) -> Option<bool> {
         let (name, prefix) = match &e.kind {
-            ExprKind::List(l) => {
+            ExprKind::List(l, _) => {
                 return l.iter().find_map(|x| self.provides(lib, x, token, visited));
             }
             ExprKind::Spread(x) => return self.provides(lib, x, token, visited),
@@ -5391,8 +5762,9 @@ impl<'a> Component<'a> {
                 .collect();
             let constructor = self.directive(site.directive).type_ctor_ref();
             let text = format!(
-                "late final {} = {constructor}({});",
+                "late final {} = {constructor}{}({});",
                 site.field,
+                site.type_arguments.as_deref().unwrap_or(""),
                 arguments.join(", ")
             );
             self.field(self.sites[s].view, text);

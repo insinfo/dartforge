@@ -158,3 +158,5 @@ const contentChildren = Object();
 const customElementsSchema = Object();
 
 const noErrorsSchema = Object();
+
+class Version {}

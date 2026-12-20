@@ -58,6 +58,7 @@ struct Mods {
     is_final: bool,
     is_const: bool,
     is_var: bool,
+    is_late: bool,
 }
 
 #[derive(Default)]
@@ -337,10 +338,12 @@ impl<'a> Parser<'a> {
         let mut i = j;
         let (mut prefix, mut deferred) = (None, false);
         let (mut show, mut hide) = (Vec::new(), Vec::new());
+        let mut configurations = Vec::new();
         loop {
             if self.w(i, "if") && self.k(i + 1) == Tk::OpenParen {
                 let Some(close) = self.mt(i + 1) else { break };
                 i = self.string_run(close + 1);
+                configurations.push(self.decoded(close + 1, i));
             } else if self.w(i, "deferred") {
                 deferred = true;
                 i += 1;
@@ -386,6 +389,7 @@ impl<'a> Parser<'a> {
             deferred,
             show,
             hide,
+            configurations,
             annotations,
             offset,
             end,
@@ -417,6 +421,7 @@ impl<'a> Parser<'a> {
             deferred: false,
             show: Vec::new(),
             hide: Vec::new(),
+            configurations: Vec::new(),
             annotations,
             offset,
             end,
@@ -787,6 +792,7 @@ impl<'a> Parser<'a> {
                 superclass: c.supers.into_iter().next(),
                 interfaces: c.interfaces,
                 mixins: c.mixins,
+                on_types: c.on,
                 annotations,
                 constructors: Vec::new(),
                 fields: Vec::new(),
@@ -862,6 +868,7 @@ impl<'a> Parser<'a> {
             superclass: c.supers.into_iter().next(),
             interfaces: c.interfaces,
             mixins: c.mixins,
+            on_types: c.on,
             annotations,
             constructors: cls.constructors,
             fields: cls.fields,
@@ -951,6 +958,7 @@ impl<'a> Parser<'a> {
                     is_factory: false,
                     is_external: false,
                     redirects: false,
+                    initializers: None,
                     parameters,
                     offset: self.st(name_tok),
                     end: self.en(i),
@@ -980,6 +988,7 @@ impl<'a> Parser<'a> {
         i = self.type_params(i, &mut type_parameters);
         if self.w(i, "on") {
             if let Some(e) = self.skip_type(i + 1) {
+                c.on.push(self.type_txt(i + 1, e));
                 i = e;
             } else {
                 self.error("Expected extended type", i + 1);
@@ -1062,7 +1071,8 @@ impl<'a> Parser<'a> {
         while self.id(i) {
             match self.lex(i) {
                 "external" if self.modifier_follows(i) => mods.is_external = true,
-                "abstract" | "covariant" | "late" | "augment" if self.modifier_follows(i) => {}
+                "late" if self.modifier_follows(i) => mods.is_late = true,
+                "abstract" | "covariant" | "augment" if self.modifier_follows(i) => {}
                 "static" if self.modifier_follows(i) => mods.is_static = true,
                 "final" => mods.is_final = true,
                 "const" => mods.is_const = true,
@@ -1224,7 +1234,9 @@ impl<'a> Parser<'a> {
                 is_static: mods.is_static,
                 is_final: mods.is_final,
                 is_const: mods.is_const,
+                is_late: mods.is_late,
                 initializer: init.and_then(|(s, e)| self.parse_whole(s, e)),
+                initializer_range: init.map(|(s, e)| (self.st(s), self.en(e - 1))),
                 offset,
                 end,
                 name_offset: self.st(n),
@@ -1361,6 +1373,7 @@ impl<'a> Parser<'a> {
         let parameters = self.params(i);
         i = self.jump(i);
         let mut redirects = false;
+        let mut initializers = None;
         if self.k(i) == Tk::Colon {
             redirects = self.w(i + 1, "this");
             let mut j = i + 1;
@@ -1377,6 +1390,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 j += 1;
+            }
+            if j > i + 1 {
+                initializers = Some((self.st(i + 1), self.en(j - 1)));
             }
             i = j;
         } else if self.k(i) == Tk::Eq {
@@ -1396,6 +1412,7 @@ impl<'a> Parser<'a> {
                 is_factory,
                 is_external,
                 redirects,
+                initializers,
                 parameters,
                 offset,
                 end: self.en(e - 1),
@@ -1963,7 +1980,7 @@ impl<'a> Parser<'a> {
         self.pe = close + 1;
         let end = self.en(close);
         let kind = if is_list {
-            ExprKind::List(elements)
+            ExprKind::List(elements, type_args.map(str::to_string))
         } else {
             let type_arg_count = type_args.map_or(0, |t| {
                 let mut depth = 0;
@@ -2029,6 +2046,7 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Str {
                     value: String::new(),
                     interpolated: false,
+                    parts: Vec::new(),
                 },
                 offset: o,
                 end: o,
@@ -2036,7 +2054,9 @@ impl<'a> Parser<'a> {
         }
         let b = self.src.as_bytes();
         let mut value = String::new();
-        let mut interpolated = false;
+        let mut parts: Vec<StringPart> = Vec::new();
+        // Where the text after the last interpolation starts in `value`.
+        let mut text = 0;
         for t in from..to {
             let (s, e) = (self.st(t), self.en(t));
             let raw = b[s] == b'r';
@@ -2077,20 +2097,34 @@ impl<'a> Parser<'a> {
                     run = x;
                 } else if b[x] == b'$' && x + 1 < ce {
                     let n = b[x + 1];
-                    let expr_end = if n == b'{' {
-                        skip_brace_expression(b, x + 2, &mut Vec::new()).min(ce)
+                    let (expr_end, inner) = if n == b'{' {
+                        let end = skip_brace_expression(b, x + 2, &mut Vec::new());
+                        let closed = end <= ce && b[end - 1] == b'}';
+                        let end = end.min(ce);
+                        (end, x + 2..(end - usize::from(closed)).max(x + 2))
                     } else if n != b'$' && super::lexer::is_ident_start(n) {
                         let mut y = x + 2;
                         while y < ce && b[y] != b'$' && is_ident_part(b[y]) {
                             y += 1;
                         }
-                        y
+                        (y, x + 1..y)
                     } else {
                         x += 1;
                         continue;
                     };
-                    interpolated = true;
-                    value.push_str(&self.src[run..expr_end]);
+                    value.push_str(&self.src[run..x]);
+                    if text < value.len() {
+                        parts.push(StringPart {
+                            value: value[text..].to_string(),
+                            is_expression: false,
+                        });
+                    }
+                    parts.push(StringPart {
+                        value: self.src[inner].to_string(),
+                        is_expression: true,
+                    });
+                    value.push_str(&self.src[x..expr_end]);
+                    text = value.len();
                     x = expr_end;
                     run = x;
                 } else {
@@ -2101,10 +2135,18 @@ impl<'a> Parser<'a> {
                 value.push_str(&self.src[run..ce]);
             }
         }
+        let interpolated = !parts.is_empty();
+        if interpolated && text < value.len() {
+            parts.push(StringPart {
+                value: value[text..].to_string(),
+                is_expression: false,
+            });
+        }
         ConstExpr {
             kind: ExprKind::Str {
                 value,
                 interpolated,
+                parts,
             },
             offset: self.st(from),
             end: self.en(to - 1),

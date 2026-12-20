@@ -7,7 +7,7 @@ library;
 
 import 'package:ngx_next/runtime.dart' as ngx;
 import 'compat_mixed.dart';
-import 'package:ngx_next/compat/ngdart/angular.dart' hide Component;
+import 'package:ngx_next/compat/ngdart/angular.dart' hide Component hide Typed;
 import 'package:ngx_next/compat/ngdart/angular.dart' as ng show Component;
 import 'package:ngx_next/core.dart' as v22;
 import 'package:ngx_next/src/compat/core/directives.ngx.dart' as _ngx0;
@@ -56,20 +56,22 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
   late final ngx.NodeInjector _i10;
   late final _d11 = _i10.typedDirective(Typed, _tc9);
   Object? _b12 = ngx.unset;
-  late final ngx.ComponentRef<NewOne> _cmp16;
+  late final _to15 = ctx.tap;
+  late final ngx.ComponentRef<NewOne> _cmp17;
   late final NewOne _r0;
-  Object? _b17 = ngx.unset;
-  late final Object _t20;
-  Object? _b21 = ngx.unset;
-  late final ngx.TemplateRef<Object?> _tpl24;
-  late final ngx.NodeInjector _i25;
-  late final ngx.ViewContainer _vc26;
-  late final _ngx0.NgIf _d27;
-  Object? _b28 = ngx.unset;
-  late final ngx.ClassStyling _cls31;
-  late final ngx.StyleStyling _sty32;
-  late final Object _e33;
-  Object? _b34 = ngx.unset;
+  Object? _b18 = ngx.unset;
+  late final _to20 = ctx.inherited;
+  late final Object _t22;
+  Object? _b23 = ngx.unset;
+  late final ngx.TemplateRef<Object?> _tpl26;
+  late final ngx.NodeInjector _i27;
+  late final ngx.ViewContainer _vc28;
+  late final _ngx0.NgIf _d29;
+  Object? _b30 = ngx.unset;
+  late final ngx.ClassStyling _cls33;
+  late final ngx.StyleStyling _sty34;
+  late final Object _e35;
+  Object? _b36 = ngx.unset;
   late final _tc2 = TypedNgTypeCtor(typed: false ? (ctx.list).ngxWitness : null);
   late final _tc9 = TypedNgTypeCtor();
 
@@ -94,29 +96,29 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
     _d11;
     final sub14 = _d11.typedChange.listen(outputListener(e8, 'typedChange', ($event) { if (!ngx.twoWaySet(ctx.name, $event)) { ctx.name = ngx.typedValue($event); } }));
     addCleanup(() { sub14.cancel(); });
-    listen(e8, 'click', ($event) => ctx.tap(($event.native as dynamic) as Object));
-    final e15 = appendElement(nr, host, 'new-one');
-    _cmp16 = createChildComponent(NewOneNgDef, e15, injector);
-    _r0 = _cmp16.instance;
-    final sub19 = _cmp16.instance.done.listen(outputListener(e15, 'done', ($event) { ctx.inherited(ngx.typedValue($event) as int); }));
-    addCleanup(() { sub19.cancel(); });
-    _cmp16.renderView();
-    _t20 = appendText(nr, host, '');
-    final a23 = nr.createComment('');
-    nr.appendChild(host, a23);
-    _i25 = ngx.NodeInjector(injector, a23, renderer: r, view: this);
-    addContainer(_vc26 = ngx.ViewContainer(this, a23));
-    _i25.viewContainer = _vc26;
-    _tpl24 = ngx.TemplateRef<Object?>(this, (c) => _OldOneTemplate0(this, c), elementRef: ngx.ElementRef(a23), injector: _i25);
-    _i25.templateRef = _tpl24;
-    _tpl24.declarationContainer = _i25.viewContainer;
-    _d27 = _i25.createDirective(_ngx0.NgIf, _ngx0.NgIfNgDef);
-    final e30 = appendElementWithAttributes(nr, host, 'p', const ['class', 'a']);
-    _cls31 = ngx.ClassStyling(r, e30, 'a');
-    _sty32 = ngx.StyleStyling(r, e30, '');
-    _e33 = e30;
-    listen('window', 'resize', ($event) => ctx.tap(($event.native as dynamic)));
-    appendText(nr, e30, '@if text }');
+    listen(e8, 'click', ($event) => _to15(ngx.typedValue($event.native) as Object));
+    final e16 = appendElement(nr, host, 'new-one');
+    _cmp17 = createChildComponent(NewOneNgDef, e16, injector);
+    _r0 = _cmp17.instance;
+    final sub21 = _cmp17.instance.done.listen(outputListener(e16, 'done', ($event) { _to20(ngx.typedValue($event) as int); }));
+    addCleanup(() { sub21.cancel(); });
+    _cmp17.renderView();
+    _t22 = appendText(nr, host, '');
+    final a25 = nr.createComment('');
+    nr.appendChild(host, a25);
+    _i27 = ngx.NodeInjector(injector, a25, renderer: r, view: this);
+    addContainer(_vc28 = ngx.ViewContainer(this, a25));
+    _i27.viewContainer = _vc28;
+    _tpl26 = ngx.TemplateRef<Object?>(this, (c) => _OldOneTemplate0(this, c), elementRef: ngx.ElementRef(a25), injector: _i27);
+    _i27.templateRef = _tpl26;
+    _tpl26.declarationContainer = _i27.viewContainer;
+    _d29 = _i27.createDirective(_ngx0.NgIf, _ngx0.NgIfNgDef);
+    final e32 = appendElementWithAttributes(nr, host, 'p', const ['class', 'a']);
+    _cls33 = ngx.ClassStyling(r, e32, 'a');
+    _sty34 = ngx.StyleStyling(r, e32, '');
+    _e35 = e32;
+    listen('window', 'resize', ($event) => ctx.tap(ngx.typedValue($event.native)));
+    appendText(nr, e32, '@if text }');
     _ngxCreated = true;
   }
   bool _ngxCreated = false;
@@ -125,8 +127,8 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
   void destroyComponentsAndDirectives() {
     if (_ngxCreated) {
       destroyContainers();
-      _cmp16.componentView.destroyInternal();
-      _cmp16.destroy();
+      _cmp17.componentView.destroyInternal();
+      _cmp17.destroy();
     }
     super.destroyComponentsAndDirectives();
   }
@@ -155,38 +157,38 @@ final class _OldOneView extends ngx.ComponentView<OldOne> with ngxc.ViewCrashDet
       }
       _b12 = v13;
     }
-    final v18 = ctx.name;
-    if (ngxc.bindingUpdated(_b17, v18)) {
-      final cv18 = ngx.setActiveConsumer(null);
+    final v19 = ctx.name;
+    if (ngxc.bindingUpdated(_b18, v19)) {
+      final cv19 = ngx.setActiveConsumer(null);
       try {
-        _cmp16.instance.value = v18;
-        _cmp16.markInputChanged();
+        _cmp17.instance.value = v19;
+        _cmp17.markInputChanged();
       } finally {
-        ngx.setActiveConsumer(cv18);
+        ngx.setActiveConsumer(cv19);
       }
-      _b17 = v18;
+      _b18 = v19;
     }
-    final v22 = '${ngx.str(_r0.value)}\n';
-    if (ngxc.bindingUpdated(_b21, v22)) {
-      r.setValue(_t20, v22);
-      _b21 = v22;
+    final v24 = '${ngx.str(_r0.value)}\n';
+    if (ngxc.bindingUpdated(_b23, v24)) {
+      r.setValue(_t22, v24);
+      _b23 = v24;
     }
-    final v29 = (ctx.name != null);
-    if (ngxc.bindingUpdated(_b28, v29)) {
-      final cv29 = ngx.setActiveConsumer(null);
+    final v31 = (ctx.name != null);
+    if (ngxc.bindingUpdated(_b30, v31)) {
+      final cv31 = ngx.setActiveConsumer(null);
       try {
-        _d27.ngIf = v29;
+        _d29.ngIf = v31;
       } finally {
-        ngx.setActiveConsumer(cv29);
+        ngx.setActiveConsumer(cv31);
       }
-      _b28 = v29;
+      _b30 = v31;
     }
-    _cls31.setMap(ctx.name);
-    _sty32.setMap(ctx.styles);
-    final v35 = ngx.sanitizeHtml(ctx.name, sanitization);
-    if (ngxc.bindingUpdated(_b34, v35)) {
-      r.setProperty(_e33, 'innerHTML', v35);
-      _b34 = v35;
+    _cls33.setMap(ctx.name);
+    _sty34.setMap(ctx.styles);
+    final v37 = ngx.sanitizeHtml(ctx.name, sanitization);
+    if (ngxc.bindingUpdated(_b36, v37)) {
+      r.setProperty(_e35, 'innerHTML', v37);
+      _b36 = v37;
     }
   }
 }
@@ -196,7 +198,7 @@ final class _OldOneTemplate0 extends ngx.TemplateView<_OldOneView, Object?> with
 
   OldOne get ctx => declaration.ctx;
   @override
-  ngx.Injector get declarationInjector => declaration._i25;
+  ngx.Injector get declarationInjector => declaration._i27;
   late final ngx.NodeInjector _i3;
   late final _d4 = _i3.typedDirective(Typed, _tc2);
   late final dynamic _r0;
@@ -238,7 +240,7 @@ final class _OldOne$HostBindings extends ngx.HostBindings<OldOne> {
   @override
   void create(OldOne instance, Object hostElement, ngx.View view) {
     final r = hostRenderer ?? view.renderer;
-    view.listen(hostElement, 'click', ($event) => instance.tap(($event.native as dynamic)));
+    view.listen(hostElement, 'click', ($event) => instance.tap(ngx.typedValue($event.native)));
   }
 }
 
@@ -424,9 +426,11 @@ List<ngx.DebugProperty> _PlainText$debugProps() {
 
 /// The AngularDart factory of [OldOne].
 const OldOneNgFactory = ngxc.ComponentFactory<OldOne>(OldOneNgDef);
+ngxc.ComponentFactory<OldOne> createOldOneFactory() => OldOneNgFactory;
 
 /// The AngularDart factory of [PlainText].
 const PlainTextNgFactory = ngxc.ComponentFactory<PlainText>(PlainTextNgDef);
+ngxc.ComponentFactory<PlainText> createPlainTextFactory() => PlainTextNgFactory;
 
 bool _ngxInitialized = false;
 

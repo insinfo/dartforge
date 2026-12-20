@@ -18,15 +18,15 @@ use crate::diagnostics::Problem;
 use crate::extended_diagnostics::CheckOptions;
 use crate::host_directives::{HostDirectiveUse, Resolver};
 use crate::metadata::{
-    ClassMeta, CompatDependencyKind, DependencyMeta, DirectiveMeta, InjectableMeta, InputMeta,
-    LibraryMeta, OrderedMap, PipeMeta, check_initializers, extract, provided_class,
+    ClassMeta, CompatDependencyKind, ComponentMeta, DependencyMeta, DirectiveMeta, InjectableMeta,
+    InputMeta, LibraryMeta, OrderedMap, PipeMeta, check_initializers, extract, provided_class,
     provided_function,
 };
-use crate::names::{parse_type_parameters, trim};
+use crate::names::{is_trimmed, parse_type_parameters, trim};
 use crate::paths;
 use crate::program::{
     ClassRef, Declaration, DeclarationKind, Invalidation, Library, PackageResolver, Program,
-    ProgramError, resolve_uri,
+    ProgramError,
 };
 use crate::scanner::{
     ConstExpr, Constructor, DirectiveKind, ExprKind, MethodKind, might_contain_angular_annotations,
@@ -37,8 +37,9 @@ use crate::template::ast::Defer;
 /// What happened to a library.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The library declares nothing for the framework.
-    Nothing,
+    /// The library declares nothing for the framework. The warnings are about
+    /// annotations without effect.
+    Nothing(Vec<Problem>),
     /// The generated files.
     Generated {
         /// The content of the `.ngx.dart` file.
@@ -317,10 +318,11 @@ impl Compiler {
     /// Compiles one library.
     pub fn compile(&self, lib: &Arc<Library>) -> Outcome {
         if lib.is_part {
-            return Outcome::Nothing;
+            return Outcome::Nothing(Vec::new());
         }
         let meta = self.meta_of(lib);
         if meta.is_empty() && meta.problems.is_empty() && meta.fatal.is_empty() {
+            let warnings = &meta.warnings;
             let problems = if self.is_annotated(lib) {
                 // The checks of its metadata have passed.
                 Vec::new()
@@ -328,7 +330,7 @@ impl Compiler {
                 check_initializers(&self.program, lib)
             };
             return if problems.is_empty() {
-                Outcome::Nothing
+                Outcome::Nothing(warnings.clone())
             } else {
                 Outcome::Refused(problems)
             };
@@ -338,7 +340,7 @@ impl Compiler {
             lib,
             meta: &meta,
             problems: meta.problems.iter().chain(&meta.fatal).cloned().collect(),
-            warnings: Vec::new(),
+            warnings: meta.warnings.clone(),
             generated_imports: Vec::new(),
             deferred_imports: Vec::new(),
             deferred_directives: Vec::new(),
@@ -649,7 +651,12 @@ impl Emitter<'_> {
         out.line("library;");
         out.blank();
         out.line("import 'package:ngx_next/runtime.dart' as ngx;");
-        out.line(format!("import '{file}';"));
+        let hide = |names: Vec<String>| match names.as_slice() {
+            [] => String::new(),
+            _ => format!(" hide {}", names.join(", ")),
+        };
+        let hidden = hide(self.c.program.reexports_hidden_by_imports(self.lib));
+        out.line(format!("import '{file}'{hidden};"));
         for d in self
             .lib
             .info
@@ -658,7 +665,15 @@ impl Emitter<'_> {
             .filter(|d| d.kind == DirectiveKind::Import)
         {
             let start = d.annotations.last().map_or(d.offset, |a| a.end);
-            out.line(trim(&self.lib.source[start..d.end]));
+            let text = trim(&self.lib.source[start..d.end]);
+            let hidden = hide(self.c.program.imported_names_shadowed(self.lib, d));
+            match text.rfind(';').filter(|_| !hidden.is_empty()) {
+                Some(end) => out.line(format!(
+                    "{}{hidden};",
+                    text[..end].trim_end_matches(is_trimmed)
+                )),
+                None => out.line(text),
+            }
         }
         let mut imports: Vec<&(String, String)> = self.generated_imports.iter().collect();
         imports.sort_by(|a, b| a.1.cmp(&b.1));
@@ -718,7 +733,17 @@ impl Emitter<'_> {
         meta
     }
 
-    fn factory(&mut self, m: &ClassMeta, type_arguments: &str, is_directive: bool) -> String {
+    /// The function that creates an instance, with the type arguments that
+    /// respect the bounds of the class when none are given.
+    fn factory(
+        &mut self,
+        m: &ClassMeta,
+        type_arguments: Option<&str>,
+        is_directive: bool,
+    ) -> String {
+        let regular = type_arguments.is_none().then(|| m.regular_type_arguments());
+        let type_arguments =
+            type_arguments.map_or_else(|| regular.flatten().unwrap_or_default(), str::to_string);
         let (name, info) = (m.name(), m.info());
         // The definition of an abstract class only serves its subclasses.
         let creates = |k: &Constructor| k.is_factory && k.name.is_none();
@@ -806,7 +831,7 @@ impl Emitter<'_> {
 
     fn in_scope_of(&self, unit: &Arc<Library>, text: &str) -> String {
         let mut names = self.names.borrow_mut();
-        names.in_scope_of(&self.c.program, unit, text, false)
+        names.in_scope_of(&self.c.program, unit, text, false, &[])
     }
 
     fn source_text(&self, unit: &Arc<Library>, text: &str) -> String {
@@ -908,6 +933,33 @@ impl Emitter<'_> {
                 "const {name}NgFactory = ngxc.ComponentFactory<{}>({name}NgDef);",
                 d.class.type_name()
             ));
+            let source = d.class.info().type_parameters.as_deref();
+            let parameters = parse_type_parameters(source).filter(|p| !p.is_empty());
+            let (Some(parameters), Some(source)) = (parameters, source) else {
+                w.line(format!(
+                    "ngxc.ComponentFactory<{name}> create{name}Factory() => {name}NgFactory;"
+                ));
+                w.blank();
+                continue;
+            };
+            let names: Vec<&str> = parameters.iter().map(|p| p.name.as_str()).collect();
+            let arguments = format!("<{}>", names.join(", "));
+            w.line(format!(
+                "/// The factory of [{name}] with the given type arguments ([{name}NgFactory] is \
+                 instantiated to bounds)."
+            ));
+            w.open(format!(
+                "ngxc.ComponentFactory<{name}{arguments}> create{name}Factory{}()",
+                trim(source)
+            ));
+            w.line(format!(
+                "final (:factory, :template) = {name}NgTypeCtor{arguments}();"
+            ));
+            w.line(format!(
+                "return ngxc.ComponentFactory.instantiated({name}NgDef.instantiated(factory: factory, \
+                 template: template));"
+            ));
+            w.close();
             w.blank();
         }
         for i in &self.meta.injectors {
@@ -932,7 +984,12 @@ impl Emitter<'_> {
     fn companion(&self) -> Option<String> {
         let mut names: Vec<String> = self
             .compat_components()
-            .map(|d| format!("{}NgFactory", d.name()))
+            .flat_map(|d| {
+                [
+                    format!("{}NgFactory", d.name()),
+                    format!("create{}Factory", d.name()),
+                ]
+            })
             .collect();
         let injectors = self.meta.injectors.iter();
         names.extend(injectors.map(|i| format!("{}$Injector", i.name)));
@@ -971,16 +1028,13 @@ impl Emitter<'_> {
     }
 
     fn type_alias(&mut self, m: &ClassMeta, w: &mut CodeWriter) {
-        if m.info().type_parameters.is_none() || self.type_aliases.iter().any(|n| n == m.name()) {
+        let alias = m.type_name();
+        if alias == m.name() || self.type_aliases.iter().any(|n| n == m.name()) {
             return;
         }
         self.type_aliases.push(m.name().to_string());
         let arguments = m.instantiated_type_arguments().unwrap_or_default();
-        w.line(format!(
-            "typedef {} = {}{arguments};",
-            m.type_name(),
-            m.name()
-        ));
+        w.line(format!("typedef {alias} = {}{arguments};", m.name()));
     }
 
     fn check_public(&mut self, m: &ClassMeta) -> bool {
@@ -1021,7 +1075,7 @@ impl Emitter<'_> {
             Some(("useExisting", e)) => format!("ngx.inject({e})"),
             Some(("useValue", e)) => format!("ngx.typedValue({e})"),
             Some((_, e)) => format!("{e}()"),
-            None => format!("({})()", self.factory(&m.class, "", false)),
+            None => format!("({})()", self.factory(&m.class, None, false)),
         };
         w.line(format!("{ty} _{name}$factory() => {body};"));
     }
@@ -1032,7 +1086,7 @@ impl Emitter<'_> {
             return;
         }
         let (name, ty) = (m.class.name(), m.class.type_name());
-        let factory = self.factory(&m.class, "", false);
+        let factory = self.factory(&m.class, None, false);
         w.line(format!("{ty} _{name}$factory() => ({factory})();"));
         w.line(format!(
             "const {name}NgPipe = ngx.PipeDef<{ty}>(type: {name}, name: {}, factory: _{name}$factory, pure: {});",
@@ -1076,10 +1130,14 @@ impl Emitter<'_> {
             self.uses_web_types |= template.uses_web_types;
             compiled = Some(template);
         }
-        let host_bindings = codegen::compile_host_bindings(m, w, &mut self.problems);
+        if let Some((component, scope)) = component {
+            self.check_directive_types(m, component, scope);
+        }
+        let host_bindings = codegen::compile_host_bindings(self.c, m, w, &mut self.problems);
+        self.uses_web_types |= host_bindings.as_ref().is_some_and(|h| h.uses_web_types);
         self.uses_compat |= m.is_compat && host_bindings.is_some();
         let content_queries = codegen::compile_content_queries(m, w, &mut self.problems);
-        let factory = self.factory(&m.class, "", m.is_compat);
+        let factory = self.factory(&m.class, None, m.is_compat);
         w.line(format!("{ty} _{name}$factory() => ({factory})();"));
         self.type_ctor(m, compiled.as_ref().map(|c| c.view_class.as_str()), w);
         w.line(format!(
@@ -1115,10 +1173,11 @@ impl Emitter<'_> {
             .providers_source
             .as_ref()
             .map(|_| format!("providers: _{name}$providers,"));
-        let host_bindings = host_bindings.map(|h| format!("hostBindings: {h}.new,"));
+        let host_bindings = host_bindings.map(|h| format!("hostBindings: {}.new,", h.name));
         let host_directives = self.host_directives_line(m);
         if let (Some((component, _)), Some(t)) = (component, &compiled) {
-            w.line(format!("template: {}.new,", t.view_class));
+            let arguments = m.class.regular_type_arguments().unwrap_or_default();
+            w.line(format!("template: {}{arguments}.new,", t.view_class));
             w.line(format!("id: {},", quoted(&id)));
             if !t.content_selectors.is_empty() {
                 w.line(format!(
@@ -1315,8 +1374,8 @@ impl Emitter<'_> {
     fn type_ctor(&mut self, m: &DirectiveMeta, view_class: Option<&str>, w: &mut CodeWriter) {
         let inputs = m.type_ctor_inputs();
         let source = m.class.info().type_parameters.as_deref();
-        let (false, Some(params), Some(source)) =
-            (inputs.is_empty(), parse_type_parameters(source), source)
+        let (true, Some(params), Some(source)) =
+            (m.has_type_ctor(), parse_type_parameters(source), source)
         else {
             return;
         };
@@ -1326,13 +1385,25 @@ impl Emitter<'_> {
         let type_args = format!("<{}>", names.join(", "));
         let mut witnesses = Vec::new();
         for i in inputs {
-            witnesses.push(format!("ngx.TypeWitness<{}>? {}", i.ty, i.parameter));
+            let program = &self.c.program;
+            let ty = i.scope.as_ref().map(|s| {
+                let mut names = self.names.borrow_mut();
+                s.resolve(&i.ty, &mut |unit, text, parameters| {
+                    names.inherited_type(program, unit, text, parameters)
+                })
+            });
+            let ty = ty.as_deref().unwrap_or(&i.ty);
+            witnesses.push(format!("ngx.TypeWitness<{ty}>? {}", i.parameter));
             if let Some(b) = &i.bound_type {
                 witnesses.push(format!("ngx.TypeWitness<{b}>? {}", i.bound_parameter()));
             }
         }
-        let witnesses = witnesses.join(", ");
-        let factory = self.factory(&m.class, &type_args, m.is_compat);
+        let parameters = if witnesses.is_empty() {
+            "()".to_string()
+        } else {
+            format!("({{{}}})", witnesses.join(", "))
+        };
+        let factory = self.factory(&m.class, Some(&type_args), m.is_compat);
         w.line(format!(
             "{name}{type_args} _{name}$factoryOf{type_params}() => ({factory})();"
         ));
@@ -1341,16 +1412,45 @@ impl Emitter<'_> {
         ));
         match view_class {
             None => w.line(format!(
-                "{name}{type_args} Function() {name}NgTypeCtor{type_params}({{{witnesses}}}) => _{name}$factoryOf{type_args};"
+                "{name}{type_args} Function() {name}NgTypeCtor{type_params}{parameters} => _{name}$factoryOf{type_args};"
             )),
             Some(view) => {
                 let ty = m.class.type_name();
                 w.line(format!(
                     "({{{name}{type_args} Function() factory, ngx.ComponentView<{ty}> Function(ngx.ComponentRef<{ty}>) \
-                     template}}) {name}NgTypeCtor{type_params}({{{witnesses}}}) => \
+                     template}}) {name}NgTypeCtor{type_params}{parameters} => \
                      (factory: _{name}$factoryOf{type_args}, template: {view}{type_args}.new);"
                 ));
             }
+        }
+    }
+
+    /// Reports the entries of `directiveTypes` about no directive of the scope
+    /// (ngcompiler's `UnusedDirectiveTypeError`) or about one that takes no type
+    /// arguments.
+    fn check_directive_types(
+        &mut self,
+        m: &DirectiveMeta,
+        component: &ComponentMeta,
+        scope: &CompilationScope,
+    ) {
+        for ty in &component.directive_types {
+            let name = &ty.directive.name;
+            let directive = scope.directives.iter().find(|d| ty.types(&d.meta));
+            let message = match directive {
+                None => format!(
+                    "Entry in \"directiveTypes\" missing corresponding entry in \"directives\" for \"{name}\""
+                ),
+                Some(d) if !d.meta.class.is_generic() => format!(
+                    "Expected a generic type to be used as a type argument of \"Typed\", but \"{name}\" is not generic"
+                ),
+                Some(d) if !d.meta.has_type_ctor() => format!(
+                    "\"{name}\" cannot be typed by \"directiveTypes\": it is not an AngularDart directive"
+                ),
+                Some(_) => continue,
+            };
+            self.problems
+                .push(Problem::coded(m.class.unit(), ty.offset, "NG2012", message));
         }
     }
 
@@ -1570,7 +1670,7 @@ impl Emitter<'_> {
             at
         };
         match &e.kind {
-            ExprKind::List(elements) => {
+            ExprKind::List(elements, _) => {
                 for el in elements {
                     self.scope_element(m, scope, unit, el, at, false);
                 }
@@ -1751,10 +1851,4 @@ fn io_maps(m: &DirectiveMeta, w: &mut CodeWriter) {
             .collect();
         w.line(format!("outputs: {{{}}},", pairs.join(", ")));
     }
-}
-
-/// The path of a resource named by a component, resolved against its file.
-pub(crate) fn resource_path(unit: &Library, url: &str) -> String {
-    let uri = resolve_uri(&paths::file_uri(Path::new(&unit.path)), url);
-    paths::file_path(&uri).unwrap_or(uri)
 }

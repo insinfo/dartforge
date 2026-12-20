@@ -18,8 +18,8 @@ final class _Sink$HostBindings extends ngx.HostBindings<Sink> {
   @override
   void create(Sink instance, Object hostElement, ngx.View view) {
     final r = hostRenderer ?? view.renderer;
-    view.listen(hostElement, 'click', ($event) => instance.onClick(($event.native as dynamic)));
-    view.listen(hostElement, 'keydown', ($event) => instance.onKey(($event.native as dynamic), ($event.native as dynamic).target));
+    view.listen(hostElement, 'click', ($event) => instance.onClick(ngx.typedValue($event.native)));
+    view.listen(hostElement, 'keydown', ($event) => instance.onKey(ngx.typedValue($event.native), ($event.native as dynamic).target));
     view.listen(hostElement, 'focus', ($event) => instance.onFocus());
   }
   @override
@@ -186,7 +186,7 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
   late final dynamic _r3;
   late final dynamic _r4;
   late final ngx.TemplateRef<Object?> _tpl103;
-  late final dynamic _r5;
+  late final ngxc.TemplateRef _r5;
   late final Object _t105;
   Object? _b106 = ngx.unset;
   late final ngx.TemplateRef<Object?> _tpl116;
@@ -272,9 +272,9 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
     final e67 = appendElement(nr, host, 'button');
     listen(e67, 'click', ($event) => _to68());
     listen(e67, 'keydown.enter', ($event) => ctx.save());
-    listen(e67, 'blur', ($event) => _to69(($event.native as dynamic)));
-    listen(e67, 'focus', ($event) => _to70(($event.native as dynamic) as String));
-    listen(e67, 'input', ($event) => ctx.set(($event.native as dynamic)));
+    listen(e67, 'blur', ($event) => _to69(ngx.typedValue($event.native)));
+    listen(e67, 'focus', ($event) => _to70(ngx.typedValue($event.native) as String));
+    listen(e67, 'input', ($event) => ctx.set(ngx.typedValue($event.native)));
     listen(e67, 'mouseup', ($event) { ctx.title = ($event.native as dynamic).target.value; ctx.save(); });
     appendText(nr, e67, 'go');
     appendText(nr, host, '\n');
@@ -289,7 +289,7 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
     _dr74.recordChange('sink', null, '');
     final sub76 = _d73.changed.listen(outputListener(e71, 'changed', ($event) { _to75(ngx.typedValue($event) as String); }));
     addCleanup(() { sub76.cancel(); });
-    listen(e71, 'click', ($event) => ctx.onEvent(($event.native as dynamic)));
+    listen(e71, 'click', ($event) => ctx.onEvent(ngx.typedValue($event.native)));
     _t77 = appendText(nr, e71, '');
     final e80 = appendElement(nr, host, 'panel');
     _cmp81 = createChildComponent(PanelNgDef, e80, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Panel}; });
@@ -327,7 +327,7 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
     final a102 = nr.createComment('');
     nr.appendChild(host, a102);
     _tpl103 = ngx.TemplateRef<Object?>(this, (c) => _CompatTemplatesTemplate3(this, c), elementRef: ngx.ElementRef(a102), injector: injector);
-    _r5 = _tpl103;
+    _r5 = ngxc.TemplateRef(_tpl103);
     final e104 = appendElement(nr, host, 'p');
     listen(e104, 'click', ($event) => ctx.use(_r1, _r2, _r3, _r4, _r5));
     _t105 = appendText(nr, e104, '');
@@ -410,7 +410,7 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
       }
       _b26 = v27;
     }
-    final v33 = '${ngx.str(_pp31.call(_pp30.call(ctx.items, '-', 2)))} ${ngx.str(ctx.join('a', 'b', sep: '-'))} ${ngx.str(ctx.label)}';
+    final v33 = '${ngx.str(_pp31.call(_pp30.call(ctx.items, '-', 2)))} ${ngx.str(ctx.join('a', 'b', sep: '-'))} ${ngx.str(ctx.title)}';
     if (ngxc.bindingUpdated(_b32, v33)) {
       r.setValue(_t29, v33);
       _b32 = v33;
@@ -774,7 +774,7 @@ const CompatTemplatesNgDef = ngx.ComponentDef<CompatTemplates>(
   selector: 'compat-templates',
   factory: _CompatTemplates$factory,
   template: _CompatTemplatesView.new,
-  id: 'c542235837',
+  id: 'c1115815129',
   styles: ['h1[_ngcontent-%COMP%] { color: red } [_nghost-%COMP%] { display: block }'],
   encapsulation: ngx.ViewEncapsulation.emulated,
   ngxInit: ngxInit,
@@ -851,12 +851,19 @@ List<ngx.DebugProperty> _CompatKept$debugProps() {
 
 /// The AngularDart factory of [Panel].
 const PanelNgFactory = ngxc.ComponentFactory<Panel>(PanelNgDef);
+ngxc.ComponentFactory<Panel> createPanelFactory() => PanelNgFactory;
 
 /// The AngularDart factory of [CompatTemplates].
 const CompatTemplatesNgFactory = ngxc.ComponentFactory<CompatTemplates>(CompatTemplatesNgDef);
+ngxc.ComponentFactory<CompatTemplates> createCompatTemplatesFactory() => CompatTemplatesNgFactory;
 
 /// The AngularDart factory of [CompatKept].
 const CompatKeptNgFactory = ngxc.ComponentFactory<CompatKeptNgType>(CompatKeptNgDef);
+/// The factory of [CompatKept] with the given type arguments ([CompatKeptNgFactory] is instantiated to bounds).
+ngxc.ComponentFactory<CompatKept<T>> createCompatKeptFactory<T>() {
+  final (:factory, :template) = CompatKeptNgTypeCtor<T>();
+  return ngxc.ComponentFactory.instantiated(CompatKeptNgDef.instantiated(factory: factory, template: template));
+}
 
 bool _ngxInitialized = false;
 

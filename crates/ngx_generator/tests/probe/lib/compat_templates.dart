@@ -66,7 +66,7 @@ class Panel {
   <li [sink]="item" [label]="field">{{ i }}: {{ item }}</li>
 </template>
 <div *ngFor="let x of items; let last = last"> <em *ngIf="last">{{ $pipe.uppercase(x) }}</em> </div>
-<p>{{ $pipe.join(items, '-', 2) | uppercase }} {{ join('a', 'b', sep: '-', ) }} {{ this.label }}</p>
+<p>{{ $pipe.join(items, '-', 2) | uppercase }} {{ join('a', 'b', sep: '-', ) }} {{ this.title }}</p>
 <p>{{ label }} {{ CompatTemplates.label }} {{ shout(greeting, suffix: '?') }} {{ Mood.good }} {{ describe() }}</p>
 <p>@if (ready) { text } {a, b}</p>
 <i [sink]="title" [label]="'x'" [other]="flag" disabled></i>

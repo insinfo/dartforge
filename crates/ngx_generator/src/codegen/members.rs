@@ -7,7 +7,7 @@ use regex::Regex;
 use crate::compat::iterable_element_type;
 use crate::metadata::{ClassMeta, DirectiveMeta, QueryMeta};
 use crate::names::trim;
-use crate::scanner::MethodKind;
+use crate::scanner::{DirectiveKind, MethodKind};
 
 fn pattern(p: &str) -> Regex {
     Regex::new(p).expect("the pattern is valid")
@@ -38,16 +38,6 @@ pub(super) fn member_type(class: &ClassMeta, name: &str) -> Option<String> {
         .iter()
         .find(|m| m.name == name && !m.is_static && m.kind != MethodKind::Setter)?;
     method.return_type.clone()
-}
-
-/// Whether the member is a method that a template can tear off.
-pub(super) fn is_method(class: &ClassMeta, name: &str) -> bool {
-    let info = class.info();
-    !info.fields.iter().any(|f| f.name == name)
-        && info
-            .methods
-            .iter()
-            .any(|m| m.name == name && !m.is_static && m.kind == MethodKind::Method)
 }
 
 /// Whether the member is known to hold a writable signal.
@@ -175,3 +165,63 @@ optgroup option output p param picture pre progress q rp rt rtc ruby s \
 samp script section select shadow small source span strong style sub summary \
 sup table tbody td template textarea tfoot th thead time title tr track \
 tt u ul var video wbr";
+
+/// The class of `package:web` that the DOM event `name` has: `keydown.enter` is a
+/// `keydown`.
+pub(super) fn web_event_class(name: &str) -> &'static str {
+    match name.split('.').next().unwrap_or("") {
+        "animationend" | "animationiteration" | "animationstart" => "AnimationEvent",
+        "blur" | "focus" | "focusin" | "focusout" => "FocusEvent",
+        "click" | "contextmenu" | "dblclick" | "mousedown" | "mouseenter" | "mouseleave"
+        | "mousemove" | "mouseout" | "mouseover" | "mouseup" => "MouseEvent",
+        "compositionend" | "compositionstart" | "compositionupdate" => "CompositionEvent",
+        "copy" | "cut" | "paste" => "ClipboardEvent",
+        "drag" | "dragend" | "dragenter" | "dragleave" | "dragover" | "dragstart" | "drop" => {
+            "DragEvent"
+        }
+        "gotpointercapture" | "lostpointercapture" | "pointercancel" | "pointerdown"
+        | "pointerenter" | "pointerleave" | "pointermove" | "pointerout" | "pointerover"
+        | "pointerup" => "PointerEvent",
+        "input" => "InputEvent",
+        "keydown" | "keypress" | "keyup" => "KeyboardEvent",
+        "touchcancel" | "touchend" | "touchmove" | "touchstart" => "TouchEvent",
+        "transitionend" => "TransitionEvent",
+        "wheel" => "WheelEvent",
+        _ => "Event",
+    }
+}
+
+/// Whether the library of a class uses `package:web`, itself or through the
+/// version of AngularDart that does.
+pub(super) fn uses_package_web(m: &DirectiveMeta) -> bool {
+    m.class.library.info.directives.iter().any(|d| {
+        d.kind == DirectiveKind::Import
+            && (d.uri.starts_with("package:web/")
+                || d.uri.starts_with("package:ngx_next/compat/ngx_"))
+    })
+}
+
+static TOP_TYPE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*(Object\s*\??|dynamic)\s*$"));
+
+/// Whether a type says nothing about the literal given to it.
+pub(super) fn is_top_type(ty: &str) -> bool {
+    TOP_TYPE.is_match(ty)
+}
+
+/// Whether a type names a class that is private to its library.
+pub(super) fn has_private_name(ty: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut previous = ' ';
+    let mut chars = ty.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '_'
+            && !is_word(previous)
+            && previous != '$'
+            && chars.peek().is_some_and(|n| is_word(*n))
+        {
+            return true;
+        }
+        previous = c;
+    }
+    false
+}

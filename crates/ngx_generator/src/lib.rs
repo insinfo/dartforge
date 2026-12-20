@@ -10,10 +10,12 @@
 //! The compiler is a port of the ngx_next compiler, which itself is a port of
 //! the Angular compiler (MIT, Google LLC).
 
+mod certain_types;
 pub mod codegen;
 pub mod command;
 pub mod compat;
 pub mod component_id;
+mod constants;
 mod deferred;
 pub mod diagnostics;
 pub mod emit;
@@ -22,6 +24,7 @@ pub mod extended_diagnostics;
 pub mod host_directives;
 pub mod incremental;
 mod initializer_checks;
+mod member_types;
 pub mod metadata;
 pub mod names;
 pub mod paths;

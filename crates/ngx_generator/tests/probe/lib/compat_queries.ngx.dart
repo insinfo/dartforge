@@ -148,7 +148,7 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
   late final ngx.NodeInjector _i59;
   late final Mark _d60;
   late final ngx.TemplateRef<Object?> _tpl62;
-  late final dynamic _r15;
+  late final ngxc.TemplateRef _r15;
   void _qc0(List<Object?> out) {
     out.add(ngx.ElementRef<Object>(_qn17));
   }
@@ -338,7 +338,7 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
     final a61 = nr.createComment('');
     nr.appendChild(host, a61);
     _tpl62 = ngx.TemplateRef<Object?>(this, (c) => _CompatQueriesTemplate2(this, c), elementRef: ngx.ElementRef(a61), injector: injector);
-    _r15 = _tpl62;
+    _r15 = ngxc.TemplateRef(_tpl62);
     final e63 = appendElement(nr, host, 'p');
     listen(e63, 'click', ($event) => ctx.go(_r10, _r13, _r15));
     _tpl19.queries = [_vq1, _vq4];
@@ -549,9 +549,11 @@ List<ngx.DebugProperty> _CompatQueries$debugProps() {
 
 /// The AngularDart factory of [QueryReader].
 const QueryReaderNgFactory = ngxc.ComponentFactory<QueryReader>(QueryReaderNgDef);
+ngxc.ComponentFactory<QueryReader> createQueryReaderFactory() => QueryReaderNgFactory;
 
 /// The AngularDart factory of [CompatQueries].
 const CompatQueriesNgFactory = ngxc.ComponentFactory<CompatQueries>(CompatQueriesNgDef);
+ngxc.ComponentFactory<CompatQueries> createCompatQueriesFactory() => CompatQueriesNgFactory;
 
 bool _ngxInitialized = false;
 

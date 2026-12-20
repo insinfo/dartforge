@@ -79,7 +79,7 @@ pub enum Ast {
     Chain(Vec<Ast>),
     Conditional(Box<(Ast, Ast, Ast)>),
     PropertyRead(Box<Ast>, Name),
-    SafePropertyRead(Box<Ast>, String),
+    SafePropertyRead(Box<Ast>, Name),
     KeyedRead(Box<(Ast, Ast)>),
     SafeKeyedRead(Box<(Ast, Ast)>),
     Pipe {

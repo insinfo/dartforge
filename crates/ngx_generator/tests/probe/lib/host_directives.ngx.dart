@@ -110,52 +110,52 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
   late final _ngx0.Inherits _d125;
   late final ngx.DirectiveRef<_ngx0.Inherits> _dr126;
   Object? _b127 = ngx.unset;
-  late final ngx.NodeInjector _i131;
-  late final ngx.ViewContainer _vc132;
-  late final _ngx0.Leaf _d133;
-  late final ngx.DirectiveRef<_ngx0.Leaf> _dr134;
-  late final _ngx0.Middle _d135;
-  late final ngx.DirectiveRef<_ngx0.Middle> _dr136;
-  late final _ngx0.Outer _d137;
-  Object? _b138 = ngx.unset;
-  late final ngx.NodeInjector _i142;
-  late final _ngx0.Leaf _d143;
-  late final ngx.DirectiveRef<_ngx0.Leaf> _dr144;
-  late final _ngx0.Middle _d145;
-  late final ngx.DirectiveRef<_ngx0.Middle> _dr146;
-  late final _ngx0.Second _d147;
-  late final ngx.TemplateRef<Object?> _tpl149;
-  late final ngx.NodeInjector _i151;
-  late final ngx.ViewContainer _vc152;
-  late final _ngx0.Leaf _d153;
-  late final ngx.DirectiveRef<_ngx0.Leaf> _dr154;
-  late final _ngx0.Middle _d155;
-  late final ngx.DirectiveRef<_ngx0.Middle> _dr156;
-  late final _ngx0.Outer _d157;
-  Object? _b158 = ngx.unset;
-  late final ngx.TemplateRef<Object?> _tpl161;
-  late final ngx.NodeInjector _i163;
-  late final ngx.ViewContainer _vc164;
-  late final _ngx0.Leaf _d165;
-  late final ngx.DirectiveRef<_ngx0.Leaf> _dr166;
-  late final _ngx0.Middle _d167;
-  late final ngx.DirectiveRef<_ngx0.Middle> _dr168;
-  late final _ngx0.Outer _d169;
-  Object? _b170 = ngx.unset;
-  late final ngx.NodeInjector _i174;
-  late final _d175 = _i174.typedDirective(_ngx0.Typed, _tc173);
-  late final _ngx0.TypedHost _d176;
-  Object? _b177 = ngx.unset;
-  Object? _b179 = ngx.unset;
-  late final ngx.TemplateRef<Object?> _tpl182;
-  late final ngx.NodeInjector _i184;
-  late final ngx.ViewContainer _vc185;
-  late final _d186 = _i184.typedDirective(_ngx0.Typed, _tc183);
-  late final _ngx0.TypedHost _d187;
-  Object? _b188 = ngx.unset;
-  Object? _b190 = ngx.unset;
-  late final _tc173 = _ngx0.TypedNgTypeCtor(typed: false ? (ctx.n).ngxWitness : null, items: false ? (ctx.ns).ngxWitness : null);
-  late final _tc183 = _ngx0.TypedNgTypeCtor(typed: false ? (ctx.n).ngxWitness : null, items: false ? (ctx.ns).ngxWitness : null);
+  late final ngx.NodeInjector _i132;
+  late final ngx.ViewContainer _vc133;
+  late final _ngx0.Leaf _d134;
+  late final ngx.DirectiveRef<_ngx0.Leaf> _dr135;
+  late final _ngx0.Middle _d136;
+  late final ngx.DirectiveRef<_ngx0.Middle> _dr137;
+  late final _ngx0.Outer _d138;
+  Object? _b139 = ngx.unset;
+  late final ngx.NodeInjector _i143;
+  late final _ngx0.Leaf _d144;
+  late final ngx.DirectiveRef<_ngx0.Leaf> _dr145;
+  late final _ngx0.Middle _d146;
+  late final ngx.DirectiveRef<_ngx0.Middle> _dr147;
+  late final _ngx0.Second _d148;
+  late final ngx.TemplateRef<Object?> _tpl150;
+  late final ngx.NodeInjector _i152;
+  late final ngx.ViewContainer _vc153;
+  late final _ngx0.Leaf _d154;
+  late final ngx.DirectiveRef<_ngx0.Leaf> _dr155;
+  late final _ngx0.Middle _d156;
+  late final ngx.DirectiveRef<_ngx0.Middle> _dr157;
+  late final _ngx0.Outer _d158;
+  Object? _b159 = ngx.unset;
+  late final ngx.TemplateRef<Object?> _tpl162;
+  late final ngx.NodeInjector _i164;
+  late final ngx.ViewContainer _vc165;
+  late final _ngx0.Leaf _d166;
+  late final ngx.DirectiveRef<_ngx0.Leaf> _dr167;
+  late final _ngx0.Middle _d168;
+  late final ngx.DirectiveRef<_ngx0.Middle> _dr169;
+  late final _ngx0.Outer _d170;
+  Object? _b171 = ngx.unset;
+  late final ngx.NodeInjector _i175;
+  late final _d176 = _i175.typedDirective(_ngx0.Typed, _tc174);
+  late final _ngx0.TypedHost _d177;
+  Object? _b178 = ngx.unset;
+  Object? _b180 = ngx.unset;
+  late final ngx.TemplateRef<Object?> _tpl183;
+  late final ngx.NodeInjector _i185;
+  late final ngx.ViewContainer _vc186;
+  late final _d187 = _i185.typedDirective(_ngx0.Typed, _tc184);
+  late final _ngx0.TypedHost _d188;
+  Object? _b189 = ngx.unset;
+  Object? _b191 = ngx.unset;
+  late final _tc174 = _ngx0.TypedNgTypeCtor(typed: false ? (ctx.n).ngxWitness : null, items: false ? (ctx.ns).ngxWitness : null);
+  late final _tc184 = _ngx0.TypedNgTypeCtor(typed: false ? (ctx.n).ngxWitness : null, items: false ? (ctx.ns).ngxWitness : null);
   static final ngx.NodeProviders _np8 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
   static final ngx.NodeProviders _np16 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
   static final ngx.NodeProviders _np30 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
@@ -166,10 +166,10 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
   static final ngx.NodeProviders _np102 = ngx.NodeProviders.resolve(viewProviders: _ngx0.PlainKidNgDef.viewProviders?.call(), hostDirectiveProviders: [_ngx0.LeafNgDef.providers!()], componentProviders: _ngx0.PlainKidNgDef.providers?.call(), directiveProviders: []);
   static final ngx.NodeProviders _np110 = ngx.NodeProviders.resolve(viewProviders: _ngx0.PlainKidNgDef.viewProviders?.call(), hostDirectiveProviders: [_ngx0.LeafNgDef.providers!()], componentProviders: _ngx0.PlainKidNgDef.providers?.call(), directiveProviders: []);
   static final ngx.NodeProviders _np119 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
-  static final ngx.NodeProviders _np130 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
-  static final ngx.NodeProviders _np141 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
-  static final ngx.NodeProviders _np150 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
-  static final ngx.NodeProviders _np162 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
+  static final ngx.NodeProviders _np131 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
+  static final ngx.NodeProviders _np142 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
+  static final ngx.NodeProviders _np151 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
+  static final ngx.NodeProviders _np163 = ngx.NodeProviders.resolve(directiveProviders: [_ngx0.LeafNgDef.providers!()]);
   void _qc0(List<Object?> out) {
     out.add(_d12);
     out.add(_d20);
@@ -180,10 +180,10 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
     out.add(_d107);
     out.add(_d115);
     out.add(_d123);
-    out.add(_d135);
-    out.add(_d145);
-    out.add(_d155);
-    out.add(_d167);
+    out.add(_d136);
+    out.add(_d146);
+    out.add(_d156);
+    out.add(_d168);
   }
   void _qc1(List<Object?> out) {
     out.add(_d10);
@@ -196,10 +196,10 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
     out.add(_d105);
     out.add(_d113);
     out.add(_d121);
-    out.add(_d133);
-    out.add(_d143);
-    out.add(_d153);
-    out.add(_d165);
+    out.add(_d134);
+    out.add(_d144);
+    out.add(_d154);
+    out.add(_d166);
   }
   void _qc2(List<Object?> out) {
     out.add(_d55);
@@ -358,86 +358,87 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
     _dr124 = addDirectiveRef(_d123, e118, _ngx0.MiddleNgDef);
     _d125 = _i120.directive<_ngx0.Inherits>(_ngx0.Inherits);
     _dr126 = addDirectiveRef(_d125, e118, _ngx0.InheritsNgDef);
-    listenOutput(_d125.sent, e118, 'sent', ($event) { ctx.f(); });
-    final a129 = nr.createComment('');
-    _i131 = ngx.NodeInjector(injector, a129, renderer: r, view: this, providers: _np130)..attributes = const {'outer': ''};
-    addProviderHooks(_i131);
-    addContainer(_vc132 = ngx.ViewContainer(this, a129));
-    _i131.viewContainer = _vc132;
-    _i131.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
-    _i131.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
-    _i131.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
-    _d133 = _i131.directive<_ngx0.Leaf>(_ngx0.Leaf);
-    _dr134 = addContainerDirectiveRef(_d133, a129, _ngx0.LeafNgDef, 'ng-container');
-    _d135 = _i131.directive<_ngx0.Middle>(_ngx0.Middle);
-    _dr136 = addDirectiveRef(_d135, a129, _ngx0.MiddleNgDef);
-    _d137 = _i131.directive<_ngx0.Outer>(_ngx0.Outer);
-    _d137.outer = '';
-    final e140 = appendElementWithAttributes(nr, host, 'em', const ['second', '']);
-    _i142 = ngx.NodeInjector(_i131, e140, renderer: r, view: this, providers: _np141)..attributes = const {'second': ''};
-    addProviderHooks(_i142);
-    _i142.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
-    _i142.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
-    _i142.registerDirectiveFactory(_ngx0.Second, _ngx0.SecondNgDef.factory, _ngx0.SecondNgDef);
-    _d143 = _i142.directive<_ngx0.Leaf>(_ngx0.Leaf);
-    _dr144 = addDirectiveRef(_d143, e140, _ngx0.LeafNgDef);
-    _d145 = _i142.directive<_ngx0.Middle>(_ngx0.Middle);
-    _dr146 = addDirectiveRef(_d145, e140, _ngx0.MiddleNgDef);
-    _d147 = _i142.directive<_ngx0.Second>(_ngx0.Second);
-    nr.appendChild(host, a129);
-    final a148 = nr.createComment('');
-    nr.appendChild(host, a148);
-    _i151 = ngx.NodeInjector(injector, a148, renderer: r, view: this, providers: _np150)..attributes = const {'outer': ''};
-    addProviderHooks(_i151);
-    addContainer(_vc152 = ngx.ViewContainer(this, a148));
-    _i151.viewContainer = _vc152;
-    _tpl149 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate0(this, c), elementRef: ngx.ElementRef(a148), injector: _i151);
-    _i151.templateRef = _tpl149;
-    _tpl149.declarationContainer = _i151.viewContainer;
-    _i151.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
-    _i151.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
-    _i151.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
-    _d153 = _i151.directive<_ngx0.Leaf>(_ngx0.Leaf);
-    _dr154 = addContainerDirectiveRef(_d153, a148, _ngx0.LeafNgDef, 'ng-template');
-    _d155 = _i151.directive<_ngx0.Middle>(_ngx0.Middle);
-    _dr156 = addDirectiveRef(_d155, a148, _ngx0.MiddleNgDef);
-    _d157 = _i151.directive<_ngx0.Outer>(_ngx0.Outer);
-    _d157.outer = '';
-    final a160 = nr.createComment('');
-    nr.appendChild(host, a160);
-    _i163 = ngx.NodeInjector(injector, a160, renderer: r, view: this, providers: _np162);
-    addProviderHooks(_i163);
-    addContainer(_vc164 = ngx.ViewContainer(this, a160));
-    _i163.viewContainer = _vc164;
-    _tpl161 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate1(this, c), elementRef: ngx.ElementRef(a160), injector: _i163);
-    _i163.templateRef = _tpl161;
-    _tpl161.declarationContainer = _i163.viewContainer;
-    _i163.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
-    _i163.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
-    _i163.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
-    _d165 = _i163.directive<_ngx0.Leaf>(_ngx0.Leaf);
-    _dr166 = addContainerDirectiveRef(_d165, a160, _ngx0.LeafNgDef, 'ng-template');
-    _d167 = _i163.directive<_ngx0.Middle>(_ngx0.Middle);
-    _dr168 = addDirectiveRef(_d167, a160, _ngx0.MiddleNgDef);
-    _d169 = _i163.directive<_ngx0.Outer>(_ngx0.Outer);
-    final e172 = appendElementWithAttributes(nr, host, 'p', const ['typed-host', '']);
-    _i174 = ngx.NodeInjector(injector, e172, renderer: r, view: this)..attributes = const {'typed-host': ''};
-    _i174.registerDirectiveFactory(_ngx0.Typed, _tc173, _ngx0.TypedNgDef);
-    _i174.registerDirectiveFactory(_ngx0.TypedHost, _ngx0.TypedHostNgDef.factory, _ngx0.TypedHostNgDef);
-    _d175;
-    _d176 = _i174.directive<_ngx0.TypedHost>(_ngx0.TypedHost);
-    final a181 = nr.createComment('');
-    nr.appendChild(host, a181);
-    _i184 = ngx.NodeInjector(injector, a181, renderer: r, view: this)..attributes = const {'typed-host': ''};
-    addContainer(_vc185 = ngx.ViewContainer(this, a181));
-    _i184.viewContainer = _vc185;
-    _tpl182 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate2(this, c), elementRef: ngx.ElementRef(a181), injector: _i184);
-    _i184.templateRef = _tpl182;
-    _tpl182.declarationContainer = _i184.viewContainer;
-    _i184.registerDirectiveFactory(_ngx0.Typed, _tc183, _ngx0.TypedNgDef);
-    _i184.registerDirectiveFactory(_ngx0.TypedHost, _ngx0.TypedHostNgDef.factory, _ngx0.TypedHostNgDef);
-    _d186;
-    _d187 = _i184.directive<_ngx0.TypedHost>(_ngx0.TypedHost);
+    final sub129 = _d125.sent.listen(outputListener(e118, 'sent', ($event) { ctx.f(); }));
+    addCleanup(() { sub129.cancel(); });
+    final a130 = nr.createComment('');
+    _i132 = ngx.NodeInjector(injector, a130, renderer: r, view: this, providers: _np131)..attributes = const {'outer': ''};
+    addProviderHooks(_i132);
+    addContainer(_vc133 = ngx.ViewContainer(this, a130));
+    _i132.viewContainer = _vc133;
+    _i132.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
+    _i132.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
+    _i132.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
+    _d134 = _i132.directive<_ngx0.Leaf>(_ngx0.Leaf);
+    _dr135 = addContainerDirectiveRef(_d134, a130, _ngx0.LeafNgDef, 'ng-container');
+    _d136 = _i132.directive<_ngx0.Middle>(_ngx0.Middle);
+    _dr137 = addDirectiveRef(_d136, a130, _ngx0.MiddleNgDef);
+    _d138 = _i132.directive<_ngx0.Outer>(_ngx0.Outer);
+    _d138.outer = '';
+    final e141 = appendElementWithAttributes(nr, host, 'em', const ['second', '']);
+    _i143 = ngx.NodeInjector(_i132, e141, renderer: r, view: this, providers: _np142)..attributes = const {'second': ''};
+    addProviderHooks(_i143);
+    _i143.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
+    _i143.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
+    _i143.registerDirectiveFactory(_ngx0.Second, _ngx0.SecondNgDef.factory, _ngx0.SecondNgDef);
+    _d144 = _i143.directive<_ngx0.Leaf>(_ngx0.Leaf);
+    _dr145 = addDirectiveRef(_d144, e141, _ngx0.LeafNgDef);
+    _d146 = _i143.directive<_ngx0.Middle>(_ngx0.Middle);
+    _dr147 = addDirectiveRef(_d146, e141, _ngx0.MiddleNgDef);
+    _d148 = _i143.directive<_ngx0.Second>(_ngx0.Second);
+    nr.appendChild(host, a130);
+    final a149 = nr.createComment('');
+    nr.appendChild(host, a149);
+    _i152 = ngx.NodeInjector(injector, a149, renderer: r, view: this, providers: _np151)..attributes = const {'outer': ''};
+    addProviderHooks(_i152);
+    addContainer(_vc153 = ngx.ViewContainer(this, a149));
+    _i152.viewContainer = _vc153;
+    _tpl150 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate0(this, c), elementRef: ngx.ElementRef(a149), injector: _i152);
+    _i152.templateRef = _tpl150;
+    _tpl150.declarationContainer = _i152.viewContainer;
+    _i152.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
+    _i152.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
+    _i152.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
+    _d154 = _i152.directive<_ngx0.Leaf>(_ngx0.Leaf);
+    _dr155 = addContainerDirectiveRef(_d154, a149, _ngx0.LeafNgDef, 'ng-template');
+    _d156 = _i152.directive<_ngx0.Middle>(_ngx0.Middle);
+    _dr157 = addDirectiveRef(_d156, a149, _ngx0.MiddleNgDef);
+    _d158 = _i152.directive<_ngx0.Outer>(_ngx0.Outer);
+    _d158.outer = '';
+    final a161 = nr.createComment('');
+    nr.appendChild(host, a161);
+    _i164 = ngx.NodeInjector(injector, a161, renderer: r, view: this, providers: _np163);
+    addProviderHooks(_i164);
+    addContainer(_vc165 = ngx.ViewContainer(this, a161));
+    _i164.viewContainer = _vc165;
+    _tpl162 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate1(this, c), elementRef: ngx.ElementRef(a161), injector: _i164);
+    _i164.templateRef = _tpl162;
+    _tpl162.declarationContainer = _i164.viewContainer;
+    _i164.registerDirectiveFactory(_ngx0.Leaf, _ngx0.LeafNgDef.factory, _ngx0.LeafNgDef);
+    _i164.registerDirectiveFactory(_ngx0.Middle, _ngx0.MiddleNgDef.factory, _ngx0.MiddleNgDef);
+    _i164.registerDirectiveFactory(_ngx0.Outer, _ngx0.OuterNgDef.factory, _ngx0.OuterNgDef);
+    _d166 = _i164.directive<_ngx0.Leaf>(_ngx0.Leaf);
+    _dr167 = addContainerDirectiveRef(_d166, a161, _ngx0.LeafNgDef, 'ng-template');
+    _d168 = _i164.directive<_ngx0.Middle>(_ngx0.Middle);
+    _dr169 = addDirectiveRef(_d168, a161, _ngx0.MiddleNgDef);
+    _d170 = _i164.directive<_ngx0.Outer>(_ngx0.Outer);
+    final e173 = appendElementWithAttributes(nr, host, 'p', const ['typed-host', '']);
+    _i175 = ngx.NodeInjector(injector, e173, renderer: r, view: this)..attributes = const {'typed-host': ''};
+    _i175.registerDirectiveFactory(_ngx0.Typed, _tc174, _ngx0.TypedNgDef);
+    _i175.registerDirectiveFactory(_ngx0.TypedHost, _ngx0.TypedHostNgDef.factory, _ngx0.TypedHostNgDef);
+    _d176;
+    _d177 = _i175.directive<_ngx0.TypedHost>(_ngx0.TypedHost);
+    final a182 = nr.createComment('');
+    nr.appendChild(host, a182);
+    _i185 = ngx.NodeInjector(injector, a182, renderer: r, view: this)..attributes = const {'typed-host': ''};
+    addContainer(_vc186 = ngx.ViewContainer(this, a182));
+    _i185.viewContainer = _vc186;
+    _tpl183 = ngx.TemplateRef<Object?>(this, (c) => _HostDirectivesTemplate2(this, c), elementRef: ngx.ElementRef(a182), injector: _i185);
+    _i185.templateRef = _tpl183;
+    _tpl183.declarationContainer = _i185.viewContainer;
+    _i185.registerDirectiveFactory(_ngx0.Typed, _tc184, _ngx0.TypedNgDef);
+    _i185.registerDirectiveFactory(_ngx0.TypedHost, _ngx0.TypedHostNgDef.factory, _ngx0.TypedHostNgDef);
+    _d187;
+    _d188 = _i185.directive<_ngx0.TypedHost>(_ngx0.TypedHost);
     _vq0.setDirty();
     _vq1.setDirty();
     _vq2.setDirty();
@@ -575,79 +576,79 @@ final class _HostDirectivesView extends ngx.ComponentView<HostDirectives> {
     }
     _dr124.ngDoCheckHooks();
     _dr126.ngDoCheckHooks();
-    final v139 = ctx.s;
-    if (ngx.bindingUpdated(_b138, v139, 'shown')) {
-      final cv139 = ngx.setActiveConsumer(null);
+    final v140 = ctx.s;
+    if (ngx.bindingUpdated(_b139, v140, 'shown')) {
+      final cv140 = ngx.setActiveConsumer(null);
       try {
-        _d135.label = v139;
+        _d136.label = v140;
       } finally {
-        ngx.setActiveConsumer(cv139);
+        ngx.setActiveConsumer(cv140);
       }
-      _b138 = v139;
+      _b139 = v140;
     }
-    _dr136.ngDoCheckHooks();
-    _dr146.ngDoCheckHooks();
-    final v159 = ctx.n;
-    if (ngx.bindingUpdated(_b158, v159, 'outerSize')) {
-      final cv159 = ngx.setActiveConsumer(null);
+    _dr137.ngDoCheckHooks();
+    _dr147.ngDoCheckHooks();
+    final v160 = ctx.n;
+    if (ngx.bindingUpdated(_b159, v160, 'outerSize')) {
+      final cv160 = ngx.setActiveConsumer(null);
       try {
-        _d155.size = v159;
+        _d156.size = v160;
       } finally {
-        ngx.setActiveConsumer(cv159);
+        ngx.setActiveConsumer(cv160);
       }
-      _b158 = v159;
+      _b159 = v160;
     }
-    _dr156.ngDoCheckHooks();
-    final v171 = ctx.s;
-    if (ngx.bindingUpdated(_b170, v171, 'outer')) {
-      final cv171 = ngx.setActiveConsumer(null);
+    _dr157.ngDoCheckHooks();
+    final v172 = ctx.s;
+    if (ngx.bindingUpdated(_b171, v172, 'outer')) {
+      final cv172 = ngx.setActiveConsumer(null);
       try {
-        _d169.outer = v171;
+        _d170.outer = v172;
       } finally {
-        ngx.setActiveConsumer(cv171);
+        ngx.setActiveConsumer(cv172);
       }
-      _b170 = v171;
+      _b171 = v172;
     }
-    _dr168.ngDoCheckHooks();
-    final v178 = ctx.n;
-    if (ngx.bindingUpdated(_b177, v178, 'typedHost')) {
-      final cv178 = ngx.setActiveConsumer(null);
+    _dr169.ngDoCheckHooks();
+    final v179 = ctx.n;
+    if (ngx.bindingUpdated(_b178, v179, 'typedHost')) {
+      final cv179 = ngx.setActiveConsumer(null);
       try {
-        _d175.typed = v178;
+        _d176.typed = v179;
       } finally {
-        ngx.setActiveConsumer(cv178);
+        ngx.setActiveConsumer(cv179);
       }
-      _b177 = v178;
+      _b178 = v179;
     }
-    final v180 = ctx.ns;
-    if (ngx.bindingUpdated(_b179, v180, 'items')) {
-      final cv180 = ngx.setActiveConsumer(null);
+    final v181 = ctx.ns;
+    if (ngx.bindingUpdated(_b180, v181, 'items')) {
+      final cv181 = ngx.setActiveConsumer(null);
       try {
-        _d175.items = v180;
+        _d176.items = v181;
       } finally {
-        ngx.setActiveConsumer(cv180);
+        ngx.setActiveConsumer(cv181);
       }
-      _b179 = v180;
+      _b180 = v181;
     }
-    final v189 = ctx.n;
-    if (ngx.bindingUpdated(_b188, v189, 'typedHost')) {
-      final cv189 = ngx.setActiveConsumer(null);
+    final v190 = ctx.n;
+    if (ngx.bindingUpdated(_b189, v190, 'typedHost')) {
+      final cv190 = ngx.setActiveConsumer(null);
       try {
-        _d186.typed = v189;
+        _d187.typed = v190;
       } finally {
-        ngx.setActiveConsumer(cv189);
+        ngx.setActiveConsumer(cv190);
       }
-      _b188 = v189;
+      _b189 = v190;
     }
-    final v191 = ctx.ns;
-    if (ngx.bindingUpdated(_b190, v191, 'items')) {
-      final cv191 = ngx.setActiveConsumer(null);
+    final v192 = ctx.ns;
+    if (ngx.bindingUpdated(_b191, v192, 'items')) {
+      final cv192 = ngx.setActiveConsumer(null);
       try {
-        _d186.items = v191;
+        _d187.items = v192;
       } finally {
-        ngx.setActiveConsumer(cv191);
+        ngx.setActiveConsumer(cv192);
       }
-      _b190 = v191;
+      _b191 = v192;
     }
   }
 }
@@ -657,7 +658,7 @@ final class _HostDirectivesTemplate0 extends ngx.TemplateView<_HostDirectivesVie
 
   HostDirectives get ctx => declaration.ctx;
   @override
-  ngx.Injector get declarationInjector => declaration._i151;
+  ngx.Injector get declarationInjector => declaration._i152;
   late final Object _t0;
   Object? _b1 = ngx.unset;
   dynamic get v$x => ngx.contextRead(context, '\$implicit', (dynamic c) => c.$implicit);
@@ -687,7 +688,7 @@ final class _HostDirectivesTemplate1 extends ngx.TemplateView<_HostDirectivesVie
 
   HostDirectives get ctx => declaration.ctx;
   @override
-  ngx.Injector get declarationInjector => declaration._i163;
+  ngx.Injector get declarationInjector => declaration._i164;
 
   @override
   void createView() {
@@ -703,7 +704,7 @@ final class _HostDirectivesTemplate2 extends ngx.TemplateView<_HostDirectivesVie
 
   HostDirectives get ctx => declaration.ctx;
   @override
-  ngx.Injector get declarationInjector => declaration._i184;
+  ngx.Injector get declarationInjector => declaration._i185;
 
   @override
   void createView() {

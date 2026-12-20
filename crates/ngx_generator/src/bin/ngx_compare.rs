@@ -104,8 +104,8 @@ fn uri(path: &Path) -> String {
 fn verdict(outcome: Outcome, source: &Path) -> Option<Verdict> {
     let expected = std::fs::read_to_string(source.with_extension("ngx.dart")).ok();
     Some(match (outcome, expected) {
-        (Outcome::Nothing, None) => return None,
-        (Outcome::Nothing, Some(_)) => Verdict::Different("nothing was generated".to_string()),
+        (Outcome::Nothing(_), None) => return None,
+        (Outcome::Nothing(_), Some(_)) => Verdict::Different("nothing was generated".to_string()),
         (Outcome::Generated { .. }, None) => {
             Verdict::Different("the official compiler generates nothing".to_string())
         }
@@ -159,9 +159,11 @@ fn compare(
         }
         let outcome = match c.program.load(&uri(&s)) {
             Some(lib) => c.compile(&lib),
-            None => Outcome::Nothing,
+            None => Outcome::Nothing(Vec::new()),
         };
-        if let (Outcome::Generated { warnings, .. }, true) = (&outcome, o.warnings) {
+        if let (Outcome::Generated { warnings, .. } | Outcome::Nothing(warnings), true) =
+            (&outcome, o.warnings)
+        {
             warnings.iter().for_each(|w| println!("  {w}"));
         }
         match verdict(outcome, &s) {
@@ -194,7 +196,9 @@ fn compare(
                 }
                 if !o.summary {
                     println!("  refused    {name}");
-                    problems.iter().take(3).for_each(|p| println!("      {p}"));
+                    let shown = if o.all { problems.len() } else { 3 };
+                    let problems = problems.iter().take(shown);
+                    problems.for_each(|p| println!("      {p}"));
                 }
             }
         }

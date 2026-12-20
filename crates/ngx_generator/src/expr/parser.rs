@@ -720,7 +720,7 @@ impl Parser<'_> {
         let receiver = Box::new(receiver);
         let assignment = self.assignment(safe)?;
         if safe {
-            return Ok(Ast::SafePropertyRead(receiver, name));
+            return Ok(Ast::SafePropertyRead(receiver, Name { text: name, at }));
         }
         let read = Ast::PropertyRead(receiver, Name { text: name, at });
         match assignment {

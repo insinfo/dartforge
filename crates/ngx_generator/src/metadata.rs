@@ -5,17 +5,20 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use regex::Regex;
 
 use crate::compat::is_host_element_type;
-use crate::diagnostics::Problem;
+use crate::constants::{ListElement, constant_string, list_elements};
+use crate::diagnostics::{Problem, private_member_message};
 use crate::initializer_checks::{early_reads, misplaced_calls};
+use crate::member_types::{initializer_callee_of, member_of};
 use crate::names::{
-    self, TypeParameter, instantiate_to_bounds, mentions, parse_type_parameters,
-    split_type_arguments, split_type_name, trim,
+    self, TypeParameter, instantiate_to_bounds, is_word, mentions, parse_type_parameters,
+    regular_bounded_arguments, split_type_arguments, split_type_name, substitute_type_parameters,
+    trim,
 };
-use crate::program::{ClassRef, DeclarationKind, Library, Program, ProgramError};
+use crate::program::{ClassRef, Declaration, DeclarationKind, Library, Program, ProgramError};
 use crate::scanner::lexer::{Tk, tokenize};
 use crate::scanner::{
-    Annotation, Arguments, ClassInfo, ClassKind, ConstExpr, ExprKind, MethodKind, Parameter,
-    Variable,
+    Annotation, Arguments, ClassInfo, ClassKind, ConstExpr, Constructor, ExprKind, Instantiation,
+    MethodKind, Parameter, Variable,
 };
 use crate::selector::CssSelector;
 
@@ -26,6 +29,59 @@ pub enum InputKind {
     Setter,
     Signal,
     Model,
+}
+
+/// Where the types written in a superclass (or mixin) of a directive are source
+/// text: the library of the superclass, whose type parameters stand for the
+/// arguments that its subclass gives them.
+#[derive(Debug)]
+pub struct InheritedTypeScope {
+    unit: Arc<Library>,
+    parameters: Vec<String>,
+    /// The type arguments of `parameters`, written in `argument_scope`. Missing
+    /// for a raw type.
+    arguments: Vec<String>,
+    /// The scope of the subclass, `None` for the directive itself.
+    argument_scope: Option<Arc<InheritedTypeScope>>,
+}
+
+/// Writes the text of a type of a library for another one, with the given names
+/// replaced.
+type RewriteType<'a> = dyn FnMut(&Arc<Library>, &str, &[(String, String)]) -> String + 'a;
+
+impl InheritedTypeScope {
+    /// The library that the types are written in.
+    pub fn unit(&self) -> &Arc<Library> {
+        &self.unit
+    }
+
+    /// The type parameters that the types may name.
+    pub fn parameters(&self) -> &[String] {
+        &self.parameters
+    }
+
+    /// `ty` in the scope of the directive. `rewrite` maps the text of a type
+    /// written in a library, except for the names that get a replacement, to the
+    /// library of the directive.
+    pub fn resolve(&self, ty: &str, rewrite: &mut RewriteType) -> String {
+        let mut names = Vec::with_capacity(self.parameters.len());
+        for (i, parameter) in self.parameters.iter().enumerate() {
+            let value = match (self.arguments.get(i), &self.argument_scope) {
+                (None, _) => "dynamic".to_string(),
+                (Some(a), None) => a.clone(),
+                (Some(a), Some(scope)) => scope.resolve(a, rewrite),
+            };
+            names.push((parameter.clone(), value));
+        }
+        rewrite(&self.unit, ty, &names)
+    }
+
+    /// `ty` with the type parameters replaced, the other names as written.
+    fn expand(&self, ty: &str) -> String {
+        self.resolve(ty, &mut |_, text, names| {
+            substitute_type_parameters(text, names)
+        })
+    }
 }
 
 /// An input of a directive.
@@ -42,6 +98,8 @@ pub struct InputMeta {
     /// declares the input, which may be a superclass of another library.
     pub transform_unit: Option<Arc<Library>>,
     pub transform_input_type: Option<String>,
+    /// Where the types are written, for an input that a superclass declares.
+    pub type_scope: Option<Arc<InheritedTypeScope>>,
 }
 
 impl InputMeta {
@@ -69,7 +127,10 @@ pub struct TypeCtorInput {
     /// The index of the input.
     pub input: usize,
     pub parameter: String,
+    /// The write type of the input, which mentions type parameters.
     pub ty: String,
+    /// Where `ty` is written, when the input is inherited.
+    pub scope: Option<Arc<InheritedTypeScope>>,
     pub bound_type: Option<String>,
 }
 
@@ -86,6 +147,19 @@ pub enum OutputKind {
     EmitterRef,
     Model,
     Stream,
+    /// An `OutputRef` or a `Stream`: the declaration does not tell.
+    Unknown,
+}
+
+impl OutputKind {
+    /// The kind of an output of type `ty`.
+    fn of(ty: Option<&str>) -> Self {
+        match ty.map(|t| split_type_name(t).1) {
+            Some("Stream" | "EventEmitter") => OutputKind::Stream,
+            Some("OutputRef" | "OutputEmitterRef" | "ModelSignal") => OutputKind::EmitterRef,
+            _ => OutputKind::Unknown,
+        }
+    }
 }
 
 /// An output of a directive.
@@ -260,12 +334,28 @@ impl ClassMeta {
     }
 
     /// The name of the type in generated code; generic classes get an alias.
+    ///
+    /// The bounds of a class such as `Foo<T extends Comparable<T>>` have no
+    /// instantiation that an alias (or an instance) may have: the raw type names
+    /// it.
     pub fn type_name(&self) -> String {
-        if self.info().type_parameters.is_some() {
+        if self.info().type_parameters.is_some() && self.regular_type_arguments().is_none() {
             format!("{}NgType", self.name())
         } else {
             self.name().to_string()
         }
+    }
+
+    /// The type arguments of an instance when nothing gives them, for a class
+    /// whose [`ClassMeta::instantiated_type_arguments`] do not respect its
+    /// bounds (`T extends Comparable<T>`).
+    pub fn regular_type_arguments(&self) -> Option<String> {
+        regular_bounded_arguments(self.info().type_parameters.as_deref())
+    }
+
+    /// Whether the class has type parameters.
+    pub fn is_generic(&self) -> bool {
+        self.info().type_parameters.is_some()
     }
 
     /// The type arguments that instantiate the class to its bounds.
@@ -339,15 +429,38 @@ pub struct Schemas {
     pub no_errors: bool,
 }
 
+/// An entry of AngularDart's `directiveTypes`, such as
+/// `Typed<Foo<String>>(on: 'ref')` or `Typed<Foo>.of([#T])`: the type arguments
+/// of a generic directive of the template.
+pub struct DirectiveType {
+    pub directive: Declaration,
+    /// `<String, T>`, in the scope of the component. `None` for a raw type.
+    type_arguments: Option<String>,
+    /// The template reference of the elements it applies to; all without one.
+    on: Option<String>,
+    /// Where the entry starts.
+    pub offset: usize,
+}
+
+impl DirectiveType {
+    /// Whether the entry is about `meta`.
+    pub fn types(&self, meta: &DirectiveMeta) -> bool {
+        self.directive.name == meta.name()
+            && self.directive.library.owner().uri == meta.class.library.uri
+    }
+}
+
 /// What only components have.
 pub struct ComponentMeta {
     pub template: Option<Literal>,
     pub template_url: Option<String>,
-    pub styles: Vec<Literal>,
+    pub styles: Vec<String>,
     pub style_urls: Vec<String>,
     pub imports: Vec<ConstExpr>,
     /// Where the list of `imports` starts.
     pub imports_offset: Option<usize>,
+    /// The entries of `directiveTypes`.
+    pub directive_types: Vec<DirectiveType>,
     /// The names that the template can use besides the members of the class.
     pub exports: Vec<String>,
     pub view_providers_source: Option<String>,
@@ -357,6 +470,31 @@ pub struct ComponentMeta {
     pub encapsulation: Encapsulation,
     pub preserve_whitespaces: bool,
     pub schemas: Schemas,
+}
+
+impl ComponentMeta {
+    /// The type arguments that `directiveTypes` gives to `directive` on an
+    /// element with the template references `references`: those of an entry that
+    /// names one of them, or of the first entry for every element.
+    pub fn explicit_type_arguments(
+        &self,
+        directive: &DirectiveMeta,
+        references: &[&str],
+    ) -> Option<String> {
+        let entries = || self.directive_types.iter().filter(|t| t.types(directive));
+        let names_one =
+            |t: &&DirectiveType| t.on.as_deref().is_some_and(|on| references.contains(&on));
+        let entry = entries()
+            .find(names_one)
+            .or_else(|| entries().find(|t| t.on.is_none()))?;
+        Some(
+            entry
+                .type_arguments
+                .clone()
+                .or_else(|| directive.class.regular_type_arguments())
+                .unwrap_or_default(),
+        )
+    }
 }
 
 /// A method that an event binding can name without calling it.
@@ -382,6 +520,9 @@ pub struct HostDirectiveConfig {
     pub inputs: OrderedMap,
     /// The exposed name of each public name.
     pub outputs: OrderedMap,
+    /// The file and the offset of the expression of the annotation that names
+    /// the constant list with the entry, when the annotation does not have it.
+    pub listed_by: Option<(Arc<Library>, usize)>,
 }
 
 /// A component or directive.
@@ -474,10 +615,17 @@ impl DirectiveMeta {
                     continue;
                 }
                 seen.push(&i.class_property_name);
-                let Some(ty) = self.input_write_type(i).filter(|t| mentions(t, &names)) else {
+                let Some(ty) = self.input_write_type(i) else {
                     continue;
                 };
-                let mut param = trim(&ty);
+                // An inherited type names the type parameters of the superclass.
+                let scope = i.type_scope.clone();
+                let own = scope.as_ref().map(|s| s.expand(&ty));
+                let own = own.as_deref().unwrap_or(&ty);
+                if !mentions(own, &names) {
+                    continue;
+                }
+                let mut param = trim(own);
                 if let Some(p) = param.strip_suffix('?') {
                     param = trim(p);
                 }
@@ -492,6 +640,7 @@ impl DirectiveMeta {
                     input: index,
                     parameter: i.class_property_name.clone(),
                     ty,
+                    scope,
                     bound_type,
                 });
             }
@@ -499,7 +648,45 @@ impl DirectiveMeta {
         })
     }
 
-    fn input_write_type(&self, i: &InputMeta) -> Option<String> {
+    /// Whether the generated views infer the type arguments of this generic
+    /// class from the inputs bound on each element, or give it those of
+    /// `directiveTypes`.
+    pub fn has_type_ctor(&self) -> bool {
+        self.is_compat && self.class.is_generic() || !self.type_ctor_inputs().is_empty()
+    }
+
+    /// Whether the type constructor can be called with the bound inputs
+    /// `bindings`: some give it a type and, as Dart finds none for an
+    /// unconstrained `T extends Comparable<T>`, they give every such parameter
+    /// one.
+    pub fn infers_type_arguments_from(&self, bindings: &[&str]) -> bool {
+        let bound: Vec<&TypeCtorInput> = self
+            .type_ctor_inputs()
+            .iter()
+            .filter(|i| bindings.contains(&self.inputs[i.input].binding_property_name.as_str()))
+            .collect();
+        if bound.is_empty() {
+            return false;
+        }
+        let Some(regular) = self.class.regular_type_arguments() else {
+            return true;
+        };
+        let arguments = split_type_arguments(&regular[1..regular.len() - 1]);
+        let parameters = parse_type_parameters(self.class.info().type_parameters.as_deref());
+        parameters
+            .unwrap_or_default()
+            .iter()
+            .zip(arguments)
+            .filter(|(_, argument)| *argument == "Never")
+            .all(|(p, _)| {
+                bound.iter().any(|i| {
+                    let expanded = i.scope.as_ref().map(|s| s.expand(&i.ty));
+                    mentions(expanded.as_deref().unwrap_or(&i.ty), &[p.name.as_str()])
+                })
+            })
+    }
+
+    pub fn input_write_type(&self, i: &InputMeta) -> Option<String> {
         let info = self.class.info();
         if i.is_signal() {
             if i.transform_source.is_some() {
@@ -657,6 +844,8 @@ pub struct LibraryMeta {
     pub injectables: Vec<InjectableMeta>,
     pub injectors: Vec<InjectorMeta>,
     pub problems: Vec<Problem>,
+    /// What looks wrong in the annotations.
+    pub warnings: Vec<Problem>,
     /// Names that could not be resolved; any use of the library fails.
     pub fatal: Vec<Problem>,
 }
@@ -801,7 +990,8 @@ pub fn provided_class(
         return fail("no public constructor", problems);
     };
     let deps = with_extractor(program, problems, |x| {
-        x.parameter_deps(unit, &c.name, &ctor.parameters, Some(c), true, true)
+        let call = super_constructor(unit, ctor);
+        x.parameter_deps(unit, &c.name, &ctor.parameters, Some((c, call)), true, true)
     })?;
     Some(ProvidedClass {
         constructor: ctor.name.clone(),
@@ -831,8 +1021,117 @@ fn source<'a>(lib: &'a Library, e: &ConstExpr) -> &'a str {
     &lib.source[e.offset..e.end]
 }
 
-fn named_string(args: Option<&Arguments>, name: &str) -> Option<String> {
-    args?.get(name)?.as_plain_string().map(str::to_string)
+/// The named superclass constructor that the initializers of `ctor` call.
+fn super_constructor<'a>(unit: &'a Library, ctor: &Constructor) -> Option<&'a str> {
+    let (start, end) = ctor.initializers?;
+    let text = unit.source.get(start..end)?;
+    for (at, word) in text.match_indices("super") {
+        if text[..at]
+            .bytes()
+            .next_back()
+            .is_some_and(|b| is_word(b) || b == b'.')
+        {
+            continue;
+        }
+        let rest = text[at + word.len()..].trim_start_matches(names::is_trimmed);
+        if rest.starts_with('(') {
+            return None;
+        }
+        let Some(rest) = rest.strip_prefix('.') else {
+            continue;
+        };
+        let rest = rest.trim_start_matches(names::is_trimmed);
+        let length = rest.bytes().take_while(|b| is_word(*b)).count();
+        if length > 0
+            && rest[length..]
+                .trim_start_matches(names::is_trimmed)
+                .starts_with('(')
+        {
+            return Some(&rest[..length]);
+        }
+    }
+    None
+}
+
+/// The type arguments of the type `ty`.
+fn type_arguments(ty: &str) -> Vec<&str> {
+    match (ty.find('<'), ty.rfind('>')) {
+        (Some(lt), Some(end)) if lt < end => split_type_arguments(&ty[lt + 1..end]),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `ty` is a function type: `R Function<T>(...)`.
+fn is_function_type(ty: &str) -> bool {
+    if !ty.ends_with(')') {
+        return false;
+    }
+    ty.match_indices("Function").any(|(at, word)| {
+        if ty[..at]
+            .bytes()
+            .next_back()
+            .is_some_and(|b| is_word(b) || b == b'.')
+        {
+            return false;
+        }
+        let mut rest = ty[at + word.len()..].trim_start_matches(names::is_trimmed);
+        if rest.starts_with('<') {
+            let Some(paren) = rest.find(['(', ')']) else {
+                return false;
+            };
+            let parameters = rest[..paren].trim_end_matches(names::is_trimmed);
+            if parameters.len() < 2 || !parameters.ends_with('>') {
+                return false;
+            }
+            rest = &rest[paren..];
+        }
+        rest.starts_with('(')
+    })
+}
+
+/// Whether the type `ty` of a parameter of `c` is no injection token: a type
+/// parameter, a function or a record type.
+fn is_no_token(ty: &str, c: Option<&ClassInfo>) -> bool {
+    let t = match ty.strip_suffix('?') {
+        Some(t) => t.trim_end_matches(names::is_trimmed),
+        None => trim(ty),
+    };
+    if t.starts_with('(') || t == "void" || is_function_type(t) {
+        return true;
+    }
+    let parameters = c.and_then(|c| parse_type_parameters(c.type_parameters.as_deref()));
+    parameters.unwrap_or_default().iter().any(|p| p.name == t)
+}
+
+/// Keeps the last of the elements with the same key.
+fn keep_last<T>(list: &mut Vec<T>, key: impl Fn(&T) -> &str) {
+    let mut keep: Vec<bool> = (0..list.len())
+        .map(|i| !list[i + 1..].iter().any(|x| key(x) == key(&list[i])))
+        .collect();
+    keep.reverse();
+    list.retain(|_| keep.pop().unwrap_or(true));
+}
+
+/// Drops the inherited bindings and queries of the member `name`, which a
+/// subclass declares again.
+fn forget_member(m: &mut DirectiveMeta, name: &str) {
+    m.inputs.retain(|i| i.class_property_name != name);
+    m.outputs.retain(|o| o.class_property_name != name);
+    m.view_queries.retain(|q| q.property_name != name);
+    m.content_queries.retain(|q| q.property_name != name);
+}
+
+/// The call of `e`, when it is a `Typed` or a `Typed.of`.
+fn as_typed(e: &ConstExpr) -> Option<&Instantiation> {
+    match &e.kind {
+        ExprKind::Instantiation(i)
+            if i.type_name == "Typed"
+                && i.constructor_name.as_deref().is_none_or(|n| n == "of") =>
+        {
+            Some(i)
+        }
+        _ => None,
+    }
 }
 
 fn set_template_guard(m: &mut DirectiveMeta, input: &str, kind: TemplateGuardKind) {
@@ -917,6 +1216,105 @@ impl Extractor<'_> {
             .push(Problem::error(lib, offset, message));
     }
 
+    fn coded(
+        &mut self,
+        lib: &Library,
+        offset: usize,
+        code: &'static str,
+        message: impl Into<String>,
+    ) {
+        self.meta
+            .problems
+            .push(Problem::coded(lib, offset, code, message));
+    }
+
+    /// The string that `e` evaluates to. Reports `message` when it is not a
+    /// constant string.
+    fn string(&mut self, lib: &Arc<Library>, e: &ConstExpr, message: &str) -> Option<String> {
+        let value = constant_string(self.program, lib, e);
+        if value.is_none() {
+            self.coded(lib, e.offset, "NG1010", message);
+        }
+        value
+    }
+
+    /// The string of the argument `name`. One that is no constant string is
+    /// reported as Angular does (`selector must be a string`).
+    fn named_string(
+        &mut self,
+        lib: &Arc<Library>,
+        args: Option<&Arguments>,
+        name: &str,
+    ) -> Option<String> {
+        let e = args?.get(name)?;
+        self.string(lib, e, &format!("{name} must be a string"))
+    }
+
+    /// The first argument of an annotation, or `name` without one.
+    fn alias(
+        &mut self,
+        lib: &Arc<Library>,
+        a: &Annotation,
+        name: &str,
+        message: &str,
+    ) -> Option<String> {
+        match a.positional().first() {
+            None => Some(name.to_string()),
+            Some(e) if matches!(e.kind, ExprKind::Null) => Some(name.to_string()),
+            Some(e) => self.string(lib, e, message),
+        }
+    }
+
+    /// The function that initializes a field, its type arguments and its
+    /// arguments.
+    fn initializer_call<'f>(
+        &self,
+        lib: &Arc<Library>,
+        f: &'f Variable,
+    ) -> Option<(String, Option<&'f str>, &'f Arguments)> {
+        let (callee, type_arguments, arguments) = f.initializer_call()?;
+        let callee = initializer_callee_of(self.program, lib, callee);
+        Some((callee, type_arguments, arguments))
+    }
+
+    /// Reports the annotations of `c`, a declaration that generates nothing.
+    /// (TypeScript only accepts decorators on classes.)
+    fn report_not_a_class(&mut self, lib: &Arc<Library>, c: &ClassInfo) {
+        for a in &c.annotations {
+            let is_known = a.name == "Injectable" || PRIMARY_ANNOTATIONS.contains(&&*a.name);
+            if !is_known || !self.is_framework(lib, a, &a.name) {
+                continue;
+            }
+            let what = match c.kind {
+                ClassKind::Enum => "the enum",
+                ClassKind::Mixin => "the mixin",
+                ClassKind::ExtensionType => "the extension type",
+                ClassKind::Extension => "the extension",
+                _ => "the mixin application",
+            };
+            let advice = if c.kind == ClassKind::MixinApplication {
+                format!(
+                    "Declare it with a body: 'class {} extends {} with {} {{}}'.",
+                    c.name,
+                    c.superclass.as_deref().unwrap_or("null"),
+                    c.mixins.join(", ")
+                )
+            } else {
+                "Only classes can have it.".to_string()
+            };
+            let name = if c.name.is_empty() {
+                String::new()
+            } else {
+                format!(" '{}'", c.name)
+            };
+            let message = format!("@{} has no effect on {what}{name}. {advice}", a.name);
+            self.meta.warnings.push(Problem {
+                is_warning: true,
+                ..Problem::coded(lib, a.offset, "NGX0006", message)
+            });
+        }
+    }
+
     /// Turns an ambiguous name into a failure of the library.
     fn resolved<T: Default>(&mut self, lib: &Library, r: Result<T, ProgramError>) -> T {
         r.unwrap_or_else(|e| {
@@ -951,7 +1349,11 @@ impl Extractor<'_> {
 
     fn unit(&mut self, lib: &Arc<Library>) {
         for (index, c) in lib.info.classes.iter().enumerate() {
-            if c.kind != ClassKind::Class || c.annotations.is_empty() {
+            if c.annotations.is_empty() {
+                continue;
+            }
+            if c.kind != ClassKind::Class {
+                self.report_not_a_class(lib, c);
                 continue;
             }
             let cmp = self.find(lib, &c.annotations, "Component");
@@ -997,13 +1399,12 @@ impl Extractor<'_> {
                     continue;
                 }
                 let args = a.arguments.as_ref();
-                let provided_in = match a.named("providedIn").map(|e| &e.kind) {
-                    Some(ExprKind::Null) => None,
-                    Some(ExprKind::Str {
-                        value,
-                        interpolated: false,
-                    }) => Some(value.clone()),
-                    _ => Some("root".to_string()),
+                let provided_in = match a.named("providedIn") {
+                    Some(e) if matches!(e.kind, ExprKind::Null) => None,
+                    _ => Some(
+                        self.named_string(lib, args, "providedIn")
+                            .unwrap_or_else(|| "root".to_string()),
+                    ),
                 };
                 class.deps = self.deps(lib, c, false);
                 let mut use_source: Option<(&'static str, String)> = None;
@@ -1072,12 +1473,14 @@ impl Extractor<'_> {
 
     /// Checks the members that the class itself declares.
     fn check_members(&mut self, lib: &Arc<Library>, c: &ClassInfo, a: &Annotation, kind: &str) {
+        let program = self.program;
         let declared = |list: &str| -> Vec<String> {
-            let names = a.named(list).and_then(ConstExpr::as_list);
+            let names = a.named(list).and_then(|e| list_elements(program, lib, e));
             names
                 .into_iter()
                 .flatten()
-                .filter_map(|e| Some(split_binding(e.as_string()?).0))
+                .filter_map(|x| constant_string(program, &x.unit, &x.expr))
+                .map(|s| split_binding(&s).0)
                 .collect()
         };
         let mut members = MemberChecks {
@@ -1089,7 +1492,7 @@ impl Extractor<'_> {
             outputs: OrderedMap::default(),
         };
         for f in &c.fields {
-            let call = f.initializer_call();
+            let call = self.initializer_call(lib, f);
             let member = Member {
                 name: &f.name,
                 offset: f.offset,
@@ -1098,7 +1501,8 @@ impl Extractor<'_> {
                 callee: call.as_ref().map(|(callee, ..)| callee.as_str()),
                 alias: call
                     .as_ref()
-                    .and_then(|(_, _, args)| named_string(Some(args), "alias")),
+                    .and_then(|(_, _, args)| args.get("alias"))
+                    .and_then(|e| constant_string(program, lib, e)),
             };
             self.check_member(lib, &mut members, &member);
         }
@@ -1139,7 +1543,12 @@ impl Extractor<'_> {
         for a in m.annotations {
             let field_input = self.is_framework(lib, a, "Input");
             let field_output = !field_input && self.is_framework(lib, a, "Output");
-            let alias = a.positional().first().and_then(ConstExpr::as_string);
+            let alias = a
+                .positional()
+                .first()
+                .filter(|_| field_input || field_output)
+                .and_then(|e| constant_string(self.program, lib, e));
+            let alias = alias.as_deref();
             if field_input {
                 if is_input {
                     let what = if base == "input" { "signal" } else { "model" };
@@ -1320,33 +1729,191 @@ impl Extractor<'_> {
         }
     }
 
+    /// The elements of the constant list `e`.
     fn string_list(
         &mut self,
         lib: &Arc<Library>,
         e: Option<&ConstExpr>,
         what: &str,
-    ) -> Vec<Literal> {
+    ) -> Vec<String> {
         let Some(e) = e else { return Vec::new() };
-        let Some(elements) = e.as_list() else {
-            self.error(lib, e.offset, format!("{what} must be a list literal"));
+        let Some(elements) = list_elements(self.program, lib, e) else {
+            let message = format!("{what} must be a list literal");
+            self.coded(lib, e.offset, "NG1010", message);
             return Vec::new();
         };
         let mut out = Vec::new();
         for el in elements {
-            match el.as_plain_string() {
-                Some(s) => out.push(Literal {
-                    value: s.to_string(),
-                    offset: el.offset,
-                    end: el.end,
-                }),
-                None => self.error(
-                    lib,
-                    el.offset,
-                    format!("{what} must be a list of string literals"),
-                ),
+            match constant_string(self.program, &el.unit, &el.expr) {
+                Some(s) => out.push(s),
+                None => {
+                    let message = format!("{what} must be a list of string literals");
+                    self.coded(lib, el.at.0, "NG1010", message);
+                }
             }
         }
         out
+    }
+
+    /// Reads `directiveTypes` (ngcompiler's `TypedReader`).
+    fn directive_types(
+        &mut self,
+        lib: &Arc<Library>,
+        c: &ClassInfo,
+        types: &ConstExpr,
+    ) -> Vec<DirectiveType> {
+        const CODE: &str = "NG1010";
+        let mut out = Vec::new();
+        let Some(elements) = list_elements(self.program, lib, types) else {
+            let message = "directiveTypes must be a list literal";
+            self.coded(lib, types.offset, CODE, message);
+            return out;
+        };
+        for ListElement { unit, expr, at, .. } in elements {
+            if !Arc::ptr_eq(&unit, lib) {
+                let message = format!(
+                    "The entries of directiveTypes must be written in the library of {}",
+                    c.name
+                );
+                self.coded(lib, at.0, CODE, message);
+                continue;
+            }
+            let Some(e) = as_typed(&expr) else {
+                let message = "Expected an expression of type \"Typed\"";
+                self.coded(lib, expr.offset, CODE, message);
+                continue;
+            };
+            let Some((name, type_arguments)) = self.typed(lib, c, &expr, e) else {
+                continue;
+            };
+            let mut on = None;
+            if let Some(reference) = e.arguments.get("on")
+                && !matches!(reference.kind, ExprKind::Null)
+            {
+                let message = "The \"on\" argument of \"Typed\" must be a string literal";
+                on = self.string(lib, reference, message);
+                if on.is_none() {
+                    continue;
+                }
+            }
+            if type_arguments.is_some() {
+                let text = source(lib, &expr).to_string();
+                self.check_exported(lib, &text, expr.offset, &c.name, "directiveTypes");
+            }
+            let (prefix, simple) = match name.split_once('.') {
+                Some((p, n)) => (Some(p), n),
+                None => (None, name.as_str()),
+            };
+            let Ok(Some(directive)) = self.program.resolve(lib, simple, prefix) else {
+                let message = format!("Cannot resolve '{name}' in directiveTypes of {}", c.name);
+                self.coded(lib, expr.offset, CODE, message);
+                continue;
+            };
+            out.push(DirectiveType {
+                directive,
+                type_arguments,
+                on,
+                offset: expr.offset,
+            });
+        }
+        out
+    }
+
+    /// The type that `e`, the `Typed` at `at`, gives: its name and its type
+    /// arguments.
+    fn typed(
+        &mut self,
+        lib: &Arc<Library>,
+        c: &ClassInfo,
+        at: &ConstExpr,
+        e: &Instantiation,
+    ) -> Option<(String, Option<String>)> {
+        const CODE: &str = "NG1010";
+        let argument = trim(e.type_arguments.as_deref().unwrap_or(""));
+        let ty = argument
+            .strip_prefix('<')
+            .and_then(|a| a.strip_suffix('>'))
+            .unwrap_or("");
+        let ty = trim(ty);
+        let (name, arguments) = match ty.find('<') {
+            Some(lt) => (trim(&ty[..lt]), Some(&ty[lt..])),
+            None => (ty, None),
+        };
+        let is_word = |s: &str| !s.is_empty() && s.bytes().all(is_word);
+        if !name.split_once('.').map_or_else(
+            || is_word(name),
+            |(prefix, name)| is_word(prefix) && is_word(name),
+        ) {
+            let message = "Expected a generic type to be used as a type argument of \"Typed\"";
+            self.coded(lib, at.offset, CODE, message);
+            return None;
+        }
+        if e.constructor_name.is_none() {
+            return Some((name.to_string(), arguments.map(str::to_string)));
+        }
+        let list = e.arguments.positional.first().and_then(ConstExpr::as_list);
+        let Some(list) = list else {
+            let message = "The type arguments of \"Typed.of\" must be a list literal";
+            self.coded(lib, at.offset, CODE, message);
+            return None;
+        };
+        let arguments: Vec<Option<String>> = list
+            .iter()
+            .map(|a| self.type_argument_of(lib, c, a))
+            .collect();
+        let arguments: Option<Vec<String>> = arguments.into_iter().collect();
+        Some((
+            name.to_string(),
+            Some(format!("<{}>", arguments?.join(", "))),
+        ))
+    }
+
+    fn type_argument_of(
+        &mut self,
+        lib: &Arc<Library>,
+        c: &ClassInfo,
+        e: &ConstExpr,
+    ) -> Option<String> {
+        const CODE: &str = "NG1010";
+        if let Some(typed) = as_typed(e) {
+            if let Some(on) = typed.arguments.get("on") {
+                let message = "The \"on\" argument is only supported on the root \"Typed\" of a \"Typed\" expression";
+                self.coded(lib, on.offset, CODE, message);
+                return None;
+            }
+            let (name, arguments) = self.typed(lib, c, e, typed)?;
+            return Some(format!("{name}{}", arguments.unwrap_or_default()));
+        }
+        let text = trim(source(lib, e));
+        if let Some(symbol) = text.strip_prefix('#') {
+            let symbol = trim(symbol);
+            let parameters = parse_type_parameters(c.type_parameters.as_deref());
+            if parameters
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p.name == symbol)
+            {
+                return Some(symbol.to_string());
+            }
+            let message = format!(
+                "Attempted to flow a type parameter \"{symbol}\", but \"{}\" declares no such generic type parameter",
+                c.name
+            );
+            self.coded(lib, e.offset, CODE, message);
+            return None;
+        }
+        if matches!(
+            e.kind,
+            ExprKind::Identifier { .. }
+                | ExprKind::PropertyAccess { .. }
+                | ExprKind::FunctionReference
+        ) {
+            return Some(text.to_string());
+        }
+        let message =
+            "Expected a type argument of \"Typed\" to be a \"Symbol\", a \"Type\" or a \"Typed\"";
+        self.coded(lib, e.offset, CODE, message);
+        None
     }
 
     fn component(
@@ -1375,18 +1942,13 @@ impl Extractor<'_> {
                 ),
             }
         }
-        let template_url = named_string(args, "templateUrl");
+        let template_url = self.named_string(lib, args, "templateUrl");
         if template.is_none() && template_url.is_none() {
             self.error(lib, a.offset, "component is missing a template");
         }
-        // A single string is accepted too, after the error of the list check.
         let styles = self.string_list(lib, named("styles"), "styles");
-        let mut style_urls: Vec<String> = self
-            .string_list(lib, named("styleUrls"), "styleUrls")
-            .into_iter()
-            .map(|l| l.value)
-            .collect();
-        style_urls.extend(named_string(args, "styleUrl"));
+        let mut style_urls = self.string_list(lib, named("styleUrls"), "styleUrls");
+        style_urls.extend(self.named_string(lib, args, "styleUrl"));
         let mut imports = Vec::new();
         let mut imports_offset = None;
         if let Some(e) = named("imports") {
@@ -1420,6 +1982,7 @@ impl Extractor<'_> {
             .and_then(ConstExpr::as_bool)
             .unwrap_or(false);
         let mut exports = Vec::new();
+        let mut directive_types = Vec::new();
         if compat {
             imports.clear();
             for e in ["directives", "pipes"].into_iter().filter_map(named) {
@@ -1427,6 +1990,9 @@ impl Extractor<'_> {
                     Some(l) => imports.extend_from_slice(l),
                     None => imports.push(e.clone()),
                 }
+            }
+            if let Some(e) = named("directiveTypes") {
+                directive_types = self.directive_types(lib, c, e);
             }
             if let Some(e) = named("exports") {
                 exports = self.template_exports(lib, e);
@@ -1442,6 +2008,7 @@ impl Extractor<'_> {
             style_urls,
             imports,
             imports_offset,
+            directive_types,
             exports,
             view_providers_source,
             view_providers_expr: named("viewProviders").cloned(),
@@ -1493,7 +2060,7 @@ impl Extractor<'_> {
     ) {
         let args = a.arguments.as_ref();
         let named = |name: &str| a.named(name);
-        m.selector = named_string(args, "selector");
+        m.selector = self.named_string(lib, args, "selector");
         if m.is_compat
             && let Some(s) = &m.selector
         {
@@ -1528,7 +2095,7 @@ impl Extractor<'_> {
                 format!("Directive {} has no selector, please add it!", c.name),
             );
         }
-        if let Some(e) = named_string(args, "exportAs") {
+        if let Some(e) = self.named_string(lib, args, "exportAs") {
             m.export_as = e.split(',').map(|s| trim(s).to_string()).collect();
         }
         if let Some(e) = named("providers") {
@@ -1588,9 +2155,13 @@ impl Extractor<'_> {
         self.template_guards(lib, c, m);
         let class = m.class.class.clone();
         let mut seen = vec![class.clone()];
-        self.inherited_members(&class, m, &mut seen, is_component);
+        self.inherited_members(&class, m, &mut seen, is_component, None);
         self.annotation_members(lib, a, m);
-        self.own_members(lib, c, m);
+        self.own_members(lib, c, m, None);
+        // A binding declared again for another member is that of the most derived
+        // class (Angular's `fillProperties`); two of a class are an error.
+        keep_last(&mut m.inputs, |i| &i.binding_property_name);
+        keep_last(&mut m.outputs, |o| &o.binding_property_name);
         if !m.is_compat {
             let kind = if is_component {
                 "Component"
@@ -1607,7 +2178,8 @@ impl Extractor<'_> {
     fn annotation_members(&mut self, lib: &Arc<Library>, a: &Annotation, m: &mut DirectiveMeta) {
         let named = |name: &str| a.named(name);
         for s in self.string_list(lib, named("inputs"), "inputs") {
-            let (class_property_name, binding_property_name) = split_binding(&s.value);
+            let (class_property_name, binding_property_name) = split_binding(&s);
+            self.check_public(lib, named("inputs"), &class_property_name, "inputs", m);
             m.inputs
                 .retain(|i| i.class_property_name != class_property_name);
             m.inputs.push(InputMeta {
@@ -1619,16 +2191,21 @@ impl Extractor<'_> {
                 transform_source: None,
                 transform_input_type: None,
                 transform_unit: None,
+                type_scope: None,
             });
         }
         for s in self.string_list(lib, named("outputs"), "outputs") {
-            let (class_property_name, binding_property_name) = split_binding(&s.value);
+            let (class_property_name, binding_property_name) = split_binding(&s);
+            self.check_public(lib, named("outputs"), &class_property_name, "outputs", m);
+            let class = &m.class.class;
+            let member = member_of(self.program, &class.unit, class, &class_property_name);
+            let kind = OutputKind::of(member.and_then(|x| x.ty).as_ref().map(|t| &*t.text));
             m.outputs
                 .retain(|o| o.class_property_name != class_property_name);
             m.outputs.push(OutputMeta {
                 class_property_name,
                 binding_property_name,
-                kind: OutputKind::EmitterRef,
+                kind,
             });
         }
         if let Some(ConstExpr {
@@ -1637,17 +2214,18 @@ impl Extractor<'_> {
         }) = named("host")
         {
             for (k, v) in entries {
-                match (k.as_string(), v.as_string()) {
-                    (Some(k), Some(v)) => m.host.add(k, v, !m.is_compat),
+                let [key, value] = [k, v].map(|e| constant_string(self.program, lib, e));
+                match (key, value) {
+                    (Some(k), Some(v)) => m.host.add(&k, &v, !m.is_compat),
                     _ => self.error(lib, k.offset, "host bindings must be string literals"),
                 }
             }
         }
         if let Some(e) = named("hostDirectives") {
-            match e.as_list() {
+            match list_elements(self.program, lib, e) {
                 Some(elements) => {
                     for el in elements {
-                        self.host_directive(lib, el, m);
+                        self.host_directive(lib, &el, m);
                     }
                 }
                 None => self.error(lib, e.offset, "hostDirectives must be a list literal"),
@@ -1655,13 +2233,32 @@ impl Extractor<'_> {
         }
     }
 
-    fn host_directive(&mut self, lib: &Arc<Library>, e: &ConstExpr, m: &mut DirectiveMeta) {
+    /// Reports in the list `list` the private member `member`.
+    fn check_public(
+        &mut self,
+        lib: &Arc<Library>,
+        e: Option<&ConstExpr>,
+        member: &str,
+        list: &str,
+        m: &DirectiveMeta,
+    ) {
+        if let Some(e) = e.filter(|_| member.starts_with('_')) {
+            let message = private_member_message(member, &format!("the {list} of {}", m.name()));
+            self.coded(lib, e.offset, "NGX0003", message);
+        }
+    }
+
+    /// An element of `hostDirectives`, or of a constant list spread in it. It is
+    /// reported in `at`, the file of the annotation.
+    fn host_directive(&mut self, at: &Arc<Library>, el: &ListElement, m: &mut DirectiveMeta) {
+        let (lib, e) = (&el.unit, &el.expr);
         let mut config = HostDirectiveConfig {
             unit: Arc::clone(lib),
             offset: e.offset,
             directive: e.clone(),
             inputs: OrderedMap::default(),
             outputs: OrderedMap::default(),
+            listed_by: (!el.in_place).then(|| (Arc::clone(at), el.at.0)),
         };
         let directive = match &e.kind {
             ExprKind::Identifier { .. } | ExprKind::PropertyAccess { .. } => Some(e),
@@ -1673,7 +2270,7 @@ impl Extractor<'_> {
                     ("outputs", &mut config.outputs),
                 ] {
                     for s in self.string_list(lib, i.arguments.get(name), name) {
-                        let (public, exposed) = split_binding(&s.value);
+                        let (public, exposed) = split_binding(&s);
                         names.set(&public, exposed);
                     }
                 }
@@ -1687,8 +2284,8 @@ impl Extractor<'_> {
                 m.host_directives.push(config);
             }
             None => self.error(
-                lib,
-                e.offset,
+                at,
+                el.at.0,
                 "Host directives must be directive classes or HostDirective(...) entries",
             ),
         }
@@ -1752,6 +2349,7 @@ impl Extractor<'_> {
         m: &mut DirectiveMeta,
         seen: &mut Vec<ClassRef>,
         is_component: bool,
+        scope: Option<&Arc<InheritedTypeScope>>,
     ) {
         let info = class.info();
         for t in info.superclass.iter().chain(&info.mixins) {
@@ -1764,7 +2362,19 @@ impl Extractor<'_> {
                 continue;
             }
             seen.push(parent.clone());
-            self.inherited_members(&parent, m, seen, is_component);
+            let parameters = parse_type_parameters(parent.info().type_parameters.as_deref());
+            let arguments = type_arguments(t).into_iter().map(str::to_string);
+            let inherited = Arc::new(InheritedTypeScope {
+                unit: Arc::clone(&parent.unit),
+                parameters: parameters
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| p.name)
+                    .collect(),
+                arguments: arguments.collect(),
+                argument_scope: scope.cloned(),
+            });
+            self.inherited_members(&parent, m, seen, is_component, Some(&inherited));
             let annotations = &parent.info().annotations;
             let annotation = self
                 .find(&parent.unit, annotations, "Directive")
@@ -1791,14 +2401,22 @@ impl Extractor<'_> {
                     }
                 }
             }
-            self.own_members(&parent.unit, parent.info(), m);
+            self.own_members(&parent.unit, parent.info(), m, Some(&inherited));
         }
     }
 
-    fn own_members(&mut self, lib: &Arc<Library>, c: &ClassInfo, m: &mut DirectiveMeta) {
+    /// The members that `c` declares, the class of `m` or, with the scope of its
+    /// types, one that it inherits from.
+    fn own_members(
+        &mut self,
+        lib: &Arc<Library>,
+        c: &ClassInfo,
+        m: &mut DirectiveMeta,
+        scope: Option<&Arc<InheritedTypeScope>>,
+    ) {
         let class_name = m.name().to_string();
         for f in c.fields.iter().filter(|f| !f.is_static) {
-            let call = f.initializer_call();
+            let call = self.initializer_call(lib, f);
             signal_member(
                 m,
                 &f.name,
@@ -1807,29 +2425,36 @@ impl Extractor<'_> {
             );
             if let Some((callee, type_args, args)) = &call {
                 let type_args = split_type_args(*type_args);
-                let alias = || named_string(Some(args), "alias").unwrap_or_else(|| f.name.clone());
+                let mut alias = || {
+                    self.named_string(lib, Some(args), "alias")
+                        .unwrap_or_else(|| f.name.clone())
+                };
                 match callee.as_str() {
                     "input"
                     | "input.required"
                     | "input.withTransform"
                     | "input.requiredWithTransform" => {
+                        let alias = alias();
                         let transform_source = args
                             .get("transform")
                             .map(|t| self.exported(lib, t, &class_name, "input transform"));
+                        forget_member(m, &f.name);
                         m.inputs.push(InputMeta {
                             class_property_name: f.name.clone(),
-                            binding_property_name: alias(),
+                            binding_property_name: alias,
                             kind: InputKind::Signal,
                             required: callee.contains("required"),
                             ty: type_args.first().cloned(),
                             transform_source,
                             transform_unit: None,
                             transform_input_type: type_args.get(1).cloned(),
+                            type_scope: scope.cloned(),
                         });
                         continue;
                     }
                     "model" | "model.required" => {
                         let alias = alias();
+                        forget_member(m, &f.name);
                         m.outputs.push(OutputMeta {
                             class_property_name: f.name.clone(),
                             binding_property_name: format!("{alias}Change"),
@@ -1844,14 +2469,17 @@ impl Extractor<'_> {
                             transform_source: None,
                             transform_unit: None,
                             transform_input_type: None,
+                            type_scope: scope.cloned(),
                         });
                         continue;
                     }
                     "output" | "outputFromStream" => {
                         let stream = callee == "outputFromStream";
+                        let alias = if stream { f.name.clone() } else { alias() };
+                        forget_member(m, &f.name);
                         m.outputs.push(OutputMeta {
                             class_property_name: f.name.clone(),
-                            binding_property_name: if stream { f.name.clone() } else { alias() },
+                            binding_property_name: alias,
                             kind: if stream {
                                 OutputKind::Stream
                             } else {
@@ -1866,6 +2494,7 @@ impl Extractor<'_> {
                     | "contentChild"
                     | "contentChild.required"
                     | "contentChildren" => {
+                        forget_member(m, &f.name);
                         if let Some(q) = self.signal_query(lib, f, callee, args, &class_name) {
                             let list = if callee.starts_with("view") {
                                 &mut m.view_queries
@@ -1893,6 +2522,7 @@ impl Extractor<'_> {
                 false,
                 None,
                 inferred.as_deref(),
+                scope,
             );
         }
         m.instance_methods
@@ -1930,6 +2560,7 @@ impl Extractor<'_> {
                 is_setter,
                 Some(&method.parameters),
                 None,
+                scope,
             );
         }
     }
@@ -1982,20 +2613,34 @@ impl Extractor<'_> {
         is_setter: bool,
         parameters: Option<&[Parameter]>,
         initializer_type: Option<&str>,
+        scope: Option<&Arc<InheritedTypeScope>>,
     ) {
+        const BINDINGS: [&str; 4] = ["Input", "Output", "HostBinding", "HostListener"];
         let class_name = m.name().to_string();
         for a in annotations {
             let pos = a.positional();
-            let first_string = pos.first().and_then(ConstExpr::as_string);
+            if name.starts_with('_')
+                && BINDINGS.contains(&&*a.name)
+                && self.is_framework(lib, a, &a.name)
+            {
+                let place = format!("@{} of {class_name}", a.name);
+                let message = private_member_message(name, &place);
+                self.coded(lib, a.offset, "NGX0003", message);
+                // The binding of an input or output still names it.
+                if a.name.starts_with("Host") {
+                    continue;
+                }
+            }
             match a.name.as_str() {
                 "Input" if self.is_framework(lib, a, "Input") => {
+                    let alias = self.alias(lib, a, name, "@Input's alias must be a string");
                     let transform_source = pos
                         .get(2)
                         .map(|t| self.exported(lib, t, &class_name, "input transform"));
                     m.inputs.retain(|i| i.class_property_name != name);
                     m.inputs.push(InputMeta {
                         class_property_name: name.to_string(),
-                        binding_property_name: first_string.unwrap_or(name).to_string(),
+                        binding_property_name: alias.unwrap_or_else(|| name.to_string()),
                         kind: if is_setter {
                             InputKind::Setter
                         } else {
@@ -2006,41 +2651,34 @@ impl Extractor<'_> {
                         transform_source,
                         transform_unit: Some(Arc::clone(lib)),
                         transform_input_type: None,
+                        type_scope: scope.cloned(),
                     });
                 }
                 "Output" if self.is_framework(lib, a, "Output") => {
-                    let stream = ty
-                        .or(initializer_type)
-                        .is_some_and(|t| t.starts_with("Stream") || t.starts_with("EventEmitter"));
+                    let alias = self.alias(lib, a, name, "@Output's alias must be a string");
                     m.outputs.retain(|o| o.class_property_name != name);
                     m.outputs.push(OutputMeta {
                         class_property_name: name.to_string(),
-                        binding_property_name: first_string.unwrap_or(name).to_string(),
-                        kind: if stream {
-                            OutputKind::Stream
-                        } else {
-                            OutputKind::EmitterRef
-                        },
+                        binding_property_name: alias.unwrap_or_else(|| name.to_string()),
+                        kind: OutputKind::of(ty.or(initializer_type)),
                     });
                 }
                 "HostBinding" if self.is_framework(lib, a, "HostBinding") => {
-                    m.host
-                        .properties
-                        .set(first_string.unwrap_or(name), name.to_string());
+                    let message = "@HostBinding's argument must be a string";
+                    if let Some(target) = self.alias(lib, a, name, message) {
+                        m.host.properties.set(&target, name.to_string());
+                    }
                 }
                 "HostListener" if self.is_framework(lib, a, "HostListener") => {
-                    let Some(event) = first_string else {
+                    let Some(first) = pos.first() else {
                         self.error(lib, a.offset, "@HostListener requires an event name");
                         continue;
                     };
-                    let mut args: Vec<String> = if pos.len() > 1 {
-                        self.string_list(lib, pos.get(1), "@HostListener args")
-                            .into_iter()
-                            .map(|l| l.value)
-                            .collect()
-                    } else {
-                        Vec::new()
+                    let message = "@HostListener's event name argument must be a string";
+                    let Some(event) = self.string(lib, first, message) else {
+                        continue;
                     };
+                    let mut args = self.string_list(lib, pos.get(1), "@HostListener args");
                     if m.is_compat
                         && pos.len() == 1
                         && parameters.is_some_and(|p| p.iter().filter(|p| !p.is_named).count() == 1)
@@ -2049,7 +2687,7 @@ impl Extractor<'_> {
                     }
                     m.host
                         .listeners
-                        .set(event, format!("{name}({})", args.join(", ")));
+                        .set(&event, format!("{name}({})", args.join(", ")));
                 }
                 q @ ("ViewChild" | "ViewChildren" | "ContentChild" | "ContentChildren") => {
                     let Some(pred) = pos.first().filter(|_| self.is_framework(lib, a, q)) else {
@@ -2101,13 +2739,11 @@ impl Extractor<'_> {
         index: usize,
         a: &Annotation,
     ) -> PipeMeta {
-        let name = a
-            .positional()
-            .first()
-            .and_then(ConstExpr::as_string)
-            .map(str::to_string)
-            .or_else(|| named_string(a.arguments.as_ref(), "name"));
-        if name.is_none() {
+        let first = a.positional().first();
+        let name = first
+            .and_then(|e| self.string(lib, e, "@Pipe.name must be a string"))
+            .or_else(|| self.named_string(lib, a.arguments.as_ref(), "name"));
+        if name.is_none() && first.is_none() {
             self.error(lib, a.offset, format!("Pipe {} is missing a name", c.name));
         }
         if !c.methods.iter().any(|m| m.name == "transform") {
@@ -2151,18 +2787,26 @@ impl Extractor<'_> {
             );
             return None;
         };
-        self.parameter_deps(lib, &c.name, &ctor.parameters, Some(c), compat, false)
+        let owner = Some((c, super_constructor(lib, ctor)));
+        self.parameter_deps(lib, &c.name, &ctor.parameters, owner, compat, false)
     }
 
+    /// The declared type of the parameter of the superclass's constructor
+    /// `constructor` that the `super.x` parameter `p` forwards to, with the file
+    /// that it is written in. `index` is the position of `p` among the positional
+    /// super parameters. A type parameter of the superclass is the type argument
+    /// that `c` gives it.
     fn super_parameter_type(
         &self,
         lib: &Arc<Library>,
         c: &ClassInfo,
+        constructor: Option<&str>,
         p: &Parameter,
         index: usize,
         seen: &mut Vec<ClassRef>,
     ) -> Option<(String, Arc<Library>)> {
-        let (prefix, name) = split_type_name(c.superclass.as_deref()?);
+        let superclass = c.superclass.as_deref()?;
+        let (prefix, name) = split_type_name(superclass);
         let class = self
             .program
             .resolve(lib, name, prefix)
@@ -2174,7 +2818,10 @@ impl Extractor<'_> {
         }
         seen.push(class.clone());
         let sc = class.info();
-        let ctor = sc.constructors.iter().find(|k| k.name.is_none())?;
+        let ctor = sc
+            .constructors
+            .iter()
+            .find(|k| k.name.as_deref() == constructor)?;
         let target = if p.is_named {
             ctor.parameters
                 .iter()
@@ -2182,19 +2829,32 @@ impl Extractor<'_> {
         } else {
             ctor.parameters.iter().filter(|q| !q.is_named).nth(index)?
         };
-        if let Some(ty) = &target.ty {
-            return Some((ty.clone(), class.unit));
-        }
-        if target.is_initializing_formal
-            && let Some(f) = sc.fields.iter().find(|f| f.name == target.name)
-        {
-            return Some((f.ty.clone()?, class.unit));
-        }
-        if target.is_super_formal {
+        let (ty, unit) = if let Some(ty) = &target.ty {
+            (ty.clone(), Arc::clone(&class.unit))
+        } else if target.is_initializing_formal {
+            let mut fields = sc.fields.iter();
+            let f = fields.rfind(|f| f.name == target.name && f.ty.is_some())?;
+            (f.ty.clone()?, Arc::clone(&class.unit))
+        } else if target.is_super_formal {
             let index = super_index(&ctor.parameters, target);
-            return self.super_parameter_type(&class.unit, sc, target, index, seen);
+            let call = super_constructor(&class.unit, ctor);
+            self.super_parameter_type(&class.unit, sc, call, target, index, seen)?
+        } else {
+            return None;
+        };
+        let (bare, is_nullable) = match ty.strip_suffix('?') {
+            Some(t) => (t, true),
+            None => (&*ty, false),
+        };
+        let parameters = parse_type_parameters(sc.type_parameters.as_deref()).unwrap_or_default();
+        let Some(index) = parameters.iter().position(|p| p.name == bare) else {
+            return Some((ty, unit));
+        };
+        let mut argument = type_arguments(superclass).get(index)?.to_string();
+        if is_nullable && !argument.ends_with('?') {
+            argument.push('?');
         }
-        None
+        Some((argument, Arc::clone(lib)))
     }
 
     fn is_token_constant(&self, lib: &Arc<Library>, a: &Annotation) -> bool {
@@ -2245,11 +2905,13 @@ impl Extractor<'_> {
         lib: &Arc<Library>,
         owner: &str,
         parameters: &[Parameter],
-        c: Option<&ClassInfo>,
+        // The class of the constructor and the superclass constructor it calls.
+        constructed: Option<(&ClassInfo, Option<&str>)>,
         compat: bool,
         service: bool,
     ) -> Option<Vec<DependencyMeta>> {
         const WHAT: &str = "constructor dependencies";
+        let c = constructed.map(|(c, _)| c);
         let mut deps = Vec::new();
         let mut skip_positional = false;
         for p in parameters {
@@ -2314,12 +2976,20 @@ impl Extractor<'_> {
             }
             if token.is_none()
                 && p.is_super_formal
-                && let Some(c) = c
+                && let Some((c, call)) = constructed
             {
                 let index = super_index(parameters, p);
-                let found = self.super_parameter_type(lib, c, p, index, &mut Vec::new());
+                let found = self.super_parameter_type(lib, c, call, p, index, &mut Vec::new());
                 if let Some((ty, library)) = found {
                     (token, unit) = (Some(ty), library);
+                }
+            }
+            if !inject_token && let Some(t) = &token {
+                // The nullable type of a `this.x` or `super.x` makes it optional,
+                // as that of any parameter.
+                optional |= t.ends_with('?');
+                if is_no_token(t, c) {
+                    token = None;
                 }
             }
             if let Some(t) = &token
@@ -2369,8 +3039,10 @@ impl Extractor<'_> {
                 if t.ends_with('?') {
                     t.pop();
                 }
+                // The type arguments of a type; those of a token expression
+                // (`const ng.InjectionToken<String>('x')`) are kept.
                 if let Some(lt) = t.find('<').filter(|i| *i > 0)
-                    && !t.starts_with("InjectionToken")
+                    && t.ends_with('>')
                 {
                     t.truncate(lt);
                 }

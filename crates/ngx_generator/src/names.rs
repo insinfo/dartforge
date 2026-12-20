@@ -152,8 +152,56 @@ pub fn parse_type_parameters(text: Option<&str>) -> Option<Vec<TypeParameter>> {
     Some(params)
 }
 
+/// `ty` with the type parameters in `names` replaced. A nullable parameter
+/// (`T?`) that gets a nullable type stays nullable once.
+pub fn substitute_type_parameters(ty: &str, names: &[(String, String)]) -> String {
+    let b = ty.as_bytes();
+    let mut out = String::with_capacity(ty.len());
+    let mut i = 0;
+    while i < b.len() {
+        let mut j = i;
+        while j < b.len() && is_word(b[j]) {
+            j += 1;
+        }
+        let word = &ty[i..j];
+        let is_name = j > i && (i == 0 || b[i - 1] != b'.');
+        let value = names.iter().rfind(|(n, _)| is_name && n == word);
+        if let Some((_, value)) = value {
+            out.push_str(value);
+            let rest = ty[j..].trim_start_matches(is_trimmed);
+            if rest.starts_with('?') {
+                j = ty.len() - rest.len() + 1;
+                if !value.ends_with('?') && value != "dynamic" {
+                    out.push('?');
+                }
+            }
+        } else {
+            out.push_str(word);
+        }
+        i = j;
+        while i < b.len() && !is_word(b[i]) {
+            i += 1;
+        }
+        out.push_str(&ty[j..i]);
+    }
+    out
+}
+
 /// The type arguments that instantiate the type parameters to their bounds.
 pub fn instantiate_to_bounds(text: Option<&str>) -> Option<String> {
+    instantiate(text, None)
+}
+
+/// [`instantiate_to_bounds`] with `Never`, the only type that respects every
+/// bound, for the parameters of a bound cycle. `None` without a cycle.
+pub fn regular_bounded_arguments(text: Option<&str>) -> Option<String> {
+    let cyclic = instantiate(text, Some("Never"))?;
+    (Some(&cyclic) != instantiate_to_bounds(text).as_ref()).then_some(cyclic)
+}
+
+/// `cyclic` is the argument of the parameters of a bound cycle; by default their
+/// bound, with `dynamic` for the parameters that it names.
+fn instantiate(text: Option<&str>, cyclic: Option<&str>) -> Option<String> {
     let params = parse_type_parameters(text)?;
     let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
     let mut values: Vec<String> = params
@@ -196,7 +244,10 @@ pub fn instantiate_to_bounds(text: Option<&str>) -> Option<String> {
     }
     for n in 0..names.len() {
         if !resolved[n] {
-            values[n] = substitute(&values, &resolved, &values[n]);
+            values[n] = match cyclic {
+                Some(cyclic) => cyclic.to_string(),
+                None => substitute(&values, &resolved, &values[n]),
+            };
         }
     }
     Some(format!("<{}>", values.join(", ")))

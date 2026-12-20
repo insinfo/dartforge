@@ -8,6 +8,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::paths;
 use crate::scanner::{ClassInfo, Directive, DirectiveKind, LibraryInfo, scan_dart_library};
 
+/// The library that generated code imports, whose extensions it sees.
+pub(crate) const RUNTIME: &str = "package:ngx_next/runtime.dart";
+
 /// A name that cannot be resolved without ambiguity, or a missing input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramError(pub String);
@@ -228,12 +231,19 @@ impl PackageResolver {
         };
         let (package, path) = rest.split_once('/').unwrap_or((rest, ""));
         let root = &self.roots.iter().find(|(n, _)| n == package)?.1;
-        Some(resolve_uri(root, path))
+        // The path is not a reference: it may have a colon.
+        Some(resolve_uri(root, &format!("./{path}")))
     }
 
-    /// The path of the file that a `package:` URI names.
-    pub(crate) fn file_path(&self, uri: &str) -> Option<String> {
-        paths::file_path(&self.resolve(uri)?)
+    /// The path of the resource `url` (`templateUrl`, `styleUrls`) of a class
+    /// written in `unit`. `None` when it names no file.
+    pub(crate) fn resource_path(&self, unit: &Library, url: &str) -> Option<String> {
+        let uri = resolve_reference(&paths::file_uri(Path::new(&unit.path)), url)?;
+        match scheme(url) {
+            None => paths::file_path(&uri),
+            Some("package") => paths::file_path(&self.resolve(&uri)?),
+            Some(_) => None,
+        }
     }
 
     /// The path of a file relative to the root of the package that holds it.
@@ -302,6 +312,45 @@ pub(crate) fn scheme(uri: &str) -> Option<&str> {
     .then_some(s)
 }
 
+/// The unescaped URI that `uri`, written in the source of `base`, names. `None`
+/// when no file can have it: it is not valid, or it has another scheme, a host, a
+/// query, a fragment or an escaped separator.
+pub(crate) fn resolve_reference(base: &str, uri: &str) -> Option<String> {
+    if uri.contains(['?', '#']) || uri.starts_with("//") {
+        return None;
+    }
+    let uri = unescaped(uri)?;
+    match scheme(&uri) {
+        None | Some("package" | "dart") => Some(resolve_uri(base, &uri)),
+        Some("file") if uri.starts_with("file:///") => Some(paths::normal_uri(uri)),
+        Some(_) => None,
+    }
+}
+
+/// `uri` without its escapes. `None` for one that is not valid, or that hides a
+/// separator.
+fn unescaped(uri: &str) -> Option<String> {
+    if !uri.contains('%') {
+        return Some(uri.to_string());
+    }
+    let mut out = Vec::with_capacity(uri.len());
+    let mut parts = uri.split('%');
+    out.extend_from_slice(parts.next()?.as_bytes());
+    for part in parts {
+        let digits = part.get(..2)?;
+        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = u8::from_str_radix(digits, 16).ok()?;
+        if byte == b'/' || cfg!(windows) && byte == b'\\' {
+            return None;
+        }
+        out.push(byte);
+        out.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Resolves the reference `uri` against `base`.
 pub(crate) fn resolve_uri(base: &str, uri: &str) -> String {
     if scheme(uri).is_some() {
@@ -346,6 +395,24 @@ pub(crate) fn resolve_uri(base: &str, uri: &str) -> String {
         path.push('/');
     }
     format!("{root}{}{path}", if absolute { "/" } else { "" })
+}
+
+/// Whether `node` is `lib` or the library it is a part of: such a file cannot be
+/// a part of `lib` (Dart reports it).
+fn is_owner(node: &Arc<Library>, lib: &Arc<Library>) -> bool {
+    let mut seen: Vec<Arc<Library>> = Vec::new();
+    let mut next = Some(Arc::clone(lib));
+    while let Some(lib) = next {
+        if Arc::ptr_eq(node, &lib) {
+            return true;
+        }
+        if seen.iter().any(|s| Arc::ptr_eq(s, &lib)) {
+            return false;
+        }
+        next = lib.owner.get().and_then(Weak::upgrade);
+        seen.push(lib);
+    }
+    false
 }
 
 /// The text of a Dart file. Dart drops a byte order mark when it decodes one.
@@ -426,7 +493,9 @@ impl Program {
                 .directives
                 .iter()
                 .filter(|d| kinds.contains(&d.kind))
-                .map(|d| packages.canonicalize(&resolve_uri(&lib.uri, &d.uri)))
+                .flat_map(|d| std::iter::once(&d.uri).chain(&d.configurations))
+                .filter_map(|uri| resolve_reference(&lib.uri, uri))
+                .map(|uri| packages.canonicalize(&uri))
                 .collect()
         };
         let dependency = [
@@ -443,6 +512,14 @@ impl Program {
             for t in targets(lib, &[DirectiveKind::Part]) {
                 owners.entry(t).or_default().push(lib.uri.clone());
             }
+        }
+        // Generated code imports the runtime, whose extensions it sees.
+        if libraries.contains_key(RUNTIME) {
+            let all = libraries.values().flatten().map(|lib| lib.uri.clone());
+            dependents
+                .entry(RUNTIME.to_string())
+                .or_default()
+                .extend(all);
         }
         // A missing generated library stands for its source.
         for (missing, _) in libraries.iter().filter(|(_, lib)| lib.is_none()) {
@@ -573,7 +650,7 @@ impl Program {
 
     /// Loads the target of a directive of `from`.
     pub fn load_directive(&self, from: &Library, d: &Directive) -> Option<Arc<Library>> {
-        self.load(&resolve_uri(&from.uri, &d.uri))
+        self.load(&resolve_reference(&from.uri, &d.uri)?)
     }
 
     /// The parts of `lib`, in directive order.
@@ -584,10 +661,77 @@ impl Program {
             .filter(|d| d.kind == DirectiveKind::Part)
             .filter_map(|d| {
                 let part = self.load_directive(lib, d)?;
+                if is_owner(&part, lib) {
+                    return None;
+                }
                 let _ = part.owner.set(Arc::downgrade(lib));
                 Some(part)
             })
             .collect()
+    }
+
+    /// The names that the import `d` gives and the declarations of `lib` shadow.
+    ///
+    /// The generated library imports `lib` along with the imports of `lib`:
+    /// there, both would be imported, and the name ambiguous.
+    pub(crate) fn imported_names_shadowed(&self, lib: &Arc<Library>, d: &Directive) -> Vec<String> {
+        if d.prefix.is_some() {
+            return Vec::new();
+        }
+        let Some(target) = self.load_directive(lib, d) else {
+            return Vec::new();
+        };
+        let imported = self.export_namespace(&target, &mut FxHashSet::default());
+        let mut names: Vec<String> = self
+            .declarations(lib)
+            .iter()
+            .filter(|(name, e)| {
+                imported
+                    .get(*name)
+                    .is_some_and(|other| !other.library.ptr_eq(&e.library))
+                    && d.allows(name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    /// The names that `lib` exports from other libraries and that mean something
+    /// else in it, where they are imported (see
+    /// [`Self::imported_names_shadowed`]).
+    pub(crate) fn reexports_hidden_by_imports(&self, lib: &Arc<Library>) -> Vec<String> {
+        let directives = &lib.info.directives;
+        if !directives.iter().any(|d| d.kind == DirectiveKind::Export) {
+            return Vec::new();
+        }
+        let exported = self.export_namespace(lib, &mut FxHashSet::default());
+        let local = self.declarations(lib);
+        let mut names: Vec<String> = Vec::new();
+        for d in directives {
+            if d.kind != DirectiveKind::Import || d.prefix.is_some() {
+                continue;
+            }
+            let Some(target) = self.load_directive(lib, d) else {
+                continue;
+            };
+            let imported = self.export_namespace(&target, &mut FxHashSet::default());
+            names.extend(
+                exported
+                    .iter()
+                    .filter(|(name, e)| {
+                        imported
+                            .get(*name)
+                            .is_some_and(|other| !other.library.ptr_eq(&e.library))
+                            && !local.contains_key(*name)
+                            && d.allows(name)
+                    })
+                    .map(|(name, _)| name.clone()),
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
     }
 
     fn declarations(&self, lib: &Arc<Library>) -> Namespace {
@@ -769,7 +913,32 @@ pub fn discover_sources(root: &Path) -> std::io::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_uri;
+    use super::{resolve_reference, resolve_uri};
+
+    #[test]
+    fn a_uri_that_names_no_file_is_not_resolved() {
+        let base = "file:///x/a.dart";
+        for uri in [
+            "http://[",
+            "%zz",
+            "a.html?x",
+            "a#b.html",
+            "http://x/a.html",
+            "file://host/a.html",
+            "//host/a.html",
+            "a%2Fb.html",
+        ] {
+            assert_eq!(resolve_reference(base, uri), None, "{uri}");
+        }
+        for (uri, resolved) in [
+            ("a%20b.html", "file:///x/a b.html"),
+            ("package:p/a.dart", "package:p/a.dart"),
+            ("dart:core", "dart:core"),
+            ("file:///y/a.dart", "file:///y/a.dart"),
+        ] {
+            assert_eq!(resolve_reference(base, uri).as_deref(), Some(resolved));
+        }
+    }
 
     #[test]
     fn resolves_relative_references() {

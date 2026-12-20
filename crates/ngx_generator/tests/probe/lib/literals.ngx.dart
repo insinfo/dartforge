@@ -28,33 +28,37 @@ final class _LiteralsView extends ngx.ComponentView<Literals> {
   final _pf19 = ngx.PureSlot();
   Object? _b20 = ngx.unset;
   late final Object _e23;
-  Object? _b24 = ngx.unset;
-  Object? _b26 = ngx.unset;
-  late final Object _e29;
-  Object? _b30 = ngx.unset;
-  Object? _b32 = ngx.unset;
-  final _pf34 = ngx.PureSlot();
-  late var v$z = ngx.pureFunction0(_pf34, () => [1]);
+  final _pf24 = ngx.PureSlot();
+  Object? _b25 = ngx.unset;
+  final _pf27 = ngx.PureSlot();
+  Object? _b28 = ngx.unset;
+  late final Object _e31;
+  final _pf32 = ngx.PureSlot();
+  Object? _b33 = ngx.unset;
   final _pf35 = ngx.PureSlot();
-  late var v$y = ngx.pureFunction1(_pf35, ctx.n, (a0) => {'a': a0, 'b': [1, 2]});
-  late final Object _t36;
-  Object? _b37 = ngx.unset;
-  late final ngx.ConditionalContainer _c40;
-  final _pf43 = ngx.PureSlot();
-  final _pf46 = ngx.PureSlot();
-  late final _forcast45 = ngx.caster(() => ngx.pureFunction0(_pf46, () => [1, 2]));
-  late final ngx.RepeaterContainer<Object?> _c47;
-  late final Object _t49;
-  Object? _b50 = ngx.unset;
-  late final ngx.ConditionalContainer _c54;
+  Object? _b36 = ngx.unset;
+  final _pf38 = ngx.PureSlot();
+  late var v$z = ngx.pureFunction0(_pf38, () => [1]);
+  final _pf39 = ngx.PureSlot();
+  late var v$y = ngx.pureFunction1(_pf39, ctx.n, (a0) => {'a': a0, 'b': [1, 2]});
+  late final Object _t40;
+  Object? _b41 = ngx.unset;
+  late final ngx.ConditionalContainer _c44;
+  final _pf47 = ngx.PureSlot();
+  final _pf50 = ngx.PureSlot();
+  late final _forcast49 = ngx.caster(() => ngx.pureFunction0(_pf50, () => [1, 2]));
+  late final ngx.RepeaterContainer<Object?> _c51;
+  late final Object _t53;
+  Object? _b54 = ngx.unset;
+  late final ngx.ConditionalContainer _c58;
   @pragma('dart2js:as:trust')
-  static ngx.ForView<ngx.View, Object?> _for48(ngx.View host, Object? item, int i, int n) => _LiteralsFor1(host as _LiteralsView, item, i, n);
+  static ngx.ForView<ngx.View, Object?> _for52(ngx.View host, Object? item, int i, int n) => _LiteralsFor1(host as _LiteralsView, item, i, n);
   @pragma('dart2js:as:trust')
-  static ngx.View _if41(ngx.View host, int branch) {
+  static ngx.View _if45(ngx.View host, int branch) {
     return _LiteralsIf0(host as _LiteralsView);
   }
   @pragma('dart2js:as:trust')
-  static ngx.View _if55(ngx.View host, int branch) {
+  static ngx.View _if59(ngx.View host, int branch) {
     return _LiteralsIf2(host as _LiteralsView);
   }
 
@@ -69,18 +73,18 @@ final class _LiteralsView extends ngx.ComponentView<Literals> {
     _e12 = e11;
     final e22 = appendElement(nr, host, 'p');
     _e23 = e22;
-    final e28 = appendElement(nr, host, 'p');
-    _e29 = e28;
-    _t36 = appendText(nr, host, '');
-    final a39 = appendAnchor(nr, host);
-    addContainer(_c40 = ngx.ConditionalContainer(this, a39, _if41));
-    final a44 = appendAnchor(nr, host);
-    addContainer(_c47 = ngx.RepeaterContainer<Object?>(this, a44, ngx.trackByItem, _for48));
-    _t49 = appendText(nr, host, '');
-    final e52 = appendElement(nr, host, 'button');
-    listen(e52, 'click', ($event) { ctx.g([1]); ctx.g({'a': ctx.n}); });
-    final a53 = appendAnchor(nr, host);
-    addContainer(_c54 = ngx.ConditionalContainer(this, a53, _if55));
+    final e30 = appendElement(nr, host, 'p');
+    _e31 = e30;
+    _t40 = appendText(nr, host, '');
+    final a43 = appendAnchor(nr, host);
+    addContainer(_c44 = ngx.ConditionalContainer(this, a43, _if45));
+    final a48 = appendAnchor(nr, host);
+    addContainer(_c51 = ngx.RepeaterContainer<Object?>(this, a48, ngx.trackByItem, _for52));
+    _t53 = appendText(nr, host, '');
+    final e56 = appendElement(nr, host, 'button');
+    listen(e56, 'click', ($event) { ctx.g([1]); ctx.g({'a': ctx.n}); });
+    final a57 = appendAnchor(nr, host);
+    addContainer(_c58 = ngx.ConditionalContainer(this, a57, _if59));
   }
 
   @override
@@ -117,55 +121,55 @@ final class _LiteralsView extends ngx.ComponentView<Literals> {
       r.setProperty(_e12, 'lang', v21);
       _b20 = v21;
     }
-    final v25 = [...ctx.xs];
-    if (ngx.bindingUpdated(_b24, v25, 'title')) {
-      r.setProperty(_e23, 'title', v25);
-      _b24 = v25;
+    final v26 = ngx.pureFunction1(_pf24, ctx.xs, (a0) => [...a0]);
+    if (ngx.bindingUpdated(_b25, v26, 'title')) {
+      r.setProperty(_e23, 'title', v26);
+      _b25 = v26;
     }
-    final v27 = [...ctx.xs, 1];
-    if (ngx.bindingUpdated(_b26, v27, 'lang')) {
-      r.setProperty(_e23, 'lang', v27);
-      _b26 = v27;
+    final v29 = ngx.pureFunction1(_pf27, ctx.xs, (a0) => [...a0, 1]);
+    if (ngx.bindingUpdated(_b28, v29, 'lang')) {
+      r.setProperty(_e23, 'lang', v29);
+      _b28 = v29;
     }
-    final v31 = ctx.g((q) => [1]);
-    if (ngx.bindingUpdated(_b30, v31, 'id')) {
-      r.setProperty(_e29, 'id', v31);
-      _b30 = v31;
+    final v34 = ctx.g(ngx.pureFunction0(_pf32, () => (q) => [1]));
+    if (ngx.bindingUpdated(_b33, v34, 'id')) {
+      r.setProperty(_e31, 'id', v34);
+      _b33 = v34;
     }
-    final v33 = ctx.g((q) => [1, ctx.n, {'a': [2]}]);
-    if (ngx.bindingUpdated(_b32, v33, 'title')) {
-      r.setProperty(_e29, 'title', v33);
-      _b32 = v33;
+    final v37 = ctx.g(ngx.pureFunction0(_pf35, () => (q) => [1, ctx.n, {'a': [2]}]));
+    if (ngx.bindingUpdated(_b36, v37, 'title')) {
+      r.setProperty(_e31, 'title', v37);
+      _b36 = v37;
     }
-    v$z = ngx.pureFunction0(_pf34, () => [1]);
-    v$y = ngx.pureFunction1(_pf35, ctx.n, (a0) => {'a': a0, 'b': [1, 2]});
-    final v38 = ' ${ngx.str(v$z)}${ngx.str(v$y)} ';
-    if (ngx.bindingUpdated(_b37, v38)) {
-      r.setValue(_t36, v38);
-      _b37 = v38;
+    v$z = ngx.pureFunction0(_pf38, () => [1]);
+    v$y = ngx.pureFunction1(_pf39, ctx.n, (a0) => {'a': a0, 'b': [1, 2]});
+    final v42 = ' ${ngx.str(v$z)}${ngx.str(v$y)} ';
+    if (ngx.bindingUpdated(_b41, v42)) {
+      r.setValue(_t40, v42);
+      _b41 = v42;
     }
-    final int b42;
-    if (ngx.truthy(ngx.pureFunction0(_pf43, () => [1]))) {
-      b42 = 0;
+    final int b46;
+    if (ngx.truthy(ngx.pureFunction0(_pf47, () => [1]))) {
+      b46 = 0;
     }
     else {
-      b42 = -1;
+      b46 = -1;
     }
-    _c40.branch(b42);
-    _c47.update(ngx.pureFunction0(_pf46, () => [1, 2]));
-    final v51 = ' ${ngx.str(ctx.d?.b)} ';
-    if (ngx.bindingUpdated(_b50, v51)) {
-      r.setValue(_t49, v51);
-      _b50 = v51;
+    _c44.branch(b46);
+    _c51.update(ngx.pureFunction0(_pf50, () => [1, 2]));
+    final v55 = ' ${ngx.str(ctx.d?.b)} ';
+    if (ngx.bindingUpdated(_b54, v55)) {
+      r.setValue(_t53, v55);
+      _b54 = v55;
     }
-    final int b56;
+    final int b60;
     if (ngx.truthy(ctx.n)) {
-      b56 = 0;
+      b60 = 0;
     }
     else {
-      b56 = -1;
+      b60 = -1;
     }
-    _c54.branch(b56);
+    _c58.branch(b60);
   }
 }
 
@@ -186,10 +190,10 @@ final class _LiteralsFor1 extends ngx.ForView<_LiteralsView, Object?> {
   _LiteralsFor1(super.declaration, super.$implicit, super.index, super.count);
 
   Literals get ctx => declaration.ctx;
-  late var v$x = declaration._forcast45($implicit);
+  late var v$x = declaration._forcast49($implicit);
   @override
   void implicitChanged() {
-    v$x = declaration._forcast45($implicit);
+    v$x = declaration._forcast49($implicit);
   }
 
   @override

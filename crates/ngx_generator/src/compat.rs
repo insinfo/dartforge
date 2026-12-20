@@ -103,7 +103,7 @@ impl<'a> ProviderScanner<'a> {
     /// Scans a providers expression of `lib`.
     pub fn scan(&mut self, lib: &Arc<Library>, e: &ConstExpr) {
         match &e.kind {
-            ExprKind::List(l) => l.iter().for_each(|x| self.scan(lib, x)),
+            ExprKind::List(l, _) => l.iter().for_each(|x| self.scan(lib, x)),
             ExprKind::Spread(x) => self.scan(lib, x),
             ExprKind::Identifier { prefix, name } => self.reference(lib, name, prefix.as_deref()),
             ExprKind::PropertyAccess { target, name } => {

@@ -81,7 +81,7 @@ final class _SubView extends ngx.ComponentView<Sub> {
   }
 }
 
-Sub _Sub$factory() => (() => Sub(ngx.inject(_ngxs0.Service), ngx.inject(_ngxs0.Service), ngx.inject(List)))();
+Sub _Sub$factory() => (() => Sub(ngx.inject(_ngxs0.Service), ngx.inject(_ngxs0.Service, optional: true), ngx.inject(List, optional: true)))();
 const SubNgDef = ngx.ComponentDef<Sub>(
   type: Sub,
   selector: 'sub-cmp',

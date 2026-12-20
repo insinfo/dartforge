@@ -146,22 +146,22 @@ final class _ChildrenProbeView extends ngx.ComponentView<ChildrenProbe> {
   late final ngx.ComponentRef<ChildOne> _cmp3;
   late final ChildOne _r0;
   Object? _b4 = ngx.unset;
-  late final ngx.ComponentRef<ChildOne> _cmp9;
+  late final ngx.ComponentRef<ChildOne> _cmp8;
   late final ChildOne _r1;
-  Object? _b10 = ngx.unset;
-  Object? _b12 = ngx.unset;
-  late final ngx.ComponentRef<ChildTwo> _cmp15;
-  Object? _b16 = ngx.unset;
-  Object? _b18 = ngx.unset;
-  Object? _b20 = ngx.unset;
-  late final ngx.ComponentRef<ChildTwo> _cmp23;
-  Object? _b24 = ngx.unset;
-  Object? _b26 = ngx.unset;
-  late final ngx.ComponentRef<ChildTwo> _cmp29;
-  Object? _b30 = ngx.unset;
-  Object? _b32 = ngx.unset;
-  late final Object _t34;
-  Object? _b35 = ngx.unset;
+  Object? _b9 = ngx.unset;
+  Object? _b11 = ngx.unset;
+  late final ngx.ComponentRef<ChildTwo> _cmp14;
+  Object? _b15 = ngx.unset;
+  Object? _b17 = ngx.unset;
+  Object? _b19 = ngx.unset;
+  late final ngx.ComponentRef<ChildTwo> _cmp22;
+  Object? _b23 = ngx.unset;
+  Object? _b25 = ngx.unset;
+  late final ngx.ComponentRef<ChildTwo> _cmp28;
+  Object? _b29 = ngx.unset;
+  Object? _b31 = ngx.unset;
+  late final Object _t33;
+  Object? _b34 = ngx.unset;
 
   @override
   void createView() {
@@ -178,30 +178,29 @@ final class _ChildrenProbeView extends ngx.ComponentView<ChildrenProbe> {
     _cmp3.recordChange('on', null, '');
     final sub6 = _cmp3.instance.changed.listen(outputListener(e2, 'changed', ($event) { ctx.text = $event; }));
     addCleanup(() { sub6.cancel(); });
-    final sub7 = _cmp3.instance.stream.listen(outputListener(e2, 'renamed', ($event) { ctx.n = $event; }));
-    addCleanup(() { sub7.cancel(); });
+    _cmp3.instance.stream.ngxOutput.listen(this, e2, 'renamed', ($event) { ctx.n = $event; });
     _cmp3.renderView();
-    final e8 = appendElementWithAttributes(nr, host, 'child-one', const ['id', 'second']);
-    _cmp9 = createChildComponent(ChildOneNgDef, e8, injector, attributes: const {'id': 'second'});
-    _r1 = _cmp9.instance;
-    if (ngx.ngDevModeEnabled) ngx.debugRecordReferences(this, e8, () => {'b': _r1});
-    _cmp9.renderView();
-    final e14 = appendElement(nr, host, 'child-two');
-    _cmp15 = createChildComponent(ChildTwoNgDef, e14, injector);
-    listenOutput(_cmp15.instance.value, e14, 'valueChange', ($event) { ctx.text = ngx.typedValue($event); });
-    listenOutput(_cmp15.instance.done, e14, 'done', ($event) { ctx.finish(); });
-    _cmp15.renderView();
-    final e22 = appendElement(nr, host, 'child-two');
-    _cmp23 = createChildComponent(ChildTwoNgDef, e22, injector);
-    listenOutput(_cmp23.instance.value, e22, 'valueChange', ($event) { ctx.state.set(ngx.typedValue($event)); });
-    listenOutput(_cmp23.instance.value, e22, 'valueChange', ($event) { ctx.finish(); });
-    _cmp23.renderView();
-    final e28 = appendElementWithAttributes(nr, host, 'child-two', const ['width', '4']);
-    _cmp29 = createChildComponent(ChildTwoNgDef, e28, injector, attributes: const {'width': '4'});
-    _cmp29.instance.size.applyValue('4');
-    listenOutput(_cmp29.instance.value, e28, 'valueChange', ($event) { if (!ngx.twoWaySet(ctx.bag.item, $event)) { ctx.bag.item = ngx.typedValue($event); } });
-    _cmp29.renderView();
-    _t34 = appendText(nr, host, '');
+    final e7 = appendElementWithAttributes(nr, host, 'child-one', const ['id', 'second']);
+    _cmp8 = createChildComponent(ChildOneNgDef, e7, injector, attributes: const {'id': 'second'});
+    _r1 = _cmp8.instance;
+    if (ngx.ngDevModeEnabled) ngx.debugRecordReferences(this, e7, () => {'b': _r1});
+    _cmp8.renderView();
+    final e13 = appendElement(nr, host, 'child-two');
+    _cmp14 = createChildComponent(ChildTwoNgDef, e13, injector);
+    listenOutput(_cmp14.instance.value, e13, 'valueChange', ($event) { ctx.text = ngx.typedValue($event); });
+    listenOutput(_cmp14.instance.done, e13, 'done', ($event) { ctx.finish(); });
+    _cmp14.renderView();
+    final e21 = appendElement(nr, host, 'child-two');
+    _cmp22 = createChildComponent(ChildTwoNgDef, e21, injector);
+    listenOutput(_cmp22.instance.value, e21, 'valueChange', ($event) { ctx.state.set(ngx.typedValue($event)); });
+    listenOutput(_cmp22.instance.value, e21, 'valueChange', ($event) { ctx.finish(); });
+    _cmp22.renderView();
+    final e27 = appendElementWithAttributes(nr, host, 'child-two', const ['width', '4']);
+    _cmp28 = createChildComponent(ChildTwoNgDef, e27, injector, attributes: const {'width': '4'});
+    _cmp28.instance.size.applyValue('4');
+    listenOutput(_cmp28.instance.value, e27, 'valueChange', ($event) { if (!ngx.twoWaySet(ctx.bag.item, $event)) { ctx.bag.item = ngx.typedValue($event); } });
+    _cmp28.renderView();
+    _t33 = appendText(nr, host, '');
   }
 
   @override
@@ -221,77 +220,77 @@ final class _ChildrenProbeView extends ngx.ComponentView<ChildrenProbe> {
       _b4 = v5;
     }
     _cmp3.ngDoCheckHooks();
-    final v11 = ctx.text;
-    if (ngx.bindingUpdated(_b10, v11, 'label')) {
-      final cv11 = ngx.setActiveConsumer(null);
+    final v10 = ctx.text;
+    if (ngx.bindingUpdated(_b9, v10, 'label')) {
+      final cv10 = ngx.setActiveConsumer(null);
       try {
-        _cmp9.recordChange('label', _b10, v11);
-        _cmp9.instance.label = v11;
-        _cmp9.markInputChanged();
+        _cmp8.recordChange('label', _b9, v10);
+        _cmp8.instance.label = v10;
+        _cmp8.markInputChanged();
       } finally {
-        ngx.setActiveConsumer(cv11);
+        ngx.setActiveConsumer(cv10);
       }
-      _b10 = v11;
+      _b9 = v10;
     }
-    final v13 = (ctx.n > 1);
-    if (ngx.bindingUpdated(_b12, v13, 'on')) {
-      final cv13 = ngx.setActiveConsumer(null);
+    final v12 = (ctx.n > 1);
+    if (ngx.bindingUpdated(_b11, v12, 'on')) {
+      final cv12 = ngx.setActiveConsumer(null);
       try {
-        _cmp9.recordChange('on', _b12, v13);
-        _cmp9.instance.on = v13;
-        _cmp9.markInputChanged();
+        _cmp8.recordChange('on', _b11, v12);
+        _cmp8.instance.on = v12;
+        _cmp8.markInputChanged();
       } finally {
-        ngx.setActiveConsumer(cv13);
+        ngx.setActiveConsumer(cv12);
       }
-      _b12 = v13;
+      _b11 = v12;
     }
-    _cmp9.ngDoCheckHooks();
-    final v17 = ctx.text;
-    if (ngx.bindingUpdated(_b16, v17, 'value')) {
-      _cmp15.instance.value.applyValueUntracked(v17);
-      _cmp15.markInputChanged();
-      _b16 = v17;
+    _cmp8.ngDoCheckHooks();
+    final v16 = ctx.text;
+    if (ngx.bindingUpdated(_b15, v16, 'value')) {
+      _cmp14.instance.value.applyValueUntracked(v16);
+      _cmp14.markInputChanged();
+      _b15 = v16;
     }
-    final v19 = ctx.n;
-    if (ngx.bindingUpdated(_b18, v19, 'width')) {
-      _cmp15.instance.size.applyValueUntracked(v19);
-      _cmp15.markInputChanged();
-      _b18 = v19;
+    final v18 = ctx.n;
+    if (ngx.bindingUpdated(_b17, v18, 'width')) {
+      _cmp14.instance.size.applyValueUntracked(v18);
+      _cmp14.markInputChanged();
+      _b17 = v18;
     }
-    final v21 = 3;
-    if (ngx.bindingUpdated(_b20, v21, 'need')) {
-      _cmp15.instance.need.applyValueUntracked(v21);
-      _cmp15.markInputChanged();
-      _b20 = v21;
+    final v20 = 3;
+    if (ngx.bindingUpdated(_b19, v20, 'need')) {
+      _cmp14.instance.need.applyValueUntracked(v20);
+      _cmp14.markInputChanged();
+      _b19 = v20;
     }
-    final v25 = ctx.state();
-    if (ngx.bindingUpdated(_b24, v25, 'value')) {
-      _cmp23.instance.value.applyValueUntracked(v25);
-      _cmp23.markInputChanged();
-      _b24 = v25;
+    final v24 = ctx.state();
+    if (ngx.bindingUpdated(_b23, v24, 'value')) {
+      _cmp22.instance.value.applyValueUntracked(v24);
+      _cmp22.markInputChanged();
+      _b23 = v24;
     }
-    final v27 = ctx.n;
-    if (ngx.bindingUpdated(_b26, v27, 'need')) {
-      _cmp23.instance.need.applyValueUntracked(v27);
-      _cmp23.markInputChanged();
-      _b26 = v27;
+    final v26 = ctx.n;
+    if (ngx.bindingUpdated(_b25, v26, 'need')) {
+      _cmp22.instance.need.applyValueUntracked(v26);
+      _cmp22.markInputChanged();
+      _b25 = v26;
     }
-    final v31 = ngx.twoWayValue(ctx.bag.item);
-    if (ngx.bindingUpdated(_b30, v31, 'value')) {
-      _cmp29.instance.value.applyValueUntracked(ngx.typedValue(v31));
-      _cmp29.markInputChanged();
-      _b30 = v31;
+    final v30 = ngx.twoWayValue(ctx.bag.item);
+    if (ngx.bindingUpdated(_b29, v30, 'value')) {
+      _cmp28.instance.value.applyValueUntracked(ngx.typedValue(v30));
+      _cmp28.markInputChanged();
+      _b29 = v30;
     }
-    final v33 = ctx.state().length;
-    if (ngx.bindingUpdated(_b32, v33, 'need')) {
-      _cmp29.instance.need.applyValueUntracked(v33);
-      _cmp29.markInputChanged();
-      _b32 = v33;
+    final v32 = ctx.state().length;
+    if (ngx.bindingUpdated(_b31, v32, 'need')) {
+      _cmp28.instance.need.applyValueUntracked(v32);
+      _cmp28.markInputChanged();
+      _b31 = v32;
     }
-    final v36 = '\n${ngx.str(_r0.label)} ${ngx.str(_r1.label)}\n';
-    if (ngx.bindingUpdated(_b35, v36)) {
-      r.setValue(_t34, v36);
-      _b35 = v36;
+    final v35 = '\n${ngx.str(_r0.label)} ${ngx.str(_r1.label)}\n';
+    if (ngx.bindingUpdated(_b34, v35)) {
+      r.setValue(_t33, v35);
+      _b34 = v35;
     }
   }
 }

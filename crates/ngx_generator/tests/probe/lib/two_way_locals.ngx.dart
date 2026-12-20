@@ -82,7 +82,7 @@ final class _TwoWayLocalsView extends ngx.ComponentView<TwoWayLocals> {
     final e16 = appendElement(nr, host, 'b');
     _i17 = ngx.NodeInjector(injector, e16, renderer: r, view: this);
     _d18 = _i17.createDirective(Two, TwoNgDef);
-    final sub21 = _d18.twoChange.listen(outputListener(e16, 'twoChange', ($event) { if (!ngx.twoWaySet(ctx.s, $event)) { ctx.s = ngx.typedValue($event); } }));
+    final sub21 = _d18.twoChange.listen(outputListener(e16, 'twoChange', ($event) { ctx.s.set(ngx.typedValue($event)); }));
     addCleanup(() { sub21.cancel(); });
     final e22 = appendElement(nr, host, 'b');
     _i23 = ngx.NodeInjector(injector, e22, renderer: r, view: this);

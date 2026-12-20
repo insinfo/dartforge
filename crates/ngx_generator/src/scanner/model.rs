@@ -40,6 +40,8 @@ pub struct Directive {
     pub deferred: bool,
     pub show: Vec<String>,
     pub hide: Vec<String>,
+    /// The URIs of the `if (...)` clauses.
+    pub configurations: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub offset: usize,
     pub end: usize,
@@ -74,6 +76,8 @@ pub struct ClassInfo {
     pub superclass: Option<String>,
     pub interfaces: Vec<String>,
     pub mixins: Vec<String>,
+    /// The types of the `on` clause.
+    pub on_types: Vec<String>,
     pub annotations: Vec<Annotation>,
     pub constructors: Vec<Constructor>,
     pub fields: Vec<Variable>,
@@ -129,8 +133,11 @@ pub struct Variable {
     pub is_static: bool,
     pub is_final: bool,
     pub is_const: bool,
+    pub is_late: bool,
     /// The initializer, when the scanner understands the whole expression.
     pub initializer: Option<ConstExpr>,
+    /// Where the text of the initializer is.
+    pub initializer_range: Option<(usize, usize)>,
     pub offset: usize,
     pub end: usize,
     pub name_offset: usize,
@@ -173,6 +180,8 @@ pub struct Constructor {
     pub is_external: bool,
     /// Whether another constructor creates the object.
     pub redirects: bool,
+    /// Where the initializer list, after the colon, is.
+    pub initializers: Option<(usize, usize)>,
     pub parameters: Vec<Parameter>,
     pub offset: usize,
     pub end: usize,
@@ -217,19 +226,30 @@ pub struct ConstExpr {
     pub end: usize,
 }
 
+/// A piece of a string literal with interpolations: text, or the source of an
+/// expression.
+#[derive(Clone, Debug)]
+pub struct StringPart {
+    pub value: String,
+    pub is_expression: bool,
+}
+
 /// The shape of a [`ConstExpr`].
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Str {
         value: String,
         interpolated: bool,
+        /// The pieces of an interpolated literal.
+        parts: Vec<StringPart>,
     },
     Int,
     Double,
     Bool(bool),
     Null,
     Spread(Box<ConstExpr>),
-    List(Vec<ConstExpr>),
+    /// The elements and the source of the type argument, with its brackets.
+    List(Vec<ConstExpr>, Option<String>),
     Set,
     Map(Vec<(ConstExpr, ConstExpr)>),
     Identifier {
@@ -273,6 +293,11 @@ impl Instantiation {
 }
 
 impl ClassInfo {
+    /// Whether the class adds to another declaration.
+    pub fn is_augment(&self) -> bool {
+        self.modifiers.iter().any(|m| m == "augment")
+    }
+
     /// Whether the class has the `abstract` modifier.
     pub fn is_abstract(&self) -> bool {
         self.modifiers.iter().any(|m| m == "abstract")
@@ -294,6 +319,7 @@ impl ConstExpr {
             ExprKind::Str {
                 value,
                 interpolated: false,
+                ..
             } => Some(value),
             _ => None,
         }
@@ -310,7 +336,7 @@ impl ConstExpr {
     /// The elements of a list literal.
     pub fn as_list(&self) -> Option<&[ConstExpr]> {
         match &self.kind {
-            ExprKind::List(l) => Some(l),
+            ExprKind::List(l, _) => Some(l),
             _ => None,
         }
     }

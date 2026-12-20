@@ -22,8 +22,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use defer_usage::DeferUsage;
 use locations::{Location, Locations};
 
-use crate::diagnostics::Problem;
-use crate::emit::{CompilationScope, Compiler, resource_path};
+use crate::diagnostics::{Problem, private_query_message};
+use crate::emit::{CompilationScope, Compiler};
 use crate::expr::Position;
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::program::PackageResolver;
@@ -137,13 +137,7 @@ impl TemplateCache {
             .as_ref()
             .filter(|c| c.template.is_none())
             .and_then(|c| c.template_url.as_ref())
-            .map(|url| {
-                if url.starts_with("package:") {
-                    packages.file_path(url)
-                } else {
-                    Some(resource_path(m.class.unit(), url))
-                }
-            });
+            .map(|url| packages.resource_path(m.class.unit(), url));
         if let Some(Some(path)) = &path {
             record_resource(path);
         }
@@ -283,13 +277,21 @@ pub(crate) fn compile_component(
     compiled
 }
 
-/// Writes the host bindings class of a directive and returns its name.
-pub fn compile_host_bindings(
+/// The host bindings class of a directive.
+pub(crate) struct HostBindings {
+    pub name: String,
+    /// Whether it names classes of `package:web`.
+    pub uses_web_types: bool,
+}
+
+/// Writes the host bindings class of a directive.
+pub(crate) fn compile_host_bindings(
+    c: &Compiler,
     m: &DirectiveMeta,
     out: &mut CodeWriter,
     problems: &mut Vec<Problem>,
-) -> Option<String> {
-    host::compile(m, out, problems)
+) -> Option<HostBindings> {
+    host::compile(c, m, out, problems)
 }
 
 /// Writes the content query functions of a directive and returns their prefix.
@@ -304,16 +306,9 @@ pub fn compile_content_queries(
     }
     let (name, ty) = (format!("_{}$contentQuery", m.name()), m.class.type_name());
     for q in queries.iter().filter(|q| q.property_name.starts_with('_')) {
-        let message = format!(
-            "Query '{}' of {} must be a public member",
-            q.property_name,
-            m.name()
-        );
-        problems.push(Problem::error(
-            m.class.unit(),
-            m.class.info().offset,
-            message,
-        ));
+        let message = private_query_message(&q.property_name, m.name());
+        let at = m.class.info().offset;
+        problems.push(Problem::coded(m.class.unit(), at, "NGX0003", message));
     }
     out.open(format!(
         "ngx.Query<Object?> {name}Create(int index, {ty} instance, \

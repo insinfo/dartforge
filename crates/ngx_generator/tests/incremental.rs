@@ -234,6 +234,55 @@ fn every_update_has_the_warnings_of_now() {
 }
 
 #[test]
+fn a_member_comes_and_goes_with_the_libraries_that_declare_it() {
+    let (_dir, root) = chain();
+    let lib = root.join("lib");
+    for (name, text) in [
+        ("model.dart", "class User { String name = ''; }\n"),
+        ("stub.dart", "void platform() {}\n"),
+        ("web.dart", "void platform() {}\n"),
+        (
+            "tools.dart",
+            "export 'stub.dart' if (dart.library.js_interop) 'web.dart';\n",
+        ),
+        (
+            "page.dart",
+            "import 'package:ngx_next/core.dart';\nimport 'model.dart';\nimport 'tools.dart';\n\
+             @Component(selector: 'x-page', template: '{{ user.nick }}')\n\
+             class Page { final User user = User(); }\n",
+        ),
+    ] {
+        fs::write(lib.join(name), text).unwrap();
+    }
+    let (mut g, first) = open(&root);
+    let missing = |update: &Update| {
+        let problems: Vec<_> = update.refused.iter().flat_map(|r| &r.problems).collect();
+        assert!(problems.iter().all(|p| p.code == Some("NGX2339")));
+        problems.len()
+    };
+    assert_eq!(missing(&first), 1);
+
+    let model = lib.join("model.dart");
+    let nick = "class User { String name = ''; String nick = ''; }\n";
+    fs::write(&model, nick).unwrap();
+    let update = g.update(std::slice::from_ref(&model)).unwrap();
+    assert_eq!(missing(&update), 0);
+    assert_eq!(changed(&update), ["page.ngx.dart"]);
+    fs::write(&model, "class User { String name = ''; }\n").unwrap();
+    assert_eq!(missing(&g.update(&[model]).unwrap()), 1);
+
+    // An extension of the library that another platform gets counts too.
+    let web = lib.join("web.dart");
+    let extension = "import 'model.dart';\nextension Nick on User { String get nick => name; }\n";
+    fs::write(&web, extension).unwrap();
+    assert_eq!(missing(&g.update(std::slice::from_ref(&web)).unwrap()), 0);
+    fs::write(&web, "").unwrap();
+    assert_eq!(missing(&g.update(&[web]).unwrap()), 1);
+    let (_, again) = open(&root);
+    assert_eq!(missing(&again), 1);
+}
+
+#[test]
 fn options_of_the_package_build_everything_again() {
     let (_dir, root) = chain();
     let (mut g, _) = open(&root);

@@ -8,6 +8,17 @@
  "lib/duplicate_exports.dart": [
   "lib/duplicate_exports.dart:27:34: warning NG8113: HostedKid is not used within the template of DuplicateExports"
  ],
+ "lib/not_classes.dart": [
+  "lib/not_classes.dart:3:1: warning NGX0006: @Component has no effect on the enum 'A'. Only classes can have it.",
+  "lib/not_classes.dart:6:1: warning NGX0006: @Directive has no effect on the mixin 'M'. Only classes can have it.",
+  "lib/not_classes.dart:9:1: warning NGX0006: @Injectable has no effect on the extension type 'T'. Only classes can have it.",
+  "lib/not_classes.dart:12:1: warning NGX0006: @Pipe has no effect on the extension 'E'. Only classes can have it.",
+  "lib/not_classes.dart:15:1: warning NGX0006: @Pipe has no effect on the extension. Only classes can have it.",
+  "lib/not_classes.dart:20:1: warning NGX0006: @Component has no effect on the mixin application 'C'. Declare it with a body: 'class C extends B with M {}'."
+ ],
+ "lib/not_classes_only.dart": [
+  "lib/not_classes_only.dart:3:1: warning NGX0006: @Component has no effect on the enum 'A'. Only classes can have it."
+ ],
  "lib/projection_negations.dart": [
   "lib/projection_negations.dart:33:50: warning NG8011: Node matches the \":not(span)\" slot of the \"NotSpan\" component, but will not be projected into the specific slot because the surrounding @if has more than one node at its root. To project the node in the right slot, you can:\n\n1. Wrap the content of the @if block in an <ng-container ngProjectAs=\":not(span)\"> to explicitly target the \":not(span)\" slot. Use this when all nodes in the block should be projected into the same slot.\n2. Split the content of the @if block across multiple @if blocks such that each one only has a single projectable node at its root. Use this when nodes in the block target different slots.\n3. Remove all content from the @if block, except for the node being projected.\n\nThis check can be disabled using the `extendedDiagnostics.checks.controlFlowPreventingContentProjection = \"suppress\"` option of ngx.json."
  ],

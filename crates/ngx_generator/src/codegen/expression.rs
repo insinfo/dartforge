@@ -1,7 +1,7 @@
 //! Translates template expressions to Dart.
 
 use super::writer::{dart_string, push_escaped};
-use crate::expr::{Ast, Literal, MapKey, is_assignment};
+use crate::expr::{Ast, Literal, MapKey, Name, is_assignment};
 
 /// What an expression can see and how it reaches it.
 pub(super) trait Scope {
@@ -28,6 +28,17 @@ pub(super) trait Scope {
     fn static_member(&self, _name: &str) -> Option<String> {
         None
     }
+    /// The code of `$event` when one of its members is read: an expression with
+    /// the type of `class`, a class of `package:web`.
+    fn web_event(&mut self, class: &str) -> String {
+        format!("($event.native as ngxw.{class})")
+    }
+    /// Reports the use of a private member: the generated code is in another
+    /// library than the class.
+    fn private_member(&mut self, name: &Name);
+    /// Reports `read`, the read or write of the member `name`, when its receiver
+    /// has no such member. `is_root` tells that the receiver is the instance.
+    fn check_member(&mut self, read: &Ast, name: &Name, is_root: bool);
     /// A literal that is built again only when `args` change.
     fn pure_function(&mut self, args: &[String], build: &dyn Fn(&[String]) -> String) -> String;
     /// The code of a constant literal in a binding. Those of AngularDart are
@@ -113,10 +124,60 @@ fn null() -> Code {
     Code::from("null".to_string())
 }
 
+/// What `$event` stands for in the DOM listeners of AngularDart classes.
+pub(super) const COMPAT_DOM_EVENT: &str = "ngx.typedValue($event.native)";
+
+/// The same when a member of it is read, without `package:web`.
+const DYNAMIC_DOM_EVENT: &str = "($event.native as dynamic)";
+
+/// The names that generated expressions read without a prefix: the parameter of
+/// an arrow function cannot have them.
+const GENERATED_NAMES: [&str; 14] = [
+    "ctx",
+    "instance",
+    "declaration",
+    "injector",
+    "context",
+    "ngx",
+    "ngxc",
+    "ngxw",
+    "index",
+    "count",
+    "first",
+    "last",
+    "even",
+    "odd",
+];
+
+/// The reserved words of Dart that are identifiers in templates.
+const RESERVED_WORDS: &str = " assert break case catch class const continue default do else enum \
+extends false final finally for if in is new null rethrow return super switch this throw true try \
+var void while with ";
+
+/// The Dart name of a parameter of an arrow function.
+fn parameter(name: &str) -> String {
+    if GENERATED_NAMES.contains(&name)
+        || RESERVED_WORDS.contains(&format!(" {name} "))
+        || name.starts_with('_')
+    {
+        format!("p${name}")
+    } else {
+        name.to_string()
+    }
+}
+
 /// Translates the expressions of one binding.
 pub(super) struct Translator<'s, S> {
     pub scope: &'s mut S,
     event_var: Option<&'static str>,
+    /// The class of `package:web` of `$event`, if its members are read as those
+    /// of one.
+    event_class: Option<&'static str>,
+    /// The map literal whose type the context gives.
+    typed_by_context: *const Ast,
+    /// The paths that the operators around the expression know not to be null,
+    /// as `user.name` in `user && user.name`.
+    non_null: Vec<String>,
     temporaries: usize,
     arrows: Vec<Vec<String>>,
     in_action: bool,
@@ -165,6 +226,9 @@ impl<'s, S: Scope> Translator<'s, S> {
         Translator {
             scope,
             event_var,
+            event_class: None,
+            typed_by_context: std::ptr::null(),
+            non_null: Vec::new(),
             temporaries: 0,
             arrows: Vec::new(),
             in_action: false,
@@ -179,12 +243,25 @@ impl<'s, S: Scope> Translator<'s, S> {
         self.v(a).code
     }
 
+    /// Reads the members of `$event` as those of `class`, of `package:web`.
+    pub fn with_event_class(mut self, class: Option<&'static str>) -> Self {
+        self.event_class = class;
+        self
+    }
+
+    /// The value of a map literal written to an input that declares its type.
+    pub fn map_value(&mut self, a: &Ast) -> String {
+        self.typed_by_context = a.unwrapped();
+        self.value(a)
+    }
+
     /// The expression as a Dart `bool`.
     pub fn condition(&mut self, a: &Ast) -> String {
         match a.unwrapped() {
             Ast::Binary { op, operands, .. } if op == "&&" || op == "||" => {
+                let paths = self.right_operand(op, &operands.0);
+                let right = self.non_null_in(paths, |t| t.condition(&operands.1));
                 let left = self.condition(&operands.0);
-                let right = self.condition(&operands.1);
                 format!("({left} {op} {right})")
             }
             Ast::Not(e) => format!("!{}", self.condition(e)),
@@ -219,6 +296,61 @@ impl<'s, S: Scope> Translator<'s, S> {
         out
     }
 
+    /// The paths that are not null where the right operand of `&&` or `||` is
+    /// evaluated.
+    fn right_operand(&mut self, op: &str, left: &Ast) -> Vec<String> {
+        if op == "&&" {
+            self.when_truthy(left)
+        } else {
+            self.when_falsy(left)
+        }
+    }
+
+    /// Runs `f` for an operand that is evaluated only where `paths` are not null.
+    fn non_null_in<T>(&mut self, paths: Vec<String>, f: impl FnOnce(&mut Self) -> T) -> T {
+        if paths.is_empty() {
+            return f(self);
+        }
+        let mut all = self.non_null.clone();
+        all.extend(paths);
+        let previous = std::mem::replace(&mut self.non_null, all);
+        let out = f(self);
+        self.non_null = previous;
+        out
+    }
+
+    fn check_public(&mut self, name: &Name) {
+        if name.starts_with('_') {
+            self.scope.private_member(name);
+        }
+    }
+
+    fn check_member(&mut self, read: &Ast, name: &Name, is_root: bool) {
+        // The parameters of an arrow function are not names of the scope.
+        if is_root || self.arrows.is_empty() {
+            self.scope.check_member(read, name, is_root);
+        }
+    }
+
+    /// The receiver of a member.
+    fn receiver(&mut self, a: &Ast, null_checked: bool) -> String {
+        if a.unwrapped().implicit_name() == Some("$event")
+            && !self.is_arrow_parameter("$event")
+            && let Some(event) = self.event_var
+        {
+            return match self.event_class {
+                Some(class) => self.scope.web_event(class),
+                None if event == COMPAT_DOM_EVENT => DYNAMIC_DOM_EVENT.to_string(),
+                None => event.to_string(),
+            };
+        }
+        if null_checked {
+            self.null_checked(a).code
+        } else {
+            self.v(a).code
+        }
+    }
+
     fn is_arrow_parameter(&self, name: &str) -> bool {
         self.arrows.iter().any(|s| s.iter().any(|n| n == name))
     }
@@ -230,7 +362,7 @@ impl<'s, S: Scope> Translator<'s, S> {
 
     fn local(&mut self, name: &str) -> Option<String> {
         if self.is_arrow_parameter(name) {
-            return Some(name.to_string());
+            return Some(parameter(name));
         }
         if name == "$event"
             && let Some(e) = self.event_var
@@ -254,13 +386,22 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     fn narrowed(&mut self, a: &Ast, code: Code) -> Code {
-        if !self.scope.narrows() || std::ptr::eq(a, self.skip_narrow) {
+        let narrows = self.scope.narrows();
+        if !narrows && self.non_null.is_empty() || std::ptr::eq(a, self.skip_narrow) {
             return code;
         }
         let Some(key) = self.path_key(a) else {
             return code;
         };
-        match self.scope.narrow(&key, &code.code) {
+        let guarded = if narrows {
+            self.scope.narrow(&key, &code.code)
+        } else {
+            None
+        };
+        let narrowed = guarded.or_else(|| {
+            (!code.is_bool && self.non_null.contains(&key)).then(|| format!("{}!", code.code))
+        });
+        match narrowed {
             Some(n) => Code {
                 code: n,
                 is_bool: code.is_bool,
@@ -469,8 +610,10 @@ impl<'s, S: Scope> Translator<'s, S> {
             }
             Ast::Conditional(c) => {
                 let condition = self.condition(&c.0);
-                let yes = self.v(&c.1).code;
-                let no = self.v(&c.2).code;
+                let paths = self.when_truthy(&c.0);
+                let yes = self.non_null_in(paths, |t| t.v(&c.1)).code;
+                let paths = self.when_falsy(&c.0);
+                let no = self.non_null_in(paths, |t| t.v(&c.2)).code;
                 Code::from(format!("({condition} ? {yes} : {no})"))
             }
             Ast::Interpolation {
@@ -479,7 +622,9 @@ impl<'s, S: Scope> Translator<'s, S> {
             } => Code::from(self.interpolation(strings, expressions)),
             Ast::PropertyRead(r, name) => self.property_read(a, r, name),
             Ast::SafePropertyRead(r, name) => {
-                let receiver = self.null_checked(r).code;
+                self.check_public(name);
+                self.check_member(a, name, false);
+                let receiver = self.receiver(r, true);
                 self.narrowed(a, Code::from(format!("{receiver}?.{name}")))
             }
             Ast::KeyedRead(p) => {
@@ -502,11 +647,23 @@ impl<'s, S: Scope> Translator<'s, S> {
                 Literal::Str(s) => Code::from(dart_string(s)),
             },
             Ast::Array(l) => {
-                if l.iter().any(|x| matches!(x, Ast::Spread(_))) {
-                    return Code::from(format!("[{}]", self.list(l).join(", ")));
+                let mut spreads = Vec::with_capacity(l.len());
+                let mut parts = Vec::with_capacity(l.len());
+                for x in l {
+                    let (spread, part) = match x {
+                        Ast::Spread(e) => ("...", &**e),
+                        x => ("", x),
+                    };
+                    spreads.push(spread);
+                    parts.push(part);
                 }
-                self.literal(a, &l.iter().collect::<Vec<_>>(), &|codes| {
-                    format!("[{}]", codes.join(", "))
+                self.literal(a, &parts, &|codes| {
+                    let elements: Vec<String> = spreads
+                        .iter()
+                        .zip(codes)
+                        .map(|(spread, code)| format!("{spread}{code}"))
+                        .collect();
+                    format!("[{}]", elements.join(", "))
                 })
             }
             Ast::Spread(e) => Code::from(format!("...{}", self.v(e).code)),
@@ -580,10 +737,22 @@ impl<'s, S: Scope> Translator<'s, S> {
                 }
             }
             Ast::Arrow { parameters, body } => {
+                // A binding keeps its function, which reads the members and the
+                // variables when it is called.
+                let is_kept = !self.in_action && self.arrows.is_empty();
                 self.arrows.push(parameters.clone());
+                // It runs later, when the paths may be null.
+                let non_null = std::mem::take(&mut self.non_null);
                 let body = self.v(body).code;
+                self.non_null = non_null;
                 self.arrows.pop();
-                Code::from(format!("({}) => {body}", parameters.join(", ")))
+                let names: Vec<String> = parameters.iter().map(|p| parameter(p)).collect();
+                let function = format!("({}) => {body}", names.join(", "));
+                Code::from(if is_kept {
+                    self.scope.pure_function(&[], &|_| function.clone())
+                } else {
+                    function
+                })
             }
             Ast::RegExp { body, flags } => {
                 let mut out = format!("RegExp({}", dart_string(body));
@@ -604,7 +773,7 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    fn property_read(&mut self, a: &Ast, receiver: &Ast, name: &str) -> Code {
+    fn property_read(&mut self, a: &Ast, receiver: &Ast, name: &Name) -> Code {
         if matches!(receiver, Ast::ImplicitReceiver) {
             if let Some(code) = self.scope.resolve_export(name) {
                 return Code::from(code);
@@ -615,9 +784,11 @@ impl<'s, S: Scope> Translator<'s, S> {
             if let Some(local) = self.local(name) {
                 return self.narrowed(a, Code::from(local));
             }
+            self.check_public(name);
             if let Some(code) = self.scope.static_member(name) {
                 return Code::from(code);
             }
+            self.check_member(a, name, true);
             if !std::ptr::eq(a, self.callee)
                 && let Some(f) = self.scope.method_tear_off(name)
             {
@@ -627,9 +798,11 @@ impl<'s, S: Scope> Translator<'s, S> {
             let code = format!("{}.{name}", self.scope.context());
             return self.narrowed(a, Code { code, is_bool });
         }
-        let receiver = self.v(receiver).code;
+        self.check_public(name);
+        self.check_member(a, name, false);
+        let receiver = self.receiver(receiver, false);
         let is_bool = matches!(
-            name,
+            &**name,
             "isEmpty" | "isNotEmpty" | "isEven" | "isOdd" | "isNaN"
         );
         self.narrowed(
@@ -642,6 +815,13 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     fn map(&mut self, a: &Ast, entries: &[(MapKey, Ast)]) -> Code {
+        // The type of a literal whose entries do not give it.
+        let map_type = if std::ptr::eq(a, self.typed_by_context) {
+            ""
+        } else {
+            "<String, Object?>"
+        };
+        let values: Vec<&Ast> = entries.iter().map(|(_, v)| v).collect();
         if entries
             .iter()
             .all(|(k, _)| matches!(k, MapKey::Property(_)))
@@ -656,32 +836,27 @@ impl<'s, S: Scope> Translator<'s, S> {
                     }
                 })
                 .collect();
-            let values: Vec<&Ast> = entries.iter().map(|(_, v)| v).collect();
             return self.literal(a, &values, &|codes| {
-                let open = if codes.is_empty() {
-                    "<String, Object?>{"
-                } else {
-                    "{"
-                };
+                let open = if codes.is_empty() { map_type } else { "" };
                 let pairs: Vec<String> = keys
                     .iter()
                     .zip(codes)
                     .map(|(k, c)| format!("{k}: {c}"))
                     .collect();
-                format!("{open}{}}}", pairs.join(", "))
+                format!("{open}{{{}}}", pairs.join(", "))
             });
         }
-        let parts: Vec<String> = entries
-            .iter()
-            .map(|(k, v)| {
-                let v = self.v(v).code;
-                match k {
-                    MapKey::Property(k) => format!("{}: {v}", dart_string(k)),
-                    MapKey::Spread => format!("...{v}"),
-                }
-            })
-            .collect();
-        Code::from(format!("<String, Object?>{{{}}}", parts.join(", ")))
+        self.literal(a, &values, &|codes| {
+            let parts: Vec<String> = entries
+                .iter()
+                .zip(codes)
+                .map(|((k, _), code)| match k {
+                    MapKey::Property(k) => format!("{}: {code}", dart_string(k)),
+                    MapKey::Spread => format!("...{code}"),
+                })
+                .collect();
+            format!("{map_type}{{{}}}", parts.join(", "))
+        })
     }
 
     fn binary(&mut self, op: &str, p: &(Ast, Ast)) -> Code {
@@ -696,7 +871,8 @@ impl<'s, S: Scope> Translator<'s, S> {
             }
             "&&" | "||" => {
                 let left = self.v(&p.0);
-                let right = self.v(&p.1);
+                let paths = self.right_operand(op, &p.0);
+                let right = self.non_null_in(paths, |t| t.v(&p.1));
                 if left.is_bool && right.is_bool {
                     return boolean(format!("({} {op} {})", left.code, right.code));
                 }
@@ -751,7 +927,8 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     fn write_target(&mut self, target: &Ast) -> Option<String> {
-        match target.unwrapped() {
+        let target = target.unwrapped();
+        match target {
             Ast::PropertyRead(r, name) => {
                 if matches!(**r, Ast::ImplicitReceiver) {
                     if self.local(name).is_some() {
@@ -762,9 +939,13 @@ impl<'s, S: Scope> Translator<'s, S> {
                         }
                         return None;
                     }
+                    self.check_public(name);
+                    self.check_member(target, name, true);
                     return Some(format!("{}.{name}", self.scope.context()));
                 }
-                Some(format!("{}.{name}", self.v(r).code))
+                self.check_public(name);
+                self.check_member(target, name, false);
+                Some(format!("{}.{name}", self.receiver(r, false)))
             }
             Ast::KeyedRead(p) => {
                 let receiver = self.v(&p.0).code;

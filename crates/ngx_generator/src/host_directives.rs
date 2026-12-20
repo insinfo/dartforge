@@ -119,15 +119,19 @@ impl Resolver<'_> {
             .fold(info.offset, usize::min);
         for config in &directive.host_directives {
             // The class that declares an inherited entry reports it.
-            if !Arc::ptr_eq(&config.unit, directive.class.unit())
-                || config.offset < start
-                || config.offset > info.end
-            {
+            let (unit, offset) = match &config.listed_by {
+                Some((unit, offset)) => (unit, *offset),
+                None => (&config.unit, config.offset),
+            };
+            if !Arc::ptr_eq(unit, directive.class.unit()) || offset < start || offset > info.end {
                 continue;
             }
             let at = &config.directive;
-            let mut error =
-                |message: String| problems.push(Problem::error(&config.unit, at.offset, message));
+            let offset = match config.listed_by {
+                Some(_) => offset,
+                None => at.offset,
+            };
+            let mut error = |message: String| problems.push(Problem::error(unit, offset, message));
             let Some(meta) = self.directive_of(config) else {
                 let name = reference(at).map_or(&config.unit.source[at.offset..at.end], |r| r.1);
                 error(format!(

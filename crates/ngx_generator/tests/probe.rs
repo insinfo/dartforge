@@ -49,7 +49,10 @@ fn output_is_identical_to_the_official_compiler() {
         let Ok(expected) = fs::read_to_string(source.with_extension("ngx.dart")) else {
             // The official compiler writes nothing for a library without
             // annotated classes.
-            assert!(matches!(outcome, Outcome::Nothing), "{name}: {outcome:?}");
+            assert!(
+                matches!(outcome, Outcome::Nothing(_)),
+                "{name}: {outcome:?}"
+            );
             continue;
         };
         match outcome {
@@ -69,7 +72,7 @@ fn output_is_identical_to_the_official_compiler() {
         }
         checked += 1;
     }
-    assert!(checked >= 55, "only {checked} probes were found");
+    assert!(checked >= 80, "only {checked} probes were found");
 }
 
 #[test]
@@ -197,13 +200,16 @@ fn warnings_are_those_of_the_official_compiler() {
     let c = Compiler::open(&root).unwrap();
     let mut found = Vec::new();
     for source in &sources {
-        if let Outcome::Generated { warnings, .. } = compile(&c, source) {
+        if let Outcome::Generated { warnings, .. } | Outcome::Nothing(warnings) =
+            compile(&c, source)
+        {
             found.extend(printed(&root, &warnings));
         }
     }
     assert_eq!(expected, by_file(found));
 
-    // As errors they refuse the library.
+    // As errors they refuse the library. The last two codes are not extended
+    // diagnostics: the option does not change them.
     let options = r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#;
     fs::write(root.join("ngx.json"), options).unwrap();
     let c = Compiler::open(&root).unwrap();
@@ -220,7 +226,11 @@ fn warnings_are_those_of_the_official_compiler() {
     let expected = expected
         .into_values()
         .flatten()
-        .filter(|w| !w.contains(": warning NG8017: "))
+        .filter(|w| {
+            !["NG8017", "NGX0006"]
+                .iter()
+                .any(|c| w.contains(&format!(": warning {c}: ")))
+        })
         .map(|w| w.replacen(": warning ", ": error ", 1));
     assert_eq!(by_file(expected.collect()), by_file(found));
 
@@ -228,8 +238,11 @@ fn warnings_are_those_of_the_official_compiler() {
     fs::write(root.join("ngx.json"), options).unwrap();
     let c = Compiler::open(&root).unwrap();
     for source in &sources {
-        if let Outcome::Generated { warnings, .. } = compile(&c, source) {
-            assert!(warnings.iter().all(|w| w.code == Some("NG8017")));
+        if let Outcome::Generated { warnings, .. } | Outcome::Nothing(warnings) =
+            compile(&c, source)
+        {
+            let fixed = [Some("NG8017"), Some("NGX0006")];
+            assert!(warnings.iter().all(|w| fixed.contains(&w.code)));
         }
     }
 }
@@ -315,20 +328,46 @@ fn errors_of_the_official_compiler_are_refused() {
     for (i, source) in sources.iter().enumerate() {
         fs::write(root.join(format!("lib/case{i}.dart")), source).unwrap();
     }
+    let lists = ["templates", "libraries", "compat"];
+    let all: Vec<&str> = lists.into_iter().flat_map(list).collect();
     let c = Compiler::open(&root).unwrap();
-    let accepted: Vec<&String> = sources
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| {
-            let outcome = compile(&c, &root.join(format!("lib/case{i}.dart")));
-            !matches!(outcome, Outcome::Refused(_))
-        })
-        .map(|(_, s)| s)
-        .collect();
+    let mut accepted = Vec::new();
+    let mut member_errors: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (i, case) in all.iter().enumerate() {
+        let Outcome::Refused(problems) = compile(&c, &root.join(format!("lib/case{i}.dart")))
+        else {
+            accepted.push(case);
+            continue;
+        };
+        // After another error the two may not go on with the same things.
+        let is_coded = |p: &Problem| matches!(p.code, Some("NGX0003" | "NGX2339"));
+        if !problems.iter().all(is_coded) {
+            continue;
+        }
+        let file = format!("lib/case{i}.dart:");
+        for error in printed(&root, &problems) {
+            let error = error.strip_prefix(&file).expect(&error).to_string();
+            member_errors.entry(case).or_default().push(error);
+        }
+    }
     assert!(
-        sources.len() > 440,
+        sources.len() > 540,
         "only {} cases were found",
         sources.len()
     );
     assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+
+    // The members that the generated code cannot read: the same errors, in the
+    // same places.
+    let expected: BTreeMap<&str, Vec<String>> = cases["member_errors"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(case, errors)| {
+            let errors = errors.as_array().unwrap().iter();
+            let errors = errors.map(|e| e.as_str().unwrap().to_string());
+            (case.as_str(), errors.collect())
+        })
+        .collect();
+    assert_eq!(expected, member_errors);
 }

@@ -79,6 +79,7 @@ List<ngx.DebugProperty> _SpacedCmp$debugProps() {
 
 /// The AngularDart factory of [SpacedCmp].
 const SpacedCmpNgFactory = ngxc.ComponentFactory<SpacedCmp>(SpacedCmpNgDef);
+ngxc.ComponentFactory<SpacedCmp> createSpacedCmpFactory() => SpacedCmpNgFactory;
 
 bool _ngxInitialized = false;
 

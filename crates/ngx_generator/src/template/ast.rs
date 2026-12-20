@@ -115,6 +115,8 @@ pub struct Template {
 #[derive(Debug)]
 pub struct Content {
     pub attributes: Vec<TextAttribute>,
+    /// Only in AngularDart templates: Angular has none.
+    pub references: Vec<Reference>,
     pub slot: usize,
     pub children: Vec<Node>,
     pub offset: usize,

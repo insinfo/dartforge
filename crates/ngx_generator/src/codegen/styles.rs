@@ -6,10 +6,9 @@ use super::record_resource;
 use super::sass::{self, Failure, Language};
 use super::shadow_css::{ShadowCss, namespace_css_variables};
 use crate::diagnostics::Problem;
-use crate::emit::{Compiler, resource_path};
+use crate::emit::Compiler;
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::names::trim;
-use crate::program::scheme;
 use crate::template::Template;
 
 /// The start of a CSS file written by the official compiler from a Sass file.
@@ -55,11 +54,7 @@ fn to_css(
 fn read_sheet(c: &Compiler, m: &DirectiveMeta, url: &str) -> Result<String, Problem> {
     const FEATURE: &str = "Sass or Less style file";
     let (unit, at) = (m.class.unit(), m.class.info().offset);
-    let path = match scheme(url) {
-        None => Some(resource_path(unit, url)),
-        Some("package") => c.program.packages.file_path(url),
-        Some(_) => None,
-    };
+    let path = c.program.packages.resource_path(unit, url);
     let missing = || {
         Problem::error(
             unit,
@@ -124,7 +119,7 @@ pub(super) fn compile(
     let inline = component
         .styles
         .iter()
-        .map(|s| (&s.value, c.inline_language))
+        .map(|s| (s, c.inline_language))
         .chain(template.styles.iter().map(|s| (s, template_language)));
     let mut refused = false;
     for (source, language) in inline {

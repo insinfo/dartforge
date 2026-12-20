@@ -151,6 +151,7 @@ Plain _Plain$factory() => (() => Plain())();
 
 /// The AngularDart factory of [InjectionHost].
 const InjectionHostNgFactory = ngxc.ComponentFactory<InjectionHost>(InjectionHostNgDef);
+ngxc.ComponentFactory<InjectionHost> createInjectionHostFactory() => InjectionHostNgFactory;
 
 /// The injector of `@GenerateInjector` [appInjector].
 ngxc.Injector appInjector$Injector(ngxc.Injector parent) {

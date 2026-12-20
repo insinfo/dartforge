@@ -43,3 +43,8 @@ class GenerateInjector {
 abstract class AfterChanges {
   void ngAfterChanges();
 }
+
+class Typed<T extends Object> {
+  const Typed({Object? on});
+  const Typed.of(List<Object> typeArguments, {Object? on});
+}

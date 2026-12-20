@@ -1013,6 +1013,11 @@ impl<'a> Transformer<'a> {
             self.out.content_selectors.push(pre.select);
             Node::Content(Content {
                 attributes: e.attrs.iter().map(text_attribute).collect(),
+                references: if self.source.named {
+                    a.references
+                } else {
+                    Vec::new()
+                },
                 slot,
                 children,
                 offset: e.offset,

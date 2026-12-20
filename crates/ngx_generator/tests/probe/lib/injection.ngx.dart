@@ -22,7 +22,7 @@ final class _InjectionProbeView extends ngx.ComponentView<InjectionProbe> {
   }
 }
 
-InjectionProbe _InjectionProbe$factory() => (() => InjectionProbe(ngx.inject(Service), ngx.inject(Plain, optional: true, self: true), ngx.inject(Plain, host: true)))();
+InjectionProbe _InjectionProbe$factory() => (() => InjectionProbe(ngx.inject(Service), ngx.inject(Plain, optional: true, self: true), ngx.inject(Plain, optional: true, host: true)))();
 const InjectionProbeNgDef = ngx.ComponentDef<InjectionProbe>(
   type: InjectionProbe,
   selector: 'injection-probe',

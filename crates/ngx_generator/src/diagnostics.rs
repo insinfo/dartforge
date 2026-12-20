@@ -26,6 +26,19 @@ impl Problem {
         Self::at(&unit.path, &unit.source, offset, message.into(), false)
     }
 
+    /// An error with a code, as in `NG1010`, at a byte offset of a Dart file.
+    pub fn coded(
+        unit: &Library,
+        offset: usize,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Problem {
+            code: Some(code),
+            ..Self::error(unit, offset, message)
+        }
+    }
+
     /// An unsupported feature at a byte offset of a Dart file.
     pub fn unsupported(unit: &Library, offset: usize, feature: impl Into<String>) -> Self {
         Self::at(&unit.path, &unit.source, offset, feature.into(), true)
@@ -57,4 +70,25 @@ impl std::fmt::Display for Problem {
         }
         f.write_str(&self.message)
     }
+}
+
+/// The message of NGX0003 for a query: the generated code assigns its member.
+pub(crate) fn private_query_message(query: &str, class: &str) -> String {
+    format!(
+        "Query '{query}' of {class} must be a public member: \
+         ngx generates the code assigning it in a separate library"
+    )
+}
+
+/// The message of `NGX0003`: `place` uses the private member `name`.
+pub(crate) fn private_member_message(name: &str, place: &str) -> String {
+    format!(
+        "'{name}' is private to its library and cannot be used in {place}: ngx generates the code \
+         using it in a separate library. Make it a public member."
+    )
+}
+
+/// The message of `NGX2339` (TypeScript's error 2339).
+pub(crate) fn missing_member_message(name: &str, ty: &str) -> String {
+    format!("Property '{name}' does not exist on type '{ty}'.")
 }
