@@ -19,6 +19,11 @@ default:
 variables:
   CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
   CARGO_INCREMENTAL: '0'
+  # As in .github/workflows/ci.yml: thin LTO with one codegen unit took more
+  # than the 90 minutes of the job to build the LSP in release on the shared
+  # runner. The published package keeps the workspace's profile.
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
   CARGO_TERM_COLOR: always
   DART_VERSION: '3.6.2'
   SCCACHE_VERSION: 'v0.18.0'

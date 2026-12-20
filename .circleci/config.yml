@@ -18,6 +18,9 @@ executors:
     resource_class: large
     environment:
       CARGO_INCREMENTAL: '0'
+      # As in .github/workflows/ci.yml and .gitlab-ci.yml.
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_TERM_COLOR: always
       SCCACHE_DIR: /home/circleci/.sccache
       SCCACHE_CACHE_SIZE: 4G
