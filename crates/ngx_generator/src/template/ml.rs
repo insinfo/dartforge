@@ -397,6 +397,9 @@ struct Parser<'a> {
     in_case: bool,
     /// Whether the template has blocks, `@let` and ICU messages.
     blocks: bool,
+    /// Whether the line endings of the expressions of ICU messages are
+    /// normalized.
+    normalize_icus: bool,
 }
 
 /// A part of a text as the lexer splits it.
@@ -583,9 +586,10 @@ pub(crate) fn block_label(src: &str, offset: usize) -> &str {
 /// # Errors
 ///
 /// Returns the first error.
-pub fn parse(src: &str, blocks: bool) -> Parsed<Vec<Node>> {
+pub fn parse(src: &str, blocks: bool, normalize_icus: bool) -> Parsed<Vec<Node>> {
     let mut p = Parser::new(src, 0);
     p.blocks = blocks;
+    p.normalize_icus = normalize_icus;
     p.run()?;
     p.finish()
 }
@@ -599,6 +603,7 @@ impl<'a> Parser<'a> {
             stack: Vec::new(),
             in_case: false,
             blocks: true,
+            normalize_icus: false,
         }
     }
 
@@ -620,7 +625,11 @@ impl<'a> Parser<'a> {
     fn expansion(&mut self) -> Parsed<()> {
         let offset = self.pos;
         self.pos += 1;
-        let switch_value = self.until(",")?.to_string();
+        let mut switch_value = Cow::Borrowed(self.until(",")?);
+        if self.normalize_icus {
+            switch_value = normalize_lines(&switch_value).into_owned().into();
+        }
+        let switch_value = switch_value.into_owned();
         let blank = switch_value.len() - switch_value.trim_start_matches(TRIVIA).len();
         self.skip_whitespace();
         let kind = self.until(",")?.to_string();

@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::record_resource;
+use crate::fingerprint::FileState;
 use dartforge_sass::{DartSassVersion, Fs, NullLogger, Options, StdFs};
 
 /// The language of a style sheet.
@@ -62,14 +63,21 @@ struct Files<'a> {
     rebases: Cell<bool>,
 }
 
+/// Notes that the sheet depends on what is at `path`. The same file has to be
+/// there the next time: another one with the same content, reached through a link,
+/// may load other sheets.
+fn record(path: &Path) {
+    record_resource(&path.to_string_lossy(), FileState::entry(path));
+}
+
 impl Fs for Files<'_> {
     fn is_dir(&self, path: &Path) -> bool {
-        record_resource(&path.to_string_lossy());
+        record(path);
         StdFs.is_dir(path)
     }
 
     fn is_file(&self, path: &Path) -> bool {
-        record_resource(&path.to_string_lossy());
+        record(path);
         StdFs.is_file(path)
     }
 
@@ -77,6 +85,7 @@ impl Fs for Files<'_> {
         if path == self.entry {
             return Ok(self.source.as_bytes().to_vec());
         }
+        record(path);
         let bytes = StdFs.read(path)?;
         let has_url = bytes.windows(4).any(|w| w.eq_ignore_ascii_case(b"url("));
         if has_url && path.parent() != self.entry.parent() {

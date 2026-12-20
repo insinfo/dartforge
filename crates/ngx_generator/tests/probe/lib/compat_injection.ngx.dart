@@ -49,7 +49,7 @@ final class _InjectionHostView extends ngx.ComponentView<InjectionHost> with ngx
   late final ngx.NodeInjector _i8;
   late final Anchor _d9;
   late final Object _t10;
-  Object? _b11 = ngx.unset;
+  Object? _b11;
   static final ngx.NodeProviders _np2 = ngx.NodeProviders.resolve(directiveProviders: [AnchorNgDef.providers!()]);
   static final ngx.NodeProviders _np7 = ngx.NodeProviders.resolve(directiveProviders: [AnchorNgDef.providers!()]);
 
@@ -111,6 +111,7 @@ const InjectionHostNgDef = ngx.ComponentDef<InjectionHost>(
   encapsulation: ngx.ViewEncapsulation.none,
   providers: _InjectionHost$providers,
   viewProviders: _InjectionHost$viewProviders,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _InjectionHost$debugInfo : null,
 );
@@ -127,17 +128,25 @@ List<ngx.DebugProperty> _InjectionHost$debugProps() {
 }
 List<Object> _InjectionHost$providers() {
   ngxInit();
-  return ngxc.compatProviders([
+  return ngxc.componentProviders([
     storeModule,
     local,
     FactoryProvider.forToken(summary, services.joinNames),
     ValueProvider.forToken(names, 'b'),
     Plain,
+  ], [
+    ClassProvider(Clock, useClass: SystemClock),
   ]);
 }
 List<Object> _InjectionHost$viewProviders() {
   ngxInit();
-  return ngxc.compatProviders([
+  return ngxc.componentViewProviders([
+    storeModule,
+    local,
+    FactoryProvider.forToken(summary, services.joinNames),
+    ValueProvider.forToken(names, 'b'),
+    Plain,
+  ], [
     ClassProvider(Clock, useClass: SystemClock),
   ]);
 }

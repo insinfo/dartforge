@@ -1,14 +1,19 @@
 //! The styles of a component.
 
-use std::path::{Path, PathBuf};
+use std::borrow::Cow;
+use std::path::Path;
 
-use super::record_resource;
+use super::lowering::may_need_changes;
 use super::sass::{self, Failure, Language};
 use super::shadow_css::{ShadowCss, namespace_css_variables};
+use super::style_resources::{Media, Refused, parent};
+use super::{TemplateInfo, locations, read_resource};
 use crate::diagnostics::Problem;
 use crate::emit::Compiler;
+use crate::expr::units;
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::names::trim;
+use crate::program::location_in;
 use crate::template::Template;
 
 /// The start of a CSS file written by the official compiler from a Sass file.
@@ -29,102 +34,233 @@ fn shadow_selector_error(selector: &str) -> Option<&'static str> {
     }
 }
 
-/// The CSS of a sheet. Refuses Sass when the compiler does not allow it.
-fn to_css(
-    c: &Compiler,
-    m: &DirectiveMeta,
-    source: String,
-    file: &Path,
-    language: Language,
-    feature: &str,
-) -> Result<String, Problem> {
-    let (unit, at) = (m.class.unit(), m.class.info().offset);
-    if language == Language::Css {
-        return Ok(source);
-    }
-    if !c.sass {
-        return Err(Problem::unsupported(unit, at, feature));
-    }
-    sass::compile(&source, file, language).map_err(|f| match f {
-        Failure::Unsupported(feature) => Problem::unsupported(unit, at, feature),
-        Failure::Error(message) => Problem::error(unit, at, message),
-    })
+/// The styles of a component.
+pub(super) struct Styles {
+    pub sheets: Vec<String>,
+    pub encapsulation: Encapsulation,
+    /// The files that the sheets name.
+    pub media: Vec<Media>,
 }
 
-fn read_sheet(c: &Compiler, m: &DirectiveMeta, url: &str) -> Result<String, Problem> {
-    const FEATURE: &str = "Sass or Less style file";
-    let (unit, at) = (m.class.unit(), m.class.info().offset);
-    let path = c.program.packages.resource_path(unit, url);
-    let missing = || {
-        Problem::error(
-            unit,
-            at,
-            format!("Could not read style '{url}' of {}", m.name()),
-        )
-    };
-    let path = path.ok_or_else(missing)?;
-    let language = Language::of_path(&path);
-    record_resource(&path);
-    let text = std::fs::read_to_string(&path);
-    if language != Language::Css {
-        let file = Path::new(&path);
-        return to_css(c, m, text.map_err(|_| missing())?, file, language, FEATURE);
+/// Where the text of a sheet is, for the problems in it.
+#[derive(Clone, Copy)]
+enum Place {
+    /// It is a file.
+    File,
+    /// In the file of the class, after this offset.
+    After(usize),
+    /// Not known: the class stands for it.
+    Unknown,
+}
+
+/// A sheet as it was written.
+struct Sheet<'a> {
+    source: String,
+    /// The file that holds it.
+    file: &'a str,
+    language: Language,
+    place: Place,
+    /// What to say when the language has no support.
+    feature: &'static str,
+}
+
+/// `offset` of `text` after `units` UTF-16 units.
+fn after(text: &str, offset: usize, units: usize) -> usize {
+    let mut left = units;
+    let mut rest = text[offset..].char_indices();
+    let end = rest.find(|(_, c)| {
+        let is_end = left < c.len_utf16();
+        left = left.saturating_sub(c.len_utf16());
+        is_end
+    });
+    end.map_or(text.len(), |(i, _)| offset + i)
+}
+
+struct Compilation<'a> {
+    c: &'a Compiler,
+    m: &'a DirectiveMeta,
+    media: Vec<Media>,
+    warnings: &'a mut Vec<Problem>,
+}
+
+impl Compilation<'_> {
+    fn error(&self, message: String) -> Problem {
+        Problem::error(self.m.class.unit(), self.m.class.info().offset, message)
     }
-    if let Ok(text) = text
-        && !text.starts_with(GENERATED_CSS_MARKER)
-    {
-        return Ok(text);
+
+    fn unsupported(&self, feature: &str) -> Problem {
+        Problem::unsupported(self.m.class.unit(), self.m.class.info().offset, feature)
     }
-    // A CSS file that does not exist, or that a build wrote, stands for the
-    // Sass file next to it.
-    let base = match path.len().checked_sub(".css".len()) {
-        Some(end) if path.as_bytes()[end..].eq_ignore_ascii_case(b".css") => &path[..end],
-        _ => &path,
-    };
-    for (extension, language) in [("scss", Language::Scss), ("sass", Language::Sass)] {
-        let file = PathBuf::from(format!("{base}.{extension}"));
-        record_resource(&file.to_string_lossy());
-        if let Ok(text) = std::fs::read_to_string(&file) {
-            return to_css(c, m, text, &file, language, FEATURE);
+
+    /// The CSS of a sheet, with its URLs resolved. Refuses Sass when the compiler
+    /// does not allow it.
+    fn sheet(&mut self, sheet: Sheet) -> Result<String, Problem> {
+        let c = self.c;
+        let is_css = sheet.language == Language::Css;
+        let css = if is_css {
+            Cow::Borrowed(&sheet.source)
+        } else if c.sass {
+            let file = Path::new(sheet.file);
+            let css = sass::compile(&sheet.source, file, sheet.language);
+            Cow::Owned(css.map_err(|f| match f {
+                Failure::Unsupported(feature) => self.unsupported(feature),
+                Failure::Error(message) => self.error(message),
+            })?)
+        } else {
+            return Err(self.unsupported(sheet.feature));
+        };
+        if may_need_changes(&css) {
+            return Err(self.unsupported(
+                "style sheet with nested rules, gradients or properties that some browser \
+                 only has with a prefix",
+            ));
         }
+        let resolved = c
+            .resources
+            .resolve(&c.program.packages, &css, parent(sheet.file))
+            .map_err(|refused| {
+                self.unsupported(match refused {
+                    Refused::Malformed => "url() or @import in a style sheet with a syntax error",
+                    Refused::Import => "@import of a style sheet of the project",
+                })
+            })?;
+        for u in &resolved.unresolved {
+            let mut message = u.message.clone();
+            if !is_css {
+                let (line, column) = location_in(&css, u.at);
+                let name = sheet.file.rsplit('/').next().unwrap_or(sheet.file);
+                message +=
+                    &format!(" (in the CSS compiled from {name}, line {line}, column {column})");
+            }
+            let unit = self.m.class.unit();
+            let mut problem = match sheet.place {
+                Place::File => {
+                    let at = if is_css { u.at } else { 0 };
+                    Problem::at(sheet.file, &sheet.source, at, message, false)
+                }
+                Place::After(start) if is_css => {
+                    let at = after(&unit.source, start, units(&css[..u.at]));
+                    Problem::error(unit, at, message)
+                }
+                _ => self.error(message),
+            };
+            problem.is_warning = true;
+            self.warnings.push(problem);
+        }
+        self.media.extend(resolved.media);
+        Ok(resolved.css.unwrap_or(css.into_owned()))
     }
-    Err(missing())
+
+    fn file(&mut self, url: &str) -> Result<String, Problem> {
+        let missing = self.error(format!("Could not read style '{url}' of {}", self.m.name()));
+        let packages = &self.c.program.packages;
+        let Some(path) = packages.resource_path(self.m.class.unit(), url) else {
+            return Err(missing);
+        };
+        let sheet = |source, file, language| Sheet {
+            source,
+            file,
+            language,
+            place: Place::File,
+            feature: "Sass or Less style file",
+        };
+        let language = Language::of_path(&path);
+        let text = read_resource(&path);
+        if language != Language::Css {
+            return self.sheet(sheet(text.ok_or(missing)?, &path, language));
+        }
+        if let Some(text) = text
+            && !text.starts_with(GENERATED_CSS_MARKER)
+        {
+            return self.sheet(sheet(text, &path, language));
+        }
+        // A CSS file that does not exist, or that a build wrote, stands for the
+        // Sass file next to it.
+        let base = match path.len().checked_sub(".css".len()) {
+            Some(end) if path.as_bytes()[end..].eq_ignore_ascii_case(b".css") => &path[..end],
+            _ => &path,
+        };
+        for (extension, language) in [("scss", Language::Scss), ("sass", Language::Sass)] {
+            let file = format!("{base}.{extension}");
+            if let Some(text) = read_resource(&file) {
+                return self.sheet(sheet(text, &file, language));
+            }
+        }
+        Err(missing)
+    }
 }
 
 /// The style sheets of a component and the encapsulation they need.
 pub(super) fn compile(
     c: &Compiler,
     m: &DirectiveMeta,
+    info: &TemplateInfo,
     template: &Template,
-    problems: &mut Vec<Problem>,
-) -> (Vec<String>, Encapsulation) {
+    (problems, warnings): (&mut Vec<Problem>, &mut Vec<Problem>),
+) -> Styles {
+    let mut styles = Styles {
+        sheets: Vec::new(),
+        encapsulation: Encapsulation::None,
+        media: Vec::new(),
+    };
     let Some(component) = &m.component else {
-        return (Vec::new(), Encapsulation::None);
+        return styles;
     };
     let (unit, at) = (m.class.unit(), m.class.info().offset);
+    let mut compilation = Compilation {
+        c,
+        m,
+        media: Vec::new(),
+        warnings,
+    };
     let mut sheets = Vec::new();
     for url in component.style_urls.iter().chain(&template.style_urls) {
-        match read_sheet(c, m, url) {
+        match compilation.file(url) {
             Ok(css) => sheets.push(css),
             Err(p) => problems.push(p),
         }
     }
-    // The `<style>` elements of an external template are always CSS.
-    let template_language = if component.template.is_some() {
-        c.inline_language
-    } else {
-        Language::Css
+    let content = |literal: usize| literal + locations::content_offset(&unit.source[literal..]);
+    let inline = |source: &str, language, place| Sheet {
+        source: source.to_string(),
+        file: &unit.path,
+        language,
+        place,
+        feature: "inline styles in a language other than CSS",
     };
-    let file = Path::new(&unit.path);
-    let inline = component
+    let mut sources: Vec<Sheet> = component
         .styles
         .iter()
-        .map(|s| (s, c.inline_language))
-        .chain(template.styles.iter().map(|s| (s, template_language)));
+        .map(|s| {
+            let place = s.literal.map(content).map_or(Place::Unknown, Place::After);
+            inline(&s.text, c.inline_language, place)
+        })
+        .collect();
+    let literal = component.template.as_ref().map(|t| content(t.offset));
+    let mut cursor = 0;
+    for source in &template.styles {
+        sources.push(match (literal, &info.path) {
+            (Some(start), _) => {
+                // The text of the element, as it is in the template.
+                let found = info.text[cursor..]
+                    .find(source.as_str())
+                    .map(|i| cursor + i);
+                let place = found.map_or(Place::Unknown, |at| {
+                    cursor = at + source.len();
+                    Place::After(after(&unit.source, start, units(&info.text[..at])))
+                });
+                inline(source, c.inline_language, place)
+            }
+            // Those of an external template are always CSS.
+            (None, file) => Sheet {
+                file: file.as_deref().unwrap_or(&unit.path),
+                ..inline(source, Language::Css, Place::Unknown)
+            },
+        });
+    }
     let mut refused = false;
-    for (source, language) in inline {
-        let feature = "inline styles in a language other than CSS";
-        match to_css(c, m, source.clone(), file, language, feature) {
+    for sheet in sources {
+        match compilation.sheet(sheet) {
             Ok(css) => sheets.push(css),
             Err(p) if !refused => {
                 refused = true;
@@ -133,6 +269,7 @@ pub(super) fn compile(
             Err(_) => {}
         }
     }
+    styles.media = compilation.media;
     if let Some(option) = c.style_option
         && !sheets.is_empty()
     {
@@ -148,8 +285,8 @@ pub(super) fn compile(
     {
         problems.push(Problem::error(unit, at, e));
     }
-    let mut shadow = ShadowCss::default();
-    let compiled: Vec<String> = sheets
+    let mut shadow = ShadowCss::new(m.is_compat);
+    styles.sheets = sheets
         .iter()
         .map(|s| namespace_css_variables(s))
         .map(|s| {
@@ -161,8 +298,8 @@ pub(super) fn compile(
         })
         .filter(|s| !trim(s).is_empty())
         .collect();
-    if compiled.is_empty() && encapsulation == Encapsulation::Emulated {
-        return (compiled, Encapsulation::None);
+    if !styles.sheets.is_empty() || encapsulation != Encapsulation::Emulated {
+        styles.encapsulation = encapsulation;
     }
-    (compiled, encapsulation)
+    styles
 }

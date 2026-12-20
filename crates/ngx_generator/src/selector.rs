@@ -2,7 +2,9 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
+
+use crate::names::is_space;
 
 /// A compound selector: element, classes, attributes and `:not()` parts.
 #[derive(Clone, Debug, Default)]
@@ -12,7 +14,45 @@ pub struct CssSelector {
     /// Attribute names and values.
     pub attrs: Vec<(String, String)>,
     pub not_selectors: Vec<CssSelector>,
+    /// What AngularDart asks of the values of attributes that are also in
+    /// `attrs`, without value.
+    pub(crate) operators: Vec<AttributeOperator>,
 }
+
+/// `[name^=operand]` and the like, which Angular does not have.
+#[derive(Clone, Debug)]
+pub(crate) struct AttributeOperator {
+    name: String,
+    operator: char,
+    operand: String,
+}
+
+impl AttributeOperator {
+    fn accepts(&self, value: &str) -> bool {
+        let operand = self.operand.as_str();
+        match self.operator {
+            '~' => value.split(is_space).any(|word| word == operand),
+            '|' => {
+                let rest = value.strip_prefix(operand);
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            }
+            '^' => value.starts_with(operand),
+            '$' => value.ends_with(operand),
+            _ => value.contains(operand),
+        }
+    }
+}
+
+static OPERATOR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\[((?:-|(?-u:\w))+)([~|^$*])=",
+        r#"(?:"([^\]"']*)"|'([^\]"']*)'|([^\]"']*))\]"#
+    ))
+    .expect("the operator pattern is valid")
+});
+
+/// Stands for an operator in the text of a selector, with its index.
+const OPERATOR_MARK: &str = "ngx-operator:";
 
 static SELECTOR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -32,6 +72,41 @@ impl CssSelector {
     ///
     /// Returns the reason when the selector is not supported.
     pub fn parse(selector: &str) -> Result<Vec<CssSelector>, String> {
+        Self::parse_with(selector, &[])
+    }
+
+    /// Parses a selector list of an AngularDart class when `is_compat`: its
+    /// attributes may have the operators `~=`, `|=`, `^=`, `$=` and `*=`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the selector is not supported.
+    pub fn parse_dialect(selector: &str, is_compat: bool) -> Result<Vec<CssSelector>, String> {
+        if !is_compat {
+            return Self::parse(selector);
+        }
+        let mut operators = Vec::new();
+        let marked = OPERATOR.replace_all(selector, |m: &Captures<'_>| {
+            let operand = m.get(3).or(m.get(4)).or(m.get(5));
+            let operand = operand.map_or("", |o| o.as_str());
+            // Nothing is selected by an empty value, which is then ignored.
+            if operand.is_empty() {
+                return String::new();
+            }
+            operators.push(AttributeOperator {
+                name: m[1].to_string(),
+                operator: m[2].chars().next().unwrap_or('*'),
+                operand: operand.to_lowercase(),
+            });
+            format!("[{}={OPERATOR_MARK}{}]", &m[1], operators.len() - 1)
+        });
+        Self::parse_with(&marked, &operators)
+    }
+
+    fn parse_with(
+        selector: &str,
+        operators: &[AttributeOperator],
+    ) -> Result<Vec<CssSelector>, String> {
         let mut results = Vec::new();
         let mut main = CssSelector::default();
         let mut not: Option<CssSelector> = None;
@@ -67,8 +142,15 @@ impl CssSelector {
                     .or(m.get(6))
                     .or(m.get(7))
                     .map_or("", |v| v.as_str());
-                let name = unescape_attribute(attr.as_str())?;
-                current.add_attribute(&name, value);
+                let operator = value.strip_prefix(OPERATOR_MARK);
+                let operator = operator.and_then(|i| operators.get(i.parse::<usize>().ok()?));
+                if let Some(operator) = operator {
+                    current.add_attribute(&operator.name, "");
+                    current.operators.push(operator.clone());
+                } else {
+                    let name = unescape_attribute(attr.as_str())?;
+                    current.add_attribute(&name, value);
+                }
             }
             if m.get(8).is_some()
                 && let Some(n) = not.take()
@@ -112,7 +194,19 @@ impl CssSelector {
         self.matches_positive(node) && !self.not_selectors.iter().any(|n| n.matches_positive(node))
     }
 
+    /// Whether the attributes of `node` have the values that the operators ask
+    /// for.
+    fn matches_operators(&self, node: &CssSelector) -> bool {
+        self.operators.iter().all(|o| {
+            let mut values = node.attrs.iter().filter(|(name, _)| *name == o.name);
+            values.any(|(_, value)| o.accepts(value))
+        })
+    }
+
     fn matches_positive(&self, node: &CssSelector) -> bool {
+        if !self.matches_operators(node) {
+            return false;
+        }
         let element = self.element.as_deref().filter(|e| !e.is_empty());
         if element.is_none() && self.class_names.is_empty() && self.attrs.is_empty() {
             return false;
@@ -186,6 +280,7 @@ pub fn matches_in_order(lists: &[&[CssSelector]], node: &CssSelector) -> Vec<usi
         let (list, selector) = selectors[i];
         let is_once = lists[list].len() > 1;
         if !(is_once && found.contains(&list))
+            && selector.matches_operators(node)
             && !selector
                 .not_selectors
                 .iter()
@@ -325,6 +420,42 @@ mod tests {
         assert!(!matches("input:not([type=text])", &n));
         assert!(matches(":not(span)", &n));
         assert!(!matches("[type=radio]", &n));
+    }
+
+    #[test]
+    fn angular_dart_selects_with_operators() {
+        let n = node("a", &[("href", "https://X.org/a.PDF"), ("k", "one two-x")]);
+        let matches = |selector: &str| {
+            let list = CssSelector::parse_dialect(selector, true).expect("valid selector");
+            let lists: [&[CssSelector]; 1] = [&list];
+            let found = list.iter().any(|s| s.matches(&n));
+            assert_eq!(matches_in_order(&lists, &n).len(), usize::from(found));
+            found
+        };
+        for selector in [
+            "[href^=https]",
+            "a[href$='.pdf']",
+            "[href*=\"X.ORG\"][k]",
+            "[k~=one]",
+            "[k|='one two']",
+            "b, [k~=two-x]",
+            "a:not([k~=two])",
+            // An empty value is ignored.
+            "a[k^='']",
+        ] {
+            assert!(matches(selector), "{selector}");
+        }
+        for selector in [
+            "[href^=http:]",
+            "[href$=pd]",
+            "[k~=two]",
+            "[k|=one]",
+            "[z*=a]",
+            "a:not([k^=one])",
+        ] {
+            assert!(!matches(selector), "{selector}");
+        }
+        assert!(CssSelector::parse("[href$=pdf]").is_err());
     }
 
     #[test]

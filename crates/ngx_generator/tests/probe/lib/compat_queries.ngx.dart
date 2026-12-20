@@ -85,6 +85,7 @@ const QueryReaderNgDef = ngx.ComponentDef<QueryReader>(
   encapsulation: ngx.ViewEncapsulation.none,
   createContentQuery: _QueryReader$contentQueryCreate,
   refreshContentQuery: _QueryReader$contentQueryRefresh,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _QueryReader$debugInfo : null,
 );
@@ -116,7 +117,7 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
   late final ngx.NodeInjector _i20;
   late final ngx.ViewContainer _vc21;
   late final _ngx0.NgIf _d22;
-  Object? _b23 = ngx.unset;
+  Object? _b23;
   late final ngx.NodeInjector _i26;
   late final Mark _d27;
   late final ngxw.HTMLElement _r11;
@@ -139,7 +140,7 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
   late final ngx.NodeInjector _i46;
   late final ngx.ViewContainer _vc47;
   late final _ngx0.NgIf _d48;
-  Object? _b49 = ngx.unset;
+  Object? _b49;
   late final ngx.ComponentRef<QueryReader> _cmp52;
   late final ngx.Query<Object?> _cq53;
   late final ngx.Query<Object?> _cq54;
@@ -228,7 +229,6 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
   }
   @override
   void refreshContentQueries() {
-    QueryReaderNgDef.refreshContentQuery!(0, _cmp33.instance, _cq35);
     QueryReaderNgDef.refreshContentQuery!(1, _cmp33.instance, _cq36);
     QueryReaderNgDef.refreshContentQuery!(3, _cmp33.instance, _cq38);
   }
@@ -340,7 +340,7 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
     _tpl62 = ngx.TemplateRef<Object?>(this, (c) => _CompatQueriesTemplate2(this, c), elementRef: ngx.ElementRef(a61), injector: injector);
     _r15 = ngxc.TemplateRef(_tpl62);
     final e63 = appendElement(nr, host, 'p');
-    listen(e63, 'click', ($event) => ctx.go(_r10, _r13, _r15));
+    listen(e63, 'click', ($event) { ctx.go(_r10, _r13, _r15); });
     _tpl19.queries = [_vq1, _vq4];
     _tpl45.queries = [_vq4, _cq35, _cq36, _cq38];
     _vq0.setDirty();
@@ -360,10 +360,10 @@ final class _CompatQueriesView extends ngx.ComponentView<CompatQueries> with ngx
     _cq53.setDirty();
     _cq54.setDirty();
     _cq56.setDirty();
+    QueryReaderNgDef.refreshContentQuery!(0, _cmp33.instance, _cq35);
     QueryReaderNgDef.refreshContentQuery!(2, _cmp33.instance, _cq37);
     QueryReaderNgDef.refreshContentQuery!(0, _cmp52.instance, _cq53);
     QueryReaderNgDef.refreshContentQuery!(1, _cmp52.instance, _cq54);
-    QueryReaderNgDef.refreshContentQuery!(2, _cmp52.instance, _cq55);
     QueryReaderNgDef.refreshContentQuery!(3, _cmp52.instance, _cq56);
     if (_vq0.refresh()) ctx.box = _vq0.list.firstOrNull;
     if (_vq2.refresh()) ctx.bolds = _vq2.list.toList();
@@ -494,7 +494,7 @@ final class _CompatQueriesTemplate2 extends ngx.TemplateView<_CompatQueriesView,
   CompatQueries get ctx => declaration.ctx;
   late final ngxw.HTMLInputElement _r0;
   late final Object _t2;
-  Object? _b3 = ngx.unset;
+  Object? _b3;
   dynamic get v$x => ngx.contextRead(context, '\$implicit', (dynamic c) => c.$implicit);
 
   @override
@@ -528,6 +528,7 @@ const CompatQueriesNgDef = ngx.ComponentDef<CompatQueries>(
   template: _CompatQueriesView.new,
   id: 'c3638217841',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CompatQueries$debugInfo : null,
 );

@@ -111,6 +111,10 @@ impl Scope for HostScope<'_> {
         self.meta.is_compat
     }
 
+    fn static_member(&self, name: &str) -> Option<String> {
+        members::static_member(self.meta, name)
+    }
+
     fn error(&mut self, message: String) {
         self.errors.push(message);
     }
@@ -156,7 +160,11 @@ impl Output {
         let previous = format!("_b{}", self.next);
         let value = format!("v{}", self.next + 1);
         self.next += 2;
-        self.fields.push(format!("Object? {previous} = ngx.unset;"));
+        self.fields.push(if self.is_compat {
+            format!("Object? {previous};")
+        } else {
+            format!("Object? {previous} = ngx.unset;")
+        });
         self.update.line(format!("final {value} = {code};"));
         self.update.open(if self.is_compat {
             format!("if (ngxc.bindingUpdated({previous}, {value}))")
@@ -258,7 +266,9 @@ pub(super) fn compile(
                     .as_deref()
                     .map_or_else(|| "hostElement".to_string(), dart_string);
                 let handler = event.handler.unwrapped();
-                let listener = if matches!(handler, Ast::Chain(_) | Ast::Empty) {
+                // AngularDart ignores what the listeners return.
+                let is_block = m.is_compat || matches!(handler, Ast::Chain(_) | Ast::Empty);
+                let listener = if is_block {
                     let body = translator.statements(&event.handler).join(" ");
                     format!("($event) {{ {body} }}")
                 } else {
@@ -266,7 +276,7 @@ pub(super) fn compile(
                 };
                 o.create.line(format!(
                     "view.listen({target}, {}, {listener});",
-                    dart_string(&event.name)
+                    dart_string(&members::event_name(m, &event.name))
                 ));
             }
         }
@@ -294,12 +304,26 @@ pub(super) fn compile(
                 continue;
             }
         };
+        let has_contexts = matches!(
+            target.kind,
+            BindingKind::Property | BindingKind::TwoWay | BindingKind::Attribute
+        );
+        if has_contexts && !is_plain_selector(m) {
+            o.errors.push(format!(
+                "'{}' cannot be bound with the attribute operator of the selector",
+                target.name
+            ));
+            continue;
+        }
         let mut tr = Translator::new(&mut scope, None);
         let name = dart_string(&target.name);
         match target.kind {
             BindingKind::Property | BindingKind::TwoWay => {
                 let code = tr.value(&ast);
                 match target.name.as_str() {
+                    "class" if m.is_compat => o.bind(&code, &target.name, |v| {
+                        format!("ngxc.setClasses(r, hostElement, {v});")
+                    }),
                     "class" => {
                         has_class = true;
                         o.update.line(format!("{class_styling}.setMap({code});"));
@@ -311,33 +335,62 @@ pub(super) fn compile(
                     _ => {
                         let property = mapped_property(&target.name);
                         check_property(m, property, &mut o.errors);
-                        let mut code = sanitize(m, &target.name, false, code, &mut o.errors);
-                        if property == "src" {
-                            code = format!("ngx.hostSrc({code}, view.sanitization, hostElement)");
-                        }
+                        let mut errors = Errors::default();
+                        let mut sanitized = |code: &str| {
+                            let code = code.to_string();
+                            let code = sanitize(m, &target.name, false, code, &mut errors);
+                            if property == "src" {
+                                format!("ngx.hostSrc({code}, view.sanitization, hostElement)")
+                            } else {
+                                code
+                            }
+                        };
+                        // AngularDart sanitizes what it writes.
+                        let code = if m.is_compat { code } else { sanitized(&code) };
+                        let is_aria = is_aria_attribute(&target.name);
                         let property = dart_string(property);
                         o.bind(&code, &target.name, |v| {
-                            if is_aria_attribute(&target.name) {
+                            if is_aria {
                                 format!("ngx.setAttributeValue(r, hostElement, {name}, {v});")
+                            } else if m.is_compat {
+                                let v = sanitized(v);
+                                format!("r.setProperty(hostElement, {property}, {v});")
                             } else {
                                 format!("r.setProperty(hostElement, {property}, {v});")
                             }
                         });
+                        o.errors.append(&mut errors);
                     }
                 }
             }
             BindingKind::Attribute => {
                 let (ns, local) = split_ns_name(&target.name);
                 let full = ns.map_or(local.to_string(), |ns| format!("{ns}:{local}"));
-                let mut code = sanitize(m, &full, true, tr.value(&ast), &mut o.errors);
-                if target.name == "src" {
-                    code = format!("ngx.hostSrc({code}, view.sanitization, hostElement, attribute: true)");
-                }
-                let local = dart_string(local);
                 let ns = ns.map_or(String::new(), |ns| format!(", {}", dart_string(ns)));
+                if let Some(local) = members::conditional_attribute(m, local) {
+                    let local = dart_string(local);
+                    o.bind(&tr.condition(&ast), &format!("attr.{full}"), |v| {
+                        format!("ngx.setAttributeValue(r, hostElement, {local}, {v} ? '' : null{ns});")
+                    });
+                    continue;
+                }
+                let mut errors = Errors::default();
+                let mut sanitized = |code: String| {
+                    let code = sanitize(m, &full, true, code, &mut errors);
+                    if target.name == "src" {
+                        format!("ngx.hostSrc({code}, view.sanitization, hostElement, attribute: true)")
+                    } else {
+                        code
+                    }
+                };
+                let code = tr.value(&ast);
+                let code = if m.is_compat { code } else { sanitized(code) };
+                let local = dart_string(local);
                 o.bind(&code, &format!("attr.{full}"), |v| {
+                    let v = if m.is_compat { sanitized(v.to_string()) } else { v.to_string() };
                     format!("ngx.setAttributeValue(r, hostElement, {local}, {v}{ns});")
                 });
+                o.errors.append(&mut errors);
             }
             BindingKind::Class if has_map("class") => {
                 has_class = true;
@@ -408,6 +461,13 @@ pub(super) fn compile(
         name,
         uses_web_types,
     })
+}
+
+/// Whether the selector can be read without the attribute operators of
+/// AngularDart, as the official compiler does to know the elements of a host. It
+/// fails with the others.
+fn is_plain_selector(m: &DirectiveMeta) -> bool {
+    CssSelector::parse(m.selector.as_deref().unwrap_or("")).is_ok()
 }
 
 /// Checks that the elements the directive can be on have a property.

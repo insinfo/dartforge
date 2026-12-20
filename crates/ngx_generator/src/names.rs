@@ -9,6 +9,11 @@ pub fn is_trimmed(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
+/// Whether `\s` of a Dart regular expression matches `c`.
+pub fn is_space(c: char) -> bool {
+    is_trimmed(c) && c != '\u{85}'
+}
+
 /// `String.trim` of Dart.
 pub fn trim(s: &str) -> &str {
     s.trim_matches(is_trimmed)

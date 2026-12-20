@@ -16,9 +16,9 @@ final class _SpacedCmpView extends ngx.ComponentView<SpacedCmp> with ngxc.ViewCr
   _SpacedCmpView(super.ref);
 
   late final Object _e1;
-  Object? _b2 = ngx.unset;
+  Object? _b2;
   late final Object _t4;
-  Object? _b5 = ngx.unset;
+  Object? _b5;
 
   @override
   void createView() {
@@ -59,6 +59,7 @@ const SpacedCmpNgDef = ngx.ComponentDef<SpacedCmp>(
   inputs: {'value': 'value'},
   setInput: _SpacedCmp$setInput,
   readInput: _SpacedCmp$readInput,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SpacedCmp$debugInfo : null,
 );

@@ -20,6 +20,7 @@ workspace = true
 dartforge-sass = { path = "../sass" }
 regex = "1"
 rustc-hash = "2"
+serde = "1"
 serde_json = "1"
 
 [dev-dependencies]

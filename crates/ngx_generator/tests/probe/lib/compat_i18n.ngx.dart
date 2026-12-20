@@ -39,6 +39,7 @@ const I18nSlotNgDef = ngx.ComponentDef<I18nSlot>(
   inputs: {'label': 'label'},
   setInput: _I18nSlot$setInput,
   readInput: _I18nSlot$readInput,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _I18nSlot$debugInfo : null,
 );
@@ -66,21 +67,22 @@ final class _CompatI18nView extends ngx.ComponentView<CompatI18n> with ngxc.View
   late final ngx.NodeInjector _i8;
   late final ngx.ViewContainer _vc9;
   late final _ngx0.NgIf _d10;
-  Object? _b11 = ngx.unset;
+  Object? _b11;
   late final ngx.I18nBlock _ib14;
   late final ngx.TemplateRef<Object?> _tpl16;
   late final ngx.NodeInjector _i17;
   late final ngx.ViewContainer _vc18;
   late final _ngx0.NgIf _d19;
-  Object? _b20 = ngx.unset;
+  Object? _b20;
   late final ngx.TemplateRef<Object?> _tpl23;
   late final ngx.NodeInjector _i24;
   late final ngx.ViewContainer _vc25;
   late final _ngx0.NgIf _d26;
-  Object? _b27 = ngx.unset;
+  Object? _b27;
   late final ngx.ComponentRef<I18nSlot> _cmp30;
-  late final ngx.I18nBlock _ib34;
+  Object? _b31;
   late final ngx.I18nBlock _ib36;
+  late final ngx.I18nBlock _ib38;
   static final ngx.I18nMessage _i18n0 = ngx.I18nMessage(ngx.$localize(const ngx.TemplateStringsArray(<String>[':␟81f25d126e1565ebbb8ec684d29f7e32d471b911␟5365609005880118673:Hello ', ':START_BOLD_TEXT:', ':INTERPOLATION:', ':CLOSE_BOLD_TEXT:\n  and  bye'], <String>[':␟81f25d126e1565ebbb8ec684d29f7e32d471b911␟5365609005880118673:Hello ', ':START_BOLD_TEXT:', ':INTERPOLATION:', ':CLOSE_BOLD_TEXT:\n  and  bye']), <Object?>['\uFFFD#0\uFFFD', '\uFFFD0\uFFFD', '\uFFFD/#0\uFFFD']));
   static final String _i18n1 = ngx.$localize(const ngx.TemplateStringsArray(<String>[':␟de8efb7137bc70cef454fcf857cbb37025dee554␟943094345358720616:A title'], <String>[':␟de8efb7137bc70cef454fcf857cbb37025dee554␟943094345358720616:A title']));
   static final ngx.I18nMessage _i18n2 = ngx.I18nMessage(ngx.$localize(const ngx.TemplateStringsArray(<String>[':meaning|description@@id␟ce0af41611215280d34c00cb0173984018abdf3a␟4977762261883108064: x '], <String>[':meaning|description@@id␟ce0af41611215280d34c00cb0173984018abdf3a␟4977762261883108064: x '])));
@@ -145,21 +147,20 @@ final class _CompatI18nView extends ngx.ComponentView<CompatI18n> with ngxc.View
     r.setAttribute(e29, 'label', _CompatI18nView._i18n8);
     nr.appendChild(host, e29);
     _cmp30 = createChildComponent(I18nSlotNgDef, e29, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{I18nSlot}; }, attributes: <String, String>{'label': _CompatI18nView._i18n9});
-    _cmp30.instance.label = _CompatI18nView._i18n10;
-    final s31 = <Object>[];
-    final s32 = <Object>[];
-    ngx.addProjected(s31, this.projectedNodes(0));
-    final e33 = appendElement(nr, null, 'em');
-    s32.add(e33);
-    _ib34 = ngx.I18nBlock(this, _CompatI18nView._i18n11, 0);
-    _ib34.end(ngx.I18nTarget.element(e33));
-    _cmp30.renderView([s31, s32]);
-    final a35 = nr.createComment('');
-    _ib36 = ngx.I18nBlock(this, _CompatI18nView._i18n12, 0);
-    final e37 = appendElement(nr, null, 'i');
-    _ib36.element(0, e37);
-    _ib36.end(ngx.I18nTarget.element(host));
-    nr.appendChild(host, a35);
+    final s33 = <Object>[];
+    final s34 = <Object>[];
+    ngx.addProjected(s33, this.projectedNodes(0));
+    final e35 = appendElement(nr, null, 'em');
+    s34.add(e35);
+    _ib36 = ngx.I18nBlock(this, _CompatI18nView._i18n11, 0);
+    _ib36.end(ngx.I18nTarget.element(e35));
+    _cmp30.renderView([s33, s34]);
+    final a37 = nr.createComment('');
+    _ib38 = ngx.I18nBlock(this, _CompatI18nView._i18n12, 0);
+    final e39 = appendElement(nr, null, 'i');
+    _ib38.element(0, e39);
+    _ib38.end(ngx.I18nTarget.element(host));
+    nr.appendChild(host, a37);
     _ngxCreated = true;
   }
   bool _ngxCreated = false;
@@ -210,8 +211,19 @@ final class _CompatI18nView extends ngx.ComponentView<CompatI18n> with ngxc.View
       }
       _b27 = v28;
     }
-    _ib36.exp(0, ctx.name);
-    _ib36.apply();
+    final v32 = _CompatI18nView._i18n10;
+    if (ngxc.bindingUpdated(_b31, v32)) {
+      final cv32 = ngx.setActiveConsumer(null);
+      try {
+        _cmp30.instance.label = v32;
+        _cmp30.markInputChanged();
+      } finally {
+        ngx.setActiveConsumer(cv32);
+      }
+      _b31 = v32;
+    }
+    _ib38.exp(0, ctx.name);
+    _ib38.apply();
   }
 }
 
@@ -249,7 +261,7 @@ final class _CompatI18nTemplate1 extends ngx.TemplateView<_CompatI18nView, Objec
   @override
   ngx.Injector get declarationInjector => declaration._i17;
   late final Object _e1;
-  Object? _b2 = ngx.unset;
+  Object? _b2;
   late final ngx.I18nBlock _ib4;
 
   @override
@@ -311,6 +323,7 @@ const CompatI18nNgDef = ngx.ComponentDef<CompatI18n>(
   id: 'c4176204387',
   ngContentSelectors: ['h1'],
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CompatI18n$debugInfo : null,
 );

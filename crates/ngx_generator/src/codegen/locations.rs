@@ -105,6 +105,13 @@ fn starts_with(source: &[u16], text: &str) -> bool {
             .all(|(a, b)| *a == u16::from(b))
 }
 
+/// Where the content of the literal at the start of `source` starts.
+pub(super) fn content_offset(source: &str) -> usize {
+    // A quote, its prefix and a line break are ASCII.
+    let start: Vec<u16> = source.bytes().take(6).map(u16::from).collect();
+    content_start(&start)
+}
+
 /// Where the content of the first literal starts.
 fn content_start(source: &[u16]) -> usize {
     let raw = usize::from(source.first().is_some_and(|c| is(*c, "rR")));

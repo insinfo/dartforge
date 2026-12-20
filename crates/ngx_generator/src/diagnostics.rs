@@ -67,6 +67,8 @@ impl std::fmt::Display for Problem {
             write!(f, "{kind} {code}: ")?;
         } else if self.unsupported {
             f.write_str("unsupported: ")?;
+        } else if self.is_warning {
+            f.write_str("warning: ")?;
         }
         f.write_str(&self.message)
     }

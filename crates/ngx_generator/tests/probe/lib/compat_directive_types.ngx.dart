@@ -20,7 +20,7 @@ final class _GenericView<T> extends ngx.ComponentView<GenericNgType> with ngxc.V
   @override
   late final Generic<T> ctx = ref.instance as Generic<T>;
   late final Object _t0;
-  Object? _b1 = ngx.unset;
+  Object? _b1;
 
   @override
   void createView() {
@@ -53,6 +53,7 @@ const GenericNgDef = ngx.ComponentDef<GenericNgType>(
   template: _GenericView.new,
   id: 'c2297074649',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Generic$debugInfo : null,
 );
@@ -94,6 +95,7 @@ const PairNgDef = ngx.ComponentDef<PairNgType>(
   inputs: {'value': 'value'},
   setInput: _Pair$setInput,
   readInput: _Pair$readInput,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Pair$debugInfo : null,
 );
@@ -158,6 +160,7 @@ const SortedNgDef = ngx.ComponentDef<Sorted>(
   inputs: {'value': 'value'},
   setInput: _Sorted$setInput,
   readInput: _Sorted$readInput,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Sorted$debugInfo : null,
 );
@@ -188,7 +191,7 @@ final class _FlowView<T> extends ngx.ComponentView<FlowNgType> with ngxc.ViewCra
   late final ngx.NodeInjector _i8;
   late final ngx.ViewContainer _vc9;
   late final _ngx0.NgIf _d10;
-  Object? _b11 = ngx.unset;
+  Object? _b11;
   late final ngx.ComponentRef<GenericNgType> _cmp15;
   late final _ci16 = ngx.typedInstance(_cmp15.instance, _tc14.factory);
   late final _r1 = _ci16;
@@ -293,6 +296,7 @@ const FlowNgDef = ngx.ComponentDef<FlowNgType>(
   template: _FlowView.new,
   id: 'c3681492354',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Flow$debugInfo : null,
 );
@@ -314,7 +318,7 @@ final class _TypedHostView extends ngx.ComponentView<TypedHost> with ngxc.ViewCr
   late final ngx.ComponentRef<PairNgType> _cmp15;
   late final _ci16 = ngx.typedInstance(_cmp15.instance, _tc14.factory);
   late final _r2 = _ci16;
-  Object? _b17 = ngx.unset;
+  Object? _b17;
   late final ngx.NodeInjector _i22;
   late final _d23 = _i22.typedDirective(Mark, _tc21);
   late final _r3 = _d23;
@@ -324,6 +328,7 @@ final class _TypedHostView extends ngx.ComponentView<TypedHost> with ngxc.ViewCr
   late final ngx.ComponentRef<Sorted> _cmp29;
   late final ngx.ComponentRef<Sorted> _cmp32;
   late final _ci33 = ngx.typedInstance(_cmp32.instance, _tc31.factory);
+  Object? _b34;
   late final _tc6 = GenericNgTypeCtor<String>();
   late final _tc10 = GenericNgTypeCtor<int>();
   late final _tc14 = PairNgTypeCtor<num, List<int>>();
@@ -359,7 +364,6 @@ final class _TypedHostView extends ngx.ComponentView<TypedHost> with ngxc.ViewCr
     _cmp29.renderView();
     final e30 = appendElementWithAttributes(nr, host, 'sorted', const ['value', 'a']);
     _cmp32 = createChildComponent(SortedNgDef, e30, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Sorted}; }, attributes: const {'value': 'a'}, factory: _tc31.factory, template: _tc31.template);
-    _ci33.value = 'a';
     _cmp32.renderView();
     _ngxCreated = true;
   }
@@ -400,6 +404,17 @@ final class _TypedHostView extends ngx.ComponentView<TypedHost> with ngxc.ViewCr
       }
       _b17 = v18;
     }
+    final v35 = 'a';
+    if (ngxc.bindingUpdated(_b34, v35)) {
+      final cv35 = ngx.setActiveConsumer(null);
+      try {
+        _ci33.value = v35;
+        _cmp32.markInputChanged();
+      } finally {
+        ngx.setActiveConsumer(cv35);
+      }
+      _b34 = v35;
+    }
   }
 }
 
@@ -411,6 +426,7 @@ const TypedHostNgDef = ngx.ComponentDef<TypedHost>(
   template: _TypedHostView.new,
   id: 'c1062001367',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TypedHost$debugInfo : null,
 );
@@ -428,12 +444,12 @@ final class _UntypedHostView extends ngx.ComponentView<UntypedHost> with ngxc.Vi
   late final ngx.ComponentRef<PairNgType> _cmp6;
   late final _ci7 = ngx.typedInstance(_cmp6.instance, _tc5.factory);
   late final _r1 = _ci7;
-  Object? _b8 = ngx.unset;
+  Object? _b8;
   late final ngx.ComponentRef<Sorted> _cmp13;
   late final _ci14 = ngx.typedInstance(_cmp13.instance, _tc12.factory);
-  Object? _b15 = ngx.unset;
+  Object? _b15;
   late final Object _t17;
-  Object? _b18 = ngx.unset;
+  Object? _b18;
   late final _tc5 = PairNgTypeCtor(value: false ? (1).ngxWitness : null);
   late final _tc12 = SortedNgTypeCtor(value: false ? (2).ngxWitness : null, value$bound: false ? (2).ngxWitness : null);
 
@@ -514,6 +530,7 @@ const UntypedHostNgDef = ngx.ComponentDef<UntypedHost>(
   template: _UntypedHostView.new,
   id: 'c1341374431',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _UntypedHost$debugInfo : null,
 );
@@ -561,6 +578,7 @@ const ListedHostNgDef = ngx.ComponentDef<ListedHost>(
   template: _ListedHostView.new,
   id: 'c64132149',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ListedHost$debugInfo : null,
 );

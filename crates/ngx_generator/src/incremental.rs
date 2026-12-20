@@ -18,18 +18,26 @@
 //! ```
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::codegen::with_resources;
+use crate::browserslist;
+use crate::cache::{
+    Changed, Digest, Report, SavedFile, SavedOutput, SavedResource, Snapshot, Store, path_text,
+};
+use crate::codegen::style_resources::Media;
+use crate::codegen::{Resources, with_resources};
 use crate::diagnostics::Problem;
 use crate::emit::{Compiler, Outcome};
+use crate::fingerprint::FileState;
+use crate::media::MediaFiles;
 use crate::paths;
-use crate::program::{ProgramError, discover_sources};
+use crate::program::{Invalidation, ProgramError, discover};
 
 /// The first line of every generated file.
 const HEADER: &str = "// GENERATED CODE - DO NOT MODIFY BY HAND.";
@@ -41,6 +49,10 @@ pub struct Options {
     pub threads: usize,
     /// See [`Compiler::allow_sass`].
     pub allow_sass: bool,
+    /// Whether the command starts from what the last process left in
+    /// `.dart_tool/dartforge/ngx_cache.bin` and leaves its own state there.
+    /// [`Generator::open`] does neither.
+    pub cache: bool,
 }
 
 impl Default for Options {
@@ -48,6 +60,7 @@ impl Default for Options {
         Options {
             threads: std::thread::available_parallelism().map_or(1, usize::from),
             allow_sass: false,
+            cache: true,
         }
     }
 }
@@ -87,6 +100,9 @@ pub struct Update {
     pub warnings: Vec<Warnings>,
     /// The sources that were compiled, by path.
     pub compiled: Vec<PathBuf>,
+    /// The files that `web/media` needs now. `None` in a package without a `web`
+    /// directory, whose styles have them inside.
+    pub media: Option<MediaFiles>,
 }
 
 /// What [`Update::write`] did.
@@ -96,6 +112,8 @@ pub struct Written {
     /// Files that already had the new content. They were not touched.
     pub unchanged: Vec<PathBuf>,
     pub deleted: Vec<PathBuf>,
+    /// The files that were copied to `web/media`.
+    pub copied: Vec<PathBuf>,
 }
 
 impl Update {
@@ -108,37 +126,95 @@ impl Update {
     /// Returns the first error of the file system. The changes before it were
     /// written; writing again is safe.
     pub fn write(&self) -> io::Result<Written> {
+        self.write_noting(None)
+    }
+
+    /// [`Self::write`], which tells the generator the state of every file that has
+    /// the content that it should.
+    pub(crate) fn write_noting(
+        &self,
+        mut generator: Option<&mut Generator>,
+    ) -> io::Result<Written> {
+        let mut note = |path: &Path, state| {
+            if let Some(g) = &mut generator {
+                g.written.insert(path.to_path_buf(), state);
+            }
+        };
         let mut done = Written::default();
         for change in &self.changes {
-            let current = match std::fs::read(&change.path) {
-                Ok(bytes) => Some(bytes),
+            let path = &change.path;
+            let current = match read_open(path) {
+                Ok(file) => Some(file),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
             match (&change.text, current) {
-                (Some(text), Some(old)) if *old == *text.as_bytes() => {
-                    done.unchanged.push(change.path.clone());
+                (Some(text), Some((file, old))) if *old == *text.as_bytes() => {
+                    note(path, FileState::of_file(&file, &old));
+                    done.unchanged.push(path.clone());
                 }
-                (Some(text), _) => {
-                    std::fs::write(&change.path, text.as_bytes())?;
-                    done.written.push(change.path.clone());
+                (Some(text), current) => {
+                    drop(current);
+                    let mut file = File::create(path)?;
+                    file.write_all(text.as_bytes())?;
+                    note(path, FileState::of_file(&file, text.as_bytes()));
+                    done.written.push(path.clone());
                 }
-                (None, Some(old)) if old.starts_with(HEADER.as_bytes()) => {
-                    std::fs::remove_file(&change.path)?;
-                    done.deleted.push(change.path.clone());
+                (None, Some((file, old))) if old.starts_with(HEADER.as_bytes()) => {
+                    drop(file);
+                    std::fs::remove_file(path)?;
+                    done.deleted.push(path.clone());
                 }
                 (None, _) => {}
+            }
+        }
+        if let Some(media) = &self.media {
+            let copied = media.write()?;
+            done.copied = copied.written;
+            done.deleted.extend(copied.deleted);
+            if let Some(g) = generator {
+                g.copies = Some(copied.states);
             }
         }
         Ok(done)
     }
 }
 
+/// The file at `path` and its content.
+fn read_open(path: &Path) -> io::Result<(File, Vec<u8>)> {
+    let mut file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok((file, bytes))
+}
+
+/// A generated text. One from another process is only on disk.
+#[derive(Clone, Debug)]
+struct Text {
+    digest: Digest,
+    text: Option<Arc<str>>,
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        Text {
+            digest: Digest::of(&text),
+            text: Some(text.into()),
+        }
+    }
+}
+
+impl PartialEq for Text {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
 /// The generated files of one source.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Files {
-    main: Option<Arc<str>>,
-    companion: Option<Arc<str>>,
+    main: Option<Text>,
+    companion: Option<Text>,
 }
 
 /// What the last compilation of a source produced.
@@ -152,6 +228,10 @@ struct Output {
     /// The templates and style sheets that the output depends on, whether or
     /// not they exist.
     resources: FxHashSet<PathBuf>,
+    /// The same files by the paths that were read, as they were then.
+    read: Vec<(String, PathBuf, FileState)>,
+    /// The files that the styles name.
+    media: Vec<Media>,
 }
 
 /// Generates a package and keeps its state for the next change.
@@ -160,6 +240,53 @@ pub struct Generator {
     options: Options,
     compiler: Compiler,
     outputs: BTreeMap<PathBuf, Output>,
+    /// The directories that were listed to find the sources.
+    directories: Vec<(PathBuf, FileState)>,
+    /// The generated files that are on disk with their text.
+    written: FxHashMap<PathBuf, FileState>,
+    /// The files of `web/media` and their list, once they are as they should.
+    copies: Option<Vec<(PathBuf, FileState)>>,
+    /// The sources from another process with a generated file that is not on disk
+    /// as it should. They have to be compiled before anything is written.
+    owed: FxHashSet<PathBuf>,
+}
+
+/// How a process starts.
+pub(crate) enum Start {
+    /// Nothing changed since the last one.
+    Same(Report),
+    Generated(Box<Generator>, Update),
+}
+
+/// Starts with the package at `root`, a path without symbolic links, from what the
+/// last process left in `store`. With `partial`, the answer may be that nothing
+/// changed for a command that has this option.
+pub(crate) fn start(
+    root: &Path,
+    options: &Options,
+    store: Option<&Store>,
+    partial: Option<bool>,
+) -> Result<Start, ProgramError> {
+    // It does not come from a file that the cache knows. The option of
+    // `ngx.json` does.
+    browserslist::check(root, None).map_err(ProgramError)?;
+    if let Some(store) = store
+        && let Some(mut cache) = store.load()
+    {
+        let checks = cache.check(options.threads);
+        if let Some(partial) = partial
+            && let Some(report) = cache.report(&checks, partial)
+        {
+            store.refresh(cache, &checks);
+            return Ok(Start::Same(report));
+        }
+        if let Some((snapshot, changed)) = cache.snapshot(&checks) {
+            let (generator, update) = Generator::resume(root, options, snapshot, changed)?;
+            return Ok(Start::Generated(Box::new(generator), update));
+        }
+    }
+    let (generator, update) = Generator::open(root, options.clone())?;
+    Ok(Start::Generated(Box::new(generator), update))
 }
 
 /// `path` without `.`, `..` and, when its directory exists, symbolic links.
@@ -212,16 +339,200 @@ impl Generator {
     pub fn open(root: &Path, options: Options) -> Result<(Self, Update), ProgramError> {
         let root =
             paths::canonical(root).map_err(|e| ProgramError(format!("{}: {e}", root.display())))?;
-        let compiler = open_compiler(&root, &options)?;
-        let mut generator = Generator {
-            root,
-            options,
-            compiler,
-            outputs: BTreeMap::new(),
-        };
+        let mut generator = Self::empty(&root, &options)?;
         let sources = generator.discover()?;
         let update = generator.compile(sources);
         Ok((generator, update))
+    }
+
+    fn empty(root: &Path, options: &Options) -> Result<Self, ProgramError> {
+        Ok(Generator {
+            root: root.to_path_buf(),
+            options: options.clone(),
+            compiler: open_compiler(root, options)?,
+            outputs: BTreeMap::new(),
+            directories: Vec::new(),
+            written: FxHashMap::default(),
+            copies: None,
+            owed: FxHashSet::default(),
+        })
+    }
+
+    /// Starts from the state of another process and generates what the changes
+    /// since then affect.
+    fn resume(
+        root: &Path,
+        options: &Options,
+        snapshot: Snapshot,
+        changed: Changed,
+    ) -> Result<(Self, Update), ProgramError> {
+        let mut g = Self::empty(root, options)?;
+        g.compiler
+            .program
+            .resume(snapshot.libraries.into_iter().collect());
+        let directories = snapshot.directories.into_iter();
+        g.directories = directories.map(|(p, s)| (PathBuf::from(p), s)).collect();
+        g.owed = changed.generated.into_iter().collect();
+        for saved in snapshot.outputs {
+            let source = PathBuf::from(saved.source);
+            let files = saved.files.map(|file| {
+                let file = file?;
+                if let Some(state) = file.disk {
+                    g.written.insert(PathBuf::from(file.path), state);
+                }
+                Some(Text {
+                    digest: file.digest,
+                    text: None,
+                })
+            });
+            let [main, companion] = files;
+            // A generated file may have come where there should be none.
+            let is_stale = |text: &Option<Text>, path: fn(&Path) -> PathBuf| {
+                text.is_none() && is_generated(&path(&source))
+            };
+            if changed.directories
+                && !saved.is_refused
+                && (is_stale(&main, main_path) || is_stale(&companion, companion_path))
+            {
+                g.owed.insert(source.clone());
+            }
+            let read: Vec<_> = saved
+                .resources
+                .into_iter()
+                .map(|r| (r.path, PathBuf::from(r.normal), r.state))
+                .collect();
+            let output = Output {
+                uri: saved.uri,
+                files: (!saved.is_refused).then_some(Files { main, companion }),
+                problems: saved.problems,
+                resources: read.iter().map(|(_, normal, _)| normal.clone()).collect(),
+                read,
+                media: saved.media,
+            };
+            g.outputs.insert(source, output);
+        }
+        let sources = if changed.directories {
+            g.discover()?
+        } else {
+            g.outputs.keys().cloned().collect()
+        };
+        let invalidation = g.compiler.program.invalidate_libraries(changed.libraries);
+        let with_resources: FxHashSet<PathBuf> = changed.sources.into_iter().collect();
+        let affected = g.affected(&sources, &invalidation, |source, _| {
+            with_resources.contains(source)
+        });
+        let update = g.update_sources(sources, affected);
+        Ok((g, update))
+    }
+
+    /// The sources that have to be compiled after a change. `uses_changed` tells
+    /// whether a source used a changed template or style sheet.
+    fn affected(
+        &self,
+        sources: &[PathBuf],
+        invalidation: &Invalidation,
+        uses_changed: impl Fn(&PathBuf, &Output) -> bool,
+    ) -> Vec<PathBuf> {
+        let is_affected = |s: &&PathBuf| {
+            self.outputs.get(*s).is_none_or(|o| {
+                invalidation.recompile.contains(&o.uri)
+                    // The problems have positions, which move in any change.
+                    || (!o.problems.is_empty() && invalidation.stale.contains(&o.uri))
+                    || uses_changed(s, o)
+            })
+        };
+        sources.iter().filter(is_affected).cloned().collect()
+    }
+
+    /// Compiles the sources whose generated files were lost, and adds them to
+    /// `update`. To be called when the update will be written.
+    pub(crate) fn restore(&mut self, update: &mut Update) {
+        if self.owed.is_empty() {
+            return;
+        }
+        let owed = std::mem::take(&mut self.owed);
+        let mut sources: Vec<PathBuf> = owed.iter().cloned().collect();
+        sources.sort_unstable();
+        self.owed = owed;
+        let restored = self.compile(sources);
+        update.changes.extend(restored.changes);
+        update.changes.sort_by(|a, b| a.path.cmp(&b.path));
+        update.compiled.extend(restored.compiled);
+        update.compiled.sort_unstable();
+        (update.refused, update.warnings) = (restored.refused, restored.warnings);
+        update.media = restored.media;
+    }
+
+    /// The number of generated files.
+    pub(crate) fn count(&self) -> usize {
+        let files = self.outputs.values().filter_map(|o| o.files.as_ref());
+        files
+            .map(|f| usize::from(f.main.is_some()) + usize::from(f.companion.is_some()))
+            .sum()
+    }
+
+    /// Leaves the state for the next process.
+    pub(crate) fn save(&mut self, store: &Store) {
+        if let Some(snapshot) = self.snapshot() {
+            store.save(&snapshot);
+        }
+    }
+
+    /// `None` when a path has no text.
+    fn snapshot(&mut self) -> Option<Snapshot> {
+        let directories = self.directories.iter();
+        let directories: Option<Vec<_>> = directories
+            .map(|(path, state)| Some((path_text(path)?, *state)))
+            .collect();
+        let roots = self.outputs.values().map(|o| o.uri.clone());
+        let libraries = self.compiler.program.records(roots);
+        let saved = |path: PathBuf, text: &Option<Text>| {
+            let digest = text.as_ref()?.digest;
+            let disk = self.written.get(&path).copied();
+            Some(SavedFile {
+                path: path_text(&path)?,
+                digest,
+                disk: disk.filter(|d| d.hash == digest.hash),
+            })
+        };
+        let outputs = self.outputs.iter().map(|(source, o)| {
+            let files = o.files.as_ref();
+            let main = files.and_then(|f| saved(main_path(source), &f.main));
+            let companion = files.and_then(|f| saved(companion_path(source), &f.companion));
+            let resources = o.read.iter().map(|(path, normal, state)| {
+                Some(SavedResource {
+                    path: path.clone(),
+                    normal: path_text(normal)?,
+                    state: *state,
+                })
+            });
+            Some(SavedOutput {
+                source: path_text(source)?,
+                uri: o.uri.clone(),
+                is_refused: files.is_none(),
+                files: [main, companion],
+                problems: o.problems.clone(),
+                resources: resources.collect::<Option<_>>()?,
+                media: o.media.clone(),
+            })
+        });
+        let copies = match (&self.copies, self.compiler.resources.web()) {
+            (Some(copies), Some(_)) => {
+                let copies = copies.iter();
+                copies
+                    .map(|(path, state)| Some((path_text(path)?, *state)))
+                    .collect::<Option<Vec<_>>>()
+                    .map(Some)?
+            }
+            (None, Some(_)) => None,
+            (_, None) => Some(Vec::new()),
+        };
+        Some(Snapshot {
+            directories: directories?,
+            libraries,
+            outputs: outputs.collect::<Option<_>>()?,
+            copies,
+        })
     }
 
     /// Generates the package again from nothing and returns the differences.
@@ -244,7 +555,8 @@ impl Generator {
     /// sheets. A relative path starts at the root of the package. A directory
     /// stands for the sources in it; its other files must be named. Files
     /// that nothing depends on are ignored. Changes of `ngx.json`,
-    /// `package_config.json` or a `pubspec.yaml` generate everything again.
+    /// `package_config.json`, a `pubspec.yaml`, a `package.json` or a
+    /// browserslist configuration generate everything again.
     ///
     /// # Errors
     ///
@@ -254,11 +566,18 @@ impl Generator {
         let changed: FxHashSet<PathBuf> =
             changed.iter().map(|p| normalized(&self.root, p)).collect();
         let configures = |p: &PathBuf| {
-            p.file_name().is_some_and(|n| n == "pubspec.yaml")
+            const NAMES: [&str; 4] = [
+                "pubspec.yaml",
+                "package.json",
+                "browserslist",
+                ".browserslistrc",
+            ];
+            p.file_name()
+                .is_some_and(|n| NAMES.iter().any(|name| n == *name))
                 || *p == self.root.join("ngx.json")
                 || *p == self.root.join(".dart_tool/package_config.json")
         };
-        if changed.iter().any(configures) {
+        if changed.iter().any(configures) || self.compiler.resources.is_stale() {
             return self.rebuild();
         }
         let mut dart: FxHashSet<PathBuf> = changed
@@ -285,28 +604,20 @@ impl Generator {
             sources = found;
         }
         let invalidation = self.compiler.invalidate(dart.iter().map(PathBuf::as_path));
-        self.compiler.forget_templates(&changed);
-        let affected = sources
-            .iter()
-            .filter(|s| {
-                self.outputs.get(*s).is_none_or(|o| {
-                    invalidation.recompile.contains(&o.uri)
-                        // The problems have positions, which move in any change.
-                        || (!o.problems.is_empty() && invalidation.stale.contains(&o.uri))
-                        || o.resources.iter().any(|r| changed.contains(r))
-                })
-            })
-            .cloned()
-            .collect();
+        self.compiler.forget_files(&changed);
+        let affected = self.affected(&sources, &invalidation, |_, o| {
+            o.resources.iter().any(|r| changed.contains(r))
+        });
         Ok(self.update_sources(sources, affected))
     }
 
-    /// Every generated file and its content, by the path of its source.
+    /// Every generated file and its content, by the path of its source. A file that
+    /// another process generated is not there: it is only on disk.
     pub fn outputs(&self) -> impl Iterator<Item = (PathBuf, &str)> {
         self.outputs.iter().flat_map(|(source, o)| {
             let files = o.files.as_ref();
-            let main = files.and_then(|f| f.main.as_deref());
-            let companion = files.and_then(|f| f.companion.as_deref());
+            let main = files.and_then(|f| f.main.as_ref()?.text.as_deref());
+            let companion = files.and_then(|f| f.companion.as_ref()?.text.as_deref());
             [
                 main.map(|t| (main_path(source), t)),
                 companion.map(|t| (companion_path(source), t)),
@@ -321,9 +632,11 @@ impl Generator {
         &self.root
     }
 
-    fn discover(&self) -> Result<Vec<PathBuf>, ProgramError> {
-        discover_sources(&self.root)
-            .map_err(|e| ProgramError(format!("{}: {e}", self.root.display())))
+    fn discover(&mut self) -> Result<Vec<PathBuf>, ProgramError> {
+        let found = discover(&self.root)
+            .map_err(|e| ProgramError(format!("{}: {e}", self.root.display())))?;
+        self.directories = found.directories;
+        Ok(found.sources)
     }
 
     /// Drops the sources that are not in `sources` and compiles `affected`.
@@ -342,6 +655,7 @@ impl Generator {
             }
             keep
         });
+        self.owed.retain(|source| sources.contains(source));
         let mut update = self.compile(affected);
         update.changes.extend(removed);
         update.changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -366,29 +680,31 @@ impl Generator {
                         .load(&uri)
                         .map_or(Outcome::Nothing(Vec::new()), |lib| compiler.compile(&lib))
                 });
-                let (files, problems) = match outcome {
-                    Outcome::Nothing(warnings) => (Some(Files::default()), warnings),
+                let (files, problems, media) = match outcome {
+                    Outcome::Nothing(warnings) => (Some(Files::default()), warnings, Vec::new()),
                     Outcome::Generated {
                         text,
                         companion,
                         warnings,
+                        media,
                     } => (
                         Some(Files {
                             main: Some(text.into()),
-                            companion: companion.map(Into::into),
+                            companion: companion.map(Text::from),
                         }),
                         warnings,
+                        media,
                     ),
-                    Outcome::Refused(problems) => (None, problems),
+                    Outcome::Refused(problems) => (None, problems, Vec::new()),
                 };
+                let read = with_normal_paths(root, resources);
                 let output = Output {
                     uri,
                     files,
                     problems,
-                    resources: resources
-                        .iter()
-                        .map(|r| normalized(root, Path::new(r)))
-                        .collect(),
+                    resources: read.iter().map(|(_, normal, _)| normal.clone()).collect(),
+                    read,
+                    media,
                 };
                 results
                     .lock()
@@ -410,6 +726,8 @@ impl Generator {
         for (index, output) in results.into_inner().unwrap_or_else(PoisonError::into_inner) {
             let source = &sources[index];
             let old = self.outputs.get(source).and_then(|o| o.files.as_ref());
+            // What is on disk is not what was generated.
+            let old = old.filter(|_| !self.owed.remove(source));
             changes(source, old, output.files.as_ref(), &mut update.changes);
             self.outputs.insert(source.clone(), output);
         }
@@ -434,14 +752,31 @@ impl Generator {
                 problems: o.problems.clone(),
             })
             .collect();
+        update.media = self.compiler.resources.web().map(|_| {
+            let media = self.outputs.values().flat_map(|o| &o.media);
+            MediaFiles::new(&self.root, media, !update.refused.is_empty())
+        });
         update
     }
+}
+
+/// The path of each file as it was read, its normal path and its state.
+fn with_normal_paths(root: &Path, resources: Resources) -> Vec<(String, PathBuf, FileState)> {
+    let mut read: Vec<_> = resources
+        .into_iter()
+        .map(|(path, state)| {
+            let normal = normalized(root, Path::new(&path));
+            (path, normal, state)
+        })
+        .collect();
+    read.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    read
 }
 
 /// Whether `path` is a file with the header of generated code.
 fn is_generated(path: &Path) -> bool {
     let mut start = Vec::new();
-    std::fs::File::open(path)
+    File::open(path)
         .and_then(|f| f.take(HEADER.len() as u64).read_to_end(&mut start))
         .is_ok_and(|_| start == HEADER.as_bytes())
 }
@@ -454,7 +789,7 @@ fn changes(source: &Path, old: Option<&Files>, new: Option<&Files>, out: &mut Ve
     for (path, get) in [
         (
             main_path(source),
-            (|f| &f.main) as fn(&Files) -> &Option<Arc<str>>,
+            (|f| &f.main) as fn(&Files) -> &Option<Text>,
         ),
         (companion_path(source), |f| &f.companion),
     ] {
@@ -466,7 +801,7 @@ fn changes(source: &Path, old: Option<&Files>, new: Option<&Files>, out: &mut Ve
         if differs {
             out.push(Change {
                 path,
-                text: text.clone(),
+                text: text.as_ref().and_then(|t| t.text.clone()),
             });
         }
     }

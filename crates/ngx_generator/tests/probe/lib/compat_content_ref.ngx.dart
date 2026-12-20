@@ -51,11 +51,11 @@ final class _CardView extends ngx.ComponentView<Card> with ngxc.ViewCrashDetecti
   late final ngx.NodeInjector _i14;
   late final ngx.ViewContainer _vc15;
   late final When _d16;
-  Object? _b17 = ngx.unset;
+  Object? _b17;
   late final ngx.TemplateRef<Object?> _tpl20;
   late final ngxc.TemplateRef _r8;
   late final Object _e22;
-  Object? _b23 = ngx.unset;
+  Object? _b23;
   void _qc0(List<Object?> out) {
     out.add(_nc11);
   }
@@ -85,7 +85,6 @@ final class _CardView extends ngx.ComponentView<Card> with ngxc.ViewCrashDetecti
   }
   @override
   void refreshViewQueries() {
-    if (_vq1.refresh()) ctx.first = _vq1.list.firstOrNull;
     if (_vq2.refresh()) ctx.all = _vq2.list.toList();
     if (_vq3.refresh()) ctx.inner = _vq3.list.firstOrNull;
   }
@@ -134,7 +133,7 @@ final class _CardView extends ngx.ComponentView<Card> with ngxc.ViewCrashDetecti
     _vq3.setDirty();
     _vq5.setDirty();
     if (_vq0.refresh()) ctx.body = _vq0.list.firstOrNull;
-    if (_vq4.refresh()) ctx.title = _vq4.list.firstOrNull;
+    if (_vq1.refresh()) ctx.first = _vq1.list.firstOrNull;
     if (_vq5.refresh()) ctx.tpl = _vq5.list.firstOrNull;
   }
 
@@ -167,7 +166,7 @@ final class _CardTemplate0 extends ngx.TemplateView<_CardView, Object?> with ngx
   @override
   ngx.Injector get declarationInjector => declaration._i14;
   late final Object _t3;
-  Object? _b4 = ngx.unset;
+  Object? _b4;
   late final ngxc.NgContentRef _nc6 = ngxc.NgContentRef(declaration, 2);
   late final ngxc.NgContentRef _r0 = _nc6;
   late final ngxc.NgContentRef _r1 = _nc6;
@@ -211,7 +210,7 @@ final class _CardTemplate1 extends ngx.TemplateView<_CardView, Object?> with ngx
 
   Card get ctx => declaration.ctx;
   late final Object _t0;
-  Object? _b1 = ngx.unset;
+  Object? _b1;
   dynamic get v$x => ngx.contextRead(context, '\$implicit', (dynamic c) => c.$implicit);
 
   @override
@@ -243,6 +242,7 @@ const CardNgDef = ngx.ComponentDef<Card>(
   id: 'c977886688',
   ngContentSelectors: ['h1', '*', 'b'],
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Card$debugInfo : null,
 );
@@ -273,7 +273,6 @@ final class _PlainView extends ngx.ComponentView<Plain> with ngxc.ViewCrashDetec
     _vq0 = ngx.Query<NgContentRef>(_qc0);
     addCleanup(_vq0.destroy);
     this.project(host, 0);
-    if (_vq0.refresh()) ctx.ref = _vq0.list.firstOrNull;
   }
 }
 
@@ -286,6 +285,7 @@ const PlainNgDef = ngx.ComponentDef<Plain>(
   id: 'c3642003363',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Plain$debugInfo : null,
 );
@@ -339,6 +339,7 @@ const ForwardNgDef = ngx.ComponentDef<Forward>(
   id: 'c2432144951',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Forward$debugInfo : null,
 );

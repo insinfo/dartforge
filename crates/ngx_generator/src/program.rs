@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::fingerprint::{self, FileState, Kind, xx_hash_64};
 use crate::paths;
 use crate::scanner::{ClassInfo, Directive, DirectiveKind, LibraryInfo, scan_dart_library};
 
@@ -98,6 +99,8 @@ pub struct Library {
     pub source: Arc<str>,
     pub info: Arc<LibraryInfo>,
     pub is_part: bool,
+    /// The file when it was read.
+    pub(crate) state: FileState,
     declarations: OnceLock<Namespace>,
     exports: OnceLock<Namespace>,
     owner: OnceLock<Weak<Library>>,
@@ -110,7 +113,13 @@ impl std::fmt::Debug for Library {
 }
 
 impl Library {
-    fn new(uri: String, path: String, source: Arc<str>, info: Arc<LibraryInfo>) -> Self {
+    fn new(
+        uri: String,
+        path: String,
+        source: Arc<str>,
+        info: Arc<LibraryInfo>,
+        state: FileState,
+    ) -> Self {
         let is_part = info
             .directives
             .iter()
@@ -121,6 +130,7 @@ impl Library {
             source,
             info,
             is_part,
+            state,
             declarations: OnceLock::new(),
             exports: OnceLock::new(),
             owner: OnceLock::new(),
@@ -130,12 +140,19 @@ impl Library {
     /// The same source, without what was derived from other libraries.
     fn renewed(&self) -> Self {
         let (source, info) = (Arc::clone(&self.source), Arc::clone(&self.info));
-        Self::new(self.uri.clone(), self.path.clone(), source, info)
+        Self::new(
+            self.uri.clone(),
+            self.path.clone(),
+            source,
+            info,
+            self.state,
+        )
     }
 
-    /// Adds what other libraries can observe of this file to `out`: everything
-    /// but the bodies of functions.
-    fn write_shape(&self, out: &mut String) {
+    /// The hash of what other libraries can observe of this file: everything but
+    /// the bodies of functions.
+    fn shape(&self) -> u64 {
+        let mut out = String::with_capacity(self.source.len() + 1);
         let mut at = 0;
         for &(start, end) in &self.info.bodies {
             if start >= at {
@@ -149,6 +166,7 @@ impl Library {
             out.push('\0');
             out.push_str(&e.message);
         }
+        xx_hash_64(out.as_bytes())
     }
 
     /// The library this part belongs to, or the library itself.
@@ -244,6 +262,12 @@ impl PackageResolver {
             Some("package") => paths::file_path(&self.resolve(&uri)?),
             Some(_) => None,
         }
+    }
+
+    /// The path of the file with a `package:` URI.
+    pub(crate) fn file_path(&self, uri: &str) -> Option<String> {
+        let uri = resolve_reference("file:///", uri)?;
+        paths::file_path(&self.resolve(&uri)?)
     }
 
     /// The path of a file relative to the root of the package that holds it.
@@ -415,13 +439,62 @@ fn is_owner(node: &Arc<Library>, lib: &Arc<Library>) -> bool {
     false
 }
 
+const DEPENDENCY: [DirectiveKind; 3] = [
+    DirectiveKind::Import,
+    DirectiveKind::Export,
+    DirectiveKind::Part,
+];
+
+/// The canonical URIs of the files that the directives of `lib` name, without
+/// those of the SDK.
+fn targets(packages: &PackageResolver, lib: &Library, kinds: &[DirectiveKind]) -> Vec<String> {
+    lib.info
+        .directives
+        .iter()
+        .filter(|d| kinds.contains(&d.kind))
+        .flat_map(|d| std::iter::once(&d.uri).chain(&d.configurations))
+        .filter_map(|uri| resolve_reference(&lib.uri, uri))
+        .filter(|uri| !uri.starts_with("dart:"))
+        .map(|uri| packages.canonicalize(&uri))
+        .collect()
+}
+
+/// [`Library::shape`] of a library and of each of its parts. A part without a
+/// library has none.
+type Shape = Vec<Option<u64>>;
+
+fn shape_of(
+    packages: &PackageResolver,
+    libraries: &FxHashMap<String, Option<Arc<Library>>>,
+    records: &FxHashMap<String, Record>,
+    uri: &str,
+) -> Option<Shape> {
+    let own = |uri: &str| match libraries.get(uri) {
+        Some(lib) => lib.as_ref().map(|lib| lib.shape()),
+        None => Some(records.get(uri)?.graph.as_ref()?.shape),
+    };
+    let mut shape = vec![Some(own(uri)?)];
+    match libraries.get(uri) {
+        Some(Some(lib)) => {
+            let parts = targets(packages, lib, &[DirectiveKind::Part]);
+            shape.extend(parts.iter().map(|p| own(p)));
+        }
+        _ => {
+            let parts = records.get(uri).and_then(|r| r.graph.as_ref());
+            shape.extend(parts.into_iter().flat_map(|g| &g.parts).map(|p| own(p)));
+        }
+    }
+    Some(shape)
+}
+
 /// The text of a Dart file. Dart drops a byte order mark when it decodes one.
-fn read_source(path: &str) -> Option<String> {
-    let source = std::fs::read_to_string(path).ok()?;
-    Some(match source.strip_prefix('\u{feff}') {
+fn read_source(path: &str) -> (FileState, Option<String>) {
+    let (state, source) = fingerprint::read_text(Path::new(path));
+    let source = source.map(|s| match s.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_string(),
-        None => source,
-    })
+        None => s,
+    });
+    (state, source)
 }
 
 /// The source of the generated library at `uri`. `None` when it is not one.
@@ -438,10 +511,34 @@ pub struct Invalidation {
     pub recompile: FxHashSet<String>,
 }
 
+/// What an earlier process knew of a library.
+#[derive(Clone, Debug)]
+pub(crate) struct Record {
+    pub path: String,
+    pub state: FileState,
+    /// `None` when there was no library in the file.
+    pub graph: Option<Graph>,
+}
+
+/// The place of a library among the others, with canonical URIs.
+#[derive(Clone, Debug)]
+pub(crate) struct Graph {
+    /// [`Library::shape`].
+    pub shape: u64,
+    /// Its imports, exports and parts.
+    pub dependencies: Vec<String>,
+    pub parts: Vec<String>,
+}
+
 /// The libraries of a project, loaded on demand.
 pub struct Program {
     pub packages: PackageResolver,
     libraries: Mutex<FxHashMap<String, Option<Arc<Library>>>>,
+    /// The state of the files without a library.
+    unread: Mutex<FxHashMap<String, (String, FileState)>>,
+    /// The libraries that an earlier process loaded, as they were then. Those
+    /// that this one loaded have an entry in `libraries` too.
+    records: FxHashMap<String, Record>,
 }
 
 impl Program {
@@ -449,8 +546,76 @@ impl Program {
     pub fn new(packages: PackageResolver) -> Self {
         Program {
             packages,
-            libraries: Mutex::new(FxHashMap::default()),
+            libraries: Mutex::default(),
+            unread: Mutex::default(),
+            records: FxHashMap::default(),
         }
+    }
+
+    /// Starts with what an earlier process knew, by canonical URI.
+    pub(crate) fn resume(&mut self, records: FxHashMap<String, Record>) {
+        self.records = records;
+    }
+
+    /// What is known of every library that `roots` reach, for another process.
+    pub(crate) fn records(&mut self, roots: impl Iterator<Item = String>) -> Vec<(String, Record)> {
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        let mut queue: Vec<String> = roots.collect();
+        queue.push(RUNTIME.to_string());
+        let mut out = Vec::new();
+        while let Some(uri) = queue.pop() {
+            if seen.contains(&uri) {
+                continue;
+            }
+            let Some(record) = self.record_of(&uri) else {
+                continue;
+            };
+            match &record.graph {
+                Some(graph) => queue.extend(graph.dependencies.iter().cloned()),
+                // It stands for its source.
+                None => queue.extend(source_of_generated(&uri)),
+            }
+            seen.insert(uri.clone());
+            out.push((uri, record));
+        }
+        out
+    }
+
+    fn record_of(&mut self, uri: &str) -> Option<Record> {
+        use std::sync::PoisonError;
+        let old = self.records.get(uri);
+        let new = match self
+            .libraries
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(uri)
+        {
+            None => return old.cloned(),
+            Some(Some(lib)) => Record {
+                path: lib.path.clone(),
+                state: lib.state,
+                graph: Some(Graph {
+                    shape: lib.shape(),
+                    dependencies: targets(&self.packages, lib, &DEPENDENCY),
+                    parts: targets(&self.packages, lib, &[DirectiveKind::Part]),
+                }),
+            },
+            Some(None) => {
+                let (path, state) = self
+                    .unread
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(uri)?
+                    .clone();
+                let graph = None;
+                Record { path, state, graph }
+            }
+        };
+        // A file that changed while this process worked: the libraries that it
+        // did not compile saw the old one, and the next process has to know.
+        let is_same =
+            |old: &&Record| (old.state.kind, old.state.hash) == (new.state.kind, new.state.hash);
+        Some(old.filter(|old| !is_same(old)).cloned().unwrap_or(new))
     }
 
     /// The number of files read and their size in bytes.
@@ -477,52 +642,56 @@ impl Program {
     /// and parts. A change inside a function body therefore only affects the
     /// output of the library that holds it.
     pub fn invalidate<'p>(&mut self, changed: impl IntoIterator<Item = &'p Path>) -> Invalidation {
-        type Libraries = FxHashMap<String, Option<Arc<Library>>>;
+        let uris = changed.into_iter().map(|path| self.uri_of(path)).collect();
+        self.invalidate_libraries(uris)
+    }
 
-        let changed: Vec<(String, &Path)> = changed
-            .into_iter()
-            .map(|path| (self.uri_of(path), path))
-            .collect();
+    /// [`Self::invalidate`] with canonical URIs.
+    pub(crate) fn invalidate_libraries(&mut self, changed: Vec<String>) -> Invalidation {
         let packages = &self.packages;
         let libraries = self
             .libraries
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let targets = |lib: &Library, kinds: &[DirectiveKind]| -> Vec<String> {
-            lib.info
-                .directives
-                .iter()
-                .filter(|d| kinds.contains(&d.kind))
-                .flat_map(|d| std::iter::once(&d.uri).chain(&d.configurations))
-                .filter_map(|uri| resolve_reference(&lib.uri, uri))
-                .map(|uri| packages.canonicalize(&uri))
-                .collect()
+        let records = &self.records;
+        // The records of the libraries that this process did not load.
+        let unloaded = || {
+            let unloaded = records.iter();
+            unloaded.filter(|(uri, _)| !libraries.contains_key(*uri))
         };
-        let dependency = [
-            DirectiveKind::Import,
-            DirectiveKind::Export,
-            DirectiveKind::Part,
-        ];
         let mut dependents: FxHashMap<String, Vec<String>> = FxHashMap::default();
         let mut owners: FxHashMap<String, Vec<String>> = FxHashMap::default();
-        for lib in libraries.values().flatten() {
-            for t in targets(lib, &dependency) {
-                dependents.entry(t).or_default().push(lib.uri.clone());
+        let mut add = |uri: &str, dependencies: Vec<String>, parts: Vec<String>| {
+            for t in dependencies {
+                dependents.entry(t).or_default().push(uri.to_string());
             }
-            for t in targets(lib, &[DirectiveKind::Part]) {
-                owners.entry(t).or_default().push(lib.uri.clone());
+            for t in parts {
+                owners.entry(t).or_default().push(uri.to_string());
+            }
+        };
+        for lib in libraries.values().flatten() {
+            let parts = targets(packages, lib, &[DirectiveKind::Part]);
+            add(&lib.uri, targets(packages, lib, &DEPENDENCY), parts);
+        }
+        for (uri, record) in unloaded() {
+            if let Some(graph) = &record.graph {
+                add(uri, graph.dependencies.clone(), graph.parts.clone());
             }
         }
         // Generated code imports the runtime, whose extensions it sees.
-        if libraries.contains_key(RUNTIME) {
+        if libraries.contains_key(RUNTIME) || records.contains_key(RUNTIME) {
             let all = libraries.values().flatten().map(|lib| lib.uri.clone());
+            let recorded = unloaded().filter(|(_, r)| r.graph.is_some());
             dependents
                 .entry(RUNTIME.to_string())
                 .or_default()
-                .extend(all);
+                .extend(all.chain(recorded.map(|(uri, _)| uri.clone())));
         }
         // A missing generated library stands for its source.
-        for (missing, _) in libraries.iter().filter(|(_, lib)| lib.is_none()) {
+        let missing = libraries.iter().filter(|(_, lib)| lib.is_none());
+        let missing = missing.map(|(uri, _)| uri);
+        let recorded = unloaded().filter(|(_, r)| r.graph.is_none());
+        for missing in missing.chain(recorded.map(|(uri, _)| uri)) {
             if let Some(source) = source_of_generated(missing) {
                 dependents.entry(source).or_default().push(missing.clone());
             }
@@ -530,13 +699,22 @@ impl Program {
         // Files that the program never looked for cannot affect anything.
         let changed: Vec<String> = changed
             .into_iter()
-            .filter(|(uri, path)| {
-                libraries.get(uri).is_some_and(|old| {
-                    let new = path.to_str().and_then(read_source);
-                    old.as_ref().map(|l| &*l.source) != new.as_deref()
-                })
+            .filter(|uri| {
+                let path = || paths::file_path(&packages.resolve(uri)?);
+                let read = || path().map_or((FileState::MISSING, None), |path| read_source(&path));
+                match (libraries.get(uri), records.get(uri)) {
+                    (Some(old), _) => old.as_ref().map(|l| &*l.source) != read().1.as_deref(),
+                    (None, Some(old)) => {
+                        let (state, source) = read();
+                        let is_same = match source {
+                            Some(_) => old.graph.is_some() && old.state.hash == state.hash,
+                            None => old.graph.is_none(),
+                        };
+                        !is_same
+                    }
+                    (None, None) => false,
+                }
             })
-            .map(|(uri, _)| uri)
             .collect();
         if changed.is_empty() {
             return Invalidation::default();
@@ -551,21 +729,12 @@ impl Program {
         }
         units.sort_unstable();
         units.dedup();
-        let shape = |libraries: &Libraries, uri: &str| {
-            let lib = libraries.get(uri)?.as_ref()?;
-            let mut out = String::new();
-            lib.write_shape(&mut out);
-            for part in targets(lib, &[DirectiveKind::Part]) {
-                out.push('\0');
-                if let Some(Some(part)) = libraries.get(&part) {
-                    part.write_shape(&mut out);
-                }
-            }
-            Some(out)
-        };
-        let before: Vec<Option<String>> = units.iter().map(|u| shape(libraries, u)).collect();
+        let before: Vec<Option<Shape>> = units
+            .iter()
+            .map(|uri| shape_of(packages, libraries, records, uri))
+            .collect();
 
-        let reaching = |roots: &[String], with_parts: Option<&Libraries>| {
+        let reaching = |roots: &[String], with_parts: bool| {
             let mut out = FxHashSet::default();
             let mut queue = roots.to_vec();
             while let Some(uri) = queue.pop() {
@@ -573,15 +742,15 @@ impl Program {
                     continue;
                 }
                 queue.extend(dependents.get(&uri).into_iter().flatten().cloned());
-                if let Some(Some(lib)) = with_parts.and_then(|l| l.get(&uri)) {
-                    queue.extend(targets(lib, &[DirectiveKind::Part]));
+                if with_parts && let Some(Some(lib)) = libraries.get(&uri) {
+                    queue.extend(targets(packages, lib, &[DirectiveKind::Part]));
                 }
                 out.insert(uri);
             }
             out
         };
         // The parts of a stale library refer to it.
-        let stale = reaching(&changed, Some(libraries));
+        let stale = reaching(&changed, true);
         for uri in &stale {
             if let Some(Some(lib)) = libraries.get_mut(uri) {
                 *lib = Arc::new(lib.renewed());
@@ -589,6 +758,7 @@ impl Program {
         }
         for uri in &changed {
             libraries.remove(uri);
+            self.records.remove(uri);
         }
         for uri in changed.iter().chain(&units) {
             if let Some(lib) = self.load(uri) {
@@ -599,13 +769,22 @@ impl Program {
             .libraries
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (packages, records) = (&self.packages, &self.records);
+        let shape = |uri: &str| shape_of(packages, libraries, records, uri);
         let reshaped: Vec<String> = units
             .iter()
             .zip(before)
-            .filter(|(uri, before)| before.is_none() || *before != shape(libraries, uri))
+            .filter(|(uri, before)| before.is_none() || *before != shape(uri))
             .map(|(uri, _)| uri.clone())
             .collect();
-        let mut recompile = reaching(&reshaped, None);
+        let mut recompile = FxHashSet::default();
+        let mut queue = reshaped;
+        while let Some(uri) = queue.pop() {
+            if !recompile.contains(&uri) {
+                queue.extend(dependents.get(&uri).into_iter().flatten().cloned());
+                recompile.insert(uri);
+            }
+        }
         recompile.extend(changed.into_iter().chain(units));
         Invalidation { stale, recompile }
     }
@@ -636,13 +815,21 @@ impl Program {
         }
         let node = self.packages.resolve(&canonical).and_then(|file| {
             let path = paths::file_path(&file)?;
-            let source = read_source(&path)?;
+            let (state, source) = read_source(&path);
+            let Some(source) = source else {
+                self.unread
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(canonical.clone(), (path, state));
+                return None;
+            };
             let info = Arc::new(scan_dart_library(&source));
             Some(Arc::new(Library::new(
                 canonical.clone(),
                 path,
                 source.into(),
                 info,
+                state,
             )))
         });
         lock().entry(canonical).or_insert(node).clone()
@@ -884,31 +1071,50 @@ impl Program {
 ///
 /// Returns an error when a directory cannot be listed.
 pub fn discover_sources(root: &Path) -> std::io::Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    discover(root).map(|found| found.sources)
+}
+
+/// The sources of a package, and what the answer depends on.
+pub(crate) struct Discovery {
+    pub sources: Vec<PathBuf>,
+    /// The directories that were looked at, before that.
+    pub directories: Vec<(PathBuf, FileState)>,
+}
+
+/// [`discover_sources`], with the directories.
+pub(crate) fn discover(root: &Path) -> std::io::Result<Discovery> {
+    fn walk(dir: &Path, found: &mut Discovery) -> std::io::Result<()> {
+        // A `pubspec.yaml` that comes or goes changes the directory too.
+        let state = FileState::listing(dir);
+        found.directories.push((dir.to_path_buf(), state));
+        if state.kind != Kind::Listing || dir.join("pubspec.yaml").exists() {
+            return Ok(());
+        }
         for e in std::fs::read_dir(dir)? {
             let e = e?;
             let (path, ty) = (e.path(), e.file_type()?);
             let name = e.file_name();
             let name = name.to_string_lossy();
             if ty.is_dir() {
-                if !name.starts_with('.') && !path.join("pubspec.yaml").exists() {
-                    walk(&path, out)?;
+                if !name.starts_with('.') {
+                    walk(&path, found)?;
                 }
             } else if ty.is_file() && name.ends_with(".dart") && !name.ends_with(".ngx.dart") {
-                out.push(path);
+                found.sources.push(path);
             }
         }
         Ok(())
     }
-    let mut out = Vec::new();
+    let mut found = Discovery {
+        sources: Vec::new(),
+        directories: Vec::new(),
+    };
     for d in ["lib", "web", "bin", "test", "example", "benchmark"] {
-        let dir = root.join(d);
-        if dir.is_dir() && !dir.join("pubspec.yaml").exists() {
-            walk(&dir, &mut out)?;
-        }
+        walk(&root.join(d), &mut found)?;
     }
-    out.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
-    Ok(out)
+    let sources = &mut found.sources;
+    sources.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    Ok(found)
 }
 
 #[cfg(test)]

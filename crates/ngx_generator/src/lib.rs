@@ -10,6 +10,11 @@
 //! The compiler is a port of the ngx_next compiler, which itself is a port of
 //! the Angular compiler (MIT, Google LLC).
 
+#[cfg(test)]
+extern crate self as dartforge_ngx_generator;
+
+mod browserslist;
+mod cache;
 mod certain_types;
 pub mod codegen;
 pub mod command;
@@ -21,9 +26,11 @@ pub mod diagnostics;
 pub mod emit;
 pub mod expr;
 pub mod extended_diagnostics;
+mod fingerprint;
 pub mod host_directives;
 pub mod incremental;
 mod initializer_checks;
+pub mod media;
 mod member_types;
 pub mod metadata;
 pub mod names;

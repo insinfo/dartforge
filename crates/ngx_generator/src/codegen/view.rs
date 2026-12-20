@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -17,7 +18,7 @@ use crate::diagnostics::{
     Problem, missing_member_message, private_member_message, private_query_message,
 };
 use crate::emit::{CompilationScope, Compiler, HostDirectiveEntry, ScopeEntry};
-use crate::expr::{Ast, Name, Position};
+use crate::expr::{Ast, Literal, Name, Position};
 use crate::extended_diagnostics::{Category, Check, CheckOptions};
 use crate::host_directives::{HostDirectiveUse, dedupe};
 use crate::member_types::{MemberType, SourceType, member_of, member_of_type};
@@ -131,6 +132,100 @@ pub(super) enum Parent {
     },
     /// The places of the branches of a block that go to different slots.
     Branches(Vec<Parent>),
+    /// An `<ng-container>` of AngularDart in the content of a component: its
+    /// children are projected one by one, and `anchor` is its own place.
+    Container {
+        anchor: Box<Parent>,
+        projection: Rc<Projection>,
+    },
+}
+
+/// The slots of a component and what goes to each one.
+pub(super) struct Projection {
+    /// The selectors of each slot. The wildcard has none.
+    matchers: Vec<Vec<CssSelector>>,
+    wildcard: Option<usize>,
+    /// The variable of each slot.
+    slots: Vec<String>,
+    /// The host element, when the component has a shadow root.
+    shadow: Option<String>,
+    keeps_blanks: bool,
+    is_compat: bool,
+}
+
+impl Projection {
+    /// The place of the nodes of a slot, or of those that no slot selects.
+    fn place(&self, slot: Option<usize>) -> Parent {
+        let slot = slot.map(|s| self.slots[s].clone());
+        match (&self.shadow, slot) {
+            (Some(host), slot) => Parent::ShadowContent {
+                host: host.clone(),
+                slot,
+            },
+            (None, Some(s)) => Parent::Slot(s),
+            (None, None) => Parent::Detached,
+        }
+    }
+
+    fn slot_of_selector(&self, selector: Option<CssSelector>) -> Option<usize> {
+        let found = selector.and_then(|s| {
+            let mut matchers = self.matchers.iter();
+            matchers.position(|m| m.iter().any(|x| x.matches(&s)))
+        });
+        found.or(self.wildcard)
+    }
+
+    fn slot_of(&self, child: &Node) -> Option<usize> {
+        self.slot_of_selector(projection_selector(child))
+    }
+
+    /// The slot of each branch of a block, which is projected on its own.
+    /// `None` for other nodes.
+    fn slots_of(&self, child: &Node) -> Option<Vec<BranchSlot>> {
+        let slot_of_branch =
+            |children: &[Node]| self.slot_of_selector(branch_selector(children, self.keeps_blanks));
+        Some(match child {
+            Node::If(branches) => branches
+                .iter()
+                .map(|b| (node_key(b), slot_of_branch(&b.children)))
+                .collect(),
+            Node::Switch { groups, .. } => groups
+                .iter()
+                .map(|g| (node_key(g), slot_of_branch(&g.children)))
+                .collect(),
+            Node::For(l) => std::iter::once((node_key(child), slot_of_branch(&l.children)))
+                .chain(l.empty.iter().map(|e| (node_key(e), slot_of_branch(e))))
+                .collect(),
+            Node::Boundary {
+                children, errors, ..
+            } => {
+                let tagless = self.slot_of_selector(Some(tagless_selector()));
+                std::iter::once((node_key(child), slot_of_branch(children)))
+                    .chain(errors.iter().map(|e| (node_key(e), tagless)))
+                    .collect()
+            }
+            _ => return None,
+        })
+    }
+
+    /// The place of a node of the content.
+    fn parent_for(self: &Rc<Self>, child: &Node) -> Parent {
+        if let Node::Element(e) = child
+            && self.is_compat
+            && e.name == "ng-container"
+        {
+            return Parent::Container {
+                anchor: Box::new(self.place(self.wildcard)),
+                projection: Rc::clone(self),
+            };
+        }
+        let branches = self.slots_of(child).unwrap_or_default();
+        match branches.first() {
+            None => self.place(self.slot_of(child)),
+            Some((_, first)) if branches.iter().all(|(_, s)| s == first) => self.place(*first),
+            _ => Parent::Branches(branches.iter().map(|(_, s)| self.place(*s)).collect()),
+        }
+    }
 }
 
 /// The placeholder argument of a message block.
@@ -155,6 +250,7 @@ impl Parent {
             Parent::Branches(branches) => branches
                 .first()
                 .map_or_else(String::new, |p| p.append(node)),
+            Parent::Container { anchor, .. } => anchor.append(node),
             Parent::ShadowContent {
                 host,
                 slot: Some(s),
@@ -196,6 +292,7 @@ impl Parent {
             Parent::Slot(s) => format!("ngx.addProjected({s}, {component}.projectedNodes({slot}))"),
             // A block projects nothing itself.
             Parent::Detached | Parent::Branches(_) => "false".to_string(),
+            Parent::Container { anchor, .. } => anchor.project(component, slot),
             Parent::ShadowContent {
                 host,
                 slot: Some(s),
@@ -219,6 +316,8 @@ struct Query<'a> {
     ty: String,
     /// The node that declares a content query.
     host: Option<usize>,
+    /// The directive of `host` that declares it.
+    directive: Option<DirectiveId>,
     references: Option<Vec<String>>,
     type_name: Option<String>,
     read_name: Option<String>,
@@ -253,6 +352,8 @@ enum Found {
 struct Ancestor {
     id: usize,
     transparent: bool,
+    has_directives: bool,
+    is_template: bool,
 }
 
 struct View {
@@ -316,6 +417,9 @@ struct Host {
     component: Option<DirectiveId>,
     component_hosts: Vec<DirectiveId>,
     directives: Vec<DirectiveId>,
+    /// How many of the first `directives` come before the component. In
+    /// AngularDart they are the ones that `directives:` lists before it.
+    before: usize,
     /// All of them in the order in which inputs are written and outputs
     /// listened to: host directives come first.
     all: Vec<DirectiveId>,
@@ -335,9 +439,19 @@ impl Host {
         self.all.iter().copied()
     }
 
+    /// The directives that are created before the component.
+    fn before_component(&self) -> impl DoubleEndedIterator<Item = DirectiveId> + '_ {
+        let before = &self.directives[..self.before];
+        self.component_hosts.iter().chain(before).copied()
+    }
+
+    fn after_component(&self) -> &[DirectiveId] {
+        &self.directives[self.before..]
+    }
+
     fn in_application_order(&self) -> impl DoubleEndedIterator<Item = DirectiveId> + '_ {
-        let component = self.component_hosts.iter().chain(&self.component);
-        component.chain(&self.directives).copied()
+        let before = self.before_component().chain(self.component);
+        before.chain(self.after_component().iter().copied())
     }
 
     fn field(&self, d: DirectiveId) -> Option<&(DirectiveId, String, Option<String>)> {
@@ -357,6 +471,12 @@ impl Host {
     fn site(&self, d: DirectiveId) -> Option<usize> {
         self.sites.iter().find(|(s, _)| *s == d).map(|(_, s)| *s)
     }
+}
+
+/// What gives the value of an input.
+enum InputSource<'a> {
+    Text(&'a TextAttribute),
+    Binding(&'a BoundAttribute),
 }
 
 /// How a directive is created.
@@ -475,7 +595,7 @@ impl Matcher {
             let Some(s) = d.meta.selector.as_deref().filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let parsed = CssSelector::parse(s).unwrap_or_default();
+            let parsed = CssSelector::parse_dialect(s, d.meta.is_compat).unwrap_or_default();
             selectors.extend(parsed.into_iter().map(|s| (i, s)));
         }
         Matcher { selectors }
@@ -512,6 +632,9 @@ pub(super) struct Component<'a> {
     /// Whether the template uses each directive and each pipe of the scope.
     used_directives: Vec<Cell<bool>>,
     used_pipes: Vec<Cell<bool>>,
+    /// The fields of the component view with the pure pipes of an AngularDart
+    /// template, by name.
+    shared_pipes: Vec<(String, String)>,
     defer_references: Vec<&'a str>,
     pub(super) messages: Messages,
     /// The node being generated.
@@ -643,6 +766,18 @@ impl Scope for ViewScope<'_, '_> {
             self.injector
         );
         let (n, args) = (args.len(), args.join(", "));
+        // The expressions of an AngularDart component share its pure pipes,
+        // which belong to the component view.
+        if c.meta.is_compat && entry.meta.pure && n <= 4 {
+            let shared = c.shared_pipe(name, &entry.def_ref());
+            let f = c.next(v, "_pp");
+            let path = "declaration.".repeat(c.views[v].depth);
+            c.field(
+                v,
+                format!("late final {f} = ngx.Pure{n}({path}{shared}.transform);"),
+            );
+            return format!("{f}.call({args})");
+        }
         if entry.meta.pure && n <= 4 {
             let f = c.next(v, "_pp");
             c.field(
@@ -674,15 +809,7 @@ impl Scope for ViewScope<'_, '_> {
     }
 
     fn static_member(&self, name: &str) -> Option<String> {
-        let m = self.component.meta;
-        let info = m.class.info();
-        let is_static = m.is_compat
-            && (info.fields.iter().any(|f| f.name == name && f.is_static)
-                || info
-                    .methods
-                    .iter()
-                    .any(|x| x.name == name && x.is_static && x.kind != MethodKind::Setter));
-        is_static.then(|| format!("{}.{name}", m.name()))
+        members::static_member(self.component.meta, name)
     }
 
     fn method_tear_off(&mut self, name: &str) -> Option<String> {
@@ -1225,6 +1352,7 @@ impl<'a> Component<'a> {
             matcher,
             used_directives: vec![Cell::new(false); scope.directives.len()],
             used_pipes: vec![Cell::new(false); scope.pipes.len()],
+            shared_pipes: Vec::new(),
             defer_references: Vec::new(),
             messages: Messages::default(),
             node: 0,
@@ -1474,6 +1602,21 @@ impl<'a> Component<'a> {
         Some((owner, code))
     }
 
+    /// The field of the component view with the pure pipe `name`.
+    fn shared_pipe(&mut self, name: &str, def: &str) -> String {
+        if let Some((_, field)) = self.shared_pipes.iter().find(|(n, _)| n == name) {
+            return field.clone();
+        }
+        let root = 0;
+        let field = self.next(root, "_sp");
+        self.field(
+            root,
+            format!("late final {field} = ngx.instantiatePipe({def}, injector, this);"),
+        );
+        self.shared_pipes.push((name.to_string(), field.clone()));
+        field
+    }
+
     fn set_local(&mut self, v: ViewId, name: &str, code: String, uses: Vec<usize>) -> usize {
         self.locals.push(Local {
             code,
@@ -1520,7 +1663,10 @@ impl<'a> Component<'a> {
         for d in &found {
             self.used_directives[*d].set(true);
         }
-        found.sort_by_key(|d| !self.directive(*d).meta.is_component());
+        // AngularDart keeps the order of `directives:`.
+        if !self.meta.is_compat {
+            found.sort_by_key(|d| !self.directive(*d).meta.is_component());
+        }
         found
     }
 
@@ -1769,7 +1915,16 @@ impl<'a> Component<'a> {
         apply: impl FnOnce(&mut Self, &str, &str),
     ) {
         let previous = self.next(v, "_b");
-        self.field(v, format!("Object? {previous} = ngx.unset;"));
+        // The previous value of AngularDart is null at first: a binding that
+        // starts as null writes nothing.
+        self.field(
+            v,
+            if self.meta.is_compat {
+                format!("Object? {previous};")
+            } else {
+                format!("Object? {previous} = ngx.unset;")
+            },
+        );
         let value = self.next(v, "v");
         let ty = ty.map_or(String::new(), |t| format!("{t} "));
         self.update(v, format!("final {ty}{value} = {code};"));
@@ -1896,11 +2051,10 @@ impl<'a> Component<'a> {
     fn element(&mut self, v: ViewId, n: &'a Element, parent: &Parent, injector: &str) {
         let (ns, local) = split_ns_name(&n.name);
         let matched = self.match_directives(Target::Element(n));
-        let count = matched
+        let (components, others): (Vec<_>, Vec<_>) = matched
             .iter()
-            .filter(|d| self.directive(**d).meta.is_component())
-            .count();
-        if count > 1 {
+            .partition(|d| self.directive(**d).meta.is_component());
+        if components.len() > 1 {
             self.error(
                 n.offset,
                 format!("Multiple components match node with tagname {}", n.name),
@@ -1909,8 +2063,8 @@ impl<'a> Component<'a> {
         if matched.is_empty() && !schema::has_element(&n.name, self.schemas()) {
             self.error(n.offset, format!("'{}' is not a known element", n.name));
         }
-        let component = matched.first().copied().filter(|_| count > 0);
-        let directives = self.with_host_directives(n.offset, component, &matched[count..]);
+        let component = components.first().copied();
+        let directives = self.with_host_directives(n.offset, component, &others);
         let el = self.next(v, "e");
         let name = dart_string(local);
         let node = self.node;
@@ -2006,7 +2160,15 @@ impl<'a> Component<'a> {
         self.static_inputs(v, &n.attributes, &host);
         self.animations(v, n, &el, &host, injector);
         let control = self.control_create(v, n, &host, &el);
-        self.inputs(v, Target::Element(n), &n.inputs, &host, &el, &n.name);
+        self.inputs(
+            v,
+            Target::Element(n),
+            &n.inputs,
+            &n.attributes,
+            &host,
+            &el,
+            &n.name,
+        );
         if let Some(line) = control {
             self.update(v, line);
         }
@@ -2062,17 +2224,14 @@ impl<'a> Component<'a> {
             return;
         }
         let view = &mut self.views[v];
+        let reference = |d: &DirectiveId| host.field(*d)?.2.clone();
+        let (before, after) = host.directives.split_at(host.before);
+        view.destroyed.extend(before.iter().filter_map(reference));
         if host.component.is_some() {
             view.destroyed_components.push(host.component_field.clone());
             view.destroyed.push(host.component_field.clone());
         }
-        let own = |d: &DirectiveId| !host.component_hosts.contains(d);
-        view.destroyed.extend(
-            host.fields
-                .iter()
-                .filter(|(d, ..)| own(d))
-                .filter_map(|(_, _, r)| r.clone()),
-        );
+        view.destroyed.extend(after.iter().filter_map(reference));
     }
 
     /// The directives that only their own node can inject.
@@ -2121,7 +2280,15 @@ impl<'a> Component<'a> {
         self.check_host(target, n.offset, &host);
         self.static_inputs(v, &n.attributes, &host);
         self.animations(v, n, &anchor, &host, injector);
-        self.inputs(v, target, &n.inputs, &host, &anchor, "ng-container");
+        self.inputs(
+            v,
+            target,
+            &n.inputs,
+            &n.attributes,
+            &host,
+            &anchor,
+            "ng-container",
+        );
         self.outputs(v, target, &n.outputs, &host, &anchor, injector);
         self.pre_order_hooks(v, &host);
         let active =
@@ -2134,12 +2301,14 @@ impl<'a> Component<'a> {
             .or_else(|| root.clone());
         let hooks = self.views[v].post_order_hooks;
         let child_injector = host.injector.as_deref().unwrap_or(injector);
-        self.nodes(
-            v,
-            &n.children,
-            message.as_ref().unwrap_or(parent),
-            child_injector,
-        );
+        let child_parent = message.as_ref().unwrap_or(parent);
+        if let Parent::Container { projection, .. } = child_parent {
+            for child in &n.children {
+                self.node(v, child, &projection.parent_for(child), child_injector);
+            }
+        } else {
+            self.nodes(v, &n.children, child_parent, child_injector);
+        }
         self.post_order_hooks(v, &host, hooks);
         if let Some(m) = &root {
             self.end_block_in(m, parent);
@@ -2218,14 +2387,24 @@ impl<'a> Component<'a> {
         let (applied, matching): (Vec<_>, Vec<_>) = others
             .iter()
             .partition(|d| self.directive(**d).is_host_directive);
+        // The scope has them in the order of `directives:`.
+        let before = match component {
+            Some(c) if self.meta.is_compat && applied.is_empty() => {
+                matching.iter().filter(|d| **d < c).count()
+            }
+            _ => 0,
+        };
+        let (first, last) = matching.split_at(before);
         let mut host = Host {
             all: component_hosts
                 .iter()
+                .chain(&applied)
+                .chain(first)
+                .chain(&component)
+                .chain(last)
                 .copied()
-                .chain(applied)
-                .chain(component)
-                .chain(matching)
                 .collect(),
+            before,
             component,
             component_hosts,
             directives: others,
@@ -2332,12 +2511,13 @@ impl<'a> Component<'a> {
                 }))
                 .collect();
             let mut injector = format!("{field}.injector");
-            if !host.component_hosts.is_empty() {
+            let before: Vec<DirectiveId> = host.before_component().collect();
+            if !before.is_empty() {
                 // Created, with their host bindings, before the component.
                 injector = self.next(v, "_i");
                 self.field(v, format!("late final ngx.NodeInjector {injector};"));
                 register.push(format!("{injector} = i;"));
-                for d in host.component_hosts.clone() {
+                for d in before {
                     let kind = DirectiveCreation {
                         single: false,
                         bound: true,
@@ -2668,7 +2848,7 @@ impl<'a> Component<'a> {
             bound: !(container == Some("ng-template") && self.meta.is_compat),
             container,
         };
-        for d in host.directives.clone() {
+        for d in host.after_component().to_vec() {
             for l in self.create_directive(v, d, host, injector, native, kind) {
                 self.create(v, l);
             }
@@ -3118,20 +3298,35 @@ impl<'a> Component<'a> {
         ))
     }
 
+    /// The value that an attribute gives to an input of `d`.
+    fn static_input_value(
+        &mut self,
+        a: &'a TextAttribute,
+        d: DirectiveId,
+        input: &InputMeta,
+    ) -> String {
+        let is_bool = || {
+            let ty = input.ty.as_deref().map(|t| t.replace(' ', ""));
+            matches!(ty.as_deref(), Some("bool" | "bool?"))
+        };
+        if self.directive(d).meta.is_compat && a.value.is_empty() && is_bool() {
+            return "true".to_string();
+        }
+        self.attribute_value(a)
+    }
+
+    /// Gives the attributes of a node to the inputs, when they are created.
+    /// AngularDart does it with the other inputs: see [`Component::inputs`].
     fn static_inputs(&mut self, v: ViewId, attributes: &'a [TextAttribute], host: &Host) {
+        if self.meta.is_compat {
+            return;
+        }
         for a in attributes {
             for d in host.all() {
                 let Some(input) = self.directive(d).meta.input_by_binding(&a.name) else {
                     continue;
                 };
-                let mut value = self.attribute_value(a);
-                let is_bool = || {
-                    let ty = input.ty.as_deref().map(|t| t.replace(' ', ""));
-                    matches!(ty.as_deref(), Some("bool" | "bool?"))
-                };
-                if self.directive(d).meta.is_compat && a.value.is_empty() && is_bool() {
-                    value = "true".to_string();
-                }
+                let value = self.static_input_value(a, d, input);
                 self.bind_site(host, d, input, &value, &[]);
                 let value = transformed(self.directive(d), input, &value);
                 self.create(v, assign_input(&host.instance(d), input, &value));
@@ -3254,78 +3449,89 @@ impl<'a> Component<'a> {
             let mut names = self.names.borrow_mut();
             names.source_text(program, &t.unit, &t.text)
         });
-        self.binding(
-            v,
-            &code,
-            Some(&b.name),
-            ty.as_deref(),
-            |c, variable, previous| {
-                let value = if is_typed {
-                    variable.to_string()
-                } else {
-                    format!("ngx.typedValue({variable})")
-                };
-                if let [(d, input)] = consumers.as_slice()
-                    && input.is_signal()
-                    && c.record_change(host, *d, input, previous, variable)
-                        .is_none()
-                {
-                    let property = &input.class_property_name;
-                    c.update(
-                        v,
-                        format!(
-                            "{}.{property}.applyValueUntracked({value});",
-                            host.instance(*d)
-                        ),
-                    );
-                    if host.component == Some(*d) {
-                        c.update(v, format!("{}.markInputChanged();", host.component_field));
-                    }
-                    return;
-                }
-                c.update(
-                    v,
-                    format!("final c{variable} = ngx.setActiveConsumer(null);"),
-                );
-                c.views[v].update.open("try");
-                for (d, input) in &consumers {
-                    let mut value = value.clone();
-                    let mut recorded = variable.to_string();
-                    let mut previous = previous.to_string();
-                    if input.has_decorator_transform() {
-                        let entry = c.directive(*d);
-                        let raw = std::mem::replace(&mut value, c.next(v, "v"));
-                        c.update(
-                            v,
-                            format!("final {value} = {};", transformed(entry, input, &raw)),
-                        );
-                        recorded.clone_from(&value);
-                        let before =
-                            transformed(entry, input, &format!("ngx.typedValue({previous})"));
-                        previous = format!("identical({previous}, ngx.unset) ? null : {before}");
-                    }
-                    if let Some(r) = c.record_change(host, *d, input, &previous, &recorded) {
-                        c.update(v, r);
-                    }
-                    c.update(v, assign_input(&host.instance(*d), input, &value));
-                    if host.component == Some(*d) {
-                        c.update(v, format!("{}.markInputChanged();", host.component_field));
-                    }
-                }
-                let w = &mut c.views[v].update;
-                w.close_with("} finally {");
-                w.indent();
-                w.line(format!("ngx.setActiveConsumer(c{variable});"));
-                w.close();
-            },
-        );
+        self.write_input(v, &b.name, &code, is_typed, &consumers, host, ty.as_deref());
     }
 
+    /// Writes the value `code` of the input `name` of `consumers` when it
+    /// changes.
+    #[allow(clippy::too_many_arguments)]
+    fn write_input(
+        &mut self,
+        v: ViewId,
+        name: &str,
+        code: &str,
+        is_typed: bool,
+        consumers: &[(DirectiveId, &'a InputMeta)],
+        host: &Host,
+        ty: Option<&str>,
+    ) {
+        self.binding(v, code, Some(name), ty, |c, variable, previous| {
+            let value = if is_typed {
+                variable.to_string()
+            } else {
+                format!("ngx.typedValue({variable})")
+            };
+            if let [(d, input)] = consumers
+                && input.is_signal()
+                && c.record_change(host, *d, input, previous, variable)
+                    .is_none()
+            {
+                let property = &input.class_property_name;
+                c.update(
+                    v,
+                    format!(
+                        "{}.{property}.applyValueUntracked({value});",
+                        host.instance(*d)
+                    ),
+                );
+                if host.component == Some(*d) {
+                    c.update(v, format!("{}.markInputChanged();", host.component_field));
+                }
+                return;
+            }
+            c.update(
+                v,
+                format!("final c{variable} = ngx.setActiveConsumer(null);"),
+            );
+            c.views[v].update.open("try");
+            for (d, input) in consumers {
+                let mut value = value.clone();
+                let mut recorded = variable.to_string();
+                let mut previous = previous.to_string();
+                if input.has_decorator_transform() {
+                    let entry = c.directive(*d);
+                    let raw = std::mem::replace(&mut value, c.next(v, "v"));
+                    c.update(
+                        v,
+                        format!("final {value} = {};", transformed(entry, input, &raw)),
+                    );
+                    recorded.clone_from(&value);
+                    let before = transformed(entry, input, &format!("ngx.typedValue({previous})"));
+                    previous = format!("identical({previous}, ngx.unset) ? null : {before}");
+                }
+                if let Some(r) = c.record_change(host, *d, input, &previous, &recorded) {
+                    c.update(v, r);
+                }
+                c.update(v, assign_input(&host.instance(*d), input, &value));
+                if host.component == Some(*d) {
+                    c.update(v, format!("{}.markInputChanged();", host.component_field));
+                }
+            }
+            let w = &mut c.views[v].update;
+            w.close_with("} finally {");
+            w.indent();
+            w.line(format!("ngx.setActiveConsumer(c{variable});"));
+            w.close();
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn inputs(
         &mut self,
         v: ViewId,
         node: Target<'_>,
         inputs: &'a [BoundAttribute],
+        attributes: &'a [TextAttribute],
         host: &Host,
         native: &str,
         tag: &str,
@@ -3362,7 +3568,7 @@ impl<'a> Component<'a> {
             .filter(|b| b.kind == BindingKind::Property && !is_container)
         {
             let (styling, prefix, class) = match b.name.as_str() {
-                "class" => (&mut class_styling, "_cls", "ClassStyling"),
+                "class" if !self.meta.is_compat => (&mut class_styling, "_cls", "ClassStyling"),
                 "style" => (&mut style_styling, "_sty", "StyleStyling"),
                 _ => continue,
             };
@@ -3384,8 +3590,15 @@ impl<'a> Component<'a> {
         }
         if self.meta.is_compat {
             for d in host.all() {
-                for b in self.compat_inputs(v, d, inputs) {
-                    self.directive_input(v, b, "", &[d], host);
+                for (input, source) in self.compat_inputs(v, d, inputs, attributes) {
+                    match source {
+                        InputSource::Binding(b) => self.directive_input(v, b, "", &[d], host),
+                        InputSource::Text(a) => {
+                            let value = self.static_input_value(a, d, input);
+                            self.bind_site(host, d, input, &value, &[]);
+                            self.write_input(v, &a.name, &value, true, &[(d, input)], host, None);
+                        }
+                    }
                 }
             }
         }
@@ -3404,6 +3617,15 @@ impl<'a> Component<'a> {
                         continue;
                     }
                     if is_container && matches!(b.name.as_str(), "class" | "style") {
+                        continue;
+                    }
+                    if b.name == "class" && self.meta.is_compat {
+                        // AngularDart writes the whole attribute.
+                        let el = element_of(self);
+                        let code = self.value(v, &b.value, injector);
+                        self.bind_line(v, &code, Some(&b.name), |x| {
+                            format!("ngxc.setClasses(r, {el}, {x});")
+                        });
                         continue;
                     }
                     let styling = match b.name.as_str() {
@@ -3440,17 +3662,33 @@ impl<'a> Component<'a> {
                     } else {
                         self.binding_value(v, b, injector)
                     };
-                    let mut code = self.sanitize(b, &code, tag, &el);
-                    if is_media_source(b, tag) {
-                        code = format!("ngx.imgVideoSrc({code})");
-                    }
+                    let sanitized = |c: &Self, code: &str| {
+                        let code = c.sanitize(b, code, tag, &el);
+                        if is_media_source(b, tag) {
+                            format!("ngx.imgVideoSrc({code})")
+                        } else {
+                            code
+                        }
+                    };
+                    // AngularDart sanitizes what it writes: a binding that
+                    // starts as null writes nothing.
+                    let is_compat = self.meta.is_compat;
+                    let code = if is_compat {
+                        code
+                    } else {
+                        sanitized(self, &code)
+                    };
                     let property = dart_string(property);
-                    self.bind_line(v, &code, Some(&b.name), |x| {
-                        if is_aria_attribute(&b.name) {
+                    self.binding(v, &code, Some(&b.name), None, |c, x, _| {
+                        let line = if is_aria_attribute(&b.name) {
                             format!("ngx.setAttributeValue(r, {el}, {name}, {x});")
+                        } else if is_compat {
+                            let x = sanitized(c, x);
+                            format!("r.setProperty({el}, {property}, {x});")
                         } else {
                             format!("r.setProperty({el}, {property}, {x});")
-                        }
+                        };
+                        c.update(v, line);
                     });
                 }
                 BindingKind::Attribute => {
@@ -3465,16 +3703,42 @@ impl<'a> Component<'a> {
                         continue;
                     }
                     let el = element_of(self);
-                    let code = self.binding_value(v, b, injector);
-                    let mut code = self.sanitize(b, &code, tag, &el);
-                    if is_media_source(b, tag) {
-                        code = format!("ngx.unwrapSafeValue({code})");
-                    }
                     let label = format!("attr.{local}");
-                    let local = dart_string(local);
                     let ns = ns.map_or(String::new(), |ns| format!(", {}", dart_string(ns)));
-                    self.bind_line(v, &code, Some(&label), |x| {
-                        format!("ngx.setAttributeValue(r, {el}, {local}, {x}{ns});")
+                    if let Some(local) = members::conditional_attribute(self.meta, local) {
+                        let code = self.condition(v, &b.value, injector);
+                        let local = dart_string(local);
+                        self.bind_line(v, &code, Some(&label), |x| {
+                            format!("ngx.setAttributeValue(r, {el}, {local}, {x} ? '' : null{ns});")
+                        });
+                        continue;
+                    }
+                    let sanitized = |c: &Self, code: &str| {
+                        let code = c.sanitize(b, code, tag, &el);
+                        if is_media_source(b, tag) {
+                            format!("ngx.unwrapSafeValue({code})")
+                        } else {
+                            code
+                        }
+                    };
+                    let is_compat = self.meta.is_compat;
+                    let code = self.binding_value(v, b, injector);
+                    let code = if is_compat {
+                        code
+                    } else {
+                        sanitized(self, &code)
+                    };
+                    let local = dart_string(local);
+                    self.binding(v, &code, Some(&label), None, |c, x, _| {
+                        let x = if is_compat {
+                            sanitized(c, x)
+                        } else {
+                            x.to_string()
+                        };
+                        c.update(
+                            v,
+                            format!("ngx.setAttributeValue(r, {el}, {local}, {x}{ns});"),
+                        );
                     });
                 }
                 // A comment has no classes nor styles.
@@ -3526,28 +3790,37 @@ impl<'a> Component<'a> {
         }
     }
 
-    /// The bindings of the inputs of a directive in the order of AngularDart:
-    /// the values that cannot change first, each group as the class declares it.
+    /// What gives the inputs of a directive in the order of AngularDart: the
+    /// values that cannot change first, each group as the class declares it.
     fn compat_inputs(
         &mut self,
         v: ViewId,
         d: DirectiveId,
         inputs: &'a [BoundAttribute],
-    ) -> Vec<&'a BoundAttribute> {
-        let m = &self.directive(d).meta;
-        let mut bound: Vec<(bool, usize, &'a BoundAttribute)> = inputs
+        attributes: &'a [TextAttribute],
+    ) -> Vec<(&'a InputMeta, InputSource<'a>)> {
+        let declared = &self.directive(d).meta.inputs;
+        let position = |name: &str| {
+            let mut declared = declared.iter();
+            declared.position(|i| i.binding_property_name == name)
+        };
+        let texts = attributes
             .iter()
-            .filter(|b| is_input_binding(b))
-            .filter_map(|b| {
-                let i = m
-                    .inputs
-                    .iter()
-                    .position(|i| i.binding_property_name == b.name)?;
-                Some((!self.is_immutable(v, &b.value), i, b))
-            })
-            .collect();
-        bound.sort_by_key(|(mutable, i, _)| (*mutable, *i));
-        bound.into_iter().map(|(_, _, b)| b).collect()
+            .filter_map(|a| Some((false, position(&a.name)?, InputSource::Text(a))));
+        let mut all: Vec<(bool, usize, InputSource<'a>)> = texts.collect();
+        for b in inputs.iter().filter(|b| is_input_binding(b)) {
+            // A literal null is never written.
+            if let Some(i) = position(&b.name)
+                && !matches!(b.value.unwrapped(), Ast::Literal(Literal::Null))
+            {
+                let is_mutable = !self.is_immutable(v, &b.value);
+                all.push((is_mutable, i, InputSource::Binding(b)));
+            }
+        }
+        all.sort_by_key(|(is_mutable, i, _)| (*is_mutable, *i));
+        all.into_iter()
+            .map(|(_, i, source)| (&declared[i], source))
+            .collect()
     }
 
     fn is_immutable(&mut self, v: ViewId, a: &Ast) -> bool {
@@ -3988,18 +4261,19 @@ impl<'a> Component<'a> {
                 .as_deref()
                 .map_or_else(|| native.to_string(), dart_string);
             let handler = self.dom_handler(v, e, injector);
+            let name = dart_string(&members::event_name(self.meta, &e.name));
             self.create(v, format!("listen({target}, {name}, {handler});"));
         }
     }
 
     /// The handler of a DOM event: a function that returns the value of a single
-    /// expression.
+    /// expression. AngularDart ignores what the handlers return.
     fn dom_handler(&mut self, v: ViewId, e: &BoundEvent, injector: &str) -> String {
         let handler = e.handler.unwrapped();
-        if let Some(call) = self.tear_off(v, e, injector, true) {
-            return format!("($event) => {call}");
-        }
-        if e.kind == EventKind::TwoWay || matches!(handler, Ast::Chain(_) | Ast::Empty) {
+        if self.meta.is_compat
+            || e.kind == EventKind::TwoWay
+            || matches!(handler, Ast::Chain(_) | Ast::Empty)
+        {
             return format!("($event) {{{}}}", self.handler_body(v, e, injector, true));
         }
         let (event, class) = self.event_variable(e, true);
@@ -4116,13 +4390,23 @@ impl<'a> Component<'a> {
             .component
             .as_ref()
             .is_some_and(|c| c.encapsulation.is_shadow());
-        let content = |slot: Option<String>| match (shadow, slot) {
-            (true, slot) => Parent::ShadowContent {
-                host: native.to_string(),
-                slot,
-            },
-            (false, Some(s)) => Parent::Slot(s),
-            (false, None) => Parent::Detached,
+        let matchers: Vec<Vec<CssSelector>> = selectors
+            .iter()
+            .map(|s| {
+                if s == "*" {
+                    Vec::new()
+                } else {
+                    CssSelector::parse_dialect(s, meta.is_compat).unwrap_or_default()
+                }
+            })
+            .collect();
+        let mut projection = Projection {
+            matchers,
+            wildcard: selectors.iter().rposition(|s| s == "*"),
+            slots: Vec::new(),
+            shadow: shadow.then(|| native.to_string()),
+            keeps_blanks: self.keeps_blanks(),
+            is_compat: self.meta.is_compat,
         };
         let render = format!("{}.renderView(", host.component_field);
         let routed = format!(" ngx.insertProjectable(nr, {native}, item);");
@@ -4136,84 +4420,38 @@ impl<'a> Component<'a> {
                     if shadow { " " } else { "" }
                 ));
             }
-            self.nodes(v, children, &content(None), injector);
+            self.nodes(v, children, &projection.place(None), injector);
             self.create(v, format!("{render});"));
             return None;
         }
-        let wildcard = selectors.iter().rposition(|s| s == "*");
-        let matchers: Vec<Vec<CssSelector>> = selectors
-            .iter()
-            .map(|s| {
-                if s == "*" {
-                    Vec::new()
-                } else {
-                    CssSelector::parse(s).unwrap_or_default()
-                }
-            })
-            .collect();
-        let mut slots = Vec::new();
         for _ in &selectors {
             let s = self.next(v, "s");
             self.create(v, format!("final {s} = <Object>[];"));
-            slots.push(s);
+            projection.slots.push(s);
         }
-        let slot_of_selector = |selector: Option<CssSelector>| {
-            selector
-                .and_then(|s| {
-                    matchers
-                        .iter()
-                        .position(|m| m.iter().any(|x| x.matches(&s)))
-                })
-                .or(wildcard)
-        };
-        let slot_of = |child: &Node| slot_of_selector(projection_selector(child));
-        let keeps_blanks = self.keeps_blanks();
-        let slot_of_branch =
-            |children: &[Node]| slot_of_selector(branch_selector(children, keeps_blanks));
-        // Each branch of a block is projected on its own.
-        let slots_of = |child: &Node| -> Option<Vec<BranchSlot>> {
-            Some(match child {
-                Node::If(branches) => branches
-                    .iter()
-                    .map(|b| (node_key(b), slot_of_branch(&b.children)))
-                    .collect(),
-                Node::Switch { groups, .. } => groups
-                    .iter()
-                    .map(|g| (node_key(g), slot_of_branch(&g.children)))
-                    .collect(),
-                Node::For(l) => std::iter::once((node_key(child), slot_of_branch(&l.children)))
-                    .chain(l.empty.iter().map(|e| (node_key(e), slot_of_branch(e))))
-                    .collect(),
-                Node::Boundary {
-                    children, errors, ..
-                } => {
-                    let tagless = slot_of_selector(Some(tagless_selector()));
-                    std::iter::once((node_key(child), slot_of_branch(children)))
-                        .chain(errors.iter().map(|e| (node_key(e), tagless)))
-                        .collect()
-                }
-                _ => return None,
-            })
-        };
+        let projection = Rc::new(projection);
+        let slots = projection.slots.join(", ");
         if let Some(m) = message {
             self.nodes(v, children, m, injector);
-            self.after_message(m, format!("{render}[{}]);", slots.join(", ")));
-            let children: Vec<(&Node, Option<usize>)> =
-                children.iter().map(|c| (c, slot_of(c))).collect();
-            let text_slot = slot_of_selector(Some(tagless_selector()));
-            return Some(self.message_route(m, &children, &slots_of, &slots, text_slot, routed));
+            self.after_message(m, format!("{render}[{slots}]);"));
+            let children: Vec<(&Node, Option<usize>)> = children
+                .iter()
+                .map(|c| (c, projection.slot_of(c)))
+                .collect();
+            let text_slot = projection.slot_of_selector(Some(tagless_selector()));
+            return Some(self.message_route(
+                m,
+                &children,
+                &|child| projection.slots_of(child),
+                &projection.slots,
+                text_slot,
+                routed,
+            ));
         }
         for child in children {
-            let parent_of = |slot: Option<usize>| content(slot.map(|s| slots[s].clone()));
-            let branches = slots_of(child).unwrap_or_default();
-            let parent = match branches.first() {
-                None => parent_of(slot_of(child)),
-                Some((_, first)) if branches.iter().all(|(_, s)| s == first) => parent_of(*first),
-                _ => Parent::Branches(branches.iter().map(|(_, s)| parent_of(*s)).collect()),
-            };
-            self.node(v, child, &parent, injector);
+            self.node(v, child, &projection.parent_for(child), injector);
         }
-        self.create(v, format!("{render}[{}]);", slots.join(", ")));
+        self.create(v, format!("{render}[{slots}]);"));
         None
     }
 
@@ -4279,7 +4517,7 @@ impl<'a> Component<'a> {
         }
         let is_named = |name: &String| n.references.iter().any(|r| r.name == *name);
         let found: Vec<(usize, Vec<String>)> = self
-            .visible_queries()
+            .visible_queries(false)
             .into_iter()
             .filter(|q| {
                 let q = &self.queries[*q];
@@ -4351,7 +4589,7 @@ impl<'a> Component<'a> {
         let has_directives = !directives.others.is_empty();
         let needs_ref = has_directives
             || !n.references.is_empty()
-            || self.visible_queries().iter().any(|q| {
+            || self.visible_queries(has_directives).iter().any(|q| {
                 !self
                     .query_matches(*q, Target::Template(n), &directives.others)
                     .is_empty()
@@ -4413,7 +4651,7 @@ impl<'a> Component<'a> {
         let target = Target::Template(n);
         self.check_host(target, n.offset, &host);
         self.static_inputs(v, attributes, &host);
-        self.inputs(v, target, inputs, &host, &anchor, "ng-template");
+        self.inputs(v, target, inputs, attributes, &host, &anchor, "ng-template");
         if !inline {
             self.outputs(v, target, &n.outputs, &host, &anchor, injector);
         }
@@ -5313,7 +5551,7 @@ impl<'a> Component<'a> {
         owner: ViewId,
         field: String,
         ty: String,
-        host: Option<usize>,
+        declared_by: Option<(usize, DirectiveId)>,
     ) {
         let (references, type_name) = match &meta.predicate {
             Predicate::References(l) => {
@@ -5332,7 +5570,8 @@ impl<'a> Component<'a> {
             owner,
             field,
             ty,
-            host,
+            host: declared_by.map(|(host, _)| host),
+            directive: declared_by.map(|(_, d)| d),
             references,
             type_name,
             read_name,
@@ -5375,14 +5614,28 @@ impl<'a> Component<'a> {
         }
     }
 
-    /// The queries that look at the current node.
-    fn visible_queries(&self) -> Vec<usize> {
+    /// The queries that look at the current node, which may have directives.
+    fn visible_queries(&self, has_directives: bool) -> Vec<usize> {
         let of_view = (0..self.queries.len()).filter(|q| self.queries[*q].host.is_none());
         let of_content = self.active_queries.iter().copied().filter(|q| {
             let q = &self.queries[*q];
             let Some(i) = self.ancestors.iter().rposition(|a| Some(a.id) == q.host) else {
                 return false;
             };
+            if q.directive
+                .is_some_and(|d| self.directive(d).meta.is_compat)
+            {
+                // In AngularDart the parent of the nodes of a template is the
+                // one of the template, whose directives do not find them, and
+                // only the nodes with directives count, the current one
+                // included.
+                if self.ancestors[i].is_template {
+                    return false;
+                }
+                let between = self.ancestors[i + 1..].iter();
+                let between = between.filter(|a| a.has_directives && !a.is_template);
+                return q.meta.descendants || between.count() + usize::from(has_directives) <= 1;
+            }
             q.meta.descendants || self.ancestors[i + 1..].iter().all(|a| a.transparent)
         });
         of_view.chain(of_content).collect()
@@ -5605,12 +5858,13 @@ impl<'a> Component<'a> {
                 f
             }
             Found::ElementRef => {
-                // The type of a content query is not known here.
-                if self.meta.is_compat
+                let declaring = self.queries[q].directive;
+                let declaring = declaring.map_or(self.meta, |d| &self.directive(d).meta);
+                if declaring.is_compat
                     && is_dom_element_type(
                         &self.compiler.program,
-                        self.meta.class.unit(),
-                        &self.queries[q].ty,
+                        declaring.class.unit(),
+                        trim(&self.queries[q].ty),
                     )
                 {
                     return format!("({} as dynamic)", self.query_native(v, native));
@@ -5640,24 +5894,23 @@ impl<'a> Component<'a> {
     ) -> usize {
         let directives: Vec<DirectiveId> = host.all().collect();
         let mut values = Vec::new();
-        for q in self.visible_queries() {
-            let found = self.query_matches(q, node, &directives);
-            if found.is_empty() {
-                continue;
-            }
+        let mut find = |c: &mut Self, q: usize| {
+            let found = c.query_matches(q, node, &directives);
             let codes: Vec<String> = found
                 .iter()
-                .map(|f| self.query_value(v, q, f, host, native, injector, template_ref))
+                .map(|f| c.query_value(v, q, f, host, native, injector, template_ref))
                 .collect();
-            values.push((q, codes));
-        }
-        if !values.is_empty() {
-            self.views[v].query_entries.push(QueryEntry::Match(values));
+            if !codes.is_empty() {
+                values.push((q, codes));
+            }
+        };
+        for q in self.visible_queries(!directives.is_empty()) {
+            find(self, q);
         }
         let id = self.hosts;
         self.hosts += 1;
         let active = self.active_queries.len();
-        for d in directives {
+        for d in directives.iter().copied() {
             let entry = self.directive(d);
             for (i, q) in entry.meta.content_queries.iter().enumerate() {
                 if q.property_name.starts_with('_') {
@@ -5680,11 +5933,29 @@ impl<'a> Component<'a> {
                         statement,
                     });
                 }
-                self.add_query(q, v, field, "Object?".to_string(), Some(id));
+                let ty = if q.is_signal {
+                    "Object?".to_string()
+                } else {
+                    members::query_result_type(&entry.meta, q)
+                };
+                self.add_query(q, v, field, ty, Some((id, d)));
                 self.active_queries.push(n);
+                // The content queries of an AngularDart directive select its
+                // own element too.
+                if entry.meta.is_compat {
+                    find(self, n);
+                }
             }
         }
-        self.ancestors.push(Ancestor { id, transparent });
+        if !values.is_empty() {
+            self.views[v].query_entries.push(QueryEntry::Match(values));
+        }
+        self.ancestors.push(Ancestor {
+            id,
+            transparent,
+            has_directives: !directives.is_empty(),
+            is_template: matches!(node, Target::Template(_)),
+        });
         active
     }
 
@@ -5821,7 +6092,7 @@ impl<'a> Component<'a> {
                 .content_refresh
                 .iter()
                 .chain(&view.view_refresh)
-                .filter(|r| self.is_static_query(v, r))
+                .filter(|r| self.is_static_query(v, r) && self.is_refreshed(v, r))
             {
                 w.line(&r.statement);
             }
@@ -5833,13 +6104,33 @@ impl<'a> Component<'a> {
     /// AngularDart does so when no embedded view can change it.
     fn is_static_query(&self, v: ViewId, r: &Refresh) -> bool {
         self.queries[r.query].meta.is_static
-            || r.is_compat
-                && !self.views[v].query_entries.iter().any(|e| match e {
-                    QueryEntry::Match(_) => false,
-                    QueryEntry::Views { views, .. } => {
-                        views.iter().any(|v| self.participates(*v, r.query))
+            || r.is_compat && !self.finds_in_nested_views(v, r.query)
+    }
+
+    /// Whether the results of a query, or the first one of a query for one,
+    /// come from nested views.
+    fn finds_in_nested_views(&self, v: ViewId, q: usize) -> bool {
+        for e in &self.views[v].query_entries {
+            match e {
+                QueryEntry::Match(values) => {
+                    if self.queries[q].meta.first && values.iter().any(|(id, _)| *id == q) {
+                        return false;
                     }
-                })
+                }
+                QueryEntry::Views { views, .. } => {
+                    if views.iter().any(|v| self.participates(*v, q)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether the member of a query is written. AngularDart leaves the one of
+    /// a query for one result that no node can match.
+    fn is_refreshed(&self, v: ViewId, r: &Refresh) -> bool {
+        !(r.is_compat && self.queries[r.query].meta.first) || self.participates(v, r.query)
     }
 
     /// Whether the view is only fixed content, which needs no class.
@@ -5993,7 +6284,7 @@ impl<'a> Component<'a> {
         };
         let dynamic = |l: &[Refresh]| {
             l.iter()
-                .filter(|r| !self.is_static_query(v, r))
+                .filter(|r| !self.is_static_query(v, r) && self.is_refreshed(v, r))
                 .map(|r| r.statement.clone())
                 .collect::<Vec<_>>()
         };

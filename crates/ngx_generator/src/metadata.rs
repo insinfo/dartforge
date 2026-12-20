@@ -450,11 +450,18 @@ impl DirectiveType {
     }
 }
 
+/// An entry of `styles`.
+pub struct InlineStyle {
+    pub text: String,
+    /// The literal that writes it, when it is an entry of the list itself.
+    pub literal: Option<usize>,
+}
+
 /// What only components have.
 pub struct ComponentMeta {
     pub template: Option<Literal>,
     pub template_url: Option<String>,
-    pub styles: Vec<String>,
+    pub styles: Vec<InlineStyle>,
     pub style_urls: Vec<String>,
     pub imports: Vec<ConstExpr>,
     /// Where the list of `imports` starts.
@@ -1736,6 +1743,18 @@ impl Extractor<'_> {
         e: Option<&ConstExpr>,
         what: &str,
     ) -> Vec<String> {
+        let strings = self.strings(lib, e, what);
+        strings.into_iter().map(|(text, _)| text).collect()
+    }
+
+    /// The strings of the list `e`, each with the offset of the literal of `lib`
+    /// that writes it.
+    fn strings(
+        &mut self,
+        lib: &Arc<Library>,
+        e: Option<&ConstExpr>,
+        what: &str,
+    ) -> Vec<(String, Option<usize>)> {
         let Some(e) = e else { return Vec::new() };
         let Some(elements) = list_elements(self.program, lib, e) else {
             let message = format!("{what} must be a list literal");
@@ -1745,7 +1764,10 @@ impl Extractor<'_> {
         let mut out = Vec::new();
         for el in elements {
             match constant_string(self.program, &el.unit, &el.expr) {
-                Some(s) => out.push(s),
+                Some(s) => {
+                    let is_literal = el.in_place && el.expr.as_plain_string().is_some();
+                    out.push((s, is_literal.then_some(el.expr.offset)));
+                }
                 None => {
                     let message = format!("{what} must be a list of string literals");
                     self.coded(lib, el.at.0, "NG1010", message);
@@ -1946,7 +1968,11 @@ impl Extractor<'_> {
         if template.is_none() && template_url.is_none() {
             self.error(lib, a.offset, "component is missing a template");
         }
-        let styles = self.string_list(lib, named("styles"), "styles");
+        let styles = self.strings(lib, named("styles"), "styles");
+        let styles = styles
+            .into_iter()
+            .map(|(text, literal)| InlineStyle { text, literal })
+            .collect();
         let mut style_urls = self.string_list(lib, named("styleUrls"), "styleUrls");
         style_urls.extend(self.named_string(lib, args, "styleUrl"));
         let mut imports = Vec::new();
@@ -2080,7 +2106,7 @@ impl Extractor<'_> {
             m.selector = Some(out);
         }
         if let Some(s) = m.selector.as_deref().filter(|s| !s.is_empty())
-            && let Err(e) = CssSelector::parse(s)
+            && let Err(e) = CssSelector::parse_dialect(s, m.is_compat)
         {
             let message = format!("Invalid selector \"{s}\" of {}: {e}", c.name);
             self.error(lib, a.offset, message);
@@ -2405,6 +2431,23 @@ impl Extractor<'_> {
         }
     }
 
+    /// The `@HostBinding`s of a static member. AngularDart takes those of the
+    /// class itself, not the inherited ones.
+    fn static_host_binding(
+        &mut self,
+        lib: &Arc<Library>,
+        m: &mut DirectiveMeta,
+        annotations: &[Annotation],
+        name: &str,
+    ) {
+        if !m.is_compat {
+            return;
+        }
+        let is_binding = |a: &&Annotation| self.is_framework(lib, a, "HostBinding");
+        let bindings: Vec<Annotation> = annotations.iter().filter(is_binding).cloned().collect();
+        self.member_annotations(lib, m, &bindings, name, None, false, None, None, None);
+    }
+
     /// The members that `c` declares, the class of `m` or, with the scope of its
     /// types, one that it inherits from.
     fn own_members(
@@ -2415,7 +2458,13 @@ impl Extractor<'_> {
         scope: Option<&Arc<InheritedTypeScope>>,
     ) {
         let class_name = m.name().to_string();
-        for f in c.fields.iter().filter(|f| !f.is_static) {
+        for f in &c.fields {
+            if f.is_static {
+                if scope.is_none() {
+                    self.static_host_binding(lib, m, &f.annotations, &f.name);
+                }
+                continue;
+            }
             let call = self.initializer_call(lib, f);
             signal_member(
                 m,
@@ -2528,7 +2577,13 @@ impl Extractor<'_> {
         m.instance_methods
             .retain(|x| !c.fields.iter().any(|f| !f.is_static && f.name == x.name));
         let same_library = lib.owner().uri == m.class.library.uri;
-        for method in c.methods.iter().filter(|m| !m.is_static) {
+        for method in &c.methods {
+            if method.is_static {
+                if scope.is_none() {
+                    self.static_host_binding(lib, m, &method.annotations, &method.name);
+                }
+                continue;
+            }
             if matches!(method.kind, MethodKind::Method | MethodKind::Getter) {
                 m.instance_methods.retain(|x| x.name != method.name);
             }

@@ -92,7 +92,7 @@ fn the_first_build_equals_the_official_output() {
     assert_eq!(done.written, Vec::<PathBuf>::new());
     assert_eq!(done.deleted, Vec::<PathBuf>::new());
     assert_eq!(done.unchanged.len(), update.changes.len());
-    assert_eq!(update.refused.len(), 2, "{:?}", update.refused);
+    assert_eq!(update.refused.len(), 3, "{:?}", update.refused);
 }
 
 #[test]

@@ -225,3 +225,94 @@ pub(super) fn has_private_name(ty: &str) -> bool {
     }
     false
 }
+
+/// The code of the static member `name` of an AngularDart class.
+pub(super) fn static_member(m: &DirectiveMeta, name: &str) -> Option<String> {
+    let info = m.class.info();
+    let is_static = m.is_compat
+        && (info.fields.iter().any(|f| f.name == name && f.is_static)
+            || info
+                .methods
+                .iter()
+                .any(|x| x.name == name && x.is_static && x.kind != MethodKind::Setter));
+    is_static.then(|| format!("{}.{name}", m.name()))
+}
+
+/// The attribute that `[attr.name.if]` of AngularDart adds when its value is
+/// true. `None` for the binding of a value.
+pub(super) fn conditional_attribute<'a>(m: &DirectiveMeta, name: &'a str) -> Option<&'a str> {
+    name.strip_suffix(".if").filter(|_| m.is_compat)
+}
+
+const MODIFIER_KEYS: [&str; 4] = ["alt", "control", "meta", "shift"];
+
+/// Whether `name` is a key event with a filter, as `keydown.shift.enter`.
+fn is_key_event(name: &str) -> bool {
+    let name = name.to_lowercase();
+    let mut parts: Vec<&str> = name.split('.').collect();
+    if parts.len() < 2 || !matches!(parts.remove(0), "keydown" | "keyup") {
+        return false;
+    }
+    let has_key = parts.pop().is_some_and(|key| !key.is_empty());
+    for known in ["code", "keycode"].iter().chain(&MODIFIER_KEYS) {
+        if let Some(i) = parts.iter().position(|p| p == known) {
+            parts.remove(i);
+        }
+    }
+    has_key && parts.is_empty()
+}
+
+/// The name that the listeners of an AngularDart class give to an event: the
+/// key is found by its code, and the modifiers that are not known are ignored.
+pub(super) fn event_name(m: &DirectiveMeta, event: &str) -> String {
+    if m.is_compat {
+        key_code_event_name(event)
+    } else {
+        event.to_string()
+    }
+}
+
+fn key_code_event_name(event: &str) -> String {
+    let mut name = event.to_string();
+    if !is_key_event(&name) {
+        let mut parts: Vec<&str> = event.split('.').collect();
+        if parts.len() < 3 {
+            return name;
+        }
+        let last = parts.len() - 1;
+        let mut i = 0;
+        parts.retain(|part| {
+            i += 1;
+            i == 1 || i == last + 1 || MODIFIER_KEYS.contains(&part.to_lowercase().as_str())
+        });
+        name = parts.join(".");
+        if !is_key_event(&name) {
+            return event.to_string();
+        }
+    }
+    name.replacen('.', ".keycode.", 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_code_event_name;
+
+    #[test]
+    fn angular_dart_finds_keys_by_code() {
+        for (event, name) in [
+            ("click", "click"),
+            ("keydown", "keydown"),
+            ("keydown.enter", "keydown.keycode.enter"),
+            ("KeyUp.Shift.Enter", "KeyUp.keycode.Shift.Enter"),
+            ("keydown.ctrl.enter", "keydown.keycode.enter"),
+            ("keydown.alt.ctrl.shift.a", "keydown.keycode.alt.shift.a"),
+            ("keydown.code.a", "keydown.keycode.code.a"),
+            ("keydown.", "keydown."),
+            ("keydown.x.", "keydown.x."),
+            ("keypress.enter", "keypress.enter"),
+            ("a.b.c", "a.b.c"),
+        ] {
+            assert_eq!(key_code_event_name(event), name);
+        }
+    }
+}

@@ -1,14 +1,18 @@
 //! Code of component views.
 
 mod checks;
+mod css_urls;
 pub(crate) mod defer_usage;
 mod expression;
 mod host;
 mod i18n;
 mod locations;
+mod lowering;
 mod members;
+mod node_modules;
 pub(crate) mod sass;
 mod shadow_css;
+pub(crate) mod style_resources;
 mod styles;
 mod view;
 pub mod writer;
@@ -21,10 +25,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use defer_usage::DeferUsage;
 use locations::{Location, Locations};
+use style_resources::Media;
 
 use crate::diagnostics::{Problem, private_query_message};
 use crate::emit::{CompilationScope, Compiler};
 use crate::expr::Position;
+use crate::fingerprint::{self, FileState};
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::program::PackageResolver;
 use crate::source_names::SourceNames;
@@ -36,6 +42,8 @@ use writer::CodeWriter;
 pub(crate) struct TemplateInfo {
     /// The template file. `None` for an inline template.
     path: Option<String>,
+    /// The template file when it was read.
+    state: FileState,
     text: String,
     parsed: Result<Template, TemplateError>,
     locations: OnceLock<Locations>,
@@ -91,23 +99,34 @@ impl TemplateInfo {
     }
 }
 
+/// Files and what they were.
+pub(crate) type Resources = FxHashMap<String, FileState>;
+
 thread_local! {
-    static RESOURCES: RefCell<Option<FxHashSet<String>>> = const { RefCell::new(None) };
+    static RESOURCES: RefCell<Option<Resources>> = const { RefCell::new(None) };
 }
 
 /// Notes that the library being compiled depends on the file at `path`,
-/// whether or not it exists.
-pub(crate) fn record_resource(path: &str) {
+/// whether or not it exists, which had `state` before it was used.
+pub(crate) fn record_resource(path: &str, state: FileState) {
     RESOURCES.with_borrow_mut(|r| {
         if let Some(r) = r {
-            r.insert(path.to_string());
+            let known = r.entry(path.to_string()).or_insert(state);
+            *known = known.merge(state);
         }
     });
 }
 
+/// Reads a file that the library being compiled depends on.
+pub(crate) fn read_resource(path: &str) -> Option<String> {
+    let (state, text) = fingerprint::read_text(Path::new(path));
+    record_resource(path, state);
+    text
+}
+
 /// Runs `f` and returns the resources that it depended on too.
-pub(crate) fn with_resources<T>(f: impl FnOnce() -> T) -> (T, FxHashSet<String>) {
-    RESOURCES.set(Some(FxHashSet::default()));
+pub(crate) fn with_resources<T>(f: impl FnOnce() -> T) -> (T, Resources) {
+    RESOURCES.set(Some(Resources::default()));
     let result = f();
     (result, RESOURCES.take().unwrap_or_default())
 }
@@ -116,6 +135,9 @@ pub(crate) fn with_resources<T>(f: impl FnOnce() -> T) -> (T, FxHashSet<String>)
 #[derive(Default)]
 pub struct TemplateCache {
     templates: Mutex<FxHashMap<String, Arc<TemplateInfo>>>,
+    /// Whether the line endings of the ICU messages of template files are
+    /// normalized. Those of inline templates always are.
+    pub(crate) normalize_icus: bool,
 }
 
 impl TemplateCache {
@@ -131,21 +153,16 @@ impl TemplateCache {
                 .unwrap_or_else(PoisonError::into_inner)
         };
         let key = format!("{}#{}", m.class.library.uri, m.name());
-        // Every library that reads the template depends on it, cached or not.
-        let path = m
-            .component
-            .as_ref()
-            .filter(|c| c.template.is_none())
-            .and_then(|c| c.template_url.as_ref())
-            .map(|url| packages.resource_path(m.class.unit(), url));
-        if let Some(Some(path)) = &path {
-            record_resource(path);
-        }
         if let Some(t) = lock().get(&key) {
+            // Every library that reads the template depends on it.
+            if let Some(path) = &t.path {
+                record_resource(path, t.state);
+            }
             return Ok(Arc::clone(t));
         }
         let (unit, at) = (m.class.unit(), m.class.info().offset);
         let component = m.component.as_ref();
+        let mut state = FileState::MISSING;
         let (path, text) = if let Some(t) = component.and_then(|c| c.template.as_ref()) {
             (None, t.value.clone())
         } else if let Some(url) = component.and_then(|c| c.template_url.as_ref()) {
@@ -156,9 +173,11 @@ impl TemplateCache {
                     format!("Could not read template '{url}' of {}", m.name()),
                 )
             };
-            let path = path.flatten().ok_or_else(missing)?;
-            let text = std::fs::read_to_string(&path).map_err(|_| missing())?;
-            (Some(path), text)
+            let path = packages.resource_path(unit, url).ok_or_else(missing)?;
+            let text;
+            (state, text) = fingerprint::read_text(Path::new(&path));
+            record_resource(&path, state);
+            (Some(path), text.ok_or_else(missing)?)
         } else {
             return Err(Problem::error(
                 unit,
@@ -167,9 +186,11 @@ impl TemplateCache {
             ));
         };
         let preserve = component.is_some_and(|c| c.preserve_whitespaces);
-        let parsed = template::parse(&text, preserve, m.is_compat);
+        let normalize = path.is_none() || self.normalize_icus;
+        let parsed = template::parse(&text, preserve, m.is_compat, normalize);
         let info = Arc::new(TemplateInfo {
             path,
+            state,
             text,
             parsed,
             locations: OnceLock::new(),
@@ -219,6 +240,8 @@ pub struct CompiledTemplate {
     pub view_class: String,
     pub content_selectors: Vec<String>,
     pub styles: Vec<String>,
+    /// The files that the styles name.
+    pub media: Vec<Media>,
     pub encapsulation: Encapsulation,
     /// Whether the views name classes of `package:web`.
     pub uses_web_types: bool,
@@ -248,6 +271,7 @@ pub(crate) fn compile_component(
         view_class: String::new(),
         content_selectors: Vec::new(),
         styles: Vec::new(),
+        media: Vec::new(),
         encapsulation: Encapsulation::None,
         uses_web_types: false,
     };
@@ -266,7 +290,10 @@ pub(crate) fn compile_component(
         }
     };
     problems.extend(template.unsupported.iter().map(|e| info.error(m, e)));
-    (compiled.styles, compiled.encapsulation) = styles::compile(c, m, template, problems);
+    let styles = styles::compile(c, m, &info, template, (problems, warnings));
+    compiled.styles = styles.sheets;
+    compiled.media = styles.media;
+    compiled.encapsulation = styles.encapsulation;
     compiled
         .content_selectors
         .clone_from(&template.content_selectors);

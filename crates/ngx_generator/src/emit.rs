@@ -7,8 +7,10 @@ use std::sync::{Arc, LazyLock, Mutex};
 use regex::Regex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::browserslist;
 use crate::codegen::defer_usage::Used;
 use crate::codegen::sass::Language;
+use crate::codegen::style_resources::{Media, StyleResources};
 use crate::codegen::writer::{CodeWriter, definition_string as quoted};
 use crate::codegen::{self, CompiledTemplate, TemplateCache};
 use crate::compat::ProviderScanner;
@@ -49,6 +51,8 @@ pub enum Outcome {
         /// What looks wrong in the templates, in the order of the official
         /// compiler.
         warnings: Vec<Problem>,
+        /// The files that the styles name, for `web/media`.
+        media: Vec<Media>,
     },
     /// The official compiler must handle this library.
     Refused(Vec<Problem>),
@@ -189,6 +193,7 @@ pub struct Compiler {
     pub program: Program,
     metas: Mutex<FxHashMap<String, Arc<LibraryMeta>>>,
     pub(crate) templates: TemplateCache,
+    pub(crate) resources: StyleResources,
     /// The language of inline styles.
     pub(crate) inline_language: Language,
     /// Whether Sass sheets are compiled.
@@ -229,9 +234,10 @@ fn style_options(json: &serde_json::Value) -> Result<(Language, Option<&'static 
 }
 
 impl Compiler {
-    /// Creates a compiler for `program`.
-    pub fn new(program: Program) -> Self {
+    /// Creates a compiler for `program`, the package at `root`.
+    pub fn new(root: &Path, program: Program) -> Self {
         Compiler {
+            resources: StyleResources::of(root),
             program,
             metas: Mutex::default(),
             templates: TemplateCache::default(),
@@ -248,7 +254,8 @@ impl Compiler {
     ///
     /// Returns an error when the package configuration or `ngx.json` is not valid.
     pub fn open(root: &Path) -> Result<Self, ProgramError> {
-        let mut c = Self::new(Program::new(PackageResolver::load(root)?));
+        let mut c = Self::new(root, Program::new(PackageResolver::load(root)?));
+        let mut options = None;
         if let Ok(text) = std::fs::read_to_string(root.join("ngx.json")) {
             let json: serde_json::Value = serde_json::from_str(&text)
                 .map_err(|e| ProgramError(format!("ngx.json: invalid JSON: {e}")))?;
@@ -256,7 +263,10 @@ impl Compiler {
                 style_options(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
             c.checks =
                 CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;
+            c.templates.normalize_icus = c.checks.normalize_icus;
+            options = Some(json);
         }
+        browserslist::check(root, options.as_ref()).map_err(ProgramError)?;
         Ok(c)
     }
 
@@ -310,9 +320,11 @@ impl Compiler {
         i
     }
 
-    /// Forgets the templates read from the files in `paths`.
-    pub(crate) fn forget_templates(&mut self, paths: &FxHashSet<PathBuf>) {
+    /// Forgets the templates read from the files in `paths`, and what is known of
+    /// the files that styles name.
+    pub(crate) fn forget_files(&mut self, paths: &FxHashSet<PathBuf>) {
         self.templates.forget_files(paths);
+        self.resources.forget();
     }
 
     /// Compiles one library.
@@ -341,6 +353,7 @@ impl Compiler {
             meta: &meta,
             problems: meta.problems.iter().chain(&meta.fatal).cloned().collect(),
             warnings: meta.warnings.clone(),
+            media: Vec::new(),
             generated_imports: Vec::new(),
             deferred_imports: Vec::new(),
             deferred_directives: Vec::new(),
@@ -359,6 +372,7 @@ impl Compiler {
                 text,
                 companion: e.companion(),
                 warnings: e.warnings,
+                media: e.media,
             }
         } else {
             Outcome::Refused(e.problems)
@@ -372,6 +386,8 @@ struct Emitter<'a> {
     meta: &'a LibraryMeta,
     problems: Vec<Problem>,
     warnings: Vec<Problem>,
+    /// The files that the styles name.
+    media: Vec<Media>,
     /// URIs of generated libraries and their prefixes.
     generated_imports: Vec<(String, String)>,
     /// URIs of the generated libraries that `@defer` blocks load and their prefixes.
@@ -1118,7 +1134,7 @@ impl Emitter<'_> {
                     .push(Problem::error(m.class.unit(), m.class.info().offset, e));
                 String::new()
             });
-            let template = codegen::compile_component(
+            let mut template = codegen::compile_component(
                 self.c,
                 m,
                 scope,
@@ -1128,6 +1144,7 @@ impl Emitter<'_> {
                 &mut self.warnings,
             );
             self.uses_web_types |= template.uses_web_types;
+            self.media.append(&mut template.media);
             compiled = Some(template);
         }
         if let Some((component, scope)) = component {
@@ -1205,6 +1222,9 @@ impl Emitter<'_> {
             if component.view_providers_source.is_some() {
                 w.line(format!("viewProviders: _{name}$viewProviders,"));
             }
+            if m.is_compat && !m.visibility_all {
+                w.line("localVisibility: true,");
+            }
             if let Some(a) = &component.animations_source {
                 w.line(format!("animations: {a},"));
             }
@@ -1255,7 +1275,17 @@ impl Emitter<'_> {
             self.uses_compat = true;
             w.open(header);
             w.line("ngxInit();");
-            w.line(format!("return ngxc.compatProviders({source});"));
+            let view = m.component.as_ref();
+            let view = view.and_then(|c| c.view_providers_source.as_deref());
+            w.line(match (&m.providers_source, view) {
+                (Some(own), Some(view)) if kind == "viewProviders" => {
+                    format!("return ngxc.componentViewProviders({own}, {view});")
+                }
+                (Some(own), Some(view)) => {
+                    format!("return ngxc.componentProviders({own}, {view});")
+                }
+                _ => format!("return ngxc.compatProviders({source});"),
+            });
             w.close();
             return;
         }

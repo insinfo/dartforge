@@ -624,9 +624,18 @@ impl SafeSelector {
 pub(super) struct ShadowCss {
     safe: SafeSelector,
     should_scope: bool,
+    /// Whether the names of `@keyframes` stay as they are, as in AngularDart.
+    has_global_keyframes: bool,
 }
 
 impl ShadowCss {
+    pub fn new(has_global_keyframes: bool) -> Self {
+        ShadowCss {
+            has_global_keyframes,
+            ..Default::default()
+        }
+    }
+
     /// Scopes a style sheet.
     pub fn shim(&mut self, css: &str) -> String {
         let mut comments = Vec::new();
@@ -639,7 +648,10 @@ impl ShadowCss {
             COMMENT
         });
         let css = convert_colon_host(&insert_polyfill_host(&css));
-        let css = scope_keyframes(&convert_colon_host_context(&css));
+        let mut css = convert_colon_host_context(&css);
+        if !self.has_global_keyframes {
+            css = scope_keyframes(&css);
+        }
         let css = self.scope_selectors(&css);
         let mut out = String::with_capacity(css.len());
         let mut comments = comments.into_iter();

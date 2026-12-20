@@ -142,6 +142,9 @@ pub struct CheckOptions {
     pub strict_unclaimed_event_names: bool,
     /// Whether the elements get an attribute with the place of their tag.
     pub enable_template_source_locations: bool,
+    /// Whether the line endings of the ICU messages of template files are
+    /// normalized.
+    pub normalize_icus: bool,
 }
 
 impl CheckOptions {
@@ -175,6 +178,7 @@ impl CheckOptions {
         let mut out = CheckOptions {
             strict_unclaimed_event_names: flag("strictUnclaimedEventNames")?,
             enable_template_source_locations: flag("enableTemplateSourceLocations")?,
+            normalize_icus: flag("i18nNormalizeLineEndingsInICUs")?,
             ..CheckOptions::default()
         };
         let Some(extended) = get(json, "extendedDiagnostics") else {

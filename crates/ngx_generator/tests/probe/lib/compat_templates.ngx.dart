@@ -13,14 +13,14 @@ import 'package:ngx_next/src/compat/core/runtime.dart' as ngxc;
 export 'compat_templates.dart';
 
 final class _Sink$HostBindings extends ngx.HostBindings<Sink> {
-  Object? _b0 = ngx.unset;
-  Object? _b2 = ngx.unset;
+  Object? _b0;
+  Object? _b2;
   @override
   void create(Sink instance, Object hostElement, ngx.View view) {
     final r = hostRenderer ?? view.renderer;
-    view.listen(hostElement, 'click', ($event) => instance.onClick(ngx.typedValue($event.native)));
-    view.listen(hostElement, 'keydown', ($event) => instance.onKey(ngx.typedValue($event.native), ($event.native as dynamic).target));
-    view.listen(hostElement, 'focus', ($event) => instance.onFocus());
+    view.listen(hostElement, 'click', ($event) { instance.onClick(ngx.typedValue($event.native)); });
+    view.listen(hostElement, 'keydown', ($event) { instance.onKey(ngx.typedValue($event.native), ($event.native as dynamic).target); });
+    view.listen(hostElement, 'focus', ($event) { instance.onFocus(); });
   }
   @override
   void update(Sink instance, Object hostElement, ngx.View view) {
@@ -108,6 +108,7 @@ const PanelNgDef = ngx.ComponentDef<Panel>(
   readInput: _Panel$readInput,
   readOutput: _Panel$readOutput,
   outputs: {'picked': 'picked'},
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Panel$debugInfo : null,
 );
@@ -131,73 +132,80 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
   _CompatTemplatesView(super.ref);
 
   late final Object _t7;
-  Object? _b8 = ngx.unset;
+  Object? _b8;
   late final ngx.TemplateRef<Object?> _tpl15;
   late final ngx.NodeInjector _i16;
   late final ngx.ViewContainer _vc17;
   late final _ngx0.NgFor _d18;
-  Object? _b19 = ngx.unset;
+  Object? _b19;
   late final ngx.TemplateRef<Object?> _tpl22;
   late final ngx.NodeInjector _i23;
   late final ngx.ViewContainer _vc24;
   late final _ngx0.NgFor _d25;
-  Object? _b26 = ngx.unset;
-  late final Object _t29;
-  late final _pp30 = ngx.Pure3(ngx.instantiatePipe(_ngx0.JoinPipeNgPipe, injector, this).transform);
-  late final _pp31 = ngx.Pure1(ngx.instantiatePipe(_ngx0.UpperCasePipeNgPipe, injector, this).transform);
-  Object? _b32 = ngx.unset;
-  late final Object _t35;
-  Object? _b36 = ngx.unset;
-  late final ngx.NodeInjector _i40;
-  late final Sink _d41;
-  late final ngx.DirectiveRef<Sink> _dr42;
-  Object? _b43 = ngx.unset;
-  Object? _b45 = ngx.unset;
-  Object? _b47 = ngx.unset;
-  late final ngx.NodeInjector _i50;
-  late final Sink _d51;
-  late final ngx.DirectiveRef<Sink> _dr52;
-  Object? _b53 = ngx.unset;
-  Object? _b55 = ngx.unset;
-  Object? _b57 = ngx.unset;
-  late final ngx.NodeInjector _i60;
-  late final Sink _d61;
-  late final ngx.DirectiveRef<Sink> _dr62;
-  Object? _b63 = ngx.unset;
-  Object? _b65 = ngx.unset;
-  late final _to68 = ctx.save;
-  late final _to69 = ctx.onEvent;
-  late final _to70 = ctx.onTyped;
-  late final ngx.NodeInjector _i72;
-  late final Sink _d73;
-  late final ngx.DirectiveRef<Sink> _dr74;
+  Object? _b26;
+  late final _sp28 = ngx.instantiatePipe(_ngx0.UpperCasePipeNgPipe, injector, this);
+  late final Object _t30;
+  late final _sp31 = ngx.instantiatePipe(_ngx0.JoinPipeNgPipe, injector, this);
+  late final _pp32 = ngx.Pure3(_sp31.transform);
+  late final _pp33 = ngx.Pure1(_sp28.transform);
+  Object? _b34;
+  late final Object _t37;
+  Object? _b38;
+  late final ngx.NodeInjector _i42;
+  late final Sink _d43;
+  late final ngx.DirectiveRef<Sink> _dr44;
+  Object? _b45;
+  Object? _b47;
+  Object? _b49;
+  Object? _b51;
+  late final ngx.NodeInjector _i54;
+  late final Sink _d55;
+  late final ngx.DirectiveRef<Sink> _dr56;
+  Object? _b57;
+  Object? _b59;
+  Object? _b61;
+  Object? _b63;
+  late final ngx.NodeInjector _i66;
+  late final Sink _d67;
+  late final ngx.DirectiveRef<Sink> _dr68;
+  Object? _b69;
+  Object? _b71;
+  Object? _b73;
+  Object? _b75;
+  late final _to78 = ctx.save;
+  late final _to79 = ctx.onEvent;
+  late final _to80 = ctx.onTyped;
+  late final ngx.NodeInjector _i82;
+  late final Sink _d83;
+  late final ngx.DirectiveRef<Sink> _dr84;
   late final Sink _r0;
-  late final _to75 = ctx.onText;
-  late final Object _t77;
-  Object? _b78 = ngx.unset;
-  late final ngx.ComponentRef<Panel> _cmp81;
-  Object? _b82 = ngx.unset;
-  late final ngx.ComponentRef<Panel> _cmp90;
-  late final _to91 = ctx.onNumber;
+  Object? _b85;
+  late final _to87 = ctx.onText;
+  late final Object _t89;
+  Object? _b90;
+  late final ngx.ComponentRef<Panel> _cmp93;
+  Object? _b94;
+  late final ngx.ComponentRef<Panel> _cmp102;
+  late final _to103 = ctx.onNumber;
   late final dynamic _r1;
-  late final Object _e96;
-  Object? _b97 = ngx.unset;
+  late final Object _e108;
+  Object? _b109;
   late final dynamic _r2;
   late final dynamic _r3;
   late final dynamic _r4;
-  late final ngx.TemplateRef<Object?> _tpl103;
+  late final ngx.TemplateRef<Object?> _tpl115;
   late final ngxc.TemplateRef _r5;
-  late final Object _t105;
-  Object? _b106 = ngx.unset;
-  late final ngx.TemplateRef<Object?> _tpl116;
-  late final ngx.NodeInjector _i117;
-  late final ngx.ViewContainer _vc118;
-  late final _ngx0.NgIf _d119;
-  Object? _b120 = ngx.unset;
-  late final Object _e123;
-  Object? _b124 = ngx.unset;
-  Object? _b126 = ngx.unset;
-  Object? _b128 = ngx.unset;
+  late final Object _t117;
+  Object? _b118;
+  late final ngx.TemplateRef<Object?> _tpl128;
+  late final ngx.NodeInjector _i129;
+  late final ngx.ViewContainer _vc130;
+  late final _ngx0.NgIf _d131;
+  Object? _b132;
+  late final Object _e135;
+  Object? _b136;
+  Object? _b138;
+  Object? _b140;
 
   @override
   void createView() {
@@ -234,133 +242,123 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
     _i23.templateRef = _tpl22;
     _tpl22.declarationContainer = _i23.viewContainer;
     _d25 = _i23.createDirective(_ngx0.NgFor, _ngx0.NgForNgDef);
-    final e28 = appendElement(nr, host, 'p');
-    _t29 = appendText(nr, e28, '');
-    final e34 = appendElement(nr, host, 'p');
-    _t35 = appendText(nr, e34, '');
-    final e38 = appendElement(nr, host, 'p');
-    appendText(nr, e38, '@if (ready) { text } {a, b}');
-    final e39 = appendElementWithAttributes(nr, host, 'i', const ['disabled', '']);
-    _i40 = ngx.NodeInjector(injector, e39, renderer: r, view: this)..attributes = const {'disabled': ''};
-    _i40.localDirectiveTokens = const <Object>{Sink};
-    _i40.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
-    _d41 = _i40.directive<Sink>(Sink);
-    _dr42 = addDirectiveRef(_d41, e39, SinkNgDef);
-    _d41.disabled = true;
-    _dr42.recordChange('disabled', null, true);
+    final e29 = appendElement(nr, host, 'p');
+    _t30 = appendText(nr, e29, '');
+    final e36 = appendElement(nr, host, 'p');
+    _t37 = appendText(nr, e36, '');
+    final e40 = appendElement(nr, host, 'p');
+    appendText(nr, e40, '@if (ready) { text } {a, b}');
+    final e41 = appendElementWithAttributes(nr, host, 'i', const ['disabled', '']);
+    _i42 = ngx.NodeInjector(injector, e41, renderer: r, view: this)..attributes = const {'disabled': ''};
+    _i42.localDirectiveTokens = const <Object>{Sink};
+    _i42.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
+    _d43 = _i42.directive<Sink>(Sink);
+    _dr44 = addDirectiveRef(_d43, e41, SinkNgDef);
     appendText(nr, host, '\n');
-    final e49 = appendElementWithAttributes(nr, host, 'i', const ['other', '']);
-    _i50 = ngx.NodeInjector(injector, e49, renderer: r, view: this)..attributes = const {'other': ''};
-    _i50.localDirectiveTokens = const <Object>{Sink};
-    _i50.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
-    _d51 = _i50.directive<Sink>(Sink);
-    _dr52 = addDirectiveRef(_d51, e49, SinkNgDef);
-    _d51.alias = true;
-    _dr52.recordChange('alias', null, true);
+    final e53 = appendElementWithAttributes(nr, host, 'i', const ['other', '']);
+    _i54 = ngx.NodeInjector(injector, e53, renderer: r, view: this)..attributes = const {'other': ''};
+    _i54.localDirectiveTokens = const <Object>{Sink};
+    _i54.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
+    _d55 = _i54.directive<Sink>(Sink);
+    _dr56 = addDirectiveRef(_d55, e53, SinkNgDef);
     appendText(nr, host, '\n');
-    final e59 = appendElementWithAttributes(nr, host, 'i', const ['disabled', '', 'other', 'true']);
-    _i60 = ngx.NodeInjector(injector, e59, renderer: r, view: this)..attributes = const {'disabled': '', 'other': 'true'};
-    _i60.localDirectiveTokens = const <Object>{Sink};
-    _i60.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
-    _d61 = _i60.directive<Sink>(Sink);
-    _dr62 = addDirectiveRef(_d61, e59, SinkNgDef);
-    _d61.disabled = true;
-    _dr62.recordChange('disabled', null, true);
-    _d61.alias = 'true';
-    _dr62.recordChange('alias', null, 'true');
+    final e65 = appendElementWithAttributes(nr, host, 'i', const ['disabled', '', 'other', 'true']);
+    _i66 = ngx.NodeInjector(injector, e65, renderer: r, view: this)..attributes = const {'disabled': '', 'other': 'true'};
+    _i66.localDirectiveTokens = const <Object>{Sink};
+    _i66.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
+    _d67 = _i66.directive<Sink>(Sink);
+    _dr68 = addDirectiveRef(_d67, e65, SinkNgDef);
     appendText(nr, host, '\n');
-    final e67 = appendElement(nr, host, 'button');
-    listen(e67, 'click', ($event) => _to68());
-    listen(e67, 'keydown.enter', ($event) => ctx.save());
-    listen(e67, 'blur', ($event) => _to69(ngx.typedValue($event.native)));
-    listen(e67, 'focus', ($event) => _to70(ngx.typedValue($event.native) as String));
-    listen(e67, 'input', ($event) => ctx.set(ngx.typedValue($event.native)));
-    listen(e67, 'mouseup', ($event) { ctx.title = ($event.native as dynamic).target.value; ctx.save(); });
-    appendText(nr, e67, 'go');
+    final e77 = appendElement(nr, host, 'button');
+    listen(e77, 'click', ($event) { _to78(); });
+    listen(e77, 'keydown.keycode.enter', ($event) { ctx.save(); });
+    listen(e77, 'blur', ($event) { _to79(ngx.typedValue($event.native)); });
+    listen(e77, 'focus', ($event) { _to80(ngx.typedValue($event.native) as String); });
+    listen(e77, 'input', ($event) { ctx.set(ngx.typedValue($event.native)); });
+    listen(e77, 'mouseup', ($event) { ctx.title = ($event.native as dynamic).target.value; ctx.save(); });
+    appendText(nr, e77, 'go');
     appendText(nr, host, '\n');
-    final e71 = appendElementWithAttributes(nr, host, 'i', const ['sink', '']);
-    _i72 = ngx.NodeInjector(injector, e71, renderer: r, view: this)..attributes = const {'sink': ''};
-    _i72.localDirectiveTokens = const <Object>{Sink};
-    _i72.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
-    _d73 = _i72.directive<Sink>(Sink);
-    _dr74 = addDirectiveRef(_d73, e71, SinkNgDef);
-    _r0 = _d73;
-    _d73.sink = '';
-    _dr74.recordChange('sink', null, '');
-    final sub76 = _d73.changed.listen(outputListener(e71, 'changed', ($event) { _to75(ngx.typedValue($event) as String); }));
-    addCleanup(() { sub76.cancel(); });
-    listen(e71, 'click', ($event) => ctx.onEvent(ngx.typedValue($event.native)));
-    _t77 = appendText(nr, e71, '');
-    final e80 = appendElement(nr, host, 'panel');
-    _cmp81 = createChildComponent(PanelNgDef, e80, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Panel}; });
-    final sub84 = _cmp81.instance.picked.listen(outputListener(e80, 'picked', ($event) { ctx.onNumber(ngx.typedValue($event)); }));
-    addCleanup(() { sub84.cancel(); });
-    final s85 = <Object>[];
-    final s86 = <Object>[];
-    final e87 = appendElement(nr, null, 'h1');
-    s85.add(e87);
-    appendText(nr, e87, 'head');
-    final e88 = appendElement(nr, null, 'p');
-    s86.add(e88);
-    appendText(nr, e88, 'tail');
-    _cmp81.renderView([s85, s86]);
-    final e89 = appendElement(nr, host, 'panel');
-    _cmp90 = createChildComponent(PanelNgDef, e89, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Panel}; });
-    final sub92 = _cmp90.instance.picked.listen(outputListener(e89, 'picked', ($event) { _to91(ngx.typedValue($event) as int); }));
-    addCleanup(() { sub92.cancel(); });
-    final s93 = <Object>[];
-    final s94 = <Object>[];
-    _cmp90.renderView([s93, s94]);
-    final e95 = appendElement(nr, host, 'input');
-    _r1 = e95;
-    _e96 = e95;
-    final e99 = nr.createElement('svg', 'svg');
-    nr.appendChild(host, e99);
-    _r2 = e99;
-    final e100 = nr.createElement('circle', 'svg');
-    r.setAttribute(e100, 'r', '1');
-    nr.appendChild(e99, e100);
-    _r3 = e100;
-    final e101 = appendElement(nr, host, 'em');
-    _r4 = e101;
+    final e81 = appendElementWithAttributes(nr, host, 'i', const ['sink', '']);
+    _i82 = ngx.NodeInjector(injector, e81, renderer: r, view: this)..attributes = const {'sink': ''};
+    _i82.localDirectiveTokens = const <Object>{Sink};
+    _i82.registerDirectiveFactory(Sink, SinkNgDef.factory, SinkNgDef);
+    _d83 = _i82.directive<Sink>(Sink);
+    _dr84 = addDirectiveRef(_d83, e81, SinkNgDef);
+    _r0 = _d83;
+    final sub88 = _d83.changed.listen(outputListener(e81, 'changed', ($event) { _to87(ngx.typedValue($event) as String); }));
+    addCleanup(() { sub88.cancel(); });
+    listen(e81, 'click', ($event) { ctx.onEvent(ngx.typedValue($event.native)); });
+    _t89 = appendText(nr, e81, '');
+    final e92 = appendElement(nr, host, 'panel');
+    _cmp93 = createChildComponent(PanelNgDef, e92, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Panel}; });
+    final sub96 = _cmp93.instance.picked.listen(outputListener(e92, 'picked', ($event) { ctx.onNumber(ngx.typedValue($event)); }));
+    addCleanup(() { sub96.cancel(); });
+    final s97 = <Object>[];
+    final s98 = <Object>[];
+    final e99 = appendElement(nr, null, 'h1');
+    s97.add(e99);
+    appendText(nr, e99, 'head');
+    final e100 = appendElement(nr, null, 'p');
+    s98.add(e100);
+    appendText(nr, e100, 'tail');
+    _cmp93.renderView([s97, s98]);
+    final e101 = appendElement(nr, host, 'panel');
+    _cmp102 = createChildComponent(PanelNgDef, e101, injector, registerDirectives: (i) { i.localDirectiveTokens = const <Object>{Panel}; });
+    final sub104 = _cmp102.instance.picked.listen(outputListener(e101, 'picked', ($event) { _to103(ngx.typedValue($event) as int); }));
+    addCleanup(() { sub104.cancel(); });
+    final s105 = <Object>[];
+    final s106 = <Object>[];
+    _cmp102.renderView([s105, s106]);
+    final e107 = appendElement(nr, host, 'input');
+    _r1 = e107;
+    _e108 = e107;
+    final e111 = nr.createElement('svg', 'svg');
+    nr.appendChild(host, e111);
+    _r2 = e111;
+    final e112 = nr.createElement('circle', 'svg');
+    r.setAttribute(e112, 'r', '1');
+    nr.appendChild(e111, e112);
+    _r3 = e112;
+    final e113 = appendElement(nr, host, 'em');
+    _r4 = e113;
     appendText(nr, host, ' ');
-    final a102 = nr.createComment('');
-    nr.appendChild(host, a102);
-    _tpl103 = ngx.TemplateRef<Object?>(this, (c) => _CompatTemplatesTemplate3(this, c), elementRef: ngx.ElementRef(a102), injector: injector);
-    _r5 = ngxc.TemplateRef(_tpl103);
-    final e104 = appendElement(nr, host, 'p');
-    listen(e104, 'click', ($event) => ctx.use(_r1, _r2, _r3, _r4, _r5));
-    _t105 = appendText(nr, e104, '');
-    final e108 = appendElement(nr, host, 'div');
-    appendText(nr, e108, ' ');
-    final e109 = appendElement(nr, e108, 'b');
-    appendText(nr, e109, ' x ');
-    appendText(nr, e108, '\n ');
-    final e110 = appendElement(nr, e108, 'i');
-    appendText(nr, e110, 'y');
-    appendText(nr, e108, ' ');
-    final e111 = appendElement(nr, host, 'pre');
-    appendText(nr, e111, '  a\n  ');
-    final e112 = appendElement(nr, e111, 'b');
-    appendText(nr, e112, '  c ');
-    appendText(nr, e111, ' ');
-    final e113 = appendElement(nr, host, 'textarea');
-    appendText(nr, e113, '  t  ');
+    final a114 = nr.createComment('');
+    nr.appendChild(host, a114);
+    _tpl115 = ngx.TemplateRef<Object?>(this, (c) => _CompatTemplatesTemplate3(this, c), elementRef: ngx.ElementRef(a114), injector: injector);
+    _r5 = ngxc.TemplateRef(_tpl115);
+    final e116 = appendElement(nr, host, 'p');
+    listen(e116, 'click', ($event) { ctx.use(_r1, _r2, _r3, _r4, _r5); });
+    _t117 = appendText(nr, e116, '');
+    final e120 = appendElement(nr, host, 'div');
+    appendText(nr, e120, ' ');
+    final e121 = appendElement(nr, e120, 'b');
+    appendText(nr, e121, ' x ');
+    appendText(nr, e120, '\n ');
+    final e122 = appendElement(nr, e120, 'i');
+    appendText(nr, e122, 'y');
+    appendText(nr, e120, ' ');
+    final e123 = appendElement(nr, host, 'pre');
+    appendText(nr, e123, '  a\n  ');
+    final e124 = appendElement(nr, e123, 'b');
+    appendText(nr, e124, '  c ');
+    appendText(nr, e123, ' ');
+    final e125 = appendElement(nr, host, 'textarea');
+    appendText(nr, e125, '  t  ');
     appendText(nr, host, '\na ');
-    final e114 = appendElement(nr, host, 'p');
-    appendText(nr, e114, 'z');
+    final e126 = appendElement(nr, host, 'p');
+    appendText(nr, e126, 'z');
     appendText(nr, host, ' \n');
-    final a115 = nr.createComment('');
-    nr.appendChild(host, a115);
-    _i117 = ngx.NodeInjector(injector, a115, renderer: r, view: this);
-    addContainer(_vc118 = ngx.ViewContainer(this, a115));
-    _i117.viewContainer = _vc118;
-    _tpl116 = ngx.TemplateRef<Object?>(this, (c) => _CompatTemplatesTemplate4(this, c), elementRef: ngx.ElementRef(a115), injector: _i117);
-    _i117.templateRef = _tpl116;
-    _tpl116.declarationContainer = _i117.viewContainer;
-    _d119 = _i117.createDirective(_ngx0.NgIf, _ngx0.NgIfNgDef);
-    final e122 = appendElementWithAttributes(nr, host, 'div', const ['class', 'k', 'style', 'color: red']);
-    _e123 = e122;
+    final a127 = nr.createComment('');
+    nr.appendChild(host, a127);
+    _i129 = ngx.NodeInjector(injector, a127, renderer: r, view: this);
+    addContainer(_vc130 = ngx.ViewContainer(this, a127));
+    _i129.viewContainer = _vc130;
+    _tpl128 = ngx.TemplateRef<Object?>(this, (c) => _CompatTemplatesTemplate4(this, c), elementRef: ngx.ElementRef(a127), injector: _i129);
+    _i129.templateRef = _tpl128;
+    _tpl128.declarationContainer = _i129.viewContainer;
+    _d131 = _i129.createDirective(_ngx0.NgIf, _ngx0.NgIfNgDef);
+    final e134 = appendElementWithAttributes(nr, host, 'div', const ['class', 'k', 'style', 'color: red']);
+    _e135 = e134;
     _ngxCreated = true;
   }
   bool _ngxCreated = false;
@@ -369,14 +367,14 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
   void destroyComponentsAndDirectives() {
     if (_ngxCreated) {
       destroyContainers();
-      _cmp81.componentView.destroyInternal();
-      _cmp90.componentView.destroyInternal();
-      _dr42.destroy();
-      _dr52.destroy();
-      _dr62.destroy();
-      _dr74.destroy();
-      _cmp81.destroy();
-      _cmp90.destroy();
+      _cmp93.componentView.destroyInternal();
+      _cmp102.componentView.destroyInternal();
+      _dr44.destroy();
+      _dr56.destroy();
+      _dr68.destroy();
+      _dr84.destroy();
+      _cmp93.destroy();
+      _cmp102.destroy();
     }
     super.destroyComponentsAndDirectives();
   }
@@ -410,158 +408,213 @@ final class _CompatTemplatesView extends ngx.ComponentView<CompatTemplates> with
       }
       _b26 = v27;
     }
-    final v33 = '${ngx.str(_pp31.call(_pp30.call(ctx.items, '-', 2)))} ${ngx.str(ctx.join('a', 'b', sep: '-'))} ${ngx.str(ctx.title)}';
-    if (ngxc.bindingUpdated(_b32, v33)) {
-      r.setValue(_t29, v33);
-      _b32 = v33;
+    final v35 = '${ngx.str(_pp33.call(_pp32.call(ctx.items, '-', 2)))} ${ngx.str(ctx.join('a', 'b', sep: '-'))} ${ngx.str(ctx.title)}';
+    if (ngxc.bindingUpdated(_b34, v35)) {
+      r.setValue(_t30, v35);
+      _b34 = v35;
     }
-    final v37 = '${ngx.str(CompatTemplates.label)} ${ngx.str(CompatTemplates.label)} ${ngx.str(shout(greeting, suffix: '?'))} ${ngx.str(Mood.good)} ${ngx.str(CompatTemplates.describe())}';
-    if (ngxc.bindingUpdated(_b36, v37)) {
-      r.setValue(_t35, v37);
-      _b36 = v37;
+    final v39 = '${ngx.str(CompatTemplates.label)} ${ngx.str(CompatTemplates.label)} ${ngx.str(shout(greeting, suffix: '?'))} ${ngx.str(Mood.good)} ${ngx.str(CompatTemplates.describe())}';
+    if (ngxc.bindingUpdated(_b38, v39)) {
+      r.setValue(_t37, v39);
+      _b38 = v39;
     }
-    final v44 = 'x';
-    if (ngxc.bindingUpdated(_b43, v44)) {
-      final cv44 = ngx.setActiveConsumer(null);
-      try {
-        _dr42.recordChange('label', _b43, v44);
-        _d41.label = v44;
-      } finally {
-        ngx.setActiveConsumer(cv44);
-      }
-      _b43 = v44;
-    }
-    final v46 = ctx.flag;
+    final v46 = true;
     if (ngxc.bindingUpdated(_b45, v46)) {
       final cv46 = ngx.setActiveConsumer(null);
       try {
-        _dr42.recordChange('alias', _b45, v46);
-        _d41.alias = v46;
+        _dr44.recordChange('disabled', _b45, v46);
+        _d43.disabled = v46;
       } finally {
         ngx.setActiveConsumer(cv46);
       }
       _b45 = v46;
     }
-    final v48 = ctx.title;
+    final v48 = 'x';
     if (ngxc.bindingUpdated(_b47, v48)) {
       final cv48 = ngx.setActiveConsumer(null);
       try {
-        _dr42.recordChange('sink', _b47, v48);
-        _d41.sink = v48;
+        _dr44.recordChange('label', _b47, v48);
+        _d43.label = v48;
       } finally {
         ngx.setActiveConsumer(cv48);
       }
       _b47 = v48;
     }
-    _dr42.ngDoCheckHooks();
-    final v54 = (1 + 2);
-    if (ngxc.bindingUpdated(_b53, v54)) {
-      final cv54 = ngx.setActiveConsumer(null);
+    final v50 = ctx.flag;
+    if (ngxc.bindingUpdated(_b49, v50)) {
+      final cv50 = ngx.setActiveConsumer(null);
       try {
-        _dr52.recordChange('sink', _b53, v54);
-        _d51.sink = v54;
+        _dr44.recordChange('alias', _b49, v50);
+        _d43.alias = v50;
       } finally {
-        ngx.setActiveConsumer(cv54);
+        ngx.setActiveConsumer(cv50);
       }
-      _b53 = v54;
+      _b49 = v50;
     }
-    final v56 = (Mood.good == ctx.mood);
-    if (ngxc.bindingUpdated(_b55, v56)) {
-      final cv56 = ngx.setActiveConsumer(null);
+    final v52 = ctx.title;
+    if (ngxc.bindingUpdated(_b51, v52)) {
+      final cv52 = ngx.setActiveConsumer(null);
       try {
-        _dr52.recordChange('disabled', _b55, v56);
-        _d51.disabled = v56;
+        _dr44.recordChange('sink', _b51, v52);
+        _d43.sink = v52;
       } finally {
-        ngx.setActiveConsumer(cv56);
+        ngx.setActiveConsumer(cv52);
       }
-      _b55 = v56;
+      _b51 = v52;
     }
-    final v58 = ctx.getter;
+    _dr44.ngDoCheckHooks();
+    final v58 = true;
     if (ngxc.bindingUpdated(_b57, v58)) {
       final cv58 = ngx.setActiveConsumer(null);
       try {
-        _dr52.recordChange('label', _b57, v58);
-        _d51.label = v58;
+        _dr56.recordChange('alias', _b57, v58);
+        _d55.alias = v58;
       } finally {
         ngx.setActiveConsumer(cv58);
       }
       _b57 = v58;
     }
-    _dr52.ngDoCheckHooks();
-    final v64 = 'text ${ngx.str(greeting)}';
+    final v60 = (1 + 2);
+    if (ngxc.bindingUpdated(_b59, v60)) {
+      final cv60 = ngx.setActiveConsumer(null);
+      try {
+        _dr56.recordChange('sink', _b59, v60);
+        _d55.sink = v60;
+      } finally {
+        ngx.setActiveConsumer(cv60);
+      }
+      _b59 = v60;
+    }
+    final v62 = (Mood.good == ctx.mood);
+    if (ngxc.bindingUpdated(_b61, v62)) {
+      final cv62 = ngx.setActiveConsumer(null);
+      try {
+        _dr56.recordChange('disabled', _b61, v62);
+        _d55.disabled = v62;
+      } finally {
+        ngx.setActiveConsumer(cv62);
+      }
+      _b61 = v62;
+    }
+    final v64 = ctx.getter;
     if (ngxc.bindingUpdated(_b63, v64)) {
       final cv64 = ngx.setActiveConsumer(null);
       try {
-        _dr62.recordChange('sink', _b63, v64);
-        _d61.sink = v64;
+        _dr56.recordChange('label', _b63, v64);
+        _d55.label = v64;
       } finally {
         ngx.setActiveConsumer(cv64);
       }
       _b63 = v64;
     }
-    final v66 = '${ngx.str(ctx.title)} ${ngx.str(ctx.field)}';
-    if (ngxc.bindingUpdated(_b65, v66)) {
-      final cv66 = ngx.setActiveConsumer(null);
+    _dr56.ngDoCheckHooks();
+    final v70 = true;
+    if (ngxc.bindingUpdated(_b69, v70)) {
+      final cv70 = ngx.setActiveConsumer(null);
       try {
-        _dr62.recordChange('label', _b65, v66);
-        _d61.label = v66;
+        _dr68.recordChange('disabled', _b69, v70);
+        _d67.disabled = v70;
       } finally {
-        ngx.setActiveConsumer(cv66);
+        ngx.setActiveConsumer(cv70);
       }
-      _b65 = v66;
+      _b69 = v70;
     }
-    _dr62.ngDoCheckHooks();
-    _dr74.ngDoCheckHooks();
-    final v79 = ngx.str(_r0.label);
-    if (ngxc.bindingUpdated(_b78, v79)) {
-      r.setValue(_t77, v79);
-      _b78 = v79;
-    }
-    final v83 = ctx.items.length;
-    if (ngxc.bindingUpdated(_b82, v83)) {
-      final cv83 = ngx.setActiveConsumer(null);
+    final v72 = 'true';
+    if (ngxc.bindingUpdated(_b71, v72)) {
+      final cv72 = ngx.setActiveConsumer(null);
       try {
-        _cmp81.instance.size = v83;
-        _cmp81.markInputChanged();
+        _dr68.recordChange('alias', _b71, v72);
+        _d67.alias = v72;
       } finally {
-        ngx.setActiveConsumer(cv83);
+        ngx.setActiveConsumer(cv72);
       }
-      _b82 = v83;
+      _b71 = v72;
     }
-    final v98 = ctx.title;
-    if (ngxc.bindingUpdated(_b97, v98)) {
-      r.setProperty(_e96, 'value', v98);
-      _b97 = v98;
-    }
-    final v107 = ngx.str(_r1.value);
-    if (ngxc.bindingUpdated(_b106, v107)) {
-      r.setValue(_t105, v107);
-      _b106 = v107;
-    }
-    final v121 = ctx.ready;
-    if (ngxc.bindingUpdated(_b120, v121)) {
-      final cv121 = ngx.setActiveConsumer(null);
+    final v74 = 'text ${ngx.str(greeting)}';
+    if (ngxc.bindingUpdated(_b73, v74)) {
+      final cv74 = ngx.setActiveConsumer(null);
       try {
-        _d119.ngIf = v121;
+        _dr68.recordChange('sink', _b73, v74);
+        _d67.sink = v74;
       } finally {
-        ngx.setActiveConsumer(cv121);
+        ngx.setActiveConsumer(cv74);
       }
-      _b120 = v121;
+      _b73 = v74;
     }
-    final v125 = ctx.ready;
-    if (ngxc.bindingUpdated(_b124, v125)) {
-      if (v125) { r.addClass(_e123, 'a'); } else { r.removeClass(_e123, 'a'); }
-      _b124 = v125;
+    final v76 = '${ngx.str(ctx.title)} ${ngx.str(ctx.field)}';
+    if (ngxc.bindingUpdated(_b75, v76)) {
+      final cv76 = ngx.setActiveConsumer(null);
+      try {
+        _dr68.recordChange('label', _b75, v76);
+        _d67.label = v76;
+      } finally {
+        ngx.setActiveConsumer(cv76);
+      }
+      _b75 = v76;
     }
-    final v127 = ctx.width;
-    if (ngxc.bindingUpdated(_b126, v127)) {
-      ngx.applyStyleProp(r, _e123, 'width', v127, 'px');
-      _b126 = v127;
+    _dr68.ngDoCheckHooks();
+    final v86 = '';
+    if (ngxc.bindingUpdated(_b85, v86)) {
+      final cv86 = ngx.setActiveConsumer(null);
+      try {
+        _dr84.recordChange('sink', _b85, v86);
+        _d83.sink = v86;
+      } finally {
+        ngx.setActiveConsumer(cv86);
+      }
+      _b85 = v86;
     }
-    final v129 = ctx.title;
-    if (ngxc.bindingUpdated(_b128, v129)) {
-      ngx.setAttributeValue(r, _e123, 'title', v129);
-      _b128 = v129;
+    _dr84.ngDoCheckHooks();
+    final v91 = ngx.str(_r0.label);
+    if (ngxc.bindingUpdated(_b90, v91)) {
+      r.setValue(_t89, v91);
+      _b90 = v91;
+    }
+    final v95 = ctx.items.length;
+    if (ngxc.bindingUpdated(_b94, v95)) {
+      final cv95 = ngx.setActiveConsumer(null);
+      try {
+        _cmp93.instance.size = v95;
+        _cmp93.markInputChanged();
+      } finally {
+        ngx.setActiveConsumer(cv95);
+      }
+      _b94 = v95;
+    }
+    final v110 = ctx.title;
+    if (ngxc.bindingUpdated(_b109, v110)) {
+      r.setProperty(_e108, 'value', v110);
+      _b109 = v110;
+    }
+    final v119 = ngx.str(_r1.value);
+    if (ngxc.bindingUpdated(_b118, v119)) {
+      r.setValue(_t117, v119);
+      _b118 = v119;
+    }
+    final v133 = ctx.ready;
+    if (ngxc.bindingUpdated(_b132, v133)) {
+      final cv133 = ngx.setActiveConsumer(null);
+      try {
+        _d131.ngIf = v133;
+      } finally {
+        ngx.setActiveConsumer(cv133);
+      }
+      _b132 = v133;
+    }
+    final v137 = ctx.ready;
+    if (ngxc.bindingUpdated(_b136, v137)) {
+      if (v137) { r.addClass(_e135, 'a'); } else { r.removeClass(_e135, 'a'); }
+      _b136 = v137;
+    }
+    final v139 = ctx.width;
+    if (ngxc.bindingUpdated(_b138, v139)) {
+      ngx.applyStyleProp(r, _e135, 'width', v139, 'px');
+      _b138 = v139;
+    }
+    final v141 = ctx.title;
+    if (ngxc.bindingUpdated(_b140, v141)) {
+      ngx.setAttributeValue(r, _e135, 'title', v141);
+      _b140 = v141;
     }
   }
 }
@@ -575,10 +628,10 @@ final class _CompatTemplatesTemplate0 extends ngx.TemplateView<_CompatTemplatesV
   late final ngx.NodeInjector _i1;
   late final Sink _d2;
   late final ngx.DirectiveRef<Sink> _dr3;
-  Object? _b4 = ngx.unset;
-  Object? _b6 = ngx.unset;
+  Object? _b4;
+  Object? _b6;
   late final Object _t8;
-  Object? _b9 = ngx.unset;
+  Object? _b9;
   dynamic get v$item => ngx.contextRead(context, '\$implicit', (dynamic c) => c.$implicit);
   dynamic get v$i => ngx.contextRead(context, 'index', (dynamic c) => c.index);
 
@@ -652,7 +705,7 @@ final class _CompatTemplatesTemplate1 extends ngx.TemplateView<_CompatTemplatesV
   late final ngx.NodeInjector _i3;
   late final ngx.ViewContainer _vc4;
   late final _ngx0.NgIf _d5;
-  Object? _b6 = ngx.unset;
+  Object? _b6;
   dynamic get v$x => ngx.contextRead(context, '\$implicit', (dynamic c) => c.$implicit);
   dynamic get v$last => ngx.contextRead(context, 'last', (dynamic c) => c.last);
 
@@ -697,8 +750,8 @@ final class _CompatTemplatesTemplate2 extends ngx.TemplateView<_CompatTemplatesT
   @override
   ngx.Injector get declarationInjector => declaration._i3;
   late final Object _t1;
-  late final _pp2 = ngx.Pure1(ngx.instantiatePipe(_ngx0.UpperCasePipeNgPipe, injector, this).transform);
-  Object? _b3 = ngx.unset;
+  late final _pp2 = ngx.Pure1(declaration.declaration._sp28.transform);
+  Object? _b3;
 
   @override
   void createView() {
@@ -741,9 +794,9 @@ final class _CompatTemplatesTemplate4 extends ngx.TemplateView<_CompatTemplatesV
 
   CompatTemplates get ctx => declaration.ctx;
   @override
-  ngx.Injector get declarationInjector => declaration._i117;
+  ngx.Injector get declarationInjector => declaration._i129;
   late final Object _t1;
-  Object? _b2 = ngx.unset;
+  Object? _b2;
   dynamic get v$r => ngx.contextRead(context, 'ngIf', (dynamic c) => c.ngIf);
 
   @override
@@ -777,6 +830,7 @@ const CompatTemplatesNgDef = ngx.ComponentDef<CompatTemplates>(
   id: 'c1115815129',
   styles: ['h1[_ngcontent-%COMP%] { color: red } [_nghost-%COMP%] { display: block }'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CompatTemplates$debugInfo : null,
 );
@@ -832,6 +886,7 @@ const CompatKeptNgDef = ngx.ComponentDef<CompatKeptNgType>(
   setInput: _CompatKept$setInput,
   readInput: _CompatKept$readInput,
   onPush: true,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CompatKept$debugInfo : null,
 );

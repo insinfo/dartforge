@@ -10,6 +10,7 @@ use std::path::Path;
 
 use dartforge_ngx_generator::diagnostics::Problem;
 use dartforge_ngx_generator::emit::{Compiler, Outcome};
+use dartforge_ngx_generator::incremental::{Generator, Options};
 use dartforge_ngx_generator::program::discover_sources;
 use support::package;
 
@@ -81,6 +82,9 @@ fn unsupported_features_are_refused_by_name() {
     for (name, feature) in [
         ("refused_content", "@content"),
         ("refused_sass", "Sass or Less style file"),
+        ("refused_styles", "nested rules, gradients or properties"),
+        ("refused_styles", "@import of a style sheet of the project"),
+        ("refused_styles", "in a style sheet with a syntax error"),
     ] {
         let problems = refusal(&root, name);
         assert!(
@@ -208,8 +212,8 @@ fn warnings_are_those_of_the_official_compiler() {
     }
     assert_eq!(expected, by_file(found));
 
-    // As errors they refuse the library. The last two codes are not extended
-    // diagnostics: the option does not change them.
+    // As errors they refuse the library. The option does not change those that are
+    // not extended diagnostics: the last two codes, and those of the styles.
     let options = r#"{"extendedDiagnostics": {"defaultCategory": "error"}}"#;
     fs::write(root.join("ngx.json"), options).unwrap();
     let c = Compiler::open(&root).unwrap();
@@ -227,9 +231,9 @@ fn warnings_are_those_of_the_official_compiler() {
         .into_values()
         .flatten()
         .filter(|w| {
-            !["NG8017", "NGX0006"]
+            ![" NG8017", " NGX0006", ""]
                 .iter()
-                .any(|c| w.contains(&format!(": warning {c}: ")))
+                .any(|c| w.contains(&format!(": warning{c}: ")))
         })
         .map(|w| w.replacen(": warning ", ": error ", 1));
     assert_eq!(by_file(expected.collect()), by_file(found));
@@ -241,7 +245,7 @@ fn warnings_are_those_of_the_official_compiler() {
         if let Outcome::Generated { warnings, .. } | Outcome::Nothing(warnings) =
             compile(&c, source)
         {
-            let fixed = [Some("NG8017"), Some("NGX0006")];
+            let fixed = [Some("NG8017"), Some("NGX0006"), None];
             assert!(warnings.iter().all(|w| fixed.contains(&w.code)));
         }
     }
@@ -261,6 +265,59 @@ fn elements_get_their_location_when_the_project_asks_for_it() {
         Outcome::Generated { text, .. } => assert_eq!(expected, text),
         other => panic!("{other:?}"),
     }
+}
+
+/// `style_files_web.ngx.dart` is what the official compiler writes for the probe of
+/// that name in an application, which has a `web` directory.
+#[test]
+fn the_files_of_the_styles_of_an_application_are_copied() {
+    let (_dir, root) = package();
+    fs::create_dir(root.join("web")).unwrap();
+    let probe = root.join("lib/files/dot.svg");
+    fs::copy(&probe, root.join("web/published.svg")).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/style_files_web.ngx.dart");
+    let expected = fs::read_to_string(file).unwrap();
+    let options = Options {
+        cache: false,
+        ..Options::default()
+    };
+    let (generator, update) = Generator::open(&root, options).unwrap();
+    let path = root.join("lib/style_files.ngx.dart");
+    let text = generator.outputs().find(|(p, _)| *p == path).unwrap().1;
+    assert_eq!(expected, text);
+    update.write().unwrap();
+    let copy = root.join("web/media/dot-QXIDKSAI.svg");
+    assert_eq!(fs::read(copy).unwrap(), fs::read(probe).unwrap());
+    assert_eq!(
+        fs::read_to_string(root.join(".dart_tool/ngx/media.txt")).unwrap(),
+        "dot-QXIDKSAI.svg\nletters-2INZ4F7D.bin\n"
+    );
+}
+
+/// `icu_lines_crlf.ngx.dart` is what the official compiler writes for the probe
+/// `icu_lines` when the template file has the line endings of Windows. With the
+/// option it writes the same as for the others.
+#[test]
+fn the_line_endings_of_icu_messages_are_normalized_when_the_project_asks_for_it() {
+    let (_dir, root) = package();
+    let template = root.join("lib/icu_lines.html");
+    let text = fs::read_to_string(&template).unwrap();
+    assert!(!text.contains('\r'));
+    let library = root.join("lib/icu_lines.dart");
+    let generated = || match compile(&Compiler::open(&root).unwrap(), &library) {
+        Outcome::Generated { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    let normalized = fs::read_to_string(library.with_extension("ngx.dart")).unwrap();
+    assert_eq!(normalized, generated());
+    fs::write(&template, text.replace('\n', "\r\n")).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/icu_lines_crlf.ngx.dart");
+    assert_eq!(fs::read_to_string(file).unwrap(), generated());
+    let option = |value: &str| format!(r#"{{"i18nNormalizeLineEndingsInICUs": {value}}}"#);
+    fs::write(root.join("ngx.json"), option("true")).unwrap();
+    assert_eq!(normalized, generated());
+    fs::write(root.join("ngx.json"), option("\"yes\"")).unwrap();
+    assert!(Compiler::open(&root).is_err());
 }
 
 #[test]

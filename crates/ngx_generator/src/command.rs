@@ -15,8 +15,9 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
+use crate::cache::Store;
 use crate::diagnostics::Problem;
-use crate::incremental::{Change, Generator, Options, Refusal, Update, Written};
+use crate::incremental::{self, Change, Generator, Options, Refusal, Start, Update, Written};
 use crate::paths;
 
 /// Name and version of the protocol, in the `hello`.
@@ -24,7 +25,8 @@ pub const PROTOCOL: &str = "dfdev/1";
 
 /// The arguments that [`run`] accepts.
 pub const USAGE: &str =
-    "usage: dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--threads <n>]
+    "usage: dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--no-cache]
+                    [--threads <n>]
 
 Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
 
@@ -32,6 +34,7 @@ Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
   --partial      when a library is refused, write the others and list it; the
                  default is to write nothing
   --sass         compile Sass, which is not proven equal to the official one
+  --no-cache     generate everything, and leave nothing for the next time
   --threads <n>  threads that compile (default: one per processor)";
 
 /// What the command line asks for.
@@ -58,6 +61,7 @@ impl Command {
                 Some("--protocol") => command.protocol = true,
                 Some("--partial") => command.partial = true,
                 Some("--sass") => command.options.allow_sass = true,
+                Some("--no-cache") => command.options.cache = false,
                 Some("--threads") => {
                     command.options.threads = args
                         .next()
@@ -98,26 +102,83 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
         return Ok(());
     }
     let start = Instant::now();
-    let (_, update) = Generator::open(&command.root, command.options)?;
-    log_warnings(&update);
-    log_refusals(&update.refused);
-    if !update.refused.is_empty() && !command.partial {
-        return Err(format!(
-            "{} refused; nothing was written (--partial writes the others)",
-            libraries(update.refused.len())
-        )
-        .into());
-    }
-    let done = update.write()?;
+    let done = generate(&command)?;
     println!(
         "ngx: {} written, {} unchanged, {} deleted, {} refused ({} ms)",
-        done.written.len(),
-        done.unchanged.len(),
-        done.deleted.len(),
-        libraries(update.refused.len()),
+        done.written,
+        done.unchanged,
+        done.deleted,
+        libraries(done.refused),
         milliseconds(start),
     );
     Ok(())
+}
+
+/// What a generation did, in numbers.
+#[derive(Debug, PartialEq)]
+struct Done {
+    written: usize,
+    unchanged: usize,
+    deleted: usize,
+    refused: usize,
+}
+
+fn generate(command: &Command) -> Result<Done, Box<dyn Error>> {
+    let (options, partial) = (&command.options, command.partial);
+    let root =
+        paths::canonical(&command.root).map_err(|e| format!("{}: {e}", command.root.display()))?;
+    let refused = |n: usize| {
+        format!(
+            "{} refused; nothing was written (--partial writes the others)",
+            libraries(n)
+        )
+    };
+    let store = store_of(&root, options);
+    let (mut generator, mut update) =
+        match incremental::start(&root, options, store.as_ref(), Some(partial))? {
+            Start::Generated(generator, update) => (generator, update),
+            Start::Same(report) => {
+                log(report.warnings.iter().chain(&report.refused));
+                if report.refused_libraries > 0 && !partial {
+                    return Err(refused(report.refused_libraries).into());
+                }
+                return Ok(Done {
+                    written: 0,
+                    unchanged: report.files,
+                    deleted: 0,
+                    refused: report.refused_libraries,
+                });
+            }
+        };
+    let writes = update.refused.is_empty() || partial;
+    if writes {
+        generator.restore(&mut update);
+    }
+    log(update.warnings.iter().flat_map(|w| &w.problems));
+    log(update.refused.iter().flat_map(|r| &r.problems));
+    let done = if writes {
+        Some(update.write_noting(Some(&mut generator)))
+    } else {
+        None
+    };
+    if let Some(store) = &store {
+        generator.save(store);
+    }
+    let files = generator.count();
+    // The process ends here: the memory does not have to be given back piece by
+    // piece.
+    std::mem::forget(generator);
+    let done = done.ok_or_else(|| refused(update.refused.len()))??;
+    Ok(Done {
+        written: done.written.len(),
+        unchanged: files - done.written.len(),
+        deleted: done.deleted.len(),
+        refused: update.refused.len(),
+    })
+}
+
+fn store_of(root: &Path, options: &Options) -> Option<Store> {
+    options.cache.then(|| Store::of(root, options)).flatten()
 }
 
 fn libraries(n: usize) -> String {
@@ -128,17 +189,10 @@ fn milliseconds(start: Instant) -> f64 {
     (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
 }
 
-/// Lists the problems of every refused library on stderr.
-fn log_refusals(refused: &[Refusal]) {
-    for problem in refused.iter().flat_map(|r| &r.problems) {
-        eprintln!("{problem}");
-    }
-}
-
-/// Lists the warnings of every generated library on stderr. The protocol has no
-/// place for them: its diagnostics are errors.
-fn log_warnings(update: &Update) {
-    for problem in update.warnings.iter().flat_map(|w| &w.problems) {
+/// Lists problems on stderr. The protocol has no place for the warnings: its
+/// diagnostics are errors.
+fn log<'a>(problems: impl Iterator<Item = &'a Problem>) {
+    for problem in problems {
         eprintln!("{problem}");
     }
 }
@@ -149,7 +203,11 @@ pub struct Session {
     options: Options,
     partial: bool,
     /// `None` until the first request that could read the package.
-    generator: Option<Generator>,
+    generator: Option<Box<Generator>>,
+    /// Where the state is left for the next process.
+    store: Option<Store>,
+    /// Whether the state is other than what was left there.
+    is_unsaved: bool,
     /// Outputs that are not on disk yet, because of a refused request or an
     /// error of the file system.
     pending: BTreeMap<PathBuf, Option<Arc<str>>>,
@@ -199,6 +257,8 @@ impl Session {
             options,
             partial,
             generator: None,
+            store: None,
+            is_unsaved: false,
             pending: BTreeMap::new(),
             owed: Changes::Files(Vec::new()),
         })
@@ -226,13 +286,34 @@ impl Session {
                 continue;
             }
             let answer = match Request::read(&line) {
-                Ok(Request::End) => return send(output, &json!({"t": "end"})),
-                Ok(Request::Compile { id, changes }) => self.answer(&id, changes),
+                Ok(Request::End) => {
+                    send(output, &json!({"t": "end"}))?;
+                    break;
+                }
+                Ok(Request::Compile { id, changes }) => {
+                    let is_first = self.generator.is_none();
+                    send(output, &self.answer(&id, changes))?;
+                    if is_first {
+                        // The process may be killed.
+                        self.save();
+                    }
+                    continue;
+                }
                 Err((id, message)) => json!({"t": "error", "id": id, "message": message}),
             };
             send(output, &answer)?;
         }
+        self.save();
         Ok(())
+    }
+
+    fn save(&mut self) {
+        if let (Some(generator), Some(store), true) =
+            (&mut self.generator, &self.store, self.is_unsaved)
+        {
+            generator.save(store);
+            self.is_unsaved = false;
+        }
     }
 
     fn answer(&mut self, id: &Value, changes: Changes) -> Value {
@@ -246,7 +327,8 @@ impl Session {
             Err(Failure::Other(message)) => (None, vec![general_diagnostic(&message)], Vec::new()),
         };
         let success = done.is_some();
-        let done = done.unwrap_or_default();
+        let mut done = done.unwrap_or_default();
+        done.written.append(&mut done.copied);
         let sources: Vec<PathBuf> = refused.into_iter().map(|r| r.source).collect();
         json!({
             "t": "compiled",
@@ -273,11 +355,17 @@ impl Session {
                 Changes::Unknown => generator.rebuild(),
             }
         } else {
-            Generator::open(&self.root, self.options.clone()).map(|(generator, update)| {
-                self.generator = Some(generator);
-                update
+            self.store = store_of(&self.root, &self.options);
+            let started = incremental::start(&self.root, &self.options, self.store.as_ref(), None);
+            started.map(|started| match started {
+                Start::Generated(generator, update) => {
+                    self.generator = Some(generator);
+                    update
+                }
+                Start::Same(_) => Update::default(),
             })
         };
+        self.is_unsaved = true;
         let mut update = match result {
             Ok(update) => update,
             Err(e) => {
@@ -290,6 +378,11 @@ impl Session {
             let all = generator.outputs().map(|(p, t)| (p, Some(Arc::from(t))));
             self.pending.extend(all);
         }
+        if let Some(generator) = &mut self.generator
+            && (update.refused.is_empty() || self.partial)
+        {
+            generator.restore(&mut update);
+        }
         let changed = std::mem::take(&mut update.changes);
         self.pending
             .extend(changed.into_iter().map(|c| (c.path, c.text)));
@@ -297,9 +390,9 @@ impl Session {
             if !self.partial {
                 return Err(Failure::Refused(update.refused));
             }
-            log_refusals(&update.refused);
+            log(update.refused.iter().flat_map(|r| &r.problems));
         }
-        log_warnings(&update);
+        log(update.warnings.iter().flat_map(|w| &w.problems));
         let pending = std::mem::take(&mut self.pending);
         let update = Update {
             changes: pending
@@ -308,7 +401,7 @@ impl Session {
                 .collect(),
             ..update
         };
-        match update.write() {
+        match update.write_noting(self.generator.as_deref_mut()) {
             Ok(done) => Ok((done, update.refused)),
             Err(e) => {
                 let changes = update.changes.into_iter().map(|c| (c.path, c.text));
@@ -510,3 +603,6 @@ mod tests {
         assert_eq!((&d["line"], &d["column"]), (&json!(2), &json!(4)));
     }
 }
+
+#[cfg(test)]
+mod cache_tests;

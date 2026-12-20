@@ -28,7 +28,9 @@ pub struct Template {
     pub unsupported: Vec<TemplateError>,
 }
 
-/// Parses a template. `is_compat` selects the AngularDart dialect.
+/// Parses a template. `is_compat` selects the AngularDart dialect, and
+/// `normalize_icus` normalizes the line endings of the expressions of ICU
+/// messages, which are part of the ids of the messages.
 ///
 /// # Errors
 ///
@@ -38,12 +40,13 @@ pub fn parse(
     text: &str,
     preserve_whitespace: bool,
     is_compat: bool,
+    normalize_icus: bool,
 ) -> Result<Template, TemplateError> {
     // The official lexer takes this character for the end of the template.
     if let Some(i) = text.find('\0') {
         return Err(TemplateError::unsupported(i, "NUL character in a template"));
     }
-    let mut nodes = ml::parse(text, !is_compat)?;
+    let mut nodes = ml::parse(text, !is_compat, normalize_icus)?;
     let mut visitor = i18n::Visitor {
         src: text,
         keep_attributes: !preserve_whitespace,
@@ -70,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_nul_character_is_refused() {
-        let e = parse("<p>a\0b</p>", false, false).unwrap_err();
+        let e = parse("<p>a\0b</p>", false, false, true).unwrap_err();
         assert!(e.unsupported);
         assert_eq!(e.offset, 4);
     }

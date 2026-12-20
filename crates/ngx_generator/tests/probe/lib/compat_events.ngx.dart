@@ -16,11 +16,11 @@ final class _Keys$HostBindings extends ngx.HostBindings<Keys> {
   @override
   void create(Keys instance, Object hostElement, ngx.View view) {
     final r = hostRenderer ?? view.renderer;
-    view.listen(hostElement, 'keydown.enter', ($event) => instance.go(($event.native as dynamic).key));
-    view.listen(hostElement, 'input', ($event) => instance.go(ngx.typedValue($event.native)));
-    view.listen(hostElement, 'click', ($event) => instance.go(($event.native as dynamic).target));
-    view.listen(hostElement, 'custom', ($event) => instance.custom(ngx.typedValue($event.native), ($event.native as dynamic).detail));
-    view.listen('window', 'resize', ($event) => instance.resized());
+    view.listen(hostElement, 'keydown.keycode.enter', ($event) { instance.go(($event.native as dynamic).key); });
+    view.listen(hostElement, 'input', ($event) { instance.go(ngx.typedValue($event.native)); });
+    view.listen(hostElement, 'click', ($event) { instance.go(($event.native as dynamic).target); });
+    view.listen(hostElement, 'custom', ($event) { instance.custom(ngx.typedValue($event.native), ($event.native as dynamic).detail); });
+    view.listen('window', 'resize', ($event) { instance.resized(); });
   }
 }
 
@@ -54,21 +54,21 @@ final class _CompatEventsView extends ngx.ComponentView<CompatEvents> with ngxc.
     final nr = nodeRenderer;
     final host = hostElement;
     final e0 = appendElement(nr, host, 'i');
-    listen(e0, 'click', ($event) => ctx.pick(($event.native as dynamic).target));
-    listen(e0, 'keydown.enter', ($event) => ctx.pick(($event.native as dynamic).key));
-    listen(e0, 'custom', ($event) => ctx.pick(($event.native as dynamic).detail));
-    listen(e0, 'input', ($event) => ctx.pick(ngx.typedValue($event.native)));
+    listen(e0, 'click', ($event) { ctx.pick(($event.native as dynamic).target); });
+    listen(e0, 'keydown.keycode.enter', ($event) { ctx.pick(($event.native as dynamic).key); });
+    listen(e0, 'custom', ($event) { ctx.pick(($event.native as dynamic).detail); });
+    listen(e0, 'input', ($event) { ctx.pick(ngx.typedValue($event.native)); });
     appendText(nr, host, '\n');
     final e1 = appendElement(nr, host, 'i');
-    listen(e1, 'click', ($event) => _to2(ngx.typedValue($event.native)));
-    listen(e1, 'mouseenter', ($event) => _to3());
+    listen(e1, 'click', ($event) { _to2(ngx.typedValue($event.native)); });
+    listen(e1, 'mouseenter', ($event) { _to3(); });
     listen(e1, 'drop', ($event) { ctx.pick(($event.native as dynamic).dataTransfer.files); ctx.none(); });
-    listen(e1, 'wheel', ($event) => ctx.last = ($event.native as dynamic).deltaY);
+    listen(e1, 'wheel', ($event) { ctx.last = ($event.native as dynamic).deltaY; });
     appendText(nr, host, '\n');
     final e4 = appendElement(nr, host, 'i');
-    listen(e4, 'submit', ($event) => _to5(ngx.typedValue($event.native) as Object));
-    listen(e4, 'focus', ($event) => ($event.native as dynamic).preventDefault());
-    listen(e4, 'blur', ($event) => ctx.pick([ngx.typedValue($event.native), ($event.native as dynamic).x]));
+    listen(e4, 'submit', ($event) { _to5(ngx.typedValue($event.native) as Object); });
+    listen(e4, 'focus', ($event) { ($event.native as dynamic).preventDefault(); });
+    listen(e4, 'blur', ($event) { ctx.pick([ngx.typedValue($event.native), ($event.native as dynamic).x]); });
     appendText(nr, host, '\n');
     final e6 = appendElementWithAttributes(nr, host, 'i', const ['keys', '']);
     _i7 = ngx.NodeInjector(injector, e6, renderer: r, view: this)..attributes = const {'keys': ''};
@@ -76,9 +76,9 @@ final class _CompatEventsView extends ngx.ComponentView<CompatEvents> with ngxc.
     _i7.registerDirectiveFactory(Keys, KeysNgDef.factory, KeysNgDef);
     _d8 = _i7.directive<Keys>(Keys);
     _dr9 = addDirectiveRef(_d8, e6, KeysNgDef);
-    listen('window', 'scroll', ($event) => ctx.pick(($event.native as dynamic).type));
+    listen('window', 'scroll', ($event) { ctx.pick(($event.native as dynamic).type); });
     final e10 = appendElement(nr, host, 'input');
-    listen(e10, 'change', ($event) => ctx.pick(($event.native as dynamic).target.value));
+    listen(e10, 'change', ($event) { ctx.pick(($event.native as dynamic).target.value); });
     _ngxCreated = true;
   }
   bool _ngxCreated = false;
@@ -101,6 +101,7 @@ const CompatEventsNgDef = ngx.ComponentDef<CompatEvents>(
   template: _CompatEventsView.new,
   id: 'c123479482',
   encapsulation: ngx.ViewEncapsulation.none,
+  localVisibility: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CompatEvents$debugInfo : null,
 );

@@ -8,6 +8,10 @@
  "lib/duplicate_exports.dart": [
   "lib/duplicate_exports.dart:27:34: warning NG8113: HostedKid is not used within the template of DuplicateExports"
  ],
+ "lib/files/style_files.css": [
+  "lib/files/style_files.css:3:17: warning: Could not resolve \"icons/star.svg\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is.",
+  "lib/files/style_files.css:4:17: warning: Could not resolve \"../../web/published.svg\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is."
+ ],
  "lib/not_classes.dart": [
   "lib/not_classes.dart:3:1: warning NGX0006: @Component has no effect on the enum 'A'. Only classes can have it.",
   "lib/not_classes.dart:6:1: warning NGX0006: @Directive has no effect on the mixin 'M'. Only classes can have it.",
@@ -24,6 +28,14 @@
  ],
  "lib/source_locations.dart": [
   "lib/source_locations.dart:18:23: warning NG8116: A structural directive `x` was used in the template without a corresponding import in the component. Make sure that the directive is included in the `@Component.imports` of this component. Find more at https://angular.dev/extended-diagnostics/NG8116"
+ ],
+ "lib/style_files.dart": [
+  "lib/style_files.dart:12:13: warning: Could not resolve \"files/missing.png\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is.",
+  "lib/style_files.dart:12:88: warning: Could not resolve \"~icons/x\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is. You can remove the tilde and use a relative path to reference it.",
+  "lib/style_files.dart:20:64: warning: Could not resolve \"late.css\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is."
+ ],
+ "lib/styles_probe.css": [
+  "lib/styles_probe.css:7:37: warning: Could not resolve \"f.woff\": it is not a file relative to the stylesheet or in a package, and the URL is left as it is."
  ],
  "lib/warnings.dart": [
   "lib/warnings.dart:29:31: warning NG8113: All imports are unused",

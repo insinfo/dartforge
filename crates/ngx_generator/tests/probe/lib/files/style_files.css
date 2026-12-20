@@ -1,0 +1,4 @@
+a { background: url(dot.svg) }
+p { background: url("../files/letters.bin") }
+:host { --icon: url(icons/star.svg) }
+q { background: url(../../web/published.svg) }
