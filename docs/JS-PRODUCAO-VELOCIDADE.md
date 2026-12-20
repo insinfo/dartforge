@@ -1263,3 +1263,174 @@ Continua:
   custava nos projetos que o usam).
 * **O *completer* de cada `async`** (`_AsyncAwaitCompleter<T>` e
   `_Future<T>` avaliados do `T`, ~5%): o `dart2js` paga o mesmo.
+
+## 15. Oitava rodada: o tempo e a memória da própria compilação
+
+Até aqui este documento media o programa gerado. Esta rodada mede o
+**compilador**: o `-O4` de um aplicativo ngx_next com 1.000 componentes
+levava cerca de 115 s, contra 48 a 52 s do `dart2js`.
+
+### 15.1 Método
+
+* Três aplicativos ngx_next (`showcase`, e os sintéticos de 100 e de 1.000
+  componentes), `-O4`, `-Dngx.prod=true`, máquina ociosa (Mac mini de 10
+  núcleos e 16 GB), uma medida por vez sob a trava comum. As ferramentas
+  oficiais são as do SDK 3.6.2. Três execuções por caso, intercaladas, depois de
+  uma descartada: mediana (menor–maior).
+* Tempo de parede e memória da **árvore de processos**, lida a cada 20 ms: o
+  conjunto residente (*RSS*) e o *physical footprint* do macOS, sempre o maior
+  das execuções.
+* `scripts/compare-web-app.py <app> --runs 3 --levels O4 --memory fast,low
+  --prod-define ngx.prod=true --edit <arquivo> <antes> <depois> --edit-runs 25`
+  faz as tabelas de 15.4.
+* `dartforge-jsprod --timings` imprime cada fase com o seu tempo, a memória
+  em uso no fim dela e o pico até ali. `--jobs=N` (ou `DARTFORGE_JOBS`)
+  limita as *threads*; o JavaScript é o mesmo com qualquer `N`
+  (`emit_js_production/tests/jobs.rs`).
+
+### 15.2 Onde estava o tempo (1.000 componentes)
+
+| fase | antes | agora | memória em uso no fim |
+| --- | ---: | ---: | ---: |
+| carga, *outline* e inferência | – | 1,39 s | – |
+| erros de compilação | – | 0,26 s | 1.141 MB |
+| devolução de memória | 0 | 0,31 s | 348 MB |
+| ponto fixo: mundo | 13,2 s | 1,67 s | 1.138 MB |
+| ponto fixo: emissão | 33,5 s | 1,14 s | 1.154 MB |
+| ponto fixo: verificador | 56,3 s | 0,41 s | 1.154 MB |
+| ponto fixo: resto, nomes | – | 0,58 s | 1.148 MB |
+| montagem | – | 0,33 s | 380 MB |
+| compactação: *inline* | – | 1,26 s | 480 MB |
+| compactação: as outras passagens | – | 2,31 s | 791 MB |
+| **total** (mediana de 3) | **118,92 s** | **9,73 s** | pico de 1.179 MB |
+
+As partes do ponto fixo "antes" vêm de uma versão instrumentada; a anterior não
+tinha `--timings`, e o traço marca o que não foi separado nela. As rodadas do ponto
+fixo caíram de 20 para 10, das quais 4 inteiras. A devolução roda três vezes; a
+memória é a da última.
+
+1. **O verificador relia o programa inteiro a cada rodada**, com uma busca
+   por nome declarado. Agora cada biblioteca é lida uma vez, numa passada, e
+   só volta a ser lida quando o seu texto muda.
+2. **As suposições caíam uma a uma.** Cada assinatura, símbolo ou parâmetro
+   "sempre nulo" desmentido custava uma rodada inteira. As assinaturas têm
+   agora uma fase só, as suposições desmentidas caem em lote, e as primeiras
+   rodadas emitem uma amostra de 24 bibliotecas.
+3. **A emissão de cada biblioteca é independente**: os fragmentos saem em
+   paralelo, com os fatos do programa compartilhados, e são juntados na ordem
+   das bibliotecas.
+4. **`getenv` dentro dos laços** (as chaves `DARTFORGE_*` de diagnóstico) era
+   20% do mundo: cada chave é lida uma vez por processo.
+5. Os textos intermediários são liberados assim que o seguinte existe.
+6. **A tabela de tipos e a de nomes guardavam cada chave duas vezes**, com o
+   *hash* resistente a ataque da biblioteca padrão. As duas são agora tabelas
+   de números que consultam o próprio vetor, com FxHash, e cada tipo leva um
+   bit que diz se contém parâmetro de tipo: substituir num tipo fechado volta
+   na hora.
+7. **A inferência refazia a interface de cada classe a cada consulta.** As
+   interfaces sem tipo provisório ficam guardadas entre as consultas, e os
+   verificadores de declaração de uma mesma *thread* as compartilham.
+8. **O alocador do sistema** disputava a mesma trava entre as *threads*. O
+   `dartforge-jsprod` e o `dartforge` usam o `crates/allocator`: blocos por
+   classe de tamanho e reserva por *thread*.
+9. **Cada contexto de emissão copiava os limites e os nomes de todos os
+   parâmetros de tipo do programa**, um por *thread* e por rodada na produção e
+   um por edição no desenvolvimento (9,7 ms dos 23 ms de uma edição). Agora o
+   contexto só guarda os que ele mesmo encontra, por cima dos do programa.
+
+**A memória livre que não voltava.** Solta a análise, sobravam 2.378 pedaços de
+256 KiB, 623 MB, dos quais 555 MB livres: uns poucos blocos vivos espalhados
+prendiam quase todos. O `malloc` do macOS, que atendia os blocos de 16 KiB a
+1 MiB, segurava outros 392 MB para 3 MB em uso, e o pedido de alívio
+(`malloc_zone_pressure_relief`) não devolvia nada. O `trim` do alocador devolve
+agora grupos de 16 KiB, e não só pedaços inteiros, e os blocos até 1 MiB também
+são dele. A memória em uso entre as fases caiu de cerca de 860 MB para 353 MB,
+com o mesmo tempo. No Windows os pedaços só voltam inteiros.
+
+### 15.3 As opções `--memory` e `--jobs`
+
+| opção | variável | o que faz |
+| --- | --- | --- |
+| `--memory=fast` (padrão) | `DARTFORGE_MEMORY_PROFILE=fast` | usa todos os processadores e devolve a memória só nas passagens em que sobra muita |
+| `--memory=low` | `DARTFORGE_MEMORY_PROFILE=low` | no máximo duas *threads*, e devolve a memória de cada fase quando ela termina |
+| `--jobs=N` | `DARTFORGE_JOBS=N` | limita as *threads*, em qualquer perfil |
+
+A opção vence a variável, e `--jobs` vence o número de *threads* do perfil. Um
+perfil desconhecido é recusado. O arquivo gerado é o mesmo, byte a byte, com
+qualquer perfil e qualquer `N` (`emit_js_production/tests/jobs.rs`).
+
+### 15.4 Resultado
+
+Produção (`-O4`), tempo e pico de memória (*RSS* / *footprint*, MB):
+
+| aplicativo | `--memory=fast` | `--memory=low` | `dart2js -O4` |
+| --- | ---: | ---: | ---: |
+| 1.000 componentes | **9,80 s** (9,68–9,88); 1.179 / 1.172 | 11,98 s (11,78–12,03); **1.128 / 1.124** | 41,93 s (41,92–43,97); 2.724 / 2.602 |
+| 100 componentes | **1,66 s** (1,65–1,67); 371 / 363 | 1,98 s (1,98–2,00); **284 / 276** | 6,59 s (6,59–6,77); 820 / 733 |
+| showcase | **1,16 s** (1,16–1,17); 282 / 274 | 1,35 s (1,35–1,37); **223 / 215** | 3,55 s (3,54–3,63); 652 / 564 |
+
+Contra a versão anterior do DartForge, com o perfil padrão (*RSS* / *footprint*, MB):
+
+| aplicativo | antes | agora |
+| --- | ---: | ---: |
+| 1.000 componentes | 118,92 s; 3.109 / 2.249 | 9,73 s; 1.179 / 1.172 |
+| 100 componentes | 12,01 s; 485 / 318 | 1,66 s; 363 / 356 |
+| showcase | 6,51 s; 281 / 256 | 1,22 s; 288 / 280 |
+
+Nos aplicativos pequenos o `fast` troca um pouco de memória por várias *threads*
+(o *footprint* sobe 24 a 38 MB); o `low` fica abaixo da versão anterior nos três.
+
+Desenvolvimento a frio (`compile-js` contra o `frontend_server`/DDC):
+
+| aplicativo | DartForge | DDC |
+| --- | ---: | ---: |
+| 1.000 componentes | **3,34 s** (3,11–3,35); **1.137 / 1.132** | 16,81 s (16,29–17,95); 1.299 / 1.262 |
+| 100 componentes | **0,65 s** (0,65–0,65); **268 / 262** | 2,85 s (2,82–2,86); 432 / 418 |
+| showcase | **0,42 s** (0,42–0,42); **187 / 182** | 1,59 s (1,59–1,60); 390 / 375 |
+
+Compilador residente, 50 edições do texto de um template (o arquivo gerado de uma
+folha), com a memória em repouso antes e depois delas e o pico da sessão:
+
+| aplicativo | compilador | edição | em repouso | depois das edições | pico |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1.000 componentes | DartForge | **5 ms** (5–8) | **684 / 676** | **688 / 681** | **1.139 / 1.133** |
+| 1.000 componentes | DDC | 21 ms (19–22) | 1.384 / 1.297 | 1.134 / 1.047 | 1.385 / 1.352 |
+| 100 componentes | DartForge | **4 ms** (4–6) | **180 / 172** | **183 / 174** | **267 / 261** |
+| 100 componentes | DDC | 14 ms (14–16) | 424 / 391 | 433 / 400 | 433 / 406 |
+
+Os outros tipos de edição, no de 1.000 componentes (10 edições de cada):
+
+| edição | DartForge | DDC |
+| --- | ---: | ---: |
+| campo privado novo numa folha | **22 ms** (22–25) | 97 ms (96–99) |
+| corpo de uma função da biblioteca compartilhada | **1 ms** (1–2) | 14,88 s (14,36–15,19) |
+| função pública nova na biblioteca compartilhada (2.004 dependentes) | **2,47 s** (2,45–2,51) | 15,00 s (14,67–15,51) |
+| memória em repouso depois delas | **689 / 682** | 2.826 / 2.755 |
+
+O que não mudou: o arquivo da produção é maior que o do `dart2js` nos
+aplicativos pequenos (218 kB contra 110 kB em gzip no showcase, 880 kB contra
+967 kB com 1.000 componentes). Em relação à versão anterior ele perdeu 43 bytes em
+cada aplicativo e o resto é idêntico: a tabela de nomes que a impressão dos tipos
+de função consulta trazia `committed` e `transferCacheKey`, citados só pelo texto
+de rodadas intermediárias do ponto fixo. Nenhuma receita do texto final os cita, e
+as chamadas dinâmicas, o `Function.apply` e o `noSuchMethod` não leem essa tabela
+(`emit_js_production/tests/printed_names.rs`).
+
+### 15.5 O compilador residente
+
+`dartforge dev` guarda o programa entre as edições. No aplicativo de 1.000
+componentes ele ocupava 2.028 MB em repouso, contra 1.299 MB do
+`frontend_server`. Pesada peça por peça, a sessão guardava 800 MB sem uso:
+
+* **340 MB de fragmentos de emissão**, que só servem para remontar um módulo com
+  várias bibliotecas quando uma delas muda. O módulo de uma biblioteca só é
+  emitido inteiro ou não é emitido: os dele não são mais guardados.
+* **319 MB de interfaces de classes**, reunidas pela inferência do programa
+  inteiro. São soltas no fim dela, e cada edição refaz as poucas que consulta.
+* **143 MB do texto dos módulos**, para saber quais mudaram (e outra cópia
+  durante a escrita). Basta o *hash* de cada um.
+
+A memória livre volta ao sistema antes da emissão de uma compilação grande e
+depois da resposta (`Session::settle`); uma edição comum não passa por isso. As
+edições são medidas pelo protocolo `dfdev/1`, como o `ngx serve` as pede: os dois
+compiladores são avisados de qual arquivo mudou.
