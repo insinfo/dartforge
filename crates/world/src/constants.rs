@@ -17,6 +17,12 @@
 //! The world (the dead branch is not traversed) and the emitter (the dead
 //! branch is not emitted) use the same answer, so the text verifier agrees.
 //!
+//! The environment constructors (`bool.fromEnvironment`, `int.fromEnvironment`,
+//! `String.fromEnvironment`, `bool.hasEnvironment`) in a constant context take
+//! the compilation's `-D` values, or their `defaultValue`, as `dart2js` folds
+//! them; `==` and `!=` compare them with literals. Outside a constant context
+//! they throw at run time on the web, and stay unknown.
+//!
 //! A formal parameter that the world proved always `null` (`params.rs`: every
 //! call that reaches it passes `null` or omits it with a `null` default, and
 //! the body never writes it) reads as the `null` literal, so `p == null` and
@@ -29,7 +35,7 @@ use dartforge_elements::model::{
 };
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind, UnaryOp};
 use dartforge_intern::SymbolId;
-use dartforge_types::resolved::Resolved;
+use dartforge_types::resolved::{MemberRef, Resolved};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -54,10 +60,12 @@ struct UnitParams {
     writes: HashMap<SymbolId, Vec<usize>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum Value {
     Bool(bool),
     Null,
+    Int(i64),
+    Str(Rc<str>),
 }
 
 /// What a [`Constants`] knows about the program, without its memos: it goes to
@@ -117,6 +125,9 @@ pub struct Constants<'a> {
     named_source_names: std::cell::Cell<bool>,
     /// Native boundary mode has SDK declarations but no inferred SDK bodies.
     sdk_opaque: bool,
+    /// The expression being evaluated is in a constant context (the
+    /// initializer of a `const`), where the environment constructors fold.
+    in_const: std::cell::Cell<bool>,
 }
 
 impl<'a> Constants<'a> {
@@ -138,6 +149,7 @@ impl<'a> Constants<'a> {
             omit_implicit_checks: std::cell::Cell::new(false),
             named_source_names: std::cell::Cell::new(false),
             sdk_opaque: false,
+            in_const: std::cell::Cell::new(false),
         }
     }
 
@@ -194,6 +206,7 @@ impl<'a> Constants<'a> {
             omit_implicit_checks: Cell::new(omit_implicit_checks),
             named_source_names: Cell::new(named_source_names),
             sdk_opaque,
+            in_const: Cell::new(false),
         }
     }
 
@@ -658,7 +671,7 @@ impl<'a> Constants<'a> {
     pub fn bool_of(&self, u: UnitId, x: ExprId) -> Option<bool> {
         match self.expr(u, x, &HashMap::default(), 0)? {
             Value::Bool(b) => Some(b),
-            Value::Null => None,
+            _ => None,
         }
     }
 
@@ -731,7 +744,7 @@ impl<'a> Constants<'a> {
                 operand,
             } => match self.expr(u, *operand, locals, depth + 1)? {
                 Value::Bool(b) => Some(Value::Bool(!b)),
-                Value::Null => None,
+                _ => None,
             },
             ExprKind::Binary {
                 op: BinaryOp::And,
@@ -741,9 +754,9 @@ impl<'a> Constants<'a> {
                 Value::Bool(false) => Some(Value::Bool(false)),
                 Value::Bool(true) => match self.expr(u, *right, locals, depth + 1)? {
                     Value::Bool(b) => Some(Value::Bool(b)),
-                    Value::Null => None,
+                    _ => None,
                 },
-                Value::Null => None,
+                _ => None,
             },
             ExprKind::Binary {
                 op: BinaryOp::Or,
@@ -753,9 +766,9 @@ impl<'a> Constants<'a> {
                 Value::Bool(true) => Some(Value::Bool(true)),
                 Value::Bool(false) => match self.expr(u, *right, locals, depth + 1)? {
                     Value::Bool(b) => Some(Value::Bool(b)),
-                    Value::Null => None,
+                    _ => None,
                 },
-                Value::Null => None,
+                _ => None,
             },
             ExprKind::Binary {
                 op: op @ (BinaryOp::Eq | BinaryOp::NotEq),
@@ -788,23 +801,130 @@ impl<'a> Constants<'a> {
             ExprKind::Call { target, arguments } if self.legacy_identity(u, *target, arguments) => {
                 Some(Value::Bool(false))
             }
-            ExprKind::Call { target, arguments } => self.flag(u, *target, arguments),
+            ExprKind::Call { target, arguments } => self
+                .environment(u, x, Some(*target), arguments, depth)
+                .or_else(|| self.flag(u, *target, arguments)),
+            ExprKind::InstanceCreation {
+                keyword, arguments, ..
+            } => {
+                let outer = self.in_const.get();
+                self.in_const
+                    .set(outer || *keyword == Some(ast::CreationKeyword::Const));
+                let v = self.environment(u, x, None, arguments, depth);
+                self.in_const.set(outer);
+                v
+            }
+            ExprKind::Int(span) => {
+                let text = self.e.program.unit(u).source.get(span.start..span.end)?;
+                let digits = text.replace('_', "");
+                match digits
+                    .strip_prefix("0x")
+                    .or_else(|| digits.strip_prefix("0X"))
+                {
+                    Some(hex) => i64::from_str_radix(hex, 16).ok(),
+                    None => digits.parse().ok(),
+                }
+                .map(Value::Int)
+            }
+            ExprKind::String(lit) => Some(Value::Str(Rc::from(lit.constant_value()?.as_str()?))),
             ExprKind::Identifier(n) => match self.resolved(u, x)? {
                 // A parameter read resolves as a local (or, in some
                 // scopes, as a parameter).
                 Resolved::Local(_) => match locals.get(&n.sym) {
-                    Some(v) => Some(*v),
+                    Some(v) => Some(v.clone()),
                     None => self.parameter(u, x, n.sym),
                 },
                 Resolved::Parameter { name, .. } => self.parameter(u, x, *name),
                 Resolved::Element(el) => self.element(*el, depth),
+                Resolved::Member { member, .. } => self.member(member, depth),
                 _ => None,
             },
             ExprKind::Property { .. } => match self.resolved(u, x)? {
                 Resolved::Element(el) => self.element(*el, depth),
+                Resolved::Member { member, .. } => self.member(member, depth),
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// `bool.fromEnvironment(name, defaultValue: d)` and its siblings in a
+    /// constant context ([`Constants::in_const`]): the `-D` value of `name`, the
+    /// default otherwise (`false`, `0`, `""` without one), as `dart2js` and the
+    /// emitter (`environment_constant`) take them. `target` is the callee of an
+    /// implicit creation (`bool.fromEnvironment(…)` without `new`).
+    fn environment(
+        &self,
+        u: UnitId,
+        x: ExprId,
+        target: Option<ExprId>,
+        arguments: &ast::Arguments,
+        depth: u32,
+    ) -> Option<Value> {
+        if !self.in_const.get() {
+            return None;
+        }
+        let f =
+            [Some(x), target]
+                .into_iter()
+                .flatten()
+                .find_map(|e| match self.resolved(u, e)? {
+                    Resolved::Constructor(f) | Resolved::Element(Element::Function(f)) => Some(*f),
+                    _ => None,
+                })?;
+        let p = self.e.program;
+        let func = p.function(f);
+        if p.library(func.library).uri != "dart:core" {
+            return None;
+        }
+        let class = self.e.interner.resolve(p.class(func.class?).name);
+        let constructor = self.e.interner.resolve(func.name);
+        let mut positional = arguments.args.iter().filter(|a| a.name.is_none());
+        let Value::Str(name) =
+            self.expr(u, positional.next()?.value, &HashMap::default(), depth + 1)?
+        else {
+            return None;
+        };
+        let environment = p.compilation_environment.as_deref()?;
+        if constructor == "hasEnvironment" {
+            return (class == "bool").then(|| Value::Bool(environment.get(&name).is_some()));
+        }
+        if constructor != "fromEnvironment" {
+            return None;
+        }
+        let declared = match class {
+            "bool" => environment.boolean(&name).map(Value::Bool),
+            "int" => match environment.integer(&name) {
+                Some(n) => Some(Value::Int(n.exact_integer()?)),
+                None => None,
+            },
+            "String" => environment.get(&name).map(|s| Value::Str(Rc::from(s))),
+            _ => return None,
+        };
+        if declared.is_some() {
+            return declared;
+        }
+        let default = arguments.args.iter().find(|a| {
+            a.name
+                .as_ref()
+                .is_some_and(|n| self.e.interner.resolve(n.sym) == "defaultValue")
+        });
+        match default {
+            Some(d) => self.expr(u, d.value, &HashMap::default(), depth + 1),
+            None => Some(match class {
+                "bool" => Value::Bool(false),
+                "int" => Value::Int(0),
+                _ => Value::Str(Rc::from("")),
+            }),
+        }
+    }
+
+    /// A static field or getter (`Class.name`, or `name` inside the class): an
+    /// instance one stays unknown ([`Constants::variable`], [`Constants::getter`]).
+    fn member(&self, member: &MemberRef, depth: u32) -> Option<Value> {
+        match member {
+            MemberRef::Variable(v) => self.variable(*v, depth),
+            MemberRef::Function(f) => self.getter(*f, depth),
         }
     }
 
@@ -818,7 +938,7 @@ impl<'a> Constants<'a> {
 
     fn variable(&self, v: VariableId, depth: u32) -> Option<Value> {
         if let Some(r) = self.memo_var.borrow().get(&v) {
-            return *r;
+            return r.clone();
         }
         self.memo_var.borrow_mut().insert(v, None);
         let p = self.e.program;
@@ -853,15 +973,18 @@ impl<'a> Constants<'a> {
                 return None;
             }
             let init = l.variables.get(index)?.initializer?;
-            self.expr(u, init, &HashMap::default(), depth + 1)
+            let outer = self.in_const.replace(l.const_);
+            let value = self.expr(u, init, &HashMap::default(), depth + 1);
+            self.in_const.set(outer);
+            value
         })();
-        self.memo_var.borrow_mut().insert(v, r);
+        self.memo_var.borrow_mut().insert(v, r.clone());
         r
     }
 
     fn getter(&self, f: FunctionElementId, depth: u32) -> Option<Value> {
         if let Some(r) = self.memo_fn.borrow().get(&f) {
-            return *r;
+            return r.clone();
         }
         // Recursion: unknown until it finishes.
         self.memo_fn.borrow_mut().insert(f, None);
@@ -897,7 +1020,7 @@ impl<'a> Constants<'a> {
                 _ => None,
             }
         })();
-        self.memo_fn.borrow_mut().insert(f, r);
+        self.memo_fn.borrow_mut().insert(f, r.clone());
         r
     }
 

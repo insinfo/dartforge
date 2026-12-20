@@ -242,3 +242,80 @@ fn development_environment_calls_preserve_ddc_argument_order_and_type_checks() {
         expected
     );
 }
+
+/// A branch whose condition the definitions decide is not emitted, and what only
+/// it reaches leaves the file: with no definition the conditions take their
+/// defaults, as in `dart2js`.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node"]
+fn definitions_prune_what_only_a_dead_branch_reaches() {
+    let scratch = Scratch::new();
+    let sdk = PathBuf::from(std::env::var_os("DARTFORGE_DART_SDK").expect("Dart 3.6.2 oracle SDK"));
+    let dart = sdk.join(if cfg!(windows) {
+        "bin/dart.exe"
+    } else {
+        "bin/dart"
+    });
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/environment_pruning/main.dart");
+    let tools = [
+        "DevelopmentTools",
+        "FlavorTools",
+        "LevelTools",
+        "TracingTools",
+    ];
+    let cases: [(&[&str], [bool; 4]); 3] = [
+        (&[], [true, false, false, false]),
+        (
+            &[
+                "app.prod=true",
+                "app.flavor=desktop",
+                "app.level=2",
+                "app.trace=true",
+            ],
+            [false, true, true, false],
+        ),
+        (
+            &["app.trace=true", "app.level=2"],
+            [true, false, false, true],
+        ),
+    ];
+    for (index, (definitions, kept)) in cases.into_iter().enumerate() {
+        let mut vm = Command::new(&dart);
+        vm.args(["run", "--enable-asserts"]);
+        for definition in definitions {
+            vm.arg(format!("-D{definition}"));
+        }
+        let expected = successful(vm.arg(&source).output().unwrap());
+        let language = dartforge_elements::sdk::LanguageOptions {
+            defines: definitions.iter().map(|value| (*value).into()).collect(),
+            ..Default::default()
+        };
+        let compiled = dartforge_emit_js_production::compile_own_sdk(
+            &source,
+            Some(&sdk.join("lib")),
+            None,
+            dartforge_emit_js_production::Options {
+                minify: false,
+                asserts: true,
+                ..Default::default()
+            },
+            &language,
+        )
+        .unwrap();
+        for (tool, kept) in tools.iter().zip(kept) {
+            assert_eq!(
+                compiled.js.contains(&format!("class {tool} ")),
+                kept,
+                "case {index}: {tool}"
+            );
+        }
+        let artifact = scratch.0.join(format!("pruned-{index}.js"));
+        std::fs::write(&artifact, compiled.js).unwrap();
+        assert_eq!(
+            successful(Command::new("node").arg(&artifact).output().unwrap()),
+            expected,
+            "case {index}"
+        );
+    }
+}

@@ -13,6 +13,8 @@
 //! * `// erro-of-compilacao` — negative program: the VM, DDC and DartForge
 //!   must **reject it**, and the report compares the line of the first error;
 //! * `// experiments: a,b` — `--enable-experiment=a,b` in all three;
+//! * `// definicoes: a=1 b=texto` — `-Da=1 -Db=texto` in every executor, for
+//!   the `fromEnvironment` constants;
 //! * `// diverge-ddc: reason` — the web prints, by definition, something else;
 //! * `// diverge-hosts: reason` — the WebAssembly hosts (the browser and the
 //!   executor) print, by definition of the host ABI, different things: the
@@ -56,6 +58,8 @@ pub struct Program {
     pub compile_error: bool,
     /// `// experiments: a,b`.
     pub experiments: Vec<String>,
+    /// `// definicoes: a=1 b=x`: the `-D` of every executor.
+    pub defines: Vec<String>,
     /// Listed in `PENDENTES`: a feature not implemented in DartForge yet.
     pub pending: bool,
 }
@@ -69,6 +73,7 @@ pub struct Header {
     pub requires: Option<LanguageVersion>,
     pub compile_error: bool,
     pub experiments: Vec<String>,
+    pub defines: Vec<String>,
 }
 
 /// Reads the harness headers in the first lines of the file.
@@ -89,6 +94,8 @@ pub fn read_header(source: &str) -> Header {
             c.requires = c.requires.or(LanguageVersion::parse(v));
         } else if rest.trim_end() == "erro-de-compilacao" {
             c.compile_error = true;
+        } else if let Some(d) = rest.strip_prefix("definicoes:") {
+            c.defines.extend(d.split_whitespace().map(str::to_string));
         } else if let Some(e) = rest.strip_prefix("experimentos:") {
             c.experiments.extend(
                 e.split(',')
@@ -126,6 +133,7 @@ impl Program {
             marker: dartforge_frontend::features::version_marker(&source).map(|m| m.0),
             compile_error: c.compile_error,
             experiments: c.experiments,
+            defines: c.defines,
             pending: false,
         }
     }
@@ -144,13 +152,15 @@ impl Program {
             marker: None,
             compile_error: false,
             experiments: vec![],
+            defines: vec![],
             pending: false,
         }
     }
 
-    /// Concatenated contents of all the files (basis of the cache hash).
+    /// Concatenated contents of all the files (basis of the cache hash), and
+    /// the definitions, which change what the program prints.
     pub fn contents(&self) -> Vec<u8> {
-        let mut v = Vec::new();
+        let mut v = self.defines.join("\n").into_bytes();
         for a in &self.files {
             v.extend_from_slice(a.to_string_lossy().as_bytes());
             v.push(0);
@@ -354,6 +364,10 @@ mod tests {
         );
         assert_eq!(c.diverge_ddc, None);
         assert_eq!(read_header("void main() {}"), Header::default());
+        assert_eq!(
+            read_header("// definicoes: a=1  b=texto\nvoid main() {}").defines,
+            ["a=1", "b=texto"]
+        );
     }
 
     #[test]

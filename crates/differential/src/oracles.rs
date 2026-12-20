@@ -367,9 +367,15 @@ fn lock_output(dir: &Path) -> Result<std::fs::File, Output> {
 // ---------------------------------------------------------------- dart run
 
 /// `--enable-experiment=a,b` from the header, if any.
-fn experiments_arg(program: &Program) -> Option<String> {
-    (!program.experiments.is_empty())
-        .then(|| format!("--enable-experiment={}", program.experiments.join(",")))
+/// The experiments and the definitions of the program's header, as the
+/// command lines of the Dart tools and of DartForge spell them.
+fn experiments_arg(program: &Program) -> Vec<String> {
+    let experiments = (!program.experiments.is_empty())
+        .then(|| format!("--enable-experiment={}", program.experiments.join(",")));
+    experiments
+        .into_iter()
+        .chain(program.defines.iter().map(|d| format!("-D{d}")))
+        .collect()
 }
 
 /// Semantics oracle: `dart run --enable-asserts file` in the file's
@@ -810,6 +816,7 @@ pub fn dartforge_native(env: &Environment, program: &Program, dir: &Path) -> Out
 
     let entry = program.entry.clone();
     let out_path = exe_path.clone();
+    let defines = program.defines.clone();
     let version = program_version(env, program);
     let optimize = env.optimize;
     let compiled = std::thread::Builder::new()
@@ -821,7 +828,7 @@ pub fn dartforge_native(env: &Environment, program: &Program, dir: &Path) -> Out
                 packages: None,
                 timings: false,
                 optimize,
-                defines: Vec::new(),
+                defines,
                 language_version: Some(version),
                 experiments: Vec::new(),
                 debug: false,
@@ -969,6 +976,7 @@ pub fn dartforge_native_ir_jit(program: &Program) -> Result<String, String> {
 fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
     let entry = program.entry.clone();
     let version = required_version(program);
+    let defines = program.defines.clone();
     std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
@@ -978,7 +986,7 @@ fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
                 packages: None,
                 timings: false,
                 optimize: false,
-                defines: Vec::new(),
+                defines,
                 language_version: Some(version),
                 experiments: Vec::new(),
                 debug: false,
