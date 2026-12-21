@@ -2303,3 +2303,160 @@ foi repetido em ordem invertida.
 | criar a árvore | 3370–3430 | 3360–3410 | 2550–2590 |
 
 **Tamanho.** O diagnóstico vai de 327.832 para 327.825 bytes.
+
+### 16.11 Sexta etapa: campos de lista provados pelas escritas e a leitura rápida de `late`
+
+Esta etapa segue a regra de 16.10. Cada transformação traz um argumento
+escrito e casos adversariais no corpus, e o ganho de tempo só conta depois
+disso.
+
+**1. Campo de lista não final provado `JSArray`** (`emit_js/src/field_writes.rs`
+e `proven_array.rs`).
+
+- *O que faz.* Um campo de instância não final, lido de `this`, passa a ser
+  tratado como lista provada (`push`, `length` e índice direto, §16.5) quando
+  duas condições valem. Primeiro, o campo é simples (`plain_field`): não é
+  `late`, não é sobrescrito nem sobrescreve, não é de mixin e não é
+  covariante. Segundo, todo valor que o programa guarda nele é um literal de
+  lista novo sem argumentos de tipo, ou `null`.
+- *A prova é pelo nome.* Uma passada sobre todas as unidades, as do SDK
+  inclusive, junta todo nome escrito em algum lugar com um valor que não é
+  literal novo nem `null`, não importa a que a escrita resolva. Um campo só é
+  escrito pelo nome. As formas de escrita são:
+  - atribuição (`x = e`, `o.x = e`, `o?.x = e`, cascata, `super.x = e`,
+    `x ??= e` e as compostas);
+  - incremento;
+  - variável de `for (x in …)`, em instrução e em elemento de coleção;
+  - parâmetro de campo (`this.x`) e lista de inicialização de construtor;
+  - o inicializador da própria declaração.
+
+  Um *setter* (explícito, de interface, de extensão, alcançado por `dynamic`
+  ou por `noSuchMethod`) também é escrito pelo nome. O que o corpo dele
+  guarda é escrito pelo nome do campo guardado. Por isso não é preciso seguir
+  *setters*, e as cadeias, o parâmetro mais estreito e o encaminhamento ficam
+  cobertos sem caso especial.
+- *Casos excluídos e cuidados.*
+  - Um nome privado só é o mesmo membro dentro da sua biblioteca, então a
+    chave é (biblioteca, nome).
+  - Uma atribuição por padrão (`(a, b) = e`) só atribui locais.
+  - Um local ou parâmetro com o nome do campo não conta, porque a resolução
+    diz que é local.
+  - Uma lista vinda do SDK (`List.of`, `toList`, `sublist`, `List.filled`,
+    `List.unmodifiable`, `const []`) não é literal novo e mantém o caminho
+    geral, assim como um literal com argumentos de tipo (`<int>[]` num campo
+    `List<num>` reifica outro tipo).
+  - Escritas por interop JS em propriedades renomeadas não fazem parte da
+    semântica Dart e não são consideradas.
+- *Por que basta.* Se nenhum nome igual ao do campo recebe outra coisa, o
+  campo só contém o que o inicializador e essas escritas guardam: um
+  `JSArray` crescível com o tipo do contexto, ou `null`. A leitura de `this`
+  num método da classe é sempre de uma instância da classe ou de uma
+  subclasse, porque o campo não é de mixin. Como o campo é simples, nenhuma
+  subclasse troca o membro.
+- *Casos.*
+  - `300_campos_lista_e_late.dart`;
+  - `356_escritas_de_campo_pelo_nome.dart`: cada campo tem uma escrita que
+    não é literal novo, feita por uma forma diferente (`List.filled`,
+    `toList`, `List.of`, `List.unmodifiable(sublist)`, literal tipado,
+    `const`, cascata com `List.generate`, *setter* de extensão,
+    `for (campo in …)` em coleção e `super.campo =`). Um campo com um local
+    de mesmo nome continua provado;
+  - os da auditoria: `328` (*setter* de interface), `329` (`for`-in), `334`
+    (escritas indiretas), `340` a `344` (c05 a c09: por interface,
+    encaminhamento dinâmico, cadeias de *setter*, parâmetro estreito,
+    variável de laço), `347` (subclasses de outra biblioteca) e `350`
+    (implementação por getter e por `noSuchMethod`).
+- *Junto.* Um `final` local sem tipo declarado, inicializado por uma leitura
+  já provada, também é array (`final views = containers[i].views;`), e a
+  promoção de tipo de um local preserva a prova (`declare_promoted`).
+
+**2. Leitura rápida de `late`** (`accessor_inline::late_field_read`).
+Fica **desligada por padrão**, e `DARTFORGE_JSPROD_LATE_READ=1` liga (veja
+"Tamanho" abaixo). A leitura direta com `late:trust` tem interruptor próprio
+(`DARTFORGE_JSPROD_LATE_TRUST=0` desliga) e fica ligada.
+
+- *O que faz.* A leitura `recv.x` de um campo `late` vira
+  `(recv[store] ?? recv.x)`: o armazenamento é lido direto e o getter só roda
+  enquanto ele está vazio.
+- *Condições.*
+  - O tipo declarado do campo não é potencialmente anulável (exclui `T?` e
+    também `T`, que com `C<int?>` pode guardar `null`). Assim, `null` no
+    armazenamento só quer dizer "ainda não iniciado".
+  - O campo não é virtual: nada o sobrescreve, mixins aplicados abaixo
+    inclusive (16.10, a15).
+  - O receptor é um nome simples, porque é lido duas vezes.
+  - O campo é de uma classe do programa.
+  - O privado `late` sem inicializador, guardado pelo `dart.lateField`, fica
+    de fora.
+- *Por que basta.* Antes da primeira escrita ou leitura, o armazenamento é
+  `null` (ou não existe), e o getter roda: inicializa uma vez ou lança
+  `LateError`, como antes. Depois disso, o armazenamento tem o valor, que não
+  é `null` pelo tipo, e o getter devolveria exatamente esse valor. Um objeto
+  que só implementa a classe (`implements`) não tem o armazenamento: a
+  leitura dá `undefined` e o getter dele responde. A chave do armazenamento é
+  privada da biblioteca e não colide.
+- *Com `@pragma('dart2js:late:trust')`* (e sem `late:check`), quando o campo
+  não tem inicializador, a leitura é só `recv[store]`, como no `dart2js`. Isso
+  vale com receptor `this`, ou com um receptor cuja classe só alcança essa
+  declaração (`single_target`, que recusa implementações e
+  `noSuchMethod`). Ler o campo sem iniciá-lo é comportamento indefinido pelo
+  contrato do pragma. Um campo com inicializador mantém o getter, que o
+  executa.
+- *Casos.* `300_campos_lista_e_late.dart` cobre:
+  - `Caixa<int?>` com `late T x = null` lido duas vezes;
+  - inicializador com efeito contado (`late T y = efeito() as T`,
+    `late int z = efeitos++ …`, `late final Object? w`), em que cada efeito
+    acontece uma vez;
+  - escrita antes da leitura;
+  - o mixin `Troca`.
+
+  Também `303` e `345` (a03 e c10: `late:trust` com inicializador e com
+  `super`), `308` (a09: campos `late` em várias bibliotecas), `346` (c11:
+  tipos parecidos com anuláveis) e `352` (a15: `late` sobrescrito por mixin
+  com `super`).
+
+**Tamanho da leitura rápida de `late` e por que ela fica desligada.** Cada
+leitura de um campo `late` repete o armazenamento e o getter
+(`(t.X ?? t.scheduler)`), e as views geradas leem campos `late` em muitos
+lugares. No synth1000, ligada, o gzip total vai de 855.443 para 893.753
+bytes (+38,3 kB, +4,5%), e o arquivo inicial de 489.494 para 512.135 bytes.
+Desligada, o tamanho fica igual ao do HEAD. Ligada, ela ganha de 10% a 13%
+nas operações de linha do diagnóstico (detectar nas linhas: 36 → 31,5 µs;
+remover: 121 → 110 µs) e cerca de 6% em detectar na tabela (244 → 229 µs).
+A regra para religá-la por padrão:
+
+- o ganho se mantém;
+- o synth1000 não cresce mais de cerca de 1% em gzip;
+- a carga a frio não piora além do ruído.
+
+A próxima tentativa é uma forma compacta (ler uma vez por corpo de método, ou
+só nos caminhos quentes). O corpus inteiro também passa com
+`DARTFORGE_JSPROD_LATE_READ=1` (356/356 em desenvolvimento e em produção).
+
+**Números** (HEAD f9179631 contra esta etapa, no padrão: `field_writes` e
+`late:trust` ligados, leitura rápida de `late` desligada; diagnóstico em µs,
+mediana de 3 rodadas, três séries; `dart2js` entre parênteses):
+
+| caso | HEAD | esta etapa | dart2js |
+|---|---:|---:|---:|
+| detectar nas linhas | 39,5–41,5 | 36 | 19,5–20,5 |
+| selecionar linha | 41–42 | 35,5–36,5 | 20–20,5 |
+| trocar linhas | 43–44 | 39,5–40,5 | 23,5–24,5 |
+| remover linha | 129–130 | 119–121 | 72–76 |
+| detectar na tabela | 256–262 | 236–240 | 164–168 |
+| atualizar a árvore | 440–447,5 | 437,5–447,5 | 280–285 |
+| criar a árvore | 3390–3420 | 3340–3440 | 2610–2630 |
+
+- **Suíte** (ms, mediana de 3): igual ao HEAD em todas as operações (criar
+  10k 33,6 → 33,2, tabela grande criar 6,4 → 6,3; o resto, idêntico).
+- **Carga a frio** (primeiro quadro, 15 cargas):
+  - showcase: 218,8 → 222,2 ms;
+  - synth100: 263,3 → 263,0 ms;
+  - synth1000: 517,2 → 505,1 ms.
+
+  O trecho "main.dart.js até o render" fica igual (27,3; 60,6 → 60,1;
+  280,3 → 280,0 ms), então as diferenças do primeiro quadro são ruído de
+  carga.
+- **Tamanho** (gzip total, kB): showcase 133,5 → 133,6, forms 152,7, router
+  175,3 → 175,4, extras 167,0 → 167,1, synth100 182,7, synth1000
+  853,8 → 853,5. O diagnóstico vai de 327.859 para 327.905 bytes.

@@ -48,9 +48,9 @@ use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{Js, P_ASSIGN, P_PRIMARY};
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId, VariableId,
+    ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId, VariableId, VariableRef,
 };
-use dartforge_frontend::ast::{BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
+use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use rustc_hash::FxHashMap as HashMap;
@@ -479,7 +479,112 @@ pub(crate) fn plain_field(ctx: &Ctx, class: ClassId, v: VariableId) -> bool {
     }
 }
 
+/// `DARTFORGE_JSPROD_LATE_READ=1` reads the storage of a `late` field before
+/// its getter. Off by default: each read site repeats the storage and the
+/// getter, which costs 4.5% of gzip on the synth1000
+/// (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.11).
+fn late_read_on(ctx: &Ctx) -> bool {
+    ctx.production()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_READ").is_some_and(|v| v == "1")
+}
+
+/// `DARTFORGE_JSPROD_LATE_TRUST=0` keeps the getter of a field with
+/// `@pragma('dart2js:late:trust')`.
+fn late_trust_on(ctx: &Ctx) -> bool {
+    ctx.production()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_TRUST").is_none_or(|v| v != "0")
+}
+
 impl<'m, 'a> FnEmitter<'m, 'a> {
+    /// `(recv[store] ?? <getter read>)` for a `late` field of a non-nullable
+    /// type that nobody overrides: the storage holds `null` until the field
+    /// is set or initialized, and the getter (which initializes it or throws
+    /// `LateError`) only runs then. Where the storage is missing (an
+    /// implementation of the class through `implements`), the read is
+    /// `undefined` and the getter answers too. `js` is the getter read; the
+    /// receiver is read twice, so it must be a plain name.
+    ///
+    /// With `@pragma('dart2js:late:trust')` and no initializer (whatever the
+    /// type), the read is
+    /// `recv[store]` alone, as in `dart2js`: from `this`, or from a receiver
+    /// whose class reaches only this declaration ([`single_target`]), so that
+    /// an implementation keeps its own getter.
+    pub(crate) fn late_field_read(
+        &self,
+        recv: &Js,
+        recv_ty: &Ty,
+        m: &Member,
+        js: &str,
+    ) -> Option<Js> {
+        let (read, trust) = (late_read_on(self.ctx), late_trust_on(self.ctx));
+        if !read && !trust {
+            return None;
+        }
+        let v = match m.kind {
+            MemberKind::Field(v) => v,
+            MemberKind::Getter(f) => self.ctx.program.function(f).variable?,
+            _ => return None,
+        };
+        let var = self.ctx.program.variable(v);
+        let class = var.class?;
+        if !var.late || var.static_ || var.external || !program_class(self.ctx, class) {
+            return None;
+        }
+        let VariableRef::Field {
+            unit,
+            member,
+            index,
+        } = var.node
+        else {
+            return None;
+        };
+        let ast::MemberKind::Field(list) = &self.ctx.program.unit(unit).ast.member(member).kind
+        else {
+            return None;
+        };
+        let name = self.ctx.interner.resolve(var.name);
+        let private = name.starts_with('_');
+        // `crate::module::emit_class`: a private `late` field without an
+        // initializer is stored by the `dart.lateField` helper instead.
+        let initialized = list.variables.get(index)?.initializer.is_some();
+        if private && !initialized && self.ctx.sdk.is_some() {
+            return None;
+        }
+        // Trusted only without an initializer: the getter still runs it.
+        let trusted = trust && !initialized && crate::checks::late_trusted(self.ctx, v);
+        if !trusted && !read {
+            return None;
+        }
+        let this_recv = recv.code == "this" || recv.code == "t$this";
+        if trusted {
+            if !this_recv && !single_target(self.ctx, recv_ty, class, &[var.name]) {
+                return None;
+            }
+        } else if !crate::expr::is_simple(&recv.code)
+            || self.ctx.is_potentially_nullable(&self.ctx.var_ty(v))
+        {
+            return None;
+        }
+        let virtual_ = if private {
+            crate::module::private_field_is_virtual(self.ctx, class, name)
+        } else {
+            !crate::own_sdk::non_virtual_field(self.ctx, class, var.name)
+        };
+        if virtual_ {
+            return None;
+        }
+        let cname = self.ctx.class_name(class);
+        let library = self.ctx.program.class(class).library;
+        let store = self.private_sym(library, &format!("_#{cname}#{name}"));
+        if trusted {
+            return Some(Js::new(
+                format!("{}[{store}]", recv.at(P_PRIMARY)),
+                P_PRIMARY,
+            ));
+        }
+        Some(Js::prim(format!("({}[{store}] ?? {js})", recv.code)))
+    }
+
     /// `recv.name` through the getter of `m` (of type `ty`), written in place
     /// when it is trivial and the only target.
     pub(crate) fn inline_getter(

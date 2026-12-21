@@ -185,6 +185,11 @@ pub enum Pragma {
     /// top-level function is written in place when its body is small
     /// ([`crate::call_inline`]).
     PreferInline,
+    /// `dart2js:late:trust`: a read of the `late` field skips its
+    /// initialization check ([`crate::accessor_inline`]).
+    LateTrust,
+    /// `dart2js:late:check`: the check stays.
+    LateCheck,
 }
 
 impl Pragma {
@@ -206,6 +211,8 @@ impl Pragma {
             "index-bounds:check" => Pragma::IndexBoundsCheck,
             "never-inline" | "noInline" => Pragma::NeverInline,
             "prefer-inline" | "tryInline" => Pragma::PreferInline,
+            "late:trust" => Pragma::LateTrust,
+            "late:check" => Pragma::LateCheck,
             _ => return None,
         })
     }
@@ -267,6 +274,14 @@ fn unit_pragmas(ctx: &Ctx, unit: UnitId) -> Rc<UnitPragmas> {
     let out = Rc::new(out);
     ctx.check_pragmas.borrow_mut().insert(unit, out.clone());
     out
+}
+
+/// The field `v` has `@pragma('dart2js:late:trust')` (and not
+/// `late:check`): its reads may skip the initialization check, as `dart2js`
+/// does (an uninitialized read is then undefined behaviour).
+pub(crate) fn late_trusted(ctx: &Ctx, v: VariableId) -> bool {
+    let p = variable_pragmas(ctx, v);
+    p.contains(&Pragma::LateTrust) && !p.contains(&Pragma::LateCheck)
 }
 
 fn variable_pragmas(ctx: &Ctx, v: VariableId) -> Vec<Pragma> {

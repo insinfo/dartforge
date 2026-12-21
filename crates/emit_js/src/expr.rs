@@ -1437,7 +1437,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.push_scope();
                 for (sym, t) in &promos {
                     if let Some(loc) = self.lookup_local(*sym).cloned() {
-                        self.declare_js(*sym, loc.js, t.clone());
+                        self.declare_promoted(*sym, loc, t.clone());
                     }
                 }
                 self.uncoerced.insert(*then);
@@ -1446,7 +1446,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.push_scope();
                 for (sym, t) in &neg {
                     if let Some(loc) = self.lookup_local(*sym).cloned() {
-                        self.declare_js(*sym, loc.js, t.clone());
+                        self.declare_promoted(*sym, loc, t.clone());
                     }
                 }
                 self.uncoerced.insert(*else_);
@@ -3580,6 +3580,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return r;
                 }
                 if let Some(r) = self.this_field_read(recv, &m, &access) {
+                    return (r, ty);
+                }
+                if let Some(r) = self.late_field_read(recv, recv_ty, &m, &js) {
                     return (r, ty);
                 }
                 (Js::prim(js), ty)
@@ -5728,7 +5731,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.push_scope();
                 for (sym, t) in &promos {
                     if let Some(loc) = self.lookup_local(*sym).cloned() {
-                        self.declare_js(*sym, loc.js, t.clone());
+                        self.declare_promoted(*sym, loc, t.clone());
                     }
                 }
                 let (r, _) = self.emit_cond(right);

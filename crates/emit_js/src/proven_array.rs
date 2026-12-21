@@ -217,10 +217,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             kind,
             subst: Default::default(),
         };
-        if !crate::accessor_inline::stable_field(self.ctx, &m) {
-            return None;
+        if crate::accessor_inline::stable_field(self.ctx, &m) {
+            return literal_list_variable(self.ctx, v);
         }
-        literal_list_variable(self.ctx, v)
+        // Not final: every value the program stores in it is a fresh list
+        // literal or `null` (`crate::field_writes`).
+        if crate::accessor_inline::plain_field(self.ctx, class, v)
+            && !self.ctx.program.variable(v).final_
+            && crate::field_writes::fresh_list_field(self.ctx, v)
+        {
+            return list_element(self.ctx, &self.ctx.var_ty(v));
+        }
+        None
     }
 
     /// `recv_ty`, or `JSArray<E>` when the receiver expression `e` is a

@@ -171,6 +171,8 @@ struct EmissionFacts {
     user_nsm_classes: std::sync::OnceLock<Vec<ClassId>>,
     /// [`Ctx::class_supers`], computed on first use.
     class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
+    /// [`Ctx::field_writes`], computed on first use.
+    field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// The answers of `accessor_inline::single_target`.
     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
 }
@@ -914,6 +916,13 @@ impl<'a> Ctx<'a> {
 
     /// The classes that declare each instance member name (the same for all
     /// the contexts of an emission).
+    /// The values the program stores in its fields (`crate::field_writes`).
+    pub(crate) fn field_writes(&self) -> &crate::field_writes::Writes {
+        self.emission
+            .field_writes
+            .get_or_init(|| crate::field_writes::Writes::compute(self))
+    }
+
     pub(crate) fn member_declarers(&self) -> &HashMap<SymbolId, Vec<ClassId>> {
         self.emission.member_declarers.get_or_init(|| {
             let mut map: HashMap<SymbolId, Vec<ClassId>> = HashMap::default();

@@ -432,6 +432,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             },
         );
     }
+    /// The local `loc` again, under the promoted type `ty`: still a proven
+    /// array (`crate::proven_array`) if it was one.
+    pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
+        let array = loc.array;
+        self.declare_js(sym, loc.js, ty);
+        if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
+            l.array = array;
+        }
+    }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
         for s in self.scopes.iter().rev() {
             if let Some(l) = s.get(&sym) {
@@ -1857,7 +1866,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.push_scope();
                 for (sym, t) in &promos {
                     if let Some(loc) = self.lookup_local(*sym).cloned() {
-                        self.declare_js(*sym, loc.js, t.clone());
+                        self.declare_promoted(*sym, loc, t.clone());
                     }
                 }
                 self.emit_stmt(*then);
@@ -1868,7 +1877,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.push_scope();
                     for (sym, t) in &neg_promos {
                         if let Some(loc) = self.lookup_local(*sym).cloned() {
-                            self.declare_js(*sym, loc.js, t.clone());
+                            self.declare_promoted(*sym, loc, t.clone());
                         }
                     }
                     self.emit_stmt(*e);
@@ -2253,13 +2262,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                        // A fresh list literal, or (without a declared type,
+                        // so the same element type) a read already proven an
+                        // array (`final views = containers[i].views;`).
                         if list.final_
                             && !list.const_
-                            && crate::proven_array::fresh_list_literal(
+                            && (crate::proven_array::fresh_list_literal(
                                 self.ast(),
                                 e,
                                 declared.is_some(),
-                            )
+                            ) || (declared.is_none() && self.proven_array_element(e).is_some()))
                             && let Some(l) =
                                 self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                         {
