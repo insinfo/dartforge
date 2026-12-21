@@ -173,6 +173,8 @@ struct EmissionFacts {
     class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
     /// [`Ctx::field_writes`], computed on first use.
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
+    /// [`Ctx::late_once`], computed on first use.
+    late_once: std::sync::OnceLock<rustc_hash::FxHashSet<VariableId>>,
     /// The answers of `accessor_inline::single_target`.
     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
 }
@@ -921,6 +923,14 @@ impl<'a> Ctx<'a> {
         self.emission
             .field_writes
             .get_or_init(|| crate::field_writes::Writes::compute(self))
+    }
+
+    /// The `late` fields that every constructor sets before the object can
+    /// be seen (`crate::late_once`).
+    pub(crate) fn late_once(&self) -> &rustc_hash::FxHashSet<VariableId> {
+        self.emission
+            .late_once
+            .get_or_init(|| crate::late_once::compute(self))
     }
 
     pub(crate) fn member_declarers(&self) -> &HashMap<SymbolId, Vec<ClassId>> {

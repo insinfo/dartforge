@@ -24,6 +24,7 @@ mod field_writes;
 pub mod filter;
 mod fresh_list_append;
 pub mod js;
+mod late_once;
 pub mod module;
 mod nonnegative;
 pub mod own_sdk;

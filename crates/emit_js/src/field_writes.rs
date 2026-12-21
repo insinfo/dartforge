@@ -29,16 +29,20 @@ use dartforge_frontend::ast::{
 };
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::Resolved;
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// A member name: a private one with its library.
-type Key = (Option<LibraryId>, SymbolId);
+pub(crate) type Key = (Option<LibraryId>, SymbolId);
 
 /// The names the program writes with a value other than a fresh list literal
-/// or `null`.
+/// or `null`, and how many write sites each name has.
 #[derive(Default)]
 pub struct Writes {
     spoiled: HashSet<Key>,
+    /// Every write site of each name, whatever the value: an assignment of
+    /// any operator, an increment, a `for`-in variable, a field parameter and
+    /// an initializer-list entry (`crate::late_once`).
+    sites: HashMap<Key, u32>,
 }
 
 /// A fresh list literal without type arguments, or `null`.
@@ -56,6 +60,11 @@ fn fresh_or_null(ast: &ast::Ast, e: ExprId) -> bool {
 }
 
 impl Writes {
+    /// The write sites of the name `k` in the whole program.
+    pub(crate) fn sites(&self, k: &Key) -> u32 {
+        self.sites.get(k).copied().unwrap_or(0)
+    }
+
     pub(crate) fn compute(ctx: &Ctx) -> Writes {
         let p = ctx.program;
         let mut w = Writes::default();
@@ -111,8 +120,11 @@ impl Writes {
                         let fresh =
                             matches!(op, AssignOp::Assign | AssignOp::Compound(BinaryOp::IfNull))
                                 && fresh_or_null(ast, *value);
-                        if !fresh && let Some(k) = name(*target) {
-                            w.spoiled.insert(k);
+                        if let Some(k) = name(*target) {
+                            *w.sites.entry(k).or_default() += 1;
+                            if !fresh {
+                                w.spoiled.insert(k);
+                            }
                         }
                     }
                     ExprKind::Unary {
@@ -124,6 +136,7 @@ impl Writes {
                         operand,
                     } => {
                         if let Some(k) = name(*operand) {
+                            *w.sites.entry(k).or_default() += 1;
                             w.spoiled.insert(k);
                         }
                     }
@@ -146,6 +159,7 @@ impl Writes {
             }
             for t in loop_targets {
                 if let Some(k) = name(t) {
+                    *w.sites.entry(k).or_default() += 1;
                     w.spoiled.insert(k);
                 }
             }
@@ -158,14 +172,16 @@ impl Writes {
                     if prm.this_
                         && let Some(n) = prm.name
                     {
+                        *w.sites.entry(key(n.sym)).or_default() += 1;
                         w.spoiled.insert(key(n.sym));
                     }
                 }
                 for init in c.initializers.iter() {
-                    if let ast::Initializer::Field { name, value, .. } = init
-                        && !fresh_or_null(ast, *value)
-                    {
-                        w.spoiled.insert(key(name.sym));
+                    if let ast::Initializer::Field { name, value, .. } = init {
+                        *w.sites.entry(key(name.sym)).or_default() += 1;
+                        if !fresh_or_null(ast, *value) {
+                            w.spoiled.insert(key(name.sym));
+                        }
                     }
                 }
             }

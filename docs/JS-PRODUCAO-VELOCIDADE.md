@@ -2603,3 +2603,167 @@ A diferença entre as duas formas é só a chave da propriedade criada depois
 do construtor: um símbolo, escrito pelo setter compartilhado, contra um nome,
 escrito direto. A causa não foi encontrada. A próxima tentativa precisa
 explicar esse efeito antes de propor religar.
+
+### 16.13 `late` definido por todo construtor antes de o objeto ser visto
+
+Esta etapa é a prova de escrita única do `late final` e segue a regra de
+16.10. Fica **ligada por padrão**; `DARTFORGE_JSPROD_LATE_ONCE=0` desliga
+(`emit_js/src/late_once.rs`). O campo provado vira uma propriedade comum, como
+um campo que não é `late`, com `= null` no construtor
+(`module.rs`, `plain_late`). Diferente de 16.12, não depende de pragma: as
+duas verificações são retiradas porque a prova mostra que elas não podem
+falhar.
+
+**O que se prova.** Um campo `late` sem inicializador tem duas verificações:
+a leitura lança `LateError` enquanto ele não foi escrito, e, se for
+`final`, a segunda escrita também lança. Nenhuma das duas pode falhar
+quando valem as quatro condições abaixo.
+
+**Condições** (para um campo `x` da classe `C`):
+
+1. Todo construtor generativo de `C` que não redireciona escreve `x`
+   exatamente uma vez, de um destes jeitos:
+   - na lista de inicialização;
+   - por um parâmetro de campo (`this.x`);
+   - por uma instrução `x = e;` ou `this.x = e;` no nível de cima do corpo.
+
+   Uma escrita dentro de `if`, laço, `try` ou bloco aninhado não conta. A
+   escrita tem de ser `=` simples: `x ??= e` e `x += e` leem antes de
+   escrever. Nenhuma instrução antes da escrita pode ter `return` do
+   construtor (`returns_before`), que terminaria a construção sem a escrita
+   e entregaria o objeto a quem o criou. Um `return` de fecho ou de função
+   local não conta. Um `break` ou `continue` antes da escrita só alcança uma
+   instrução que o contém, que também está antes da escrita, e então o
+   controle ainda chega à escrita. Um `throw` perde o objeto. Um
+   construtor que não escreve `x` (inclusive o implícito, quando a classe
+   não declara nenhum) recusa a prova. Os construtores *factory* e os que
+   redirecionam ficam de fora, porque terminam num generativo de `C`.
+2. Nada do que roda antes dessa escrita alcança o objeto. Isso vale para as
+   instruções do corpo antes dela, para o valor `e` e para os construtores
+   de todas as superclasses, que rodam antes do corpo (`keeps_this`). Nesses
+   trechos não pode aparecer `this`, nem `super`, nem acesso implícito a
+   membro de instância (método, getter, setter, *tear-off*, membro de
+   extensão), nem um identificador sem resolução com nome de membro. Fechos
+   e funções locais estão dentro do trecho, então um fecho que capturaria
+   `this` também recusa. A exceção é o acesso simples a um campo não
+   virtual, que não roda código do programa: uma escrita `y = e` (o valor é
+   verificado como o resto) ou a leitura de um campo que não é `late` (a de
+   um `late` pode rodar o inicializador). A lista de inicialização não pode
+   mencionar `this` pela linguagem. Uma superclasse do SDK que não seja
+   `Object` recusa. Uma aplicação de mixin não roda código próprio.
+3. Para um `late final`, essas escritas são as únicas escritas do nome no
+   programa inteiro, o SDK incluído. A contagem é pelo nome (o privado, na
+   sua biblioteca) e reaproveita a passada de `field_writes` (§16.11),
+   agora também contando os locais de escrita de qualquer operador. Um
+   `late` que não é `final` pode ter outras escritas: elas só trocam o
+   valor.
+4. O campo não é virtual: nada o sobrescreve, ele não sobrescreve nada e não
+   é covariante (`non_virtual_field` para o público e
+   `private_field_is_virtual` para o privado). A classe é uma classe comum
+   do programa: não é mixin nem usada como mixin, não é nativa e não é do
+   SDK.
+
+**Por que é correta.**
+
+- Até a escrita, o objeto só existe para os construtores que estão rodando.
+  Pela condição 2 eles não o deixam sair: nenhuma referência a ele existe
+  fora dessas pilhas, então ninguém pode ler `x`. Isso inclui as
+  superclasses, porque seus corpos rodam antes do corpo de `C`.
+- Uma subclasse `D` de `C` chama um construtor de `C`, que escreve `x` antes
+  de o corpo de `D` rodar. A lista de inicialização de `D` não vê `this`.
+- A escrita acontece em toda construção (condição 1) e uma vez só
+  (condições 1 e 3). Então não existe segunda escrita, e a verificação dela
+  nunca dispararia.
+- Se o construtor lança antes da escrita, o objeto se perde sem ter sido
+  visto. Se lança depois, `x` já está escrito.
+- Pela condição 4, nenhum acesso a `x` vira chamada de código (getter ou
+  setter de subclasse, verificação de covariância).
+
+**Casos excluídos.** Não se segue nada entre procedimentos:
+
+- um construtor que passa `this` adiante antes da escrita
+  (`structure = FieldNodeStructure(this)` em `forms/signals/field/node.dart`)
+  fica com as verificações, mesmo que o outro lado não leia o campo;
+- o mesmo vale para um nome público escrito por qualquer outra classe ou
+  pelo SDK, e para um campo genérico `T` (covariante).
+
+**Casos** (`corpus/js/358_late_definido_no_construtor.dart`). Cada campo tem
+nome próprio, para que só a condição atacada recuse a prova. A VM, o
+desenvolvimento e a produção dão o mesmo.
+
+- Provados: escrita no corpo (`late final`, `late` reescrito por método e
+  `late final String?` com `null`), escrita depois de um laço com `break`, subclasse que só chama o construtor,
+  campo simples escrito antes e superclasse sem `this`, lista de
+  inicialização, parâmetro de campo, construtor redirecionado, campos
+  simples lidos antes da escrita, e `this` saindo *depois* da escrita
+  seguido de exceção (o objeto guardado tem o valor).
+- Recusados, e o `LateError` acontece como na VM:
+  - leitura por um método chamado do construtor antes da escrita;
+  - escrita só num ramo de `if`;
+  - segunda escrita num método e duas escritas no construtor;
+  - fecho que escapa antes da escrita e é chamado;
+  - superclasse cujo construtor chama um método que a subclasse sobrescreve
+    e que lê o campo;
+  - superclasse que põe `this` num global e o lê;
+  - `this` guardado num global e exceção antes da escrita;
+  - construtor nomeado sem escrita;
+  - o campo lido no próprio valor;
+  - `if (c) return;` antes da escrita. Este caso passava pela primeira
+    versão da prova e dava `null` em vez de `LateError`; a regra do
+    `return` veio dele;
+  - escrita dentro de `try`/`finally` e de um bloco `{}` no nível de cima;
+  - escritas compostas (`x ??= 1`, `x += 1`), antes de uma escrita simples
+    ou sozinhas;
+  - leitura de um campo que uma subclasse sobrescreve por getter (que lê o
+    campo `late`);
+  - leitura de um `late` cujo inicializador lê o campo;
+  - um campo que guarda `this`;
+  - um nome público escrito por outra classe;
+  - o campo genérico `late final T`.
+
+**Onde vale e números.** Nas apps do ngx a prova acerta poucos campos. A
+maior parte dos `late final` do ngx é escrita em `createView` (as views
+geradas, já cobertas por `late:trust`) ou passa `this` adiante no valor.
+Gzip total em bytes, desligada → ligada:
+
+| app | desligada | ligada |
+|---|---:|---:|
+| showcase | 133.597 | 133.580 |
+| forms | 152.707 | 152.582 |
+| router | 175.388 | 175.329 |
+| extras | 167.201 | 167.109 |
+| synth1000 | 855.096 | 855.077 |
+
+Diagnóstico (µs, HEAD c63adc26 → ligada; mediana de 6 amostras intercaladas
+por caso filtrado):
+
+- detectar nas linhas: 36,25 → 35,25;
+- remover: 120,5 → 120;
+- trocar: 39,75 → 39,25.
+
+Com todos os casos numa página só (9 amostras cada), todas as diferenças
+ficam dentro de 1%, para os dois lados. Não há piora além do ruído.
+
+- **Suíte** (ms, mediana de 3; HEAD → ligada; duas rodadas). As diferenças
+  são de 0,1 ms, a resolução da suíte, e trocam de lado entre as rodadas:
+  - criar 1k: 3,3 → 3,4 e 3,4 → 3,4;
+  - criar 10k: 33,4 → 33,1 e 33,3 → 33,0;
+  - acrescentar 1k: 3,8 → 4,0 e 3,9 → 3,9;
+  - árvore criar: 3,4 → 3,4 e 3,5 → 3,4;
+  - tabela grande criar: 6,2 → 6,3 e 6,3 → 6,4;
+  - o resto é igual.
+- **Carga a frio** (primeiro quadro, 15 cargas, duas rodadas):
+  - showcase: 225,0 → 228,6 e 224,7 → 221,4 ms;
+  - synth100: 267,7 → 264,7 e 265,1 → 264,5 ms;
+  - synth1000: 512,4 → 517,6 e 513,5 → 507,4 ms.
+
+  O trecho "main.dart.js até o render", que é o que o código muda, fica igual
+  (27,5–27,6; 59,9–60,3; 279,1–280,7 ms). As diferenças do primeiro quadro
+  são ruído de carga. Na primeira rodada a carga média da máquina subiu de
+  2,2 para 4,8 durante a medição.
+
+**Achado à parte.** Um campo Dart chamado `self` quebra a produção no Node
+(`ReferenceError: self is not defined`). A renomeação de propriedades troca
+o `self` de `globalThis.self = globalThis` no prólogo pelo nome curto do
+campo. No navegador, `self` existe e não dá erro. É um defeito anterior a
+esta etapa e fica registrado para conserto; o 358 usa outro nome.

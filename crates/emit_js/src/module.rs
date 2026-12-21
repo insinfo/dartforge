@@ -2073,8 +2073,9 @@ struct FieldInfo {
     /// Private `late` without an initializer through the `dart.lateField` helper
     /// (production profile): no visible storage, no `= null` in the constructor.
     helper: bool,
-    /// A trusted `late` field stored as a plain property ([`trusted_plain_late`]):
-    /// no `= null` in the constructor, the property appears on its first write.
+    /// A trusted `late` field stored as a plain property ([`plain_late`]):
+    /// no `= null` in the constructor, the property appears on its first
+    /// write. (A field of [`crate::late_once`] keeps its `= null`.)
     absent: bool,
     name: String,
     /// Storage symbol (`this[sym]`); `None` → direct property.
@@ -2182,8 +2183,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         // `defineExtensionAccessors` copies the *getter* to the `dartx` key, which
         // is where it is read from.
         // A trusted `late` field without an initializer is a plain field
-        // ([`trusted_plain_late`]).
-        let trusted = trusted_plain_late(ctx, c, vid) && !native_names.contains(&name);
+        // ([`plain_late`]).
+        let plain_late = plain_late(ctx, c, vid).filter(|_| !native_names.contains(&name));
+        let trusted = plain_late.is_some();
         let late = v.late && !trusted;
         let plain = !private
             && !is_enum
@@ -2216,7 +2218,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             name,
             virtual_,
             helper,
-            absent: trusted,
+            absent: plain_late == Some(true),
             storage,
             is_set,
             late,
@@ -4302,6 +4304,21 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
 /// Opt-in (`DARTFORGE_JSPROD_LATE_PLAIN=1`): it shrinks the synth1000 by
 /// 4.8% of gzip and speeds up the tree, but the rows of the diagnosis get
 /// 2% to 3% slower (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.12).
+/// A `late` field stored as a plain property, like a field that is not
+/// `late`: `Some(true)` for a trusted one ([`trusted_plain_late`]), which
+/// has no slot in the constructor; `Some(false)` for one that every
+/// constructor sets before the object can be seen ([`crate::late_once`]),
+/// which starts as `null` like any field.
+pub(crate) fn plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> Option<bool> {
+    if trusted_plain_late(ctx, c, vid) {
+        Some(true)
+    } else if ctx.production() && ctx.late_once().contains(&vid) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
     let v = ctx.program.variable(vid);
     if !ctx.production()
