@@ -7,8 +7,9 @@ biblioteca, **byte a byte igual** ao do `ngx build`. Para as bibliotecas no
 dialeto do AngularDart, gera também o `.template.dart`. É a segunda etapa do item
 NG11 de `docs/PENDENCIAS.md`.
 
-Oráculo: o `ngx build` do commit `ff6d761` do ngx_next (até a rodada 11, `ac3c952`). Tudo o que entrar no
-ngx_next depois disso fica de fora até o oráculo ser atualizado.
+Oráculo: o `ngx build` do commit `afa0013` do ngx_next (rodada 15; até a rodada 14, `ff6d761`; até a
+rodada 11, `ac3c952`). Tudo o que entrar no ngx_next depois disso fica de fora até o oráculo ser
+atualizado.
 
 ## 1. Regras
 
@@ -65,6 +66,8 @@ codegen: view, host, styles, i18n ────┤
 | `browserslist` | Port do browserslist 4.29.6: acha a configuração do projeto e diz a versão mais antiga de cada navegador |
 | `incremental` | Regenera só o que uma mudança afeta (seção 4) |
 | `cache`, `fingerprint` | O que um processo deixa em disco para o próximo, e quando um arquivo é o mesmo (seção 4) |
+| `global_styles` | As folhas globais de `web/` (`.scss`, `.sass`, `.less`) compiladas para o `.css` ao lado (seção 3, "Folhas globais") |
+| `template_maps` | Os mapas de template em `.dart_tool/ngx/template_maps`: marcas, impressão digital e formato `NGXM` (seção 3, "Mapas de template") |
 | `command` | A linha de comando e o processo residente (seção 5) |
 
 ### Por que o scanner foi portado
@@ -90,6 +93,7 @@ cargo run -p dartforge-ngx-generator --bin ngx_compare -- <pacote>...
 | `--summary` | só os totais e os motivos de recusa |
 | `--warnings` | lista também os avisos das bibliotecas geradas |
 | `--sass` | compila Sass, que por padrão é recusado (veja a cobertura) |
+| `--maps` | confere também o mapa de template de cada biblioteca (`.dart_tool/ngx/template_maps`) |
 | `-c NOME[,NOME]` | aplica as configurações do `ngx.json`, como o `ngx build -c` |
 | `--filter TEXTO` | só os fontes cujo caminho contém o texto |
 | `--time N` | mede a geração do pacote inteiro, melhor de N |
@@ -111,6 +115,22 @@ sondas sem configuração.
 
 Conferido contra o `ngx build --no-cache` do oráculo acima. Nenhuma biblioteca
 difere.
+
+Rodada 15 (`afa0013`), com `ngx_compare --sass --maps`, que confere também o mapa de
+template de cada biblioteca, byte a byte, e com cada corpus nos modos em que foi gerado
+(sem configuração, `-c production`, `-c development`): 36.976 bibliotecas iguais, com o
+mapa igual, 0 diferentes e 7.270 recusadas, todas por erro do oficial (as do Sass sem
+`--sass` deixam de existir com a opção). Por grupo:
+
+| Corpus (rodada 15, com mapas) | Iguais | Diferentes | Recusadas |
+| --- | ---: | ---: | ---: |
+| ngx_next (a raiz, com as fixtures de `test/`) | 220 | 0 | 0 |
+| `e2e/apps` (extras, forms, router, showcase) | 25 | 0 | 0 |
+| Sondas, nas 9 variantes (`errors`, `locations`, `web`, `crlf`, `crlf_option`, `prod`, `deve`, `eager`) | 850 | 0 | 14 |
+| `cases4`–`cases11*`, nos três modos | 28.612 | 0 | 7.244 |
+| Apps sintéticos (20, 100, 1.000; CSS, SCSS, Less), nos três modos | 6.912 | 0 | 0 |
+| Less e mapas de Sass (`less_*`, `sassmaps*`) | 165 | 0 | 12 |
+| Aplicações (`app_*`, `lib_*`) e outros | 192 | 0 | 0 |
 
 | Corpus | Iguais | Diferentes | Recusadas |
 | --- | ---: | ---: | ---: |
@@ -226,7 +246,7 @@ oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
 | `browserslist` | respeitada, como a configuração do browserslist do projeto (`.browserslistrc`, `browserslist`, `package.json` e as variáveis `BROWSERSLIST*`); sem nenhuma, os navegadores do Angular 22 |
 | `defaultChangeDetection` | respeitada: como no Angular 22, um componente do ngx_next sem `changeDetection` gera `onPush: true`; com `eager`, não gera; `ChangeDetectionStrategy.eager` explícito não gera, e os componentes do dialeto AngularDart nunca geram; outro valor é o erro do oficial |
 | `stylePreprocessorOptions` | `includePaths` respeitado (Less; uma folha Sass com eles é recusada); com `sass`, recusado |
-| `browser` e as opções da saída de aplicação | o código gerado as segue: sem `-c`, a configuração é `defaultConfiguration` (senão `production`, que agora tem `outputHashing: all`; `development` tem `extractLicenses: false`); os `url()` das folhas usam `deployUrl`, `outputPath.media` e o nome sem hash com `outputHashing` `none` ou `bundles`; as opções são validadas como no `normalizeApplicationOptions` (mesmos erros, antes de gerar). O que vem depois do código gerado (dart2js e `dist/`) é do CLI do ngx_next: o comando gera os `.ngx.dart` e diz `unsupported:` com a razão. `--codegen-only` faz como o oficial (sem a configuração padrão) |
+| `browser` e as opções da saída de aplicação | o código gerado as segue: sem `-c`, a configuração é `defaultConfiguration` (senão `production`, que agora tem `outputHashing: all`; `development` tem `extractLicenses: false`); os `url()` das folhas usam `deployUrl`, `outputPath.media` e o nome sem hash com `outputHashing` `none` ou `bundles`; as opções são validadas como no `normalizeApplicationOptions` (mesmos erros, antes de gerar; desde `afa0013`, `serviceWorker`, `localize`, `security.autoCsp` e `"compiler": "dart2wasm"` são aceitos, com os erros de valor do oficial). O que vem depois do código gerado (dart2js e `dist/`) é do CLI do ngx_next: o comando gera os `.ngx.dart` e diz `unsupported:` com a razão. `--codegen-only` faz como o oficial (sem a configuração padrão) |
 
 Uma opção recusada aqui impede a geração do pacote inteiro, com a mensagem
 `ngx.json: ...`.
@@ -514,6 +534,35 @@ pico de memória do processo (`/usr/bin/time -l`), `synth_20_scss_deve`:
 As 23 saídas iguais nos três cenários em lote. O caminho padrão (sem `--sass`) não
 mudou nesta rodada.
 
+### Rodada 15: folhas globais e mapas de template
+
+Contra o `ngx build`/`ngx watch` de `afa0013` (que também escreve os mapas), mediana de 7,
+pico de memória do processo (`/usr/bin/time -l`), com a trava do `heavy.sh`. As saídas
+(bibliotecas, mapas e folhas globais) foram comparadas depois de cada cenário: iguais.
+
+| Cenário (nativo / oficial) | Tempo | Pico de memória |
+| --- | --- | --- |
+| synth_20 a frio | 19,7 / 62,2 ms | 21,9 / 65,9 MB |
+| synth_100 a frio | 40,5 / 142,3 ms | 36,5 / 74,1 MB |
+| synth_1000 a frio | 245,7 / 1.033,2 ms | 137,3 / 167,9 MB |
+| synth_20 sem mudanças | 4,8 / 15,6 ms | 3,1 / 26,8 MB |
+| synth_100 sem mudanças | 5,5 / 17,8 ms | 3,2 / 28,8 MB |
+| synth_1000 sem mudanças | 7,6 / 37,8 ms | 4,1 / 36,9 MB |
+| synth_1000 um template, processo novo | 19,1 / 62,0 ms | 18,3 / 50,2 MB |
+| synth_20 residente, início | 17,9 / 21,5 ms | 6,2 / 26,8 MB |
+| synth_1000 residente, início | 20,9 / 48,3 ms | 13,0 / 37,6 MB |
+| synth_100 residente, template editado (resposta) | 4,2 / 74,6 ms | 13,6 / 65,9 MB |
+| synth_1000 residente, template editado (resposta) | 5,6 / 91,1 ms | 20,9 / 84,7 MB |
+| gs_basic (folhas globais, `--sass`) a frio | 9,7 / 32,9 ms | 9,3 / 31,4 MB |
+| gs_basic sem mudanças | 6,7 / 14,4 ms | 3,1 / 26,4 MB |
+| gs_basic residente, início | 22,1 / 23,4 ms | 6,1 / 26,6 MB |
+| gs_basic `-c development` a frio | 10,1 / 20,4 ms | 9,4 / 31,4 MB |
+
+Nenhum cenário perde. Os mapas custam no frio: o synth_1000 passou de 196 ms e 110 MB
+(rodada 12) para 246 ms e 137 MB, por causa das marcas, da remoção delas e dos 1.003
+arquivos a mais. O início do residente do gs_basic é o caso mais apertado (a mediana do
+nativo tem saltos; o mínimo é 9,4 contra 19,4 ms).
+
 ## 4. Regeneração incremental
 
 `dartforge_ngx_generator::incremental` é a API para quem vigia os arquivos. O
@@ -586,7 +635,7 @@ mesmo código (`dartforge_ngx_generator::command::run`).
 
 ```
 cargo run -p dartforge-ngx-generator --bin dartforge-ngx -- [<pacote>]
-    [--protocol] [--partial] [--sass] [--no-cache] [--threads N] [-c NOME[,NOME]]
+    [--protocol] [--partial] [--sass] [--no-cache] [--no-global-styles] [--threads N] [-c NOME[,NOME]]
 ```
 
 | Opção | Efeito |
@@ -596,6 +645,7 @@ cargo run -p dartforge-ngx-generator --bin dartforge-ngx -- [<pacote>]
 | `--protocol` | fica residente e atende pedidos pela stdin e pela stdout |
 | `--sass` | compila Sass (seção 3) |
 | `--no-cache` | gera tudo e não deixa cache (seção 4) |
+| `--no-global-styles` | não compila as folhas globais de `web/`, como o `globalStyles: false` do `BuildOptions` do ngx_next; é o que o `ngx serve` deve passar, porque ele compila e serve essas folhas sozinho |
 | `--threads N` | threads que compilam |
 | `-c NOME[,NOME]` | aplica as configurações do `ngx.json` na ordem, como o `ngx build -c` (pode repetir) |
 
@@ -610,7 +660,10 @@ do gerador:
 * O diretório de saída é o próprio pacote: `input` e `output` do `hello` são a
   raiz, e `changed` e `removed` da resposta são relativos a ela. `entry` é `null`.
 * `changed` traz só o que foi gravado. Um arquivo que já tinha o conteúdo certo não
-  aparece, nem na primeira geração.
+  aparece, nem na primeira geração. Os mapas de template não aparecem em `changed` nem em
+  `removed`: só as ferramentas do ngx os leem, e o oficial também não os conta.
+* As folhas globais (`web/x.css` e `web/x.css.map`) aparecem como qualquer arquivo gerado. Uma
+  folha global recusada vem em `refused` pelo caminho dela (`web/x.scss`).
 * Um pedido sem `changed` nem `removed` gera tudo de novo e também refaz os
   arquivos gerados que alguém editou ou apagou. Com uma das listas, só o que ela
   afeta, e mudanças nos próprios arquivos gerados são ignoradas.
@@ -642,27 +695,86 @@ Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
 
 ### O que o `ngx build` faz e o comando não
 
-* As folhas globais (`web/**/*.scss`, `.sass` e `.less` para `.css`).
-* Os mapas de template em `.dart_tool/ngx/template_maps`, com que o `ngx check`, o
-  `ngx serve` e o editor levam um erro do código gerado até o template. Não há mapa
-  parcial: um mapa com menos trechos que o oficial apontaria o erro para o lugar
-  errado, então o crate não escreve nenhum, e um mapa velho do `ngx build` fica sem
-  efeito porque a impressão digital dele não bate com o `.ngx.dart` novo. O que falta,
-  medido contra `ff6d761`:
-  * a impressão digital (`ngx/fingerprint.dart`: não é o xxHash do cache, são duas
-    trilhas de 64 bits com as constantes do xxHash e a saída em 32 dígitos hex) e o
-    formato `NGXM` versão 2 (LEB128, zigue-zague, caminhos relativos à raiz);
-  * o intervalo de cada nó da expressão como o parser do ngx_next o calcula (98
-    construções de intervalo em `expression_parser/parser.dart`): o `Ast` do crate
-    só guarda o lugar de `Name` e de `Binary`;
-  * as marcas `\x01id\x02`…`\x03id\x04` nos mesmos pontos que o oficial (43 chamadas
-    de `_v` e 4 de `_name` no tradutor, entradas, saídas e eventos em
-    `view_generator.dart`, ligações de host, e o nome da classe em volta do código do
-    template), retiradas na emissão, com a mesma regra de duplicatas;
-  * escrever o mapa só quando os bytes mudam, apagá-lo com o `.ngx.dart` e refazer a
-    biblioteca cujo mapa sumiu (`hasTemplateMap`).
 * A leitura de traduções.
-* Os avisos das folhas Sass, que só importam com `--sass`.
+* Os avisos das folhas Sass (os do logger do Dart Sass, como as depreciações), que só
+  importam com `--sass`. Vale também para as folhas globais.
+* Um mapa de template editado à mão: o oficial só confere se o mapa existe; o crate
+  confere o conteúdo e o reescreve.
+
+As folhas globais e os mapas de template, que estavam nesta lista até a rodada 14,
+estão descritos nas seções "Folhas globais" e "Mapas de template" abaixo.
+
+### Folhas globais
+
+Como o `ngx build` (`lib/src/cli/global_styles.dart`): todo `.scss`, `.sass` e `.less`
+de `web/` (recursivo, sem seguir links, também em diretórios ocultos e pacotes
+aninhados) cujo nome não começa com `_` vira o `.css` ao lado, com a linha
+`/* GENERATED CODE - DO NOT MODIFY BY HAND. Compiled by ngx from x.scss. */`. Os
+`url()` ficam relativos à própria folha, não ao documento; o pacote de estilos globais
+do CLI decide os comentários legais (`inline`, ou nenhum com
+`optimization.styles.removeSpecialComments`); com `sourceMap`, o mapa vai para
+`x.css.map` (as linhas começam uma abaixo, depois da do cabeçalho) e o CSS o cita no fim,
+a não ser com `sourceMap.hidden`. Um `.css` gerado cuja folha sumiu é apagado, e o
+`.css.map` de um `.css` gerado que a geração não escreveu também. Os arquivos citados vão
+para `web/media` com os dos componentes.
+
+No crate, cada folha global é uma fonte como as bibliotecas (`global_styles`): o `.css`
+é o arquivo principal e o mapa, o companheiro. Valem o cache, a regeneração incremental
+(um `_parcial.scss` editado refaz quem o importa), o residente e `--partial`. São
+recusadas, com o caminho da folha em `refused`: a segunda de um par que dá o mesmo
+`.css` (`x.scss` e `x.sass`, erro do oficial), a folha cujo `.css` existe e não foi
+gerado (erro do oficial), a com erro de Sass ou Less, Sass sem `--sass`, e a folha cujo
+nome é só a extensão (`web/.scss`, que o oficial trata como CSS).
+
+`--no-global-styles` (`Options::global_styles`) desliga tudo isso, como
+`globalStyles: false`: é o que o `ngx serve --compiler dartforge` deve passar, porque
+ele compila e serve as folhas globais sozinho. A opção entra na chave do cache.
+
+Conferência, contra `afa0013`, nos modos sem configuração, `production`,
+`development`, `sourceMap.hidden` e `removeSpecialComments` (com e sem minificação):
+8 pacotes (Sass com `@use`, sintaxe indentada, Less com `@import`, subdiretórios,
+diretório oculto, pacote aninhado, Unicode, folha vazia, `url()` de `web/`, de outro
+diretório, de `package:`, externo e sem arquivo, `@import` de CSS, `.css` e `.css.map`
+velhos, conflito, `.css` escrito à mão, erro de Less e de Sass), 48 árvores comparadas
+inteiras depois do `--partial`: todas iguais. Uma sequência de 12 edições com cache
+(parcial editado, folha apagada e criada, `sourceMap` ligado e desligado, `.css` escrito
+à mão e retirado, diretório novo, conflito criado e desfeito) também deixa as duas
+árvores iguais a cada passo. Os avisos do processador de CSS e da resolução de URLs
+saem com o texto e o lugar do oficial; os do Dart Sass não (seção anterior).
+
+### Mapas de template
+
+Como o `ngx build`: cada `.ngx.dart` gerado tem o seu mapa em
+`.dart_tool/ngx/template_maps/<caminho do .ngx.dart>.map`, no formato `NGXM` versão 2
+(LEB128, zigue-zague, deltas, caminhos relativos à raiz), com a impressão digital de 128
+bits do código (`ngx/fingerprint.dart`: duas trilhas no estilo do xxHash64, não o hash do
+cache). É com ele que o `ngx serve`, o `ngx check` e o editor levam um erro do código
+gerado até o template.
+
+* O parser de expressões guarda o intervalo de cada nó (`Expr`: nó, intervalo e, na raiz
+  de uma ligação, o texto inteiro de onde veio, como o `ASTWithSource`), com as mesmas
+  regras do oficial: início no token seguinte, fim no último token lido, a troca quando
+  o início passa do fim, a expressão vazia que cobre a entrada, os nomes (`nameSpan`) e
+  o desvio da expressão regular.
+* As marcas `\x01id\x02`…`\x03id\x04` ficam nos mesmos pontos que no oficial: cada
+  nó traduzido (`_v`), o nome de cada membro (`_name`), a raiz de uma ligação com o texto
+  inteiro, a atribuição de cada input (estático, por ligação e com transformação), o
+  corpo de cada listener, as ligações de host (no arquivo Dart, pelo literal quando ele
+  tem o texto da expressão) e o nome da classe em volta do código do template. Na
+  emissão elas saem do código (`template_maps::strip`), com a regra do oficial para os
+  trechos repetidos.
+* O fim de um intervalo num template embutido segue `toFileEnd`: dentro de literais
+  adjacentes, o fim do literal anterior.
+* O mapa entra no cache como os outros arquivos gerados: só é escrito quando os bytes
+  mudam, é apagado com o `.ngx.dart`, e uma biblioteca cujo mapa sumiu é gerada de novo.
+  Uma biblioteca recusada não tem o mapa tocado: é o oficial que o escreve. Os mapas não
+  aparecem nas contagens nem em `changed`/`removed` do protocolo.
+
+Conferido contra `afa0013` em todos os corpora (placar acima, `--maps`) e, para a
+escrita no disco, em 7 pacotes gerados pelo comando a partir do zero e comparados inteiros
+com o oficial, mapas incluídos. `tests/command.rs` cobre a escrita, a regeneração do mapa
+apagado, a remoção e o protocolo; os testes de `template_maps` conferem a impressão digital
+e a codificação com valores impressos pelo próprio Dart.
 
 ## 6. Armadilhas
 
@@ -720,6 +832,4 @@ novo. Ao atualizar o oráculo, refaça as duas coisas antes de usar o gerador.
 3. Sass: fechar a lista da seção 3 até o sass-spec ficar sem diferença e só então
    ligar por padrão. É o único motivo de recusa que resta no corpus.
 4. Refazer a conferência a cada mudança do gerador no ngx_next (seção 7).
-5. Os mapas de template (seção 5), de que o `ngx serve` precisa para apontar o erro
-   no template.
-6. `@content`, traduções aplicadas e as folhas globais (`web/*.scss`).
+5. `@content` e traduções aplicadas.
