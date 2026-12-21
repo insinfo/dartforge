@@ -17,7 +17,7 @@ use super::ml::{
 };
 use super::schema::{SecurityContext, mapped_property, possible_security_contexts};
 use crate::expr::{
-    Ast, Position, TemplateBinding, parse_action, parse_binding, parse_interpolation,
+    Ast, Expr, Position, TemplateBinding, parse_action, parse_binding, parse_interpolation,
     parse_simple_binding, parse_template_bindings,
 };
 use crate::names::trim;
@@ -48,15 +48,16 @@ struct Property {
     name: String,
     value: PropertyValue,
     offset: Position,
+    end: Position,
     key: Position,
 }
 
 enum PropertyValue {
     Literal,
-    Default(Ast),
-    TwoWay(Ast),
-    LegacyAnimation(Ast),
-    Animation(Ast),
+    Default(Expr),
+    TwoWay(Expr),
+    LegacyAnimation(Expr),
+    Animation(Expr),
 }
 
 /// Where a property binding goes.
@@ -122,7 +123,7 @@ pub(crate) fn host_property(
     name: &str,
     expression: &str,
     named: bool,
-) -> Result<(Target, Ast), String> {
+) -> Result<(Target, Expr), String> {
     if name.is_empty() {
         return Err("Property name is missing in binding".to_string());
     }
@@ -173,7 +174,7 @@ pub(crate) fn parse_event(
         return Err("Event name is missing in binding".to_string());
     }
     let ast = parse_action(handler, at, named)?;
-    if matches!(ast, Ast::Empty) {
+    if matches!(ast.ast, Ast::Empty) {
         return Err("Empty expressions are not allowed".to_string());
     }
     let is_assignable = is_assignable(&ast);
@@ -224,7 +225,11 @@ fn is_assignable(ast: &Ast) -> bool {
     match ast {
         Ast::NonNull(a) => is_assignable(a),
         Ast::Call(r, args)
-            if args.iter().filter(|a| !matches!(a, Ast::Named(..))).count() == 1
+            if args
+                .iter()
+                .filter(|a| !matches!(a.ast, Ast::Named(..)))
+                .count()
+                == 1
                 && r.implicit_name() == Some("$any") =>
         {
             is_assignable(&args[0])
@@ -315,7 +320,7 @@ impl Source<'_> {
         start: usize,
         source: &TextSource,
         collapsed: bool,
-    ) -> Result<Option<Ast>, String> {
+    ) -> Result<Option<Expr>, String> {
         if !value.contains("{{") {
             return Ok(None);
         }
@@ -454,7 +459,7 @@ impl<'a> Transformer<'a> {
                 } => {
                     let value = parse_binding(value, *value_offset, self.source.named)
                         .map_err(|m| TemplateError::new(*offset, m))?;
-                    if matches!(value, Ast::Empty) {
+                    if matches!(value.ast, Ast::Empty) {
                         return Err(TemplateError::new(
                             *offset,
                             "@let declaration value cannot be empty",
@@ -501,8 +506,11 @@ impl<'a> Transformer<'a> {
         let (mut variables, mut placeholders) = (Vec::new(), Vec::new());
         for (name, text, offset) in &message.placeholders {
             if name.starts_with("VAR_") {
-                let ast = parse_binding(text, *offset, self.source.named)
+                let mut ast = parse_binding(text, *offset, self.source.named)
                     .map_err(|m| TemplateError::new(*offset, m))?;
+                // The expression of the interpolation that the official compiler
+                // makes of it is what maps.
+                ast.source = None;
                 variables.push((trim(name).to_string(), ast));
             } else {
                 let text = replace_ngsp(text);
@@ -845,7 +853,7 @@ impl<'a> Transformer<'a> {
                         "Cannot use pipes in track expressions",
                     ));
                 }
-                track = Some(ast).filter(|a| !matches!(a, Ast::Empty));
+                track = Some(ast).filter(|a| !matches!(a.ast, Ast::Empty));
             } else {
                 let message = format!("Unrecognized @for loop parameter \"{}\"", p.expression);
                 return Err(TemplateError::new(p.offset, message));
@@ -1167,12 +1175,18 @@ impl<'a> Transformer<'a> {
                             value: value.unwrap_or_else(|| "$implicit".to_string()),
                         });
                     }
-                    TemplateBinding::Expression { key, value, at } => {
+                    TemplateBinding::Expression {
+                        key,
+                        value,
+                        at,
+                        end,
+                    } => {
                         let at = at.unwrap_or_else(|| (a.offset + 1).into());
                         properties.push(Property {
                             name: key,
                             value: value.map_or(PropertyValue::Literal, PropertyValue::Default),
                             offset: at,
+                            end,
                             key: at,
                         });
                     }
@@ -1189,6 +1203,7 @@ fn text_attribute(a: &Attribute) -> TextAttribute {
         name: a.name.clone(),
         value: a.value.clone(),
         offset: a.offset.into(),
+        end: a.end.into(),
         i18n: a.i18n.clone(),
     }
 }
@@ -1283,6 +1298,7 @@ impl Attributes<'_> {
             name: a.name.clone(),
             value: PropertyValue::Default(ast),
             offset: a.offset.into(),
+            end: a.end.into(),
             key: a.offset.into(),
         });
         Ok(true)
@@ -1304,6 +1320,7 @@ impl Attributes<'_> {
             name: name.to_string(),
             value,
             offset: a.offset.into(),
+            end: a.end.into(),
             key: a.offset.into(),
         });
         Ok(())
@@ -1336,6 +1353,7 @@ impl Attributes<'_> {
             name: name.to_string(),
             value,
             offset: a.offset.into(),
+            end: a.end.into(),
             key: (a.offset + prefix).into(),
         });
         Ok(())
@@ -1371,7 +1389,7 @@ fn bindings(
     };
     let (mut bound, mut fixed) = (Vec::new(), Vec::new());
     for p in properties {
-        let (offset, key) = (p.offset, p.key);
+        let (offset, end, key) = (p.offset, p.end, p.key);
         let i18n = message(&p.name);
         let (value, two_way) = match p.value {
             PropertyValue::Literal => {
@@ -1379,6 +1397,7 @@ fn bindings(
                     name: p.name,
                     value: String::new(),
                     offset,
+                    end,
                     i18n,
                 });
                 continue;
@@ -1393,6 +1412,7 @@ fn bindings(
                     value,
                     unit: None,
                     offset,
+                    end,
                     key,
                     i18n,
                 });
@@ -1434,6 +1454,7 @@ fn bindings(
             value,
             unit: t.unit,
             offset,
+            end,
             key,
             i18n,
         });
@@ -1441,7 +1462,7 @@ fn bindings(
     Ok((bound, fixed))
 }
 
-fn parameter(p: &Parameter, text: &str) -> Parsed<Ast> {
+fn parameter(p: &Parameter, text: &str) -> Parsed<Expr> {
     // The dialect with named arguments has no blocks.
     let at = p.offset + p.expression.rfind(text).unwrap_or(0);
     parse_binding(text, at, false).map_err(|m| TemplateError::new(p.offset, m))

@@ -102,6 +102,9 @@ fn serve_of(options: &Map<String, Value>) -> Result<Option<&Map<String, Value>>,
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StyleOptions {
     pub minify: bool,
+    /// `optimization.styles.removeSpecialComments`: the legal comments of the
+    /// global style sheets are dropped.
+    pub remove_special_comments: bool,
     pub source_map: bool,
     pub source_map_hidden: bool,
     pub source_map_vendor: bool,
@@ -120,9 +123,10 @@ impl StyleOptions {
     }
 
     pub fn read(options: &Map<String, Value>) -> Result<Self, String> {
-        let minify = optimization(options.get("optimization"))?;
+        let (minify, remove_special_comments) = optimization(options.get("optimization"))?;
         let mut styles = source_map(options.get("sourceMap"))?;
         styles.minify = minify;
+        styles.remove_special_comments = remove_special_comments;
         Ok(styles)
     }
 }
@@ -145,11 +149,12 @@ fn keys(map: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), St
     }
 }
 
-/// Whether the styles are minified.
-fn optimization(value: Option<&Value>) -> Result<bool, String> {
+/// Whether the styles are minified, and whether the legal comments of the global
+/// ones are dropped.
+fn optimization(value: Option<&Value>) -> Result<(bool, bool), String> {
     let map = match value {
-        None | Some(Value::Null) => return Ok(false),
-        Some(Value::Bool(b)) => return Ok(*b),
+        None | Some(Value::Null) => return Ok((false, false)),
+        Some(Value::Bool(b)) => return Ok((*b, *b)),
         Some(Value::Object(map)) => map,
         Some(_) => {
             return Err("ngx.json: \"optimization\" must be a boolean or an object.".to_string());
@@ -157,8 +162,8 @@ fn optimization(value: Option<&Value>) -> Result<bool, String> {
     };
     keys(map, &["scripts", "styles", "fonts"], "optimization")?;
     match map.get("styles") {
-        None | Some(Value::Null) => Ok(false),
-        Some(Value::Bool(b)) => Ok(*b),
+        None | Some(Value::Null) => Ok((false, false)),
+        Some(Value::Bool(b)) => Ok((*b, *b)),
         Some(Value::Object(styles)) => {
             keys(
                 styles,
@@ -166,7 +171,7 @@ fn optimization(value: Option<&Value>) -> Result<bool, String> {
                 "optimization.styles",
             )?;
             let minify = boolean(styles.get("minify"), "optimization.styles.minify")?;
-            boolean(
+            let remove = boolean(
                 styles.get("removeSpecialComments"),
                 "optimization.styles.removeSpecialComments",
             )?;
@@ -174,7 +179,7 @@ fn optimization(value: Option<&Value>) -> Result<bool, String> {
                 styles.get("inlineCritical"),
                 "optimization.styles.inlineCritical",
             )?;
-            Ok(minify)
+            Ok((minify, remove))
         }
         Some(_) => {
             Err("ngx.json: \"optimization.styles\" must be a boolean or an object.".to_string())
@@ -210,6 +215,7 @@ fn source_map(value: Option<&Value>) -> Result<StyleOptions, String> {
     let content = map.get("sourcesContent");
     Ok(StyleOptions {
         minify: false,
+        remove_special_comments: false,
         source_map: boolean(map.get("styles"), "sourceMap.styles")?,
         source_map_hidden: boolean(map.get("hidden"), "sourceMap.hidden")?,
         source_map_vendor: boolean(map.get("vendor"), "sourceMap.vendor")?,

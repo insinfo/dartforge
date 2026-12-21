@@ -405,3 +405,110 @@ fn the_warnings_go_only_to_a_client_that_asks_for_them() {
     assert_eq!(a["warnings"], json!([]));
     r.end();
 }
+
+#[test]
+fn global_style_sheets_are_written_unless_turned_off() {
+    let (_dir, root) = app();
+    let web = root.join("web");
+    fs::create_dir_all(&web).unwrap();
+    fs::write(
+        web.join("styles.less"),
+        "@import \"_mix.less\";\n.a { .m(); }\n",
+    )
+    .unwrap();
+    fs::write(web.join("_mix.less"), ".m() { color: red; }\n").unwrap();
+    let marker =
+        "/* GENERATED CODE - DO NOT MODIFY BY HAND. Compiled by ngx from styles.less. */\n";
+    let none = json!([]);
+
+    let mut r = Resident::start(&root, &[]);
+    let (success, changed, ..) = r.compile(json!({"t": "compile", "id": 1, "changed": []}));
+    assert!(success);
+    assert_eq!(
+        changed,
+        json!(["lib/app.ngx.dart", "lib/other.ngx.dart", "web/styles.css"])
+    );
+    let css = fs::read_to_string(web.join("styles.css")).unwrap();
+    assert_eq!(css, format!("{marker}.a {{\n  color: red;\n}}\n"));
+
+    fs::write(web.join("_mix.less"), ".m() { color: blue; }\n").unwrap();
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 2, "changed": ["web/_mix.less"]})),
+        (true, json!(["web/styles.css"]), none.clone(), none.clone())
+    );
+    assert!(
+        fs::read_to_string(web.join("styles.css"))
+            .unwrap()
+            .contains("blue")
+    );
+
+    fs::remove_file(web.join("styles.less")).unwrap();
+    assert_eq!(
+        r.compile(json!({"t": "compile", "id": 3, "removed": ["web/styles.less"]})),
+        (true, none.clone(), json!(["web/styles.css"]), none.clone())
+    );
+    assert!(!web.join("styles.css").exists());
+    r.end();
+
+    // As `ngx serve` runs it: the style sheets are its own.
+    fs::write(web.join("styles.less"), ".b { c: d; }\n").unwrap();
+    let mut r = Resident::start(&root, &["--no-global-styles"]);
+    let (success, changed, ..) = r.compile(json!({"t": "compile", "id": 1}));
+    assert!(success);
+    assert_eq!(changed, none);
+    assert!(!web.join("styles.css").exists());
+    r.end();
+    let done = once(&root, &["--no-global-styles"]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(!web.join("styles.css").exists());
+    let done = once(&root, &[]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(web.join("styles.css").exists());
+}
+
+#[test]
+fn template_maps_follow_their_libraries() {
+    let (_dir, root) = app();
+    let lib = root.join("lib");
+    let maps = root
+        .join(".dart_tool")
+        .join("ngx")
+        .join("template_maps")
+        .join("lib");
+    let (app_map, other_map) = (
+        maps.join("app.ngx.dart.map"),
+        maps.join("other.ngx.dart.map"),
+    );
+    let done = once(&root, &[]);
+    assert!(done.status.success(), "{done:?}");
+    let text = String::from_utf8(done.stdout).unwrap();
+    // They are not counted with the generated libraries.
+    assert!(text.starts_with("ngx: 2 written,"), "{text}");
+    let bytes = fs::read(&app_map).unwrap();
+    assert!(bytes.starts_with(b"NGXM\x02"), "{bytes:?}");
+    assert!(other_map.exists());
+
+    // A map that is gone is written again, as `ngx build` does.
+    fs::remove_file(&app_map).unwrap();
+    let done = once(&root, &[]);
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(fs::read(&app_map).unwrap(), bytes);
+
+    // It changes with its library, and goes with it.
+    fs::write(lib.join("app.html"), "<b>{{ n }}</b>").unwrap();
+    assert!(once(&root, &[]).status.success());
+    assert_ne!(fs::read(&app_map).unwrap(), bytes);
+    fs::remove_file(lib.join("other.dart")).unwrap();
+    assert!(once(&root, &[]).status.success());
+    assert!(!other_map.exists() && app_map.exists());
+
+    // The protocol does not list them.
+    let mut r = Resident::start(&root, &[]);
+    assert!(r.compile(json!({"t": "compile", "id": 1})).0);
+    fs::write(lib.join("app.html"), "<i>{{ n }}</i>").unwrap();
+    let (success, changed, ..) =
+        r.compile(json!({"t": "compile", "id": 2, "changed": ["lib/app.html"]}));
+    assert!(success);
+    assert_eq!(changed, json!(["lib/app.ngx.dart"]));
+    r.end();
+}

@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap;
 
 use super::view::{Component, Parent, ViewId};
 use super::writer::dart_string;
-use crate::expr::Ast;
+use crate::expr::{Ast, Expr};
 use crate::selector::split_ns_name;
 use crate::template::ast::{BoundAttribute, Content, Icu, Node, TextAttribute};
 use crate::template::i18n::{self, Message, Meta, public_name};
@@ -112,8 +112,8 @@ fn target_of(parent: &Parent) -> String {
     }
 }
 
-fn parts(ast: &Ast) -> (Vec<&str>, Vec<&Ast>) {
-    match ast {
+fn parts(ast: &Expr) -> (Vec<&str>, Vec<&Expr>) {
+    match &ast.ast {
         Ast::Interpolation {
             strings,
             expressions,
@@ -121,7 +121,7 @@ fn parts(ast: &Ast) -> (Vec<&str>, Vec<&Ast>) {
             strings.iter().map(|s| &**s).collect(),
             expressions.iter().collect(),
         ),
-        ast => (vec!["", ""], vec![ast]),
+        _ => (vec!["", ""], vec![ast]),
     }
 }
 
@@ -596,7 +596,13 @@ impl<'a> Component<'a> {
     }
 
     /// Updates an expression of the message.
-    fn message_expression(&mut self, v: ViewId, block: usize, ast: &Ast, injector: &str) -> String {
+    fn message_expression(
+        &mut self,
+        v: ViewId,
+        block: usize,
+        ast: &Expr,
+        injector: &str,
+    ) -> String {
         let b = &mut self.messages.blocks[block];
         let (index, field) = (b.expressions, b.field.clone());
         b.expressions += 1;
@@ -609,7 +615,7 @@ impl<'a> Component<'a> {
     pub(super) fn message_text(
         &mut self,
         v: ViewId,
-        ast: &Ast,
+        ast: &Expr,
         names: &[String],
         block: usize,
         injector: &str,
@@ -665,7 +671,7 @@ impl<'a> Component<'a> {
         }
     }
 
-    fn icu_value(&mut self, v: ViewId, block: usize, ast: &Ast, injector: &str) -> String {
+    fn icu_value(&mut self, v: ViewId, block: usize, ast: &Expr, injector: &str) -> String {
         let (strings, expressions) = parts(ast);
         let mut out = strings.first().copied().unwrap_or("").to_string();
         for (i, e) in expressions.into_iter().enumerate() {
@@ -692,7 +698,8 @@ impl<'a> Component<'a> {
         b: &BoundAttribute,
         injector: &str,
     ) -> String {
-        let (Some(message), Ast::Interpolation { expressions, .. }) = (&b.i18n, &b.value) else {
+        let (Some(message), Ast::Interpolation { expressions, .. }) = (&b.i18n, &b.value.ast)
+        else {
             return self.value(v, &b.value, injector);
         };
         let entry = self.new_message(message, Kind::Object);

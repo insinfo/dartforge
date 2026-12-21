@@ -24,12 +24,41 @@ fn changed(update: &Update) -> Vec<String> {
     update
         .changes
         .iter()
+        // The template maps change with their library.
+        .filter(|c| generated_of(&c.path) == c.path)
         .map(|c| c.path.file_name().unwrap().to_str().unwrap().to_string())
         .collect()
 }
 
-fn outputs(g: &Generator) -> BTreeMap<PathBuf, String> {
-    g.outputs().map(|(p, t)| (p, t.to_string())).collect()
+fn outputs(g: &Generator) -> BTreeMap<PathBuf, Vec<u8>> {
+    g.outputs().map(|(p, t)| (p, t.to_vec())).collect()
+}
+
+/// The generated library of a template map, or the path itself.
+fn generated_of(path: &Path) -> PathBuf {
+    let directory = path.ancestors().find(|a| {
+        let names: Vec<_> = a
+            .components()
+            .rev()
+            .take(3)
+            .map(|c| c.as_os_str())
+            .collect();
+        names == ["template_maps", "ngx", ".dart_tool"]
+    });
+    let Some(directory) = directory else {
+        return path.to_path_buf();
+    };
+    let root = directory
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let relative = path.strip_prefix(directory).unwrap();
+    let generated = root.join(relative);
+    let name = generated.file_name().unwrap().to_str().unwrap();
+    generated.with_file_name(name.strip_suffix(".map").unwrap())
 }
 
 fn refusals(update: &Update) -> Vec<(PathBuf, Vec<String>)> {
@@ -91,7 +120,12 @@ fn the_first_build_equals_the_official_output() {
     let done = update.write().unwrap();
     assert_eq!(done.written, Vec::<PathBuf>::new());
     assert_eq!(done.deleted, Vec::<PathBuf>::new());
-    assert_eq!(done.unchanged.len(), update.changes.len());
+    // The template maps are written, but not listed.
+    let libraries = update
+        .changes
+        .iter()
+        .filter(|c| generated_of(&c.path) == c.path);
+    assert_eq!(done.unchanged.len(), libraries.count());
     assert_eq!(update.refused.len(), 2, "{:?}", update.refused);
 }
 
@@ -159,8 +193,9 @@ fn files_come_and_go() {
     fs::remove_file(lib.join("leaf.dart")).unwrap();
     let gone = g.update(&[lib.join("leaf.dart")]).unwrap();
     assert_eq!(gone.refused.len(), 1);
-    assert_eq!(gone.changes.len(), 1);
-    assert_eq!(gone.changes[0].text, None);
+    // The library and its template map.
+    assert_eq!(gone.changes.len(), 2);
+    assert!(gone.changes.iter().all(|c| c.text.is_none()));
     let done = gone.write().unwrap();
     assert_eq!(names(&done.deleted), ["leaf.ngx.dart"]);
     assert!(!lib.join("leaf.ngx.dart").exists());
@@ -375,6 +410,7 @@ fn any_sequence_of_changes_ends_as_a_full_build() {
         assert_eq!(refusals(&update), refusals(&full), "{place}");
         // The changes lead from the last state to this one.
         let refused = |p: &Path| {
+            let p = &generated_of(p);
             let source =
                 |extension| Some(p.to_str()?.strip_suffix(extension)?.to_string() + ".dart");
             let source = source(".ngx.dart")
@@ -389,7 +425,7 @@ fn any_sequence_of_changes_ends_as_a_full_build() {
         applied.retain(|p, _| !refused(p));
         for change in &update.changes {
             match &change.text {
-                Some(text) => applied.insert(change.path.clone(), text.to_string()),
+                Some(text) => applied.insert(change.path.clone(), text.to_vec()),
                 None => applied.remove(&change.path),
             };
         }
@@ -418,11 +454,11 @@ fn a_less_sheet_is_compiled_again_when_what_it_imports_changes() {
     let (mut g, first) = open(&root);
     assert!(first.refused.is_empty(), "{:?}", refusals(&first));
     let text = |g: &Generator| {
-        outputs(g)
+        let found = outputs(g)
             .into_iter()
             .find(|(p, _)| p.ends_with("leaf.ngx.dart"))
-            .unwrap()
-            .1
+            .unwrap();
+        String::from_utf8(found.1).unwrap()
     };
     assert!(text(&g).contains("color: red;"));
 

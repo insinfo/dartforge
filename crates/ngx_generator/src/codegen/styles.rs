@@ -16,7 +16,7 @@ use crate::emit::Compiler;
 use crate::expr::units;
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::names::trim;
-use crate::program::location_in;
+use crate::program::{Library, location_in};
 use crate::template::Template;
 
 /// The start of a CSS file written by the official compiler from a Sass file.
@@ -96,6 +96,26 @@ fn compiled_from(file: &str, css: &str, offset: usize) -> String {
     format!(" (in the CSS compiled from {name}, line {line}, column {column})")
 }
 
+/// The file, the line and the column (0-based, in UTF-16 units) that the map of
+/// the compiler gives for `offset` of the CSS of `file` (`_lineColumn` and
+/// `InputSourceMap.find` of the official compiler).
+fn mapped(file: &css::File, offset: usize) -> Option<(String, usize, usize)> {
+    let map = file.input_map.as_ref()?;
+    let css = &file.css;
+    let starts = css::line_starts(css);
+    let line = starts.partition_point(|s| *s <= offset).saturating_sub(1);
+    let start = starts[line];
+    let column = css
+        .get(start..offset.min(css.len()))?
+        .encode_utf16()
+        .count();
+    let m = map.find(i64::try_from(line).ok()?, i64::try_from(column).ok()?)?;
+    let source = map.sources.get(usize::try_from(m.source_index).ok()?)?;
+    let line = usize::try_from(m.original_line).ok()?;
+    let column = usize::try_from(m.original_column).ok()?;
+    Some((file_path(source)?, line, column))
+}
+
 /// Where an imported style sheet comes from.
 enum Origin {
     File(String),
@@ -115,6 +135,8 @@ struct Source {
 /// A style sheet and the ones that it imports.
 struct Sheets<'a, 's> {
     c: &'a Compiler,
+    /// Whether the entry is a global style sheet of `web/`.
+    global: bool,
     resolver: Resolver<'a>,
     entry: &'a Sheet<'s>,
     files: Vec<css::File>,
@@ -154,12 +176,12 @@ impl Sheets<'_, '_> {
         self.files.len() - 1
     }
 
-    fn add_entry(&mut self, css: &str, m: &DirectiveMeta) {
+    fn add_entry(&mut self, css: &str, class: &str) {
         let file = self.entry.file;
         let mut name = self.name_of(file);
         match self.entry.order {
             Some(order) => {
-                let suffix = format!("?class={}&order={order}", m.name());
+                let suffix = format!("?class={class}&order={order}");
                 name += &suffix;
                 self.inline_suffix = Some(suffix);
             }
@@ -352,7 +374,7 @@ impl css::Files for Sheets<'_, '_> {
                 let compiled = if language == Language::Css {
                     Ok(source)
                 } else if language == Language::Less {
-                    match less::compile(self.c, &source, &path, self.c.styles.maps()) {
+                    match less::compile(self.c, &source, &path, maps(self.c, self.global)) {
                         Ok(compiled) => {
                             input_map = compiled.map;
                             Ok(compiled.css)
@@ -382,7 +404,7 @@ impl css::Files for Sheets<'_, '_> {
                     let feature = "Sass with stylePreprocessorOptions.includePaths".to_string();
                     Err((Some(feature), String::new()))
                 } else if self.c.sass {
-                    let maps = self.c.styles.maps();
+                    let maps = maps(self.c, self.global);
                     let compiled = sass::compile(&source, Path::new(&path), language, maps);
                     compiled
                         .map(|compiled| {
@@ -424,32 +446,97 @@ impl css::Files for Sheets<'_, '_> {
     }
 }
 
+/// Who a style sheet is compiled for.
+#[derive(Clone, Copy)]
+enum Owner<'a> {
+    Component(&'a DirectiveMeta),
+    /// A global style sheet of `web/`: its file and its text. Its problems are
+    /// at its start, as the official command reports those without a place.
+    Global {
+        path: &'a str,
+        text: &'a str,
+    },
+}
+
+/// Whether the style sheets of this kind have source maps: those of components
+/// not when they are hidden, as in the official compiler.
+fn maps(c: &Compiler, global: bool) -> bool {
+    if global {
+        c.styles.source_map
+    } else {
+        c.styles.maps()
+    }
+}
+
+/// The compiled CSS of a sheet and its source map (JSON), without a comment that
+/// names the map.
+pub(crate) struct CompiledSheet {
+    pub css: String,
+    pub map: Option<String>,
+}
+
 struct Compilation<'a> {
     c: &'a Compiler,
-    m: &'a DirectiveMeta,
+    owner: Owner<'a>,
     media: Vec<Media>,
     warnings: &'a mut Vec<Problem>,
 }
 
 impl Compilation<'_> {
+    fn global(&self) -> bool {
+        matches!(self.owner, Owner::Global { .. })
+    }
+
+    /// The Dart file of the component.
+    fn unit(&self) -> Option<&Library> {
+        match self.owner {
+            Owner::Component(m) => Some(m.class.unit()),
+            Owner::Global { .. } => None,
+        }
+    }
+
     fn error(&self, message: String) -> Problem {
-        Problem::error(self.m.class.unit(), self.m.class.info().offset, message)
+        match self.owner {
+            Owner::Component(m) => Problem::error(m.class.unit(), m.class.info().offset, message),
+            Owner::Global { path, text } => Problem::at(path, text, 0, message, false),
+        }
     }
 
     fn unsupported(&self, feature: &str) -> Problem {
-        Problem::unsupported(self.m.class.unit(), self.m.class.info().offset, feature)
+        match self.owner {
+            Owner::Component(m) => {
+                Problem::unsupported(m.class.unit(), m.class.info().offset, feature)
+            }
+            Owner::Global { path, text } => Problem::at(path, text, 0, feature.to_string(), true),
+        }
     }
 
-    /// The CSS of a sheet, with its URLs resolved. Refuses Sass when the compiler
-    /// does not allow it.
+    /// The CSS of a sheet, with its URLs resolved and the map of a component
+    /// sheet in it. Refuses Sass when the compiler does not allow it.
     fn sheet(&mut self, sheet: Sheet) -> Result<String, Problem> {
+        let compiled = self.compile(sheet)?;
+        // The map goes in the sheet, as a `data:` URL; the CLI links a file.
+        Ok(match compiled.map {
+            Some(map) => format!(
+                "{}/*# sourceMappingURL=data:application/json;base64,{} */\n",
+                compiled.css,
+                css::base64_encoded(map.as_bytes())
+            ),
+            None => compiled.css,
+        })
+    }
+
+    /// The CSS of a sheet, with its URLs resolved, and its source map.
+    fn compile(&mut self, sheet: Sheet) -> Result<CompiledSheet, Problem> {
         let c = self.c;
+        let global = self.global();
+        let maps = maps(c, global);
         let is_css = sheet.language == Language::Css;
         let mut input_map = None;
         let css = if is_css {
             Cow::Borrowed(&sheet.source)
         } else if sheet.language == Language::Less {
-            match less::compile(c, &sheet.source, sheet.file, c.styles.maps()) {
+            match less::compile(c, &sheet.source, sheet.file, maps) {
                 Ok(compiled) => {
                     input_map = compiled.map;
                     Cow::Owned(compiled.css)
@@ -468,7 +555,7 @@ impl Compilation<'_> {
             return Err(self.unsupported("Sass with stylePreprocessorOptions.includePaths"));
         } else if c.sass {
             let file = Path::new(sheet.file);
-            let compiled = sass::compile(&sheet.source, file, sheet.language, c.styles.maps());
+            let compiled = sass::compile(&sheet.source, file, sheet.language, maps);
             let compiled = compiled.map_err(|f| match f {
                 Failure::Unsupported(feature) => self.unsupported(feature),
                 Failure::Error(message) => self.error(message),
@@ -486,19 +573,25 @@ impl Compilation<'_> {
             windows.any(|w| w.eq_ignore_ascii_case(text))
         };
         let has_imports = contains(b"@import");
-        let processes = c.styles.processes();
+        let processes = if global {
+            c.styles.minify || c.styles.source_map
+        } else {
+            c.styles.processes()
+        };
         if !lowers && !processes && !has_imports && !contains(b"url(") {
-            return Ok(css);
+            return Ok(CompiledSheet { css, map: None });
         }
         c.resources.record_web();
         let directory = parent(sheet.file);
         let mut sheets = Sheets {
             c,
+            global,
             resolver: Resolver {
                 resources: &c.resources,
                 urls: &c.media_urls,
                 packages: &c.program.packages,
                 directory,
+                global,
                 media: Vec::new(),
             },
             entry: &sheet,
@@ -509,7 +602,11 @@ impl Compilation<'_> {
             inline_suffix: None,
             failure_at: None,
         };
-        sheets.add_entry(&css, self.m);
+        let class = match self.owner {
+            Owner::Component(m) => m.name(),
+            Owner::Global { .. } => "",
+        };
+        sheets.add_entry(&css, class);
         sheets.files[0].input_map = input_map;
         let bundles = lowers
             || processes
@@ -520,11 +617,18 @@ impl Compilation<'_> {
         let mut map = None;
         let out = if bundles {
             sheets.sources[0].messages.clear();
+            // The global styles bundle of the CLI sets `legalComments`; the
+            // bundles of component sheets have the default of esbuild.
+            let legal_comments = match (global, c.styles.remove_special_comments) {
+                (false, _) => css::LegalComments::EndOfFile,
+                (true, false) => css::LegalComments::Inline,
+                (true, true) => css::LegalComments::None,
+            };
             let options = css::BundleOptions {
                 targets: Some(&c.targets),
                 minify: c.styles.minify,
-                legal_comments: css::LegalComments::EndOfFile,
-                source_map: c.styles.maps(),
+                legal_comments,
+                source_map: maps,
             };
             let bundle = css::bundle(&mut sheets, 0, options);
             map = bundle
@@ -565,19 +669,11 @@ impl Compilation<'_> {
                 None => self.error(message),
             });
         }
-        // The map goes in the sheet, as a `data:` URL; the CLI links a file.
-        let out = match map {
-            Some(map) => format!(
-                "{out}/*# sourceMappingURL=data:application/json;base64,{} */\n",
-                css::base64_encoded(map.as_bytes())
-            ),
-            None => out,
-        };
         self.media.extend(resolver.media);
         for (i, (file, source)) in files.iter().zip(&sources).enumerate() {
             for message in source.messages.iter().chain(&source.url_messages) {
                 let problem = if i == 0 {
-                    self.problem_of_entry(&sheet, &file.css, message)
+                    self.problem_of_entry(&sheet, file, message)
                 } else {
                     self.problem_of_import(&file.css, source, message)
                 };
@@ -590,7 +686,7 @@ impl Compilation<'_> {
                 });
             }
         }
-        Ok(out)
+        Ok(CompiledSheet { css: out, map })
     }
 
     /// The error of the Less compilation of `sheet`, where the official
@@ -614,32 +710,41 @@ impl Compilation<'_> {
             return Problem::at(&path, &text, at, message, false);
         }
         let at = less::offset_of(&sheet.source, line, column);
-        let unit = self.m.class.unit();
-        match sheet.place {
-            Place::File => Problem::at(sheet.file, &sheet.source, at, message, false),
-            Place::After(start) => Problem::error(
+        match (sheet.place, self.unit()) {
+            (Place::File, _) => Problem::at(sheet.file, &sheet.source, at, message, false),
+            (Place::After(start), Some(unit)) => Problem::error(
                 unit,
                 after(&unit.source, start, units(&sheet.source[..at])),
                 message,
             ),
-            Place::Unknown => self.error(message),
+            _ => self.error(message),
         }
     }
 
     /// Where a message about the CSS of `sheet` is in what the author wrote.
-    fn problem_of_entry(&self, sheet: &Sheet, css: &str, message: &Message) -> Problem {
+    fn problem_of_entry(&self, sheet: &Sheet, file: &css::File, message: &Message) -> Problem {
+        let css = &file.css;
         let is_css = sheet.language == Language::Css;
         let mut text = message.text.clone();
         if !is_css {
+            // Through the map of the compiler, when there is one. The crate
+            // does it for the global sheets only: no component sheet of the
+            // corpora has a warning with a map, to prove the other way.
+            if self.global()
+                && let Some((path, line, column)) = mapped(file, message.offset)
+            {
+                let source = read_resource(&path).unwrap_or_default();
+                let at = less::offset_of(&source, line, column);
+                return Problem::at(&path, &source, at, text, false);
+            }
             text += &compiled_from(sheet.file, css, message.offset);
         }
-        let unit = self.m.class.unit();
-        match sheet.place {
-            Place::File => {
+        match (sheet.place, self.unit()) {
+            (Place::File, _) => {
                 let at = if is_css { message.offset } else { 0 };
                 Problem::at(sheet.file, &sheet.source, at, text, false)
             }
-            Place::After(start) if is_css => {
+            (Place::After(start), Some(unit)) if is_css => {
                 let at = after(&unit.source, start, units(&css[..message.offset]));
                 Problem::error(unit, at, text)
             }
@@ -663,10 +768,10 @@ impl Compilation<'_> {
         }
     }
 
-    fn file(&mut self, url: &str) -> Result<String, Problem> {
-        let missing = self.error(format!("Could not read style '{url}' of {}", self.m.name()));
+    fn file(&mut self, m: &DirectiveMeta, url: &str) -> Result<String, Problem> {
+        let missing = self.error(format!("Could not read style '{url}' of {}", m.name()));
         let packages = &self.c.program.packages;
-        let Some(path) = packages.resource_path(self.m.class.unit(), url) else {
+        let Some(path) = packages.resource_path(m.class.unit(), url) else {
             return Err(missing);
         };
         let sheet = |source, file, language| Sheet {
@@ -707,6 +812,36 @@ impl Compilation<'_> {
     }
 }
 
+/// Compiles the global style sheet at `path` (`.scss`, `.sass` or `.less`),
+/// whose text is `text`, as `ngx build` compiles the global styles of `web/`:
+/// its URLs relative to its own directory, the legal comments and the source
+/// map of the global styles bundle of the CLI. The warnings go to `warnings`,
+/// and the files that the URLs name to `media`.
+pub(crate) fn compile_global(
+    c: &Compiler,
+    path: &str,
+    text: &str,
+    warnings: &mut Vec<Problem>,
+    media: &mut Vec<Media>,
+) -> Result<CompiledSheet, Problem> {
+    let mut compilation = Compilation {
+        c,
+        owner: Owner::Global { path, text },
+        media: Vec::new(),
+        warnings,
+    };
+    let compiled = compilation.compile(Sheet {
+        source: text.to_string(),
+        file: path,
+        language: Language::of_path(path),
+        place: Place::File,
+        order: None,
+        feature: "Sass style sheet",
+    })?;
+    media.append(&mut compilation.media);
+    Ok(compiled)
+}
+
 /// The style sheets of a component and the encapsulation they need.
 pub(super) fn compile(
     c: &Compiler,
@@ -726,13 +861,13 @@ pub(super) fn compile(
     let (unit, at) = (m.class.unit(), m.class.info().offset);
     let mut compilation = Compilation {
         c,
-        m,
+        owner: Owner::Component(m),
         media: Vec::new(),
         warnings,
     };
     let mut sheets = Vec::new();
     for url in component.style_urls.iter().chain(&template.style_urls) {
-        match compilation.file(url) {
+        match compilation.file(m, url) {
             Ok(css) => sheets.push(css),
             Err(p) => problems.push(p),
         }

@@ -30,9 +30,7 @@ enum Quote {
 /// Where the legal comments go (`config.LegalComments`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) enum LegalComments {
-    /// For the global style sheets with `removeSpecialComments`, which this
-    /// command does not write; the tests of the official port check it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// For the global style sheets with `removeSpecialComments`.
     None,
     Inline,
     #[default]

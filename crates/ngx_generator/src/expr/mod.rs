@@ -26,6 +26,81 @@ impl From<usize> for Position {
     }
 }
 
+/// Where an expression is in the template: its start and its end, in UTF-16
+/// units after the same byte offset (`sourceSpan` of the official parser). An
+/// expression that the template does not have, as one that a transformation
+/// made, has an empty span.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub base: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl Span {
+    pub fn start(&self) -> Position {
+        Position {
+            base: self.base,
+            units: self.start,
+        }
+    }
+
+    pub fn end(&self) -> Position {
+        Position {
+            base: self.base,
+            units: self.end,
+        }
+    }
+
+    /// Whether the span covers nothing, so that no code maps to it.
+    pub fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+}
+
+/// An expression and where it is in the template.
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub ast: Ast,
+    pub span: Span,
+    /// For the whole expression of a binding, the whole text that it was parsed
+    /// from, spaces included (the span of `ASTWithSource` in the official
+    /// parser).
+    pub source: Option<Span>,
+}
+
+impl Expr {
+    pub fn new(ast: Ast, span: Span) -> Self {
+        Expr {
+            ast,
+            span,
+            source: None,
+        }
+    }
+
+    /// An expression that the template does not have.
+    pub fn bare(ast: Ast) -> Self {
+        Expr::new(ast, Span::default())
+    }
+
+    /// The expression without its parentheses, with its span.
+    pub fn unparenthesized(&self) -> &Expr {
+        let mut a = self;
+        while let Ast::Parenthesized(inner) = &a.ast {
+            a = inner;
+        }
+        a
+    }
+}
+
+impl std::ops::Deref for Expr {
+    type Target = Ast;
+
+    fn deref(&self) -> &Ast {
+        &self.ast
+    }
+}
+
 /// The name of a member and where it is.
 #[derive(Clone, Debug)]
 pub struct Name {
@@ -44,6 +119,17 @@ impl std::ops::Deref for Name {
 impl PartialEq<str> for Name {
     fn eq(&self, other: &str) -> bool {
         self.text == other
+    }
+}
+
+impl Name {
+    /// Where the name is (`nameSpan`).
+    pub fn span(&self) -> Span {
+        Span {
+            base: self.at.base,
+            start: self.at.units,
+            end: self.at.units + parser::units(&self.text),
+        }
     }
 }
 
@@ -76,57 +162,57 @@ pub enum Ast {
     Empty,
     ImplicitReceiver,
     ThisReceiver,
-    Chain(Vec<Ast>),
-    Conditional(Box<(Ast, Ast, Ast)>),
-    PropertyRead(Box<Ast>, Name),
-    SafePropertyRead(Box<Ast>, Name),
-    KeyedRead(Box<(Ast, Ast)>),
-    SafeKeyedRead(Box<(Ast, Ast)>),
+    Chain(Vec<Expr>),
+    Conditional(Box<(Expr, Expr, Expr)>),
+    PropertyRead(Box<Expr>, Name),
+    SafePropertyRead(Box<Expr>, Name),
+    KeyedRead(Box<(Expr, Expr)>),
+    SafeKeyedRead(Box<(Expr, Expr)>),
     Pipe {
-        value: Box<Ast>,
+        value: Box<Expr>,
         name: String,
-        args: Vec<Ast>,
+        args: Vec<Expr>,
     },
     Literal(Literal),
-    Array(Vec<Ast>),
-    Spread(Box<Ast>),
-    Map(Vec<(MapKey, Ast)>),
+    Array(Vec<Expr>),
+    Spread(Box<Expr>),
+    Map(Vec<(MapKey, Expr)>),
     Interpolation {
         strings: Vec<String>,
-        expressions: Vec<Ast>,
+        expressions: Vec<Expr>,
     },
     Binary {
         op: String,
-        operands: Box<(Ast, Ast)>,
+        operands: Box<(Expr, Expr)>,
         at: Position,
     },
     Unary {
         op: String,
-        operand: Box<Ast>,
+        operand: Box<Expr>,
         prefix: bool,
     },
-    Not(Box<Ast>),
-    Typeof(Box<Ast>),
-    Void(Box<Ast>),
-    NonNull(Box<Ast>),
+    Not(Box<Expr>),
+    Typeof(Box<Expr>),
+    Void(Box<Expr>),
+    NonNull(Box<Expr>),
     /// The named arguments, as [`Ast::Named`], come last.
-    Call(Box<Ast>, Vec<Ast>),
-    SafeCall(Box<Ast>, Vec<Ast>),
+    Call(Box<Expr>, Vec<Expr>),
+    SafeCall(Box<Expr>, Vec<Expr>),
     /// A named argument of a call, in the AngularDart dialect.
-    Named(String, Box<Ast>),
+    Named(String, Box<Expr>),
     Template {
         elements: Vec<String>,
-        expressions: Vec<Ast>,
+        expressions: Vec<Expr>,
     },
     TaggedTemplate {
-        tag: Box<Ast>,
+        tag: Box<Expr>,
         elements: Vec<String>,
-        expressions: Vec<Ast>,
+        expressions: Vec<Expr>,
     },
-    Parenthesized(Box<Ast>),
+    Parenthesized(Box<Expr>),
     Arrow {
         parameters: Vec<String>,
-        body: Box<Ast>,
+        body: Box<Expr>,
     },
     RegExp {
         body: String,
@@ -139,7 +225,7 @@ impl Ast {
     pub fn unwrapped(&self) -> &Ast {
         let mut a = self;
         while let Ast::Parenthesized(inner) = a {
-            a = inner;
+            a = &inner.ast;
         }
         a
     }
@@ -147,7 +233,7 @@ impl Ast {
     /// The name read from the component or a template variable, as in `name`.
     pub fn implicit_name(&self) -> Option<&str> {
         match self {
-            Ast::PropertyRead(r, name) if matches!(**r, Ast::ImplicitReceiver) => Some(name),
+            Ast::PropertyRead(r, name) if matches!(r.ast, Ast::ImplicitReceiver) => Some(name),
             _ => None,
         }
     }

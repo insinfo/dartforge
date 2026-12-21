@@ -19,6 +19,7 @@ use crate::component_id::compute_component_id;
 use crate::css::Targets;
 use crate::deferred::{DeferredSymbolTracker, ImportRef};
 use crate::diagnostics::Problem;
+use crate::expr::units;
 use crate::extended_diagnostics::CheckOptions;
 use crate::host_directives::{HostDirectiveUse, Resolver};
 use crate::metadata::{
@@ -38,6 +39,7 @@ use crate::scanner::{
 };
 use crate::source_names::SourceNames;
 use crate::template::ast::Defer;
+use crate::template_maps::{self, Target, TargetFile};
 
 /// What happened to a library.
 #[derive(Debug)]
@@ -56,6 +58,9 @@ pub enum Outcome {
         warnings: Vec<Problem>,
         /// The files that the styles name, for `web/media`.
         media: Vec<Media>,
+        /// The template map of the `.ngx.dart` file
+        /// (`.dart_tool/ngx/template_maps`).
+        template_map: Vec<u8>,
     },
     /// The official compiler must handle this library.
     Refused(Vec<Problem>),
@@ -476,16 +481,27 @@ impl Compiler {
         if !e.problems.is_empty() {
             return Outcome::Refused(e.problems);
         }
-        let text = e.emit();
-        if e.problems.is_empty() {
-            Outcome::Generated {
-                text,
-                companion: e.companion(),
-                warnings: e.warnings,
-                media: e.media,
-            }
-        } else {
-            Outcome::Refused(e.problems)
+        let ((text, companion), targets) = template_maps::recording(|| {
+            let text = e.emit();
+            let companion = if e.problems.is_empty() {
+                e.companion()
+            } else {
+                None
+            };
+            (text, companion)
+        });
+        if !e.problems.is_empty() {
+            return Outcome::Refused(e.problems);
+        }
+        let (text, map) = template_maps::strip(text, &targets);
+        let companion = companion.map(|c| template_maps::strip(c, &targets).0);
+        let template_map = template_maps::encode(Path::new(&self.root), &text, &map);
+        Outcome::Generated {
+            text,
+            companion,
+            warnings: e.warnings,
+            media: e.media,
+            template_map,
         }
     }
 }
@@ -1244,6 +1260,24 @@ impl Emitter<'_> {
                     .push(Problem::error(m.class.unit(), m.class.info().offset, e));
                 String::new()
             });
+            // Code of the template outside of any finer span maps to the class.
+            let span = template_maps::is_recording().then(|| {
+                let unit = m.class.unit();
+                let start = units(&unit.source[..m.class.info().name_offset]);
+                let file = Arc::new(TargetFile {
+                    path: unit.path.clone(),
+                    text: Arc::clone(&unit.source),
+                });
+                let target = Target {
+                    file,
+                    start,
+                    end: start + units(name),
+                };
+                template_maps::open(target)
+            });
+            if let Some(Some((marker, _))) = &span {
+                w.raw(marker);
+            }
             let mut template = codegen::compile_component(
                 self.c,
                 m,
@@ -1253,6 +1287,9 @@ impl Emitter<'_> {
                 &mut self.problems,
                 &mut self.warnings,
             );
+            if let Some(Some((_, id))) = span {
+                w.raw(&template_maps::close(id));
+            }
             self.uses_web_types |= template.uses_web_types;
             self.media.append(&mut template.media);
             compiled = Some(template);

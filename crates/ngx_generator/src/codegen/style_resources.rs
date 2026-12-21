@@ -161,6 +161,24 @@ fn url_in_web(web: &str, path: &str) -> String {
     url
 }
 
+/// `relativeUrl` of the official compiler: the URL of the file at `path` from
+/// the directory `from`, with `%`, `?` and `#` escaped.
+fn relative_url(path: &str, from: &str) -> String {
+    let relative = relative(path, from);
+    let mut url = String::with_capacity(relative.len() + 2);
+    for c in relative.chars() {
+        match c {
+            '%' | '?' | '#' => url.push_str(&format!("%{:02X}", u32::from(c))),
+            _ => url.push(c),
+        }
+    }
+    if url.starts_with("../") {
+        url
+    } else {
+        format!("./{url}")
+    }
+}
+
 /// The first characters of the hash of a file, as esbuild writes them.
 pub(crate) fn asset_hash(contents: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -371,6 +389,9 @@ pub(super) struct Resolver<'a> {
     pub packages: &'a PackageResolver,
     /// The directory of the style sheet that is not imported.
     pub directory: &'a str,
+    /// Whether that style sheet is a global one of `web/`: its URLs are relative
+    /// to its own file, and not to the document.
+    pub global: bool,
     pub media: Vec<Media>,
 }
 
@@ -423,6 +444,16 @@ impl Resolver<'_> {
         }
     }
 
+    /// The URL of the file at `path`, a file of `web`, from the document, or from
+    /// the CSS file of a global style sheet.
+    fn url_from_css(&self, web: &str, path: &str) -> String {
+        if self.global {
+            relative_url(path, self.directory)
+        } else {
+            url_in_web(web, path)
+        }
+    }
+
     /// What is written for `url`.
     pub fn rewrite(
         &mut self,
@@ -466,17 +497,18 @@ impl Resolver<'_> {
             };
         };
         let deploy_url = self.urls.deploy_url.as_deref();
+        let base = if self.global { self.directory } else { web };
         if is_within(web, &path) {
             // With a deploy URL, the files of `web/` are under it.
             if let Some(deploy) = deploy_url {
                 return format!("{deploy}{}{suffix}", &url_in_web(web, &path)[2..]);
             }
             let written = &rebased[..rebased.len() - suffix.len()];
-            // It may already be relative to the document.
-            if rebased == url && join(web, written) == path {
+            // It may already be relative to the document (or to the CSS file).
+            if rebased == url && join(base, written) == path {
                 return url.to_string();
             }
-            return url_in_web(web, &path) + suffix;
+            return self.url_from_css(web, &path) + suffix;
         }
         // The copy in `web/media` always has its hash; the URL is that of the
         // published file.
@@ -485,10 +517,10 @@ impl Resolver<'_> {
         } else {
             unhashed_name(&asset.name)
         };
-        let published = url_in_web(web, &format!("{web}/{}/{name}", self.urls.directory));
+        let published = format!("{web}/{}/{name}", self.urls.directory);
         let copy = match deploy_url {
-            Some(deploy) => format!("{deploy}{}", &published[2..]),
-            None => published,
+            Some(deploy) => format!("{deploy}{}", &url_in_web(web, &published)[2..]),
+            None => self.url_from_css(web, &published),
         };
         if !self.media.iter().any(|m| m.name == asset.name) {
             self.media.push(Media {

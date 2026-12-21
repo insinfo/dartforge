@@ -31,9 +31,10 @@ use crate::fingerprint::{Check, FileState, Kind, read, xx_hash_64};
 use crate::incremental::Options;
 use crate::paths;
 use crate::program::{Graph, Record};
+use crate::template_maps::is_map_path;
 
 /// The name and the version of the layout.
-const MAGIC: &[u8; 8] = b"DFNGXC\x00\x02";
+const MAGIC: &[u8; 8] = b"DFNGXC\x00\x03";
 const CHECKSUM_END: usize = MAGIC.len() + 8;
 const STATE_SIZE: usize = 48;
 
@@ -45,10 +46,10 @@ pub(crate) struct Digest {
 }
 
 impl Digest {
-    pub fn of(text: &str) -> Self {
+    pub fn of(bytes: &[u8]) -> Self {
         Digest {
-            hash: xx_hash_64(text.as_bytes()),
-            length: text.len() as u64,
+            hash: xx_hash_64(bytes),
+            length: bytes.len() as u64,
         }
     }
 }
@@ -77,8 +78,8 @@ pub(crate) struct SavedOutput {
     pub source: String,
     pub uri: String,
     pub is_refused: bool,
-    /// The library and its companion.
-    pub files: [Option<SavedFile>; 2],
+    /// The library, its companion and its template map.
+    pub files: [Option<SavedFile>; 3],
     pub problems: Vec<Problem>,
     pub resources: Vec<SavedResource>,
     pub media: Vec<Media>,
@@ -118,13 +119,14 @@ fn key(root: &Path, options: &Options) -> Option<String> {
         (state, None) => (state.kind == Kind::Missing).then(String::new),
     };
     Some(format!(
-        "{} {:x?}\n{}\nsass {}\nconfigurations {:?}\ncodegen only {}\npackages {}\nngx.json {}",
+        "{} {:x?}\n{}\nsass {}\nconfigurations {:?}\ncodegen only {}\nglobal styles {}\npackages {}\nngx.json {}",
         program.to_str()?,
         state.stat,
         root.to_str()?,
         options.allow_sass,
         options.configurations,
         options.codegen_only,
+        options.global_styles,
         hash(".dart_tool/package_config.json")?,
         hash("ngx.json")?,
     ))
@@ -579,7 +581,10 @@ impl Cache {
             warnings: Vec::new(),
             refused: Vec::new(),
             refused_libraries,
-            files: self.generated,
+            // The template maps are not counted with the generated files.
+            files: (read..read + self.generated)
+                .filter(|i| self.path(*i).is_some_and(|p| !is_map_path(Path::new(p))))
+                .count(),
         };
         for (_, is_refused, problems) in std::mem::take(&mut self.problems) {
             if is_refused {
@@ -633,7 +638,7 @@ impl Cache {
             let source = r.text()?.to_string();
             let uri = uri(&mut r)?;
             let is_refused = r.count()? != 0;
-            let mut files = [None, None];
+            let mut files = [None, None, None];
             let mut is_on_disk = true;
             for saved in &mut files {
                 let disk = match r.count()? {
@@ -763,9 +768,10 @@ mod tests {
             files: [
                 Some(SavedFile {
                     path: format!("{source}.ngx"),
-                    digest: Digest::of("text"),
+                    digest: Digest::of(b"text"),
                     disk: Some(state(9)),
                 }),
+                None,
                 None,
             ],
             problems,

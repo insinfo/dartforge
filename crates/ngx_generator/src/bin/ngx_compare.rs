@@ -20,6 +20,7 @@ the files on disk, which `ngx build` must have written before.
   --summary      only print the totals
   --warnings     also list the warnings of the generated libraries
   --sass         compile Sass, which is not proven equal to the official one
+  --maps         also compare the template maps (.dart_tool/ngx/template_maps)
   -c NAME[,NAME] apply the configurations of ngx.json, as `ngx build -c`
   --filter TEXT  only check sources whose path contains TEXT
   --time N       also measure the generator: best of N runs, without comparing
@@ -36,6 +37,7 @@ struct Options {
     summary: bool,
     warnings: bool,
     sass: bool,
+    maps: bool,
     configurations: Vec<String>,
     filter: Option<String>,
     runs: usize,
@@ -49,6 +51,7 @@ fn options() -> Option<Options> {
         summary: false,
         warnings: false,
         sass: false,
+        maps: false,
         configurations: Vec::new(),
         filter: None,
         runs: 0,
@@ -62,6 +65,7 @@ fn options() -> Option<Options> {
             "--summary" => o.summary = true,
             "--warnings" => o.warnings = true,
             "--sass" => o.sass = true,
+            "--maps" => o.maps = true,
             "-c" | "--configuration" => {
                 let value = args.next()?;
                 o.configurations.extend(
@@ -114,7 +118,40 @@ fn uri(path: &Path) -> String {
     file_uri(path)
 }
 
-fn verdict(outcome: Outcome, source: &Path) -> Option<Verdict> {
+/// The first span that differs between two template maps, or what else does.
+fn map_difference(expected: &[u8], actual: &[u8]) -> String {
+    use dartforge_ngx_generator::template_maps::describe_encoded;
+    let (Some(e), Some(a)) = (describe_encoded(expected), describe_encoded(actual)) else {
+        return "template map: not a map".to_string();
+    };
+    let (e, a): (Vec<&str>, Vec<&str>) = (e.lines().collect(), a.lines().collect());
+    for i in 0..e.len().max(a.len()) {
+        if e.get(i) != a.get(i) {
+            let line = |l: Option<&&str>| l.map_or("<end>".to_string(), ToString::to_string);
+            return format!(
+                "template map, entry {i} of {}/{}\n      expected: {}\n      actual:   {}",
+                e.len(),
+                a.len(),
+                line(e.get(i)),
+                line(a.get(i))
+            );
+        }
+    }
+    "template map: sources".to_string()
+}
+
+fn verdict(outcome: Outcome, source: &Path, map: Option<&Path>) -> Option<Verdict> {
+    if let (Some(map), Outcome::Generated { template_map, .. }) = (map, &outcome)
+        && let Some(expected) =
+            Some(std::fs::read(map).unwrap_or_default()).filter(|e| e != template_map)
+    {
+        let main = std::fs::read_to_string(source.with_extension("ngx.dart")).ok();
+        if let Outcome::Generated { text, .. } = &outcome
+            && main.as_deref() == Some(text.as_str())
+        {
+            return Some(Verdict::Different(map_difference(&expected, template_map)));
+        }
+    }
     let expected = std::fs::read_to_string(source.with_extension("ngx.dart")).ok();
     Some(match (outcome, expected) {
         (Outcome::Nothing(_), None) => return None,
@@ -179,7 +216,13 @@ fn compare(
         {
             warnings.iter().for_each(|w| println!("  {w}"));
         }
-        match verdict(outcome, &s) {
+        let map = o.maps.then(|| {
+            let generated = s.with_extension("ngx.dart");
+            let relative = generated.strip_prefix(root).unwrap_or(&generated);
+            root.join(".dart_tool/ngx/template_maps")
+                .join(format!("{}.map", relative.display()))
+        });
+        match verdict(outcome, &s, map.as_deref()) {
             None => {}
             Some(Verdict::Identical) => {
                 totals[0] += 1;

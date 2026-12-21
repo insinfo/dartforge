@@ -386,7 +386,7 @@ impl<'t> Checker<'_, 't> {
                 }
             }
             Node::For(l) => {
-                if let Ast::PropertyRead(_, name) = &l.track
+                if let Ast::PropertyRead(_, name) = &l.track.ast
                     && self.is_method(&l.track, scope)
                 {
                     let message = format!(
@@ -544,9 +544,9 @@ impl<'t> Checker<'_, 't> {
         if !matches!(o.kind, EventKind::Regular | EventKind::LegacyAnimation) {
             return;
         }
-        let results: Vec<&Ast> = match &o.handler {
-            Ast::Chain(expressions) => expressions.iter().collect(),
-            Ast::Conditional(c) => vec![&c.1, &c.2],
+        let results: Vec<&Ast> = match &o.handler.ast {
+            Ast::Chain(expressions) => expressions.iter().map(|e| &e.ast).collect(),
+            Ast::Conditional(c) => vec![&c.1.ast, &c.2.ast],
             handler => vec![handler],
         };
         for result in results {
@@ -660,7 +660,7 @@ impl<'t> Checker<'_, 't> {
         let Ast::PropertyRead(receiver, name) = ast else {
             return false;
         };
-        if !matches!(**receiver, Ast::ImplicitReceiver) {
+        if !matches!(receiver.ast, Ast::ImplicitReceiver) {
             return false;
         }
         self.lookup(scope, name).map_or_else(
@@ -674,7 +674,7 @@ impl<'t> Checker<'_, 't> {
         let Ast::PropertyRead(receiver, name) = ast else {
             return false;
         };
-        matches!(**receiver, Ast::ImplicitReceiver)
+        matches!(receiver.ast, Ast::ImplicitReceiver)
             && self.lookup(scope, name).is_none()
             && self
                 .c
@@ -694,7 +694,7 @@ impl<'t> Checker<'_, 't> {
             name
         } else if SIGNAL_MEMBERS.contains(&&**name)
             && self.is_signal(receiver, scope)
-            && let Ast::PropertyRead(_, signal) = &**receiver
+            && let Ast::PropertyRead(_, signal) = &receiver.ast
         {
             signal
         } else {
@@ -898,7 +898,7 @@ fn same_trigger(kind: TriggerKind, main: &Triggers, prefetch: &Triggers) -> Opti
 
 fn viewport_options(t: &Triggers) -> FxHashMap<&str, Option<Literal>> {
     let options = t.viewport.as_ref().and_then(|v| v.options.as_ref());
-    options.map_or_else(FxHashMap::default, literals)
+    options.map_or_else(FxHashMap::default, |o| literals(o))
 }
 
 /// The value of each option that is a literal. All the others are the same.
@@ -927,7 +927,7 @@ fn literals(options: &Ast) -> FxHashMap<&str, Option<Literal>> {
 /// The reads that give the value of an expression.
 fn property_reads<'a>(ast: &'a Ast, out: &mut Vec<&'a Ast>) {
     match ast {
-        Ast::Not(a) if matches!(**a, Ast::PropertyRead(..)) => out.push(a),
+        Ast::Not(a) if matches!(a.ast, Ast::PropertyRead(..)) => out.push(a),
         Ast::PropertyRead(..) => out.push(ast),
         Ast::Conditional(c) => [&c.0, &c.1, &c.2]
             .into_iter()

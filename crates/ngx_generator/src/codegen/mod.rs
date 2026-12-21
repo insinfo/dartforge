@@ -13,7 +13,7 @@ mod node_modules;
 pub(crate) mod sass;
 mod shadow_css;
 pub(crate) mod style_resources;
-mod styles;
+pub(crate) mod styles;
 mod view;
 pub mod writer;
 
@@ -29,13 +29,14 @@ use style_resources::Media;
 
 use crate::diagnostics::{Problem, private_query_message};
 use crate::emit::{CompilationScope, Compiler};
-use crate::expr::Position;
+use crate::expr::{Position, Span};
 use crate::fingerprint::{self, FileState};
 use crate::metadata::{DirectiveMeta, Encapsulation};
 use crate::program::PackageResolver;
 use crate::source_names::SourceNames;
 use crate::template::ml::TemplateError;
 use crate::template::{self, Template};
+use crate::template_maps::{Target, TargetFile};
 use writer::CodeWriter;
 
 /// The template of a component and where it comes from.
@@ -47,6 +48,8 @@ pub(crate) struct TemplateInfo {
     text: String,
     parsed: Result<Template, TemplateError>,
     locations: OnceLock<Locations>,
+    /// The file that the template maps name, with its text.
+    target: OnceLock<Arc<TargetFile>>,
 }
 
 impl TemplateInfo {
@@ -55,18 +58,46 @@ impl TemplateInfo {
         &self.text
     }
 
+    fn locations(&self, m: &DirectiveMeta) -> &Locations {
+        self.locations.get_or_init(|| match &self.path {
+            Some(_) => Locations::new(&self.text, &self.text, None),
+            None => {
+                let component = m.component.as_ref();
+                let literal = component.and_then(|c| c.template.as_ref());
+                Locations::new(&m.class.unit().source, &self.text, literal)
+            }
+        })
+    }
+
     /// Where a place of the template is in the file that holds it.
     fn location(&self, m: &DirectiveMeta, at: Position) -> Location {
-        self.locations
-            .get_or_init(|| match &self.path {
-                Some(_) => Locations::new(&self.text, &self.text, None),
-                None => {
-                    let component = m.component.as_ref();
-                    let literal = component.and_then(|c| c.template.as_ref());
-                    Locations::new(&m.class.unit().source, &self.text, literal)
-                }
-            })
-            .of(&self.text, at)
+        self.locations(m).of(&self.text, at)
+    }
+
+    /// Where `span` of the template is in the file that holds it, for the
+    /// template map (`spanTarget`).
+    fn span_target(&self, m: &DirectiveMeta, span: Span) -> Target {
+        self.target_between(m, span.start(), span.end())
+    }
+
+    /// [`Self::span_target`] of the range from `start` to `end`.
+    fn target_between(&self, m: &DirectiveMeta, start: Position, end: Position) -> Target {
+        let locations = self.locations(m);
+        let start = locations.start(&self.text, start);
+        let end = locations.end(&self.text, end);
+        let file = self.target.get_or_init(|| {
+            let text = match &self.path {
+                Some(_) => Arc::from(self.text.as_str()),
+                None => Arc::clone(&m.class.unit().source),
+            };
+            let path = self.file(m).to_string();
+            Arc::new(TargetFile { path, text })
+        });
+        Target {
+            file: Arc::clone(file),
+            start,
+            end,
+        }
     }
 
     /// The file that holds the template.
@@ -194,6 +225,7 @@ impl TemplateCache {
             text,
             parsed,
             locations: OnceLock::new(),
+            target: OnceLock::new(),
         });
         Ok(Arc::clone(lock().entry(key).or_insert(info)))
     }

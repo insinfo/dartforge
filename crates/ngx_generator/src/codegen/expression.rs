@@ -1,10 +1,15 @@
 //! Translates template expressions to Dart.
 
 use super::writer::{dart_string, push_escaped};
-use crate::expr::{Ast, Literal, MapKey, Name, is_assignment};
+use crate::expr::{Ast, Expr, Literal, MapKey, Name, Span, is_assignment};
 
 /// What an expression can see and how it reaches it.
 pub(super) trait Scope {
+    /// `code` marked as generated from `span` of the template, for its template
+    /// map (`withSourceSpan`); `code` itself where nothing is recorded.
+    fn with_source_span(&mut self, code: String, _span: Span) -> String {
+        code
+    }
     /// The code that reads a template variable.
     fn resolve_local(&mut self, name: &str) -> Option<String>;
     /// The component or directive instance.
@@ -197,7 +202,7 @@ fn is_value_literal(a: &Ast) -> bool {
 fn is_constant(a: &Ast) -> bool {
     match a.unwrapped() {
         Ast::Literal(_) => true,
-        Ast::Array(l) => l.iter().all(is_constant),
+        Ast::Array(l) => l.iter().all(|e| is_constant(e)),
         Ast::Map(l) => l
             .iter()
             .all(|(k, v)| matches!(k, MapKey::Property(_)) && is_constant(v)),
@@ -238,9 +243,10 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    /// The value of an expression.
-    pub fn value(&mut self, a: &Ast) -> String {
-        self.v(a).code
+    /// The value of an expression. The whole expression of a binding maps to the
+    /// text that it was parsed from.
+    pub fn value(&mut self, a: &Expr) -> String {
+        self.v_source(a).code
     }
 
     /// Reads the members of `$event` as those of `class`, of `package:web`.
@@ -250,14 +256,15 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     /// The value of a map literal written to an input that declares its type.
-    pub fn map_value(&mut self, a: &Ast) -> String {
+    pub fn map_value(&mut self, a: &Expr) -> String {
         self.typed_by_context = a.unwrapped();
         self.value(a)
     }
 
     /// The expression as a Dart `bool`.
-    pub fn condition(&mut self, a: &Ast) -> String {
-        match a.unwrapped() {
+    pub fn condition(&mut self, a: &Expr) -> String {
+        let a = a.unparenthesized();
+        match &a.ast {
             Ast::Binary { op, operands, .. } if op == "&&" || op == "||" => {
                 let paths = self.right_operand(op, &operands.0);
                 let right = self.non_null_in(paths, |t| t.condition(&operands.1));
@@ -265,8 +272,8 @@ impl<'s, S: Scope> Translator<'s, S> {
                 format!("({left} {op} {right})")
             }
             Ast::Not(e) => format!("!{}", self.condition(e)),
-            inner => {
-                let c = self.v(inner);
+            _ => {
+                let c = self.v(a);
                 if c.is_bool {
                     c.code
                 } else {
@@ -277,19 +284,28 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     /// The statements of an event handler.
-    pub fn statements(&mut self, a: &Ast) -> Vec<String> {
+    pub fn statements(&mut self, a: &Expr) -> Vec<String> {
         let previous = std::mem::replace(&mut self.in_action, true);
-        let out = match a {
+        let out = match &a.ast {
             Ast::Chain(l) => l.iter().map(|x| format!("{};", self.v(x).code)).collect(),
             Ast::Empty => Vec::new(),
-            a => vec![format!("{};", self.v(a).code)],
+            _ => vec![format!("{};", self.v(a).code)],
         };
         self.in_action = previous;
         out
     }
 
+    /// The value of the whole handler of a two-way binding, which maps to the
+    /// text that it was parsed from.
+    pub fn action_source(&mut self, a: &Expr) -> String {
+        let previous = std::mem::replace(&mut self.in_action, true);
+        let out = self.v_source(a).code;
+        self.in_action = previous;
+        out
+    }
+
     /// The value of an expression of an event handler.
-    pub fn action(&mut self, a: &Ast) -> String {
+    pub fn action(&mut self, a: &Expr) -> String {
         let previous = std::mem::replace(&mut self.in_action, true);
         let out = self.v(a).code;
         self.in_action = previous;
@@ -333,7 +349,7 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     /// The receiver of a member.
-    fn receiver(&mut self, a: &Ast, null_checked: bool) -> String {
+    fn receiver(&mut self, a: &Expr, null_checked: bool) -> String {
         if a.unwrapped().implicit_name() == Some("$event")
             && !self.is_arrow_parameter("$event")
             && let Some(event) = self.event_var
@@ -378,7 +394,7 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     /// The code of an expression whose null is checked next.
-    fn null_checked(&mut self, a: &Ast) -> Code {
+    fn null_checked(&mut self, a: &Expr) -> Code {
         let previous = std::mem::replace(&mut self.skip_narrow, a.unwrapped());
         let out = self.v(a);
         self.skip_narrow = previous;
@@ -414,7 +430,7 @@ impl<'s, S: Scope> Translator<'s, S> {
     pub fn path_key(&mut self, a: &Ast) -> Option<String> {
         match a.unwrapped() {
             Ast::NonNull(e) => self.path_key(e),
-            Ast::PropertyRead(r, name) => match **r {
+            Ast::PropertyRead(r, name) => match r.ast {
                 Ast::ThisReceiver => Some(format!("ctx.{name}")),
                 Ast::ImplicitReceiver => {
                     if self.is_arrow_parameter(name) || name == "$event" && self.event_var.is_some()
@@ -445,7 +461,7 @@ impl<'s, S: Scope> Translator<'s, S> {
             }
             (a, known) = match a {
                 Ast::NonNull(e) => (e.unwrapped(), known),
-                Ast::PropertyRead(r, _) if !matches!(**r, Ast::ImplicitReceiver) => {
+                Ast::PropertyRead(r, _) if !matches!(r.ast, Ast::ImplicitReceiver) => {
                     (r.unwrapped(), false)
                 }
                 Ast::SafePropertyRead(r, _) => (r.unwrapped(), true),
@@ -527,7 +543,7 @@ impl<'s, S: Scope> Translator<'s, S> {
     }
 
     /// The text of an interpolation.
-    pub fn interpolation(&mut self, strings: &[String], expressions: &[Ast]) -> String {
+    pub fn interpolation(&mut self, strings: &[String], expressions: &[Expr]) -> String {
         if let [single] = expressions
             && strings.iter().all(String::is_empty)
         {
@@ -546,18 +562,18 @@ impl<'s, S: Scope> Translator<'s, S> {
         out
     }
 
-    fn list(&mut self, l: &[Ast]) -> Vec<String> {
+    fn list(&mut self, l: &[Expr]) -> Vec<String> {
         l.iter().map(|a| self.v(a).code).collect()
     }
 
-    fn constant_part(&mut self, a: &Ast) -> String {
+    fn constant_part(&mut self, a: &Expr) -> String {
         let previous = std::mem::replace(&mut self.in_const, true);
         let code = self.v(a).code;
         self.in_const = previous;
         code
     }
 
-    fn literal(&mut self, a: &Ast, parts: &[&Ast], build: &dyn Fn(&[String]) -> String) -> Code {
+    fn literal(&mut self, a: &Ast, parts: &[&Expr], build: &dyn Fn(&[String]) -> String) -> Code {
         if is_constant(a) {
             let codes: Vec<String> = parts.iter().map(|p| self.constant_part(p)).collect();
             let code = build(&codes);
@@ -596,8 +612,46 @@ impl<'s, S: Scope> Translator<'s, S> {
         }))
     }
 
-    fn v(&mut self, a: &Ast) -> Code {
-        match a {
+    /// The code of `a`, marked with its span (`_v`).
+    fn v(&mut self, a: &Expr) -> Code {
+        let c = self.visit(a);
+        self.spanned(c, a.span)
+    }
+
+    /// The code of `a`, marked with the text it was parsed from when it is the
+    /// whole expression of a binding (`_v` of an `ASTWithSource`).
+    fn v_source(&mut self, a: &Expr) -> Code {
+        match a.source {
+            Some(source) => {
+                let c = self.visit(a);
+                self.spanned(c, source)
+            }
+            None => self.v(a),
+        }
+    }
+
+    fn spanned(&mut self, c: Code, span: Span) -> Code {
+        if span.is_empty() {
+            return c;
+        }
+        Code {
+            code: self.scope.with_source_span(c.code, span),
+            is_bool: c.is_bool,
+        }
+    }
+
+    /// The name of a member, marked with its span (`_name`): Dart reports unknown
+    /// members and reads of a null at the name.
+    fn name(&mut self, name: &Name) -> String {
+        let span = name.span();
+        if span.is_empty() {
+            return name.to_string();
+        }
+        self.scope.with_source_span(name.to_string(), span)
+    }
+
+    fn visit(&mut self, a: &Expr) -> Code {
+        match &a.ast {
             Ast::Empty => null(),
             Ast::ImplicitReceiver | Ast::ThisReceiver => {
                 Code::from(self.scope.context().to_string())
@@ -625,7 +679,8 @@ impl<'s, S: Scope> Translator<'s, S> {
                 self.check_public(name);
                 self.check_member(a, name, false);
                 let receiver = self.receiver(r, true);
-                self.narrowed(a, Code::from(format!("{receiver}?.{name}")))
+                let code = format!("{receiver}?.{}", self.name(name));
+                self.narrowed(a, Code::from(code))
             }
             Ast::KeyedRead(p) => {
                 let receiver = self.v(&p.0).code;
@@ -650,9 +705,9 @@ impl<'s, S: Scope> Translator<'s, S> {
                 let mut spreads = Vec::with_capacity(l.len());
                 let mut parts = Vec::with_capacity(l.len());
                 for x in l {
-                    let (spread, part) = match x {
+                    let (spread, part) = match &x.ast {
                         Ast::Spread(e) => ("...", &**e),
-                        x => ("", x),
+                        _ => ("", x),
                     };
                     spreads.push(spread);
                     parts.push(part);
@@ -773,8 +828,8 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    fn property_read(&mut self, a: &Ast, receiver: &Ast, name: &Name) -> Code {
-        if matches!(receiver, Ast::ImplicitReceiver) {
+    fn property_read(&mut self, a: &Ast, receiver: &Expr, name: &Name) -> Code {
+        if matches!(receiver.ast, Ast::ImplicitReceiver) {
             if let Some(code) = self.scope.resolve_export(name) {
                 return Code::from(code);
             }
@@ -795,7 +850,7 @@ impl<'s, S: Scope> Translator<'s, S> {
                 return Code::from(f);
             }
             let is_bool = self.scope.member_type(name).as_deref() == Some("bool");
-            let code = format!("{}.{name}", self.scope.context());
+            let code = format!("{}.{}", self.scope.context(), self.name(name));
             return self.narrowed(a, Code { code, is_bool });
         }
         self.check_public(name);
@@ -805,23 +860,18 @@ impl<'s, S: Scope> Translator<'s, S> {
             &**name,
             "isEmpty" | "isNotEmpty" | "isEven" | "isOdd" | "isNaN"
         );
-        self.narrowed(
-            a,
-            Code {
-                code: format!("{receiver}.{name}"),
-                is_bool,
-            },
-        )
+        let code = format!("{receiver}.{}", self.name(name));
+        self.narrowed(a, Code { code, is_bool })
     }
 
-    fn map(&mut self, a: &Ast, entries: &[(MapKey, Ast)]) -> Code {
+    fn map(&mut self, a: &Ast, entries: &[(MapKey, Expr)]) -> Code {
         // The type of a literal whose entries do not give it.
         let map_type = if std::ptr::eq(a, self.typed_by_context) {
             ""
         } else {
             "<String, Object?>"
         };
-        let values: Vec<&Ast> = entries.iter().map(|(_, v)| v).collect();
+        let values: Vec<&Expr> = entries.iter().map(|(_, v)| v).collect();
         if entries
             .iter()
             .all(|(k, _)| matches!(k, MapKey::Property(_)))
@@ -859,7 +909,7 @@ impl<'s, S: Scope> Translator<'s, S> {
         })
     }
 
-    fn binary(&mut self, op: &str, p: &(Ast, Ast)) -> Code {
+    fn binary(&mut self, op: &str, p: &(Expr, Expr)) -> Code {
         if is_assignment(op) {
             return self.assignment(op, p);
         }
@@ -908,7 +958,7 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    fn assignment(&mut self, op: &str, p: &(Ast, Ast)) -> Code {
+    fn assignment(&mut self, op: &str, p: &(Expr, Expr)) -> Code {
         let Some(target) = self.write_target(&p.0) else {
             return null();
         };
@@ -926,11 +976,11 @@ impl<'s, S: Scope> Translator<'s, S> {
         })
     }
 
-    fn write_target(&mut self, target: &Ast) -> Option<String> {
+    fn write_target(&mut self, target: &Expr) -> Option<String> {
         let target = target.unwrapped();
         match target {
             Ast::PropertyRead(r, name) => {
-                if matches!(**r, Ast::ImplicitReceiver) {
+                if matches!(r.ast, Ast::ImplicitReceiver) {
                     if self.local(name).is_some() {
                         if self.is_own(name) {
                             self.scope.error(read_only(name));
@@ -959,11 +1009,11 @@ impl<'s, S: Scope> Translator<'s, S> {
         }
     }
 
-    fn call(&mut self, receiver: &Ast, args: &[Ast]) -> Code {
+    fn call(&mut self, receiver: &Expr, args: &[Expr]) -> Code {
         let implicit = receiver.implicit_name();
         let positional = args
             .iter()
-            .take_while(|a| !matches!(a, Ast::Named(..)))
+            .take_while(|a| !matches!(a.ast, Ast::Named(..)))
             .count();
         if implicit == Some("$any") && self.local("$any").is_none() {
             let [value] = &args[..positional] else {
@@ -984,7 +1034,7 @@ impl<'s, S: Scope> Translator<'s, S> {
             };
             return self.v(value);
         }
-        if let Ast::PropertyRead(r, name) = receiver
+        if let Ast::PropertyRead(r, name) = &receiver.ast
             && r.implicit_name() == Some("$pipe")
             && self.scope.is_compat()
         {
@@ -998,7 +1048,7 @@ impl<'s, S: Scope> Translator<'s, S> {
             return Code::from(self.scope.pipe(name, args));
         }
         let args = self.list(args).join(", ");
-        let previous = std::mem::replace(&mut self.callee, receiver);
+        let previous = std::mem::replace(&mut self.callee, &receiver.ast);
         let callee = self.v(receiver).code;
         self.callee = previous;
         let ty = implicit.and_then(|n| self.scope.member_type(n));

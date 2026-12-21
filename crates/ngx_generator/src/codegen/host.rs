@@ -1,6 +1,7 @@
 //! The host bindings class of a directive.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use super::expression::{COMPAT_DOM_EVENT, Scope, Translator, pure_call};
 use super::locations::{Locations, is_literal_of};
@@ -10,7 +11,7 @@ use super::{HostBindings, members};
 use crate::certain_types::CertainTypes;
 use crate::diagnostics::{Problem, missing_member_message, private_member_message};
 use crate::emit::Compiler;
-use crate::expr::{Ast, Name, Position};
+use crate::expr::{Ast, Name, Position, Span, units};
 use crate::metadata::{DirectiveMeta, HostEntry, Literal, Schemas};
 use crate::names::trim;
 use crate::program::Library;
@@ -20,6 +21,7 @@ use crate::template::schema::{
     SecurityContext, has_property, is_aria_attribute, mapped_property, possible_security_contexts,
 };
 use crate::template::{host_property, parse_event};
+use crate::template_maps::{self, Target, TargetFile};
 
 /// Reports the errors of the bindings where they are declared.
 struct Reporter<'a> {
@@ -28,7 +30,15 @@ struct Reporter<'a> {
     /// declares, whose changes may not compile this library again.
     entry: Cell<Option<&'a HostEntry>>,
     problems: RefCell<Vec<Problem>>,
+    /// The file of the bindings and the places of the binding being compiled
+    /// in it, for the template map; `None` for the places when the expression
+    /// is not written in place.
+    spans: RefCell<Option<HostSpans>>,
 }
+
+/// The binding that [`Reporter::spans`] is for, its file and, when the expression
+/// is written in place, its places in the file.
+type HostSpans = (*const HostEntry, Arc<TargetFile>, Option<Locations>);
 
 impl<'a> Reporter<'a> {
     fn new(meta: &'a DirectiveMeta) -> Self {
@@ -36,7 +46,58 @@ impl<'a> Reporter<'a> {
             meta,
             entry: Cell::new(None),
             problems: RefCell::default(),
+            spans: RefCell::default(),
         }
+    }
+
+    /// `code` marked as generated from `span` of the expression of the binding
+    /// being compiled, in the Dart file, for its template map
+    /// (`_HostBindingsCompiler.spanned`): the whole expression when it is not
+    /// written in place.
+    fn spanned(&self, code: String, span: Span) -> String {
+        let Some(entry) = self.entry.get() else {
+            return code;
+        };
+        if span.is_empty() {
+            return code;
+        }
+        template_maps::wrap(code, || {
+            let mut spans = self.spans.borrow_mut();
+            let source = &entry.source;
+            let unit = &source.unit;
+            if spans.as_ref().is_none_or(|s| !std::ptr::eq(s.0, entry)) {
+                let text = entry.expression.as_str();
+                let written = &unit.source[source.start..source.end];
+                let locations =
+                    (source.start != source.name && is_literal_of(written, text)).then(|| {
+                        let literal = Literal {
+                            value: text.to_string(),
+                            offset: source.start,
+                            end: source.end,
+                        };
+                        Locations::new(&unit.source, text, Some(&literal))
+                    });
+                let file = Arc::new(TargetFile {
+                    path: unit.path.clone(),
+                    text: Arc::clone(&unit.source),
+                });
+                *spans = Some((std::ptr::from_ref(entry), file, locations));
+            }
+            let (_, file, locations) = spans.as_ref()?;
+            let text = entry.expression.as_str();
+            let (start, end) = match locations {
+                Some(l) => (l.start(text, span.start()), l.end(text, span.end())),
+                None => (
+                    units(&unit.source[..source.start]),
+                    units(&unit.source[..source.end]),
+                ),
+            };
+            Some(Target {
+                file: Arc::clone(file),
+                start,
+                end,
+            })
+        })
     }
 
     fn enter(&self, entry: &'a HostEntry) {
@@ -136,6 +197,10 @@ impl<'a> HostScope<'a> {
 }
 
 impl Scope for HostScope<'_> {
+    fn with_source_span(&mut self, code: String, span: Span) -> String {
+        self.reporter.spanned(code, span)
+    }
+
     fn resolve_local(&mut self, _: &str) -> Option<String> {
         None
     }
@@ -346,9 +411,9 @@ pub(super) fn compile(
                     .target
                     .as_deref()
                     .map_or_else(|| "hostElement".to_string(), dart_string);
-                let handler = event.handler.unwrapped();
+                let handler = event.handler.unparenthesized();
                 // AngularDart ignores what the listeners return.
-                let is_block = m.is_compat || matches!(handler, Ast::Chain(_) | Ast::Empty);
+                let is_block = m.is_compat || matches!(handler.ast, Ast::Chain(_) | Ast::Empty);
                 let listener = if is_block {
                     let body = translator.statements(&event.handler).join(" ");
                     format!("($event) {{ {body} }}")

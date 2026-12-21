@@ -28,7 +28,7 @@ pub const PROTOCOL: &str = "dfdev/1";
 /// The arguments that [`run`] accepts.
 pub const USAGE: &str =
     "usage: dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--no-cache]
-                    [--threads <n>] [-c <name>[,<name>...]] [--codegen-only]
+                    [--no-global-styles] [--threads <n>] [-c <name>[,<name>...]] [--codegen-only]
 
 Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
 
@@ -37,6 +37,9 @@ Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
                  default is to write nothing
   --sass         compile Sass, which is not proven equal to the official one
   --no-cache     generate everything, and leave nothing for the next time
+  --no-global-styles
+                 do not compile the .scss, .sass and .less files of web/ to the .css
+                 files next to them (`ngx serve` compiles and serves them itself)
   --threads <n>  threads that compile (default: one per processor)
   -c, --configuration <name>[,<name>...]
                  apply these configurations of ngx.json in order, as `ngx build -c`
@@ -70,6 +73,7 @@ impl Command {
                 Some("--sass") => command.options.allow_sass = true,
                 Some("--no-cache") => command.options.cache = false,
                 Some("--codegen-only") => command.options.codegen_only = true,
+                Some("--no-global-styles") => command.options.global_styles = false,
                 Some("-c" | "--configuration") => {
                     let value = args
                         .next()
@@ -241,7 +245,7 @@ pub struct Session {
     is_unsaved: bool,
     /// Outputs that are not on disk yet, because of a refused request or an
     /// error of the file system.
-    pending: BTreeMap<PathBuf, Option<Arc<str>>>,
+    pending: BTreeMap<PathBuf, Option<Arc<[u8]>>>,
     /// The changes that the generator did not take, because it could not read
     /// the package.
     owed: Changes,
@@ -641,6 +645,13 @@ mod tests {
         let c = parse(&["app", "--partial", "--sass", "--threads", "2"]).unwrap();
         assert_eq!(c.root, Path::new("app"));
         assert!(c.partial && c.options.allow_sass && !c.protocol);
+        assert!(c.options.global_styles);
+        assert!(
+            !parse(&["--no-global-styles"])
+                .unwrap()
+                .options
+                .global_styles
+        );
         assert_eq!(c.options.threads, 2);
         let c = parse(&[]).unwrap();
         assert_eq!(c.root, Path::new("."));

@@ -323,32 +323,37 @@ pub(crate) fn media_urls(root: &str, options: &Map<String, Value>) -> Result<Med
             Some(_) => fail(format!("\"{name}\" must be a boolean.")),
         }
     };
-    if !is_falsy(options.get("serviceWorker")) {
-        return fail(
-            "\"serviceWorker\" is not supported by the application output of ngx build yet; \
-             use \"ngx ngsw-config\" on the output.",
-        );
-    }
-    let localize = options.get("localize");
-    if !is_falsy(localize) && !matches!(localize, Some(Value::Array(l)) if l.is_empty()) {
-        return fail(
-            "\"localize\" is not supported by the application output of ngx build yet; \
-             use \"ngx build --localize <entry.dart>\".",
-        );
-    }
     for name in ["server", "prerender", "appShell", "outputMode", "ssr"] {
         if !is_falsy(options.get(name)) {
             return fail(format!("\"{name}\" is not supported by ngx build yet."));
+        }
+    }
+    // `serviceWorker`: false, true (`ngsw-config.json`) or the path of the
+    // configuration; the service worker is part of the output, not done here.
+    match options.get("serviceWorker") {
+        None | Some(Value::Null | Value::Bool(_) | Value::String(_)) => {}
+        Some(_) => {
+            return fail(
+                "\"serviceWorker\" must be false, true or the path of the service worker configuration.",
+            );
         }
     }
     match options.get("security") {
         None | Some(Value::Null) => {}
         Some(Value::Object(security)) => {
             keys(security, &["allowedHosts", "autoCsp"], "security")?;
-            if !is_falsy(security.get("autoCsp")) {
-                return fail(
-                    "\"security.autoCsp\" is not supported by the application output of ngx build yet.",
-                );
+            match security.get("autoCsp") {
+                None | Some(Value::Null | Value::Bool(_)) => {}
+                Some(Value::Object(auto_csp)) => {
+                    keys(auto_csp, &["unsafeEval"], "security.autoCsp")?;
+                    match auto_csp.get("unsafeEval") {
+                        None | Some(Value::Null | Value::Bool(_)) => {}
+                        Some(_) => {
+                            return fail("\"security.autoCsp.unsafeEval\" must be a boolean.");
+                        }
+                    }
+                }
+                Some(_) => return fail("\"security.autoCsp\" must be a boolean or an object."),
             }
         }
         Some(_) => return fail("\"security\" must be an object."),
@@ -463,12 +468,7 @@ pub(crate) fn media_urls(root: &str, options: &Map<String, Value>) -> Result<Med
     }
     let compiler = string("compiler")?.unwrap_or_else(|| "dart2js".into());
     match compiler.as_str() {
-        "dart2js" => {}
-        "dart2wasm" => {
-            return fail(
-                "\"compiler\": \"dart2wasm\" is not supported by the application output of ngx build yet.",
-            );
-        }
+        "dart2js" | "dart2wasm" => {}
         _ => {
             return fail(format!(
                 "\"compiler\" must be dart2js or dart2wasm, got \"{compiler}\"."
@@ -565,6 +565,26 @@ mod tests {
             error(r#"{"browser": "web/main.dart", "security": {"x": 1}}"#),
             "ngx.json: unknown option \"security.x\" (expected allowedHosts, autoCsp)."
         );
+        assert_eq!(
+            error(r#"{"browser": "web/main.dart", "serviceWorker": 1}"#),
+            "ngx.json: \"serviceWorker\" must be false, true or the path of the service worker configuration."
+        );
+        assert_eq!(
+            error(r#"{"browser": "web/main.dart", "security": {"autoCsp": {"unsafeEval": 1}}}"#),
+            "ngx.json: \"security.autoCsp.unsafeEval\" must be a boolean."
+        );
+        assert_eq!(
+            error(r#"{"browser": "web/main.dart", "security": {"autoCsp": "x"}}"#),
+            "ngx.json: \"security.autoCsp\" must be a boolean or an object."
+        );
+        for accepted in [
+            r#""serviceWorker": true, "localize": true"#,
+            r#""serviceWorker": "ngsw.json", "security": {"autoCsp": {"unsafeEval": true}}"#,
+            r#""compiler": "dart2wasm""#,
+        ] {
+            let json = format!(r#"{{"browser": "web/main.dart", {accepted}}}"#);
+            assert!(media_urls(&root, &options(&json)).is_ok(), "{accepted}");
+        }
         assert_eq!(
             project_name("/nowhere").err().unwrap_or_default(),
             "no pubspec.yaml in /nowhere."

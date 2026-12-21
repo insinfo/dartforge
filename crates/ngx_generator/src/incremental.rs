@@ -36,10 +36,12 @@ use crate::css::Targets;
 use crate::diagnostics::Problem;
 use crate::emit::{Compiler, Outcome};
 use crate::fingerprint::FileState;
+use crate::global_styles;
 use crate::media::MediaFiles;
 use crate::paths;
 use crate::program::{Invalidation, ProgramError, discover};
 use crate::project;
+use crate::template_maps;
 
 /// The first line of every generated file.
 const HEADER: &str = "// GENERATED CODE - DO NOT MODIFY BY HAND.";
@@ -63,6 +65,10 @@ pub struct Options {
     /// `ngx build --codegen-only`: an application (`"browser"`) does not get
     /// its default configuration.
     pub codegen_only: bool,
+    /// Whether the global style sheets of `web/` are compiled to the `.css` files
+    /// next to them, as `ngx build` does (`globalStyles` of its `BuildOptions`).
+    /// `ngx serve` compiles and serves them itself.
+    pub global_styles: bool,
 }
 
 impl Default for Options {
@@ -73,6 +79,7 @@ impl Default for Options {
             cache: true,
             configurations: Vec::new(),
             codegen_only: false,
+            global_styles: true,
         }
     }
 }
@@ -81,8 +88,9 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
     pub path: PathBuf,
-    /// The new content, or `None` when the file must not exist any more.
-    pub text: Option<Arc<str>>,
+    /// The new content, or `None` when the file must not exist any more. A
+    /// template map is not text.
+    pub text: Option<Arc<[u8]>>,
 }
 
 /// A library that the official compiler must handle.
@@ -153,29 +161,53 @@ impl Update {
             }
         };
         let mut done = Written::default();
-        for change in &self.changes {
+        // The map of a generated CSS file goes while that file says so.
+        let (maps, others): (Vec<&Change>, Vec<&Change>) = self
+            .changes
+            .iter()
+            .partition(|c| c.text.is_none() && is_css_map(&c.path));
+        for change in maps.into_iter().chain(others) {
             let path = &change.path;
+            // The template maps are not listed: no tool but ngx reads them.
+            let is_map = template_maps::is_map_path(path);
             let current = match read_open(path) {
                 Ok(file) => Some(file),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                 Err(e) => return Err(e),
             };
             match (&change.text, current) {
-                (Some(text), Some((file, old))) if *old == *text.as_bytes() => {
+                (Some(text), Some((file, old))) if *old == **text => {
                     note(path, FileState::of_file(&file, &old));
-                    done.unchanged.push(path.clone());
+                    if !is_map {
+                        done.unchanged.push(path.clone());
+                    }
                 }
+                // A CSS file that ngx did not write since the compilation.
+                (Some(_), Some((_, old)))
+                    if is_css(path)
+                        && !old.starts_with(global_styles::GENERATED_CSS_MARKER.as_bytes()) => {}
                 (Some(text), current) => {
+                    let missing = current.is_none();
                     drop(current);
+                    if is_map
+                        && missing
+                        && let Some(parent) = path.parent()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
                     let mut file = File::create(path)?;
-                    file.write_all(text.as_bytes())?;
-                    note(path, FileState::of_file(&file, text.as_bytes()));
-                    done.written.push(path.clone());
+                    file.write_all(text)?;
+                    note(path, FileState::of_file(&file, text));
+                    if !is_map {
+                        done.written.push(path.clone());
+                    }
                 }
-                (None, Some((file, old))) if old.starts_with(HEADER.as_bytes()) => {
+                (None, Some((file, old))) if is_map || is_deletable(path, &old) => {
                     drop(file);
                     std::fs::remove_file(path)?;
-                    done.deleted.push(path.clone());
+                    if !is_map {
+                        done.deleted.push(path.clone());
+                    }
                 }
                 (None, _) => {}
             }
@@ -200,18 +232,24 @@ fn read_open(path: &Path) -> io::Result<(File, Vec<u8>)> {
     Ok((file, bytes))
 }
 
-/// A generated text. One from another process is only on disk.
+/// A generated file. One from another process is only on disk.
 #[derive(Clone, Debug)]
 struct Text {
     digest: Digest,
-    text: Option<Arc<str>>,
+    text: Option<Arc<[u8]>>,
 }
 
 impl From<String> for Text {
     fn from(text: String) -> Self {
+        Self::from(text.into_bytes())
+    }
+}
+
+impl From<Vec<u8>> for Text {
+    fn from(bytes: Vec<u8>) -> Self {
         Text {
-            digest: Digest::of(&text),
-            text: Some(text.into()),
+            digest: Digest::of(&bytes),
+            text: Some(bytes.into()),
         }
     }
 }
@@ -227,6 +265,8 @@ impl PartialEq for Text {
 struct Files {
     main: Option<Text>,
     companion: Option<Text>,
+    /// The template map of the `.ngx.dart` file.
+    map: Option<Text>,
 }
 
 /// What the last compilation of a source produced.
@@ -261,6 +301,9 @@ pub struct Generator {
     /// The sources from another process with a generated file that is not on disk
     /// as it should. They have to be compiled before anything is written.
     owed: FxHashSet<PathBuf>,
+    /// The generated CSS files of `web/` without a style sheet, and the maps of
+    /// generated CSS files, that the last listing found.
+    stale: Vec<PathBuf>,
 }
 
 /// How a process starts.
@@ -323,12 +366,50 @@ fn normalized(root: &Path, path: &Path) -> PathBuf {
     out
 }
 
-fn main_path(source: &Path) -> PathBuf {
-    source.with_extension("ngx.dart")
+/// Whether a source is a Dart library, and not a global style sheet.
+fn is_dart(source: &Path) -> bool {
+    source.extension().is_some_and(|e| e == "dart")
 }
 
+/// The `.ngx.dart` file of a library, or the CSS file of a global style sheet.
+fn main_path(source: &Path) -> PathBuf {
+    if is_dart(source) {
+        source.with_extension("ngx.dart")
+    } else {
+        global_styles::css_path(source)
+    }
+}
+
+/// The `.template.dart` file of a library, or the map of the CSS file of a
+/// global style sheet.
 fn companion_path(source: &Path) -> PathBuf {
-    source.with_extension("template.dart")
+    if is_dart(source) {
+        source.with_extension("template.dart")
+    } else {
+        global_styles::map_path(&global_styles::css_path(source))
+    }
+}
+
+fn is_css(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "css")
+}
+
+fn is_css_map(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "map")
+        && path
+            .file_stem()
+            .is_some_and(|s| Path::new(s).extension().is_some_and(|e| e == "css"))
+}
+
+/// Whether the generated file at `path`, whose content is `old`, may be deleted.
+fn is_deletable(path: &Path, old: &[u8]) -> bool {
+    if is_css_map(path) {
+        global_styles::is_generated(path)
+    } else if is_css(path) {
+        old.starts_with(global_styles::GENERATED_CSS_MARKER.as_bytes())
+    } else {
+        old.starts_with(HEADER.as_bytes())
+    }
 }
 
 /// The browsers of the package at `root`. What is odd in their configuration is
@@ -399,7 +480,9 @@ impl Generator {
     ) -> Result<(Self, Update), ProgramError> {
         let mut generator = Self::empty(root, options, read)?;
         let sources = generator.discover()?;
-        let update = generator.compile(sources);
+        let mut update = generator.compile(sources);
+        update.changes.extend(generator.stale_files());
+        update.changes.sort_by(|a, b| a.path.cmp(&b.path));
         Ok((generator, update))
     }
 
@@ -413,6 +496,7 @@ impl Generator {
             written: FxHashMap::default(),
             copies: None,
             owed: FxHashSet::default(),
+            stale: Vec::new(),
         })
     }
 
@@ -444,7 +528,7 @@ impl Generator {
                     text: None,
                 })
             });
-            let [main, companion] = files;
+            let [main, companion, map] = files;
             // A generated file may have come where there should be none.
             let is_stale = |text: &Option<Text>, path: fn(&Path) -> PathBuf| {
                 text.is_none() && is_generated(&path(&source))
@@ -462,7 +546,11 @@ impl Generator {
                 .collect();
             let output = Output {
                 uri: saved.uri,
-                files: (!saved.is_refused).then_some(Files { main, companion }),
+                files: (!saved.is_refused).then_some(Files {
+                    main,
+                    companion,
+                    map,
+                }),
                 problems: saved.problems,
                 resources: read.iter().map(|(_, normal, _)| normal.clone()).collect(),
                 read,
@@ -562,6 +650,10 @@ impl Generator {
             let files = o.files.as_ref();
             let main = files.and_then(|f| saved(main_path(source), &f.main));
             let companion = files.and_then(|f| saved(companion_path(source), &f.companion));
+            let map_path = template_maps::map_path(&self.root, &main_path(source));
+            let map = files
+                .zip(map_path)
+                .and_then(|(f, path)| saved(path, &f.map));
             let resources = o.read.iter().map(|(path, normal, state)| {
                 Some(SavedResource {
                     path: path.clone(),
@@ -573,7 +665,7 @@ impl Generator {
                 source: path_text(source)?,
                 uri: o.uri.clone(),
                 is_refused: files.is_none(),
-                files: [main, companion],
+                files: [main, companion, map],
                 problems: o.problems.clone(),
                 resources: resources.collect::<Option<_>>()?,
                 media: o.media.clone(),
@@ -677,14 +769,17 @@ impl Generator {
 
     /// Every generated file and its content, by the path of its source. A file that
     /// another process generated is not there: it is only on disk.
-    pub fn outputs(&self) -> impl Iterator<Item = (PathBuf, &str)> {
+    pub fn outputs(&self) -> impl Iterator<Item = (PathBuf, &[u8])> {
         self.outputs.iter().flat_map(|(source, o)| {
             let files = o.files.as_ref();
             let main = files.and_then(|f| f.main.as_ref()?.text.as_deref());
             let companion = files.and_then(|f| f.companion.as_ref()?.text.as_deref());
+            let map = files.and_then(|f| f.map.as_ref()?.text.as_deref());
+            let map_path = template_maps::map_path(&self.root, &main_path(source));
             [
                 main.map(|t| (main_path(source), t)),
                 companion.map(|t| (companion_path(source), t)),
+                map.zip(map_path).map(|(t, p)| (p, t)),
             ]
             .into_iter()
             .flatten()
@@ -697,10 +792,17 @@ impl Generator {
     }
 
     fn discover(&mut self) -> Result<Vec<PathBuf>, ProgramError> {
-        let found = discover(&self.root)
-            .map_err(|e| ProgramError(format!("{}: {e}", self.root.display())))?;
+        let error = |e: io::Error| ProgramError(format!("{}: {e}", self.root.display()));
+        let found = discover(&self.root).map_err(error)?;
         self.directories = found.directories;
-        Ok(found.sources)
+        let mut sources = found.sources;
+        if self.options.global_styles {
+            let listing = global_styles::list(&self.root).map_err(error)?;
+            self.directories.extend(listing.directories);
+            sources.extend(listing.sources);
+            self.stale = listing.stale;
+        }
+        Ok(sources)
     }
 
     /// Drops the sources that are not in `sources`, if they may be others, and
@@ -715,6 +817,7 @@ impl Generator {
             let keep = sources.contains(source);
             if !keep {
                 changes(
+                    &self.root,
                     source,
                     o.files.as_ref(),
                     Some(&Files::default()),
@@ -726,8 +829,35 @@ impl Generator {
         self.owed.retain(|source| sources.contains(source));
         let mut update = self.compile(affected);
         update.changes.extend(removed);
+        update.changes.extend(self.stale_files());
         update.changes.sort_by(|a, b| a.path.cmp(&b.path));
+        update.changes.dedup_by(|a, b| a.path == b.path);
         update
+    }
+
+    /// The deletions of the files of the last listing that no global style sheet
+    /// writes now. Those of a refused one are its own.
+    fn stale_files(&self) -> Vec<Change> {
+        if self.stale.is_empty() {
+            return Vec::new();
+        }
+        let mut kept: FxHashSet<PathBuf> = FxHashSet::default();
+        for (source, o) in &self.outputs {
+            if is_dart(source) {
+                continue;
+            }
+            kept.insert(main_path(source));
+            if o.files.as_ref().is_none_or(|f| f.companion.is_some()) {
+                kept.insert(companion_path(source));
+            }
+        }
+        let stale = self.stale.iter().filter(|p| !kept.contains(*p));
+        stale
+            .map(|path| Change {
+                path: path.clone(),
+                text: None,
+            })
+            .collect()
     }
 
     fn compile(&mut self, sources: Vec<PathBuf>) -> Update {
@@ -743,6 +873,9 @@ impl Generator {
                 };
                 let uri = compiler.program.uri_of(source);
                 let (outcome, resources) = with_resources(|| {
+                    if !is_dart(source) {
+                        return global_styles::compile(compiler, source);
+                    }
                     compiler
                         .program
                         .load(&uri)
@@ -755,10 +888,12 @@ impl Generator {
                         companion,
                         warnings,
                         media,
+                        template_map,
                     } => (
                         Some(Files {
                             main: Some(text.into()),
                             companion: companion.map(Text::from),
+                            map: (!template_map.is_empty()).then(|| template_map.into()),
                         }),
                         warnings,
                         media,
@@ -795,7 +930,13 @@ impl Generator {
             let old = self.outputs.get(source).and_then(|o| o.files.as_ref());
             // What is on disk is not what was generated.
             let old = old.filter(|_| !self.owed.remove(source));
-            changes(source, old, output.files.as_ref(), &mut update.changes);
+            changes(
+                root,
+                source,
+                old,
+                output.files.as_ref(),
+                &mut update.changes,
+            );
             self.outputs.insert(source.clone(), output);
         }
         update.changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -840,8 +981,15 @@ fn with_normal_paths(root: &Path, resources: Resources) -> Vec<(String, PathBuf,
     read
 }
 
-/// Whether `path` is a file with the header of generated code.
+/// Whether `path` is a file with the header of generated code, or a CSS file
+/// that ngx generated, or its map.
 fn is_generated(path: &Path) -> bool {
+    if template_maps::is_map_path(path) {
+        return path.is_file();
+    }
+    if !path.extension().is_some_and(|e| e == "dart") {
+        return global_styles::is_generated(path);
+    }
     let mut start = Vec::new();
     File::open(path)
         .and_then(|f| f.take(HEADER.len() as u64).read_to_end(&mut start))
@@ -851,15 +999,25 @@ fn is_generated(path: &Path) -> bool {
 /// Adds the differences between two states of the files of a source. Without
 /// an old state, every file is a change, and so is a generated file on disk that
 /// should not exist; without a new state, nothing is.
-fn changes(source: &Path, old: Option<&Files>, new: Option<&Files>, out: &mut Vec<Change>) {
+fn changes(
+    root: &Path,
+    source: &Path,
+    old: Option<&Files>,
+    new: Option<&Files>,
+    out: &mut Vec<Change>,
+) {
     let Some(new) = new else { return };
-    for (path, get) in [
+    let map = template_maps::map_path(root, &main_path(source)).filter(|_| is_dart(source));
+    let files = [
         (
-            main_path(source),
+            Some(main_path(source)),
             (|f| &f.main) as fn(&Files) -> &Option<Text>,
         ),
-        (companion_path(source), |f| &f.companion),
-    ] {
+        (Some(companion_path(source)), |f| &f.companion),
+        (map, |f| &f.map),
+    ];
+    for (path, get) in files {
+        let Some(path) = path else { continue };
         let text = get(new);
         let differs = match old {
             Some(old) => get(old) != text,

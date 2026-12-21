@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::ast::{DomTrigger, TriggerKind, Triggers, Viewport};
-use crate::expr::{Ast, Kind, MapKey, Token, parse_binding, tokenize};
+use crate::expr::{Ast, Expr, Kind, MapKey, Token, parse_binding, tokenize};
 use crate::names::trim;
 
 static TIME: LazyLock<Regex> =
@@ -74,7 +74,7 @@ pub(super) fn on(expression: &str, offset: usize, triggers: &mut Triggers) -> Ch
         // The first one starts at its keywords.
         let at = if i == 0 { offset } else { start + name.start };
         if i == last || tokens[i + 1].is_char(",") {
-            let kind = trigger(&name.text, &[], hydrate, triggers)?;
+            let kind = trigger(&name.text, &[], 0, hydrate, triggers)?;
             triggers.places.push((kind, at));
             i += 2;
         } else if tokens[i + 1].is_char("(") {
@@ -83,7 +83,11 @@ pub(super) fn on(expression: &str, offset: usize, triggers: &mut Triggers) -> Ch
                 return unexpected(close + 1);
             }
             let parameters = split_parameters(text, &tokens[i + 2..close]);
-            let kind = trigger(&name.text, &parameters, hydrate, triggers)?;
+            // Where the first parameter is in the template.
+            let first = parameters.first().map_or(0, |p| {
+                start + (p.as_ptr() as usize - text.as_ptr() as usize)
+            });
+            let kind = trigger(&name.text, &parameters, first, hydrate, triggers)?;
             triggers.places.push((kind, at));
             i = close + 2;
         } else {
@@ -144,6 +148,7 @@ fn split_parameters<'a>(text: &'a str, tokens: &[Token]) -> Vec<&'a str> {
 fn trigger(
     name: &str,
     parameters: &[&str],
+    first: usize,
     hydrate: bool,
     triggers: &mut Triggers,
 ) -> Checked<TriggerKind> {
@@ -200,14 +205,18 @@ fn trigger(
             Ok(TriggerKind::Interaction)
         }
         "viewport" => {
-            define(&mut triggers.viewport, name, viewport(parameters, hydrate)?)?;
+            define(
+                &mut triggers.viewport,
+                name,
+                viewport(parameters, first, hydrate)?,
+            )?;
             Ok(TriggerKind::Viewport)
         }
         _ => Err(format!("Unrecognized trigger type \"{name}\"")),
     }
 }
 
-fn viewport(parameters: &[&str], hydrate: bool) -> Checked<Viewport> {
+fn viewport(parameters: &[&str], first: usize, hydrate: bool) -> Checked<Viewport> {
     if parameters.len() > 1 {
         return Err("\"viewport\" trigger can only have zero or one parameters".to_string());
     }
@@ -217,7 +226,9 @@ fn viewport(parameters: &[&str], hydrate: bool) -> Checked<Viewport> {
         None => {}
         Some(p) if !p.starts_with('{') => reference = Some((*p).to_string()),
         Some(p) => {
-            let Ast::Map(mut entries) = parse_binding(p, 0, false)? else {
+            let parsed = parse_binding(p, first, false)?;
+            let span = parsed.span;
+            let Ast::Map(mut entries) = parsed.ast else {
                 let message =
                     "Options parameter of the \"viewport\" trigger must be an object literal";
                 return Err(message.to_string());
@@ -241,7 +252,7 @@ fn viewport(parameters: &[&str], hydrate: bool) -> Checked<Viewport> {
                     .to_string(),
                 );
             }
-            let map = Ast::Map(entries);
+            let map = Expr::new(Ast::Map(entries), span);
             let mut fixed = true;
             map.walk(&mut |a| fixed &= matches!(a, Ast::Literal(_) | Ast::Array(_) | Ast::Map(_)));
             if !fixed {

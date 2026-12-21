@@ -325,7 +325,7 @@ fn the_files_of_the_styles_of_an_application_are_copied() {
     let (generator, update) = Generator::open(&root, options).unwrap();
     let path = root.join("lib").join("style_files.ngx.dart");
     let text = generator.outputs().find(|(p, _)| *p == path).unwrap().1;
-    assert_eq!(expected, text);
+    assert_eq!(expected.as_bytes(), text);
     update.write().unwrap();
     let copy = root.join("web").join("media").join("dot-QXIDKSAI.svg");
     assert_eq!(fs::read(copy).unwrap(), fs::read(probe).unwrap());

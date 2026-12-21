@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::i18n::{Message, Meta};
 use super::schema::SecurityContext;
-use crate::expr::{Ast, Position};
+use crate::expr::{Expr, Position};
 
 /// An attribute with a fixed value.
 #[derive(Clone, Debug)]
@@ -12,6 +12,8 @@ pub struct TextAttribute {
     pub name: String,
     pub value: String,
     pub offset: Position,
+    /// The end of the attribute, after its closing quote.
+    pub end: Position,
     pub i18n: Option<Arc<Message>>,
 }
 
@@ -33,9 +35,11 @@ pub struct BoundAttribute {
     pub name: String,
     pub kind: BindingKind,
     pub security: SecurityContext,
-    pub value: Ast,
+    pub value: Expr,
     pub unit: Option<String>,
     pub offset: Position,
+    /// The end of the binding: after the closing quote of its attribute.
+    pub end: Position,
     /// Where the name starts, after the brackets.
     pub key: Position,
     pub i18n: Option<Arc<Message>>,
@@ -55,7 +59,7 @@ pub enum EventKind {
 pub struct BoundEvent {
     pub name: String,
     pub kind: EventKind,
-    pub handler: Ast,
+    pub handler: Expr,
     /// The global target of a regular event, as in `window:resize`, or the phase
     /// of an animation event.
     pub target: Option<String>,
@@ -126,7 +130,7 @@ pub struct Content {
 /// A branch of `@if`.
 #[derive(Debug)]
 pub struct IfBranch {
-    pub expression: Option<Ast>,
+    pub expression: Option<Expr>,
     pub alias: Option<String>,
     pub children: Vec<Node>,
     pub offset: usize,
@@ -136,7 +140,7 @@ pub struct IfBranch {
 /// A body of `@switch`. An absent expression is `@default`.
 #[derive(Debug)]
 pub struct SwitchGroup {
-    pub cases: Vec<Option<Ast>>,
+    pub cases: Vec<Option<Expr>>,
     pub children: Vec<Node>,
     /// Where the last case starts.
     pub offset: usize,
@@ -147,8 +151,8 @@ pub struct SwitchGroup {
 #[derive(Debug)]
 pub struct ForLoop {
     pub item: String,
-    pub expression: Ast,
-    pub track: Ast,
+    pub expression: Expr,
+    pub track: Expr,
     /// Names and the context variables they stand for.
     pub context: Vec<Variable>,
     pub children: Vec<Node>,
@@ -164,7 +168,7 @@ pub struct ForLoop {
 pub struct Icu {
     pub message: Arc<Message>,
     /// The values the message selects by.
-    pub variables: Vec<(String, Ast)>,
+    pub variables: Vec<(String, Expr)>,
     /// The texts of the other placeholders.
     pub placeholders: Vec<(String, Node)>,
 }
@@ -180,7 +184,7 @@ pub struct DomTrigger {
 #[derive(Debug)]
 pub struct Viewport {
     pub trigger: DomTrigger,
-    pub options: Option<Ast>,
+    pub options: Option<Expr>,
 }
 
 /// What starts a `@defer` block.
@@ -205,7 +209,7 @@ pub struct Triggers {
     pub hover: Option<DomTrigger>,
     pub interaction: Option<DomTrigger>,
     pub viewport: Option<Viewport>,
-    pub when: Option<Ast>,
+    pub when: Option<Expr>,
     /// The text of `when`.
     pub when_source: String,
     pub never: bool,
@@ -265,7 +269,7 @@ pub struct Defer {
 pub struct BoundaryError {
     /// Names and what they stand for, `$error` or `$reset`.
     pub variables: Vec<Variable>,
-    pub expression: Option<Ast>,
+    pub expression: Option<Expr>,
     pub children: Vec<Node>,
     pub i18n: Option<Meta>,
 }
@@ -278,17 +282,17 @@ pub enum Node {
     Content(Content),
     Text(String),
     /// The expression and, in a message, the names of the placeholders.
-    BoundText(Ast, Vec<String>),
+    BoundText(Expr, Vec<String>),
     Icu(Box<Icu>),
     If(Vec<IfBranch>),
     Switch {
-        expression: Ast,
+        expression: Expr,
         groups: Vec<SwitchGroup>,
     },
     For(Box<ForLoop>),
     Let {
         name: String,
-        value: Ast,
+        value: Expr,
         offset: usize,
     },
     Defer(Box<Defer>),
@@ -341,7 +345,7 @@ impl Node {
     }
 
     /// Calls `f` with each expression of the node itself.
-    pub fn expressions(&self, f: &mut impl FnMut(&Ast)) {
+    pub fn expressions(&self, f: &mut impl FnMut(&Expr)) {
         match self {
             Node::Element(e) => {
                 e.inputs.iter().for_each(|i| f(&i.value));

@@ -18,7 +18,7 @@ use crate::diagnostics::{
     Problem, missing_member_message, private_member_message, private_query_message,
 };
 use crate::emit::{CompilationScope, Compiler, HostDirectiveEntry, ScopeEntry};
-use crate::expr::{Ast, Literal, Name, Position};
+use crate::expr::{Ast, Expr, Literal, Name, Position, Span};
 use crate::extended_diagnostics::{Category, Check, CheckOptions};
 use crate::host_directives::{HostDirectiveUse, dedupe};
 use crate::member_types::{
@@ -40,6 +40,7 @@ use crate::template::ast::{
 };
 use crate::template::i18n::Meta;
 use crate::template::schema::{self, SecurityContext, is_aria_attribute, mapped_property};
+use crate::template_maps;
 
 /// The index of a view of the component.
 pub(super) type ViewId = usize;
@@ -385,7 +386,7 @@ struct View {
     destroyed_components: Vec<String>,
     references: FxHashMap<*const Reference, String>,
     /// The variable of each `@let`, by its expression.
-    lets: FxHashMap<*const Ast, usize>,
+    lets: FxHashMap<*const Expr, usize>,
     /// The elements that `@defer` triggers name.
     trigger_targets: FxHashMap<String, *const Element>,
     /// The fields that keep the node of trigger elements.
@@ -692,6 +693,10 @@ struct ViewScope<'s, 'a> {
 }
 
 impl Scope for ViewScope<'_, '_> {
+    fn with_source_span(&mut self, code: String, span: Span) -> String {
+        self.component.spanned(code, span)
+    }
+
     fn resolve_local(&mut self, name: &str) -> Option<String> {
         let Some(track) = &self.track else {
             return self.component.lookup(self.view, name).map(|(_, code)| code);
@@ -1314,6 +1319,30 @@ fn is_static_line(l: &str) -> bool {
 }
 
 impl<'a> Component<'a> {
+    /// `code` marked as generated from `span` of the template, for its template
+    /// map (`_Component.spanned`).
+    fn spanned(&self, code: String, span: Span) -> String {
+        if span.is_empty() {
+            return code;
+        }
+        template_maps::wrap(code, || Some(self.template.span_target(self.meta, span)))
+    }
+
+    /// `code` marked as generated from the range from `start` to `end` of the
+    /// template (`_Component.spannedAt`).
+    fn spanned_at(&self, code: String, start: Position, end: Position) -> String {
+        if end.base <= start.base && end.units <= start.units {
+            return code;
+        }
+        let target = || Some(self.template.target_between(self.meta, start, end));
+        template_maps::wrap(code, target)
+    }
+
+    /// `code` marked as generated from an event binding.
+    fn spanned_event(&self, code: String, e: &BoundEvent) -> String {
+        self.spanned_at(code, e.offset.into(), e.end.into())
+    }
+
     pub fn new(
         compiler: &'a Compiler,
         meta: &'a DirectiveMeta,
@@ -1652,11 +1681,11 @@ impl<'a> Component<'a> {
         }
     }
 
-    pub(super) fn value(&mut self, v: ViewId, ast: &Ast, injector: &str) -> String {
+    pub(super) fn value(&mut self, v: ViewId, ast: &Expr, injector: &str) -> String {
         Translator::new(&mut self.view_scope(v, injector), None).value(ast)
     }
 
-    fn condition(&mut self, v: ViewId, ast: &Ast, injector: &str) -> String {
+    fn condition(&mut self, v: ViewId, ast: &Expr, injector: &str) -> String {
         Translator::new(&mut self.view_scope(v, injector), None).condition(ast)
     }
 
@@ -1952,17 +1981,17 @@ impl<'a> Component<'a> {
         self.binding(v, code, name, None, |c, value, _| c.update(v, line(value)));
     }
 
-    fn bound_text(&mut self, v: ViewId, ast: &Ast, parent: &Parent, injector: &str) {
+    fn bound_text(&mut self, v: ViewId, ast: &Expr, parent: &Parent, injector: &str) {
         let field = self.next(v, "_t");
         self.field(v, format!("late final Object {field};"));
         self.create_node(v, parent, "appendText", Some("''"), Some(&field));
-        let code = match ast {
+        let code = match &ast.ast {
             Ast::Interpolation {
                 strings,
                 expressions,
             } => Translator::new(&mut self.view_scope(v, injector), None)
                 .interpolation(strings, expressions),
-            ast => format!("ngx.str({})", self.value(v, ast, injector)),
+            _ => format!("ngx.str({})", self.value(v, ast, injector)),
         };
         self.bind_line(v, &code, None, |value| {
             format!("r.setValue({field}, {value});")
@@ -3332,7 +3361,9 @@ impl<'a> Component<'a> {
                 let value = self.static_input_value(a, d, input);
                 self.bind_site(host, d, input, &value, &[]);
                 let value = transformed(self.directive(d), input, &value);
-                self.create(v, assign_input(&host.instance(d), input, &value));
+                let assign = assign_input(&host.instance(d), input, &value);
+                let assign = self.spanned_at(assign, a.offset, a.end);
+                self.create(v, assign);
                 if let Some(r) = self.record_change(host, d, input, "null", &value) {
                     self.create(v, r);
                 }
@@ -3456,7 +3487,17 @@ impl<'a> Component<'a> {
             let mut names = self.names.borrow_mut();
             names.source_text(program, &t.unit, &t.text)
         });
-        self.write_input(v, &b.name, &code, is_typed, &consumers, host, ty.as_deref());
+        let span = (b.offset, b.end);
+        self.write_input(
+            v,
+            &b.name,
+            span,
+            &code,
+            is_typed,
+            &consumers,
+            host,
+            ty.as_deref(),
+        );
     }
 
     /// Writes the value `code` of the input `name` of `consumers` when it
@@ -3466,6 +3507,7 @@ impl<'a> Component<'a> {
         &mut self,
         v: ViewId,
         name: &str,
+        (start, end): (Position, Position),
         code: &str,
         is_typed: bool,
         consumers: &[(DirectiveId, &'a InputMeta)],
@@ -3484,13 +3526,12 @@ impl<'a> Component<'a> {
                     .is_none()
             {
                 let property = &input.class_property_name;
-                c.update(
-                    v,
-                    format!(
-                        "{}.{property}.applyValueUntracked({value});",
-                        host.instance(*d)
-                    ),
+                let apply = format!(
+                    "{}.{property}.applyValueUntracked({value});",
+                    host.instance(*d)
                 );
+                let apply = c.spanned_at(apply, start, end);
+                c.update(v, apply);
                 if host.component == Some(*d) {
                     c.update(v, format!("{}.markInputChanged();", host.component_field));
                 }
@@ -3508,10 +3549,9 @@ impl<'a> Component<'a> {
                 if input.has_decorator_transform() {
                     let entry = c.directive(*d);
                     let raw = std::mem::replace(&mut value, c.next(v, "v"));
-                    c.update(
-                        v,
-                        format!("final {value} = {};", transformed(entry, input, &raw)),
-                    );
+                    let line = format!("final {value} = {};", transformed(entry, input, &raw));
+                    let line = c.spanned_at(line, start, end);
+                    c.update(v, line);
                     recorded.clone_from(&value);
                     let before = transformed(entry, input, &format!("ngx.typedValue({previous})"));
                     previous = format!("identical({previous}, ngx.unset) ? null : {before}");
@@ -3519,7 +3559,9 @@ impl<'a> Component<'a> {
                 if let Some(r) = c.record_change(host, *d, input, &previous, &recorded) {
                     c.update(v, r);
                 }
-                c.update(v, assign_input(&host.instance(*d), input, &value));
+                let assign = assign_input(&host.instance(*d), input, &value);
+                let assign = c.spanned_at(assign, start, end);
+                c.update(v, assign);
                 if host.component == Some(*d) {
                     c.update(v, format!("{}.markInputChanged();", host.component_field));
                 }
@@ -3603,7 +3645,9 @@ impl<'a> Component<'a> {
                         InputSource::Text(a) => {
                             let value = self.static_input_value(a, d, input);
                             self.bind_site(host, d, input, &value, &[]);
-                            self.write_input(v, &a.name, &value, true, &[(d, input)], host, None);
+                            let span = (a.offset, a.end);
+                            let consumers = &[(d, input)];
+                            self.write_input(v, &a.name, span, &value, true, consumers, host, None);
                         }
                     }
                 }
@@ -3841,7 +3885,7 @@ impl<'a> Component<'a> {
             }
             Ast::PropertyRead(receiver, member) if a.unwrapped().implicit_name().is_none() => {
                 let class = match receiver.unwrapped() {
-                    Ast::PropertyRead(r, name) if matches!(**r, Ast::ImplicitReceiver) => {
+                    Ast::PropertyRead(r, name) if matches!(r.ast, Ast::ImplicitReceiver) => {
                         self.is_export(name).then(|| name.to_string())
                     }
                     // `prefix.Class.member`.
@@ -3895,7 +3939,7 @@ impl<'a> Component<'a> {
         let Ast::PropertyRead(r, name) = ast.unwrapped() else {
             return TwoWayTarget::Unknown;
         };
-        if !matches!(**r, Ast::ImplicitReceiver) {
+        if !matches!(r.ast, Ast::ImplicitReceiver) {
             TwoWayTarget::Unknown
         } else if self.lookup(v, name).is_some() {
             if self.meta.is_compat {
@@ -3925,7 +3969,7 @@ impl<'a> Component<'a> {
         else {
             return None;
         };
-        if matches!(**receiver, Ast::ImplicitReceiver | Ast::ThisReceiver) {
+        if matches!(receiver.ast, Ast::ImplicitReceiver | Ast::ThisReceiver) {
             return self.own_member(name);
         }
         let ty = self.declared_type(v, receiver)?;
@@ -3937,7 +3981,7 @@ impl<'a> Component<'a> {
         let ast = ast.unwrapped();
         match ast {
             Ast::NonNull(e) => return self.declared_type(v, e),
-            Ast::PropertyRead(receiver, name) if matches!(**receiver, Ast::ImplicitReceiver) => {
+            Ast::PropertyRead(receiver, name) if matches!(receiver.ast, Ast::ImplicitReceiver) => {
                 if let Some((owner, _)) = self.lookup(v, name) {
                     let local = self.views[owner].locals[name.text.as_str()];
                     let source = self.locals[local].source?;
@@ -3980,7 +4024,7 @@ impl<'a> Component<'a> {
         match ast {
             Ast::NonNull(e) => self.certain_type(v, e),
             Ast::PropertyRead(receiver, name) => {
-                if matches!(**receiver, Ast::ImplicitReceiver)
+                if matches!(receiver.ast, Ast::ImplicitReceiver)
                     && let Some(local) = self.local_named(v, name)
                 {
                     let source = self.locals[local].source?;
@@ -4020,7 +4064,7 @@ impl<'a> Component<'a> {
             return None;
         };
         let class = &self.meta.class.class;
-        match **receiver {
+        match receiver.ast {
             Ast::ImplicitReceiver if self.local_named(v, name).is_some() => None,
             Ast::ImplicitReceiver | Ast::ThisReceiver => {
                 self.types.member(&class.unit, class, name)
@@ -4053,7 +4097,7 @@ impl<'a> Component<'a> {
         };
         let class = &self.meta.class.class;
         let (unit, class, type_name) =
-            if matches!(**receiver, Ast::ImplicitReceiver | Ast::ThisReceiver) {
+            if matches!(receiver.ast, Ast::ImplicitReceiver | Ast::ThisReceiver) {
                 let name = self.meta.name().to_string();
                 (Arc::clone(&class.unit), class.clone(), name)
             } else {
@@ -4084,7 +4128,7 @@ impl<'a> Component<'a> {
     }
 
     /// The value of a two-way binding and the code that shows its type.
-    fn two_way_value(&mut self, v: ViewId, ast: &Ast, injector: &str) -> (String, Option<String>) {
+    fn two_way_value(&mut self, v: ViewId, ast: &Expr, injector: &str) -> (String, Option<String>) {
         let code = self.value(v, ast, injector);
         let typed = match self.two_way_target(v, ast) {
             TwoWayTarget::Signal => format!("{code}()"),
@@ -4296,10 +4340,10 @@ impl<'a> Component<'a> {
     /// The handler of a DOM event: a function that returns the value of a single
     /// expression. AngularDart ignores what the handlers return.
     fn dom_handler(&mut self, v: ViewId, e: &BoundEvent, injector: &str) -> String {
-        let handler = e.handler.unwrapped();
+        let handler = e.handler.unparenthesized();
         if self.meta.is_compat
             || e.kind == EventKind::TwoWay
-            || matches!(handler, Ast::Chain(_) | Ast::Empty)
+            || matches!(handler.ast, Ast::Chain(_) | Ast::Empty)
         {
             return format!("($event) {{{}}}", self.handler_body(v, e, injector, true));
         }
@@ -4308,7 +4352,7 @@ impl<'a> Component<'a> {
         let code = Translator::new(&mut scope, Some(event))
             .with_event_class(class)
             .action(handler);
-        format!("($event) => {code}")
+        format!("($event) => {}", self.spanned_event(code, e))
     }
 
     /// What `$event` stands for in a handler, and the class of `package:web` that
@@ -4336,7 +4380,7 @@ impl<'a> Component<'a> {
         if !self.meta.is_compat || e.kind == EventKind::TwoWay {
             return None;
         }
-        let handler = e.handler.unwrapped();
+        let handler = e.handler.unparenthesized();
         let name = handler.implicit_name()?;
         let method = self.meta.instance_methods.iter().find(|m| m.name == name)?;
         if self.lookup(v, name).is_some() {
@@ -4352,14 +4396,20 @@ impl<'a> Component<'a> {
         Some(format!("{code}({argument})"))
     }
 
+    /// The body of a listener, marked with the event binding (`_handlerBody`).
     fn handler_body(&mut self, v: ViewId, e: &BoundEvent, injector: &str, is_dom: bool) -> String {
+        let code = self.handler_code(v, e, injector, is_dom);
+        self.spanned_event(code, e)
+    }
+
+    fn handler_code(&mut self, v: ViewId, e: &BoundEvent, injector: &str, is_dom: bool) -> String {
         if let Some(call) = self.tear_off(v, e, injector, is_dom) {
             return format!(" {call}; ");
         }
         let (event, class) = self.event_variable(e, is_dom);
         if e.kind == EventKind::TwoWay {
-            let code =
-                Translator::new(&mut self.view_scope(v, injector), Some(event)).action(&e.handler);
+            let code = Translator::new(&mut self.view_scope(v, injector), Some(event))
+                .action_source(&e.handler);
             return match self.two_way_target(v, &e.handler) {
                 TwoWayTarget::Signal => format!(" {code}.set(ngx.typedValue($event)); "),
                 TwoWayTarget::Plain => format!(" {code} = ngx.typedValue($event); "),
@@ -4909,7 +4959,7 @@ impl<'a> Component<'a> {
     fn switch_block(
         &mut self,
         v: ViewId,
-        expression: &Ast,
+        expression: &Expr,
         groups: &'a [SwitchGroup],
         parent: &Parent,
         injector: &str,
@@ -5106,7 +5156,7 @@ impl<'a> Component<'a> {
                 .map(|x| x.name.as_str())
         };
         if let Ast::PropertyRead(r, name) = n.track.unwrapped()
-            && matches!(**r, Ast::ImplicitReceiver)
+            && matches!(r.ast, Ast::ImplicitReceiver)
         {
             if name.text == n.item {
                 return "ngx.trackByItem".to_string();
@@ -5151,7 +5201,7 @@ impl<'a> Component<'a> {
         )
     }
 
-    fn let_declaration(&mut self, v: ViewId, name: &str, value: &Ast, injector: &str) {
+    fn let_declaration(&mut self, v: ViewId, name: &str, value: &Expr, injector: &str) {
         let (code, uses) = self.record_locals(|c| c.value(v, value, injector));
         if let Some(local) = self.views[v].lets.get(&std::ptr::from_ref(value)) {
             let local = &mut self.locals[*local];

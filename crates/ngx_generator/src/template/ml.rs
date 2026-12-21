@@ -626,11 +626,12 @@ impl<'a> Parser<'a> {
         let offset = self.pos;
         self.pos += 1;
         let mut switch_value = Cow::Borrowed(self.until(",")?);
+        // Where the expression starts, in the template as it is written.
+        let blank = switch_value.len() - switch_value.trim_start_matches(TRIVIA).len();
         if self.normalize_icus {
             switch_value = normalize_lines(&switch_value).into_owned().into();
         }
         let switch_value = switch_value.into_owned();
-        let blank = switch_value.len() - switch_value.trim_start_matches(TRIVIA).len();
         self.skip_whitespace();
         let kind = self.until(",")?.to_string();
         self.skip_whitespace();

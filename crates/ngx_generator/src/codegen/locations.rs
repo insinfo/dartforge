@@ -14,6 +14,9 @@ pub(super) struct Locations {
     /// The place in the file of each unit of an inline template, and of its end.
     /// `None` for a template that is a file.
     inline: Option<Vec<usize>>,
+    /// For an inline template made of adjacent literals, the unit that starts
+    /// each literal after the first and the end of the content before it.
+    breaks: Vec<(usize, usize)>,
     /// Whether the units of the template are its bytes.
     is_ascii: bool,
 }
@@ -38,31 +41,63 @@ impl Locations {
                 lines.push(length);
             }
         }
+        let (inline, breaks) = match literal.map(|l| inline_offsets(file, template, l)) {
+            Some((offsets, breaks)) => (Some(offsets), breaks),
+            None => (None, Vec::new()),
+        };
         Locations {
             lines,
             length,
-            inline: literal.map(|l| inline_offsets(file, template, l)),
+            inline,
+            breaks,
             is_ascii: template.is_ascii(),
         }
     }
 
-    /// Where `at`, a place of `template`, is in the file.
-    pub fn of(&self, template: &str, at: Position) -> Location {
+    /// The unit of `template` at `at`.
+    fn place(&self, template: &str, at: Position) -> usize {
         let mut base = at.base.min(template.len());
         while !template.is_char_boundary(base) {
             base -= 1;
         }
-        let place = at.units
+        at.units
             + if self.is_ascii {
                 base
             } else {
                 units(&template[..base])
-            };
-        let offset = match &self.inline {
+            }
+    }
+
+    /// The offset in the file, in UTF-16 units, of `at`, a place of `template`
+    /// (`TemplateSourceMap.toFile`).
+    pub fn start(&self, template: &str, at: Position) -> usize {
+        let place = self.place(template, at);
+        match &self.inline {
             Some(offsets) => offsets[place.min(offsets.len() - 1)],
             None => place,
+        }
+    }
+
+    /// The offset in the file of the end of a range of `template` that ends at
+    /// `at`: the end of the unit before it, so that the range never takes the
+    /// escape or the literal boundary after it (`TemplateSourceMap.toFileEnd`).
+    pub fn end(&self, template: &str, at: Position) -> usize {
+        let place = self.place(template, at);
+        let Some(offsets) = &self.inline else {
+            return place;
         };
-        let offset = offset.min(self.length);
+        if place == 0 {
+            return offsets[0];
+        }
+        if let Some((_, end)) = self.breaks.iter().rev().find(|(unit, _)| *unit == place) {
+            return *end;
+        }
+        offsets[place.min(offsets.len() - 1)]
+    }
+
+    /// Where `at`, a place of `template`, is in the file.
+    pub fn of(&self, template: &str, at: Position) -> Location {
+        let offset = self.start(template, at).min(self.length);
         let line = self.lines.partition_point(|start| *start <= offset) - 1;
         Location {
             offset,
@@ -75,15 +110,26 @@ impl Locations {
 /// The place in the file of each unit of `template` and of its end: exact when
 /// the literal has the value of the template, else after the start of its
 /// content.
-fn inline_offsets(file: &str, template: &str, literal: &Literal) -> Vec<usize> {
+fn inline_offsets(
+    file: &str,
+    template: &str,
+    literal: &Literal,
+) -> (Vec<usize>, Vec<(usize, usize)>) {
     let start = units(&file[..literal.offset]);
     let source: Vec<u16> = file[literal.offset..literal.end].encode_utf16().collect();
-    let (value, offsets) = decode(&source);
+    let (value, offsets, breaks) = decode(&source);
     if value.iter().copied().eq(template.encode_utf16()) {
-        offsets.iter().map(|o| start + o).collect()
+        let breaks = breaks.into_iter().map(|(u, end)| (u, start + end));
+        (
+            offsets.iter().map(|o| start + o).collect(),
+            breaks.collect(),
+        )
     } else {
         let content = start + content_start(&source);
-        (0..=units(template)).map(|i| content + i).collect()
+        (
+            (0..=units(template)).map(|i| content + i).collect(),
+            Vec::new(),
+        )
     }
 }
 
@@ -140,10 +186,16 @@ fn content_start(source: &[u16]) -> usize {
     raw + 3 + line_end
 }
 
-/// Decodes the adjacent string literals of `source`. Returns their value and the
-/// place of each unit of it, then the end of the last content.
-fn decode(source: &[u16]) -> (Vec<u16>, Vec<usize>) {
+/// The value of adjacent string literals, the place of each unit of it, then the
+/// end of the last content, and for each literal after the first, the unit that
+/// starts it and the end of the content before it.
+type Decoded = (Vec<u16>, Vec<usize>, Vec<(usize, usize)>);
+
+/// Decodes the adjacent string literals of `source`.
+fn decode(source: &[u16]) -> Decoded {
     let (mut value, mut offsets, mut content_end) = (Vec::new(), Vec::new(), 0);
+    let mut breaks = Vec::new();
+    let mut first = true;
     let at = |i: usize| source.get(i).copied();
     let mut i = 0;
     while let Some(c) = at(i) {
@@ -191,6 +243,10 @@ fn decode(source: &[u16]) -> (Vec<u16>, Vec<usize>) {
         if triple {
             start = skip_first_line(source, start, end);
         }
+        if !first {
+            breaks.push((offsets.len(), content_end));
+        }
+        first = false;
         while start < end {
             if source[start] == BACKSLASH && !raw {
                 start = decode_escape(source, start, end, &mut value, &mut offsets);
@@ -204,7 +260,7 @@ fn decode(source: &[u16]) -> (Vec<u16>, Vec<usize>) {
         i = if closed { end + width } else { end };
     }
     offsets.push(content_end);
-    (value, offsets)
+    (value, offsets, breaks)
 }
 
 /// The content after the line end that can follow the quotes, and the white
@@ -293,7 +349,7 @@ mod tests {
 
     fn decoded(source: &str) -> (String, Vec<usize>) {
         let units: Vec<u16> = source.encode_utf16().collect();
-        let (value, offsets) = decode(&units);
+        let (value, offsets, _) = decode(&units);
         (String::from_utf16(&value).unwrap(), offsets)
     }
 
