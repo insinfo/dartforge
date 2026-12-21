@@ -3560,7 +3560,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 (Js::prim(format!("dart.bind({}, {key})", recv.code)), ty)
             }
-            _ => (Js::prim(js), ty),
+            _ => {
+                if let Some(r) = self.inline_getter(recv, recv_ty, &m, &ty) {
+                    return r;
+                }
+                if let Some(r) = self.this_field_read(recv, &m, &access) {
+                    return (r, ty);
+                }
+                (Js::prim(js), ty)
+            }
         }
     }
 
@@ -6058,6 +6066,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     IdentTarget::ThisMember(m) => {
                         let this_ty = self.ctx.this_ty(m.class);
                         let m2 = self.ctx.lookup_member(&this_ty, &name, true).unwrap_or(m);
+                        if let Some(js) = self.inline_setter(&Js::prim("this"), &this_ty, &name, v)
+                        {
+                            return (js, self.ctx.member_ty(&m2));
+                        }
                         let access = self.member_access(&this_ty, &name, true);
                         let v = if self.ctx.is_js_member_kind(&m2.kind) {
                             self.assert_interop(v.clone(), vty)
@@ -6365,6 +6377,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             v.code
                         ))
                     }
+                } else if let Some(js) = self.inline_setter(&recv_js, &recv_ty, &n, v) {
+                    js
                 } else {
                     let access = self.member_access(&recv_ty, &n, true);
                     let interop = setter.is_some_and(|m| self.ctx.is_js_member_kind(&m.kind));
@@ -7052,6 +7066,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     s.dynamic_member_key(&n2),
                                     v.code
                                 ))
+                            } else if let Some(js) =
+                                s.inline_setter(&Js::prim(recv_js.clone()), &recv_ty2, &n2, v)
+                            {
+                                js
                             } else {
                                 let access = s.member_access(&recv_ty2, &n2, true);
                                 Js::new(format!("{recv_js}{access} = {}", v.at(P_ASSIGN)), P_ASSIGN)

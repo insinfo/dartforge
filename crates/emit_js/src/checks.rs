@@ -119,33 +119,7 @@ impl Checks {
         if !ctx.production() {
             return base;
         }
-        let f = ctx.program.function(fid);
-        let mut names = match f.node {
-            FunctionRef::Function { unit, function } => unit_pragmas(ctx, unit)
-                .functions
-                .get(&function)
-                .cloned()
-                .unwrap_or_default(),
-            FunctionRef::Constructor { unit, member } => unit_pragmas(ctx, unit)
-                .members
-                .get(&member)
-                .cloned()
-                .unwrap_or_default(),
-            FunctionRef::None => Vec::new(),
-        };
-        // An implicit accessor is the field's.
-        if let Some(v) = f.variable {
-            names.extend(variable_pragmas(ctx, v));
-        }
-        // The public declaration of an SDK patch carries pragmas too.
-        if let Some(p) = f.public_declaration
-            && p != fid
-            && let FunctionRef::Function { unit, function } = ctx.program.function(p).node
-            && let Some(more) = unit_pragmas(ctx, unit).functions.get(&function)
-        {
-            names.extend(more.iter().copied());
-        }
-        base.with_pragmas(&names)
+        base.with_pragmas(&function_pragmas(ctx, fid))
     }
 
     /// The checks of field (or top-level variable) `v`: its initializer and
@@ -157,6 +131,38 @@ impl Checks {
         }
         base.with_pragmas(&variable_pragmas(ctx, v))
     }
+}
+
+/// The `dart2js` pragmas of function `fid` (a top-level function, a method,
+/// an accessor — an implicit one has its field's — or a constructor).
+pub(crate) fn function_pragmas(ctx: &Ctx, fid: FunctionElementId) -> Vec<Pragma> {
+    let f = ctx.program.function(fid);
+    let mut names = match f.node {
+        FunctionRef::Function { unit, function } => unit_pragmas(ctx, unit)
+            .functions
+            .get(&function)
+            .cloned()
+            .unwrap_or_default(),
+        FunctionRef::Constructor { unit, member } => unit_pragmas(ctx, unit)
+            .members
+            .get(&member)
+            .cloned()
+            .unwrap_or_default(),
+        FunctionRef::None => Vec::new(),
+    };
+    // An implicit accessor is the field's.
+    if let Some(v) = f.variable {
+        names.extend(variable_pragmas(ctx, v));
+    }
+    // The public declaration of an SDK patch carries pragmas too.
+    if let Some(p) = f.public_declaration
+        && p != fid
+        && let FunctionRef::Function { unit, function } = ctx.program.function(p).node
+        && let Some(more) = unit_pragmas(ctx, unit).functions.get(&function)
+    {
+        names.extend(more.iter().copied());
+    }
+    names
 }
 
 /// A `dart2js` check pragma (`pragmas.md`, "Unsafe pragmas for general use").
@@ -172,6 +178,9 @@ pub enum Pragma {
     DowncastCheck,
     IndexBoundsTrust,
     IndexBoundsCheck,
+    /// `dart2js:never-inline` (or the older `dart2js:noInline`): the member is
+    /// not inlined ([`crate::accessor_inline`]).
+    NeverInline,
 }
 
 impl Pragma {
@@ -188,6 +197,7 @@ impl Pragma {
             "downcast:check" => Pragma::DowncastCheck,
             "index-bounds:trust" => Pragma::IndexBoundsTrust,
             "index-bounds:check" => Pragma::IndexBoundsCheck,
+            "never-inline" | "noInline" => Pragma::NeverInline,
             _ => return None,
         })
     }

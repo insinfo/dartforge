@@ -1434,3 +1434,134 @@ A memória livre volta ao sistema antes da emissão de uma compilação grande e
 depois da resposta (`Session::settle`); uma edição comum não passa por isso. As
 edições são medidas pelo protocolo `dfdev/1`, como o `ngx serve` as pede: os dois
 compiladores são avisados de qual arquivo mudou.
+
+## 16. Nona rodada: a execução das views do ngx_next no navegador
+
+A suíte de execução do ngx_next (`benchmark/runtime`) mostrou o arquivo da
+produção de 1,3 a 3,5 vezes mais lento que o do `dart2js -O4`. Os piores casos
+foram a árvore (atualizar e detectar mudanças) e a tabela grande (atualizar).
+
+### 16.1 A causa
+
+Os perfis do Chrome dos dois arquivos apontaram o mesmo lugar: os métodos da
+classe base `View`, que rodam para todas as classes de view do programa. Dentro
+deles, o V8 vê cada `this.x` com dezenas de mapas, um por classe de view. O acesso
+é megamórfico: passa pelo *stub cache* e nunca é inlinado.
+
+* Os acessores de uma linha do ngx_next (`int get _flags => _d.flags`, marcados
+  `@pragma('dart2js:prefer-inline')`) viravam uma chamada megamórfica cada um.
+* Cada `this._d` era uma busca nova, várias vezes por método.
+* O getter `destroyed` era uma chamada virtual.
+* Os ganchos vazios (`refreshContentQueries`, `refreshViewQueries`) eram
+  chamados.
+
+O `dart2js` inlina os acessores, lê `this._d` uma vez por método (o seu `t1`) e
+não chama os métodos vazios.
+
+Remendos à mão no arquivo gerado deram o limite de cada mudança na árvore. Os
+acessores inlinados valeram 26%. Ler `this._d` uma vez valeu cerca de 30%.
+Devirtualizar `destroyed` valeu 8%, e tirar as chamadas vazias, 4%.
+
+### 16.2 O que mudou (`emit_js/src/accessor_inline.rs`)
+
+Tudo vale só no perfil de produção.
+
+* **Getters.** Um getter entra no lugar da chamada se o corpo for:
+  * uma cadeia de leituras a partir de `this` (`=> _d.flags`);
+  * ou uma operação de comparação ou de bits entre leituras, literais e campos
+    `const` (`=> _flags & ViewFlags.destroyed != 0`).
+
+  A chamada precisa ter um único alvo no mundo fechado:
+  * nenhuma subclasse da classe estática do receptor declara o membro;
+  * nenhum mixin o declara;
+  * nenhuma classe com `noSuchMethod` próprio é subtipo dela.
+
+  O receptor é avaliado uma vez só. Um getter com
+  `@pragma('dart2js:never-inline')` fica como está, e também um cujo valor
+  precisaria de conversão implícita.
+* **Setters.** Um setter `=> cadeia.f = valor` entra no lugar da atribuição,
+  com a mesma regra. A cadeia pode ter só campos finais, porque eles valem o mesmo
+  antes e depois do valor.
+* **Campos finais de `this`.** Num método de instância síncrono, um campo final
+  lido duas vezes ou mais é lido uma vez, no início
+  (`const t$hf0_ = this._d;`). O campo precisa estar guardado como propriedade
+  simples (não `late`, não sobrescrito, não de mixin). As listas de
+  inicialização de todas as classes do objeto rodam antes de qualquer corpo,
+  então o método sempre vê o valor final. As leituras dentro de *closures*
+  continuam `this.x`.
+* **Chamadas vazias.** Uma chamada a um método de alvo único com corpo `{}` e
+  receptor sem efeito some.
+
+As consultas ao grafo de classes são feitas uma vez por emissão e valem para
+todos os módulos: quem declara cada nome, as classes com `noSuchMethod` próprio,
+as superclasses de cada classe e as respostas de alvo único. Na primeira versão,
+cada um dos 2.237 módulos do aplicativo de 1.000 componentes refazia essas
+consultas com `as_super`. A compilação foi de 10,0 s para 14,8 s, e o pico de
+memória de 1,2 GB para 6,9 GB.
+
+As chaves `DARTFORGE_JSPROD_INLINE_ACCESSORS=0` e `DARTFORGE_JSPROD_THIS_FIELDS=0`
+desligam as mudanças. O programa `emit_js/tests/programs/accessor_inline.dart` cobre
+os casos em que a regra precisa recusar, a ordem de avaliação, as *closures* e
+os construtores. Ele dá a resposta da VM em `-O1`, `-O2`, `-O4` e com as chaves
+desligadas (`emit_js_production/tests/accessor_inline.rs`).
+
+Também medi o inlining de métodos que só repassam a chamada, com uma condição
+(`detectChangesInViewIfAttached`: `if (_flags & attached != 0)
+detectChangesInView(mode)`). Todas as chamadas foram inlinadas, mas o tempo não
+mudou além do ruído (árvore detectar 340 µs nos dois casos) e o arquivo cresceu
+41 bytes em gzip. A mudança foi desfeita.
+
+### 16.3 Números
+
+Chrome sem interface, a mesma versão; máquina ociosa. A suíte foi rodada 3 vezes
+(mediana, em ms). O diagnóstico (`benchmark/runtime/web/diag.dart` da cópia)
+mostra o regime, em µs por operação (mediana das 20 últimas de 25 rodadas).
+
+| caso (suíte, ms) | dart2js | antes | depois |
+| --- | ---: | ---: | ---: |
+| árvore: criar (2.047 nós) | 2,60 | 4,70 | 4,10 |
+| árvore: atualizar valores | 0,40 | 0,90 | 0,50 |
+| árvore: destruir | 0,40 | 1,00 | 0,40 |
+| árvore: detectar mudanças (sem mudança) | 0,20 | 0,70 | 0,40 |
+| tabela grande: criar (200 x 40) | 5,00 | 8,90 | 7,20 |
+| tabela grande: atualizar | 0,90 | 2,50 | 1,80 |
+| tabela grande: destruir | 0,50 | 1,70 | 0,50 |
+| criar 10 mil linhas | 25,20 | 35,00 | 34,80 |
+
+| caso (diagnóstico, µs) | dart2js | antes | depois |
+| --- | ---: | ---: | ---: |
+| árvore: detectar | 200 | 670 | 340 |
+| árvore: atualizar | 270 | 850 | 515 |
+| árvore: criar e destruir | 2.580 | 5.400 | 4.100 |
+| tabela: atualizar | 775 | 2.340 | 1.700 |
+| tabela: detectar | 280 | 1.225 | 605 |
+| tabela: criar e destruir | 5.500 | 11.000 | 8.050 |
+
+Carga a frio (15 cargas, mediana do primeiro desenho):
+* showcase: 207,7 ms no `dart2js`, 215,7 antes, 220,5 depois. O caso é pequeno,
+  e a diferença fica no ruído.
+* 100 componentes: 254,1 no `dart2js`, 259,0 antes, 251,2 depois.
+* 1.000 componentes: 491,0 no `dart2js`, 515,2 antes, 500,1 depois.
+
+Tamanho (gzip -9, arquivo inicial; total entre parênteses):
+
+| aplicativo | antes | depois | dart2js |
+| --- | ---: | ---: | ---: |
+| showcase | 131,0 kB | 131,2 kB | 108,2 kB |
+| forms | 150,8 kB | 151,1 kB | 127,2 kB |
+| router | 172,7 kB | 173,0 kB | 139,2 kB |
+| extras | 142,3 kB | 142,4 kB | 118,0 kB |
+| 100 componentes | 150,9 kB | 151,3 kB | 127,6 kB |
+| 1.000 componentes | 484,6 (842,2) kB | 485,7 (844,9) kB | 455,7 (967,3) kB |
+
+Tempo de compilação (mediana de 3, `-O4`): showcase 0,903 → 0,878 s, 100
+componentes 1,393 → 1,333 s, 1.000 componentes 9,79 → 9,36 s; pico de memória
+1.224 → 1.211 MB no maior.
+
+O arquivo cresce de 0,1% a 0,3%. O corpo inlinado de um getter é maior que a
+chamada, e a leitura única de `this._d` pede uma declaração.
+
+O que falta para igualar o `dart2js` na árvore e na tabela:
+* campos `late` sem inicializador como propriedades simples em `-O4`;
+* `length` e índice nativos nas listas provadas;
+* estáticos de classe preguiçosos e constantes de enum como valores.

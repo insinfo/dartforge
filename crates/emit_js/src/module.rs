@@ -1470,8 +1470,10 @@ pub(crate) fn function_text(
     }
     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
+    e.start_this_fields();
     e.emit_body(&af.body);
     let body = finish_body(&mut e);
+    let body = e.finish_this_fields(body);
     let head = match head_name {
         Some(n) => format!("{n}({}) {{", params_js.join(", ")),
         None => format!("function({}) {{", params_js.join(", ")),

@@ -165,6 +165,14 @@ struct EmissionFacts {
     positional_type_variables: std::sync::OnceLock<bool>,
     /// Whether emitted bodies require lexical `super.toString` dispatch.
     live_super_to_string: std::sync::OnceLock<bool>,
+    /// [`Ctx::member_declarers`], computed on first use.
+    member_declarers: std::sync::OnceLock<HashMap<SymbolId, Vec<ClassId>>>,
+    /// [`Ctx::user_nsm_classes`], computed on first use.
+    user_nsm_classes: std::sync::OnceLock<Vec<ClassId>>,
+    /// [`Ctx::class_supers`], computed on first use.
+    class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
+    /// The answers of `accessor_inline::single_target`.
+    single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
 }
 
 /// Everything emission reads: the analyzed program, the [`Facts`] (reached as if
@@ -226,6 +234,8 @@ pub struct Ctx<'a> {
     /// The `dart2js` check pragmas of each unit's declarations
     /// ([`crate::checks`]), computed on the first question about the unit.
     pub check_pragmas: RefCell<HashMap<UnitId, std::rc::Rc<crate::checks::UnitPragmas>>>,
+    /// What the inlining of trivial accessors learned ([`crate::accessor_inline`]).
+    pub accessor_memo: RefCell<crate::accessor_inline::Memo>,
     /// SDK mode (`crate::own_sdk`): the `dart:` libraries are compiled
     /// too, through our own pipeline. `None` on every path that links against
     /// `dart_sdk.js` — the mode's hooks do not fire.
@@ -374,6 +384,7 @@ impl<'a> Ctx<'a> {
             errors: RefCell::new(Vec::new()),
             type_check: crate::type_check::TypeCheck::from_env().map(RefCell::new),
             check_pragmas: RefCell::new(HashMap::default()),
+            accessor_memo: RefCell::default(),
             sdk: None,
         };
         if cache.0.is_none() {
@@ -899,6 +910,87 @@ impl<'a> Ctx<'a> {
     pub fn var_state(&self, v: VariableId) -> crate::filter::State {
         self.filter
             .map_or(crate::filter::State::Live, |x| x.variable(v))
+    }
+
+    /// The classes that declare each instance member name (the same for all
+    /// the contexts of an emission).
+    pub(crate) fn member_declarers(&self) -> &HashMap<SymbolId, Vec<ClassId>> {
+        self.emission.member_declarers.get_or_init(|| {
+            let mut map: HashMap<SymbolId, Vec<ClassId>> = HashMap::default();
+            for (i, class) in self.program.classes.iter().enumerate() {
+                for &member in class.instance_members.keys() {
+                    map.entry(member).or_default().push(ClassId(i as u32));
+                }
+            }
+            map
+        })
+    }
+
+    /// The classes with a `noSuchMethod` of their own ([`Ctx::has_user_nsm`]).
+    pub(crate) fn user_nsm_classes(&self) -> &[ClassId] {
+        self.emission.user_nsm_classes.get_or_init(|| {
+            (0..self.program.classes.len() as u32)
+                .map(ClassId)
+                .filter(|&k| self.has_user_nsm(k))
+                .collect()
+        })
+    }
+
+    /// The memo of `accessor_inline::single_target`, shared by the contexts
+    /// of an emission.
+    pub(crate) fn single_targets(
+        &self,
+    ) -> &std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>> {
+        &self.emission.single_targets
+    }
+
+    /// Every class that `k` extends, mixes in, implements or is `on`
+    /// (transitively, without `k`), sorted: the class graph only, the same
+    /// for all the contexts of an emission.
+    pub(crate) fn class_supers(&self, k: ClassId) -> &[ClassId] {
+        let all = self.emission.class_supers.get_or_init(|| {
+            let n = self.program.classes.len();
+            let mut done: Vec<Option<Box<[ClassId]>>> = vec![None; n];
+            fn visit(
+                program: &Program,
+                k: usize,
+                done: &mut Vec<Option<Box<[ClassId]>>>,
+                active: &mut Vec<bool>,
+            ) {
+                if done[k].is_some() || active[k] {
+                    return;
+                }
+                active[k] = true;
+                let c = &program.classes[k];
+                let direct: Vec<ClassId> = c
+                    .supertype_class
+                    .iter()
+                    .chain(&c.mixin_classes)
+                    .chain(&c.interface_classes)
+                    .chain(&c.on_classes)
+                    .copied()
+                    .collect();
+                let mut set: HashSet<ClassId> = HashSet::default();
+                for d in direct {
+                    set.insert(d);
+                    visit(program, d.0 as usize, done, active);
+                    if let Some(more) = &done[d.0 as usize] {
+                        set.extend(more.iter().copied());
+                    }
+                }
+                set.remove(&ClassId(k as u32));
+                let mut v: Vec<ClassId> = set.into_iter().collect();
+                v.sort_unstable_by_key(|c| c.0);
+                done[k] = Some(v.into_boxed_slice());
+                active[k] = false;
+            }
+            let mut active = vec![false; n];
+            for k in 0..n {
+                visit(self.program, k, &mut done, &mut active);
+            }
+            done.into_iter().map(Option::unwrap_or_default).collect()
+        });
+        &all[k.0 as usize]
     }
 
     /// Dynamic Object forwarding cannot implement a lexical super selection.

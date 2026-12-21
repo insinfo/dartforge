@@ -995,6 +995,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 ret,
                             );
                         }
+                        if !is_super
+                            && all.is_empty()
+                            && let Some(js) = self.empty_call(recv, recv_ty, &m)
+                        {
+                            return (js, ret);
+                        }
                         (
                             Js::prim(format!(
                                 "{}{access}({})",

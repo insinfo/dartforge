@@ -195,6 +195,13 @@ pub struct FnEmitter<'m, 'a> {
     /// The list literal that a `for-in` iterates directly (production): it
     /// never escapes the loop, so it is a bare JavaScript array.
     pub(crate) bare_list: Option<ExprId>,
+    /// Nesting of inlined accessor bodies ([`crate::accessor_inline`]).
+    pub inline_depth: u32,
+    /// Nesting of closures inside the member being emitted.
+    pub fn_depth: u32,
+    /// The accesses of the final fields of `this` read in the body of an
+    /// instance method, by placeholder index ([`crate::accessor_inline`]).
+    pub this_fields: Option<Vec<String>>,
 }
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
@@ -300,6 +307,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             counter_modulo: HashSet::default(),
             nonnegative: None,
             bare_list: None,
+            inline_depth: 0,
+            fn_depth: 0,
+            this_fields: None,
         }
     }
 
@@ -480,12 +490,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.checks = crate::checks::Checks::level_default(self.ctx);
         self.async_kind = async_kind;
         self.is_static = is_static;
+        self.fn_depth += 1;
         self.push_scope();
         saved
     }
     /// Leaves the nested body returning (body text with declared temps, returned types).
     pub fn exit_fn(&mut self, saved: SavedFn) -> (String, Vec<Ty>) {
         self.pop_scope();
+        self.fn_depth -= 1;
         let mut body = String::new();
         if !self.temps.is_empty() {
             body.push_str(&format!("let {};\n", self.temps.join(", ")));
@@ -1762,7 +1774,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     }
                 }
                 let js = self.emit_discarded(*e);
-                crate::emit_line!(self.w, "{};", js.code);
+                // A call with nothing to do (`crate::accessor_inline`) leaves
+                // an empty statement.
+                if js.code == "void 0" {
+                    crate::emit_line!(self.w, ";");
+                } else {
+                    crate::emit_line!(self.w, "{};", js.code);
+                }
             }
             StmtKind::If {
                 condition,

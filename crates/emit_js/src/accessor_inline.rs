@@ -1,0 +1,771 @@
+//! Production profile: trivial accessors written where they are called, and
+//! the repeated reads of a final field of `this` kept in a local
+//! (`docs/JS-PRODUCAO-VELOCIDADE.md` §16).
+//!
+//! ngx_next keeps the state of a view in one object (`View._d`, a
+//! `_ViewData`) and reads it through one-line accessors
+//! (`int get _flags => _d.flags`, marked `@pragma('dart2js:prefer-inline')`).
+//! The methods of the base class run for every view class of the program, so
+//! V8 sees each `this.x` in them with dozens of maps (megamorphic): every
+//! accessor is a call through the stub cache, never inlined, and every
+//! `this._d` a lookup. `dart2js` inlines the accessors and reads `this._d`
+//! once per method (its `t1`). Here, only in the production profile:
+//!
+//! * **Getters.** A getter whose body is a chain of reads that starts at
+//!   `this` (`=> _d.flags`, `=> ref.instance`), or an operation of such reads
+//!   with literals and `const` fields (`=> _flags & ViewFlags.destroyed != 0`),
+//!   is written in place of `recv.name` when the call has one target in the
+//!   closed world: no class that is a subtype of the receiver's static class
+//!   declares the member (other than the one that declares this getter), no
+//!   mixin declares it, and no class with its own `noSuchMethod` is such a
+//!   subtype. The body is read in the getter's library (private names are
+//!   its own) and each read goes through the same emission as written by
+//!   hand, so a nested trivial getter is inlined too. The receiver is
+//!   evaluated once, at the same point: the body must mention `this` once, or
+//!   the receiver must be `this` or a local; a body that evaluates something
+//!   before `this` (an operation) needs such a receiver as well. A getter with
+//!   `@pragma('dart2js:never-inline')` (or `noInline`) is left alone, and so
+//!   is one whose body needs an implicit cast (the read's type must be a
+//!   subtype of the getter's).
+//! * **Setters.** A setter `=> chain.f = value` (or the block with that one
+//!   statement), with `value` its parameter and `chain` reads of final fields
+//!   from `this`, is written at an assignment `recv.name = v` with the same
+//!   single-target rule: `recv.chain.f = v`. The original evaluates `v` before
+//!   the chain; final fields read the same before and after, without effects.
+//! * **Final fields of `this`.** In a synchronous instance method, a final
+//!   field of `this` stored as a plain property (not `late`, not overridden,
+//!   not of a mixin) read twice or more is read once at the start of the body
+//!   (`const t$hf0_ = this._d;`). The initializer lists of all the classes of
+//!   an object run before any body, so a method always sees the field
+//!   initialized and with its final value; reading a data property has no
+//!   effect. Reads inside closures keep `this.x`.
+//!
+//! `DARTFORGE_JSPROD_INLINE_ACCESSORS=0` and `DARTFORGE_JSPROD_THIS_FIELDS=0`
+//! turn them off.
+
+use crate::body::FnEmitter;
+use crate::ctx::{Ctx, Member, MemberKind};
+use crate::js::{Js, P_ASSIGN, P_PRIMARY};
+use crate::ty::Ty;
+use dartforge_elements::model::{ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId};
+use dartforge_frontend::ast::{BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
+use dartforge_intern::SymbolId;
+use dartforge_types::resolved::{MemberRef, Resolved};
+use rustc_hash::FxHashMap as HashMap;
+
+/// The largest body (in expression nodes) that is inlined.
+const MAX_NODES: u32 = 12;
+/// How deep inlined bodies may nest.
+const MAX_DEPTH: u32 = 4;
+/// Prefix of the placeholder of a hoisted read of a field of `this`.
+const TOKEN: &str = "t$hf";
+
+/// What one emission context remembers about accessors.
+#[derive(Default)]
+pub struct Memo {
+    getters: HashMap<FunctionElementId, Option<Getter>>,
+    setters: HashMap<FunctionElementId, Option<Setter>>,
+}
+
+/// An inlinable getter body.
+#[derive(Clone, Copy)]
+struct Getter {
+    unit: UnitId,
+    expr: ExprId,
+    /// Only reads from `this` (the receiver is evaluated first).
+    chain: bool,
+    /// How many times the body evaluates `this`.
+    this_uses: u32,
+}
+
+/// An inlinable setter body: `target = parameter`.
+#[derive(Clone, Copy)]
+struct Setter {
+    unit: UnitId,
+    /// The assignment's target (`chain.f` or an implicit-`this` `f`).
+    target: ExprId,
+}
+
+fn accessors_on(ctx: &Ctx) -> bool {
+    ctx.production()
+        && ctx.sdk.is_some()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INLINE_ACCESSORS")
+            .is_none_or(|v| v != "0")
+}
+
+fn this_fields_on(ctx: &Ctx) -> bool {
+    ctx.production()
+        && ctx.sdk.is_some()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_THIS_FIELDS").is_none_or(|v| v != "0")
+}
+
+/// A class of the program (not of the SDK, not native, not interop, not a
+/// mixin or an extension type): its members are only reached the Dart way.
+fn program_class(ctx: &Ctx, c: ClassId) -> bool {
+    let class = ctx.program.class(c);
+    class.kind == ClassKind::Class
+        && !ctx.libs[class.library.0 as usize].is_sdk
+        && !ctx.is_js_class(c)
+        && !crate::own_sdk::is_native_class(ctx, c)
+        && !ctx.is_mixed_in(c)
+}
+
+/// Every instance of the static class of `recv_ty` answers `name` with the
+/// member that class `owner` declares.
+fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[SymbolId]) -> bool {
+    let Ty::Iface {
+        class: c,
+        nullable: false,
+        ..
+    } = recv_ty
+    else {
+        return false;
+    };
+    let c = *c;
+    if !program_class(ctx, c) || !program_class(ctx, owner) {
+        return false;
+    }
+    let Some(&first) = names.first() else {
+        return false;
+    };
+    let key = (c, owner, first);
+    if let Some(&known) = ctx
+        .single_targets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return known;
+    }
+    let below = |k: ClassId| {
+        k == c
+            || ctx
+                .class_supers(k)
+                .binary_search_by_key(&c.0, |x| x.0)
+                .is_ok()
+    };
+    let mut single = true;
+    'names: for &name in names {
+        for &d in ctx
+            .member_declarers()
+            .get(&name)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            if d == owner {
+                continue;
+            }
+            let class = ctx.program.class(d);
+            if class.kind == ClassKind::Mixin || ctx.is_mixed_in(d) || below(d) {
+                single = false;
+                break 'names;
+            }
+        }
+    }
+    if single {
+        single = !ctx.user_nsm_classes().iter().any(|&k| below(k));
+    }
+    ctx.single_targets()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, single);
+    single
+}
+
+/// The `dart2js` pragmas that forbid inlining.
+fn never_inline(ctx: &Ctx, fid: FunctionElementId) -> bool {
+    crate::checks::function_pragmas(ctx, fid).contains(&crate::checks::Pragma::NeverInline)
+}
+
+/// The expression a member body returns: `=> e`, or `{ return e; }`
+/// (`{ e; }` for a setter).
+fn body_expr(ctx: &Ctx, fid: FunctionElementId) -> Option<(UnitId, ExprId)> {
+    let f = ctx.program.function(fid);
+    let name = ctx.interner.resolve(f.name);
+    if f.static_ || f.abstract_ || f.external || f.variable.is_some() || f.patched_by.is_some() {
+        return why("modifiers", name);
+    }
+    let FunctionRef::Function { unit, function } = f.node else {
+        return why("no function node", name);
+    };
+    let ast = &ctx.program.unit(unit).ast;
+    let af = ast.function(function);
+    if af.modifier != dartforge_frontend::ast::AsyncModifier::None || !af.type_params.is_empty() {
+        return None;
+    }
+    let e = match af.body {
+        FunctionBody::Expression(e) => e,
+        FunctionBody::Block(s) => {
+            let StmtKind::Block(stmts) = &ast.stmt(s).kind else {
+                return None;
+            };
+            let [only] = stmts.as_ref() else {
+                return None;
+            };
+            match ast.stmt(*only).kind {
+                StmtKind::Return(Some(e)) => e,
+                StmtKind::Expression(e) if af.parameters.as_ref().is_some_and(|p| p.len() == 1) => {
+                    e
+                }
+                _ => return None,
+            }
+        }
+        _ => return why("body form", name),
+    };
+    if never_inline(ctx, fid) {
+        return None;
+    }
+    Some((unit, e))
+}
+
+fn resolved<'a>(ctx: &Ctx<'a>, unit: UnitId, e: ExprId) -> Option<&'a Resolved> {
+    ctx.bodies.units.get(unit.0 as usize)?.get_resolved(e)
+}
+
+fn is_static(ctx: &Ctx, member: MemberRef) -> bool {
+    match member {
+        MemberRef::Variable(v) => ctx.program.variable(v).static_,
+        MemberRef::Function(f) => ctx.program.function(f).static_,
+    }
+}
+
+/// A `const` static field: reading it has no effect.
+fn const_static(ctx: &Ctx, member: MemberRef) -> bool {
+    matches!(member, MemberRef::Variable(v) if ctx.program.variable(v).static_ && ctx.program.variable(v).const_)
+}
+
+const OPERATORS: [BinaryOp; 9] = [
+    BinaryOp::BitAnd,
+    BinaryOp::BitOr,
+    BinaryOp::BitXor,
+    BinaryOp::Eq,
+    BinaryOp::NotEq,
+    BinaryOp::Lt,
+    BinaryOp::Gt,
+    BinaryOp::LtEq,
+    BinaryOp::GtEq,
+];
+
+/// Checks the shape of a getter body: `Some(chain)` when it is inlinable,
+/// counting the nodes and the evaluations of `this`.
+fn shape(ctx: &Ctx, unit: UnitId, e: ExprId, nodes: &mut u32, this_uses: &mut u32) -> Option<bool> {
+    *nodes += 1;
+    if *nodes > MAX_NODES {
+        return None;
+    }
+    let ast = &ctx.program.unit(unit).ast;
+    match &ast.expr(e).kind {
+        ExprKind::Parenthesized(x) => shape(ctx, unit, *x, nodes, this_uses),
+        ExprKind::This => {
+            *this_uses += 1;
+            Some(true)
+        }
+        ExprKind::Identifier(_) => match resolved(ctx, unit, e)? {
+            Resolved::Member {
+                member,
+                via_super: false,
+                ..
+            } => {
+                if is_static(ctx, *member) {
+                    const_static(ctx, *member).then_some(false)
+                } else {
+                    *this_uses += 1;
+                    Some(true)
+                }
+            }
+            _ => None,
+        },
+        ExprKind::Property {
+            target,
+            null_aware: false,
+            ..
+        } => match resolved(ctx, unit, e)? {
+            Resolved::Member {
+                member,
+                via_super: false,
+                ..
+            } => {
+                if is_static(ctx, *member) {
+                    const_static(ctx, *member).then_some(false)
+                } else {
+                    // The receiver of a read is itself a chain.
+                    shape(ctx, unit, *target, nodes, this_uses)?.then_some(true)
+                }
+            }
+            _ => None,
+        },
+        ExprKind::Int(span) => {
+            let text = &ctx.program.unit(unit).source[span.start..span.end];
+            (text.len() <= 9 && text.bytes().all(|b| b.is_ascii_digit())).then_some(false)
+        }
+        ExprKind::Bool(_) | ExprKind::Null => Some(false),
+        ExprKind::Binary { op, left, right } if OPERATORS.contains(op) => {
+            shape(ctx, unit, *left, nodes, this_uses)?;
+            shape(ctx, unit, *right, nodes, this_uses)?;
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+fn getter(ctx: &Ctx, fid: FunctionElementId) -> Option<Getter> {
+    if let Some(g) = ctx.accessor_memo.borrow().getters.get(&fid) {
+        return *g;
+    }
+    let found = body_expr(ctx, fid).and_then(|(unit, expr)| {
+        let (mut nodes, mut this_uses) = (0, 0);
+        let chain = shape(ctx, unit, expr, &mut nodes, &mut this_uses)?;
+        Some(Getter {
+            unit,
+            expr,
+            chain,
+            this_uses,
+        })
+    });
+    ctx.accessor_memo.borrow_mut().getters.insert(fid, found);
+    found
+}
+
+fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
+    if let Some(s) = ctx.accessor_memo.borrow().setters.get(&fid) {
+        return *s;
+    }
+    let name = ctx.interner.resolve(ctx.program.function(fid).name);
+    let found = body_expr(ctx, fid).and_then(|(unit, expr)| {
+        let ast = &ctx.program.unit(unit).ast;
+        let ExprKind::Assign {
+            op: dartforge_frontend::ast::AssignOp::Assign,
+            target,
+            value,
+        } = &ast.expr(expr).kind
+        else {
+            return why("not an assignment", name);
+        };
+        // The value is the setter's (only) parameter, as written.
+        // The body declares no local, so a local is the parameter; the name
+        // says it too.
+        let parameter = match ctx.program.function(fid).node {
+            FunctionRef::Function { function, .. } => ast
+                .function(function)
+                .parameters
+                .as_deref()
+                .and_then(|p| p.first())
+                .and_then(|p| p.name)
+                .map(|n| n.sym),
+            _ => None,
+        };
+        let value_is_param = matches!(ast.expr(*value).kind, ExprKind::Identifier(n) if Some(n.sym) == parameter)
+            && matches!(
+                resolved(ctx, unit, *value),
+                Some(Resolved::Parameter { .. } | Resolved::Local(_))
+            );
+        if !value_is_param {
+            return why(&format!("value {:?}", resolved(ctx, unit, *value)), name);
+        }
+        match &ast.expr(*target).kind {
+            ExprKind::Identifier(_) => {}
+            ExprKind::Property {
+                target: chain,
+                null_aware: false,
+                ..
+            } => {
+                let (mut nodes, mut this_uses) = (0, 0);
+                if shape(ctx, unit, *chain, &mut nodes, &mut this_uses) != Some(true) {
+                    return why("target chain", name);
+                }
+            }
+            _ => return why("target form", name),
+        }
+        Some(Setter {
+            unit,
+            target: *target,
+        })
+    });
+    ctx.accessor_memo.borrow_mut().setters.insert(fid, found);
+    found
+}
+
+/// A receiver the inlined body may evaluate in any order, or more than once.
+fn pure_receiver(recv: &Js) -> bool {
+    crate::expr::is_simple(&recv.code)
+}
+
+/// The same declaration as the analysis resolved (an implicit accessor is
+/// its field).
+fn same_declaration(ctx: &Ctx, kind: MemberKind, member: MemberRef) -> bool {
+    let function_variable = |f: FunctionElementId| ctx.program.function(f).variable;
+    let (f, v) = match kind {
+        MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => {
+            (Some(f), function_variable(f))
+        }
+        MemberKind::Field(v) => (None, Some(v)),
+    };
+    match member {
+        MemberRef::Function(g) => f == Some(g) || (v.is_some() && function_variable(g) == v),
+        MemberRef::Variable(w) => v == Some(w),
+    }
+}
+
+/// `DARTFORGE_JSPROD_ACCESSORS_WHY=1`: why an accessor was not inlined.
+fn why<T>(what: &str, name: &str) -> Option<T> {
+    if dartforge_elements::env_switch!("DARTFORGE_JSPROD_ACCESSORS_WHY").is_some_and(|v| v != "0") {
+        eprintln!("accessor_inline: {name}: {what}");
+    }
+    None
+}
+
+/// A final instance field stored as a plain data property on every instance
+/// that has it: not `late`, not overridden, not overriding, not of a mixin.
+pub(crate) fn stable_field(ctx: &Ctx, m: &Member) -> bool {
+    let MemberKind::Field(v) = m.kind else {
+        return false;
+    };
+    let var = ctx.program.variable(v);
+    if !var.final_ || var.late || var.static_ || var.external || !program_class(ctx, m.class) {
+        return false;
+    }
+    let name = ctx.interner.resolve(var.name);
+    if name.starts_with('_') {
+        !crate::module::private_field_is_virtual(ctx, m.class, name)
+    } else {
+        crate::own_sdk::non_virtual_field(ctx, m.class, var.name)
+    }
+}
+
+impl<'m, 'a> FnEmitter<'m, 'a> {
+    /// `recv.name` through the getter of `m` (of type `ty`), written in place
+    /// when it is trivial and the only target.
+    pub(crate) fn inline_getter(
+        &mut self,
+        recv: &Js,
+        recv_ty: &Ty,
+        m: &Member,
+        ty: &Ty,
+    ) -> Option<(Js, Ty)> {
+        let MemberKind::Getter(fid) = m.kind else {
+            return None;
+        };
+        if self.inline_depth >= MAX_DEPTH || !accessors_on(self.ctx) {
+            return None;
+        }
+        let g = getter(self.ctx, fid)?;
+        if (!g.chain || g.this_uses != 1) && !pure_receiver(recv) {
+            return None;
+        }
+        let name = self.ctx.program.function(fid).name;
+        if !single_target(self.ctx, recv_ty, m.class, &[name]) {
+            return None;
+        }
+        let this_ty = self.ctx.as_super(&recv_ty.non_null(), m.class)?;
+        let (js, got) =
+            self.in_body_of(g.unit, m.class, |s| s.inline_expr(g.expr, recv, &this_ty))?;
+        self.ctx.is_subtype(&got, ty).then(|| (js, ty.clone()))
+    }
+
+    /// `recv.name = v` through a setter, written in place when it is trivial
+    /// and the only target.
+    pub(crate) fn inline_setter(
+        &mut self,
+        recv: &Js,
+        recv_ty: &Ty,
+        name: &str,
+        v: &Js,
+    ) -> Option<Js> {
+        if self.inline_depth >= MAX_DEPTH || !accessors_on(self.ctx) {
+            return None;
+        }
+        let Some(m) = self.ctx.lookup_member(recv_ty, name, true) else {
+            return why("no setter", name);
+        };
+        let MemberKind::Setter(fid) = m.kind else {
+            return why(&format!("written member {:?}", m.kind), name);
+        };
+        if self.ctx.is_js_member_kind(&m.kind) {
+            return None;
+        }
+        let Some(s) = setter(self.ctx, fid) else {
+            return why("setter body", name);
+        };
+        let names: Vec<SymbolId> = [self.ctx.sym(&format!("{name}_=")), self.ctx.sym(name)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if names.len() != 2 || !single_target(self.ctx, recv_ty, m.class, &names) {
+            return why("not the single target", name);
+        }
+        let this_ty = self.ctx.as_super(&recv_ty.non_null(), m.class)?;
+        let param_ty = self.ctx.member_ty(&m);
+        self.in_body_of(s.unit, m.class, |e| {
+            let ast = &e.ctx.program.unit(e.unit).ast;
+            let (chain, chain_ty, field) = match &ast.expr(s.target).kind {
+                ExprKind::Identifier(n) => (recv.clone(), this_ty.clone(), n.sym),
+                ExprKind::Property {
+                    target,
+                    name: written,
+                    ..
+                } => {
+                    let (target, field) = (*target, written.sym);
+                    let Some((j, t)) = e.inline_stable_chain(target, recv, &this_ty) else {
+                        return why("chain", name);
+                    };
+                    (j, t, field)
+                }
+                _ => return None,
+            };
+            let field = e.ctx.interner.resolve(field).to_string();
+            let Some(Resolved::Member {
+                class: owner,
+                member,
+                via_super: false,
+            }) = resolved(e.ctx, e.unit, s.target)
+            else {
+                return None;
+            };
+            let Some(target) = e.ctx.lookup_member(&chain_ty, &field, true) else {
+                return why("no written member", name);
+            };
+            if target.class != *owner || e.ctx.is_js_member_kind(&target.kind) {
+                return why("written member of another class", name);
+            }
+            if !same_declaration(e.ctx, target.kind, *member) {
+                return why("another field declaration", name);
+            }
+            if !e.ctx.is_subtype(&param_ty, &e.ctx.member_ty(&target)) {
+                return why("value type", name);
+            }
+            if let Some(js) = e.inline_setter(&chain, &chain_ty, &field, v) {
+                return Some(js);
+            }
+            // What the setter's own body writes (a field's setter that checks
+            // the value, or another setter, is called the same way).
+            let access = e.member_access(&chain_ty, &field, true);
+            Some(Js::new(
+                format!("{}{access} = {}", chain.at(P_PRIMARY), v.at(P_ASSIGN)),
+                P_ASSIGN,
+            ))
+        })
+    }
+
+    /// `recv.name()` of a method whose only target has an empty body: nothing
+    /// to call (`void 0`, what the call returns). The receiver must have no
+    /// effect to evaluate.
+    pub(crate) fn empty_call(&mut self, recv: &Js, recv_ty: &Ty, m: &Member) -> Option<Js> {
+        let MemberKind::Method(fid) = m.kind else {
+            return None;
+        };
+        if !accessors_on(self.ctx) || !pure_receiver(recv) || self.ctx.is_js_member_kind(&m.kind) {
+            return None;
+        }
+        let f = self.ctx.program.function(fid);
+        if f.static_ || f.abstract_ || f.external || f.patched_by.is_some() {
+            return None;
+        }
+        let FunctionRef::Function { unit, function } = f.node else {
+            return None;
+        };
+        let ast = &self.ctx.program.unit(unit).ast;
+        let af = ast.function(function);
+        let empty = af.modifier == dartforge_frontend::ast::AsyncModifier::None
+            && matches!(af.body, FunctionBody::Block(s)
+                if matches!(&ast.stmt(s).kind, StmtKind::Block(stmts) if stmts.is_empty()));
+        if !empty || never_inline(self.ctx, fid) {
+            return None;
+        }
+        single_target(self.ctx, recv_ty, m.class, &[f.name]).then(|| Js::prim("void 0"))
+    }
+
+    /// Runs `f` with the body of a member of `class` in `unit` as the source of
+    /// names: private names are that library's.
+    fn in_body_of<R>(
+        &mut self,
+        unit: UnitId,
+        class: ClassId,
+        f: impl FnOnce(&mut Self) -> Option<R>,
+    ) -> Option<R> {
+        let saved = (self.unit, self.lib);
+        self.unit = unit;
+        self.lib = self.ctx.lib_of_class(class);
+        self.inline_depth += 1;
+        let r = f(self);
+        self.inline_depth -= 1;
+        (self.unit, self.lib) = saved;
+        r
+    }
+
+    /// The receiver chain of an inlined setter: reads of stable fields only.
+    fn inline_stable_chain(&mut self, e: ExprId, recv: &Js, this_ty: &Ty) -> Option<(Js, Ty)> {
+        let ast = &self.ctx.program.unit(self.unit).ast;
+        let (target, name) = match &ast.expr(e).kind {
+            ExprKind::Parenthesized(x) => return self.inline_stable_chain(*x, recv, this_ty),
+            ExprKind::This => return Some((recv.clone(), this_ty.clone())),
+            ExprKind::Identifier(n) => (None, n.sym),
+            ExprKind::Property {
+                target,
+                name,
+                null_aware: false,
+            } => (Some(*target), name.sym),
+            _ => return None,
+        };
+        let (base, base_ty) = match target {
+            None => (recv.clone(), this_ty.clone()),
+            Some(t) => self.inline_stable_chain(t, recv, this_ty)?,
+        };
+        if base_ty.is_nullable() {
+            return None;
+        }
+        let name = self.ctx.interner.resolve(name).to_string();
+        let Some(Resolved::Member {
+            class: owner,
+            member,
+            via_super: false,
+        }) = resolved(self.ctx, self.unit, e)
+        else {
+            return None;
+        };
+        let m = self.ctx.lookup_member(&base_ty, &name, false)?;
+        if m.class != *owner
+            || !same_declaration(self.ctx, m.kind, *member)
+            || !stable_field(self.ctx, &m)
+        {
+            return None;
+        }
+        Some(self.emit_member_get(&base, &base_ty, &name, Some(m)))
+    }
+
+    /// An inlined getter body, with `recv` (of type `this_ty`) as `this`.
+    fn inline_expr(&mut self, e: ExprId, recv: &Js, this_ty: &Ty) -> Option<(Js, Ty)> {
+        let ast = &self.ctx.program.unit(self.unit).ast;
+        match &ast.expr(e).kind {
+            ExprKind::Parenthesized(x) => self.inline_expr(*x, recv, this_ty),
+            ExprKind::This => Some((recv.clone(), this_ty.clone())),
+            ExprKind::Int(span) => {
+                let text = self.text(*span).to_string();
+                Some((Js::prim(text), self.ctx.t_int()))
+            }
+            ExprKind::Bool(b) => Some((Js::prim(b.to_string()), self.ctx.t_bool())),
+            ExprKind::Null => Some((Js::prim("null"), Ty::Null)),
+            ExprKind::Identifier(n) => {
+                let name = self.ctx.interner.resolve(n.sym).to_string();
+                self.inline_read(e, None, &name, recv, this_ty)
+            }
+            ExprKind::Property {
+                target,
+                name,
+                null_aware: false,
+            } => {
+                let name = self.ctx.interner.resolve(name.sym).to_string();
+                self.inline_read(e, Some(*target), &name, recv, this_ty)
+            }
+            ExprKind::Binary { op, left, right } if OPERATORS.contains(op) => {
+                let (op, left, right) = (*op, *left, *right);
+                let (l, lt) = self.inline_expr(left, recv, this_ty)?;
+                let (r, rt) = self.inline_expr(right, recv, this_ty)?;
+                Some(self.emit_binop_values(op, l, &lt, r, &rt, None))
+            }
+            _ => None,
+        }
+    }
+
+    /// A read in an inlined body: a `const` static field, or an instance
+    /// member of `target` (`this` when `None`).
+    fn inline_read(
+        &mut self,
+        e: ExprId,
+        target: Option<ExprId>,
+        name: &str,
+        recv: &Js,
+        this_ty: &Ty,
+    ) -> Option<(Js, Ty)> {
+        let Resolved::Member {
+            class: owner,
+            member,
+            via_super: false,
+        } = resolved(self.ctx, self.unit, e)?
+        else {
+            return None;
+        };
+        let (owner, member) = (*owner, *member);
+        if is_static(self.ctx, member) {
+            let MemberRef::Variable(v) = member else {
+                return None;
+            };
+            if !const_static(self.ctx, member) {
+                return None;
+            }
+            return Some(self.emit_static_get(owner, name, MemberKind::Field(v)));
+        }
+        let (base, base_ty) = match target {
+            None => (recv.clone(), this_ty.clone()),
+            Some(t) => self.inline_expr(t, recv, this_ty)?,
+        };
+        if base_ty.is_nullable() || base_ty.is_dynamic() {
+            return None;
+        }
+        let m = self.ctx.lookup_member(&base_ty, name, false)?;
+        if m.class != owner
+            || !same_declaration(self.ctx, m.kind, member)
+            || !matches!(m.kind, MemberKind::Field(_) | MemberKind::Getter(_))
+            || self.ctx.is_js_member_kind(&m.kind)
+        {
+            return None;
+        }
+        Some(self.emit_member_get(&base, &base_ty, name, Some(m)))
+    }
+
+    /// Starts collecting the reads of final fields of `this` of a synchronous
+    /// instance method body ([`Self::finish_this_fields`] closes it).
+    pub(crate) fn start_this_fields(&mut self) {
+        let class = self.class.map(|c| self.ctx.program.class(c).kind);
+        if class == Some(ClassKind::Class)
+            && !self.is_static
+            && self.extension_this.is_none()
+            && self.async_kind == crate::body::AsyncKind::None
+            && this_fields_on(self.ctx)
+        {
+            self.this_fields = Some(Vec::new());
+        }
+    }
+
+    /// The placeholder of `this{access}` when `m` is a stable field read
+    /// directly in the method body.
+    pub(crate) fn this_field_read(&mut self, recv: &Js, m: &Member, access: &str) -> Option<Js> {
+        if recv.code != "this" || self.fn_depth != 0 || self.this_fields.is_none() {
+            return None;
+        }
+        if !stable_field(self.ctx, m) {
+            return None;
+        }
+        let fields = self.this_fields.as_mut()?;
+        let i = match fields.iter().position(|a| a == access) {
+            Some(i) => i,
+            None => {
+                fields.push(access.to_string());
+                fields.len() - 1
+            }
+        };
+        Some(Js::prim(format!("{TOKEN}{i}_")))
+    }
+
+    /// Writes the collected reads into `body`: a field read twice or more is
+    /// read once at the start, a field read once is read in place.
+    pub(crate) fn finish_this_fields(&mut self, body: String) -> String {
+        let Some(fields) = self.this_fields.take() else {
+            return body;
+        };
+        if fields.is_empty() {
+            return body;
+        }
+        let mut head = String::new();
+        let mut out = body;
+        for (i, access) in fields.iter().enumerate() {
+            let token = format!("{TOKEN}{i}_");
+            let uses = out.matches(token.as_str()).count();
+            if uses >= 2 {
+                head.push_str(&format!("const {token} = this{access};\n"));
+            } else if uses == 1 {
+                out = out.replacen(token.as_str(), &format!("this{access}"), 1);
+            }
+        }
+        head.push_str(&out);
+        head
+    }
+}
