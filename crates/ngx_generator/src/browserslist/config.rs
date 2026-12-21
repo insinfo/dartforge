@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::json::{self, Json};
 use crate::paths;
 
 const FORMAT: &str =
@@ -119,7 +120,7 @@ impl Config<'_> {
     pub fn stats(
         &self,
         versions: impl Fn(&str) -> Option<&'static [&'static str]>,
-    ) -> Result<Option<Vec<(String, f64)>>, String> {
+    ) -> Result<Option<Vec<(String, Usage)>>, String> {
         let file = match self.variable("BROWSERSLIST_STATS") {
             Some(file) => Some(PathBuf::from(file)),
             None => self.each_parent(|directory| {
@@ -130,29 +131,72 @@ impl Config<'_> {
         let Some(file) = file else {
             return Ok(None);
         };
-        let parsed = || -> Option<Vec<(String, f64)>> {
-            let json: Value = serde_json::from_str(&std::fs::read_to_string(&file).ok()?).ok()?;
-            let by_browser = json.get("dataByBrowser").filter(|v| !v.is_null());
-            let mut out = Vec::new();
-            for (name, usage) in by_browser.unwrap_or(&json).as_object()? {
-                let usage = usage.as_object()?;
-                let only = match versions(name) {
-                    Some([only]) if usage.len() == 1 => Some(*only),
-                    _ => None,
+        let cannot_read = || format!("Can't read {}", file.display());
+        let text = std::fs::read_to_string(&file).map_err(|_| cannot_read())?;
+        let json = json::parse(&text).ok_or_else(cannot_read)?;
+        let by_browser = json.get("dataByBrowser").filter(|v| **v != Json::Null);
+        let Json::Object(browsers) = by_browser.unwrap_or(&json) else {
+            return Err(cannot_read());
+        };
+        // The keys of a map of Dart: a repeated one keeps its first place.
+        let mut out: Vec<(String, Usage)> = Vec::new();
+        let mut places = rustc_hash::FxHashMap::default();
+        for (name, usage) in browsers {
+            let Json::Object(usage) = usage else {
+                return Err(cannot_read());
+            };
+            let only = match versions(&name.text) {
+                Some([only]) if usage.len() == 1 => Some(*only),
+                _ => None,
+            };
+            for (version, value) in usage {
+                let value = match value {
+                    Json::Null => None,
+                    Json::Number(number) => Some(*number),
+                    _ => return Err(cannot_read()),
                 };
-                for (version, usage) in usage {
-                    let version = only.unwrap_or(version);
-                    match usage {
-                        Value::Null => {}
-                        usage => out.push((format!("{name} {version}"), usage.as_f64()?)),
+                if name.lone_surrogate || only.is_none() && version.lone_surrogate {
+                    return Err(format!(
+                        "{}: a key with half of a surrogate pair (`\\uD800` to `\\uDFFF` alone) \
+                         is not supported by this generator.",
+                        file.display()
+                    ));
+                }
+                if value.is_some_and(|n| n.huge) {
+                    return Err(format!(
+                        "{}: integers beyond 2^53 are not supported by this generator.",
+                        file.display()
+                    ));
+                }
+                let key = format!("{} {}", name.text, only.unwrap_or(&version.text));
+                let usage = Usage {
+                    value: value.map(|n| n.value),
+                    integer: value.is_none_or(|n| n.integer),
+                };
+                match places.get(&key) {
+                    Some(&place) => out[place] = (key, usage),
+                    None => {
+                        places.insert(key.clone(), out.len());
+                        out.push((key, usage));
                     }
                 }
             }
-            Some(out)
-        };
-        let stats = parsed().ok_or_else(|| format!("Can't read {}", file.display()))?;
-        Ok(Some(stats))
+        }
+        Ok(Some(out))
     }
+}
+
+/// The largest integer that a double holds exactly: up to it `int` and
+/// `double` of Dart add and compare the same.
+pub(super) const MAX_EXACT_INTEGER: f64 = 9_007_199_254_740_992.0;
+
+/// A usage of `browserslist-stats.json`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Usage {
+    /// `None` for `null`.
+    pub value: Option<f64>,
+    /// An `int` of Dart (`null` counts as the `0` that replaces it).
+    pub integer: bool,
 }
 
 /// Whether `file` is there. A misspelled one instead is an error.

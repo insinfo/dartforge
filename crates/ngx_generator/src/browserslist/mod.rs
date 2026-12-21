@@ -5,6 +5,7 @@
 
 mod config;
 mod data;
+mod json;
 mod query;
 
 use std::cell::RefCell;

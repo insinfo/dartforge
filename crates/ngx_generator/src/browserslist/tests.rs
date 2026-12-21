@@ -335,14 +335,27 @@ fn the_configuration_and_the_statistics_in_a_query() {
     ] {
         assert_eq!(project.select(query, &[]).as_deref(), Ok(expected));
     }
-    let error = project.select("cover 20% in my stats", &[]).unwrap_err();
-    assert!(error.contains("not supported by this generator"), "{error}");
+    for (query, expected) in [
+        ("Cover 1% In My Stats", "ie 11"),
+        (
+            "cover 20% in my stats",
+            "chrome 37, chrome 36, ie 11, ie 10",
+        ),
+        (
+            "cover 30% in my stats",
+            "chrome 37, chrome 36, chrome 35, chrome 34, ie 11, ie 10, ie 9, ie 8",
+        ),
+    ] {
+        assert_eq!(project.select(query, &[]).as_deref(), Ok(expected));
+    }
     project.write(
         "other.json",
         r#"{"ie": {"11": 10, "10": 0}, "and_chr": {"53": 30}}"#,
     );
     let file = project.path("other.json");
     let found = project.select("> 1% in my stats", &[("BROWSERSLIST_STATS", &file)]);
+    assert_eq!(found.as_deref(), Ok("and_chr 159, ie 11"));
+    let found = project.select("cover 90% in my stats", &[("BROWSERSLIST_STATS", &file)]);
     assert_eq!(found.as_deref(), Ok("and_chr 159, ie 11"));
     let file = project.path("no.json");
     let found = project.select("> 1% in my stats", &[("BROWSERSLIST_STATS", &file)]);
@@ -429,4 +442,44 @@ fn the_option_of_the_project() {
         error.starts_with("ngx.json: \"browserslist\": Unknown browser"),
         "{error}"
     );
+}
+
+#[test]
+fn equal_usages_in_my_stats_are_covered_in_the_order_of_the_file() {
+    let project = Project::new();
+    let stats = r#"{"firefox": {"50": 0.5}, "ie": {"10": 2, "9": 0.5, "11": 0.5, "10": 3},
+        "chrome": {"40": 0.5, "41": null, "38": -1}}"#;
+    project.write("browserslist-stats.json", stats);
+    for (query, expected) in [
+        // The integer 3 of `ie 10` stays in the first place of the key.
+        ("cover 3% in my stats", "ie 10"),
+        ("cover 3.5% in my stats", "firefox 50, ie 10"),
+        ("cover 4% in my stats", "firefox 50, ie 10, ie 9"),
+        ("cover 4.5% in my stats", "firefox 50, ie 11, ie 10, ie 9"),
+        // A null counts as 0 and stops before the negative usages.
+        (
+            "cover 99% in my stats",
+            "chrome 40, firefox 50, ie 11, ie 10, ie 9",
+        ),
+    ] {
+        assert_eq!(
+            project.select(query, &[]).as_deref(),
+            Ok(expected),
+            "{query}"
+        );
+    }
+    project.write(
+        "browserslist-stats.json",
+        r#"{"ie": {"11": 9007199254740993}}"#,
+    );
+    let error = project.select("cover 1% in my stats", &[]).unwrap_err();
+    assert!(error.contains("beyond 2^53"), "{error}");
+    let stats = r#"{"ie": {"11": 4503599627370496, "10": 4503599627370496}}"#;
+    project.write("browserslist-stats.json", stats);
+    let error = project.select("cover 5000000000000000% in my stats", &[]);
+    let error = error.unwrap_err();
+    assert!(error.contains("2^53 or more"), "{error}");
+    project.write("browserslist-stats.json", r#"{"ie": {"11": "1"}}"#);
+    let error = project.select("cover 1% in my stats", &[]).unwrap_err();
+    assert!(error.contains("Can't read"), "{error}");
 }

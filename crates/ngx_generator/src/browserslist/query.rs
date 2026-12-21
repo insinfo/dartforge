@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::config::Config;
+use super::config::{Config, MAX_EXACT_INTEGER, Usage};
 use super::data::{BASELINE, BROWSERS, ES6_MODULE};
 
 /// What is known about the versions of a browser.
@@ -397,12 +397,20 @@ impl Browserslist<'_> {
             }
             Kind::Baseline => self.baseline(&args, in_config)?,
             Kind::Popularity => by_usage(&global_usage(), arg(1), arg(2)),
-            Kind::PopularityInMyStats => by_usage(&self.my_stats()?, arg(1), arg(2)),
+            Kind::PopularityInMyStats => {
+                let stats = self.my_stats()?.into_iter();
+                let stats: Vec<_> = stats.filter_map(|(b, u)| Some((b, u.value?))).collect();
+                by_usage(&stats, arg(1), arg(2))
+            }
             Kind::PopularityInPlace => return Err(unknown_place(arg(3))),
-            Kind::Cover => cover(global_usage(), arg(1)),
+            Kind::Cover => {
+                let usage = global_usage().into_iter();
+                cover(usage.map(|(b, u)| (b, u, false)).collect(), arg(1))?
+            }
             Kind::CoverIn if arg(2).len() > 6 => {
-                // Between versions with the same usage the order of the file decides.
-                return Err(format!("`{text}` is not supported by this generator yet."));
+                let stats = self.my_stats()?.into_iter();
+                let stats = stats.map(|(b, u)| (b, u.value.unwrap_or(0.0), u.integer));
+                cover(stats.collect(), arg(1))?
             }
             Kind::CoverIn => return Err(unknown_place(arg(2))),
             Kind::Supports => supports(text, arg(1), arg(2))?,
@@ -484,7 +492,7 @@ impl Browserslist<'_> {
         })
     }
 
-    fn my_stats(&self) -> Result<Vec<(String, f64)>, String> {
+    fn my_stats(&self) -> Result<Vec<(String, Usage)>, String> {
         let versions = |name: &str| {
             let known = DATA.iter().find(|b| b.name == name)?;
             Some(known.versions.as_slice())
@@ -678,22 +686,42 @@ fn by_usage(usage: &[(String, f64)], sign: &str, popularity: &str) -> Vec<String
     selected.map(|(b, _)| b.clone()).collect()
 }
 
-fn cover(mut usage: Vec<(String, f64)>, percentage: &str) -> Vec<String> {
+/// The most used versions that `percentage` of the users have. `usage` has the
+/// name, the usage and whether it is an `int` of Dart; between equal usages its
+/// order decides.
+fn cover(mut usage: Vec<(String, f64, bool)>, percentage: &str) -> Found {
     let coverage: f64 = percentage.parse().unwrap_or(f64::NAN);
-    usage.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Stable, and `==` before the order: -0.0 and 0.0 are equal.
+    usage.sort_by(|a, b| {
+        if a.1 == b.1 {
+            std::cmp::Ordering::Equal
+        } else {
+            b.1.total_cmp(&a.1)
+        }
+    });
+    // `num covered = 0` of Dart: an `int` until a `double` is added.
     let mut covered = 0.0;
+    let mut integer = true;
     let mut out = Vec::new();
-    for (browser, usage) in usage {
+    for (browser, usage, is_integer) in usage {
         if usage == 0.0 {
             break;
         }
         covered += usage;
+        integer &= is_integer;
+        // Past 2^53 the double may already be rounded; the `int` is not.
+        if integer && covered.abs() >= MAX_EXACT_INTEGER {
+            return Err(
+                "Usage statistics whose integers add up to 2^53 or more are not supported by this generator."
+                    .to_string(),
+            );
+        }
         out.push(browser);
         if covered >= coverage {
             break;
         }
     }
-    out
+    Ok(out)
 }
 
 fn supports(query: &str, how: &str, feature: &str) -> Found {

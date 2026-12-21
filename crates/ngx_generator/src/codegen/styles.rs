@@ -381,14 +381,20 @@ impl css::Files for Sheets<'_, '_> {
                 } else if !self.c.include_paths.is_empty() {
                     let feature = "Sass with stylePreprocessorOptions.includePaths".to_string();
                     Err((Some(feature), String::new()))
-                } else if self.c.styles.maps() {
-                    let feature = "source maps of Sass style sheets".to_string();
-                    Err((Some(feature), String::new()))
                 } else if self.c.sass {
-                    sass::compile(&source, Path::new(&path), language).map_err(|f| match f {
-                        Failure::Unsupported(feature) => (Some(feature.to_string()), String::new()),
-                        Failure::Error(message) => (None, message),
-                    })
+                    let maps = self.c.styles.maps();
+                    let compiled = sass::compile(&source, Path::new(&path), language, maps);
+                    compiled
+                        .map(|compiled| {
+                            input_map = compiled.map;
+                            compiled.css
+                        })
+                        .map_err(|f| match f {
+                            Failure::Unsupported(feature) => {
+                                (Some(feature.to_string()), String::new())
+                            }
+                            Failure::Error(message) => (None, message),
+                        })
                 } else {
                     let feature = "Sass or Less style file".to_string();
                     Err((Some(feature), String::new()))
@@ -460,15 +466,15 @@ impl Compilation<'_> {
             }
         } else if c.sass && !c.include_paths.is_empty() {
             return Err(self.unsupported("Sass with stylePreprocessorOptions.includePaths"));
-        } else if c.sass && c.styles.maps() {
-            return Err(self.unsupported("source maps of Sass style sheets"));
         } else if c.sass {
             let file = Path::new(sheet.file);
-            let css = sass::compile(&sheet.source, file, sheet.language);
-            Cow::Owned(css.map_err(|f| match f {
+            let compiled = sass::compile(&sheet.source, file, sheet.language, c.styles.maps());
+            let compiled = compiled.map_err(|f| match f {
                 Failure::Unsupported(feature) => self.unsupported(feature),
                 Failure::Error(message) => self.error(message),
-            })?)
+            })?;
+            input_map = compiled.map;
+            Cow::Owned(compiled.css)
         } else {
             return Err(self.unsupported(sheet.feature));
         };
