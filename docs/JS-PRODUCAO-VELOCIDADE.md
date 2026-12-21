@@ -1709,3 +1709,121 @@ A troca de tamanho é de 0,1 a 0,2 kB em gzip. No showcase, 131,4 kB passou para
 por símbolo minificado (`x[W](v)`), e o `for`-in por índice é mais longo que o
 `for…of`. O synth1000 ficou com 845,0 kB no total (era 844,9). A compilação não
 mudou: 1.000 componentes em 9,39 s, pico de 1.208 MB.
+
+### 16.6 Tentativa revertida: campos `late` privados lidos no lugar
+
+O perfil da árvore mostrou o getter e o setter que `dart.lateFields` define
+para os campos `late` privados sem inicializador: 3% da atualização e 6% da
+criação (`Object.defineProperty.set`). As duas closures são a mesma função para
+todos esses campos de todas as classes. O V8 vê o `this[s]` delas com os mapas
+de todas as classes e chama os acessores sem inlinar. As views geradas guardam
+os nós em campos `late final`.
+
+Num micro-teste com 40 classes, gravar a sentinela no construtor não ganhou
+nada (a forma estável do objeto não era o custo). O ganho estava em ler e
+escrever o armazenamento no lugar. Por isso, `dart.lateFields` passou a
+devolver os símbolos da classe, e a leitura de `this` virou
+`(this[L.k] ?? this.k)`, com o getter só para `null` e para o campo nunca
+escrito. Resultados de cada forma:
+
+* **Leitura e escrita no lugar** (`L.k in this ? this.k = v : this[L.k] = v`):
+  o diagnóstico ficou 6% a 9% mais rápido na árvore e 5% na criação da tabela.
+  Em compensação, o texto cresceu 21% no synth100 e 44% no synth1000, porque as
+  views escrevem milhares desses campos uma vez cada. Uma função compartilhada
+  para a escrita foi mais lenta que o setter.
+* **Só a leitura no lugar**, fora dos corpos que escrevem um `late final` de
+  `this` (eles rodam uma vez por objeto): na árvore, detectar ficou 8% mais
+  rápido e atualizar, 6%. Em compensação:
+  * detectar na tabela ficou 4% mais lento;
+  * atualizar a tabela grande no three_way foi de 1,18 para 1,24;
+  * a carga a frio do synth1000 piorou 14 ms (511,6 → 525,9 ms até o primeiro
+    quadro);
+  * o tamanho cresceu de 845,0 para 927,9 kB no synth1000 e de 151,5 para
+    161,0 kB no synth100 (gzip).
+
+Pela regra de não piorar a execução nem trocar tamanho por pouco, a mudança foi
+revertida. O caso `corpus/js/297_campos_late_privados.dart` ficou, como teste
+da semântica desses campos. O caminho que resta é o do `dart2js`: provar, por
+classe, que um campo `late final` é escrito uma única vez antes de toda leitura
+(por exemplo, no corpo de criação da view) e então guardá-lo como campo simples.
+Isso dispensa tanto o teste quanto o acessor.
+
+### 16.7 Quarta etapa: `identical` não anulável, listas de outro receptor e o prólogo dos nomeados
+
+Para remover, selecionar e trocar linhas, o diagnóstico ganhou casos sobre o
+`JsBenchmarkApp` com 1k linhas. Antes da mudança, em µs por operação:
+
+| caso | dartforge | dart2js |
+|---|---:|---:|
+| selecionar | 45 | 20 |
+| trocar | 54 | 24 |
+| remover | 167 | 98 |
+| detectar | 52 | 29 |
+
+No perfil de detectar, `bindingUpdated`, `looseIdentical` e `identical` somam
+35 ms, contra 3 ms no `dart2js`, cuja inferência global reduz tudo a
+`a === b`. Três mudanças:
+
+* **`identical(a, b)` com um lado não anulável** (`emit_js/src/call.rs`): se o
+  tipo estático de um dos lados não é anulável, nem `null` nem `undefined`
+  chegam por ele, e o teste do runtime (`a == null ? b == null : a === b`) é
+  `a === b`. `DARTFORGE_JSPROD_IDENTICAL_NON_NULL=0` mantém a chamada.
+* **Lista final lida de outro receptor** (`emit_js/src/proven_array.rs`): a
+  prova da §16.5 aceita também um receptor que não é `this` quando a classe
+  estática dele e todas as de baixo só alcançam a declaração do campo
+  (`accessor_inline::single_target`: nenhuma outra classe declara o nome,
+  nenhum mixin, nenhum `noSuchMethod`). Assim, `container.views` do ngx_next
+  virou vetor nativo. Uma classe que implementa a interface com outra lista,
+  ou uma subclasse que sobrescreve o campo, desfaz a prova.
+* **O prólogo dos parâmetros nomeados volta a ficar inline**
+  (`emit_js_production/src/shapes.rs`). A bissecção dos passos do minificador,
+  desligando um de cada vez no diagnóstico, mostrou que os passos de texto
+  custavam execução: criar a árvore levava 3.690–3.850 µs minificado e
+  3.200–3.260 µs sem a renomeação de propriedades. Desligar as formas
+  compactas recuperava quase tudo (3.270–3.390 µs). Dentro delas, o culpado é
+  o `t$O(o, "k", d)` (§9.10 da doc de tamanho): uma função só para todos os
+  nomeados do programa, cujo `k in o` e `o[k]` veem todas as chaves e formas
+  e ficam megamórficos. Escrito em cada função, o prólogo lê uma chave sobre
+  objetos de uma forma por lugar. O `t$O` agora só sai com
+  `DARTFORGE_JSPROD_SHAPES_NAMED=1`.
+
+Diagnóstico com as duas primeiras mudanças, mediana de 3 rodadas no Chrome,
+µs por operação:
+
+| caso | com `t$O` | sem `t$O` | `PROPS=0` |
+|---|---:|---:|---:|
+| criar e destruir a árvore | 3.790–3.830 | 3.310–3.380 | 3.260–3.310 |
+| detectar nas linhas | 50,5–51 | 49,5–51 | 43–45,5 |
+| remover linha | 140–142 | 140–144 | 136–140 |
+| atualizar a árvore | 435–442 | 440–442 | 442–450 |
+
+Na suíte e no three_way (razão do script contra o `dart2js`, mediana de 3 × 15
+execuções):
+
+| operação | antes (577722bb) | agora |
+|---|---:|---:|
+| remover linha | 2,28 | 1,93 |
+| selecionar linha | 1,68 | 1,52 |
+| trocar linhas | 1,63 | 1,67 |
+| criar a árvore | 1,51 | 1,45 |
+| acrescentar 1k a 10k | 1,52 | 1,45 |
+| atualização parcial | 1,31 | 1,36 |
+| **média geométrica** | **1,312** | **1,282** |
+
+Trocar linhas e a atualização parcial variaram um passo de resolução do
+relógio (0,005 ms), dentro do ruído. A média do tempo total (script, estilo e
+layout) foi de 1,091 para 1,089. Carga a frio até o primeiro quadro: showcase
+218,3 → 223,5 ms, synth100 260,5 → 254,2 ms e synth1000 509,5 → 503,8 ms
+(15 cargas; o `dart2js` fica em 204,4, 253,7 e 489,3 ms).
+
+Tamanho com gzip: de +0,4 a +1,2 kB (showcase 133,0 → 133,4 kB, router
+174,1 → 175,2 kB, synth100 181,4 → 182,1 kB, synth1000 845,0 → 846,2 kB), a
+maior parte vinda do prólogo inline (no diagnóstico, 105,9 → 106,4 kB). O
+tempo de compilação ficou dentro do ruído: synth1000 9,37 s, contra 9,06 a
+9,82 s das referências da mesma rodada.
+
+Restam dois achados. Primeiro, a renomeação de propriedades e a compactação
+ainda custam cerca de 6 µs em detectar nas linhas: com `PROPS=0` dá 43–45 µs.
+Desligar só a compressão dá 43–44,5 µs, e desligar o `this` em alias, 45–47 µs.
+Segundo, `DARTFORGE_JSPROD_FLATTEN=0` trava o diagnóstico em execução; o
+defeito é latente, porque o padrão é ligado.

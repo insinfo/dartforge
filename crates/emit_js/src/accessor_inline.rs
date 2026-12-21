@@ -112,7 +112,7 @@ fn program_class(ctx: &Ctx, c: ClassId) -> bool {
 
 /// Every instance of the static class of `recv_ty` answers `name` with the
 /// member that class `owner` declares.
-fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[SymbolId]) -> bool {
+pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[SymbolId]) -> bool {
     let Ty::Iface {
         class: c,
         nullable: false,

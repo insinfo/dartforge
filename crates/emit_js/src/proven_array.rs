@@ -14,7 +14,10 @@
 //! * a final instance field with such an initializer, stored as a plain
 //!   property (not overridden, not overriding, not of a mixin:
 //!   [`crate::accessor_inline::stable_field`]), read from `this` (implicit
-//!   or explicit), whose dynamic class is a subclass of the declaring one;
+//!   or explicit), whose dynamic class is a subclass of the declaring one,
+//!   or from a receiver whose static class and every class below it reach
+//!   only this declaration ([`crate::accessor_inline::single_target`]: no
+//!   other class declares the name, no mixin, no `noSuchMethod`);
 //! * a final local with such an initializer
 //!
 //! has the static type `JSArray<E>` for the native paths that already exist
@@ -181,7 +184,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if var.static_ || var.class.is_none() {
                     return literal_list_variable(self.ctx, v);
                 }
-                if !matches!(self.expr(*target).kind, ExprKind::This) {
+                if matches!(self.expr(*target).kind, ExprKind::This) {
+                    return self.this_field_array(MemberKind::Field(v));
+                }
+                // Another receiver: its static class and every class below
+                // it reach this declaration only (no override, no
+                // implementation, no `noSuchMethod`).
+                let class = var.class?;
+                let recv = self.common_type(*target)?;
+                if !crate::accessor_inline::single_target(self.ctx, &recv, class, &[var.name]) {
                     return None;
                 }
                 self.this_field_array(MemberKind::Field(v))

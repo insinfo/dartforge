@@ -1749,7 +1749,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// Production: `identical(x, literal)` (either side a `bool`, number,
-    /// plain string or `null` literal) is the comparison the runtime's
+    /// plain string or `null` literal), or `identical(x, y)` with either side
+    /// statically non-nullable, is the comparison the runtime's
     /// `identical` makes, `a == null ? b == null : a === b`, which with a
     /// literal is `x === literal` (`x == null` for `null`), without the
     /// call (`_JsonStringifier.writeJsonValue` tests `identical(o, true)`).
@@ -1792,7 +1793,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         };
         let (a, b) = (arguments.args[0].value, arguments.args[1].value);
-        let null_literal = literal(self, b).or_else(|| literal(self, a))?;
+        // Either side statically non-nullable: neither `null` nor
+        // `undefined` reaches the comparison on that side, so the runtime's
+        // test is `a === b` (`DARTFORGE_JSPROD_IDENTICAL_NON_NULL=0` keeps
+        // the call).
+        let non_null = |s: &Self, e: ExprId| {
+            s.common_type(e)
+                .is_some_and(|t| !matches!(t, Ty::Never) && !s.ctx.is_potentially_nullable(&t))
+        };
+        let null_literal = match literal(self, b).or_else(|| literal(self, a)) {
+            Some(n) => n,
+            None if (non_null(self, a) || non_null(self, b))
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_IDENTICAL_NON_NULL")
+                    .is_none_or(|v| v != "0") =>
+            {
+                false
+            }
+            None => return None,
+        };
         let (ajs, _) = self.emit_expr(a, None);
         let (bjs, _) = self.emit_expr(b, None);
         let code = if null_literal {

@@ -732,6 +732,12 @@ nomeados (§8.2) passaram de base 36 por ordem alfabética para a numeração do
 ids de receita (uma letra entre 54, depois 64), os nomes mais declarados
 primeiro.
 
+Desde a rodada de velocidade de 2026-12 (`JS-PRODUCAO-VELOCIDADE.md` §16.7),
+o `t$O` só sai com `DARTFORGE_JSPROD_SHAPES_NAMED=1`: a função compartilhada
+fica megamórfica e criar a árvore de 1k nós do diag ficou 13% mais lento por
+causa dela. O prólogo volta a ser escrito em cada função (+0,5% de gzip no
+diag).
+
 ## 10. Rodada de 2026-10-13 (macOS): o piso do runtime
 
 Medido antes de mexer, no corpus inteiro (237 programas que compilam;

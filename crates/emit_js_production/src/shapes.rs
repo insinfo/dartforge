@@ -15,8 +15,11 @@ use oxc_ast::ast::{AssignmentOperator, AssignmentTarget, Expression, ExpressionS
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
+/// The helper of [`named_prologue`], declared only when it is on.
+const NAMED_HELPER: &str = "var t$O = function(o, k, d) { return o && k in o ? o[k] : d; };\n";
+
 /// The helper function, declared at the top of the file.
-const HELPERS: &str = "var t$P = function(f, c) { f.prototype = c.prototype; };\nvar t$C = function(c, f) { c.new = f; f.prototype = c.prototype; return c; };\nvar t$O = function(o, k, d) { return o && k in o ? o[k] : d; };\nvar t$G = function(s, g, c, f) { s(c, () => Object.setPrototypeOf(f(), g(c.__proto__))); };\n";
+const HELPERS: &str = "var t$P = function(f, c) { f.prototype = c.prototype; };\nvar t$C = function(c, f) { c.new = f; f.prototype = c.prototype; return c; };\nvar t$G = function(s, g, c, f) { s(c, () => Object.setPrototypeOf(f(), g(c.__proto__))); };\n";
 
 struct Finder<'s> {
     source: &'s str,
@@ -49,6 +52,9 @@ struct Finder<'s> {
     merged: rustc_hash::FxHashSet<u32>,
     /// `DARTFORGE_JSPROD_CLASS_CONSTRUCTOR=0` turns the merge off.
     merge_constructors: bool,
+    /// `DARTFORGE_JSPROD_SHAPES_NAMED=1` turns on [`named_prologue`]: off by
+    /// default, because the shared helper costs run time.
+    named: bool,
 }
 
 impl<'a> Visit<'a> for Finder<'_> {
@@ -93,7 +99,9 @@ impl<'a> Visit<'a> for Finder<'_> {
         walk::walk_variable_declarator(self, it);
     }
     fn visit_conditional_expression(&mut self, it: &oxc_ast::ast::ConditionalExpression<'a>) {
-        if let Some(new) = named_prologue(self.source, it) {
+        if self.named
+            && let Some(new) = named_prologue(self.source, it)
+        {
             self.edits.push((it.span.start, it.span.end, new));
             return;
         }
@@ -432,6 +440,12 @@ fn type_args_form(
 /// The prologue of a named parameter, `o && "k" in o ? o.k : d`, with `d` a
 /// literal or a variable (no effect, so evaluating it earlier changes
 /// nothing; a Dart parameter's default value is constant): `t$O(o, "k", d)`.
+///
+/// Opt-in (`DARTFORGE_JSPROD_SHAPES_NAMED=1`): the inline prologue reads one
+/// key on objects of one shape per site, while the shared helper's `k in o`
+/// and `o[k]` see every key and shape of the program and go megamorphic.
+/// Creating the 1k-node tree of the runtime diagnosis took 13% longer through
+/// it, for 0.5% of gzip (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.7).
 fn named_prologue(source: &str, it: &oxc_ast::ast::ConditionalExpression<'_>) -> Option<String> {
     use oxc_ast::ast::{BinaryOperator, LogicalOperator};
     let Expression::LogicalExpression(l) = &it.test else {
@@ -519,12 +533,16 @@ pub fn apply(source: &str) -> Result<String, String> {
         merged: rustc_hash::FxHashSet::default(),
         merge_constructors: std::env::var("DARTFORGE_JSPROD_CLASS_CONSTRUCTOR")
             .map_or(true, |v| v != "0"),
+        named: std::env::var("DARTFORGE_JSPROD_SHAPES_NAMED").is_ok_and(|v| v == "1"),
     };
     a.visit_program(&parsed.program);
     // The generic constructor prologue through `t$Q`, for the most common
     // reified-type function (the callee is a variable after flattening, and
     // the helper must name the same one).
     let mut helpers = HELPERS.to_string();
+    if a.named {
+        helpers.push_str(NAMED_HELPER);
+    }
     let mut by_callee: rustc_hash::FxHashMap<&str, usize> = rustc_hash::FxHashMap::default();
     for (_, _, _, _, g) in &a.type_args {
         *by_callee.entry(g.as_str()).or_default() += 1;
@@ -650,6 +668,16 @@ mod tests {
             "{s}"
         );
         assert!(s.contains(HELPERS), "{s}");
+    }
+
+    #[test]
+    fn named_prologue_stays_inline_by_default() {
+        let js = "(function () {\nvar C = class {};\n(C.n = function(o) {\n  let k = o && \"k\" in o ? o.k : null;\n}).prototype = C.prototype;\n})();\n";
+        let s = apply(js).unwrap();
+        if std::env::var("DARTFORGE_JSPROD_SHAPES_NAMED").is_err() {
+            assert!(s.contains("let k = o && \"k\" in o ? o.k : null;"), "{s}");
+            assert!(!s.contains("t$O"), "{s}");
+        }
     }
 
     #[test]
