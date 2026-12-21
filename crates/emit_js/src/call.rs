@@ -1878,6 +1878,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if let Some(r) = self.identical_to_literal(fid, arguments) {
                     return r;
                 }
+                // Production: a small `prefer-inline` function written in
+                // place, and the identity guard (`crate::call_inline`).
+                if let Some(r) = self.inline_top_level_call(fid, arguments) {
+                    return r;
+                }
+                if let Some(r) = self.identity_guarded_call(fid, arguments) {
+                    return r;
+                }
                 let (js, fty) = self.element_ref(el).expect("function");
                 if self.ctx.is_js_member(fid) {
                     let saved = self.interop_args;

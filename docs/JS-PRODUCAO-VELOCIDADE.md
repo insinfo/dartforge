@@ -1827,3 +1827,173 @@ ainda custam cerca de 6 µs em detectar nas linhas: com `PROPS=0` dá 43–45 µ
 Desligar só a compressão dá 43–44,5 µs, e desligar o `this` em alias, 45–47 µs.
 Segundo, `DARTFORGE_JSPROD_FLATTEN=0` trava o diagnóstico em execução; o
 defeito é latente, porque o padrão é ligado.
+
+### 16.8 Os 6 µs da compactação em detectar nas linhas, e o `FLATTEN=0`
+
+**De onde vêm os 6 µs.** O diagnóstico de detectar nas linhas dá 50 µs
+minificado e 43–44 µs com `PROPS=0`. A bissecção foi por camadas:
+
+1. Entre os passos do minificador, a diferença está toda na compressão do
+   `oxc`. Entre as opções dela, está na `sequences`: com ela desligada, o
+   diagnóstico cai para 42–44 µs.
+2. Entre os trechos do arquivo, a diferença está nas funções do programa: os
+   híbridos que trocam as funções de uma saída pelas da outra mostram isso.
+3. Entre as funções, uma basta: `bindingUpdated` do ngx_next. A compressão
+   junta o `if (looseIdentical(a, b)) return false; return true;` dela em
+   `return !looseIdentical(a, b)`. Com qualquer outra forma (o `if`,
+   `return c ? !1 : !0` ou `return c !== !0`), o diagnóstico cai de 50 para
+   42 µs.
+
+A explicação provável é o TurboFan. Quando ele inlina a função num chamador
+que testa o resultado, só consegue clonar o desvio para dentro dos retornos
+inlinados se o resultado for o phi dos valores devolvidos. O `!` no meio
+impede isso.
+
+**Por que não foi corrigido.** A mesma troca piora outros casos (mediana de
+3 rodadas, µs):
+
+| forma | detectar nas linhas | detectar na tabela | atualizar a árvore |
+|---|---:|---:|---:|
+| como está (`return !c`) | 50,5 | 296 | 443 |
+| `return c ? !1 : !0` | 42,5 | 311 | 457 |
+| `looseIdentical` em `if`s | 46 | 298 | 444 |
+| `sequences` desligada | 43,5 | 330 | 445 |
+
+A tabela tem 40 vínculos por linha numa única função de atualização, e lá o
+desvio clonado pesa mais do que ajuda. Reescrever as cadeias de ternários em
+`if`s em todo o programa (+94 bytes de gzip) deu detectar nas linhas −9%, mas
+tabela +1% e árvore +2%. Pela regra de não piorar nenhuma operação, nada disso
+entrou. Os experimentos estão guardados fora da árvore.
+
+**A alavanca de verdade.** Com a chamada trocada à mão por `antigo !== novo`
+nos três vínculos da view de linha (booleano e duas *strings*), detectar nas
+linhas cai de 50,5 para 35,5 µs, contra 20 µs do `dart2js`. O `dart2js` chega
+lá porque inlina `bindingUpdated` (ela tem
+`@pragma('dart2js:prefer-inline')`) e `looseIdentical`, e porque a inferência
+global sabe que os campos dos vínculos só guardam a sentinela e valores
+daquele tipo. O caminho no dartforge é respeitar o `prefer-inline` e
+especializar a chamada pelo tipo estático dos argumentos.
+
+**O `FLATTEN=0` que travava.** Sem o achatamento, os auxiliares do runtime
+continuam como propriedades `dart.x`, e a renomeação de propriedades troca o
+nome de alguns, como `dart.tbind` → `x.zt`. O `rewrite_binds`, que renomeia as
+*strings* de nome dos tear-offs, rodava depois da renomeação e já não
+reconhecia o `x.zt`. Resultado: `x.zt(e, "_scheduledTick$14", T)` procurava
+uma propriedade que não existia mais, o `bind` lançava `TypeError` dentro de
+uma promessa e a página nunca terminava. Agora `rewrite_binds` e
+`rewrite_late_fields` rodam antes da renomeação. A saída padrão ficou idêntica
+byte a byte. O teste `emit_js_production/tests/flatten_off.rs` compara com a
+VM nos dois modos: falha sem a correção e passa com ela.
+
+### 16.9 Quinta etapa: `prefer-inline` e a guarda de identidade (`emit_js/src/call_inline.rs`)
+
+**O que mudou.** Duas transformações, só no perfil de produção, cada uma
+com um interruptor próprio:
+
+1. **`prefer-inline`** (`DARTFORGE_JSPROD_PREFER_INLINE=0` desliga). Uma
+   função de topo com `@pragma('dart2js:prefer-inline')`,
+   `@pragma('dart2js:tryInline')` ou `@pragma('vm:prefer-inline')` é escrita
+   no lugar da chamada. A função precisa ser síncrona, não genérica, só com
+   posicionais (os opcionais sem valor padrão) e com o corpo nesta forma: até
+   dois `if (c) return <literal booleano>;` e um `return e;` final (ou
+   `=> e`). As condições e o resultado só podem ter parâmetros, literais,
+   `!`, `&&`, `||` e chamadas de funções de topo com argumentos assim, até 8
+   nós cada. Um `if` cuja condição o mundo prova falsa some do corpo, como o
+   `ngDevModeEnabled && _checkNoChangesMode` do `bindingUpdated` em
+   produção.
+2. **Guarda de identidade** (`DARTFORGE_JSPROD_IDENTITY_GUARD=0` desliga).
+   Uma função de topo cuja primeira instrução é
+   `if (identical(p, q)) return <literal>;` é chamada como
+   `a === b || f(a, b)` (`a !== b && f(a, b)` para `false`).
+
+No ngx_next, cada vínculo de cada view passa de
+`bindingUpdated(this._b2, v3, "nome")` para
+`this._b2 === v3 || looseIdentical(this._b2, v3) || (…atualiza…)`.
+
+**Os argumentos.** Cada argumento é avaliado uma vez e na ordem. Um literal,
+um nome simples ou um campo simples de `this` (não `late`, não sobrescrito,
+não de mixin: `accessor_inline::plain_field`) é lido no lugar, mesmo que o
+corpo o leia duas vezes. Um argumento com efeito, e todos os anteriores a ele,
+vão para um temporário. Também vai para um temporário o argumento que o corpo
+lê depois de uma chamada (exceto `identical`), porque a chamada pode mudar o
+campo ou, por um closure, a variável. Um argumento que precisaria de *cast*
+mantém a chamada.
+
+**A semântica da guarda.** O `identical` do runtime web é
+`a == null ? b == null : a === b`. Então `a === b` verdadeiro implica
+`identical` verdadeiro, e a função devolveria o literal antes de fazer
+qualquer outra coisa. `0 === -0` é verdadeiro, como `identical(0, -0)` no
+web. NaN contra NaN e `null` contra `undefined` dão `===` falso e passam pela
+chamada, que responde como antes. O caso
+`corpus/js/299_prefer_inline_e_guarda_de_identidade.dart` cobre NaN, 0.0
+contra -0.0, `null`, *strings* construídas, listas, *records*, tear-offs,
+argumentos com efeito, o `if` provado falso e a leitura de campo e de variável
+depois de uma chamada que os muda. O `undefined` não aparece em Dart puro e
+não está coberto.
+
+**O primeiro custo em tamanho e a correção.** Na primeira versão, todo
+argumento que não fosse nome simples ia para um temporário
+(`t$0=this._b2,!(t$0===v3||looseIdentical(t$0,v3))&&…`). O synth1000 crescia
+35,3 kB de gzip (+4,2%), e o synth100 3,8 kB. Separando, a guarda sozinha
+custava 25 bytes, o inline sozinho +25 kB, e os dois juntos +35 kB, tudo em
+temporários. Com os campos simples de `this` lidos no lugar, o inline sozinho
+passou a encolher o synth1000 em 2,1 kB (some o terceiro argumento, o nome do
+vínculo). O custo que sobra é o da guarda, que repete `this._b2 === v3 ||` em
+cada vínculo.
+
+**Especialização pelo tipo (parte 3): não entrou.** O valor antigo de um
+vínculo é um campo `Object?`, e a sentinela inicial impede que a prova
+estática estreite o tipo. Sem inferência global dos campos, não há prova
+barata na chamada. Dentro do `looseIdentical`, a prova seria barata: depois de
+`identical(a, b)` falso, `a == b` entre duas *strings* ou dois números é falso
+no web, que é o que o `dart2js` faz (o `looseIdentical` dele vira
+`if (a === b) return true; … return false`). Com essa troca feita à mão
+(variante `i5s`), atualizar a árvore deu 442,5 µs, contra 438,8 sem ela e
+441,3 no HEAD (mediana de 12). Não houve ganho, então não entrou.
+
+**Números** (HEAD d3921f55 contra esta etapa; o diagnóstico é a mediana de 3
+rodadas em µs, e atualizar a árvore e detectar na tabela são a mediana de 9 a
+12 rodadas; `dart2js` entre parênteses):
+
+| caso | HEAD | só guarda | guarda + inline | dart2js |
+|---|---:|---:|---:|---:|
+| detectar nas linhas | 50,5 | 36,5 | 40 | 20 |
+| remover linha | 141 | 126 | 131 | 74 |
+| selecionar linha | 47,5 | 38,5 | 41 | 20 |
+| trocar linhas | 53,5 | 40,5 | 43,5 | 23,5 |
+| detectar na tabela | 292 | 284 | 260 | 162 |
+| atualizar a árvore | 441 | 452 | 439 | 280 |
+| criar a árvore | 3390 | 3380 | 3390 | 2600 |
+
+A guarda sozinha é mais rápida nas linhas, mas piora detectar na tabela e
+atualizar a árvore. A guarda com o inline não piora nenhum caso, e por isso as
+duas ficam ligadas.
+
+- **Suíte** (ms, mediana de 3): igual ao HEAD em todas as operações, com
+  criar 1k 3,4 → 3,3, anexar 1k a 10k 4,1 → 3,9 e tabela grande atualizar
+  1,3 → 1,2.
+- **three_way** (média geométrica das razões contra o `dart2js`, só
+  *script*): 1,282 → 1,264. As diferenças por operação ficam no ruído, porque
+  a resolução do app é de 5 µs.
+- **Carga a frio** (primeiro quadro, 15 cargas, duas sessões):
+  - showcase: 223,9 → 223,3 e 227,4 → 226,8 ms;
+  - synth100: 261,5 → 261,7 e 260,9 → 256,3 ms;
+  - synth1000: 512,4 → 519,8 e 515,7 → 505,2 ms (ruído de ±10 ms).
+  
+  O trecho "main.dart.js até o render" do synth1000 ficou 278 → 280 ms nas
+  duas sessões (+0,6%), o que é coerente com 3,2 kB a mais no arquivo inicial.
+- **Tamanho** (gzip total, HEAD → esta etapa):
+
+  | app | HEAD | esta etapa |
+  |---|---:|---:|
+  | showcase | 133,4 | 133,5 |
+  | forms | 152,5 | 152,7 |
+  | router | 175,2 | 175,3 |
+  | extras | 166,9 | 167,0 |
+  | synth100 | 182,1 | 182,7 |
+  | synth1000 | 846,2 | 853,8 (+7,6 kB, +0,9%) |
+
+  O arquivo inicial do synth1000 vai de 486,3 para 489,5 kB. O diagnóstico vai
+  de 106.400 para 106.422 bytes.
+- **Tempo de compilação** (mediana de 3): synth1000 9,37 → 9,48 s, synth100
+  1,338 → 1,350 s, memória igual (1,2 GB).

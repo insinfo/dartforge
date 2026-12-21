@@ -47,7 +47,9 @@ use crate::body::FnEmitter;
 use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{Js, P_ASSIGN, P_PRIMARY};
 use crate::ty::Ty;
-use dartforge_elements::model::{ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId};
+use dartforge_elements::model::{
+    ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId, VariableId,
+};
 use dartforge_frontend::ast::{BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -419,15 +421,22 @@ pub(crate) fn stable_field(ctx: &Ctx, m: &Member) -> bool {
     let MemberKind::Field(v) = m.kind else {
         return false;
     };
+    ctx.program.variable(v).final_ && plain_field(ctx, m.class, v)
+}
+
+/// An instance field of `class` stored as a plain data property on every
+/// instance that has it (final or not): not `late`, not overridden, not
+/// overriding, not of a mixin. Reading it has no effect.
+pub(crate) fn plain_field(ctx: &Ctx, class: ClassId, v: VariableId) -> bool {
     let var = ctx.program.variable(v);
-    if !var.final_ || var.late || var.static_ || var.external || !program_class(ctx, m.class) {
+    if var.late || var.static_ || var.external || !program_class(ctx, class) {
         return false;
     }
     let name = ctx.interner.resolve(var.name);
     if name.starts_with('_') {
-        !crate::module::private_field_is_virtual(ctx, m.class, name)
+        !crate::module::private_field_is_virtual(ctx, class, name)
     } else {
-        crate::own_sdk::non_virtual_field(ctx, m.class, var.name)
+        crate::own_sdk::non_virtual_field(ctx, class, var.name)
     }
 }
 

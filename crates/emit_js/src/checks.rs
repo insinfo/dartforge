@@ -181,11 +181,18 @@ pub enum Pragma {
     /// `dart2js:never-inline` (or the older `dart2js:noInline`): the member is
     /// not inlined ([`crate::accessor_inline`]).
     NeverInline,
+    /// `dart2js:prefer-inline` or `vm:prefer-inline`: a call of the
+    /// top-level function is written in place when its body is small
+    /// ([`crate::call_inline`]).
+    PreferInline,
 }
 
 impl Pragma {
     /// The pragma named `name` (`dart2js:as:trust`…).
     pub fn parse(name: &str) -> Option<Pragma> {
+        if name == "vm:prefer-inline" {
+            return Some(Pragma::PreferInline);
+        }
         Some(match name.strip_prefix("dart2js:")? {
             "as:trust" => Pragma::AsTrust,
             "as:check" => Pragma::AsCheck,
@@ -198,6 +205,7 @@ impl Pragma {
             "index-bounds:trust" => Pragma::IndexBoundsTrust,
             "index-bounds:check" => Pragma::IndexBoundsCheck,
             "never-inline" | "noInline" => Pragma::NeverInline,
+            "prefer-inline" | "tryInline" => Pragma::PreferInline,
             _ => return None,
         })
     }

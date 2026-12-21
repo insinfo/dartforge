@@ -8,6 +8,7 @@
 )]
 
 mod accessor_inline;
+mod call_inline;
 mod async_machine;
 pub mod body;
 pub mod call;

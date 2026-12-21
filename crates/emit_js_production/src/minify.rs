@@ -1315,9 +1315,12 @@ pub fn minify_with_properties(
             .iter()
             .map(|(a, b)| (a.as_str().to_string(), b.as_str().to_string()))
             .collect();
-        pm.rewrite(&mut program);
+        // The name *strings* first, while the callees still have their own
+        // names: unflattened (`DARTFORGE_JSPROD_FLATTEN=0`), `dart.tbind`
+        // is itself a renamed property.
         rewrite_binds(&mut program, &map, &allocator);
         rewrite_late_fields(&mut program, &map, &allocator);
+        pm.rewrite(&mut program);
     }
     crate::timing::add("compaction: properties", t.elapsed());
     // `DARTFORGE_JSPROD_MANGLE=0` keeps the identifiers (diagnostics: the

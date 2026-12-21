@@ -200,6 +200,9 @@ pub struct FnEmitter<'m, 'a> {
     pub(crate) bare_list: Option<ExprId>,
     /// Nesting of inlined accessor bodies ([`crate::accessor_inline`]).
     pub inline_depth: u32,
+    /// The values of the parameters of the inlined calls being written that
+    /// read without effect (`crate::call_inline`).
+    pub inline_pure: Vec<String>,
     /// Nesting of closures inside the member being emitted.
     pub fn_depth: u32,
     /// The accesses of the final fields of `this` read in the body of an
@@ -311,6 +314,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             nonnegative: None,
             bare_list: None,
             inline_depth: 0,
+            inline_pure: Vec::new(),
             fn_depth: 0,
             this_fields: None,
         }
