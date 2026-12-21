@@ -4302,7 +4302,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         let var = self.ctx.program.variable(vid);
         if var.late {
-            return false;
+            // A trusted `late` without an initializer is a plain property.
+            return crate::module::trusted_plain_late(self.ctx, m.class, vid);
         }
         if name.starts_with('_') {
             return !crate::module::private_field_is_virtual(self.ctx, m.class, name);

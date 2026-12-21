@@ -227,6 +227,10 @@ pub struct UnitPragmas {
     members: HashMap<ast::MemberId, Vec<Pragma>>,
     /// Top-level variable lists, by declaration.
     decls: HashMap<ast::DeclId, Vec<Pragma>>,
+    /// Classes and mixins, by declaration.
+    classes: HashMap<ast::DeclId, Vec<Pragma>>,
+    /// The `library` directive (the library's main unit).
+    library: Vec<Pragma>,
 }
 
 /// [`UnitPragmas`] of `unit`, computed once per emission context.
@@ -251,7 +255,15 @@ fn unit_pragmas(ctx: &Ctx, unit: UnitId) -> Rc<UnitPragmas> {
             ast::DeclKind::Variables(_) => {
                 out.decls.insert(ast::DeclId(i as u32), names);
             }
+            ast::DeclKind::Class(_) | ast::DeclKind::Mixin(_) => {
+                out.classes.insert(ast::DeclId(i as u32), names);
+            }
             _ => {}
+        }
+    }
+    for d in &ctx.program.unit(unit).unit.directives {
+        if let ast::DirectiveKind::Library { .. } = d.kind {
+            out.library.extend(pragmas(ctx, unit, &d.metadata));
         }
     }
     for (i, m) in a.members.iter().enumerate() {
@@ -280,8 +292,48 @@ fn unit_pragmas(ctx: &Ctx, unit: UnitId) -> Rc<UnitPragmas> {
 /// `late:check`): its reads may skip the initialization check, as `dart2js`
 /// does (an uninitialized read is then undefined behaviour).
 pub(crate) fn late_trusted(ctx: &Ctx, v: VariableId) -> bool {
-    let p = variable_pragmas(ctx, v);
-    p.contains(&Pragma::LateTrust) && !p.contains(&Pragma::LateCheck)
+    late_trust_decision(&variable_pragmas(ctx, v)).unwrap_or(false)
+}
+
+/// The field `v` is under `@pragma('dart2js:late:trust')`, written on the
+/// field, its class or its library, the nearest one winning over a
+/// `late:check` farther out, as `dart2js` reads it: its checks are dropped,
+/// an uninitialized read is undefined behaviour and a `late final` may be
+/// written twice. Only the plain storage of
+/// [`crate::module::trusted_plain_late`] reads the class and the library;
+/// the read of [`late_trusted`] stays with the field's own pragma.
+pub(crate) fn late_trusted_in_scope(ctx: &Ctx, v: VariableId) -> bool {
+    if let Some(d) = late_trust_decision(&variable_pragmas(ctx, v)) {
+        return d;
+    }
+    let var = ctx.program.variable(v);
+    if let Some(c) = var.class
+        && let Some(decl) = ctx.program.class(c).decl
+        && let Some(d) = unit_pragmas(ctx, decl.unit)
+            .classes
+            .get(&decl.decl)
+            .and_then(|p| late_trust_decision(p))
+    {
+        return d;
+    }
+    ctx.program
+        .library(var.library)
+        .units
+        .first()
+        .and_then(|&u| late_trust_decision(&unit_pragmas(ctx, u).library))
+        .unwrap_or(false)
+}
+
+/// `late:check` wins over `late:trust` at the same level; `None` when the
+/// level says nothing.
+fn late_trust_decision(p: &[Pragma]) -> Option<bool> {
+    if p.contains(&Pragma::LateCheck) {
+        Some(false)
+    } else if p.contains(&Pragma::LateTrust) {
+        Some(true)
+    } else {
+        None
+    }
 }
 
 fn variable_pragmas(ctx: &Ctx, v: VariableId) -> Vec<Pragma> {

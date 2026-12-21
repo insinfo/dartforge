@@ -530,6 +530,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !var.late || var.static_ || var.external || !program_class(self.ctx, class) {
             return None;
         }
+        // A trusted field without an initializer is a plain property, read
+        // as such.
+        if crate::module::trusted_plain_late(self.ctx, class, v) {
+            return None;
+        }
         let VariableRef::Field {
             unit,
             member,

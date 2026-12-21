@@ -2460,3 +2460,146 @@ mediana de 3 rodadas, três séries; `dart2js` entre parênteses):
 - **Tamanho** (gzip total, kB): showcase 133,5 → 133,6, forms 152,7, router
   175,3 → 175,4, extras 167,0 → 167,1, synth100 182,7, synth1000
   853,8 → 853,5. O diagnóstico vai de 327.859 para 327.905 bytes.
+
+### 16.12 Forma compacta de `late` sob `late:trust`: propriedade simples (desligada)
+
+Esta etapa tentou a forma compacta pedida em 16.11 e segue a regra de 16.10.
+O resultado é correto e menor, mas fica **desligado por padrão**: as
+operações de linha do diagnóstico pioram de 2% a 3%, e a regra para religar
+não admite piora de execução além do ruído. `DARTFORGE_JSPROD_LATE_PLAIN=1`
+liga (`module.rs`, `trusted_plain_late`). Desligada, a saída é idêntica à do
+HEAD 9d034cb2: o diagnóstico sai byte a byte igual, e o synth1000 tem o mesmo
+tamanho (855.096 bytes de gzip total).
+
+**Por que esta forma.** As views geradas do ngx põem
+`@pragma('dart2js:late:trust')` na diretiva `library` e declaram muitos
+`late final _x;` privados sem inicializador. Até aqui só o pragma do próprio
+campo contava. Então esses campos passavam pelo acessor compartilhado
+`dart.lateFields`: um par `get`/`set` no protótipo, com o armazenamento sob um
+símbolo, e a verificação de "não iniciado" e de "já atribuído". O `dart2js`
+lê o pragma também na classe e na biblioteca, e com ele não sobra
+verificação nenhuma. O que resta do campo é o armazenamento, e uma
+propriedade simples do objeto basta. As três ideias de 16.11 ficam cobertas
+por esta forma: a leitura já é uma só carga de propriedade, em qualquer
+lugar, sem getter por campo.
+
+**O que faz.** Com a opção ligada, um campo que cumpre as condições abaixo
+vira uma propriedade simples:
+
+- sem par `get`/`set`;
+- sem entrada no `dart.lateFields`;
+- sem `= null` no construtor: a propriedade nasce na primeira escrita;
+- `super._x` também lê e escreve a propriedade (`expr.rs`,
+  `super_field_storage`).
+
+**Condições** (todas exigidas):
+
+1. Perfil de produção, com o SDK próprio.
+2. O campo está sob `late:trust`, decidido pelo nível mais próximo: o campo,
+   depois a classe, depois a biblioteca. Um `late:check` no mesmo nível ou
+   num nível mais próximo vence (`checks.rs`, `late_trusted_in_scope`). Só
+   esta forma lê a classe e a biblioteca. A leitura de 16.11
+   (`late_trusted`) continua só com o pragma do campo, e por isso a saída
+   padrão não muda.
+3. O campo é `late`, de instância, privado e sem inicializador.
+4. A classe é uma classe comum do programa: não é do SDK, não é mixin nem
+   aplicada como mixin, e não é nativa. O nome também não é membro de um
+   supertipo nativo.
+5. O campo não é virtual (`private_field_is_virtual`):
+   - não sobrescreve um membro herdado;
+   - nenhuma classe da biblioteca o sobrescreve ou o implementa (por getter,
+     por campo ou por encaminhador de `noSuchMethod`);
+   - não há conflito com `noSuchMethod`.
+
+**Por que é correta.** Pelo contrato do pragma, que o `dart2js` segue, ler um
+campo confiado antes de escrevê-lo é comportamento indefinido, e a segunda
+escrita de um `late final` não é detectada. Isso foi conferido no `dart2js`
+com O1, O2 e O4, num programa com o pragma na biblioteca: a leitura não
+iniciada devolve o sentinela e a segunda escrita é aceita. Num programa sem comportamento
+indefinido, o único comportamento observável que sobra é este: a leitura
+devolve o último valor escrito. Uma propriedade JS própria dá exatamente
+isso, e as condições garantem que toda leitura e escrita alcança essa
+propriedade:
+
+- O nome é privado. Só a própria biblioteca o escreve ou lê, e a condição 5
+  olha a biblioteca inteira. Toda instância que responde a `o._x` com esse
+  membro é da classe ou de uma subclasse que não o troca, então `o._x` é a
+  propriedade.
+- Um implementador da biblioteca (getter ou `noSuchMethod`) faria o campo
+  virtual, e o campo fica com os acessores. Com o acesso dinâmico do JS isso
+  daria certo de qualquer jeito, mas a exclusão é conservadora.
+- Num `late T? x`, o `null` escrito é lido como `null`. A marca
+  `#isSet` só servia para distinguir "não iniciado", e isso agora é
+  indefinido.
+- Um campo com inicializador fica de fora, porque o inicializador tem de
+  rodar uma vez, na primeira leitura. O mixin também fica de fora, porque o
+  campo é copiado em cada aplicação.
+
+**Casos excluídos e comportamento indefinido.** A leitura antes da escrita dá
+`undefined` (o `dart2js` dá o sentinela), e a segunda escrita de `late final`
+sobrescreve (o `dart2js` também). O corpus não testa esses dois casos, porque
+a VM lança `LateError` neles e o pragma os declara indefinidos.
+
+**Casos** (`corpus/js/357_late_trust_de_biblioteca_e_classe/`; a VM, o
+desenvolvimento e a produção dão o mesmo, com a opção ligada e desligada, e
+também com `DARTFORGE_JSPROD_LATE_READ=1`):
+
+- Biblioteca com `late:trust` na diretiva. A classe com a forma de uma view
+  tem `late final` escrito uma vez, `late int` reatribuído, `late String?`
+  com `null` e um `late` com inicializador contado, que roda uma vez.
+- Subclasse da mesma biblioteca que sobrescreve o campo privado com um
+  getter: o campo fica com acessores, e o setter herdado escreve o
+  armazenamento da base.
+- Campo que sobrescreve campo, com `super._x`.
+- `super._a` de um campo que ninguém sobrescreve (a propriedade simples).
+- Implementação na mesma biblioteca por getter e por `noSuchMethod`.
+- `late:check` no campo e `late:check` na classe vencendo o pragma da
+  biblioteca: a leitura não iniciada e a segunda escrita de `late final`
+  lançam, como na VM.
+- Campo de mixin, e `late` público lido de outro objeto.
+- Na biblioteca principal, sem pragma: uma classe com `late:trust` na classe
+  (vira propriedade) e uma classe sem pragma (as verificações ficam e
+  lançam).
+
+Os outros 15 casos de `late` do corpus também passam com a opção ligada.
+
+**Números** (diagnóstico em µs; mediana de rodadas intercaladas, de 6 a 12
+amostras por variante; HEAD = 9d034cb2):
+
+| caso | HEAD | ligada | diferença |
+|---|---:|---:|---:|
+| detectar nas linhas | 36–36,25 | 36,75–37,25 | +1,4% a +3% |
+| selecionar linha | 37 | 37 | igual |
+| trocar linhas | 39,25 | 39,75 | +1,3% |
+| remover linha | 120 | 122,5–124 | +2% a +3% |
+| detectar na tabela | 241 | 239 | igual |
+| atualizar a árvore | 446 | 406 | −9% |
+| criar a árvore | 3430 | 3160 | −8% |
+
+- **Tamanho do synth1000** (gzip): total de 855.096 para 814.397 bytes
+  (−4,8%); arquivo inicial de 489.501 para 461.806 bytes (−5,7%).
+- **Variantes descartadas:**
+  - com `= null` no construtor: total 826.783 bytes, e as linhas pioram mais
+    (remover 124,5; detectar na tabela 249);
+  - incluindo os campos públicos não virtuais: total 814.708 bytes, com
+    detectar nas linhas em +5%.
+- A suíte e a carga a frio não foram medidas, porque a opção ficou desligada
+  e a saída padrão é idêntica à do HEAD.
+
+**O que se sabe da piora nas linhas.** Uma edição à mão do JS da opção ligada
+devolveu o `dart$$lateFields` só às duas classes da linha (a view da tabela e
+a `For0`). Com isso, remover e detectar voltaram aos números do HEAD. Devolver
+só à view da tabela não mudou nada, e devolver só à `For0` bastou para
+detectar. A atualização da linha sem mudança, porém, não lê nenhum desses
+três campos (`_e1`, `_t5` e `_t10`). Ela só lê os `_b*` do construtor e
+`v$item`. Também foi conferido:
+
+- os objetos da linha estão em modo rápido e com o mesmo mapa
+  (`%HasFastProperties` e `%HaveSameMap`, com `--allow-natives-syntax`);
+- trocar os nomes curtos das três propriedades por nomes únicos não muda o
+  tempo, então não é colisão de nome com métodos de outras classes.
+
+A diferença entre as duas formas é só a chave da propriedade criada depois
+do construtor: um símbolo, escrito pelo setter compartilhado, contra um nome,
+escrito direto. A causa não foi encontrada. A próxima tentativa precisa
+explicar esse efeito antes de propor religar.

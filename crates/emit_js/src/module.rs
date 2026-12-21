@@ -2073,6 +2073,9 @@ struct FieldInfo {
     /// Private `late` without an initializer through the `dart.lateField` helper
     /// (production profile): no visible storage, no `= null` in the constructor.
     helper: bool,
+    /// A trusted `late` field stored as a plain property ([`trusted_plain_late`]):
+    /// no `= null` in the constructor, the property appears on its first write.
+    absent: bool,
     name: String,
     /// Storage symbol (`this[sym]`); `None` → direct property.
     storage: Option<String>,
@@ -2178,19 +2181,22 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         // A member name of a native supertype stays an accessor:
         // `defineExtensionAccessors` copies the *getter* to the `dartx` key, which
         // is where it is read from.
+        // A trusted `late` field without an initializer is a plain field
+        // ([`trusted_plain_late`]).
+        let trusted = trusted_plain_late(ctx, c, vid) && !native_names.contains(&name);
+        let late = v.late && !trusted;
         let plain = !private
             && !is_enum
-            && !v.late
+            && !late
             && !native_names.contains(&name)
             && crate::own_sdk::non_virtual_field(ctx, c, v.name);
-        let helper =
-            v.late && var.initializer.is_none() && ctx.sdk.is_some() && private && !is_mixin;
+        let helper = late && var.initializer.is_none() && ctx.sdk.is_some() && private && !is_mixin;
         // A private field that overrides an inherited member of its library
         // (a getter, or a `noSuchMethod` forwarder) is an accessor pair too.
-        let private_override = private && !v.late && private_field_is_virtual(ctx, c, &name);
+        let private_override = private && !late && private_field_is_virtual(ctx, c, &name);
         let storage = if helper {
             None
-        } else if v.late {
+        } else if late {
             Some(m.private_sym(ctx, class.library, &format!("_#{cname}#{name}")))
         } else if private && !private_override {
             Some(m.private_sym(ctx, class.library, &name))
@@ -2199,21 +2205,22 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         } else {
             Some(m.private_sym(ctx, class.library, &format!("{cname}.{name}")))
         };
-        let virtual_ = v.late || private_override || (!private && !is_enum && !plain);
+        let virtual_ = late || private_override || (!private && !is_enum && !plain);
         let ty = ctx.var_ty(vid);
         // A `late` field that can hold `null` records whether it was set
         // (`null` is a value), as the CFE lowers it.
-        let is_set = (v.late && !helper && ctx.is_potentially_nullable(&ty))
+        let is_set = (late && !helper && ctx.is_potentially_nullable(&ty))
             .then(|| m.private_sym(ctx, class.library, &format!("_#{cname}#{name}#isSet")));
         fields.push(FieldInfo {
             vid,
             name,
             virtual_,
             helper,
+            absent: trusted,
             storage,
             is_set,
-            late: v.late,
-            final_: v.final_,
+            late,
+            final_: v.final_ && !trusted,
             init: var.initializer,
             unit: fu,
             ty,
@@ -4282,6 +4289,63 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
     false
 }
 
+/// A private `late` field without an initializer under
+/// `@pragma('dart2js:late:trust')` ([`crate::checks::late_trusted_in_scope`]),
+/// in the production profile: a plain property of the object, without the
+/// `get`/`set` pair and without a slot in the constructor. The pragma drops
+/// both checks, as `dart2js` does (an uninitialized read is undefined
+/// behaviour, a `late final` may be written twice), so what is left of the
+/// field is its storage. The field must be one a plain property can stand
+/// for: not overridden and not overriding ([`private_field_is_virtual`]),
+/// not of a mixin nor of a native or SDK class.
+///
+/// Opt-in (`DARTFORGE_JSPROD_LATE_PLAIN=1`): it shrinks the synth1000 by
+/// 4.8% of gzip and speeds up the tree, but the rows of the diagnosis get
+/// 2% to 3% slower (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.12).
+pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
+    let v = ctx.program.variable(vid);
+    if !ctx.production()
+        || ctx.sdk.is_none()
+        || !v.late
+        || v.static_
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_PLAIN").is_none_or(|x| x != "1")
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_TRUST").is_some_and(|x| x == "0")
+    {
+        return false;
+    }
+    let name = ctx.name(v.name);
+    if !name.starts_with('_') {
+        return false;
+    }
+    let class = ctx.program.class(c);
+    if class.kind != ClassKind::Class
+        || ctx.libs[class.library.0 as usize].is_sdk
+        || ctx.is_mixed_in(c)
+        || crate::own_sdk::is_native_class(ctx, c)
+    {
+        return false;
+    }
+    let VariableRef::Field {
+        unit,
+        member,
+        index,
+    } = v.node
+    else {
+        return false;
+    };
+    let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
+        return false;
+    };
+    if list
+        .variables
+        .get(index)
+        .is_none_or(|d| d.initializer.is_some())
+    {
+        return false;
+    }
+    crate::checks::late_trusted_in_scope(ctx, vid) && !private_field_is_virtual(ctx, c, name)
+}
+
 /// Whether the private field `name` of `c` is an accessor pair over its own
 /// storage: it overrides an inherited member, or a subtype overrides it.
 pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> bool {
@@ -4578,7 +4642,7 @@ fn emit_field_inits(
         ..NullInits::default()
     };
     for f in fields {
-        if skip.contains(&f.name) || f.helper {
+        if skip.contains(&f.name) || f.helper || f.absent {
             continue;
         }
         let target = match &f.storage {
@@ -4627,7 +4691,7 @@ fn const_stores_in_order(
 ) -> bool {
     let mut order: Vec<String> = fields
         .iter()
-        .filter(|f| !f.helper && !skip.contains(&f.name))
+        .filter(|f| !f.helper && !f.absent && !skip.contains(&f.name))
         .map(|f| f.name.clone())
         .collect();
     let mut stored = |name: String| {
@@ -4649,7 +4713,7 @@ fn const_stores_in_order(
     }
     let declared: Vec<&String> = fields
         .iter()
-        .filter(|f| !f.helper)
+        .filter(|f| !f.helper && !f.absent)
         .map(|f| &f.name)
         .collect();
     order.iter().collect::<Vec<_>>() == declared
@@ -4699,7 +4763,7 @@ fn emit_field_inits_in_constructor(
         ..NullInits::default()
     };
     for f in fields {
-        if skip.contains(&f.name) || f.helper {
+        if skip.contains(&f.name) || f.helper || f.absent {
             continue;
         }
         let target = match &f.storage {
