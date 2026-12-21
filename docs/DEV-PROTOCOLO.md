@@ -29,7 +29,7 @@ dartforge dev <entrada.dart> -o <saída> --protocol
 ## 2. Começo e fim
 
 ```json
-← {"t":"hello","protocol":"dfdev/1","compiler":"<versão>","input":"web/main.dart","output":"build/dev"}
+← {"t":"hello","protocol":"dfdev/1","compiler":"<versão>","input":"web/main.dart","output":"build/dev","features":[]}
 → {"t":"end"}
 ← {"t":"end"}
 ```
@@ -37,6 +37,11 @@ dartforge dev <entrada.dart> -o <saída> --protocol
 O `hello` sai quando o SDK foi aberto; nada é compilado antes do primeiro
 `compile`. Uma linha de comando ou um SDK inválido encerra o processo com código
 1 e o motivo na stderr, sem `hello`. Fechar a stdin também encerra.
+
+`features` lista o que o processo tem além do básico. Hoje há um só,
+`"warnings"` (seção "Avisos"), que o gerador do ngx (`dartforge ngx --protocol`)
+tem e o `dartforge dev --protocol` não. Um `hello` sem `features` (de uma versão
+anterior) vale como `[]`.
 
 ## 3. `compile`
 
@@ -93,10 +98,48 @@ das bibliotecas afetadas, na ordem dos arquivos do programa:
   analyzer e pode ser outro que o do CFE para o mesmo erro; a posição é o começo
   do trecho que o analyzer marca, que numa chamada ou num acesso a membro pode
   ficar antes da coluna do CFE.
-* `severity` é sempre `"error"`: avisos não recusam e não são enviados.
+* Em `diagnostics`, `severity` é sempre `"error"`: um aviso nunca recusa e só vai
+  para `warnings` (seção seguinte), a quem pedir.
 
 Um erro de sintaxe ou um import que não existe impede de analisar os tipos: nesse
 caso vêm só os erros de carga.
+
+### Avisos
+
+Só com `"warnings"` em `features` no `hello`. O cliente pede os avisos em cada
+`compile`, e só então a resposta traz o campo:
+
+```json
+→ {"t":"compile","id":3,"changed":["/app/lib/a.dart"],"warnings":true}
+← {"t":"compiled","id":3,"success":true,"diagnostics":[],"changed":["lib/a.ngx.dart"],
+   "removed":[],"entry":null,"refused":[],"ms":4.2,
+   "warnings":[{"severity":"warning","file":"/app/lib/a.dart","line":7,"column":3,
+     "code":"NG8113","message":"B is not used within the template of A",
+     "rendered":"/app/lib/a.dart:7:3: warning NG8113: B is not used within the template of A\n  imports: [B],\n  ^",
+     "library":"/app/lib/a.dart"}]}
+```
+
+* `warnings` é a lista **inteira** dos avisos do programa naquele estado, e não só
+  os das bibliotecas refeitas: o cliente troca a sua lista pela nova, sem guardar
+  estado. Vem também com `success: false`, e então é a da última revisão que deu
+  certo (uma recusa não muda os avisos).
+* A ordem é a dos fontes; dentro de um fonte, a do gerador.
+* Cada aviso tem os campos de um item de `diagnostics`, com `severity`
+  `"warning"`, mais `library`: o fonte `.dart` a que ele pertence (o aviso de uma
+  folha de estilo ou de um template externo pertence à biblioteca do componente;
+  `file` é a folha ou o template). `code` é `null` quando o aviso não tem código;
+  `rendered` começa então com `caminho:linha:coluna: warning: mensagem`.
+* Os avisos da configuração dos navegadores, que não são de uma biblioteca,
+  continuam só na stderr.
+
+Compatibilidade nos dois sentidos, sem mudar a versão:
+
+* Cliente antigo, processo novo: o cliente não manda `"warnings": true` e a
+  resposta não tem o campo; `features` no `hello` é ignorado, como todo campo
+  desconhecido.
+* Cliente novo, processo antigo ou `dartforge dev --protocol`: `features` falta ou
+  não tem `"warnings"`, e o cliente não deve contar com o campo. Se pedir mesmo
+  assim, o pedido é aceito e a resposta vem sem `warnings`.
 
 ### Pedido inválido
 

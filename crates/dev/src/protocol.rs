@@ -45,6 +45,8 @@ pub fn serve(
         "compiler": env!("CARGO_PKG_VERSION"),
         "input": session.input().to_string_lossy(),
         "output": session.output().to_string_lossy(),
+        // No optional feature: a `"warnings": true` in `compile` is ignored.
+        "features": [],
     });
     send(output, &hello)?;
     for line in input.lines() {
@@ -180,6 +182,8 @@ mod tests {
             compile(r#"{"t":"compile","id":1,"changed":["a"],"removed":["b"]}"#),
             Some(vec![PathBuf::from("a"), PathBuf::from("b")])
         );
+        // A client that asks for warnings gets the answer of the others.
+        assert_eq!(compile(r#"{"t":"compile","id":1,"warnings":true}"#), None);
         assert_eq!(Request::read(r#"{"t":"end"}"#), Ok(Request::End));
         let id = |line: &str| Request::read(line).unwrap_err().0;
         assert_eq!(id("not json"), Value::Null);

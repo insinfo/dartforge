@@ -471,6 +471,7 @@ fn the_protocol_answers_each_request_on_one_line() {
     );
     assert_eq!(answers[0]["t"], "hello");
     assert_eq!(answers[0]["protocol"], "dfdev/1");
+    assert_eq!(answers[0]["features"], serde_json::json!([]));
     assert_eq!(answers[1]["id"], 1);
     assert_eq!(answers[1]["success"], true);
     assert_eq!(
@@ -480,6 +481,12 @@ fn the_protocol_answers_each_request_on_one_line() {
     assert_eq!(answers[2]["t"], "error");
     assert_eq!(answers[3]["changed"], serde_json::json!([]));
     assert_eq!(answers.len(), 4);
+    let answers = ask(
+        &mut session,
+        "{\"t\":\"compile\",\"id\":5,\"warnings\":true}\n",
+    );
+    assert_eq!(answers[1]["success"], true);
+    assert!(answers[1].get("warnings").is_none(), "no warnings feature");
 
     std::fs::write(&p.other, "int other() => 'a';\n").unwrap();
     let other = serde_json::json!({"t": "compile", "id": 3, "changed": [&p.other]}).to_string();
