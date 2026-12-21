@@ -3828,6 +3828,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     }
     // Static fields and enum constants (lazy).
     let mut lazy: Vec<String> = Vec::new();
+    let mut eager: Vec<String> = Vec::new();
     let mut clashes: Vec<String> = Vec::new();
     if is_enum {
         let mut e = FnEmitter::new(ctx, m, unit, Some(c), true);
@@ -3903,6 +3904,34 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     nullable: false,
                 };
                 args.insert(2, e.rti(&t));
+            }
+            // Production: a value of a plain enum (no arguments, no type
+            // parameters, outside the SDK) is created with the class, as
+            // `dart2js` creates its constants: a data property, where a lazy
+            // getter stays a call on every read (V8 makes a class whose
+            // accessor is redefined a dictionary). Its constructor only
+            // stores the index and the name, and module loading reads no
+            // enum value before the class is defined (the static
+            // initializers of the module are lazy). Without `dart.const`:
+            // its canonicalization reads the reified type, whose rules the
+            // module adds only at its end (with `--enable-asserts`, two enums
+            // with the same index and name were one object); each value is
+            // created once, here, so it is canonical by construction.
+            // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters.
+            if ctx.production()
+                && !generic
+                && ec.arguments.is_none()
+                && ctor_name.is_empty()
+                && !ctx.libs[class.library.0 as usize].is_sdk
+                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_EAGER_ENUMS")
+                    .is_none_or(|v| v != "0")
+            {
+                eager.push(format!(
+                    "{cref}{} = new {cref}.{jsname}({});",
+                    js::prop_access(&static_member_name(&n)),
+                    args.join(", ")
+                ));
+                continue;
             }
             lazy.push(format!(
                 "get {}() {{ return dart.const(new {cref}.{jsname}({})); }}",
@@ -4011,6 +4040,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             w,
             "const {cname}$set${name} = Object.getOwnPropertyDescriptor({cref}, {key}).set;"
         );
+    }
+    for line in &eager {
+        w.line(line);
     }
     if !lazy.is_empty() {
         crate::emit_line!(w, "dart.defineLazy({cref}, {{");

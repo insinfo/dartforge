@@ -1305,6 +1305,41 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
 }
 "##,
     ),
+    // `gbind` (the instantiation of a generic function, `f<int>`): the
+    // wrapper of one type argument passes it and the arguments as written,
+    // instead of a rest array, a `concat` and an `apply` on every call. The
+    // generated views of ngx_next call one (`ngx.caster`) for each item of a
+    // loop. Called with other counts, it does what the original does.
+    (
+        Some("DARTFORGE_JSPROD_GBIND_PATCH"),
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  var result =\n      JS('', '(...args) => #.apply(null, #.concat(args))', f, typeArgs);",
+        "  var result = JS<bool>('!', '#.length === 1', typeArgs)\n      ? JS('', '((g, t) => function(a, b) { switch (arguments.length) { case 1: return g(t, a); case 2: return g(t, a, b); case 0: return g(t); default: return g.apply(null, [t, ...arguments]); } })(#, #[0])', f, typeArgs)\n      : JS('', '(...args) => #.apply(null, #.concat(args))', f, typeArgs);",
+    ),
+    // The hot methods of `JSArray` without inner calls: `add` and
+    // `removeLast` test the fixed-length flag where they run (instead of the
+    // `checkGrowable` method, a call through a `dartx` symbol), and
+    // `isEmpty`/`isNotEmpty` read the JavaScript `length` (instead of the
+    // `length` getter, another such call). A method with no call inside is
+    // one V8 inlines at its call sites. The same checks, the same errors.
+    (
+        Some("DARTFORGE_JSPROD_ARRAY_PATCHES"),
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  void add(E value) {\n    checkGrowable('add');\n    JS('void', r'#.push(#)', this, value);\n  }",
+        "  void add(E value) {\n    if (JS<bool>('!', r'#.fixed$length', this)) {\n      throw UnsupportedError('add');\n    }\n    JS('void', r'#.push(#)', this, value);\n  }",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ARRAY_PATCHES"),
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  E removeLast() {\n    checkGrowable('removeLast');\n    if (length == 0) throw diagnoseIndexError(this, -1);",
+        "  E removeLast() {\n    if (JS<bool>('!', r'#.fixed$length', this)) {\n      throw UnsupportedError('removeLast');\n    }\n    if (JS<bool>('!', '#.length === 0', this)) {\n      throw diagnoseIndexError(this, -1);\n    }",
+    ),
+    (
+        Some("DARTFORGE_JSPROD_ARRAY_PATCHES"),
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  bool get isEmpty => length == 0;\n\n  @notNull\n  bool get isNotEmpty => !isEmpty;",
+        "  bool get isEmpty => JS<bool>('!', '#.length === 0', this);\n\n  @notNull\n  bool get isNotEmpty => JS<bool>('!', '#.length !== 0', this);",
+    ),
     // The production file in parts (`emit_js_production::parts`): the
     // emitter's `dart.loadLibrary(library, prefix, "")` receives, after the
     // assembly, the parts of the import in the third argument (`"3,1"`), and
@@ -1349,12 +1384,32 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     ),
 ];
 
+/// Whether the patch of `switch` is left out: the switch set to `0`. The
+/// `JSArray` patches are also left out under the experimental fresh-list
+/// append (`crate::fresh_list_append`), whose helper reproduces the original
+/// `add` (`checkGrowable`, then `push`) and certifies that source.
+fn switched_off(switch: Option<&str>) -> bool {
+    let Some(name) = switch else {
+        return false;
+    };
+    if std::env::var(name).is_ok_and(|v| v == "0") {
+        return true;
+    }
+    name == "DARTFORGE_JSPROD_ARRAY_PATCHES"
+        && [
+            "DARTFORGE_JSPROD_FRESH_LIST_APPEND",
+            "DARTFORGE_JSPROD_FRESH_LIST_APPEND_CLOSED",
+        ]
+        .iter()
+        .any(|v| std::env::var(v).is_ok_and(|v| v == "1"))
+}
+
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files
 /// are written once, by content, under `dir`.
 pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
     let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
     for &(switch, file, old, new) in PATCHES {
-        if switch.is_some_and(|v| std::env::var(v).is_ok_and(|v| v == "0")) {
+        if switched_off(switch) {
             continue;
         }
         match by_file.iter_mut().find(|(f, _)| *f == file) {
@@ -1387,9 +1442,7 @@ pub(crate) fn original_if_current_patch(file: &str, selected: &str) -> Option<St
     }
     let edits: Vec<_> = PATCHES
         .iter()
-        .filter(|(switch, path, _, _)| {
-            *path == file && !switch.is_some_and(|v| std::env::var(v).is_ok_and(|v| v == "0"))
-        })
+        .filter(|(switch, path, _, _)| *path == file && !switched_off(*switch))
         .map(|(_, _, old, new)| (*old, *new))
         .collect();
     reverse_and_roundtrip(selected, &edits)

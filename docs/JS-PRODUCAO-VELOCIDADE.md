@@ -1561,7 +1561,86 @@ componentes 1,393 → 1,333 s, 1.000 componentes 9,79 → 9,36 s; pico de memór
 O arquivo cresce de 0,1% a 0,3%. O corpo inlinado de um getter é maior que a
 chamada, e a leitura única de `this._d` pede uma declaração.
 
+### 16.4 Segunda etapa: instanciações genéricas, enums, `late` e `JSArray`
+
+Os perfis seguintes (suíte e diagnóstico, contra o `dart2js` legível) mostraram
+quatro custos que não existem no `dart2js`:
+
+* **Instanciação de função genérica.** As views geradas pelo ngx_next convertem
+  cada item de um laço com `ngx.caster` (`_castTo<T>`, uma instanciação). O
+  `gbind` do runtime chama a função genérica por
+  `(...args) => f.apply(null, typeArgs.concat(args))`, que monta dois vetores a
+  cada chamada. O remendo do SDK (`sdk_patches.rs`,
+  `DARTFORGE_JSPROD_GBIND_PATCH`) chama `f(T, a)` diretamente quando há um
+  argumento de tipo. Os outros números de argumentos caem no caminho original.
+  A igualdade (`_originalFn`, `_typeArgs`) e o tipo continuam os mesmos.
+* **Valores de enum.** Cada valor era um getter preguiçoso da classe
+  (`dart.defineLazy`), e a leitura continuava uma chamada depois da primeira,
+  porque o V8 transforma em dicionário a classe cujo acessor é redefinido. Um
+  `switch` sobre um enum chamava um getter por `case`. Na produção, o valor de
+  um enum simples (sem argumentos, sem parâmetros de tipo, fora do SDK) é
+  criado junto com a classe e fica como propriedade de dados, como o
+  `dart2js` cria as suas constantes (`DARTFORGE_JSPROD_EAGER_ENUMS=0`
+  desliga). O construtor só guarda o índice e o nome. O carregamento do módulo
+  não lê valor de enum antes de a classe existir, porque os inicializadores
+  estáticos são preguiçosos. O valor é criado sem `dart.const`. A
+  canonicalização lê o tipo reificado, cujas regras o módulo só registra no
+  fim. Com `--enable-asserts`, `Color.red` e `Signal.red` (mesmo índice, mesmo
+  nome) viravam um objeto só (`corpus/js/157`). Como cada valor é criado uma
+  única vez, ali mesmo, ele já é canônico. Um `static const` de classe que não é de enum vai
+  para a variável de constante do módulo (`(K ??= C.x)`, `const_slots.rs`).
+  A primeira versão também punha os valores de enum nessas variáveis. Ganhava
+  o mesmo, mas custava 0,6% de tamanho no showcase, porque o texto se repete
+  a cada leitura.
+* **Leitura de campo `late`.** O getter que `dart.lateFields` define testava
+  `hasOwnProperty` a cada leitura. Agora ele lê o valor guardado primeiro.
+  Qualquer valor diferente de `undefined` já está presente, e só o
+  `undefined` passa pelo teste `símbolo in this`. Como o símbolo é do campo,
+  o `in` só enxerga a própria instância. As mensagens e os casos continuam os
+  mesmos, inclusive o `null` guardado.
+
+  O `dart2js` mantém a checagem de `late` em todos os níveis, inclusive
+  `-O4`: ele guarda uma sentinela e testa `t1 === $` em cada leitura. Por
+  isso a checagem não foi tirada.
+* **Métodos quentes de `JSArray`.** `add` e `removeLast` chamavam
+  `checkGrowable` por um símbolo `dartx`, e `isEmpty`/`isNotEmpty` chamavam o
+  getter `length`. O remendo (`DARTFORGE_JSPROD_ARRAY_PATCHES`) escreve o teste
+  ou a leitura no próprio método, com os mesmos erros. Um método sem chamadas
+  dentro é inlinado pelo V8 onde é chamado. Ele fica desligado sob o append
+  experimental de listas frescas, cujo auxiliar reproduz o `add` original.
+
+O programa `corpus/js/295_instanciacao_generica_enum_e_late.dart` cobre:
+* as instanciações com 0 a 4 argumentos, por `Function.apply`, por chamada
+  dinâmica e por igualdade;
+* os enums em `switch` e em `const`;
+* os campos `late` com `null`, não iniciados e já iniciados.
+
+O diagnóstico em regime (µs; antes desta etapa, depois, `dart2js`):
+
+| caso | antes | depois | dart2js |
+| --- | ---: | ---: | ---: |
+| árvore: detectar | 334 | 288 | 200 |
+| árvore: atualizar | 505 | 472 | 270 |
+| tabela: detectar | 610 | 502 | 280 |
+| tabela: atualizar | 1.690 | 1.165 | 775 |
+| tabela: criar e destruir | 8.000 | 7.225 | 5.500 |
+
+Na suíte (ms), comparando com o fim da etapa anterior:
+* remover linha: 0,40 → 0,10 (o `dart2js` faz 0,10);
+* substituir mil linhas: 4,0 → 3,5;
+* tabela grande, atualizar: 1,7 → 1,3;
+* tabela grande, criar: 7,2 → 6,6;
+* limpar 10 mil linhas: 4,9 → 4,2.
+
+No three_way do ngx_next, a média geométrica das 17 operações foi de 1,43 para
+1,32 vez o tempo do `dart2js`. A carga a frio e o tempo de compilação não
+mudaram: 1.000 componentes em 9,36 s, pico de 1.210 MB. O tamanho muda no
+máximo 0,2 kB em gzip (showcase 131,2 → 131,4 kB; 1.000 componentes igual,
+844,9 kB no total).
+
 O que falta para igualar o `dart2js` na árvore e na tabela:
-* campos `late` sem inicializador como propriedades simples em `-O4`;
-* `length` e índice nativos nas listas provadas;
-* estáticos de classe preguiçosos e constantes de enum como valores.
+* a sentinela de `late` escrita na leitura, quando o campo tem um único alvo,
+  como no `dart2js`;
+* `length` e índice nativos nas listas que só podem ser `JSArray`, como um
+  campo final iniciado com um literal (`_freeConsumers`);
+* as leituras megamórficas de `this._d` nos métodos de `View`.

@@ -3317,6 +3317,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberKind::Setter(_) => (Js::prim(js), Ty::Dynamic),
             MemberKind::Field(vid) => match crate::own_sdk::inline_constant(self, vid) {
                 Some(v) => (v, self.ctx.var_ty(vid)),
+                // Production: a `static const` of a class is a lazy getter
+                // of the class (`dart.defineLazy`), which stays
+                // a getter call after the first read: V8 makes a class whose
+                // accessor is redefined a dictionary. Its value is a
+                // canonical constant, never `null`, and reading it has no
+                // other effect, so the module keeps it in a constant slot
+                // (`crate::const_slots`): `(K ??= C.value)`.
+                None if self.ctx.production()
+                    && self.ctx.program.variable(vid).static_
+                    && self.ctx.program.variable(vid).const_
+                    && self.ctx.program.class(c).kind != ClassKind::Enum
+                    && !self.in_foreign_js =>
+                {
+                    (Js::prim(self.const_slot(js)), self.ctx.var_ty(vid))
+                }
                 None => (Js::prim(js), self.ctx.var_ty(vid)),
             },
         }

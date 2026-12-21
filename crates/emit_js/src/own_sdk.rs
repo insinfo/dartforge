@@ -2513,13 +2513,16 @@ pub fn bootstrap(ctx: &Ctx, dartx: &BTreeSet<String>, late_fields: bool) -> Stri
         // `late` without an initializer (`module.rs`, `late_fields`): the same
         // `get`/`set` pair the class would write, defined once per field.
         // A present storage property can contain null; absence is the only
-        // uninitialized state, including for a late final field.
+        // uninitialized state, including for a late final field. The getter
+        // reads the storage first: any value but `undefined` is present (the
+        // symbol is this field's own, so `in` sees only the instance), which
+        // spares the `hasOwnProperty` call of every read.
         out.push_str("dart.lateFields = function(p, fin, others) {
   for (const [o, f] of [[fin, true], [others, false]]) {
     for (const k of typeof o == 'string' ? (o ? o.split(' ') : []) : Reflect.ownKeys(o)) {
       const n = typeof o == 'string' ? '' : o[k] || '', s = Symbol(n);
       Object.defineProperty(p, k, {
-        get() { return Object.prototype.hasOwnProperty.call(this, s) ? this[s] : dart.throw(new _internal.LateError.fieldNI(n)); },
+        get() { const v = this[s]; return v !== void 0 || s in this ? v : dart.throw(new _internal.LateError.fieldNI(n)); },
         set: f ? function(v) { if (Object.prototype.hasOwnProperty.call(this, s)) dart.throw(new _internal.LateError.fieldAI(n)); this[s] = v; } : function(v) { this[s] = v; },
         configurable: true
       });
