@@ -9,8 +9,9 @@
 //! file does not have; an element goes to the set of imports that reach it, as
 //! `dart2js`'s output units.
 
-use crate::{Cause, ClassLevel, Engine, World, node};
-use dartforge_elements::model::{ClassId, Element, FunctionElementId, VariableId};
+use crate::{Cause, ClassLevel, Engine, World, WorldInput, node};
+use dartforge_elements::model::{ClassId, Element, FunctionElementId, LibraryId, VariableId};
+use dartforge_intern::SymbolId;
 use rustc_hash::FxHashMap as HashMap;
 
 /// The unit of every element: 0 is the initial file, `k > 0` the set
@@ -52,7 +53,65 @@ fn element_node(e: Element) -> Option<u32> {
     }
 }
 
-pub(crate) fn compute(m: &Engine<'_>, initial: &World) -> Units {
+/// What [`Graph::units`] reads of the engine: the graph and the levels of the
+/// whole world ([`crate::Computation::into_graph`]), without the rest of the
+/// engine and its memory.
+pub struct Graph<'a> {
+    e: WorldInput<'a>,
+    edges: Vec<(u32, u32)>,
+    classes: Vec<ClassLevel>,
+    fn_live: Vec<bool>,
+    deferred_seen: Vec<(LibraryId, SymbolId, Element)>,
+}
+
+impl<'a> Graph<'a> {
+    pub(crate) fn of(m: Engine<'a>) -> Option<Graph<'a>> {
+        Some(Graph {
+            e: m.e,
+            edges: m.edges?,
+            classes: m.classes,
+            fn_live: m.fn_live,
+            deferred_seen: m.deferred_seen,
+        })
+    }
+
+    /// [`crate::Computation::units`].
+    pub fn units(&self, initial: &World) -> Units {
+        compute(
+            View {
+                e: self.e,
+                edges: Some(&self.edges),
+                classes: &self.classes,
+                fn_live: &self.fn_live,
+                deferred_seen: &self.deferred_seen,
+            },
+            initial,
+        )
+    }
+}
+
+/// The parts of an engine (or of a [`Graph`]) the units come from.
+pub(crate) struct View<'v, 'a> {
+    pub e: WorldInput<'a>,
+    pub edges: Option<&'v [(u32, u32)]>,
+    pub classes: &'v [ClassLevel],
+    pub fn_live: &'v [bool],
+    pub deferred_seen: &'v [(LibraryId, SymbolId, Element)],
+}
+
+impl<'v, 'a> View<'v, 'a> {
+    pub(crate) fn of(m: &'v Engine<'a>) -> View<'v, 'a> {
+        View {
+            e: m.e,
+            edges: m.edges.as_deref(),
+            classes: &m.classes,
+            fn_live: &m.fn_live,
+            deferred_seen: &m.deferred_seen,
+        }
+    }
+}
+
+pub(crate) fn compute(m: View<'_, '_>, initial: &World) -> Units {
     let p = m.e.program;
     let (nf, nv, nc) = (p.functions.len(), p.variables.len(), p.classes.len());
     let mut units = Units {
@@ -61,7 +120,7 @@ pub(crate) fn compute(m: &Engine<'_>, initial: &World) -> Units {
         of_class: vec![0; nc],
         ..Default::default()
     };
-    let Some(edges) = &m.edges else {
+    let Some(edges) = m.edges else {
         return units;
     };
     // The classes the initial file needs as objects: those it constructs, and
@@ -151,7 +210,7 @@ pub(crate) fn compute(m: &Engine<'_>, initial: &World) -> Units {
     // The entries of each import: the accesses of the initial file's world
     // and those met anywhere else.
     let mut entries: std::collections::BTreeMap<String, Vec<u32>> = Default::default();
-    for (library, prefix, element) in initial.deferred_entries().iter().chain(&m.deferred_seen) {
+    for (library, prefix, element) in initial.deferred_entries().iter().chain(m.deferred_seen) {
         let key = format!(
             "{}::{}",
             p.library(*library).uri,

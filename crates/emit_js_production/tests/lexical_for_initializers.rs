@@ -20,7 +20,8 @@ console.log(JSON.stringify(events));
 "#;
     let compressed =
         dartforge_emit_js_production::minify::minify_with_properties(source, &Default::default())
-            .unwrap();
+            .unwrap()
+            .0;
     for program in [source, &compressed] {
         let output = Command::new("node")
             .arg("-e")
@@ -54,7 +55,8 @@ console.log('surrogates ok');
 "#;
     let compressed =
         dartforge_emit_js_production::minify::minify_with_properties(source, &Default::default())
-            .unwrap();
+            .unwrap()
+            .0;
     for program in [source, &compressed] {
         let output = Command::new("node")
             .arg("-e")

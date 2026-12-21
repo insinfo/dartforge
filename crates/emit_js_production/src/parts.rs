@@ -14,10 +14,12 @@
 //!    at once, so nothing a part uses is removed or renamed on one side only.
 //!    The passes that move statements around ([`per_region`]) run on each
 //!    region apart.
-//! 2. [`localize`] (minifier only): a `var` of the scopes around the parts
-//!    that only one part cites (a constant cache, a deduplicated string, a
-//!    flattened member of the part's libraries) moves into that part, where
-//!    the identifier renaming gives it a short name of its own.
+//! 2. [`plan_moves`] and [`cut_tree`] (minifier only, on the analysis the
+//!    identifier renaming already makes): a `var` of the scopes around the
+//!    parts that only one part cites (a constant cache, a deduplicated
+//!    string, a recipe alias, a flattened member of the part's libraries)
+//!    moves into that part, where the renaming gives it a short name of its
+//!    own.
 //! 3. [`split`], on the printed file: each `$__dfp(N, F)` is cut out. What `F`
 //!    cites from the scopes around it goes through *shared objects*: the
 //!    names of the scope that holds every part (the file's wrapper) in one
@@ -28,8 +30,8 @@
 //!    and through an accessor otherwise (read and written as `E.x` in the
 //!    part). The part file is `$__dfpart(N, function (G) { var {a, b} = G;
 //!    return [function (L) { var {k} = L; …F… }, …]; })`: the same names
-//!    rebound, so each `F` runs as it would have in place. What [`localize`]
-//!    could not move yet (what the compression left) moves here.
+//!    rebound, so each `F` runs as it would have in place. What step 2 did not
+//!    move (without the renaming) moves here, with the names it has.
 //!
 //! The loader ([`LOADER`], in the bootstrap only when there are parts) keeps
 //! the objects and the bodies. `dart.loadLibrary` (patched in
@@ -237,36 +239,49 @@ pub fn per_region(js: &str, mut f: impl FnMut(&str, bool) -> String) -> String {
     if !js.contains(BEGIN) {
         return f(js, true);
     }
+    const SLOT: &str = "//@dartforge:slot ";
+    // The units are found by searching for their markers, not line by line:
+    // the file is large and the units few.
     let mut initial = String::with_capacity(js.len());
-    let mut units: Vec<(String, String)> = Vec::new();
-    let mut current: Option<(String, String)> = None;
-    for line in js.split_inclusive('\n') {
-        let trimmed = line.trim_end();
-        if let Some(c) = current.as_mut() {
-            if trimmed == END {
-                units.push(current.take().unwrap_or_default());
-            } else {
-                c.1.push_str(line);
+    let mut units: Vec<(&str, &str)> = Vec::new();
+    let mut from = 0;
+    let mut search = 0;
+    while let Some(i) = js[search..].find(BEGIN).map(|i| search + i) {
+        search = i + BEGIN.len();
+        let start = js[..i].rfind('\n').map_or(0, |n| n + 1);
+        let head_end = js[i..].find('\n').map_or(js.len(), |n| i + n + 1);
+        let head = &js[start..head_end];
+        if start < from || !head.starts_with(REGISTER) || !head.trim_end().ends_with(BEGIN) {
+            continue;
+        }
+        // The body ends at the first line that is the end marker.
+        let mut end = None;
+        let mut at = head_end;
+        while let Some(k) = js[at..].find(END).map(|k| at + k) {
+            let line_end = js[k..].find('\n').map_or(js.len(), |n| k + n + 1);
+            if (k == head_end || js.as_bytes()[k - 1] == b'\n') && js[k..line_end].trim_end() == END
+            {
+                end = Some((k, line_end));
+                break;
             }
-            continue;
+            at = k + END.len();
         }
-        if trimmed.starts_with(REGISTER) && trimmed.ends_with(BEGIN) {
-            initial.push_str(&format!("//@dartforge:slot {}\n", units.len()));
-            current = Some((line.to_string(), String::new()));
-            continue;
-        }
-        initial.push_str(line);
-    }
-    if let Some(c) = current {
         // An unterminated unit (never written so): left as it was.
-        initial.push_str(&c.0);
-        initial.push_str(&c.1);
+        let Some((body_end, after)) = end else {
+            break;
+        };
+        initial.push_str(&js[from..start]);
+        initial.push_str(&format!("{SLOT}{}\n", units.len()));
+        units.push((head, &js[head_end..body_end]));
+        from = after;
+        search = after;
     }
+    initial.push_str(&js[from..]);
     let initial = f(&initial, true);
     let units: Vec<String> = units
         .into_iter()
         .map(|(head, body)| {
-            let mut body = f(&body, false);
+            let mut body = f(body, false);
             if !body.is_empty() && !body.ends_with('\n') {
                 body.push('\n');
             }
@@ -275,15 +290,26 @@ pub fn per_region(js: &str, mut f: impl FnMut(&str, bool) -> String) -> String {
         .collect();
     let mut out =
         String::with_capacity(initial.len() + units.iter().map(String::len).sum::<usize>());
-    for line in initial.split_inclusive('\n') {
-        if let Some(k) = line.trim_end().strip_prefix("//@dartforge:slot ")
-            && let Some(u) = k.parse::<usize>().ok().and_then(|k| units.get(k))
-        {
-            out.push_str(u);
+    let mut from = 0;
+    let mut search = 0;
+    while let Some(i) = initial[search..].find(SLOT).map(|i| search + i) {
+        let line_end = initial[i..].find('\n').map_or(initial.len(), |n| i + n + 1);
+        search = line_end;
+        if i > 0 && initial.as_bytes()[i - 1] != b'\n' {
             continue;
         }
-        out.push_str(line);
+        let Some(u) = (initial[i + SLOT.len()..line_end]
+            .trim_end()
+            .parse::<usize>()
+            .ok())
+        .and_then(|k| units.get(k)) else {
+            continue;
+        };
+        out.push_str(&initial[from..i]);
+        out.push_str(u);
+        from = line_end;
     }
+    out.push_str(&initial[from..]);
     out
 }
 
@@ -393,6 +419,19 @@ fn site_of_scopes(scoping: &Scoping, sites: &[Site]) -> Vec<Option<u32>> {
 struct Movable {
     declarator: Span,
     statement: Span,
+    /// The references in its value (`t$R` of a recipe alias).
+    value_references: Vec<oxc_semantic::ReferenceId>,
+}
+
+/// The references of an expression.
+struct References(Vec<oxc_semantic::ReferenceId>);
+
+impl<'a> Visit<'a> for References {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if let Some(r) = it.reference_id.get() {
+            self.0.push(r);
+        }
+    }
 }
 
 /// The `var` declarations of statement level outside the sites, by symbol;
@@ -401,6 +440,8 @@ struct Declarations<'s> {
     scoping: &'s Scoping,
     movable: HashMap<SymbolId, Movable>,
     statements: HashMap<u32, (Span, Vec<Span>)>,
+    /// The sites met on the way, in source order.
+    sites: Vec<Site>,
 }
 
 fn literal(e: &Expression<'_>) -> bool {
@@ -428,71 +469,92 @@ fn recipe(e: &Expression<'_>) -> bool {
             && c.arguments[0].as_expression().is_some_and(literal))
 }
 
+impl Declarations<'_> {
+    fn record(&mut self, d: &oxc_ast::ast::VariableDeclaration<'_>) {
+        if d.kind != VariableDeclarationKind::Var {
+            return;
+        }
+        let mut all = Vec::new();
+        for x in &d.declarations {
+            all.push(x.span);
+            if let BindingPattern::BindingIdentifier(id) = &x.id
+                && let Some(sym) = id.symbol_id.get()
+                && x.init.as_ref().is_none_or(|e| literal(e) || recipe(e))
+                && self.scoping.symbol_redeclarations(sym).is_empty()
+            {
+                let mut refs = References(Vec::new());
+                if let Some(init) = &x.init {
+                    refs.visit_expression(init);
+                }
+                self.movable.insert(
+                    sym,
+                    Movable {
+                        declarator: x.span,
+                        statement: d.span,
+                        value_references: refs.0,
+                    },
+                );
+            }
+        }
+        self.statements.insert(d.span.start, (d.span, all));
+    }
+}
+
 impl<'a> Visit<'a> for Declarations<'_> {
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
-        if site(it).is_some() {
+        if let Some(s) = site(it) {
+            self.sites.push(s);
             return;
         }
         walk::walk_call_expression(self, it);
     }
-    fn visit_statement(&mut self, it: &Statement<'a>) {
-        if let Statement::VariableDeclaration(d) = it
-            && d.kind == VariableDeclarationKind::Var
-        {
-            let mut all = Vec::new();
-            for x in &d.declarations {
-                all.push(x.span);
-                if let BindingPattern::BindingIdentifier(id) = &x.id
-                    && let Some(sym) = id.symbol_id.get()
-                    && x.init.as_ref().is_none_or(|e| literal(e) || recipe(e))
-                    && self.scoping.symbol_redeclarations(sym).is_empty()
-                {
-                    self.movable.insert(
-                        sym,
-                        Movable {
-                            declarator: x.span,
-                            statement: d.span,
-                        },
-                    );
-                }
+    // Only the statements of a list: one that is the body of an `if` or a
+    // label cannot lose its declaration.
+    fn visit_statements(&mut self, it: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        for s in it {
+            if let Statement::VariableDeclaration(d) = s {
+                self.record(d);
             }
-            self.statements.insert(d.span.start, (d.span, all));
         }
-        walk::walk_statement(self, it);
+        walk::walk_statements(self, it);
     }
 }
 
-/// The declarations that move into a part: each `var` of the scopes around
-/// the parts (with no value or a literal one) that only one part cites — the
-/// module's constant caches (`K1$… ??= …`), the deduplicated strings, the
-/// flattened members of the libraries the part has. The part runs once, so
-/// its own variable is the shared one, and the initial file stops carrying it.
-/// Returns the symbol → site of each, the edits of the initial file and the
-/// declaration that opens each site's body.
-fn moved_declarations(
-    program: &oxc_ast::ast::Program<'_>,
-    scoping: &Scoping,
-    sites: &[Site],
-    js: &str,
-) -> (HashSet<SymbolId>, Vec<Edit>, HashMap<usize, String>) {
-    let of = site_of_scopes(scoping, sites);
+/// A declaration chosen to move: symbol, site (in source order), where.
+type Chosen = Vec<(SymbolId, usize, Movable)>;
+
+/// The sites of `program` and its declarations of statement level outside
+/// them, in one walk.
+fn declarations<'s>(program: &oxc_ast::ast::Program<'_>, scoping: &'s Scoping) -> Declarations<'s> {
     let mut d = Declarations {
         scoping,
         movable: HashMap::default(),
         statements: HashMap::default(),
+        sites: Vec::new(),
     };
     d.visit_program(program);
+    d
+}
+
+/// The declarations that may move ([`moved_declarations`]), and every
+/// declarator of each statement that holds one, in order.
+fn choose(
+    mut d: Declarations<'_>,
+    scoping: &Scoping,
+    sites: &[Site],
+) -> (Chosen, HashMap<u32, (Span, Vec<Span>)>) {
+    let of = site_of_scopes(scoping, sites);
     // A statement with a part inside it (a sequence in a value) stays whole.
+    // Spans nest or are apart: the first site that starts inside the
+    // statement is the one to look at.
+    let mut calls: Vec<Span> = sites.iter().map(|s| s.call).collect();
+    calls.sort_unstable_by_key(|c| c.start);
     let holds_site = |statement: Span| {
-        sites
-            .iter()
-            .any(|s| statement.start <= s.call.start && s.call.end <= statement.end)
+        let k = calls.partition_point(|c| c.start < statement.start);
+        calls.get(k).is_some_and(|c| c.end <= statement.end)
     };
-    let mut moved: HashSet<SymbolId> = HashSet::default();
-    let mut by_site: HashMap<usize, Vec<Span>> = HashMap::default();
-    let mut removed: HashSet<u32> = HashSet::default();
-    let mut touched: HashSet<u32> = HashSet::default();
-    for (&sym, m) in &d.movable {
+    let mut chosen = Vec::new();
+    for (sym, m) in d.movable.drain() {
         if of[scoping.symbol_scope_id(sym).index()].is_some() || holds_site(m.statement) {
             continue;
         }
@@ -509,17 +571,47 @@ fn moved_declarations(
                 }
             }
         }
-        if let (true, true, Some(k)) = (ok, any, only) {
-            moved.insert(sym);
-            by_site.entry(k as usize).or_default().push(m.declarator);
-            removed.insert(m.declarator.start);
-            touched.insert(m.statement.start);
+        if let (true, true, Some(k)) = (ok, any, only)
+            && !sites[k as usize].expression_body
+        {
+            chosen.push((sym, k as usize, m));
         }
+    }
+    chosen.sort_unstable_by_key(|c| c.2.declarator.start);
+    (chosen, d.statements)
+}
+
+/// The declarations that move into a part: each `var` of the scopes around
+/// the parts (with no value or a literal one) that only one part cites — the
+/// module's constant caches (`K1$… ??= …`), the deduplicated strings, the
+/// flattened members of the libraries the part has. The part runs once, so
+/// its own variable is the shared one, and the initial file stops carrying it.
+/// Returns the symbol → site of each, the edits of the initial file and the
+/// declaration that opens each site's body.
+fn moved_declarations(
+    program: &oxc_ast::ast::Program<'_>,
+    scoping: &Scoping,
+    sites: &[Site],
+    js: &str,
+) -> (HashSet<SymbolId>, Vec<Edit>, HashMap<usize, String>) {
+    let (mut chosen, statements) = choose(declarations(program, scoping), scoping, sites);
+    // The names are already given: a value that cites a name could find it
+    // hidden by a scope between (only [`plan_moves`] moves those).
+    chosen.retain(|c| c.2.value_references.is_empty());
+    let mut moved: HashSet<SymbolId> = HashSet::default();
+    let mut by_site: HashMap<usize, Vec<Span>> = HashMap::default();
+    let mut removed: HashSet<u32> = HashSet::default();
+    let mut touched: HashSet<u32> = HashSet::default();
+    for (sym, k, m) in chosen {
+        moved.insert(sym);
+        by_site.entry(k).or_default().push(m.declarator);
+        removed.insert(m.declarator.start);
+        touched.insert(m.statement.start);
     }
     let text = |s: Span| &js[s.start as usize..s.end as usize];
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     for start in touched {
-        let Some((span, all)) = d.statements.get(&start) else {
+        let Some((span, all)) = statements.get(&start) else {
             continue;
         };
         let kept: Vec<&str> = (all.iter())
@@ -546,57 +638,14 @@ fn moved_declarations(
     (moved, edits, openings)
 }
 
-/// [`moved_declarations`] on the text the minifier compacts, before its
-/// compression and renaming: a declaration that moves there becomes a local
-/// of the part, which the identifier renaming then gives a short name of the
-/// part's own (on the printed file, [`split`] moves the few that are left,
-/// with the names they already have).
-///
-/// # Errors
-///
-/// The text is not valid JS for the parser.
-pub fn localize(source: &str) -> Result<String, String> {
-    if !source.contains(BEGIN) {
-        return Ok(source.to_string());
-    }
-    let allocator = oxc_allocator::Allocator::default();
-    let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse();
-    if let Some(e) = parsed.diagnostics.first() {
-        return Err(format!("oxc could not parse the production file: {e}"));
-    }
-    let program = parsed.program;
-    let semantic = SemanticBuilder::new().build(&program).semantic;
-    let mut sites = Sites(Vec::new());
-    sites.visit_program(&program);
-    let (_, mut edits, openings) =
-        moved_declarations(&program, semantic.scoping(), &sites.0, source);
-    if openings.is_empty() {
-        return Ok(source.to_string());
-    }
-    for (k, declaration) in openings {
-        let at = sites.0[k].body.start;
-        edits.push((at, at, declaration));
-    }
-    edits.sort_unstable_by_key(|e| (e.0, e.1));
-    let mut out = String::with_capacity(source.len());
-    let mut pos = 0usize;
-    for (s, e, new) in edits {
-        let (s, e) = (s as usize, e as usize);
-        if s < pos {
-            continue;
-        }
-        out.push_str(&source[pos..s]);
-        out.push_str(&new);
-        pos = e;
-    }
-    out.push_str(&source[pos..]);
-    Ok(out)
-}
-
 /// Collects, inside one site, the references to symbols declared outside it.
 struct Citations<'s> {
     scoping: &'s Scoping,
     inside: Span,
+    /// The site of each scope ([`site_of_scopes`]) and this site's index: a
+    /// binding moved into the site ([`plan_moves`]) keeps its old span.
+    of: &'s [Option<u32>],
+    site: u32,
     /// The scope whose names (and its ancestors') go in the program's
     /// shared object, and the ancestors.
     shared: &'s HashSet<oxc_semantic::ScopeId>,
@@ -620,6 +669,12 @@ impl Citations<'_> {
         let sym = self.scoping.get_reference(r).symbol_id()?;
         let span = self.scoping.symbol_span(sym);
         if (span.start >= self.inside.start && span.end <= self.inside.end)
+            || self
+                .of
+                .get(self.scoping.symbol_scope_id(sym).index())
+                .copied()
+                .flatten()
+                == Some(self.site)
             || self.moved.contains(&sym)
         {
             return None;
@@ -748,17 +803,27 @@ struct Cutter<'s> {
     envs: &'s HashMap<u32, (String, String)>,
     assigned: HashMap<SymbolId, bool>,
     moved: &'s HashSet<SymbolId>,
+    of: &'s [Option<u32>],
     /// Per site, in source order: the site, what it cites and the edits of
     /// its body.
     found: Vec<(Site, Cited, Vec<Edit>)>,
 }
 
 impl Cutter<'_> {
-    fn cut(&mut self, site: Site, citations: impl FnOnce(&mut Citations<'_>)) {
+    /// `declarators`: those taken out of the tree for the site
+    /// ([`cut_tree`]); their values are cited by the site too.
+    fn cut(
+        &mut self,
+        site: Site,
+        declarators: Option<&[oxc_ast::ast::VariableDeclarator<'_>]>,
+        citations: impl FnOnce(&mut Citations<'_>),
+    ) {
         let (global_env, local_env) = self.envs.get(&site.unit).cloned().unwrap_or_default();
         let mut c = Citations {
             scoping: self.scoping,
             inside: site.function,
+            of: self.of,
+            site: self.found.len() as u32,
             shared: self.shared,
             global_env: &global_env,
             local_env: &local_env,
@@ -768,6 +833,13 @@ impl Cutter<'_> {
             moved: self.moved,
         };
         citations(&mut c);
+        if let Some(declarators) = declarators {
+            for d in declarators {
+                if let Some(init) = &d.init {
+                    c.visit_expression(init);
+                }
+            }
+        }
         let edits = std::mem::take(&mut c.edits);
         let symbols = std::mem::take(&mut c.symbols);
         let mut cited: Cited = symbols
@@ -795,10 +867,10 @@ impl<'a> Visit<'a> for Cutter<'_> {
         };
         match &it.arguments[1] {
             Argument::FunctionExpression(f) => {
-                self.cut(site, |c| c.visit_function(f, ScopeFlags::Function));
+                self.cut(site, None, |c| c.visit_function(f, ScopeFlags::Function));
             }
             Argument::ArrowFunctionExpression(f) => {
-                self.cut(site, |c| c.visit_arrow_function_expression(f));
+                self.cut(site, None, |c| c.visit_arrow_function_expression(f));
             }
             _ => {}
         }
@@ -856,6 +928,150 @@ fn members(cited: &[(String, bool, bool, bool)]) -> String {
     out.join(",")
 }
 
+/// The scope whose names go in the program's shared object (the deepest
+/// function, or the program, that holds every site) and it with its
+/// ancestors.
+fn holder_of(
+    scoping: &Scoping,
+    sites: &[Site],
+) -> Result<(oxc_semantic::ScopeId, HashSet<oxc_semantic::ScopeId>), String> {
+    let ancestors = |s: oxc_semantic::ScopeId| -> Vec<oxc_semantic::ScopeId> {
+        let mut v = Vec::new();
+        let mut c = scoping.scope_parent_id(s);
+        while let Some(p) = c {
+            v.push(p);
+            c = scoping.scope_parent_id(p);
+        }
+        v
+    };
+    let mut common: Option<Vec<oxc_semantic::ScopeId>> = None;
+    for site in sites {
+        let Some(scope) = site.scope else {
+            return Err("a part without a scope".to_string());
+        };
+        let chain = ancestors(scope);
+        common = Some(match common {
+            None => chain,
+            Some(c) => {
+                let set: HashSet<_> = chain.into_iter().collect();
+                c.into_iter().filter(|s| set.contains(s)).collect()
+            }
+        });
+    }
+    let holder = (common.unwrap_or_default().iter().copied())
+        .find(|&s| {
+            let f = scoping.scope_flags(s);
+            f.is_function() || f.is_top()
+        })
+        .unwrap_or_else(|| scoping.root_scope_id());
+    let shared = std::iter::once(holder).chain(ancestors(holder)).collect();
+    Ok((holder, shared))
+}
+
+/// What the initial file and the part file get for one site.
+struct SiteOut {
+    unit: u32,
+    /// What replaces the `$__dfp(N, F)` call in the initial file.
+    call: String,
+    /// The start of the body's function in the part file:
+    /// `function(L){var{k}=L;`.
+    head: String,
+}
+
+/// The objects of the sites: for each site its [`SiteOut`]; the members of
+/// the program's object; for each unit, the shared names its part binds.
+type SitesPlan = (
+    Vec<SiteOut>,
+    String,
+    std::collections::BTreeMap<u32, Vec<String>>,
+);
+
+fn plan_sites<'c>(
+    found: impl Iterator<Item = (u32, &'c Cited)>,
+    envs: &HashMap<u32, (String, String)>,
+) -> SitesPlan {
+    // name → (read, written, assigned) over every part.
+    let mut program_object: std::collections::BTreeMap<String, (bool, bool, bool)> =
+        Default::default();
+    let mut shared: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+    let mut next: HashMap<u32, u32> = HashMap::default();
+    let mut out = Vec::new();
+    for (unit, cited) in found {
+        let local_env = envs.get(&unit).map_or("", |e| e.1.as_str());
+        let mut local: Vec<(String, bool, bool, bool)> = Vec::new();
+        let names = shared.entry(unit).or_default();
+        for (name, read, write, assigned, global) in cited.iter().cloned() {
+            if global {
+                let e = program_object.entry(name.clone()).or_default();
+                e.0 |= read;
+                e.1 |= write;
+                e.2 |= assigned;
+                if !assigned && !names.contains(&name) {
+                    names.push(name);
+                }
+            } else {
+                local.push((name, read, write, assigned));
+            }
+        }
+        let j = next.entry(unit).or_default();
+        let index = *j;
+        *j += 1;
+        let call = if local.is_empty() {
+            "0".to_string()
+        } else {
+            format!("{REGISTER}({unit},{index},()=>({{{}}}))", members(&local))
+        };
+        let fixed: Vec<&str> = (local.iter())
+            .filter(|l| !l.3)
+            .map(|l| l.0.as_str())
+            .collect();
+        let bind = if fixed.is_empty() {
+            String::new()
+        } else {
+            format!("var{{{}}}={local_env};", fixed.join(","))
+        };
+        let param = if local.is_empty() { "" } else { local_env };
+        out.push(SiteOut {
+            unit,
+            call,
+            head: format!("function({param}){{{bind}"),
+        });
+    }
+    let program_members: Vec<(String, bool, bool, bool)> = program_object
+        .into_iter()
+        .map(|(n, (r, w, a))| (n, r, w, a))
+        .collect();
+    (out, members(&program_members), shared)
+}
+
+/// The text of each part file.
+fn part_files(
+    bodies: std::collections::BTreeMap<u32, Vec<String>>,
+    mut shared: std::collections::BTreeMap<u32, Vec<String>>,
+    envs: &HashMap<u32, (String, String)>,
+) -> Vec<(u32, String)> {
+    bodies
+        .into_iter()
+        .map(|(n, bodies)| {
+            let global_env = envs.get(&n).map_or("", |e| e.0.as_str());
+            let mut names = shared.remove(&n).unwrap_or_default();
+            names.sort_unstable();
+            let bind = if names.is_empty() {
+                String::new()
+            } else {
+                format!("var{{{}}}={global_env};", names.join(","))
+            };
+            (
+                n,
+                format!(
+                    "{DEFINE}({n},function({global_env}){{{bind}return[{}]}});\n",
+                    bodies.join(",")
+                ),
+            )
+        })
+        .collect()
+}
+
 /// Cuts the parts out of the printed file: the initial file and, for each
 /// unit, the text of `<file>_N.part.js` (see the module documentation).
 /// Without sites the file comes back as it was.
@@ -886,41 +1102,7 @@ pub fn split(js: &str) -> Result<(String, Vec<(u32, String)>), String> {
     if sites.0.is_empty() {
         return Ok((js.to_string(), Vec::new()));
     }
-    // The deepest function (or the program) that holds every site.
-    let ancestors = |s: oxc_semantic::ScopeId| -> Vec<oxc_semantic::ScopeId> {
-        let mut v = Vec::new();
-        let mut c = scoping.scope_parent_id(s);
-        while let Some(p) = c {
-            v.push(p);
-            c = scoping.scope_parent_id(p);
-        }
-        v
-    };
-    let mut common: Option<Vec<oxc_semantic::ScopeId>> = None;
-    for site in &sites.0 {
-        let Some(scope) = site.scope else {
-            return Err("a part without a scope".to_string());
-        };
-        let chain = ancestors(scope);
-        common = Some(match common {
-            None => chain,
-            Some(c) => {
-                let set: HashSet<_> = chain.into_iter().collect();
-                c.into_iter().filter(|s| set.contains(s)).collect()
-            }
-        });
-    }
-    let common = common.unwrap_or_default();
-    let holder = common
-        .iter()
-        .copied()
-        .find(|&s| {
-            let f = scoping.scope_flags(s);
-            f.is_function() || f.is_top()
-        })
-        .unwrap_or_else(|| scoping.root_scope_id());
-    let shared: HashSet<oxc_semantic::ScopeId> =
-        std::iter::once(holder).chain(ancestors(holder)).collect();
+    let (holder, shared) = holder_of(scoping, &sites.0)?;
     let insert_at = if holder == scoping.root_scope_id() {
         0
     } else {
@@ -944,6 +1126,7 @@ pub fn split(js: &str) -> Result<(String, Vec<(u32, String)>), String> {
         .map(|(u, t)| (u, fresh_names(t.into_iter())))
         .collect();
     let (moved, mut initial_edits, openings) = moved_declarations(&program, scoping, &sites.0, js);
+    let of = site_of_scopes(scoping, &sites.0);
     drop(sites);
     let mut cutter = Cutter {
         scoping,
@@ -951,46 +1134,15 @@ pub fn split(js: &str) -> Result<(String, Vec<(u32, String)>), String> {
         envs: &envs,
         assigned: HashMap::default(),
         moved: &moved,
+        of: &of,
         found: Vec::new(),
     };
     cutter.visit_program(&program);
-    // name → (read, written, assigned) over every part.
-    let mut program_object: std::collections::BTreeMap<String, (bool, bool, bool)> =
-        Default::default();
-    // unit → (shared names it binds, bodies).
-    let mut parts: std::collections::BTreeMap<u32, (Vec<String>, Vec<String>)> = Default::default();
-    let mut next: HashMap<u32, u32> = HashMap::default();
-    for (k, (site, cited, mut edits)) in cutter.found.into_iter().enumerate() {
-        let (global_env, local_env) = envs.get(&site.unit).cloned().unwrap_or_default();
-        let mut local: Vec<(String, bool, bool, bool)> = Vec::new();
-        let part = parts.entry(site.unit).or_default();
-        for (name, read, write, assigned, global) in cited {
-            if global {
-                let e = program_object.entry(name.clone()).or_default();
-                e.0 |= read;
-                e.1 |= write;
-                e.2 |= assigned;
-                if !assigned && !part.0.contains(&name) {
-                    part.0.push(name);
-                }
-            } else {
-                local.push((name, read, write, assigned));
-            }
-        }
-        let j = next.entry(site.unit).or_default();
-        let index = *j;
-        *j += 1;
-        // The site's own object, in the initial file.
-        let call = if local.is_empty() {
-            "0".to_string()
-        } else {
-            format!(
-                "{REGISTER}({},{index},()=>({{{}}}))",
-                site.unit,
-                members(&local)
-            )
-        };
-        initial_edits.push((site.call.start, site.call.end, call));
+    let (outs, program_members, shared_names) =
+        plan_sites(cutter.found.iter().map(|(s, c, _)| (s.unit, c)), &envs);
+    let mut bodies: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+    for (k, ((site, _, mut edits), out)) in cutter.found.into_iter().zip(outs).enumerate() {
+        initial_edits.push((site.call.start, site.call.end, out.call));
         // The body, in the part file.
         let mut body = String::with_capacity((site.body.end - site.body.start) as usize + 64);
         let mut pos = site.body.start as usize;
@@ -1008,32 +1160,16 @@ pub fn split(js: &str) -> Result<(String, Vec<(u32, String)>), String> {
         if site.expression_body {
             body.push(';');
         }
-        let fixed: Vec<&str> = (local.iter())
-            .filter(|l| !l.3)
-            .map(|l| l.0.as_str())
-            .collect();
-        let bind = if fixed.is_empty() {
-            String::new()
-        } else {
-            format!("var{{{}}}={local_env};", fixed.join(","))
-        };
-        let param = if local.is_empty() { "" } else { &local_env };
-        let _ = global_env;
         let opening = openings.get(&k).map_or("", String::as_str);
-        part.1
-            .push(format!("function({param}){{{opening}{bind}{body}\n}}"));
+        bodies
+            .entry(out.unit)
+            .or_default()
+            .push(format!("{}{opening}{body}\n}}", out.head));
     }
-    let members_of_program: Vec<(String, bool, bool, bool)> = program_object
-        .into_iter()
-        .map(|(n, (r, w, a))| (n, r, w, a))
-        .collect();
     initial_edits.push((
         insert_at,
         insert_at,
-        format!(
-            "globalThis.$__dfG=()=>({{{}}});",
-            members(&members_of_program)
-        ),
+        format!("globalThis.$__dfG=()=>({{{program_members}}});"),
     ));
     initial_edits.sort_unstable_by_key(|e| (e.0, e.1));
     let mut initial = String::with_capacity(js.len());
@@ -1045,26 +1181,476 @@ pub fn split(js: &str) -> Result<(String, Vec<(u32, String)>), String> {
         pos = e;
     }
     initial.push_str(&js[pos..]);
-    let parts = parts
-        .into_iter()
-        .map(|(n, (mut shared, bodies))| {
-            let (global_env, _) = envs.get(&n).cloned().unwrap_or_default();
-            shared.sort_unstable();
-            let bind = if shared.is_empty() {
-                String::new()
-            } else {
-                format!("var{{{}}}={global_env};", shared.join(","))
-            };
-            (
-                n,
-                format!(
-                    "{DEFINE}({n},function({global_env}){{{bind}return[{}]}});\n",
-                    bodies.join(",")
-                ),
-            )
-        })
-        .collect();
+    let parts = part_files(bodies, shared_names, &envs);
     Ok((initial, parts))
+}
+
+/// What [`plan_moves`] decided on the minifier's tree: the sites, in source
+/// order, and the declarations that move into them (symbol → site).
+#[derive(Default)]
+pub struct Plan {
+    sites: Vec<Site>,
+    moves: HashMap<SymbolId, usize>,
+}
+
+impl Plan {
+    /// Whether the file has parts.
+    pub fn has_parts(&self) -> bool {
+        !self.sites.is_empty()
+    }
+}
+
+/// The declarations that move into a part, on the minifier's tree, before the
+/// identifier renaming: [`crate::mangle::mangle`] calls it on its own
+/// analysis, so it costs no other. Each binding goes to the scope of its part,
+/// where the renaming gives it a short name of the part's own; [`cut_tree`]
+/// then moves the declarators in the tree.
+pub fn plan_moves(program: &oxc_ast::ast::Program<'_>, scoping: &mut Scoping) -> Plan {
+    let mut d = declarations(program, scoping);
+    if d.sites.is_empty() {
+        return Plan::default();
+    }
+    let sites = Sites(std::mem::take(&mut d.sites));
+    let (chosen, _) = choose(d, scoping, &sites.0);
+    let mut moves = HashMap::default();
+    for (sym, k, m) in chosen {
+        let Some(to) = sites.0[k].scope else {
+            continue;
+        };
+        let from = scoping.symbol_scope_id(sym);
+        scoping.move_binding_by_symbol_id(from, to, sym);
+        // What the value cites is now cited from inside the part: a
+        // reference there too, so the renaming gives no scope between them
+        // the same name (a module's local would hide `t$R`).
+        for &r in &m.value_references {
+            let reference = scoping.get_reference(r);
+            if let Some(target) = reference.symbol_id() {
+                let inside = oxc_syntax::reference::Reference::new_with_symbol_id(
+                    reference.node_id(),
+                    target,
+                    to,
+                    reference.flags(),
+                );
+                let id = scoping.create_reference(inside);
+                scoping.add_resolved_reference(target, id);
+            }
+        }
+        moves.insert(sym, k);
+    }
+    Plan {
+        sites: sites.0,
+        moves,
+    }
+}
+
+/// The declarators taken out of the initial scope, by site.
+type Taken<'a> = HashMap<usize, Vec<oxc_ast::ast::VariableDeclarator<'a>>>;
+
+/// Takes the declarators of [`plan_moves`] out of their statements.
+fn take_moved<'a>(
+    allocator: &'a oxc_allocator::Allocator,
+    program: &mut oxc_ast::ast::Program<'a>,
+    moves: &HashMap<SymbolId, usize>,
+) -> Taken<'a> {
+    use oxc_ast_visit::{VisitMut, walk_mut};
+    struct Take<'m, 'a> {
+        moves: &'m HashMap<SymbolId, usize>,
+        allocator: &'a oxc_allocator::Allocator,
+        taken: Taken<'a>,
+    }
+    impl Take<'_, '_> {
+        fn site_of(&self, x: &oxc_ast::ast::VariableDeclarator<'_>) -> Option<usize> {
+            let BindingPattern::BindingIdentifier(id) = &x.id else {
+                return None;
+            };
+            self.moves.get(&id.symbol_id.get()?).copied()
+        }
+    }
+    impl<'a> VisitMut<'a> for Take<'_, 'a> {
+        fn visit_call_expression(&mut self, it: &mut CallExpression<'a>) {
+            if site(it).is_none() {
+                walk_mut::walk_call_expression(self, it);
+            }
+        }
+        fn visit_statements(&mut self, it: &mut oxc_allocator::Vec<'a, Statement<'a>>) {
+            let mut emptied = false;
+            for s in it.iter_mut() {
+                let Statement::VariableDeclaration(d) = s else {
+                    continue;
+                };
+                if d.kind != VariableDeclarationKind::Var
+                    || !d.declarations.iter().any(|x| self.site_of(x).is_some())
+                {
+                    continue;
+                }
+                let all = std::mem::replace(
+                    &mut d.declarations,
+                    oxc_allocator::Vec::new_in(&self.allocator),
+                );
+                for x in all {
+                    match self.site_of(&x) {
+                        Some(k) => self.taken.entry(k).or_default().push(x),
+                        None => d.declarations.push(x),
+                    }
+                }
+                emptied |= d.declarations.is_empty();
+            }
+            if emptied {
+                it.retain(|s| {
+                    !matches!(s, Statement::VariableDeclaration(d) if d.declarations.is_empty())
+                });
+            }
+            walk_mut::walk_statements(self, it);
+        }
+    }
+    if moves.is_empty() {
+        return Taken::default();
+    }
+    let mut take = Take {
+        moves,
+        allocator,
+        taken: HashMap::default(),
+    };
+    take.visit_program(program);
+    take.taken
+}
+
+/// A cut prepared on the minifier's tree ([`cut_tree`]), finished on the
+/// printed file ([`finish_cut`]).
+pub struct Cut {
+    outs: Vec<SiteOut>,
+    program_members: String,
+    shared: std::collections::BTreeMap<u32, Vec<String>>,
+    envs: HashMap<u32, (String, String)>,
+}
+
+/// Marks of the printed file (unresolved names, so the renaming keeps them).
+const SITE_START: &str = "$__dfs";
+const SITE_END: &str = "$__dfe";
+const HOLDER: &str = "$__dfg";
+
+/// The tree's side of the parts, after the identifier renaming (`scoping` is
+/// its analysis, with the bindings [`plan_moves`] moved): the declarators of
+/// the plan go to the start of their parts' bodies and, so that the printed
+/// file need not be parsed again ([`split`]), what each part cites is read
+/// here and the tree marked where each part's body starts and ends and where
+/// the program's object goes; [`finish_cut`] cuts the printed text at the
+/// marks. `None` when a site cites a name that something assigns (the
+/// accessors rewrite the body, which only [`split`] does): the tree may keep
+/// marks, which the caller removes from the printed file ([`strip_marks`]).
+pub fn cut_tree<'a>(
+    allocator: &'a oxc_allocator::Allocator,
+    program: &mut oxc_ast::ast::Program<'a>,
+    scoping: &Scoping,
+    plan: Plan,
+) -> Option<Cut> {
+    place(allocator, program, scoping, plan, true)
+}
+
+/// [`cut_tree`]; without `mark`, only the moved declarations.
+fn place<'a>(
+    allocator: &'a oxc_allocator::Allocator,
+    program: &mut oxc_ast::ast::Program<'a>,
+    scoping: &Scoping,
+    plan: Plan,
+    mark: bool,
+) -> Option<Cut> {
+    use oxc_ast_visit::{VisitMut, walk_mut};
+    if plan.sites.is_empty() {
+        return None;
+    }
+    let taken = take_moved(allocator, program, &plan.moves);
+    let prepared = mark.then(|| prepare_cut(scoping, &plan.sites)).flatten();
+    let holder = prepared.as_ref().map(|p| p.holder);
+    let none = HashSet::default();
+    // What each site cites, read as the pass meets it (before its body
+    // changes).
+    let cutter = prepared.as_ref().map(|p| Cutter {
+        scoping,
+        shared: &p.shared,
+        envs: &p.envs,
+        assigned: HashMap::default(),
+        moved: &none,
+        of: &p.of,
+        found: Vec::new(),
+    });
+    // One pass: what each site cites, the moved declarations and the marks.
+    let builder = oxc_ast::builder::AstBuilder::new(allocator);
+    let mark = |name: String| -> Statement<'a> {
+        let name: &'a str = allocator.alloc_str(&name);
+        Statement::new_expression_statement(
+            oxc_span::SPAN,
+            Expression::new_identifier(oxc_span::SPAN, name, &builder),
+            &builder,
+        )
+    };
+    struct Insert<'b, 'a> {
+        allocator: &'a oxc_allocator::Allocator,
+        builder: &'b oxc_ast::builder::AstBuilder<'a>,
+        mark: &'b dyn Fn(String) -> Statement<'a>,
+        taken: Taken<'a>,
+        /// The scope of the program's object, when marking.
+        holder: Option<oxc_semantic::ScopeId>,
+        cutter: Option<Cutter<'b>>,
+        next: usize,
+    }
+    impl<'a> Insert<'_, 'a> {
+        fn body<'s>(
+            &self,
+            f: &'s mut Argument<'a>,
+        ) -> Option<&'s mut oxc_allocator::Vec<'a, Statement<'a>>> {
+            match f {
+                Argument::FunctionExpression(f) => f.body.as_mut().map(|b| &mut b.statements),
+                Argument::ArrowFunctionExpression(f) => {
+                    if !f.body.is_function_body() {
+                        // `() => e` becomes `() => { e; }`.
+                        let e = f
+                            .body
+                            .as_expression_mut()
+                            .map(|e| oxc_allocator::TakeIn::take_in(e, &self.allocator))?;
+                        let mut list = oxc_allocator::Vec::new_in(&self.allocator);
+                        list.push(Statement::new_expression_statement(
+                            oxc_span::SPAN,
+                            e,
+                            self.builder,
+                        ));
+                        f.body = oxc_ast::ast::ArrowFunctionBody::FunctionBody(
+                            oxc_ast::ast::FunctionBody::boxed(
+                                oxc_span::SPAN,
+                                oxc_allocator::Vec::new_in(&self.allocator),
+                                list,
+                                self.builder,
+                            ),
+                        );
+                    }
+                    f.body.as_function_body_mut().map(|b| &mut b.statements)
+                }
+                _ => None,
+            }
+        }
+    }
+    impl<'a> VisitMut<'a> for Insert<'_, 'a> {
+        fn visit_call_expression(&mut self, it: &mut CallExpression<'a>) {
+            let Some(found) = site(it) else {
+                walk_mut::walk_call_expression(self, it);
+                return;
+            };
+            let k = self.next;
+            self.next += 1;
+            let declarators = self.taken.remove(&k);
+            if let Some(c) = self.cutter.as_mut() {
+                let d = declarators.as_deref();
+                match &it.arguments[1] {
+                    Argument::FunctionExpression(f) => {
+                        c.cut(found, d, |c| c.visit_function(f, ScopeFlags::Function));
+                    }
+                    Argument::ArrowFunctionExpression(f) => {
+                        c.cut(found, d, |c| c.visit_arrow_function_expression(f));
+                    }
+                    _ => {}
+                }
+            }
+            let marking = self.holder.is_some();
+            if declarators.is_none() && !marking {
+                return;
+            }
+            let declaration = declarators.map(|d| {
+                let mut list = oxc_allocator::Vec::new_in(&self.allocator);
+                list.extend(d);
+                Statement::new_variable_declaration(
+                    oxc_span::SPAN,
+                    VariableDeclarationKind::Var,
+                    list,
+                    false,
+                    self.builder,
+                )
+            });
+            let marks = marking.then(|| {
+                (
+                    (self.mark)(format!("{SITE_START}{k}")),
+                    (self.mark)(format!("{SITE_END}{k}")),
+                )
+            });
+            let Some(list) = self.body(&mut it.arguments[1]) else {
+                return;
+            };
+            if let Some(d) = declaration {
+                list.insert(0, d);
+            }
+            if let Some((start, end)) = marks {
+                list.insert(0, start);
+                list.push(end);
+            }
+        }
+        fn visit_function(&mut self, it: &mut oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+            if self.holder.is_some()
+                && it.scope_id.get() == self.holder
+                && let Some(b) = it.body.as_mut()
+            {
+                b.statements.insert(0, (self.mark)(HOLDER.to_string()));
+            }
+            walk_mut::walk_function(self, it, flags);
+        }
+        fn visit_arrow_function_expression(
+            &mut self,
+            it: &mut oxc_ast::ast::ArrowFunctionExpression<'a>,
+        ) {
+            if self.holder.is_some()
+                && it.scope_id.get() == self.holder
+                && let Some(b) = it.body.as_function_body_mut()
+            {
+                b.statements.insert(0, (self.mark)(HOLDER.to_string()));
+            }
+            walk_mut::walk_arrow_function_expression(self, it);
+        }
+    }
+    let mut found = None;
+    if !taken.is_empty() || holder.is_some() {
+        let mut insert = Insert {
+            allocator,
+            builder: &builder,
+            mark: &mark,
+            taken,
+            holder,
+            cutter,
+            next: 0,
+        };
+        insert.visit_program(program);
+        found = insert.cutter.map(|c| c.found);
+    }
+    // Marked, but a site cites a name that something assigns: the caller
+    // removes the marks ([`strip_marks`]).
+    let (prepared, found) = (prepared?, found?);
+    if (found.iter()).any(|(_, cited, _)| cited.iter().any(|c| c.3)) {
+        return None;
+    }
+    let (outs, program_members, shared) =
+        plan_sites(found.iter().map(|(s, c, _)| (s.unit, c)), &prepared.envs);
+    if prepared.holder == scoping.root_scope_id() {
+        program.body.insert(0, mark(HOLDER.to_string()));
+    }
+    Some(Cut {
+        outs,
+        program_members,
+        shared,
+        envs: prepared.envs,
+    })
+}
+
+/// What the pass of [`cut_tree`] needs before it reads the sites.
+struct Prepared {
+    /// The scope of the program's object, and the scopes whose names go in it.
+    holder: oxc_semantic::ScopeId,
+    shared: HashSet<oxc_semantic::ScopeId>,
+    /// The parameters of each unit's part.
+    envs: HashMap<u32, (String, String)>,
+    /// The site of each scope ([`site_of_scopes`]).
+    of: Vec<Option<u32>>,
+}
+
+fn prepare_cut(scoping: &Scoping, sites: &[Site]) -> Option<Prepared> {
+    let (holder, shared) = holder_of(scoping, sites).ok()?;
+    // Parameter names no binding and no free name of the file has.
+    let bound: HashSet<&str> = (0..scoping.symbols_len())
+        .map(|i| scoping.symbol_name(SymbolId::from_usize(i)))
+        .filter(|n| n.starts_with('$'))
+        .collect();
+    let in_use =
+        |n: &str| scoping.root_unresolved_references().contains_key(n) || bound.contains(n);
+    let mut free = (0..).map(|k| format!("${k}")).filter(|n| !in_use(n));
+    let envs_pair = (free.next()?, free.next()?);
+    let envs = (sites.iter())
+        .map(|s| (s.unit, envs_pair.clone()))
+        .collect();
+    Some(Prepared {
+        holder,
+        shared,
+        envs,
+        of: site_of_scopes(scoping, sites),
+    })
+}
+
+/// Cuts the printed file at the marks of [`cut_tree`]. An error when a
+/// mark is not where it should be (the caller then removes them,
+/// [`strip_marks`], and calls [`split`]).
+pub fn finish_cut(js: &str, cut: Cut) -> Result<(String, Vec<(u32, String)>), String> {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut bodies: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+    let holder = format!("{HOLDER};");
+    let h = js.find(&holder).ok_or("no mark of the program's object")?;
+    edits.push((
+        h,
+        h + holder.len(),
+        format!("globalThis.$__dfG=()=>({{{}}});", cut.program_members),
+    ));
+    // The sites are printed in order: each search starts after the last one.
+    let mut from = 0;
+    for (k, out) in cut.outs.into_iter().enumerate() {
+        let start = format!("{SITE_START}{k};");
+        let end = format!("{SITE_END}{k}}}");
+        let s = from + js[from..].find(&start).ok_or("a part without its start")?;
+        let e = s + js[s..].find(&end).ok_or("a part without its end")?;
+        let call = js[..s].rfind(REGISTER).ok_or("a part without its call")?;
+        let close = e + end.len();
+        if !js[close..].starts_with(')') {
+            return Err("a part's call does not end after its body".to_string());
+        }
+        from = close;
+        edits.push((call, close + 1, out.call));
+        let body = &js[s + start.len()..e];
+        bodies
+            .entry(out.unit)
+            .or_default()
+            .push(format!("{}{body}\n}}", out.head));
+    }
+    edits.sort_unstable_by_key(|e| e.0);
+    let mut initial = String::with_capacity(js.len());
+    let mut pos = 0;
+    for (s, e, new) in edits {
+        if s < pos {
+            return Err("overlapping marks".to_string());
+        }
+        initial.push_str(&js[pos..s]);
+        initial.push_str(&new);
+        pos = e;
+    }
+    initial.push_str(&js[pos..]);
+    Ok((initial, part_files(bodies, cut.shared, &cut.envs)))
+}
+
+/// The printed file without the marks of [`cut_tree`].
+pub fn strip_marks(js: &str) -> String {
+    let mut out = String::with_capacity(js.len());
+    let mut rest = js;
+    while let Some(i) = rest.find("$__df") {
+        let tail = &rest[i + 5..];
+        let kind = tail.as_bytes().first().copied();
+        let digits = tail[1.min(tail.len())..]
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        match kind {
+            Some(b's') if digits > 0 && tail[1 + digits..].starts_with(';') => {
+                out.push_str(&rest[..i]);
+                rest = &tail[2 + digits..];
+            }
+            Some(b'e') if digits > 0 => {
+                let before = rest[..i].strip_suffix(';').unwrap_or(&rest[..i]);
+                out.push_str(before);
+                rest = &tail[1 + digits..];
+            }
+            Some(b'g') if tail[1..].starts_with(';') => {
+                out.push_str(&rest[..i]);
+                rest = &tail[2..];
+            }
+            _ => {
+                out.push_str(&rest[..i + 5]);
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -1160,14 +1746,73 @@ mod tests {
     }
 
     #[test]
-    fn the_minifier_moves_a_declaration_into_its_part() {
-        let js = format!(
-            "(function(){{var K, s=\"x\", t=\"y\", u=f();\n\
-             $__dfp(1, {BEGIN}\nK ??= s + t + u;\n{END}\ng(t);}})();"
+    fn the_renaming_names_a_moved_declaration_as_a_local_of_its_part() {
+        use oxc_codegen::{Codegen, CodegenOptions};
+        let js = "(function(){var K,longName=`x`,t=`y`,u=f();\
+                  (function(){$__dfp(1,function(){K??=longName+t+u})})();\
+                  (function(){$__dfp(2,function(){var q=1;g(t,q)})})();g(t)})();";
+        let allocator = oxc_allocator::Allocator::default();
+        let mut program = oxc_parser::Parser::new(&allocator, js, oxc_span::SourceType::cjs())
+            .parse()
+            .program;
+        let (scoping, plan) = crate::mangle::mangle(&program, true).unwrap();
+        assert_eq!(plan.moves.len(), 2);
+        let cut = cut_tree(&allocator, &mut program, &scoping, plan).unwrap();
+        let out = Codegen::new()
+            .with_options(CodegenOptions::minify())
+            .with_scoping(Some(scoping))
+            .build(&program)
+            .code;
+        // `K` and `longName` are declared in part 1 only, with the same short
+        // names as part 2's own local, which nothing outside sees.
+        assert!(!out.contains("longName"), "{out}");
+        let (initial, parts) = finish_cut(&out, cut).unwrap();
+        assert!(!initial.contains("`x`"), "{initial}");
+        assert!(parts[0].1.contains("`x`"), "{}", parts[0].1);
+    }
+
+    #[test]
+    fn the_cut_on_the_tree_matches_the_cut_of_the_printed_file() {
+        use oxc_codegen::{Codegen, CodegenOptions};
+        let js = "(function(){const t$R=r=>r;var K,s=`x`,t=`y`,u=f(),L=Object.create(null),R=t$R(`|a`);\
+                  (function(){var m=g();$__dfp(1,function(){K??=s+t+u+R;L.a=m})})();\
+                  (function(){$__dfp(2,()=>h(t,L));$__dfp(1,function(){var q=1;h(t,q)})})();\
+                  h(t)})();";
+        let print = |cut: bool| {
+            let allocator = oxc_allocator::Allocator::default();
+            let mut program = oxc_parser::Parser::new(&allocator, js, oxc_span::SourceType::cjs())
+                .parse()
+                .program;
+            let (scoping, plan) = crate::mangle::mangle(&program, true).unwrap();
+            let prepared = place(&allocator, &mut program, &scoping, plan, cut);
+            let code = Codegen::new()
+                .with_options(CodegenOptions::minify())
+                .with_scoping(Some(scoping))
+                .build(&program)
+                .code;
+            match prepared {
+                Some(c) => finish_cut(&code, c).unwrap(),
+                None => {
+                    assert!(!cut);
+                    split(&code).unwrap()
+                }
+            }
+        };
+        let (a, b) = (print(false), print(true));
+        let tidy = |p: &[(u32, String)]| -> Vec<(u32, String)> {
+            p.iter()
+                .map(|(n, t)| (*n, t.replace(";\n}", "\n}")))
+                .collect()
+        };
+        assert_eq!(a.0, b.0);
+        assert_eq!(tidy(&a.1), tidy(&b.1));
+        assert_eq!(b.1.len(), 2);
+        assert!(
+            !b.0.contains("$__dfs") && !b.0.contains("$__dfg"),
+            "{}",
+            b.0
         );
-        let out = localize(&js).unwrap();
-        assert!(out.contains("var t=\"y\",u=f();"), "{out}");
-        assert!(out.contains("{var K,s=\"x\"; //@dartforge:part"), "{out}");
+        assert_eq!(strip_marks("a;$__dfs3;b;$__dfe3}$__dfg;c"), "a;b}c");
     }
 
     #[test]

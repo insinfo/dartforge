@@ -24,7 +24,12 @@ struct Slot {
 /// Names every binding of `program`, top level included; the printer takes the
 /// names from the result. `None` when a class has private elements (`#x`),
 /// which the emitter never writes: they need `oxc`'s own pass.
-pub fn mangle(program: &Program<'_>) -> Option<Scoping> {
+///
+/// With parts (`parts.rs`), the declarations only one part cites move into
+/// it first ([`crate::parts::plan_moves`]): they are named as the part's
+/// locals; the caller moves them in the tree ([`crate::parts::cut_tree`]).
+/// `parts`: the file may have parts (otherwise there is nothing to plan).
+pub fn mangle(program: &Program<'_>, parts: bool) -> Option<(Scoping, crate::parts::Plan)> {
     let mut semantic = SemanticBuilder::new()
         .with_build_nodes(true)
         .with_class_table(true)
@@ -34,6 +39,11 @@ pub fn mangle(program: &Program<'_>) -> Option<Scoping> {
         return None;
     }
     let (scoping, nodes) = semantic.scoping_mut_and_nodes();
+    let moves = if parts {
+        crate::parts::plan_moves(program, scoping)
+    } else {
+        crate::parts::Plan::default()
+    };
     let scopes = scoping.scopes_len();
     let mut slots: Vec<Slot> = Vec::new();
     let mut assigned: Vec<u32> = vec![u32::MAX; scoping.symbols_len()];
@@ -151,7 +161,7 @@ pub fn mangle(program: &Program<'_>) -> Option<Scoping> {
         }
         rest = later;
     }
-    Some(semantic.into_scoping())
+    Some((semantic.into_scoping(), moves))
 }
 
 /// The name of a function expression whose body declares the same name, and
@@ -191,7 +201,7 @@ mod tests {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, source, SourceType::cjs()).parse();
         assert!(parsed.diagnostics.is_empty(), "{source}");
-        let ours = super::mangle(&parsed.program).map(|s| print(&parsed.program, s));
+        let ours = super::mangle(&parsed.program, false).map(|(s, _)| print(&parsed.program, s));
         let theirs = oxc_mangler::Mangler::new()
             .with_options(oxc_mangler::MangleOptions {
                 top_level: Some(true),

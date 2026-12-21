@@ -175,6 +175,53 @@ struct SignatureNames {
     symbols: HashSet<String>,
 }
 
+/// The code of one module with its chunks (`//@dartforge:` markers, at the
+/// start of a line) in the order of their units, the initial one first, and
+/// the units after it that have code; `None` when it has no marker.
+fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u32>)> {
+    const MARKER: &str = "//@dartforge:";
+    if !text.contains(MARKER) {
+        return None;
+    }
+    let mut chunks: std::collections::BTreeMap<u32, String> = Default::default();
+    let mut current = 0u32;
+    let mut from = 0;
+    let mut search = 0;
+    while let Some(i) = text[search..].find(MARKER).map(|i| search + i) {
+        let line_end = text[i..].find('\n').map_or(text.len(), |n| i + n + 1);
+        search = line_end;
+        if i > 0 && text.as_bytes()[i - 1] != b'\n' {
+            continue;
+        }
+        if from < i {
+            chunks.entry(current).or_default().push_str(&text[from..i]);
+        }
+        from = line_end;
+        let marker = text[i + MARKER.len()..line_end].trim_end();
+        let id = |s: &str| s[1..].parse::<u32>().unwrap_or(u32::MAX);
+        current = match marker.as_bytes().first() {
+            Some(b'c') => units.class(ClassId(id(marker))),
+            Some(b'f') => units.function(FunctionElementId(id(marker))),
+            Some(b'v') => units.variable(VariableId(id(marker))),
+            _ => 0,
+        };
+    }
+    if from < text.len() {
+        chunks.entry(current).or_default().push_str(&text[from..]);
+    }
+    let mut out = chunks.remove(&0).unwrap_or_default();
+    let mut used = Vec::new();
+    for (u, chunk) in chunks {
+        if chunk.trim().is_empty() {
+            continue;
+        }
+        used.push(u);
+        out.push_str(&format!("//@dartforge:unit {u}\n"));
+        out.push_str(&chunk);
+    }
+    Some((out, used))
+}
+
 /// Groups the statements of each module by unit of the file in parts, from the
 /// emitter's markers ([`dartforge_emit_js::filter::Liveness::unit_markers`]): first
 /// what the initial file has, in its order, then each part after a
@@ -187,36 +234,16 @@ struct SignatureNames {
 /// may cite (what a unit's code reaches, every import that reaches the unit
 /// also reaches).
 fn group_by_unit(modules: &mut [(String, String)], units: &dartforge_world::Units) {
+    // Each module apart, on the threads of the emission.
+    let jobs = dartforge_elements::parallel::jobs();
+    let grouped =
+        dartforge_elements::parallel::map(jobs, modules, |(_, text)| regroup(text, units));
     let mut with_code: HashSet<u32> = HashSet::default();
-    for (_, text) in modules.iter_mut() {
-        if !text.contains("//@dartforge:") {
-            continue;
+    for ((_, text), grouped) in modules.iter_mut().zip(grouped) {
+        if let Some((out, used)) = grouped {
+            *text = out;
+            with_code.extend(used);
         }
-        let mut chunks: std::collections::BTreeMap<u32, String> = Default::default();
-        let mut current = 0u32;
-        for line in text.split_inclusive('\n') {
-            if let Some(marker) = line.trim_end().strip_prefix("//@dartforge:") {
-                let id = |s: &str| s[1..].parse::<u32>().unwrap_or(u32::MAX);
-                current = match marker.as_bytes().first() {
-                    Some(b'c') => units.class(ClassId(id(marker))),
-                    Some(b'f') => units.function(FunctionElementId(id(marker))),
-                    Some(b'v') => units.variable(VariableId(id(marker))),
-                    _ => 0,
-                };
-                continue;
-            }
-            chunks.entry(current).or_default().push_str(line);
-        }
-        let mut out = chunks.remove(&0).unwrap_or_default();
-        for (u, chunk) in chunks {
-            if chunk.trim().is_empty() {
-                continue;
-            }
-            with_code.insert(u);
-            out.push_str(&format!("//@dartforge:unit {u}\n"));
-            out.push_str(&chunk);
-        }
-        *text = out;
     }
     if with_code.is_empty() || !crate::parts::enabled() {
         return;
@@ -269,7 +296,7 @@ fn write_units(
     file: &str,
 ) -> Result<(), String> {
     let p = a.program;
-    let mut initial = dartforge_world::Computation::new(input, opm);
+    let mut initial = dartforge_world::Computation::with_basis(input, computation.basis(), opm);
     initial.split_deferred();
     initial.seed(roots);
     let initial = initial.world();
@@ -554,7 +581,11 @@ fn cause_chain(
 
 /// A converged phase: the emission and the recipe ids it used
 /// (`filter::recipe_ids`).
-type Converged = (EmittedWithSdk, Option<Vec<String>>);
+type Converged = (
+    EmittedWithSdk,
+    Option<Vec<String>>,
+    Option<crate::Precomputed>,
+);
 
 /// What the world says about the elements of each library: a module whose
 /// libraries kept theirs cites what it cited. A name that only became live
@@ -712,8 +743,7 @@ fn fixed_point(
     let mut computation = dartforge_world::Computation::new(input, opm);
     // The graph of uses the units of the file in parts come from
     // (`docs/JS-PRODUCAO-TAMANHO.md` §24), only when there is a deferred import.
-    let record_edges =
-        (a.program.libraries.iter()).any(|l| !l.is_sdk && l.imports.iter().any(|i| i.deferred));
+    let record_edges = defers(a);
     if record_edges {
         computation.record_edges();
     }
@@ -978,19 +1008,67 @@ fn fixed_point(
             if let Ok(file) = std::env::var("DARTFORGE_JSPROD_UNITS") {
                 write_units(a, input, opm, &roots, &world, &computation, &file)?;
             }
+            let mut precomputed = None;
             if record_edges {
                 let t = Instant::now();
-                let mut initial = dartforge_world::Computation::new(input, opm);
-                initial.split_deferred();
-                initial.seed(&roots);
-                let units = computation.units(&initial.world());
-                // The graph is no longer needed: its memory goes back with the
-                // next `give_back`.
-                computation.drop_edges();
-                group_by_unit(&mut e.emitted.modules, &units);
-                crate::timing::add("units of the parts", t.elapsed());
+                // What the rounds kept goes before the world of the initial
+                // file grows beside the names.
+                drop(all);
+                drop(reader);
+                drop(texts);
+                drop(sdk_scan);
+                drop(modules);
+                drop(sdk);
+                drop(libs);
+                drop(liveness);
+                drop(missing);
+                drop(std::mem::take(&mut emissions));
+                drop(constants);
+                // Of the engine, only the graph stays; of the final world, the
+                // names already in the report.
+                let basis = computation.basis();
+                let graph = computation.into_graph();
+                drop(world);
+                // The world of the initial file (the deferred accesses
+                // recorded, not traversed), while another thread computes the
+                // names the minifier keeps, which only need the final world.
+                // The world on this thread: it reuses the memory the rounds
+                // gave back.
+                let recipe_ids = ids.as_deref();
+                let report = &*report;
+                let (names, initial) = dartforge_elements::parallel::join(
+                    jobs,
+                    move || {
+                        let t = Instant::now();
+                        let names = crate::properties::compute(
+                            a,
+                            &report.js_names,
+                            report.named_args.as_ref().map(|n| &n.map),
+                        );
+                        let rti = recipe_names(a, recipe_ids);
+                        crate::Precomputed {
+                            names,
+                            rti,
+                            time: t.elapsed(),
+                        }
+                    },
+                    || {
+                        let mut initial =
+                            dartforge_world::Computation::with_basis(input, basis, opm);
+                        initial.split_deferred();
+                        initial.seed(&roots);
+                        initial.world()
+                    },
+                );
+                if let Some(graph) = graph {
+                    group_by_unit(&mut e.emitted.modules, &graph.units(&initial));
+                }
+                drop(initial);
+                crate::timing::add("units of the parts", t.elapsed().saturating_sub(names.time));
+                crate::timing::add("property and recipe names", names.time);
+                precomputed = Some(names);
             }
-            return Ok(Some((e, ids)));
+            return Ok(Some((e, ids, precomputed)));
         }
         if partial && sampled.is_none() {
             modules.liveness = liveness;
@@ -1016,6 +1094,12 @@ fn fixed_point(
         }
     }
     Ok(None)
+}
+
+/// Whether some library of the program has a deferred import (the file then
+/// goes in parts, `parts.rs`).
+pub fn defers(a: &dartforge_emit_js::Analysis<'_>) -> bool {
+    (a.program.libraries.iter()).any(|l| !l.is_sdk && l.imports.iter().any(|i| i.deferred))
 }
 
 /// Whether `text` may create a function type at run time: a closure or a
@@ -1561,12 +1645,15 @@ pub fn emit(
     let all = std::env::var("DARTFORGE_JSPROD_SIGNATURES").is_ok_and(|v| v == "all");
     if !all
         && std::env::var("DARTFORGE_JSPROD_SIGNATURE_PHASES").map_or(true, |v| v == "0")
-        && let Some((e, ids)) = fixed_point(a, input, op, Signatures::Found, &mut report)?
+        && let Some((e, ids, pre)) = fixed_point(a, input, op, Signatures::Found, &mut report)?
     {
         report.recipe_ids = ids;
+        report.precomputed = pre;
         return Ok((e, Some(report)));
     }
-    let Some((first, first_ids)) = fixed_point(a, input, op, Signatures::All, &mut report)? else {
+    let Some((first, first_ids, first_pre)) =
+        fixed_point(a, input, op, Signatures::All, &mut report)?
+    else {
         report.pruning_disabled = true;
         report
             .fixes
@@ -1577,13 +1664,15 @@ pub fn emit(
     };
     if all {
         report.recipe_ids = first_ids;
+        report.precomputed = first_pre;
         return Ok((first, Some(report)));
     }
     let jobs = dartforge_elements::parallel::jobs();
     let mut names = names_of(&first, jobs);
     let trace = std::env::var("DARTFORGE_JSPROD_TRACE").is_ok();
     for phase in 0..8 {
-        let Some((e, ids)) = fixed_point(a, input, op, Signatures::Of(&names), &mut report)? else {
+        let Some((e, ids, pre)) = fixed_point(a, input, op, Signatures::Of(&names), &mut report)?
+        else {
             if trace {
                 eprintln!("[jsprod] signature phase {phase}: the fixed point did not converge");
             }
@@ -1592,6 +1681,7 @@ pub fn emit(
         let new = names_of(&e, jobs);
         if new.is_subset(&names) {
             report.recipe_ids = ids;
+            report.precomputed = pre;
             return Ok((e, Some(report)));
         }
         if trace {
@@ -1611,6 +1701,7 @@ pub fn emit(
     // The second phase did not close: the first one (with every signature)
     // stands.
     report.recipe_ids = first_ids;
+    report.precomputed = first_pre;
     Ok((first, Some(report)))
 }
 
@@ -2116,12 +2207,17 @@ pub fn assemble(
     // Identifiers by scope and whitespace (oxc); `DARTFORGE_JSPROD_NAMES=0`
     // stays with whitespace compaction only, and `DARTFORGE_JSPROD_PROPS=0`
     // turns off property renaming (`names_ok` and `props`, above).
+    // The minifier may cut the parts itself (`parts::prepare_cut`).
+    let mut cut: Option<Vec<(u32, String)>> = None;
     let js = if op.minify && props && names.is_some() {
         match minify::minify_with_properties(
             &js,
             names.unwrap_or(&crate::properties::Names::default()),
         ) {
-            Ok(m) => m,
+            Ok((m, c)) => {
+                cut = c;
+                m
+            }
             Err(e) => {
                 eprintln!("warning: {e}; the file goes out only compacted");
                 minify::compact(&js)
@@ -2141,7 +2237,9 @@ pub fn assemble(
         js
     };
     // The parts cut out of the printed file (`parts::split`).
-    let (js, parts) = if parts {
+    let (js, parts) = if let Some(cut) = cut {
+        (js, cut)
+    } else if parts {
         let t = Instant::now();
         let cut = crate::parts::split(&js);
         crate::timing::add("parts", t.elapsed());

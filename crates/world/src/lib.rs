@@ -37,7 +37,7 @@ mod constants;
 mod impact;
 mod params;
 mod units;
-pub use units::Units;
+pub use units::{Graph, Units};
 
 pub use constants::{Constants, ParamKey};
 
@@ -980,6 +980,13 @@ pub struct Computation<'a> {
     engine: Engine<'a>,
 }
 
+/// [`Computation::basis`].
+pub struct Basis {
+    calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
+    elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
+    hier: Arc<Hierarchy>,
+}
+
 impl<'a> Computation<'a> {
     pub fn new(e: WorldInput<'a>, op: Options) -> Computation<'a> {
         Self::configured(Engine::new(e), op)
@@ -1001,6 +1008,29 @@ impl<'a> Computation<'a> {
         if record_edges {
             self.record_edges();
         }
+    }
+
+    /// What depends on the program alone (the hierarchy and the weak
+    /// references), for [`Computation::with_basis`]: another computation of
+    /// the same program, on any thread, without computing it again.
+    pub fn basis(&self) -> Basis {
+        let m = &self.engine;
+        Basis {
+            calls: m.weak_calls.clone(),
+            elided_const_initializers: m.elided_const_initializers.clone(),
+            hier: Arc::clone(&m.hier),
+        }
+    }
+
+    /// A new computation, without any root, with the [`Computation::basis`]
+    /// of another computation of the same program.
+    pub fn with_basis(e: WorldInput<'a>, basis: Basis, op: Options) -> Computation<'a> {
+        let weak = dartforge_types::static_weak_references::WeakReferences {
+            calls: basis.calls,
+            elided_const_initializers: basis.elided_const_initializers,
+            ..Default::default()
+        };
+        Self::configured(Engine::with_hierarchy(e, weak, basis.hier), op)
     }
 
     fn configured(mut m: Engine<'a>, op: Options) -> Computation<'a> {
@@ -1054,6 +1084,13 @@ impl<'a> Computation<'a> {
     /// import: it costs memory.
     pub fn record_edges(&mut self) {
         self.engine.edges.get_or_insert_with(Vec::new);
+        let p = self.engine.e.program;
+        let user = |l: LibraryId| !p.library(l).is_sdk;
+        self.engine.program_nodes = [
+            p.functions.iter().map(|f| user(f.library)).collect(),
+            p.variables.iter().map(|v| user(v.library)).collect(),
+            p.classes.iter().map(|c| user(c.library)).collect(),
+        ];
     }
 
     /// The unit of every element of the file in parts
@@ -1065,13 +1102,21 @@ impl<'a> Computation<'a> {
     /// part may put an element in a larger shared unit than needed, never in one
     /// that loads later. Instance members go with their class.
     pub fn units(&self, initial: &World) -> Units {
-        units::compute(&self.engine, initial)
+        units::compute(units::View::of(&self.engine), initial)
+    }
+
+    /// The graph of [`Computation::units`] and the levels it reads, without
+    /// the rest of the engine, whose memory goes now; `None` when the edges
+    /// were not recorded.
+    pub fn into_graph(self) -> Option<Graph<'a>> {
+        Graph::of(self.engine)
     }
 
     /// Lets the graph of [`Computation::units`] go, with its memory, once the units
     /// are known. The engine keeps working without it.
     pub fn drop_edges(&mut self) {
         self.engine.edges = None;
+        self.engine.program_nodes = Default::default();
         self.engine.deferred_seen = Vec::new();
     }
     /// The current world (a copy; the engine stays resumable).
@@ -1319,6 +1364,9 @@ pub(crate) struct Engine<'a> {
     /// ([`Computation::units`]). Recorded only with
     /// [`Computation::record_edges`], when the program has a deferred import.
     pub(crate) edges: Option<Vec<(u32, u32)>>,
+    /// Whether each function, variable and class is outside the SDK (by the
+    /// two high bits of a node, [`node`]); filled with [`Engine::edges`].
+    program_nodes: [Vec<bool>; 3],
     /// The deferred accesses met while [`Engine::edges`] is recorded (traversed,
     /// unlike [`Engine::deferred_entries`]).
     pub(crate) deferred_seen: Vec<(LibraryId, SymbolId, Element)>,
@@ -1628,6 +1676,7 @@ impl<'a> Engine<'a> {
             split_deferred: false,
             deferred_entries: Vec::new(),
             edges: None,
+            program_nodes: Default::default(),
             deferred_seen: Vec::new(),
             preserve_constant_conditions: false,
             weak_constructor_targets,
@@ -1794,15 +1843,11 @@ impl<'a> Engine<'a> {
 
     /// Whether a node of [`Engine::edges`] is an element outside the SDK.
     fn program_node(&self, n: u32) -> bool {
-        let p = self.e.program;
-        let id = n & ((1 << 30) - 1);
-        let library = match n >> 30 {
-            1 => p.function(FunctionElementId(id)).library,
-            2 => p.variable(VariableId(id)).library,
-            3 => p.class(ClassId(id)).library,
-            _ => return false,
-        };
-        !p.library(library).is_sdk
+        let kind = (n >> 30) as usize;
+        kind > 0
+            && (self.program_nodes[kind - 1].get((n & ((1 << 30) - 1)) as usize))
+                .copied()
+                .unwrap_or(false)
     }
 
     fn mark_fn_live(&mut self, f: FunctionElementId) {

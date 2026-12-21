@@ -1080,6 +1080,9 @@ fn assign_names(
     out
 }
 
+/// The part files of a file in parts: unit and text.
+pub type Parts = Vec<(u32, String)>;
+
 /// Like [`minify_names`], also renaming the properties of `names.renamable`
 /// that are neither reserved nor appear as a *string*
 /// (`docs/JS-PRODUCAO-TAMANHO.md` §3.1), with `oxc_minifier`'s
@@ -1090,10 +1093,14 @@ fn assign_names(
 /// The text is not valid JS for the parser (which would be an emitter
 /// defect), or `oxc` rejects the property-renaming options: the first
 /// message.
+///
+/// With parts (`parts.rs`), the second value is the part files, already cut
+/// from the first ([`crate::parts::cut_tree`]); `None` leaves the cut to
+/// [`crate::parts::split`].
 pub fn minify_with_properties(
     js: &str,
     names: &crate::properties::Names,
-) -> Result<String, String> {
+) -> Result<(String, Option<Parts>), String> {
     use crate::timing::{give_back, give_back_when_low, phase};
     use oxc_allocator::Allocator;
     use oxc_ast_visit::Visit;
@@ -1102,6 +1109,8 @@ pub fn minify_with_properties(
     use oxc_parser::Parser;
     use oxc_span::SourceType;
     // Assigned, not shadowed: each text dies as the next one is born.
+    // Only a file in parts has sites to plan (`parts::plan_moves`).
+    let parts = js.contains(crate::parts::REGISTER);
     let mut source = format!("(function () {{\n{js}\n}})();\n");
     // A repeated `this` becomes a local (`alias_this.rs`);
     // `DARTFORGE_JSPROD_THIS=0` turns it off.
@@ -1144,10 +1153,6 @@ pub fn minify_with_properties(
         source = phase("compaction: metadata", || {
             crate::unwrap::group_metadata(&source)
         })?;
-    }
-    // A declaration only one part cites goes into it (`parts::localize`).
-    if source.contains(crate::parts::REGISTER) {
-        source = phase("compaction: parts", || crate::parts::localize(&source))?;
     }
     give_back_when_low();
     let allocator = Allocator::default();
@@ -1326,9 +1331,22 @@ pub fn minify_with_properties(
         mangle_properties: None,
         compress: None,
     };
+    let mut cut = None;
+    let mut marked = false;
     let (scoping, private_members) = phase("compaction: mangle", || {
-        match mangle.then(|| crate::mangle::mangle(&program)).flatten() {
-            Some(scoping) => (Some(scoping), None),
+        match mangle
+            .then(|| crate::mangle::mangle(&program, parts))
+            .flatten()
+        {
+            Some((scoping, plan)) => {
+                // The declarations only one part cites, into it
+                // (`parts::plan_moves`), and the parts marked for the cut.
+                if plan.has_parts() {
+                    marked = true;
+                    cut = crate::parts::cut_tree(&allocator, &mut program, &scoping, plan);
+                }
+                (Some(scoping), None)
+            }
             None => {
                 let ret = Minifier::new(options).minify(&allocator, &mut program);
                 (ret.scoping, ret.class_private_mappings)
@@ -1342,7 +1360,23 @@ pub fn minify_with_properties(
         .with_private_member_mappings(private_members)
         .build(&program);
     crate::timing::add("compaction: print", t.elapsed());
-    Ok(output.code)
+    let Some(cut) = cut else {
+        // A cut given up on may have left marks in the tree.
+        if marked {
+            return Ok((crate::parts::strip_marks(&output.code), None));
+        }
+        return Ok((output.code, None));
+    };
+    let t = std::time::Instant::now();
+    let done = crate::parts::finish_cut(&output.code, cut);
+    crate::timing::add("parts", t.elapsed());
+    Ok(match done {
+        Ok((initial, parts)) => (initial, Some(parts)),
+        Err(e) => {
+            eprintln!("warning: {e}; the parts are cut from the printed file");
+            (crate::parts::strip_marks(&output.code), None)
+        }
+    })
 }
 
 /// Minification of identifiers by scope and of whitespace

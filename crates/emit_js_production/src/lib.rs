@@ -109,6 +109,26 @@ pub struct WorldReport {
     /// The short recipe ids of the final emission (`filter::recipe_ids`);
     /// `None`: the program's order.
     pub recipe_ids: Option<Vec<String>>,
+    /// The property and recipe names of the final world, when the fixed point
+    /// computed them alongside the units of the parts.
+    pub precomputed: Option<Precomputed>,
+}
+
+/// [`WorldReport::precomputed`]: [`properties::compute`] and
+/// [`own_sdk::recipe_names`] of the final world, and their time.
+#[derive(Clone)]
+pub struct Precomputed {
+    pub names: properties::Names,
+    pub rti: rustc_hash::FxHashMap<String, String>,
+    pub time: Duration,
+}
+
+impl std::fmt::Debug for Precomputed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Precomputed")
+            .field("time", &self.time)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Profile options.
@@ -281,11 +301,17 @@ pub fn compile_own_sdk(
             timing::add("end of the analysis", Duration::ZERO);
             timing::give_back();
             let t = Instant::now();
-            let (e, report) = own_sdk::emit(a, op)?;
+            let (e, mut report) = own_sdk::emit(a, op)?;
             let parts = report.as_ref().map_or(Duration::ZERO, |r| {
-                r.world_time + r.emit_time + r.verify_time
+                r.world_time
+                    + r.emit_time
+                    + r.verify_time
+                    + r.precomputed.as_ref().map_or(Duration::ZERO, |p| p.time)
             });
             timing::add("fixed point: rest", t.elapsed().saturating_sub(parts));
+            if let Some(p) = report.as_mut().and_then(|r| r.precomputed.take()) {
+                return Ok((e, report, p.names, p.rti));
+            }
             let t = Instant::now();
             let empty = rustc_hash::FxHashSet::default();
             let names = properties::compute(

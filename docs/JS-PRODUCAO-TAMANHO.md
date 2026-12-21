@@ -3312,9 +3312,14 @@ O que precisou de ajuste:
   continua propriedade do *namespace* (`flatten.rs`): como variável do escopo do
   inicial, cruzaria para a parte por acessor, o que custa mais que `N.x`.
 * **Declarações de uma parte só.** Um `var` dos escopos em volta (cache de
-  constante, *string* deduplicada, membro achatado das bibliotecas da parte) que
-  só uma parte cita vai para dentro dela antes da compressão
-  (`parts::localize`), e ganha ali um nome curto próprio.
+  constante, *string* deduplicada, apelido de receita `t$R(…)`, membro achatado
+  das bibliotecas da parte) que só uma parte cita vai para dentro dela. A
+  decisão usa a análise semântica que o renomeador de identificadores já faz
+  (`parts::plan_moves`, chamado por `mangle.rs`): a ligação passa para o escopo
+  da parte antes de os nomes serem dados, e ganha ali um nome curto próprio. O
+  que o valor cita (o `t$R` de um apelido) ganha também uma referência no
+  escopo da parte, para que nenhum escopo no meio receba o mesmo nome curto e o
+  esconda.
 * **Classes que o inicial só cita como tipo.** Uma classe que o inicial só nomeia
   como tipo (`ComponentDef<Cmp48>` do `Cmp48NgDef`) e que só uma parte constrói vai
   para a parte com os seus membros, como no `dart2js`: o tipo precisa da receita,
@@ -3327,7 +3332,13 @@ O que precisou de ajuste:
 
 ### 24.4 Passo 4: o corte em arquivos e o carregamento
 
-**O corte** (`parts::split`) roda sobre o arquivo impresso. Cada
+**O corte** é preparado na árvore do minificador, depois dos nomes
+(`parts::cut_tree`): ali se lê o que cada parte cita, e a árvore recebe
+marcas onde o corpo de cada parte começa e termina e onde vai o objeto do
+programa; impresso o arquivo, o corte é uma busca de texto pelas marcas
+(`parts::finish_cut`, 2 ms no de 1.000 componentes, contra 0,17 s de uma nova
+análise do arquivo impresso). Sem o renomeador, ou quando uma parte cita um
+nome que algo reatribui, o corte relê o arquivo impresso (`parts::split`). Cada
 `$__dfp(N, F)` sai do inicial; o que `F` cita dos escopos em volta passa por
 objetos compartilhados:
 
@@ -3388,14 +3399,67 @@ gzip no showcase, 551 B no de 100 e 3,4 kB no de 1.000 componentes (os nomes do
 escopo do arquivo que alguma parte cita; os apelidos de receita `t$R(…)` e as
 declarações de uma parte só não entram nele, vão para a parte).
 
-**Tempo e memória** (3 execuções, máquina ociosa, `--memory=fast`): 10,03 s e
-1.229 MB no de 1.000 componentes (9,34 s e 1.228 MB no passo 2; `dart2js`
-44,2 s e 2.873 MB), 1,46 s no de 100 (1,36 s), 949 ms no showcase (896 ms). O
-custo das partes está em três fases: o mundo do arquivo inicial (0,24 s no de
-1.000 componentes), a localização das declarações (`compaction: parts`, 0,26 s,
-uma análise semântica do texto ainda não compactado) e o corte (`parts`, 0,17 s,
-sobre o arquivo impresso). Um programa sem import diferido não passa por nenhuma
-delas (o forms sai idêntico ao de antes). O grafo de usos é devolvido logo depois
-do cálculo das unidades (o "em uso" cai de 1.217 para 1.145 MB), mas o pico do
-processo acontece antes disso, durante o próprio cálculo; gravar só as arestas
-entre elementos do programa não o baixou.
+**Tempo e memória** (mediana de 3 execuções intercaladas, máquina ociosa, na
+mesma sessão; "antes das partes" é o binário anterior ao passo 2):
+
+| aplicativo | agora | primeira versão do passo 4 | antes das partes |
+| --- | ---: | ---: | ---: |
+| showcase | 0,89 s, 256 MB | 0,93 s, 255 MB | 0,91 s, 255 MB |
+| 100 componentes | 1,37 s, 331 MB | 1,45 s, 329 MB | 1,36 s, 332 MB |
+| 1.000 componentes | 9,39–9,63 s, 1.212–1.216 MB | 10,16 s, 1.230 MB | 9,20–9,30 s, 1.172 MB |
+
+O custo que sobra no de 1.000 componentes (cerca de 0,2 s) está no mundo do
+arquivo inicial e no plano das declarações e no corte, no renomeador. Para
+devolver o tempo da primeira versão do passo 4:
+
+* **O mundo do arquivo inicial** é calculado ao mesmo tempo que os nomes de
+  propriedade e de receita, em outra *thread* (os nomes só dependem do mundo
+  final). Ele reaproveita a hierarquia e as referências fracas do motor
+  principal (`Computation::basis`, `Computation::with_basis`). Antes dele saem o
+  motor principal (fica só o grafo, `Computation::into_graph`), o mundo final e o
+  estado das rodadas, e é por isso que o pico quase não sobe.
+* **As declarações de uma parte só** são decididas na análise semântica do
+  renomeador, que já existia: a passada que acha os sites é a mesma que acha as
+  declarações, e só roda quando o arquivo tem partes.
+* **O corte** lê o que cada parte cita na mesma passada que põe as marcas, em
+  vez de uma passada só para isso.
+* `parts::per_region` e o reagrupamento por unidade (`own_sdk::regroup`, um módulo
+  por *thread*) procuram os marcadores no texto em vez de andar linha a linha.
+
+A saída é a mesma da primeira versão do passo 4. As exceções são o `;` que fecha o
+corpo de cada parte e os separadores (`0;0` no lugar de `0,0`) onde ficavam as
+chamadas `$__dfp`. Os programas sem `deferred` (forms, a suíte de execução) saem
+idênticos byte a byte.
+
+**Execução no navegador** (Chrome 159 *headless*, máquina ociosa,
+`target/tmp-js-proof/rtbench.py`). São duas medidas:
+
+* **Suíte de execução do ngx_next** (`benchmark/runtime`): 3 execuções da suíte,
+  15 amostras e 5 de aquecimento cada; a tabela mostra a mediana de todas as
+  amostras. O relógio do navegador tem resolução de 0,1 ms.
+* **Carga a frio**: mediana de 15 cargas, cada uma com perfil novo. A medida vai
+  do fim do download de `main.dart.js` à primeira renderização de `<app-root>`,
+  e cobre a análise, a compilação e o `main`.
+
+| medida (ms) | `dart2js -O4` | DartForge |
+| --- | ---: | ---: |
+| criar 1.000 linhas | 2,9 | 3,6 |
+| criar 10.000 linhas | 26,2 | 35,3 |
+| acrescentar 1.000 linhas a 10.000 | 3,0 | 4,8 |
+| limpar 10.000 linhas | 4,3 | 5,1 |
+| árvore: criar (2.047 nós) | 2,5 | 5,0 |
+| árvore: atualizar valores | 0,3 | 0,9 |
+| árvore: destruir | 0,3 | 1,0 |
+| árvore: detectar mudanças (nenhuma) | 0,2 | 0,7 |
+| tabela grande: criar (200 x 40) | 4,9 | 9,0 |
+| tabela grande: atualizar | 0,9 | 2,6 |
+| tabela grande: destruir | 0,5 | 1,7 |
+| carga: showcase | 20,6 | 29,3 |
+| carga: 100 componentes | 55,0 | 66,9 |
+| carga: 1.000 componentes | 279,0 | 304,5 |
+
+O DartForge é mais lento que o `dart2js` em execução: até 3 vezes nos
+*benchmarks* de árvore e de tabela grande, de 20% a 60% na criação de linhas e de
+9% a 42% na carga. É um defeito em aberto. A primeira versão do passo 4 e a atual
+dão os mesmos tempos de carga (29,2 contra 29,3 ms; 67,1 contra 66,9; 310,2
+contra 304,5).
