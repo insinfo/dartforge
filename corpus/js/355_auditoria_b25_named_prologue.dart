@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 checks the named arguments of dynamic calls against plain `{}` objects, so parameters named toString, constructor or hasOwnProperty crash it with an unhandled exception; the VM is right.
 // Attacks: the named-parameter prologue (d3921f55, shapes.rs: inline
 // `o && "k" in o ? o.k : d` again, t$O opt-in) together with the minifier's
 // property renaming. Covers: evaluation order of named arguments written in a
