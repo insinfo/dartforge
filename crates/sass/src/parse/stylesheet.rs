@@ -260,10 +260,13 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             self.whitespace()?;
 
             let mut default_value: Option<AstExpr> = None;
+            let mut default_span = None;
 
             if self.scan_char(':') {
                 self.whitespace()?;
-                default_value = Some(self.parse_expression_until_comma(false)?.node);
+                let default = self.parse_expression_until_comma(false)?;
+                default_span = Some(default.span);
+                default_value = Some(default.node);
             } else if self.scan_char('.') {
                 self.expect_char('.')?;
                 self.expect_char('.')?;
@@ -283,6 +286,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             arguments.push(Argument {
                 name,
                 default: default_value,
+                default_span,
             });
 
             if !named.insert(name) {
@@ -400,7 +404,8 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
 
         self.flags_mut().set(ContextFlags::FOUND_CONTENT_RULE, true);
 
-        Ok(AstStmt::ContentRule(AstContentRule { args }))
+        let span = self.toks().span_from(start);
+        Ok(AstStmt::ContentRule(AstContentRule { args, span }))
     }
 
     fn parse_debug_rule(&mut self) -> SassResult<AstStmt> {
@@ -970,7 +975,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
         Ok(ident)
     }
 
-    fn parse_include_rule(&mut self) -> SassResult<AstStmt> {
+    fn parse_include_rule(&mut self, start: usize) -> SassResult<AstStmt> {
         let mut namespace: Option<Spanned<Identifier>> = None;
 
         let name_start = self.toks().cursor();
@@ -1035,6 +1040,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             args,
             content: content_block,
             span: name_span,
+            rule_span: self.toks().span_from(start),
         }))
     }
 
@@ -1852,7 +1858,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             Some("function") => self.parse_function_rule(start, name),
             Some("if") => self.parse_if_rule(child),
             Some("import") => self.parse_import_rule(start),
-            Some("include") => self.parse_include_rule(),
+            Some("include") => self.parse_include_rule(start),
             Some("media") => self.parse_media_rule(start),
             Some("mixin") => self.parse_mixin_rule(start),
             // todo: support -moz-document
@@ -1890,7 +1896,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
                 }
 
                 self.flags_mut().set(ContextFlags::IS_USE_ALLOWED, false);
-                self.parse_include_rule()
+                self.parse_include_rule(start)
             }
             Some(Token { kind: '=', .. }) => {
                 if !self.is_indented() {
@@ -2728,7 +2734,7 @@ pub(crate) trait StylesheetParser<'a>: BaseParser + Sized {
             "error" => self.parse_error_rule(),
             "for" => self.parse_for_rule(Self::parse_declaration_child),
             "if" => self.parse_if_rule(Self::parse_declaration_child),
-            "include" => self.parse_include_rule(),
+            "include" => self.parse_include_rule(start),
             "warn" => self.parse_warn_rule(),
             "while" => self.parse_while_rule(Self::parse_declaration_child),
             _ => self.parse_disallowed_at_rule(start),

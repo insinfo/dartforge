@@ -166,6 +166,8 @@ pub struct AstMixin {
 #[derive(Debug, Clone)]
 pub struct AstContentRule {
     pub args: ArgumentInvocation,
+    /// From `@content` to the end, for the source map.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +183,8 @@ pub struct AstInclude {
     pub args: ArgumentInvocation,
     pub content: Option<AstContentBlock>,
     pub span: Span,
+    /// From `@include` (or `+`) to the end, for the source map.
+    pub rule_span: Span,
 }
 
 #[derive(Debug, Clone)]

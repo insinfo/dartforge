@@ -8,14 +8,17 @@ pub(crate) fn if_arguments() -> ArgumentDeclaration {
             Argument {
                 name: Identifier::from("condition"),
                 default: None,
+                default_span: None,
             },
             Argument {
                 name: Identifier::from("if-true"),
                 default: None,
+                default_span: None,
             },
             Argument {
                 name: Identifier::from("if-false"),
                 default: None,
+                default_span: None,
             },
         ],
         rest: None,

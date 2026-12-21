@@ -387,7 +387,15 @@ impl Module {
                 let nodes = (*env.scopes.nodes).borrow();
                 let global = nodes.first()?;
                 let node = (**global).borrow().get(&name).copied();
-                node
+                if node.is_some() {
+                    return node;
+                }
+                // `_memberMap` of dart-sass: the nodes of the modules that this
+                // one forwards come after its own, the last forwarded first.
+                let forwarded = (*env.forwarded_modules).borrow();
+                let mut modules = forwarded.iter().rev().map(|m| (**m).borrow());
+                let module = modules.find(|m| m.scope().variables.get(name).is_some())?;
+                module.get_var_node(name)
             }
             Self::Forwarded(ForwardedModule {
                 inner,

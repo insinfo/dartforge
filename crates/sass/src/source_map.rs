@@ -31,6 +31,8 @@ pub(crate) struct Entry {
 pub(crate) struct SourceMapBuffer {
     entries: Vec<Entry>,
     urls: Vec<String>,
+    /// The text of each source, like `urls`.
+    contents: Vec<String>,
     indices: HashMap<String, usize>,
     line: usize,
     column: usize,
@@ -124,6 +126,7 @@ impl SourceMapBuffer {
         let i = *self.indices.entry(name.clone()).or_insert(n);
         if i == n {
             self.urls.push(name);
+            self.contents.push(file.source().to_owned());
         }
         (i, line, column)
     }
@@ -146,6 +149,7 @@ impl SourceMapBuffer {
         }
         SourceMap {
             urls: self.urls,
+            contents: self.contents,
             entries,
         }
     }
@@ -155,7 +159,29 @@ impl SourceMapBuffer {
 #[derive(Debug, Clone, Default)]
 pub struct SourceMap {
     pub(crate) urls: Vec<String>,
+    pub(crate) contents: Vec<String>,
     pub(crate) entries: Vec<Entry>,
+}
+
+/// A mapping of a [`SingleMapping`] of dart-sass: lines and columns start at 0
+/// and count UTF-16 units; `source` is an index of [`SingleMapping::sources`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mapping {
+    pub generated_line: usize,
+    pub generated_column: usize,
+    pub source: usize,
+    pub source_line: usize,
+    pub source_column: usize,
+}
+
+/// What `SingleMapping.fromEntries` of the `source_maps` package keeps of the
+/// map of a compilation: the sources (canonical URL, which is the path for the
+/// file system, and text) in the order they are first used, and the mappings
+/// in the order of the output. dart-sass gives no names.
+#[derive(Debug, Clone, Default)]
+pub struct SingleMapping {
+    pub sources: Vec<(String, String)>,
+    pub mappings: Vec<Mapping>,
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -200,6 +226,30 @@ fn json_string(s: &str) -> String {
 }
 
 impl SourceMap {
+    /// The map as `SingleMapping.fromEntries` builds it.
+    pub fn single_mapping(&self) -> SingleMapping {
+        // The entries already are in the order of the output: the buffer only
+        // adds them at growing offsets, never two at the same one.
+        let mut new_index: HashMap<usize, usize> = HashMap::new();
+        let mut out = SingleMapping::default();
+        for e in &self.entries {
+            let n = new_index.len();
+            let source = *new_index.entry(e.source).or_insert(n);
+            if source == n {
+                let source = (self.urls[e.source].clone(), self.contents[e.source].clone());
+                out.sources.push(source);
+            }
+            out.mappings.push(Mapping {
+                generated_line: e.target_line,
+                generated_column: e.target_column,
+                source,
+                source_line: e.source_line,
+                source_column: e.source_column,
+            });
+        }
+        out
+    }
+
     /// The JSON of the map (`SingleMapping.fromEntries(...).toJson()`), with
     /// each source URL passed through `source`.
     pub fn json(&self, source: impl Fn(&str) -> String) -> String {

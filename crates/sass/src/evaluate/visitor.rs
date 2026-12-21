@@ -1206,6 +1206,7 @@ impl<'a> Visitor<'a> {
                 Arc::clone(content),
                 &content.env.clone(),
                 span,
+                content_rule.span,
                 |content, visitor| {
                     for stmt in content.content.body.clone() {
                         let result = visitor.visit_stmt(stmt)?;
@@ -1975,6 +1976,7 @@ impl<'a> Visitor<'a> {
                     mixin,
                     &env,
                     include_stmt.name.span,
+                    include_stmt.rule_span,
                     |mixin, visitor| {
                         visitor.with_content(callable_content, |visitor| {
                             for stmt in mixin.body {
@@ -2482,6 +2484,8 @@ impl<'a> Visitor<'a> {
         func: F,
         env: &Environment,
         span: Span,
+        // `nodeWithSpan` of dart-sass: the node of the call, for the source map.
+        node: Span,
         run: R,
     ) -> SassResult<V> {
         let mut evaluated = self.eval_maybe_args(arguments, span)?;
@@ -2524,7 +2528,7 @@ impl<'a> Visitor<'a> {
 
                 for argument in additional_declared_args {
                     let name = argument.name;
-                    let node = evaluated.nodes.named.get(&argument.name).copied();
+                    let mut node = evaluated.nodes.named.get(&argument.name).copied();
                     let value = evaluated.named.shift_remove(&argument.name).map_or_else(
                         || {
                             // todo: superfluous clone
@@ -2533,6 +2537,14 @@ impl<'a> Visitor<'a> {
                         },
                         SassResult::Ok,
                     )?;
+                    // `argument.defaultValue.andThen(_expressionNode)` of dart-sass.
+                    if node.is_none() {
+                        if let (Some(default), Some(span)) =
+                            (&argument.default, argument.default_span)
+                        {
+                            node = Some(visitor.expression_node(default, span));
+                        }
+                    }
                     visitor.env.scopes_mut().insert_var_last(name, value, node);
                 }
 
@@ -2559,10 +2571,11 @@ impl<'a> Visitor<'a> {
                         },
                     ));
 
+                    // dart-sass gives the rest argument the node of the call.
                     visitor
                         .env
                         .scopes_mut()
-                        .insert_var_last(rest_arg, arg_list, None);
+                        .insert_var_last(rest_arg, arg_list, Some(node));
 
                     true
                 } else {
@@ -2633,17 +2646,24 @@ impl<'a> Visitor<'a> {
                 Ok(self.without_slash(val))
             }
             SassFunction::UserDefined(UserDefinedFunction { function, env, .. }) => self
-                .run_user_defined_callable(arguments, function, &env, span, |function, visitor| {
-                    for stmt in function.body.clone() {
-                        let result = visitor.visit_stmt(stmt)?;
+                .run_user_defined_callable(
+                    arguments,
+                    function,
+                    &env,
+                    span,
+                    span,
+                    |function, visitor| {
+                        for stmt in function.body.clone() {
+                            let result = visitor.visit_stmt(stmt)?;
 
-                        if let Some(val) = result {
-                            return Ok(val);
+                            if let Some(val) = result {
+                                return Ok(val);
+                            }
                         }
-                    }
 
-                    Err(("Function finished without @return.", span).into())
-                }),
+                        Err(("Function finished without @return.", span).into())
+                    },
+                ),
             SassFunction::Plain { name } => {
                 let has_named;
                 let mut rest = None;

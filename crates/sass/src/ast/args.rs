@@ -15,6 +15,8 @@ use super::AstExpr;
 pub struct Argument {
     pub name: Identifier,
     pub default: Option<AstExpr>,
+    /// The span of `default`, for the source map.
+    pub default_span: Option<Span>,
 }
 
 #[derive(Debug, Clone)]

@@ -97,6 +97,7 @@ pub use crate::error::{
 pub use crate::fs::{Fs, NullFs, StdFs};
 pub use crate::logger::{Logger, NullLogger, StdLogger};
 pub use crate::options::{DartSassVersion, InputSyntax, Options, OutputStyle};
+pub use crate::source_map::{Mapping as SourceMapping, SingleMapping};
 pub use crate::{builtin::Builtin, evaluate::Visitor};
 pub(crate) use crate::{context_flags::ContextFlags, lexer::Token};
 use crate::{lexer::Lexer, parse::ScssParser};
@@ -266,6 +267,19 @@ pub(crate) fn compile_with_source_map(
 #[inline]
 pub fn from_path<P: AsRef<Path>>(p: P, options: &Options) -> Result<String> {
     from_string_with_file_name(String::from_utf8(options.fs.read(p.as_ref())?)?, p, options)
+}
+
+/// Compiles the file at `p` like [`from_path`], with the source map of
+/// dart-sass (`compileToResult(sourceMap: true)`). The CSS is that of
+/// `CompileResult.css`: without the final `\n` that [`from_path`] adds.
+pub fn from_path_with_source_map<P: AsRef<Path>>(
+    p: P,
+    options: &Options,
+) -> Result<(String, source_map::SingleMapping)> {
+    let input = String::from_utf8(options.fs.read(p.as_ref())?)?;
+    let file_name = p.as_ref().to_string_lossy();
+    let (css, map) = compile_with_source_map(input, &file_name, options, true)?;
+    Ok((css, map.unwrap_or_default().single_mapping()))
 }
 
 /// Compile CSS from a string
