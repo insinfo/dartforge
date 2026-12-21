@@ -3245,3 +3245,157 @@ Os passos entram nessa ordem, cada um provado antes do seguinte: o mundo por
 unidade (com a medida de quanto iria para as partes, sem mudar a saída), depois a
 montagem com o objeto compartilhado ainda num arquivo só (a saída muda de forma,
 não de comportamento), e só então o corte em arquivos e o carregamento.
+
+### 24.1 Passo 1: a unidade de cada elemento (medida, sem mudar a saída)
+
+`Computation::split_deferred` faz o mundo registrar, em vez de percorrer, cada
+acesso por um prefixo diferido (`p.x`, `p.f(…)`, `new p.C(…)`; não o
+`p.loadLibrary()`), com os argumentos ainda percorridos: é o mundo do arquivo
+inicial. As entradas de cada import diferido semeiam o mundo dele, também
+dividido (o acesso diferido de dentro de uma parte é do outro import, como no
+`dart2js`), até não aparecerem imports novos. `DARTFORGE_JSPROD_UNITS=arquivo`
+escreve a unidade de cada elemento vivo; a saída não muda.
+
+| aplicativo | unidades (nossas) | arquivos do `dart2js` | arquivo inicial (estimado) | partes (estimado) | inicial do `dart2js` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| showcase | 2 | 2 | ~130 kB (99,6%) | 0,3 kB | 108,2 kB |
+| 100 componentes | 9 | 8 | ~117 kB (82%) | ~28 kB (a maior, 17,5 kB) | 127,6 kB |
+| 1.000 componentes | 92 | 68 | ~473 kB (65%) | ~259 kB (a maior, 115 kB) | n/m |
+
+O tamanho de cada unidade é a parte do texto legível do mesmo compilador que os
+seus elementos ocupam, convertida em gzip pela razão do arquivo minificado: é
+uma estimativa, que o passo 4 substitui pela medida dos arquivos. O objeto
+compartilhado ainda não entra nela.
+
+### 24.2 Passo 2: as unidades pelo grafo de usos, e o arquivo agrupado por unidade
+
+Um mundo inteiro por import diferido levava o de 1.000 componentes de 9,3 s para
+46 s. Agora, quando o programa tem import diferido, o motor grava cada uso,
+também do que já estava vivo (`Computation::record_edges`), e as unidades saem
+de uma busca no grafo para cada import, a partir das suas entradas, sem passar
+pelo arquivo inicial; os membros de instância vão com a classe
+(`world/src/units.rs`). Custo: 10 ms no de 1.000 componentes, mais um mundo
+dividido (o do arquivo inicial). Unidades: 2 no showcase, 8 no de 100 e 68 no de
+1.000 componentes, as mesmas contagens de arquivos do `dart2js`. Nenhum elemento
+que o arquivo inicial tem vai para uma parte; uns poucos que o cálculo do passo 1
+mandava para partes ficam no inicial, por cautela.
+
+O emissor marca, só quando há import diferido e fora do SDK, onde começam as
+instruções de cada classe, função de topo e variável (`Liveness::unit_markers`;
+os agrupamentos de acessores e de variáveis preguiçosas saem um por elemento), e
+a montagem agrupa as instruções de cada módulo por unidade, ainda no mesmo
+escopo: primeiro as do arquivo inicial, depois as de cada parte
+(`own_sdk::group_by_unit`). Os caches de constantes do módulo continuam únicos: um
+escopo próprio para a parte daria dois objetos para a mesma constante e quebraria
+o `identical`. A saída de um programa sem import diferido não muda.
+
+### 24.3 Passo 3: cada parte num escopo próprio, com o programa inteiro à vista
+
+O desenho anterior rodava as passagens de texto separadamente no inicial e em
+cada parte. Não foi preciso: a montagem põe cada trecho de unidade numa função
+própria, `$__dfp(N, function () { … });`, no lugar que ele tinha no seu módulo
+(`parts::wrap_units`). O trecho passa a ter escopo próprio, mas continua
+lexicalmente dentro do módulo e do arquivo, de modo que todas as passagens da
+montagem e do minificador (renomeação de propriedades, de identificadores,
+*inline*, remoção do que ninguém cita) veem o programa inteiro de uma vez: nada
+que uma parte usa é apagado ou renomeado de um lado só, e a minificação de nomes
+de propriedade é uma só, sobre o conjunto, antes do corte.
+
+O que precisou de ajuste:
+
+* **Passagens que juntam instruções num lugar só.** As regras de tipo
+  (`merge_program_rules`) e os recursos das classes (`batch_program_resources`)
+  iam para a posição da última instrução; com partes, cada região (o inicial e
+  cada parte) é juntada em si mesma (`parts::per_region`): uma classe de parte
+  não existe quando o inicial carrega.
+* **Achatamento.** Um membro `N.x` que uma parte atribui e outra região cita
+  continua propriedade do *namespace* (`flatten.rs`): como variável do escopo do
+  inicial, cruzaria para a parte por acessor, o que custa mais que `N.x`.
+* **Declarações de uma parte só.** Um `var` dos escopos em volta (cache de
+  constante, *string* deduplicada, membro achatado das bibliotecas da parte) que
+  só uma parte cita vai para dentro dela antes da compressão
+  (`parts::localize`), e ganha ali um nome curto próprio.
+* **Classes que o inicial só cita como tipo.** Uma classe que o inicial só nomeia
+  como tipo (`ComponentDef<Cmp48>` do `Cmp48NgDef`) e que só uma parte constrói vai
+  para a parte com os seus membros, como no `dart2js`: o tipo precisa da receita,
+  não da classe. Ficam no inicial as que ele constrói, as que têm membro estático
+  ou construtor que ele roda, e as superclasses e *mixins* dessas
+  (`world/src/units.rs`).
+* **Arestas.** O grafo de usos só grava arestas entre elementos do programa: o
+  SDK e as raízes ficam sempre no inicial, e as arestas deles não levavam a
+  lugar nenhum.
+
+### 24.4 Passo 4: o corte em arquivos e o carregamento
+
+**O corte** (`parts::split`) roda sobre o arquivo impresso. Cada
+`$__dfp(N, F)` sai do inicial; o que `F` cita dos escopos em volta passa por
+objetos compartilhados:
+
+* os nomes do escopo que contém todas as partes (o envoltório do arquivo) num
+  objeto só para o programa, `globalThis.$__dfG = () => ({a, b, …})`, que cada
+  parte desestrutura uma vez;
+* os nomes do escopo de um módulo no objeto daquele trecho,
+  `$__dfp(N, j, () => ({k, …}))`, que some quando não há nenhum;
+* um nome passa por valor quando nada o atribui de novo, e por acessor
+  (`get x(){return x}, set x(v){x=v}`) quando algo atribui; a parte o lê e
+  escreve como `E.x` (uma chamada `x(…)` vira `(0, E.x)(…)`, para o `this`
+  continuar indefinido).
+
+A parte é `main.dart.js_N.part.js`, ao lado do principal:
+`$__dfpart(N, function (G) { var {a, b} = G; return [function (L) { var {k} = L;
+…F… }, …]; })`. Os mesmos nomes voltam a existir, então cada `F` roda como rodaria
+no lugar.
+
+**O carregamento.** O carregador (`parts::LOADER`, no *bootstrap* só quando há
+partes) guarda os objetos e os corpos. Depois da montagem, cada
+`dart.loadLibrary(biblioteca, prefixo, "")` recebe no terceiro argumento as
+partes do seu import que têm código, numa ordem em que uma parte roda depois das
+partes com mais imports, que são as que o código dela pode citar
+(`own_sdk::group_by_unit`). O `loadLibrary` da produção (patch em
+`emit_js::sdk_patches`) chama `self.$__dfLoad`, que baixa as partes que faltam
+(pelo `self.dartDeferredLibraryLoader` da página, quando existe, como no
+`dart2js`; senão por uma *tag* `script` relativa ao script principal, com o
+`nonce` e o `crossOrigin` dele e uma política de *Trusted Types*;
+`importScripts` num *worker*; `require` no Node), roda as que ainda não rodaram e
+só então marca o prefixo como carregado. Uma falha completa o `Future` com
+`DeferredLoadException`. Sem terceiro argumento ou sem carregador, nada muda.
+
+A CLI grava as partes ao lado da saída (`-o main.dart.js` dá
+`main.dart.js_1.part.js`, …), o nome que a configuração de produção do e2e do
+ngx_next espera. `DARTFORGE_JSPROD_PARTS=0` deixa todas as unidades no arquivo
+inicial, agrupadas como no passo 2. Um programa sem import diferido não passa por
+nada disso: a saída é a mesma de antes, byte a byte.
+
+**Medidas** (`-O4 -Dngx.prod=true`, gzip -9; o total soma o gzip de cada
+arquivo, como o `scripts/compare-web-app.py`, que agora conta as partes):
+
+| aplicativo | inicial | partes | total | inicial do `dart2js` | partes | total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| showcase | 131,0 kB | 1: 1,1 kB | 132,0 kB | 108,2 kB | 1: 1,4 kB | 109,6 kB |
+| forms (sem `deferred`) | 150,8 kB | 0 | 150,8 kB | 127,2 kB | 0 | 127,2 kB |
+| router | 172,7 kB | 1: 0,7 kB | 173,4 kB | 139,2 kB | 1: 1,1 kB | 140,3 kB |
+| extras | 142,3 kB | 2: 22,6 kB | 164,9 kB | 118,0 kB | 2: 26,2 kB | 144,1 kB |
+| 100 componentes | 150,9 kB | 7: 29,7 kB | 180,6 kB | 127,6 kB | 7: 41,3 kB | 168,9 kB |
+| 1.000 componentes | 484,6 kB | 67: 357,6 kB | 842,2 kB | 455,7 kB | 67: 511,7 kB | 967,3 kB |
+
+O inicial do de 1.000 componentes caiu de 732 kB (arquivo único) para 485 kB, e o
+do de 100, de 165 para 151 kB. O total sobe (180,6 contra 165 kB no de 100): o
+código é o mesmo (o gzip do inicial com as partes concatenadas dá 165,6 kB), mas
+cada arquivo pequeno comprime sem o dicionário dos outros; o `dart2js` paga o
+mesmo. A diferença para o `dart2js` no inicial é a mesma de um programa sem partes
+(forms: 23,6 kB), não das partes. O objeto compartilhado custa no inicial 82 B de
+gzip no showcase, 551 B no de 100 e 3,4 kB no de 1.000 componentes (os nomes do
+escopo do arquivo que alguma parte cita; os apelidos de receita `t$R(…)` e as
+declarações de uma parte só não entram nele, vão para a parte).
+
+**Tempo e memória** (3 execuções, máquina ociosa, `--memory=fast`): 10,03 s e
+1.229 MB no de 1.000 componentes (9,34 s e 1.228 MB no passo 2; `dart2js`
+44,2 s e 2.873 MB), 1,46 s no de 100 (1,36 s), 949 ms no showcase (896 ms). O
+custo das partes está em três fases: o mundo do arquivo inicial (0,24 s no de
+1.000 componentes), a localização das declarações (`compaction: parts`, 0,26 s,
+uma análise semântica do texto ainda não compactado) e o corte (`parts`, 0,17 s,
+sobre o arquivo impresso). Um programa sem import diferido não passa por nenhuma
+delas (o forms sai idêntico ao de antes). O grafo de usos é devolvido logo depois
+do cálculo das unidades (o "em uso" cai de 1.217 para 1.145 MB), mas o pico do
+processo acontece antes disso, durante o próprio cálculo; gravar só as arestas
+entre elementos do programa não o baixou.
