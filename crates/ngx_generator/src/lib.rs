@@ -31,6 +31,7 @@ mod fingerprint;
 pub mod host_directives;
 pub mod incremental;
 mod initializer_checks;
+mod less;
 pub mod media;
 mod member_types;
 pub mod metadata;

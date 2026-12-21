@@ -203,6 +203,8 @@ pub struct Compiler {
     pub(crate) sass: bool,
     /// How the styles are written: `optimization` and `sourceMap` of `ngx.json`.
     pub(crate) styles: StyleOptions,
+    /// `stylePreprocessorOptions.includePaths` of `ngx.json`, as written.
+    pub(crate) include_paths: Vec<String>,
     /// The browsers that the styles are for.
     pub(crate) targets: Targets,
     pub(crate) lowering: LoweringFilter,
@@ -212,10 +214,11 @@ pub struct Compiler {
     pub(crate) checks: CheckOptions,
 }
 
-/// The language of the inline styles, and how the styles are written.
+/// The language of the inline styles, how the styles are written, and the
+/// include paths of Sass and Less.
 fn style_options(
     json: &serde_json::Map<String, serde_json::Value>,
-) -> Result<(Language, StyleOptions), String> {
+) -> Result<(Language, StyleOptions, Vec<String>), String> {
     let get = |key: &str| json.get(key).filter(|v| !v.is_null());
     let language = match get("inlineStyleLanguage") {
         None => Language::Css,
@@ -225,12 +228,44 @@ fn style_options(
             .ok_or("ngx.json: inlineStyleLanguage must be css, scss, sass or less")?,
     };
     // The official compiler validates the nested options and can fail here.
-    if get("stylePreprocessorOptions").is_some() {
-        return Err(
-            "ngx.json: the value of \"stylePreprocessorOptions\" is not supported yet".to_string(),
-        );
-    }
-    Ok((language, StyleOptions::read(json)?))
+    let include_paths = match get("stylePreprocessorOptions") {
+        None => Vec::new(),
+        Some(serde_json::Value::Object(pre)) => {
+            match pre.get("sass").filter(|v| !v.is_null()) {
+                None => {}
+                Some(serde_json::Value::Object(_)) => {
+                    return Err("ngx.json: the value of \"stylePreprocessorOptions.sass\" is not supported yet"
+                        .to_string());
+                }
+                Some(_) => {
+                    return Err(
+                        "ngx.json: \"stylePreprocessorOptions.sass\" must be an object."
+                            .to_string(),
+                    );
+                }
+            }
+            match pre.get("includePaths") {
+                None | Some(serde_json::Value::Null) => Vec::new(),
+                Some(serde_json::Value::Array(items))
+                    if items.iter().all(serde_json::Value::is_string) =>
+                {
+                    items
+                        .iter()
+                        .filter_map(|i| i.as_str().map(str::to_string))
+                        .collect()
+                }
+                Some(_) => {
+                    return Err(
+                        "ngx.json: \"stylePreprocessorOptions.includePaths\" must be a list of strings.".to_string()
+                    );
+                }
+            }
+        }
+        Some(_) => {
+            return Err("ngx.json: \"stylePreprocessorOptions\" must be an object.".to_string());
+        }
+    };
+    Ok((language, StyleOptions::read(json)?, include_paths))
 }
 
 impl Compiler {
@@ -249,6 +284,7 @@ impl Compiler {
             metas: Mutex::default(),
             templates: TemplateCache::default(),
             inline_language: Language::Css,
+            include_paths: Vec::new(),
             sass: false,
             styles: StyleOptions {
                 sources_content: true,
@@ -287,7 +323,8 @@ impl Compiler {
     ) -> Result<Self, ProgramError> {
         let program = Program::new(PackageResolver::load(root)?);
         let mut c = Self::with(root, program, targets);
-        (c.inline_language, c.styles) = style_options(options).map_err(ProgramError)?;
+        (c.inline_language, c.styles, c.include_paths) =
+            style_options(options).map_err(ProgramError)?;
         c.resources.production = c.styles.minify;
         let json = serde_json::Value::Object(options.clone());
         c.checks = CheckOptions::read(&json).map_err(|e| ProgramError(format!("ngx.json: {e}")))?;

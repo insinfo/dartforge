@@ -155,7 +155,7 @@ fn one_generation_writes_everything_or_nothing() {
 #[test]
 fn warnings_go_to_stderr_and_the_output_is_written() {
     let (_dir, root) = app();
-    fs::write(root.join("lib/app.html"), "<i attr.x></i>").unwrap();
+    fs::write(root.join("lib").join("app.html"), "<i attr.x></i>").unwrap();
     let done = once(&root, &[]);
     assert!(done.status.success(), "{done:?}");
     let text = String::from_utf8(done.stderr).unwrap();
@@ -163,7 +163,7 @@ fn warnings_go_to_stderr_and_the_output_is_written() {
         text.contains("app.html:1:4: warning NG8104: Static attributes should be written"),
         "{text}"
     );
-    assert!(root.join("lib/app.ngx.dart").exists());
+    assert!(root.join("lib").join("app.ngx.dart").exists());
 
     let mut r = Resident::start(&root, &[]);
     let answer = r.ask(&json!({"t": "compile", "id": 1}));
@@ -285,7 +285,7 @@ fn a_request_without_files_looks_at_everything() {
 #[test]
 fn a_package_that_cannot_be_read_is_an_answer() {
     let (_dir, root) = app();
-    let config = root.join(".dart_tool/package_config.json");
+    let config = root.join(".dart_tool").join("package_config.json");
     let text = fs::read_to_string(&config).unwrap();
     fs::write(&config, "{").unwrap();
     let mut r = Resident::start(&root, &[]);
@@ -296,7 +296,7 @@ fn a_package_that_cannot_be_read_is_an_answer() {
     assert!(r.compile(json!({"t": "compile", "id": 2, "changed": []})).0);
 
     // The generator keeps its state, and the changes it could not take.
-    fs::write(root.join("lib/app.html"), "<b>{{ n }}</b>").unwrap();
+    fs::write(root.join("lib").join("app.html"), "<b>{{ n }}</b>").unwrap();
     fs::write(&config, "{").unwrap();
     let named = [".dart_tool/package_config.json", "lib/app.html"];
     assert!(
@@ -312,8 +312,8 @@ fn a_package_that_cannot_be_read_is_an_answer() {
 #[test]
 fn partial_mode_writes_the_others_and_names_the_refused() {
     let (_dir, root) = app();
-    fs::write(root.join("lib/sass.dart"), REFUSED).unwrap();
-    fs::write(root.join("lib/a.scss"), "").unwrap();
+    fs::write(root.join("lib").join("sass.dart"), REFUSED).unwrap();
+    fs::write(root.join("lib").join("a.scss"), "").unwrap();
     let mut r = Resident::start(&root, &["--partial"]);
     let refused = json!(["lib/sass.dart"]);
     assert_eq!(

@@ -92,7 +92,7 @@ fn the_first_build_equals_the_official_output() {
     assert_eq!(done.written, Vec::<PathBuf>::new());
     assert_eq!(done.deleted, Vec::<PathBuf>::new());
     assert_eq!(done.unchanged.len(), update.changes.len());
-    assert_eq!(update.refused.len(), 3, "{:?}", update.refused);
+    assert_eq!(update.refused.len(), 2, "{:?}", update.refused);
 }
 
 #[test]
@@ -179,7 +179,7 @@ fn files_come_and_go() {
     // A template that was missing, and a whole directory.
     fs::create_dir(lib.join("sub")).unwrap();
     fs::write(
-        lib.join("sub/new.dart"),
+        lib.join("sub").join("new.dart"),
         "import 'package:ngx_next/core.dart';\n\
          @Component(selector: 'x-new', templateUrl: 'new.html')\nclass New {}\n",
     )
@@ -187,8 +187,8 @@ fn files_come_and_go() {
     let new = g.update(&[lib.join("sub")]).unwrap();
     assert_eq!(names(&new.compiled), ["new.dart"]);
     assert_eq!(new.refused.len(), 1);
-    fs::write(lib.join("sub/new.html"), "a").unwrap();
-    let found = g.update(&[lib.join("sub/new.html")]).unwrap();
+    fs::write(lib.join("sub").join("new.html"), "a").unwrap();
+    let found = g.update(&[lib.join("sub").join("new.html")]).unwrap();
     assert!(found.refused.is_empty());
     assert_eq!(changed(&found), ["new.ngx.dart"]);
 
@@ -204,7 +204,7 @@ fn files_come_and_go() {
 #[test]
 fn every_update_has_the_warnings_of_now() {
     let (_dir, root) = chain();
-    let other = root.join("lib/other.dart");
+    let other = root.join("lib").join("other.dart");
     let (mut g, first) = open(&root);
     assert!(first.warnings.is_empty(), "{:?}", first.warnings);
     let warnings = |u: &Update| -> Vec<(usize, usize)> {
@@ -218,7 +218,7 @@ fn every_update_has_the_warnings_of_now() {
     assert!(update.warnings[0].source.ends_with("lib/other.dart"));
 
     // A library that did not change keeps its warnings.
-    edit(&root.join("lib/leaf.css"), "red", "blue");
+    edit(&root.join("lib").join("leaf.css"), "red", "blue");
     let update = g.update(&[PathBuf::from("lib/leaf.css")]).unwrap();
     assert_eq!(names(&update.compiled), ["leaf.dart"]);
     assert_eq!(warnings(&update), [(2, 47)]);
@@ -395,4 +395,47 @@ fn any_sequence_of_changes_ends_as_a_full_build() {
         }
         assert_eq!(state, applied, "{place}");
     }
+}
+
+/// A Less sheet depends on what it imports, and on the files it looked for
+/// and did not find.
+#[test]
+fn a_less_sheet_is_compiled_again_when_what_it_imports_changes() {
+    let (_dir, root) = chain();
+    let lib = root.join("lib");
+    fs::create_dir_all(lib.join("parts")).unwrap();
+    fs::write(lib.join("parts").join("colors.less"), "@c: red;\n").unwrap();
+    fs::write(
+        lib.join("leaf.less"),
+        "@import \"parts/colors\";\n@import (optional) \"later\";\nb { color: @c; }\n",
+    )
+    .unwrap();
+    edit(
+        &lib.join("leaf.dart"),
+        "styleUrl: 'leaf.css'",
+        "styleUrl: 'leaf.less'",
+    );
+    let (mut g, first) = open(&root);
+    assert!(first.refused.is_empty(), "{:?}", refusals(&first));
+    let text = |g: &Generator| {
+        outputs(g)
+            .into_iter()
+            .find(|(p, _)| p.ends_with("leaf.ngx.dart"))
+            .unwrap()
+            .1
+    };
+    assert!(text(&g).contains("color: red;"));
+
+    fs::write(lib.join("parts").join("colors.less"), "@c: blue;\n").unwrap();
+    let update = g.update(&[lib.join("parts").join("colors.less")]).unwrap();
+    assert_eq!(changed(&update), ["leaf.ngx.dart"]);
+    assert!(text(&g).contains("color: blue;"));
+
+    // The optional import that was missing appears.
+    fs::write(lib.join("later.less"), "i { margin: 0; }\n").unwrap();
+    let update = g.update(&[lib.join("later.less")]).unwrap();
+    assert_eq!(changed(&update), ["leaf.ngx.dart"]);
+    assert!(text(&g).contains("margin: 0;"));
+    let (fresh, _) = open(&root);
+    assert_eq!(outputs(&g), outputs(&fresh));
 }

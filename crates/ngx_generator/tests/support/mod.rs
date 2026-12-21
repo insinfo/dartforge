@@ -28,10 +28,16 @@ pub fn package() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical(dir.path()).unwrap();
     copy(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/probe"),
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("probe"),
         &root,
     );
     fs::create_dir_all(root.join(".dart_tool")).unwrap();
-    fs::write(root.join(".dart_tool/package_config.json"), PACKAGES).unwrap();
+    fs::write(
+        root.join(".dart_tool").join("package_config.json"),
+        PACKAGES,
+    )
+    .unwrap();
     (dir, root)
 }

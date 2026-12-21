@@ -5,6 +5,7 @@ pub(crate) mod defer_usage;
 mod expression;
 mod host;
 mod i18n;
+mod less;
 mod locations;
 pub(crate) mod lowering;
 mod members;

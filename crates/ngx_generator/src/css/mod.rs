@@ -39,4 +39,4 @@ pub(crate) use compat::{Engine, Targets, Version, feature};
 pub(crate) use decl_table::KNOWN;
 pub(crate) use lexer::Message;
 pub(crate) use printer::LegalComments;
-pub(crate) use source_map::{InputSourceMap, source_map_json};
+pub(crate) use source_map::{InputSourceMap, Mapping, source_map_json};

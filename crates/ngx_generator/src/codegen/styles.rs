@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::path::Path;
 
+use super::less;
 use super::sass::{self, Failure, Language};
 use super::shadow_css::{ShadowCss, namespace_css_variables};
 use super::style_resources::{Base, Import, Media, Resolver, is_within, parent, relative};
@@ -122,6 +123,8 @@ struct Sheets<'a, 's> {
     /// Why an imported style sheet cannot be compiled: the unsupported feature, or
     /// the error.
     failure: Option<(Option<String>, String)>,
+    /// What the name of an inline entry sheet has after that of its file.
+    inline_suffix: Option<String>,
 }
 
 impl Sheets<'_, '_> {
@@ -152,7 +155,11 @@ impl Sheets<'_, '_> {
         let file = self.entry.file;
         let mut name = self.name_of(file);
         match self.entry.order {
-            Some(order) => name += &format!("?class={}&order={order}", m.name()),
+            Some(order) => {
+                let suffix = format!("?class={}&order={order}", m.name());
+                name += &suffix;
+                self.inline_suffix = Some(suffix);
+            }
             None => {
                 self.by_path.insert(file.to_string(), 0);
             }
@@ -217,6 +224,16 @@ impl Sheets<'_, '_> {
                     contents.extend(map.sources_content.iter().cloned());
                     for url in &map.sources {
                         let (name, third_party) = match file_path(url) {
+                            // The file of an inline sheet stands for it.
+                            Some(path)
+                                if *index == 0
+                                    && self.inline_suffix.is_some()
+                                    && crate::paths::file_uri(Path::new(self.entry.file))
+                                        == *url =>
+                            {
+                                let suffix = self.inline_suffix.as_deref().unwrap_or_default();
+                                (format!("{}{suffix}", self.name_of(&path)), false)
+                            }
                             Some(path) => (self.name_of(&path), !self.package_of(&path).is_empty()),
                             None => (url.clone(), false),
                         };
@@ -328,8 +345,23 @@ impl css::Files for Sheets<'_, '_> {
             Import::File(path) => {
                 let source = read_resource(&path).unwrap_or_default();
                 let language = Language::of_path(&path);
+                let mut input_map = None;
                 let compiled = if language == Language::Css {
                     Ok(source)
+                } else if language == Language::Less {
+                    match less::compile(self.c, &source, &path, self.c.styles.maps()) {
+                        Ok(compiled) => {
+                            input_map = compiled.map;
+                            Ok(compiled.css)
+                        }
+                        Err(less::Failure::Unsupported(feature)) => {
+                            Err((Some(feature), String::new()))
+                        }
+                        Err(less::Failure::Error { message, .. }) => Err((None, message)),
+                    }
+                } else if !self.c.include_paths.is_empty() {
+                    let feature = "Sass with stylePreprocessorOptions.includePaths".to_string();
+                    Err((Some(feature), String::new()))
                 } else if self.c.styles.maps() {
                     let feature = "source maps of Sass style sheets".to_string();
                     Err((Some(feature), String::new()))
@@ -357,7 +389,9 @@ impl css::Files for Sheets<'_, '_> {
                 } else {
                     Origin::Compiled(path)
                 };
-                self.add(css, Some(name), package, base, origin)
+                let index = self.add(css, Some(name), package, base, origin);
+                self.files[index].input_map = input_map;
+                index
             }
         };
         self.by_path.insert(key, index);
@@ -386,8 +420,27 @@ impl Compilation<'_> {
     fn sheet(&mut self, sheet: Sheet) -> Result<String, Problem> {
         let c = self.c;
         let is_css = sheet.language == Language::Css;
+        let mut input_map = None;
         let css = if is_css {
             Cow::Borrowed(&sheet.source)
+        } else if sheet.language == Language::Less {
+            match less::compile(c, &sheet.source, sheet.file, c.styles.maps()) {
+                Ok(compiled) => {
+                    input_map = compiled.map;
+                    Cow::Owned(compiled.css)
+                }
+                Err(less::Failure::Unsupported(feature)) => return Err(self.unsupported(&feature)),
+                Err(less::Failure::Error {
+                    message,
+                    path,
+                    line,
+                    column,
+                }) => {
+                    return Err(self.less_error(&sheet, message, path, line, column));
+                }
+            }
+        } else if c.sass && !c.include_paths.is_empty() {
+            return Err(self.unsupported("Sass with stylePreprocessorOptions.includePaths"));
         } else if c.sass && c.styles.maps() {
             return Err(self.unsupported("source maps of Sass style sheets"));
         } else if c.sass {
@@ -427,8 +480,10 @@ impl Compilation<'_> {
             sources: Vec::new(),
             by_path: FxHashMap::default(),
             failure: None,
+            inline_suffix: None,
         };
         sheets.add_entry(&css, self.m);
+        sheets.files[0].input_map = input_map;
         let bundles = lowers
             || processes
             || has_imports
@@ -505,6 +560,39 @@ impl Compilation<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// The error of the Less compilation of `sheet`, where the official
+    /// compiler reports it: in the sheet, or in the file it names.
+    fn less_error(
+        &self,
+        sheet: &Sheet,
+        message: String,
+        path: Option<String>,
+        line: usize,
+        column: usize,
+    ) -> Problem {
+        let in_entry = match &path {
+            None => true,
+            Some(p) => p == sheet.file,
+        };
+        if !in_entry {
+            let path = path.unwrap_or_default();
+            let text = read_resource(&path).unwrap_or_default();
+            let at = less::offset_of(&text, line, column);
+            return Problem::at(&path, &text, at, message, false);
+        }
+        let at = less::offset_of(&sheet.source, line, column);
+        let unit = self.m.class.unit();
+        match sheet.place {
+            Place::File => Problem::at(sheet.file, &sheet.source, at, message, false),
+            Place::After(start) => Problem::error(
+                unit,
+                after(&unit.source, start, units(&sheet.source[..at])),
+                message,
+            ),
+            Place::Unknown => self.error(message),
+        }
     }
 
     /// Where a message about the CSS of `sheet` is in what the author wrote.

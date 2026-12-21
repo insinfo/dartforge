@@ -89,11 +89,6 @@ fn unsupported_features_are_refused_by_name() {
             "{name}: {problems:?}"
         );
     }
-    // Every one of the sheets is refused, and not only the first.
-    let problems = refusal(&root, "refused_less");
-    assert_eq!(problems.len(), 3, "{problems:?}");
-    let is_less = |p: &String| p.contains("Sass or Less style file");
-    assert!(problems.iter().all(is_less), "{problems:?}");
 }
 
 #[test]
@@ -188,7 +183,9 @@ fn printed(root: &Path, problems: &[Problem]) -> Vec<String> {
 #[test]
 fn warnings_are_those_of_the_official_compiler() {
     let (_dir, root) = package();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/warnings.json");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("warnings.json");
     let expected: BTreeMap<String, Vec<String>> =
         serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
     assert!(expected.values().map(Vec::len).sum::<usize>() > 90);
@@ -260,7 +257,10 @@ fn styles_of_the_configurations_are_those_of_the_official_compiler() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     for configuration in ["production", "development"] {
         let c = Compiler::open_with(&root, &[configuration.to_string()]).unwrap();
-        let configured = manifest.join("tests/configured").join(configuration);
+        let configured = manifest
+            .join("tests")
+            .join("configured")
+            .join(configuration);
         let (mut checked, mut differ) = (0, 0);
         for source in discover_sources(&root).unwrap() {
             let name = source.file_stem().unwrap().to_str().unwrap();
@@ -295,10 +295,12 @@ fn elements_get_their_location_when_the_project_asks_for_it() {
     let (_dir, root) = package();
     let options = r#"{"enableTemplateSourceLocations": true}"#;
     fs::write(root.join("ngx.json"), options).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/source_locations.ngx.dart");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("source_locations.ngx.dart");
     let expected = fs::read_to_string(file).unwrap();
     let c = Compiler::open(&root).unwrap();
-    match compile(&c, &root.join("lib/source_locations.dart")) {
+    match compile(&c, &root.join("lib").join("source_locations.dart")) {
         Outcome::Generated { text, .. } => assert_eq!(expected, text),
         other => panic!("{other:?}"),
     }
@@ -310,23 +312,25 @@ fn elements_get_their_location_when_the_project_asks_for_it() {
 fn the_files_of_the_styles_of_an_application_are_copied() {
     let (_dir, root) = package();
     fs::create_dir(root.join("web")).unwrap();
-    let probe = root.join("lib/files/dot.svg");
-    fs::copy(&probe, root.join("web/published.svg")).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/style_files_web.ngx.dart");
+    let probe = root.join("lib").join("files").join("dot.svg");
+    fs::copy(&probe, root.join("web").join("published.svg")).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("style_files_web.ngx.dart");
     let expected = fs::read_to_string(file).unwrap();
     let options = Options {
         cache: false,
         ..Options::default()
     };
     let (generator, update) = Generator::open(&root, options).unwrap();
-    let path = root.join("lib/style_files.ngx.dart");
+    let path = root.join("lib").join("style_files.ngx.dart");
     let text = generator.outputs().find(|(p, _)| *p == path).unwrap().1;
     assert_eq!(expected, text);
     update.write().unwrap();
-    let copy = root.join("web/media/dot-QXIDKSAI.svg");
+    let copy = root.join("web").join("media").join("dot-QXIDKSAI.svg");
     assert_eq!(fs::read(copy).unwrap(), fs::read(probe).unwrap());
     assert_eq!(
-        fs::read_to_string(root.join(".dart_tool/ngx/media.txt")).unwrap(),
+        fs::read_to_string(root.join(".dart_tool").join("ngx").join("media.txt")).unwrap(),
         "dot-QXIDKSAI.svg\nletters-2INZ4F7D.bin\n"
     );
 }
@@ -337,10 +341,10 @@ fn the_files_of_the_styles_of_an_application_are_copied() {
 #[test]
 fn the_line_endings_of_icu_messages_are_normalized_when_the_project_asks_for_it() {
     let (_dir, root) = package();
-    let template = root.join("lib/icu_lines.html");
+    let template = root.join("lib").join("icu_lines.html");
     let text = fs::read_to_string(&template).unwrap();
     assert!(!text.contains('\r'));
-    let library = root.join("lib/icu_lines.dart");
+    let library = root.join("lib").join("icu_lines.dart");
     let generated = || match compile(&Compiler::open(&root).unwrap(), &library) {
         Outcome::Generated { text, .. } => text,
         other => panic!("{other:?}"),
@@ -348,7 +352,9 @@ fn the_line_endings_of_icu_messages_are_normalized_when_the_project_asks_for_it(
     let normalized = fs::read_to_string(library.with_extension("ngx.dart")).unwrap();
     assert_eq!(normalized, generated());
     fs::write(&template, text.replace('\n', "\r\n")).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/icu_lines_crlf.ngx.dart");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("icu_lines_crlf.ngx.dart");
     assert_eq!(fs::read_to_string(file).unwrap(), generated());
     let option = |value: &str| format!(r#"{{"i18nNormalizeLineEndingsInICUs": {value}}}"#);
     fs::write(root.join("ngx.json"), option("true")).unwrap();
@@ -374,7 +380,7 @@ fn a_name_imported_from_two_libraries_is_refused() {
              import 'two.dart';\n\
              @Component(selector: 'a-cmp', template: '', {metadata})\nclass A {{}}\n"
         );
-        fs::write(root.join("lib/ambiguous.dart"), library).unwrap();
+        fs::write(root.join("lib").join("ambiguous.dart"), library).unwrap();
         let problems = refusal(&root, "ambiguous");
         assert!(
             problems
@@ -391,7 +397,9 @@ fn a_name_imported_from_two_libraries_is_refused() {
 #[test]
 fn errors_of_the_official_compiler_are_refused() {
     let (_dir, root) = package();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rejected.json");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("rejected.json");
     let cases: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
     for name in ["common", "compat_common"] {
