@@ -598,6 +598,16 @@ pub fn merge_program_rules(js: &str, program_start: usize) -> String {
 /// for one of them the SDK stays as it is.
 /// `DARTFORGE_JSPROD_BATCH_SDK_RESOURCES=0` keeps the SDK's in place.
 pub fn batch_program_resources(js: &str, program_start: usize) -> String {
+    batch_resources(js, program_start, true)
+}
+
+/// [`batch_program_resources`] over the body of one part (`parts.rs`): its
+/// statements become one call at its last, and no SDK statement is there.
+pub fn batch_part_resources(js: &str) -> String {
+    batch_resources(js, 0, false)
+}
+
+fn batch_resources(js: &str, program_start: usize, with_sdk: bool) -> String {
     const CALL: &str = "dart.addRtiResources(";
     // `applyMixin` and `registerExtension` copy the marks at load: a class
     // they receive keeps its statement where it is.
@@ -609,12 +619,13 @@ pub fn batch_program_resources(js: &str, program_start: usize) -> String {
             copied.extend(args.split(", ").map(str::trim));
         }
     }
-    let sdk_pinned =
-        if std::env::var("DARTFORGE_JSPROD_BATCH_SDK_RESOURCES").is_ok_and(|v| v == "0") {
-            None
-        } else {
-            sdk_copied_classes(js, program_start)
-        };
+    let sdk_pinned = if !with_sdk
+        || std::env::var("DARTFORGE_JSPROD_BATCH_SDK_RESOURCES").is_ok_and(|v| v == "0")
+    {
+        None
+    } else {
+        sdk_copied_classes(js, program_start)
+    };
     let mut found: Vec<(usize, usize, &str, Vec<&str>)> = Vec::new();
     let scan_from = if sdk_pinned.is_some() {
         0

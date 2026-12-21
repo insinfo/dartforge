@@ -1305,6 +1305,48 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
 }
 "##,
     ),
+    // The production file in parts (`emit_js_production::parts`): the
+    // emitter's `dart.loadLibrary(library, prefix, "")` receives, after the
+    // assembly, the parts of the import in the third argument (`"3,1"`), and
+    // the initial file defines `self.$__dfLoad`, which fetches and runs them.
+    // The prefix is loaded only once they have run; a failure completes the
+    // `Future` with a `DeferredLoadException`, as `dart2js`. Without parts
+    // (an empty third argument, or no loader) nothing changes.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r##"  if (!_ddcDeferredLoading) {
+    var result = JS('', '#.get(#)', deferredImports, libraryUri);
+    if (JS<bool>('!', '# === void 0', result)) {
+      JS('', '#.set(#, # = new Set())', deferredImports, libraryUri, result);
+    }
+    JS('', '#.add(#)', result, importPrefix);
+    return _ddcNewLoadLibraryTiming ? Future(() {}) : Future.value();
+  } else {"##,
+        r##"  if (!_ddcDeferredLoading) {
+    void markLoaded() {
+      var result = JS('', '#.get(#)', deferredImports, libraryUri);
+      if (JS<bool>('!', '# === void 0', result)) {
+        JS('', '#.set(#, # = new Set())', deferredImports, libraryUri, result);
+      }
+      JS('', '#.add(#)', result, importPrefix);
+    }
+
+    if (targetModule.isNotEmpty &&
+        JS<bool>('!', 'typeof self.\$__dfLoad == "function"')) {
+      var completer = Completer<void>();
+      JS('', 'self.\$__dfLoad(#, #, #)', targetModule, () {
+        markLoaded();
+        completer.complete();
+      }, (String message) {
+        completer.completeError(DeferredLoadException(message));
+      });
+      return completer.future;
+    }
+    markLoaded();
+    return _ddcNewLoadLibraryTiming ? Future(() {}) : Future.value();
+  } else {"##,
+    ),
 ];
 
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files

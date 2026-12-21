@@ -25,6 +25,7 @@ pub mod mangle;
 pub mod minify;
 pub mod named_args;
 pub mod own_sdk;
+pub mod parts;
 pub mod private_names;
 pub mod properties;
 pub mod reach;
@@ -41,8 +42,12 @@ use std::time::{Duration, Instant};
 /// What the production compilation produced, with the numbers the report
 /// cares about (and that `crates/differential` prints).
 pub struct Production {
-    /// The single file.
+    /// The single file; with parts, the initial file
+    /// ([`parts::FILE_NAME_PLACEHOLDER`] still in it: [`Production::name_parts`]).
     pub js: String,
+    /// The part files of the deferred imports (`parts.rs`): unit and text of
+    /// `<file>_N.part.js`. Empty without deferred imports.
+    pub parts: Vec<(u32, String)>,
     /// Development-profile modules that went in.
     pub modules: usize,
     /// `import` cycles found (should be empty; see `bundle::order`).
@@ -239,6 +244,16 @@ impl Default for Options {
     }
 }
 
+impl Production {
+    /// Puts `file` (the name of the main file, `main.dart.js`) in the initial
+    /// file's loader: the parts are `<file>_N.part.js` next to it.
+    pub fn name_parts(&mut self, file: &str) {
+        if !self.parts.is_empty() {
+            self.js = self.js.replace(parts::FILE_NAME_PLACEHOLDER, file);
+        }
+    }
+}
+
 /// Compiles `input` in the production profile with the SDK compiled through
 /// our own pipeline (`docs/JS-PRODUCAO-SDK-PROPRIO.md`): not a single byte of
 /// `dart_sdk.js`.
@@ -412,6 +427,7 @@ pub fn emit_with_world(
             runtime_equals: None,
             named_source_keys: None,
             rti_live: true,
+            unit_markers: false,
         };
         let ad = filter::Adapter {
             round: &shared,
@@ -592,6 +608,7 @@ pub fn assemble_with_index(
     let js = if op.minify { minify::compact(&js) } else { js };
     Production {
         js,
+        parts: Vec::new(),
         modules: modules.len(),
         cycles,
         sdk_before,

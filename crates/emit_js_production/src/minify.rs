@@ -1145,6 +1145,10 @@ pub fn minify_with_properties(
             crate::unwrap::group_metadata(&source)
         })?;
     }
+    // A declaration only one part cites goes into it (`parts::localize`).
+    if source.contains(crate::parts::REGISTER) {
+        source = phase("compaction: parts", || crate::parts::localize(&source))?;
+    }
     give_back_when_low();
     let allocator = Allocator::default();
     let parsed = phase("compaction: parse", || {

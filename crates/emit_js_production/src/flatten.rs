@@ -49,6 +49,8 @@ struct Namespace {
     accesses: Vec<(String, u32, u32)>,
     /// Members with a write `N.x = …`.
     written: HashSet<String>,
+    /// Where each write is (for the parts, `parts.rs`).
+    writes: Vec<(String, u32)>,
     /// Members that cannot become variables.
     pinned: HashSet<String>,
     /// The object is observed as a whole: nothing of it becomes a variable.
@@ -263,6 +265,7 @@ impl<'a> Visit<'a> for Analysis<'_> {
                     _ => false,
                 };
             let ns = self.ns.get_mut(&n).expect("namespace");
+            ns.writes.push((x.clone(), it.span.start));
             ns.written.insert(x.clone());
             if uses_this {
                 ns.pinned.insert(x);
@@ -382,6 +385,30 @@ pub fn apply(source: &str) -> Result<(String, usize), String> {
     }
     a.visit_program(&parsed.program);
     let _ = a.source;
+    // A member a part assigns and anything else cites stays a property of
+    // its namespace: as a variable of the initial scope it would cross into
+    // the part as an accessor (`parts::split`), which costs more than `N.x`.
+    let parts = crate::parts::part_spans(&parsed.program);
+    if !parts.is_empty() {
+        for ns in a.ns.values_mut() {
+            let mut regions: HashMap<&str, HashSet<Option<usize>>> = HashMap::default();
+            for (x, i, _) in &ns.accesses {
+                regions
+                    .entry(x.as_str())
+                    .or_default()
+                    .insert(crate::parts::region(&parts, *i));
+            }
+            let mut pin = Vec::new();
+            for (x, at) in &ns.writes {
+                if crate::parts::region(&parts, *at).is_some()
+                    && regions.get(x.as_str()).is_some_and(|r| r.len() > 1)
+                {
+                    pin.push(x.clone());
+                }
+            }
+            ns.pinned.extend(pin);
+        }
+    }
     // Replacement by span, and the declarations at the start of the body.
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     let mut declared: Vec<String> = Vec::new();
@@ -511,6 +538,16 @@ mod tests {
         assert!(!s.contains("L$$y"), "{s}");
         assert!(s.contains("L$$ok = () => 1"), "{s}");
         assert!(s.contains("dart$$defineLazy(L, {"), "{s}");
+    }
+
+    #[test]
+    fn member_a_part_assigns_and_the_initial_file_reads_stays() {
+        let s = run(
+            "var L = Object.create(null);\nL.a = 1;\n$__dfp(1, function () {\nL.p = function() {};\nL.q = function() {};\nL.q(L.a);\n});\nL.p();",
+        );
+        assert!(!s.contains("L$$p"), "{s}");
+        assert!(s.contains("L$$q = function"), "{s}");
+        assert!(s.contains("L$$a"), "{s}");
     }
 
     #[test]

@@ -35,6 +35,7 @@ use dartforge_frontend::ast::{
     self, AssignOp, CollectionElement, ExprId, ExprKind, ForInTarget, ForInit, FunctionBody,
     Initializer, PatternId, PatternKind, StmtId, StmtKind, StringPart, TypeKind, UnaryOp,
 };
+use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 /// Where the body being traversed is.
@@ -2131,6 +2132,92 @@ fn static_member(
     }
 }
 
+/// The prefix of an `import … deferred` of the context's library that `x` is.
+fn deferred_prefix(m: &Engine<'_>, ctx: &Context, x: ExprId) -> Option<SymbolId> {
+    let p = m.e.program;
+    let ExprKind::Identifier(n) = &p.unit(ctx.unit).ast.expr(x).kind else {
+        return None;
+    };
+    (matches!(static_target(m, ctx, x), Some(StaticTarget::Prefix(_)))
+        && (p.library(ctx.library).imports.iter()).any(|i| i.deferred && i.prefix == Some(n.sym)))
+    .then_some(n.sym)
+}
+
+/// While [`Engine::edges`] is recorded: notes the element of a deferred access
+/// (`p.x`, `p.f(…)`, `new p.C(…)`), which is then traversed as usual.
+fn deferred_seen(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
+    let p = m.e.program;
+    let ast = &p.unit(ctx.unit).ast;
+    let (prefix, name) = match &ast.expr(id).kind {
+        ExprKind::Property { target, name, .. } => match deferred_prefix(m, ctx, *target) {
+            Some(prefix) if m.e.interner.resolve(name.sym) != "loadLibrary" => (prefix, name.sym),
+            _ => return,
+        },
+        ExprKind::InstanceCreation { ty, .. } => match &ast.ty(*ty).kind {
+            TypeKind::Named { name, .. }
+                if name.len() == 2
+                    && (p.library(ctx.library).imports.iter())
+                        .any(|i| i.deferred && i.prefix == Some(name[0].sym)) =>
+            {
+                (name[0].sym, name[1].sym)
+            }
+            _ => return,
+        },
+        _ => return,
+    };
+    if let Some(b) = p.lookup_prefixed(ctx.library, prefix, name) {
+        for el in [b.getter, b.setter].into_iter().flatten() {
+            m.deferred_seen.push((ctx.library, prefix, el));
+        }
+    }
+}
+
+/// With [`Engine::split_deferred`]: a read, call or creation through a deferred
+/// prefix (`p.x`, `p.f(…)`, `new p.C(…)`) is recorded with its element, its
+/// arguments are walked (they run in the importing code) and its target is
+/// not. `p.loadLibrary()` is no access.
+fn deferred_entry(m: &mut Engine<'_>, ctx: &Context, id: ExprId) -> bool {
+    let p = m.e.program;
+    let ast = &p.unit(ctx.unit).ast;
+    let access = |m: &Engine<'_>, x: ExprId| -> Option<(SymbolId, SymbolId)> {
+        let ExprKind::Property { target, name, .. } = &ast.expr(x).kind else {
+            return None;
+        };
+        let prefix = deferred_prefix(m, ctx, *target)?;
+        (m.e.interner.resolve(name.sym) != "loadLibrary").then_some((prefix, name.sym))
+    };
+    let (prefix, name, arguments) = match &ast.expr(id).kind {
+        ExprKind::Property { .. } => match access(m, id) {
+            Some((prefix, name)) => (prefix, name, None),
+            None => return false,
+        },
+        ExprKind::Call { target, arguments } => match access(m, unwrapped_callee(ast, *target)) {
+            Some((prefix, name)) => (prefix, name, Some(arguments)),
+            None => return false,
+        },
+        ExprKind::InstanceCreation { ty, arguments, .. } => match &ast.ty(*ty).kind {
+            TypeKind::Named { name, .. }
+                if name.len() == 2
+                    && (p.library(ctx.library).imports.iter())
+                        .any(|i| i.deferred && i.prefix == Some(name[0].sym)) =>
+            {
+                (name[0].sym, name[1].sym, Some(arguments))
+            }
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if let Some(b) = p.lookup_prefixed(ctx.library, prefix, name) {
+        for el in [b.getter, b.setter].into_iter().flatten() {
+            m.deferred_entries.push((ctx.library, prefix, el));
+        }
+    }
+    if let Some(arguments) = arguments {
+        walk_arguments(m, ctx, arguments);
+    }
+    true
+}
+
 /// `assert`s disabled in the production profile.
 fn no_asserts(m: &Engine<'_>) -> bool {
     m.constants.as_ref().is_some_and(|c| c.without_asserts())
@@ -2176,6 +2263,12 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
 
     if !m.preserve_constant_conditions && constant_condition(m, ctx, id).is_some() {
         return;
+    }
+    if m.split_deferred && deferred_entry(m, ctx, id) {
+        return;
+    }
+    if m.edges.is_some() {
+        deferred_seen(m, ctx, id);
     }
     if let Some(receiver) = parity_getter(m, ctx, id) {
         expr(m, ctx, receiver);

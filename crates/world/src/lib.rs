@@ -36,6 +36,8 @@
 mod constants;
 mod impact;
 mod params;
+mod units;
+pub use units::Units;
 
 pub use constants::{Constants, ParamKey};
 
@@ -248,6 +250,16 @@ pub enum ClassLevel {
     Instantiated,
 }
 
+/// A node of [`Engine::edges`]: the kind in the two high bits.
+pub(crate) fn node(c: Cause) -> u32 {
+    match c {
+        Cause::Root => 0,
+        Cause::Function(f) => (1 << 30) | f.0,
+        Cause::Variable(v) => (2 << 30) | v.0,
+        Cause::Class(c) => (3 << 30) | c.0,
+    }
+}
+
 /// Who pulled an element into the world (the first one that did).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
@@ -273,6 +285,8 @@ pub struct Statistics {
 
 /// The result: what is live.
 pub struct World {
+    /// [`Engine::deferred_entries`], in the order they were met.
+    deferred_entries: Vec<(LibraryId, SymbolId, Element)>,
     preserve_constant_conditions: bool,
     constant_asserts_disabled: bool,
     elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
@@ -362,6 +376,11 @@ impl World {
     /// conditions the world did.
     pub fn null_params(&self) -> &[ParamKey] {
         &self.null_params
+    }
+    /// The deferred accesses a [`Computation::split_deferred`] world did not
+    /// traverse: the importing library, the prefix and the element.
+    pub fn deferred_entries(&self) -> &[(LibraryId, SymbolId, Element)] {
+        &self.deferred_entries
     }
     pub fn class_level(&self, c: ClassId) -> ClassLevel {
         self.classes
@@ -975,8 +994,13 @@ impl<'a> Computation<'a> {
             elided_const_initializers: std::mem::take(&mut m.elided_const_initializers),
             ..Default::default()
         };
+        let record_edges = m.edges.is_some();
         let engine = Engine::with_hierarchy(m.e, weak, Arc::clone(&m.hier));
         *self = Self::configured(engine, op);
+        // The graph of the units starts over with the world.
+        if record_edges {
+            self.record_edges();
+        }
     }
 
     fn configured(mut m: Engine<'a>, op: Options) -> Computation<'a> {
@@ -1017,6 +1041,38 @@ impl<'a> Computation<'a> {
     /// Adds roots and runs until the fixed point.
     pub fn seed(&mut self, r: &Roots) {
         seed(&mut self.engine, r);
+    }
+    /// From now on, an access through the prefix of an `import … deferred` is
+    /// recorded ([`World::deferred_entries`]) instead of traversed, so the world
+    /// is the one of the initial file (`docs/JS-PRODUCAO-TAMANHO.md` §24).
+    pub fn split_deferred(&mut self) {
+        self.engine.split_deferred = true;
+    }
+
+    /// From now on, every use is recorded as an edge of the graph
+    /// [`Computation::units`] reads. Only worth it for a program with a deferred
+    /// import: it costs memory.
+    pub fn record_edges(&mut self) {
+        self.engine.edges.get_or_insert_with(Vec::new);
+    }
+
+    /// The unit of every element of the file in parts
+    /// (`docs/JS-PRODUCAO-TAMANHO.md` §24): `initial` is the world of the
+    /// initial file ([`Computation::split_deferred`] with the same roots); an
+    /// element it does not have goes to the deferred imports whose entries reach
+    /// it in the recorded graph without passing through the initial file, and to
+    /// the initial file when none does. A deferred access inside the code of a
+    /// part may put an element in a larger shared unit than needed, never in one
+    /// that loads later. Instance members go with their class.
+    pub fn units(&self, initial: &World) -> Units {
+        units::compute(&self.engine, initial)
+    }
+
+    /// Lets the graph of [`Computation::units`] go, with its memory, once the units
+    /// are known. The engine keeps working without it.
+    pub fn drop_edges(&mut self) {
+        self.engine.edges = None;
+        self.engine.deferred_seen = Vec::new();
     }
     /// The current world (a copy; the engine stays resumable).
     pub fn world(&self) -> World {
@@ -1251,6 +1307,21 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
 const NO_OWNER: ClassId = ClassId(u32::MAX);
 
 pub(crate) struct Engine<'a> {
+    /// A read, call or creation through the prefix of an `import … deferred`
+    /// is recorded in [`Engine::deferred_entries`] instead of traversed: the
+    /// world is then the one of the initial file ([`Computation::split_deferred`]).
+    pub(crate) split_deferred: bool,
+    /// The importing library, the prefix and the element of each deferred access
+    /// [`Engine::split_deferred`] did not traverse.
+    pub(crate) deferred_entries: Vec<(LibraryId, SymbolId, Element)>,
+    /// Every use, `(item being processed, element used)`, also of what was
+    /// already live: the graph the units of the file in parts come from
+    /// ([`Computation::units`]). Recorded only with
+    /// [`Computation::record_edges`], when the program has a deferred import.
+    pub(crate) edges: Option<Vec<(u32, u32)>>,
+    /// The deferred accesses met while [`Engine::edges`] is recorded (traversed,
+    /// unlike [`Engine::deferred_entries`]).
+    pub(crate) deferred_seen: Vec<(LibraryId, SymbolId, Element)>,
     weak_constructor_targets: HashSet<FunctionElementId>,
     pub(crate) elided_const_initializers: HashSet<(UnitId, dartforge_frontend::ast::ExprId)>,
     pub(crate) weak_calls: HashMap<(UnitId, dartforge_frontend::ast::ExprId), FunctionElementId>,
@@ -1554,6 +1625,10 @@ impl<'a> Engine<'a> {
             })
             .collect();
         Engine {
+            split_deferred: false,
+            deferred_entries: Vec::new(),
+            edges: None,
+            deferred_seen: Vec::new(),
             preserve_constant_conditions: false,
             weak_constructor_targets,
             weak_calls: weak.calls,
@@ -1697,7 +1772,41 @@ impl<'a> Engine<'a> {
 
     // ------------------------------------------------------------ marking
 
+    /// Records the use of `to` by the item being processed ([`Engine::edges`]).
+    #[inline]
+    pub(crate) fn edge(&mut self, to: u32) {
+        if self.edges.is_none() {
+            return;
+        }
+        // Only uses between elements of the program: the SDK and the roots
+        // always stay in the initial file (`units.rs`), so their edges never
+        // lead anywhere, and they are most of the graph.
+        let from = node(self.cause);
+        if !self.program_node(from) || !self.program_node(to) {
+            return;
+        }
+        if let Some(edges) = &mut self.edges
+            && edges.last() != Some(&(from, to))
+        {
+            edges.push((from, to));
+        }
+    }
+
+    /// Whether a node of [`Engine::edges`] is an element outside the SDK.
+    fn program_node(&self, n: u32) -> bool {
+        let p = self.e.program;
+        let id = n & ((1 << 30) - 1);
+        let library = match n >> 30 {
+            1 => p.function(FunctionElementId(id)).library,
+            2 => p.variable(VariableId(id)).library,
+            3 => p.class(ClassId(id)).library,
+            _ => return false,
+        };
+        !p.library(library).is_sdk
+    }
+
     fn mark_fn_live(&mut self, f: FunctionElementId) {
+        self.edge(node(Cause::Function(f)));
         self.touch(f);
         let i = f.0 as usize;
         if i >= self.fn_live.len() || self.fn_live[i] {
@@ -1857,6 +1966,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn use_variable_with_receiver(&mut self, v: VariableId, receiver: Option<ClassId>) {
+        self.edge(node(Cause::Variable(v)));
         let i = v.0 as usize;
         if i >= self.var_live.len() || self.var_live[i] {
             return;
@@ -2379,6 +2489,7 @@ impl<'a> Engine<'a> {
     }
 
     pub(crate) fn mark_type(&mut self, c: ClassId) {
+        self.edge(node(Cause::Class(c)));
         let i = c.0 as usize;
         if i >= self.classes.len() || !self.is_user_class(c) || self.classes[i] >= ClassLevel::Type
         {
@@ -2579,6 +2690,7 @@ impl<'a> Engine<'a> {
     }
 
     fn raise_to_instantiated(&mut self, k: ClassId) {
+        self.edge(node(Cause::Class(k)));
         let i = k.0 as usize;
         if self.classes[i] == ClassLevel::Instantiated {
             return;
@@ -2878,6 +2990,7 @@ impl<'a> Engine<'a> {
             sel_cone.insert(n.clone(), v);
         }
         World {
+            deferred_entries: self.deferred_entries.clone(),
             preserve_constant_conditions: self.preserve_constant_conditions,
             constant_asserts_disabled: self
                 .constants
@@ -2982,6 +3095,7 @@ impl<'a> Engine<'a> {
             sel_cone.insert(n, v);
         }
         World {
+            deferred_entries: self.deferred_entries.clone(),
             preserve_constant_conditions: self.preserve_constant_conditions,
             constant_asserts_disabled: self
                 .constants

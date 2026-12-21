@@ -762,8 +762,13 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
     // Each class is emitted in isolation and kept: the module state is pure
     // accumulation and the generated names do not depend on the order, so
     // reusing the text of an untouched class yields the same module.
+    // The SDK always stays in the initial file.
+    let markers = unit_markers(ctx) && !info.is_sdk;
     for c in ordered {
         m.note_class(c);
+        if markers {
+            body.push_raw(&format!("//@dartforge:c{}\n", c.0));
+        }
         reused += usize::from(push_fragment(
             ctx,
             &m,
@@ -775,6 +780,9 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
     let t_cls = t1.elapsed();
     let t2 = std::time::Instant::now();
     for &glib in group {
+        if markers {
+            body.push_raw("//@dartforge:r\n");
+        }
         reused += usize::from(push_fragment(
             ctx,
             &m,
@@ -782,6 +790,9 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
             cache,
             &mut body,
         ));
+    }
+    if markers {
+        body.push_raw("//@dartforge:r\n");
     }
     let t_rest = t2.elapsed();
 
@@ -903,6 +914,12 @@ pub(crate) fn emit_const_caches(
 }
 
 /// Top-level functions and variables and extension statics of a library.
+/// The filter asks for the markers of the units of the file in parts
+/// ([`crate::filter::Liveness::unit_markers`]).
+fn unit_markers(ctx: &Ctx) -> bool {
+    ctx.filter.is_some_and(|f| f.unit_markers())
+}
+
 pub(crate) fn emit_library_rest(ctx: &Ctx, m: &ModState, lib: LibraryId, body: &mut Writer) {
     emit_library_rest_parts(ctx, m, lib, body, true, true);
 }
@@ -946,7 +963,24 @@ pub(crate) fn emit_library_rest_parts(
     }
     // Top-level and extension functions; top-level accessors grouped by name.
     let mut accessors: Vec<(String, String)> = Vec::new();
-    if with_functions {
+    // The SDK always stays in the initial file.
+    let markers = unit_markers(ctx) && !ctx.libs[lib.0 as usize].is_sdk;
+    if with_functions && markers {
+        // One statement per element, after its marker: the accessors of two
+        // units are not grouped.
+        for fid in functions {
+            body.push_raw(&format!("//@dartforge:f{}\n", fid.0));
+            let mut own: Vec<(String, String)> = Vec::new();
+            emit_top_function(ctx, m, fid, body, &mut own);
+            if !own.is_empty() {
+                crate::emit_line!(body, "dart.copyProperties({lvar}, {{");
+                let texts: Vec<String> = own.iter().map(|(_, t)| indent(t)).collect();
+                body.push_raw(&texts.join(",\n"));
+                body.push_raw("\n});\n");
+            }
+        }
+        body.push_raw("//@dartforge:r\n");
+    } else if with_functions {
         for fid in functions {
             emit_top_function(ctx, m, fid, body, &mut accessors);
         }
@@ -961,7 +995,15 @@ pub(crate) fn emit_library_rest_parts(
         return;
     }
     // Top-level variables.
-    emit_top_variables(ctx, m, lib, &variables, body);
+    if markers {
+        for &vid in &variables {
+            body.push_raw(&format!("//@dartforge:v{}\n", vid.0));
+            emit_top_variables(ctx, m, lib, &[vid], body);
+        }
+        body.push_raw("//@dartforge:r\n");
+    } else {
+        emit_top_variables(ctx, m, lib, &variables, body);
+    }
     // Extension statics: `L['Ext|name']`.
     if !ext_variables.is_empty() {
         let mut lazy: Vec<String> = Vec::new();
@@ -1012,6 +1054,14 @@ pub(crate) fn emit_library_rest_parts(
                     ",\nset [{}](value) {{}}",
                     js::string_literal(&key)
                 ));
+            }
+            if markers {
+                body.push_raw(&format!("//@dartforge:v{}\n", vid.0));
+                crate::emit_line!(body, "dart.defineLazy({lvar}, {{");
+                body.push_raw(&indent(&entry));
+                body.push_raw("\n});\n");
+                body.push_raw("//@dartforge:r\n");
+                continue;
             }
             lazy.push(entry);
         }

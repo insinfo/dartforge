@@ -175,6 +175,157 @@ struct SignatureNames {
     symbols: HashSet<String>,
 }
 
+/// Groups the statements of each module by unit of the file in parts, from the
+/// emitter's markers ([`dartforge_emit_js::filter::Liveness::unit_markers`]): first
+/// what the initial file has, in its order, then each part after a
+/// `//@dartforge:unit N` line, in the same scope (the module's constants and
+/// aliases are shared). The element markers go away.
+///
+/// With parts (`parts.rs`), each `dart.loadLibrary(library, prefix, "")` then
+/// receives, in its third argument, the parts of its import that have code:
+/// a part runs after the parts with more imports, which are the ones its code
+/// may cite (what a unit's code reaches, every import that reaches the unit
+/// also reaches).
+fn group_by_unit(modules: &mut [(String, String)], units: &dartforge_world::Units) {
+    let mut with_code: HashSet<u32> = HashSet::default();
+    for (_, text) in modules.iter_mut() {
+        if !text.contains("//@dartforge:") {
+            continue;
+        }
+        let mut chunks: std::collections::BTreeMap<u32, String> = Default::default();
+        let mut current = 0u32;
+        for line in text.split_inclusive('\n') {
+            if let Some(marker) = line.trim_end().strip_prefix("//@dartforge:") {
+                let id = |s: &str| s[1..].parse::<u32>().unwrap_or(u32::MAX);
+                current = match marker.as_bytes().first() {
+                    Some(b'c') => units.class(ClassId(id(marker))),
+                    Some(b'f') => units.function(FunctionElementId(id(marker))),
+                    Some(b'v') => units.variable(VariableId(id(marker))),
+                    _ => 0,
+                };
+                continue;
+            }
+            chunks.entry(current).or_default().push_str(line);
+        }
+        let mut out = chunks.remove(&0).unwrap_or_default();
+        for (u, chunk) in chunks {
+            if chunk.trim().is_empty() {
+                continue;
+            }
+            with_code.insert(u);
+            out.push_str(&format!("//@dartforge:unit {u}\n"));
+            out.push_str(&chunk);
+        }
+        *text = out;
+    }
+    if with_code.is_empty() || !crate::parts::enabled() {
+        return;
+    }
+    let mut calls: Vec<(String, String)> = Vec::new();
+    for (k, key) in units.imports.iter().enumerate() {
+        let Some((library, prefix)) = key.rsplit_once("::") else {
+            continue;
+        };
+        let mut list: Vec<u32> = (1..=units.sets.len() as u32)
+            .filter(|u| with_code.contains(u) && units.sets[*u as usize - 1].contains(&(k as u32)))
+            .collect();
+        if list.is_empty() {
+            continue;
+        }
+        list.sort_by_key(|u| (std::cmp::Reverse(units.sets[*u as usize - 1].len()), *u));
+        let lit = dartforge_emit_js::js::string_literal;
+        let call = format!("dart.loadLibrary({}, {}, ", lit(library), lit(prefix));
+        let parts = list
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        calls.push((format!("{call}\"\")"), format!("{call}{})", lit(&parts))));
+    }
+    for (_, text) in modules.iter_mut() {
+        if !text.contains("dart.loadLibrary(") {
+            continue;
+        }
+        for (from, to) in &calls {
+            if text.contains(from.as_str()) {
+                *text = text.replace(from.as_str(), to);
+            }
+        }
+    }
+}
+
+/// Writes, for each element live in `world`, the unit the file in parts would
+/// give it: `main` when the world of the initial file reaches it (the deferred
+/// accesses not traversed, `Computation::split_deferred`), otherwise the
+/// deferred imports (`library::prefix`) whose entries reach it. One line per
+/// element: kind, library, class, name, unit.
+fn write_units(
+    a: &dartforge_emit_js::Analysis<'_>,
+    input: dartforge_world::WorldInput<'_>,
+    opm: dartforge_world::Options,
+    roots: &dartforge_world::Roots,
+    world: &World,
+    computation: &dartforge_world::Computation<'_>,
+    file: &str,
+) -> Result<(), String> {
+    let p = a.program;
+    let mut initial = dartforge_world::Computation::new(input, opm);
+    initial.split_deferred();
+    initial.seed(roots);
+    let initial = initial.world();
+    let t = Instant::now();
+    let units = computation.units(&initial);
+    crate::timing::add("units of the parts", t.elapsed());
+    let label = |u: u32| -> String {
+        if u == 0 {
+            return "main".into();
+        }
+        (units.sets[u as usize - 1].iter())
+            .map(|&k| units.imports[k as usize].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let unit = |u: u32| label(u);
+    let name = |s| a.interner.resolve(s);
+    let mut out = String::new();
+    for (i, f) in p.functions.iter().enumerate() {
+        let id = FunctionElementId(i as u32);
+        if world.is_live_function(id) {
+            let class = f.class.map_or("", |c| name(p.class(c).name));
+            let u = unit(units.function(id));
+            out.push_str(&format!(
+                "function\t{}\t{class}\t{}\t{u}\n",
+                p.library(f.library).uri,
+                name(f.name)
+            ));
+        }
+    }
+    for (i, v) in p.variables.iter().enumerate() {
+        let id = VariableId(i as u32);
+        if world.is_live_variable(id) {
+            let class = v.class.map_or("", |c| name(p.class(c).name));
+            let u = unit(units.variable(id));
+            out.push_str(&format!(
+                "variable\t{}\t{class}\t{}\t{u}\n",
+                p.library(v.library).uri,
+                name(v.name)
+            ));
+        }
+    }
+    for (i, c) in p.classes.iter().enumerate() {
+        let id = ClassId(i as u32);
+        if world.class_level(id) != dartforge_world::ClassLevel::Dead {
+            let u = unit(units.class(id));
+            out.push_str(&format!(
+                "class\t{}\t\t{}\t{u}\n",
+                p.library(c.library).uri,
+                name(c.name)
+            ));
+        }
+    }
+    std::fs::write(file, out).map_err(|e| format!("{file}: {e}"))
+}
+
 /// The [`dynamic_names`] of an emission.
 fn names_of(e: &EmittedWithSdk, jobs: usize) -> SignatureNames {
     let texts: Vec<&str> = (e.emitted.modules.iter().map(|(_, t)| t.as_str()))
@@ -559,6 +710,13 @@ fn fixed_point(
     let trace = std::env::var("DARTFORGE_JSPROD_TRACE").is_ok();
     // The engine stays alive between rounds: each one only adds roots.
     let mut computation = dartforge_world::Computation::new(input, opm);
+    // The graph of uses the units of the file in parts come from
+    // (`docs/JS-PRODUCAO-TAMANHO.md` §24), only when there is a deferred import.
+    let record_edges =
+        (a.program.libraries.iter()).any(|l| !l.is_sdk && l.imports.iter().any(|i| i.deferred));
+    if record_edges {
+        computation.record_edges();
+    }
     // `DARTFORGE_JSPROD_PARTIAL_ROUNDS=0` emits every module in every round.
     let partial = std::env::var("DARTFORGE_JSPROD_PARTIAL_ROUNDS").map_or(true, |v| v != "0");
     let mut kept: Option<Modules> = None;
@@ -627,6 +785,7 @@ fn fixed_point(
             runtime_equals,
             named_source_keys: named_source_keys.as_ref(),
             rti_live: filter::rti_live(&world, a.program, a.interner),
+            unit_markers: record_edges,
         };
         let ad = filter::Adapter {
             round: &shared,
@@ -812,6 +971,24 @@ fn fixed_point(
             report.named_args = named_args.clone();
             if let Ok(target) = std::env::var("DARTFORGE_JSPROD_WHY") {
                 diagnose(a, &world, &target);
+            }
+            // `DARTFORGE_JSPROD_UNITS=file`: the unit of every live element, as
+            // the file in parts would have it (`docs/JS-PRODUCAO-TAMANHO.md`
+            // §24); the output does not change.
+            if let Ok(file) = std::env::var("DARTFORGE_JSPROD_UNITS") {
+                write_units(a, input, opm, &roots, &world, &computation, &file)?;
+            }
+            if record_edges {
+                let t = Instant::now();
+                let mut initial = dartforge_world::Computation::new(input, opm);
+                initial.split_deferred();
+                initial.seed(&roots);
+                let units = computation.units(&initial.world());
+                // The graph is no longer needed: its memory goes back with the
+                // next `give_back`.
+                computation.drop_edges();
+                group_by_unit(&mut e.emitted.modules, &units);
+                crate::timing::add("units of the parts", t.elapsed());
             }
             return Ok(Some((e, ids)));
         }
@@ -1836,6 +2013,28 @@ pub fn assemble(
         .map(|(p, t)| bundle::split(&p, &t))
         .collect();
     let (mut modules, cycles) = bundle::order(modules);
+    // The units of the deferred imports, each in a scope of its own
+    // (`parts.rs`); only when some module has one.
+    let parts = crate::parts::enabled() && modules.iter().any(|m| crate::parts::has_units(&m.body));
+    if parts {
+        for m in modules.iter_mut() {
+            if crate::parts::has_units(&m.body) {
+                m.body = crate::parts::wrap_units(&m.body);
+            }
+        }
+    }
+    // The loader's host properties keep their names.
+    let extended;
+    let names = match names {
+        Some(n) if parts => {
+            let mut n = n.clone();
+            n.reserved
+                .extend(crate::parts::LOADER_NAMES.iter().map(|s| s.to_string()));
+            extended = n;
+            Some(&extended)
+        }
+        n => n,
+    };
     let mut sdk_body = e.sdk;
     let hoisted = if std::env::var("DARTFORGE_JSPROD_HOIST_PRELUDES").map_or(true, |v| v != "0") {
         let mut bodies: Vec<&mut String> = vec![&mut sdk_body];
@@ -1860,8 +2059,9 @@ pub fn assemble(
         String::new()
     };
     let sdk = format!(
-        "{}{}{hoisted}(function () {{\n{}}})();\n{marker}",
+        "{}{}{}{hoisted}(function () {{\n{}}})();\n{marker}",
         e.bootstrap,
+        if parts { crate::parts::LOADER } else { "" },
         recipe_function(),
         sdk_body
     );
@@ -1882,10 +2082,14 @@ pub fn assemble(
     // The program's rules in one call (`rti_rules::merge_program_rules`):
     // the program starts at the `NodeList` bridge that `bundle::assemble`
     // writes right after the SDK.
-    if let Some(start) = js.find("if (typeof NodeList !== 'undefined'")
-        && std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0")
-    {
-        js = crate::rti_rules::merge_program_rules(&js, start);
+    if std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0") {
+        js = crate::parts::per_region(&js, |js, initial| {
+            match js.find("if (typeof NodeList !== 'undefined'") {
+                Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
+                _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
+                _ => js.to_string(),
+            }
+        });
     }
     // After pruning the rules: the table is not a citation.
     if let Some(r) = rti
@@ -1896,10 +2100,16 @@ pub fn assemble(
     js = alias_recipes(&js);
     js = drop_unused_private_names(&js);
     // After the name table, which reads the resource lists.
-    if let Some(start) = js.find("if (typeof NodeList !== 'undefined'")
-        && std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0")
-    {
-        js = crate::rti_rules::batch_program_resources(&js, start);
+    // Each part apart (`parts::per_region`): a part's classes do not exist
+    // when the initial file loads.
+    if std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0") {
+        js = crate::parts::per_region(&js, |js, initial| {
+            match js.find("if (typeof NodeList !== 'undefined'") {
+                Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
+                _ if !initial => crate::rti_rules::batch_part_resources(js),
+                _ => js.to_string(),
+            }
+        });
     }
     crate::timing::add("assembly", t.elapsed());
     let before_compaction = js.len();
@@ -1930,8 +2140,24 @@ pub fn assemble(
     } else {
         js
     };
+    // The parts cut out of the printed file (`parts::split`).
+    let (js, parts) = if parts {
+        let t = Instant::now();
+        let cut = crate::parts::split(&js);
+        crate::timing::add("parts", t.elapsed());
+        match cut {
+            Ok(cut) => cut,
+            Err(e) => {
+                eprintln!("warning: {e}; the parts stay in the initial file");
+                (js, Vec::new())
+            }
+        }
+    } else {
+        (js, Vec::new())
+    };
     Production {
         js,
+        parts,
         modules: module_count,
         cycles,
         sdk_before: sdk_size,

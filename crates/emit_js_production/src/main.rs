@@ -156,7 +156,7 @@ fn run() -> Result<(), String> {
         packages.clone(),
         runtime.clone(),
     );
-    let prod = std::thread::Builder::new()
+    let mut prod = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
             if op.own_sdk {
@@ -180,7 +180,18 @@ fn run() -> Result<(), String> {
     {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
+    // The parts of the deferred imports go next to the main file, as
+    // `dart2js`'s: `main.dart.js_1.part.js`.
+    let file = output
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    prod.name_parts(&file);
     std::fs::write(&output, &prod.js).map_err(|e| format!("{}: {e}", output.display()))?;
+    for (n, text) in &prod.parts {
+        let part = output.with_file_name(format!("{file}_{n}.part.js"));
+        std::fs::write(&part, text).map_err(|e| format!("{}: {e}", part.display()))?;
+    }
     for c in &prod.cycles {
         eprintln!("warning: import cycle between modules: {c}");
     }
@@ -197,6 +208,13 @@ fn run() -> Result<(), String> {
         prod.sdk_live,
         prod.sdk_units,
     );
+    if !prod.parts.is_empty() {
+        println!(
+            "parts: {} ({:.0} KB)",
+            prod.parts.len(),
+            kb(prod.parts.iter().map(|(_, t)| t.len()).sum())
+        );
+    }
     if prod.before_compaction != prod.js.len() {
         println!(
             "compaction: {:.0} -> {:.0} KB",

@@ -132,6 +132,14 @@ pub trait Liveness {
     fn never_instantiated(&self, _c: dartforge_elements::model::ClassId) -> bool {
         false
     }
+    /// Marks where the statements of each class, top-level function and
+    /// variable start (`//@dartforge:c12`, `f34`, `v5`; `r` for what belongs to
+    /// the library), so that the production profile groups them by unit of
+    /// the file in parts (`docs/JS-PRODUCAO-TAMANHO.md` §24). Only when the
+    /// program has a deferred import.
+    fn unit_markers(&self) -> bool {
+        false
+    }
     /// The filter folds conditions as the world does, the literal ones included
     /// (`dartforge_world::impact::constant_condition`): a filter that only marks
     /// everything live emits what no filter does.

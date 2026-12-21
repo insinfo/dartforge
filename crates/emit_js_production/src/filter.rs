@@ -68,6 +68,8 @@ pub struct Round<'m> {
     pub named_source_keys: Option<&'m std::collections::BTreeSet<String>>,
     /// [`rti_live`] of the round's world.
     pub rti_live: bool,
+    /// [`Liveness::unit_markers`]: the program has a deferred import.
+    pub unit_markers: bool,
 }
 
 /// A [`Round`] as the emitter's filter, for one thread.
@@ -294,6 +296,9 @@ impl Liveness for Adapter<'_> {
     }
     fn folds_conditions(&self) -> bool {
         true
+    }
+    fn unit_markers(&self) -> bool {
+        self.round.unit_markers
     }
     fn never_instantiated(&self, c: ClassId) -> bool {
         let class = self.program.class(c);

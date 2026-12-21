@@ -1,0 +1,166 @@
+//! Deferred imports become part files next to the main one
+//! (`docs/JS-PRODUCAO-TAMANHO.md` §24): the initial file carries none of the
+//! parts' code, `loadLibrary` fetches them (by `require` under Node, or
+//! through the page's `self.dartDeferredLibraryLoader`, as `dart2js`), and a
+//! part that cannot be fetched completes the load with a
+//! `DeferredLoadException`.
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let path = std::env::temp_dir().join(format!(
+                "dartforge-parts-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("could not reserve {}: {error}", path.display()),
+            }
+        }
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stdout(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+}
+
+const EXPECTED: &str = "before loading: not loaded
+<only-in-the-shared-part:first> hello world, only-in-part-first
+true
+4 5
+Child(30)
+<only-in-the-shared-part:second> goodbye, only-in-part-second
+Other(400)
+again 6
+";
+
+/// Compiles the program at `level` into `dir/main.dart.js`; the part files,
+/// by name.
+fn compile(dir: &Path, level: &str) -> Vec<(String, String)> {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/deferred_parts");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"));
+    if let Some(sdk) = std::env::var_os("DARTFORGE_DART_SDK") {
+        command.arg("--sdk").arg(PathBuf::from(sdk).join("lib"));
+    }
+    stdout(
+        command
+            .arg(level)
+            .arg(source.join("main.dart"))
+            .arg("-o")
+            .arg(dir.join("main.dart.js"))
+            .output()
+            .unwrap(),
+    );
+    let mut parts: Vec<(String, String)> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().to_string_lossy().into_owned();
+            name.ends_with(".part.js").then(|| {
+                let text = std::fs::read_to_string(dir.join(&name)).unwrap();
+                (name, text)
+            })
+        })
+        .collect();
+    parts.sort();
+    parts
+}
+
+fn node(dir: &Path, args: &[&str]) -> String {
+    stdout(
+        Command::new("node")
+            .args(args)
+            .arg("main.dart.js")
+            .current_dir(dir)
+            .output()
+            .unwrap(),
+    )
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node"]
+fn deferred_imports_load_their_part_files() {
+    for level in ["-O1", "-O2", "-O4"] {
+        let scratch = Scratch::new();
+        let dir = &scratch.0;
+        let parts = compile(dir, level);
+        let initial = std::fs::read_to_string(dir.join("main.dart.js")).unwrap();
+        // One part for each prefix and one for the library both share.
+        assert_eq!(
+            parts.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            [
+                "main.dart.js_1.part.js",
+                "main.dart.js_2.part.js",
+                "main.dart.js_3.part.js"
+            ],
+            "{level}"
+        );
+        for text in [
+            "only-in-part-first",
+            "only-in-part-second",
+            "only-in-the-shared-part",
+        ] {
+            assert!(
+                !initial.contains(text),
+                "{level}: {text} in the initial file"
+            );
+            assert_eq!(
+                parts.iter().filter(|(_, t)| t.contains(text)).count(),
+                1,
+                "{level}: {text}"
+            );
+        }
+        assert_eq!(node(dir, &[]), EXPECTED, "{level}");
+
+        // The page's loader, as `dart2js` calls it.
+        let preamble = dir.join("loader.js");
+        std::fs::write(
+            &preamble,
+            "globalThis.self = globalThis;\n\
+             self.dartDeferredLibraryLoader = function (uri, ok, fail, id) {\n\
+               console.log('loader: ' + uri + ' ' + id);\n\
+               try { require(require('path').join(process.cwd(), uri)); ok(); }\n\
+               catch (e) { fail(e); }\n\
+             };\n",
+        )
+        .unwrap();
+        let out = node(dir, &["-r", preamble.to_str().unwrap()]);
+        let loads: Vec<&str> = out.lines().filter(|l| l.starts_with("loader: ")).collect();
+        assert_eq!(loads.len(), 3, "{level}: {out}");
+        let program: String = out
+            .lines()
+            .filter(|l| !l.starts_with("loader: "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(program, EXPECTED, "{level}");
+
+        // The part only the second prefix needs is missing.
+        let (second, _) = parts
+            .iter()
+            .find(|(_, t)| t.contains("only-in-part-second"))
+            .unwrap();
+        std::fs::remove_file(dir.join(second)).unwrap();
+        let failed = EXPECTED.replace(
+            "<only-in-the-shared-part:second> goodbye, only-in-part-second\nOther(400)\n",
+            "second: DeferredLoadException\n",
+        );
+        assert_eq!(node(dir, &[]), failed, "{level}");
+    }
+}

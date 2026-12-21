@@ -216,7 +216,7 @@ const JS_PROTOCOL: &[&str] = &[
 ];
 
 /// What the minifier may rename and what it must keep.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Names {
     pub renamable: HashSet<String>,
     pub reserved: HashSet<String>,

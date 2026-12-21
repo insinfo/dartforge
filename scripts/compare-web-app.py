@@ -389,7 +389,10 @@ def main():
                 sample = run([jsprod, f'-{level}', f'--memory={profile}', copy / args.entry, '-o', target, '--packages', packages,
                               '--sdk', sdk / 'lib', *production], copy, out / f'forge-{level}-{profile}.log')
                 if round_:
-                    record(f'dartforge -{level} {profile}', 'prod', sample, lambda: [target.read_bytes()])
+                    # The main file and its parts (`main.js_1.part.js`, one per
+                    # deferred unit), as dart2js's below.
+                    record(f'dartforge -{level} {profile}', 'prod', sample, lambda: [target.read_bytes()] + [
+                        f.read_bytes() for f in sorted(out.glob(f'{target.name}_*.part.js'))])
             (out / 'dart2js').mkdir()
             sample = run([sdk / 'bin/dart', 'compile', 'js', '-O4', *production, f'--packages={packages}',
                           '-o', out / 'dart2js/main.dart.js', args.entry], copy, out / 'dart2js.log')
