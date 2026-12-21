@@ -376,13 +376,67 @@ Angular 22) vão para a stderr como `warning: ...`, também quando nada mudou.
 
 ### Less
 
-O ngx_next compila Less desde `1fc029f`. O crate ainda não: toda folha Less é recusada
-com o nome da forma ("Sass or Less style file"), também com `--sass`: `styleUrl` com
-`.less`, estilo embutido com `inlineStyleLanguage` `less`, `@import` de um `.less` e o
-`.css` que não existe com um `.less` do mesmo nome ao lado (procurados na ordem
-`.scss`, `.sass`, `.less`, como no oficial). A condição `less` do `exports` é usada na
-resolução dos pacotes npm. `web/*.less` não é deste comando (seção 5). O port do Less
-fica para uma rodada própria.
+O crate compila Less como o `ngx build` (ngx_next `99304e5`, mesmo compilador de
+`ac3c952`): `src/less/` é port do port do less.js 4.9.1 que o ngx_next tem em
+`lib/src/third_party/less`, módulo por módulo (parser, árvore, avaliação, visitantes,
+funções, gerenciador de arquivos, mapas), com a saída igual byte a byte: CSS, mapas e
+erros com as mesmas posições e textos. Os nós ficam numa arena (`tree.rs`), em blocos
+pequenos; os deslocamentos são de bytes e viram unidades UTF-16 só na posição dos erros
+e nas colunas dos mapas, como no Dart.
+
+A referência é a suíte do less.js que o ngx_next usa (`test/third_party/less`):
+`src/less/suite.rs` roda os mesmos casos sobre a mesma fixture
+(`tests/less/test_data.json`) e passa os mesmos 251; os 31 que o ngx_next pula ficam
+pulados com a mesma razão (plugins e JavaScript embutido, que nenhum dos dois executa,
+e o import por HTTP).
+
+A integração (`codegen/less.rs`) segue `_compileLess` e `less_files.dart`: `styleUrl`
+com `.less`, `styles`/`<style>` com `inlineStyleLanguage` `less`, `@import` de um
+`.less` numa folha CSS, e o `.css` ausente com um `.less` ao lado (ordem `.scss`,
+`.sass`, `.less`). Os imports são procurados pelo gerenciador do Less (relativo, os
+`includePaths` de `stylePreprocessorOptions`, `node_modules` pela condição `less` do
+`exports`, o diretório do pacote) e depois como `package:`. Todo arquivo procurado,
+achado ou não, entra nos recursos da biblioteca: o cache e a regeneração incremental
+refazem o componente quando um import muda ou aparece. `rewriteUrls` é `all`; com
+mapas (`sourceMap`), o mapa do Less entra como mapa de entrada do esbuild. O erro do
+Less sai no arquivo e na linha/coluna que o oficial dá. `stylePreprocessorOptions`
+passa a ser aceito com `includePaths`; com `sass` continua recusado, e uma folha Sass
+com `includePaths` é recusada pelo nome.
+
+O que o port não faz é recusado pelo nome, nunca compilado diferente: `replace()` com
+expressão regular que o crate `regex` não reproduz (look-around, referência para trás,
+flags `m` e `u`, captura dentro de grupo repetido) e avaliação aninhada além de 2.500
+níveis (onde o oficial pode estourar a pilha). A avaliação roda numa thread com pilha
+de 256 MB (reservada, não usada).
+
+Conferência (oráculo: `ngx.exe` de `ac3c952`), sem configuração, `-c production` e
+`-c development`: um app com o Bootstrap 3.4.1 inteiro (`bootstrap.less` e
+`theme.less`), mixins do Bootstrap numa folha própria, `@import` de `node_modules`
+(condição `less`), de `includePaths` e de `package:`, o `.css` ausente com o `.less` ao
+lado, uma folha CSS que importa um `.less`, e erros (variável indefinida, entrada não
+reconhecida num import); estilos embutidos com `inlineStyleLanguage` `less`, também
+com erro; e `synth_20/100/1000` com uma folha Less por componente. Saída idêntica em
+tudo (1.131 bibliotecas idênticas por modo, 0 diferentes, e as 3 com erro nos dois); os erros saem no mesmo arquivo, linha
+e coluna, com o mesmo texto.
+
+Tempo e pico de memória (`/usr/bin/time -l`, mediana de 5; início residente, de 21),
+contra o `ngx build`/`ngx watch` oficial, com a trava do `heavy.sh`:
+
+| Cenário | Sem config. (nativo / oficial) | production | development |
+| --- | --- | --- | --- |
+| less_app a frio | 83 ms 48 MB / 132 ms 87 MB | 85 ms 51 MB / 110 ms 78 MB | 91 ms 50 MB / 138 ms 89 MB |
+| less_app sem mudança | 4,8 ms 3 MB / 16 ms 26 MB | 4,8 ms / 15 ms | 4,7 ms / 15 ms |
+| less_app um `.less` editado | 82 ms 48 MB / 130 ms 87 MB | 83 ms 51 MB / 107 ms 78 MB | 89 ms 50 MB / 136 ms 90 MB |
+| synth_1000_less a frio | 203 ms 115 MB / 1.217 ms 169 MB | 208 ms 114 MB / 1.266 ms 170 MB | 206 ms 120 MB / 1.387 ms 171 MB |
+| synth_1000_less um `.less` editado | 19 ms 19 MB / 67 ms 57 MB | 19 ms 21 MB / 61 ms 58 MB | 19 ms 22 MB / 61 ms 58 MB |
+| residente, less_app, início | 16,8 ms 6 MB / 24,6 ms 27 MB | — | 15,8 ms 6 MB / 24,6 ms 27 MB |
+| residente, less_app, `.less` editado | 92 ms 57 MB / 146 ms 182 MB | 94 ms 60 MB / 126 ms 85 MB | 98 ms 58 MB / 148 ms 182 MB |
+| residente, synth_1000_less, `.less` editado | 12 ms 22 MB / 92 ms 97 MB | 13 ms 23 MB / 92 ms 97 MB | 13 ms 21 MB / 92 ms 96 MB |
+
+Nenhum cenário perde. O custo do Bootstrap está na avaliação do Less (cerca de 25 ms
+por folha) e no ShadowCss da saída. A arena em blocos pequenos importa no residente:
+com um vetor só, o alocador do macOS guardava os blocos grandes liberados e o processo
+crescia 22 MB por edição.
 
 ## 4. Regeneração incremental
 

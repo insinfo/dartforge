@@ -149,3 +149,10 @@ Its style sheets go through ports of the tools that ngx_next itself ports:
   [baseline-browser-mapping](https://github.com/web-platform-dx/baseline-browser-mapping)
   2.11.45, under the Apache License 2.0 (`LICENSE-baseline-browser-mapping`).
   The data were converted to the tables of `data.rs`.
+
+`crates/ngx_generator/src/less/` ports the Less compiler of ngx_next, itself a
+port of [less.js](https://github.com/less/less.js) 4.9.1 by Alexis Sellier and
+the Less contributors, under the Apache License 2.0 in
+`crates/ngx_generator/src/less/LICENSE`; its test fixture
+(`crates/ngx_generator/tests/less/test_data.json`) comes from the test data of
+less.js, under the same license.
