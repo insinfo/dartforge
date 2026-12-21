@@ -59,7 +59,13 @@ use rustc_hash::FxHashMap as HashMap;
 const MAX_NODES: u32 = 12;
 /// How deep inlined bodies may nest.
 const MAX_DEPTH: u32 = 4;
-/// Prefix of the placeholder of a hoisted read of a field of `this`.
+/// Delimiter of the placeholder of a hoisted read of a field of `this`: a
+/// control character, which the emitter writes escaped in every string
+/// literal and which no name contains, so the text search of
+/// [`FnEmitter::finish_this_fields`] finds only placeholders.
+const MARK: char = '\u{1}';
+/// Prefix of the JS name of a hoisted read (a name of the program that starts
+/// with `t$` is renamed by the emitter).
 const TOKEN: &str = "t$hf";
 
 /// What one emission context remembers about accessors.
@@ -161,6 +167,39 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
                 single = false;
                 break 'names;
             }
+        }
+        // A class below the receiver's may reach it only through `implements`
+        // and inherit the member from a class that is not below it (`class D
+        // extends Base implements C`): its superclass chain must reach
+        // `owner` before any other concrete declaration of the name. Mixins
+        // declaring the name were rejected above, so the chain walks
+        // superclasses only.
+        let inherits_other = |k: ClassId| {
+            let mut cur = Some(k);
+            let mut steps = 0usize;
+            while let Some(x) = cur {
+                if x == owner {
+                    return false;
+                }
+                if let Some(&fid) = ctx.program.class(x).instance_members.get(&name) {
+                    if !ctx.program.function(fid).abstract_ {
+                        return true;
+                    }
+                }
+                steps += 1;
+                if steps > ctx.program.classes.len() {
+                    return true;
+                }
+                cur = ctx.superclass_of(x);
+            }
+            false
+        };
+        if (0..ctx.program.classes.len()).any(|k| {
+            let k = ClassId(k as u32);
+            below(k) && inherits_other(k)
+        }) {
+            single = false;
+            break 'names;
         }
     }
     if single {
@@ -494,6 +533,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let Some(s) = setter(self.ctx, fid) else {
             return why("setter body", name);
         };
+        // A setter that checks its value (covariant parameter) is called.
+        if self
+            .ctx
+            .sym(name)
+            .is_none_or(|sym| crate::own_sdk::setter_param_checked(self.ctx, m.class, fid, sym))
+        {
+            return why("covariant parameter", name);
+        }
         let names: Vec<SymbolId> = [self.ctx.sym(&format!("{name}_=")), self.ctx.sym(name)]
             .into_iter()
             .flatten()
@@ -751,7 +798,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 fields.len() - 1
             }
         };
-        Some(Js::prim(format!("{TOKEN}{i}_")))
+        Some(Js::prim(format!("{MARK}{i}{MARK}")))
     }
 
     /// Writes the collected reads into `body`: a field read twice or more is
@@ -766,12 +813,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let mut head = String::new();
         let mut out = body;
         for (i, access) in fields.iter().enumerate() {
-            let token = format!("{TOKEN}{i}_");
-            let uses = out.matches(token.as_str()).count();
+            let mark = format!("{MARK}{i}{MARK}");
+            let uses = out.matches(mark.as_str()).count();
             if uses >= 2 {
-                head.push_str(&format!("const {token} = this{access};\n"));
+                let name = format!("{TOKEN}{i}_");
+                head.push_str(&format!("const {name} = this{access};\n"));
+                out = out.replace(mark.as_str(), &name);
             } else if uses == 1 {
-                out = out.replacen(token.as_str(), &format!("this{access}"), 1);
+                out = out.replacen(mark.as_str(), &format!("this{access}"), 1);
             }
         }
         head.push_str(&out);

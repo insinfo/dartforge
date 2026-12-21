@@ -1247,6 +1247,20 @@ fn matching_param(
     }
 }
 
+/// The setter `fid` (named `name`) of class `c` checks its value on entry:
+/// its parameter is covariant (written `covariant`, or mentioning the class's
+/// type parameters covariantly) or overrides a covariant setter parameter of
+/// a supertype. Writing in place what it writes would skip that check
+/// ([`crate::accessor_inline`]).
+pub(crate) fn setter_param_checked(
+    ctx: &Ctx,
+    c: ClassId,
+    fid: dartforge_elements::model::FunctionElementId,
+    name: dartforge_intern::SymbolId,
+) -> bool {
+    param_covariant_in(ctx, c, fid, 0) || overrides_covariant_setter(ctx, c, name)
+}
+
 /// Parameter `j` of method `g` declared in `k` is covariant there.
 fn param_covariant_in(ctx: &Ctx, k: ClassId, g: FunctionElementId, j: usize) -> bool {
     let ps = &ctx.outline.functions[g.0 as usize].parameters;

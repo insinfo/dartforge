@@ -1931,6 +1931,38 @@ pub(crate) fn emit_top_variables(
     }
 }
 
+/// Creating a value of the enum `c` runs no code of the program: no instance
+/// field (its initializer would run), no mixin (its fields), and only the
+/// implicit constructor or `const E();` without parameters, initializers or
+/// body. The superclass constructor (`_Enum`) only stores the index and the
+/// name.
+fn enum_construction_runs_no_code(ctx: &Ctx, c: ClassId) -> bool {
+    if !ctx.program.class(c).mixin_classes.is_empty() {
+        return false;
+    }
+    crate::own_sdk::class_members(ctx, c)
+        .into_iter()
+        .all(|(unit, member)| {
+            let ast = &ctx.program.unit(unit).ast;
+            match &ast.member(member).kind {
+                MemberKind::Field(list) => list.static_,
+                MemberKind::Constructor(k) => {
+                    k.parameters.is_empty()
+                        && k.initializers.is_empty()
+                        && k.redirect.is_none()
+                        && match &k.body {
+                            ast::FunctionBody::Empty => true,
+                            ast::FunctionBody::Block(b) => {
+                                matches!(&ast.stmt(*b).kind, ast::StmtKind::Block(v) if v.is_empty())
+                            }
+                            _ => false,
+                        }
+                }
+                MemberKind::Method(_) => true,
+            }
+        })
+}
+
 /// Getter and setter bodies (the setter's parameter is `v`) of a `late`
 /// variable stored at `store`, as the CFE lowers it: a nullable type records
 /// whether it was set in `is_set`, a non-nullable one uses `null`. `init` is
@@ -3918,8 +3950,16 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // with the same index and name were one object); each value is
             // created once, here, so it is canonical by construction.
             // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters.
+            //
+            // Creating the value early must run no code of the program, which
+            // could read what is not defined yet (another enum, a `static
+            // const`, a class declared later, a library of the import cycle):
+            // the enum has no instance field, no mixin, and its constructor is
+            // the implicit one or an empty `const E();`
+            // ([`enum_construction_runs_no_code`]).
             if ctx.production()
                 && !generic
+                && enum_construction_runs_no_code(ctx, c)
                 && ec.arguments.is_none()
                 && ctor_name.is_empty()
                 && !ctx.libs[class.library.0 as usize].is_sdk

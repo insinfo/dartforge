@@ -222,11 +222,12 @@ fn reads_after_call(
             op: ast::UnaryOp::Not,
             operand: x,
         } => reads_after_call(ctx, unit, params, *x, called, late),
-        ExprKind::Identifier(_) => {
-            if let Some(i) = is_param(ctx, unit, params, e) {
-                late[i as usize] |= *called;
-            }
-        }
+        ExprKind::Identifier(_) => match is_param(ctx, unit, params, e) {
+            Some(i) => late[i as usize] |= *called,
+            // Any other name but a `const` variable may run code: a getter,
+            // or the lazy initializer of a top-level or static variable.
+            None => *called |= !const_variable(ctx, unit, e),
+        },
         ExprKind::Binary { left, right, .. } => {
             reads_after_call(ctx, unit, params, *left, called, late);
             reads_after_call(ctx, unit, params, *right, called, late);
@@ -239,6 +240,31 @@ fn reads_after_call(
         }
         _ => {}
     }
+}
+
+/// `e` names a `const` variable: reading it runs no code.
+fn const_variable(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+    let resolved = ctx
+        .bodies
+        .units
+        .get(unit.0 as usize)
+        .and_then(|u| u.get_resolved(e));
+    let v = match resolved {
+        Some(Resolved::Element(Element::Variable(v))) => *v,
+        Some(Resolved::Member {
+            member: MemberRef::Variable(v),
+            ..
+        }) => *v,
+        Some(Resolved::Member {
+            member: MemberRef::Function(f),
+            ..
+        }) => match ctx.program.function(*f).variable {
+            Some(v) => v,
+            None => return false,
+        },
+        _ => return false,
+    };
+    ctx.program.variable(v).const_
 }
 
 /// `if (identical(p, q)) return lit;` as the first statement of `fid`:
@@ -495,6 +521,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             (_, Ty::Fn { ret, .. }) => *ret,
             _ => return None,
         };
+        // The conditions are `bool` and the result is of the return type
+        // already: the function would cast them (`bool f(dynamic x) => x;`),
+        // the expression written in place would not.
+        let saved = (self.unit, self.lib);
+        self.unit = body.unit;
+        self.lib = self.ctx.program.function(fid).library;
+        let bool_ty = self.ctx.t_bool();
+        let fits = |e: &Self, x: ExprId, t: &Ty| {
+            e.common_type(x)
+                .is_some_and(|xt| !xt.is_dynamic() && e.ctx.is_subtype(&xt, t))
+        };
+        let typed =
+            body.guards.iter().all(|g| fits(self, g.0, &bool_ty)) && fits(self, body.result, &ret);
+        (self.unit, self.lib) = saved;
+        if !typed {
+            return why("implicit cast", self.ctx, fid);
+        }
         let mut late = vec![false; params.len()];
         let mut called = false;
         for e in body.guards.iter().map(|g| g.0).chain([body.result]) {

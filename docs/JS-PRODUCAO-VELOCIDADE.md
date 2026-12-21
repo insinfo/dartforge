@@ -1997,3 +1997,231 @@ duas ficam ligadas.
   de 106.400 para 106.422 bytes.
 - **Tempo de compilação** (mediana de 3): synth1000 9,37 → 9,48 s, synth100
   1,338 → 1,350 s, memória igual (1,2 GB).
+
+### 16.10 Auditoria de correção das etapas 16.2 a 16.9
+
+**A regra.** Nenhuma otimização entra sem duas coisas: um argumento escrito de
+por que é correta, com as condições que a prova exige e os casos excluídos; e
+casos adversariais no corpus que quebrariam se a condição falhasse,
+comparados com a VM em desenvolvimento e em produção. O ganho de tempo só
+conta depois disso.
+
+**O que foi auditado.** As cinco etapas commitadas (befa10a2, 219d5614,
+577722bb, d3921f55 e 1a05d903). Foram escritos 55 programas adversariais, cada
+um atacando uma condição de uma transformação. Com o binário de trabalho (o
+HEAD 1a05d903 mais o `field_writes` ainda não commitado), a produção acertava
+26 de 55 e o desenvolvimento 48 de 55. Os casos do `field_writes` (b15, b16,
+c05 a c09 e c16) só falhavam por causa desse trabalho: passam no HEAD e ficam
+como regressão para quando ele entrar. Desligando todos os
+interruptores das etapas (`INLINE_ACCESSORS`, `THIS_FIELDS`, `EAGER_ENUMS`,
+`PROVEN_ARRAYS`, `PREFER_INLINE`, `IDENTITY_GUARD`, `LATE_READ` e
+`IDENTICAL_NON_NULL`), sobravam só os grupos B e C abaixo. Os programas
+viraram os casos `corpus/js/301_auditoria_*` a `350_auditoria_*`.
+Os programas de várias bibliotecas são diretórios com `main.dart`.
+
+Os achados se dividem em três grupos:
+
+- **Grupo A**: defeitos que essas etapas introduziram. Estão consertados nesta
+  correção, item por item abaixo.
+- **Grupo B**: defeitos anteriores a elas, que aparecem com todos os
+  interruptores desligados. Ficam para a próxima correção.
+- **Grupo C**: o resultado é o mesmo do DDC. É semântica web e fica
+  registrado, não consertado.
+
+#### Grupo A: o que foi consertado
+
+**a01: membro herdado de uma classe fora da hierarquia**
+(`accessor_inline::single_target`).
+
+- *Defeito.* A prova de alvo único só recusava declarantes do nome que fossem
+  subtipos da classe estática do receptor. Em `class D extends Base implements C`,
+  `D` está abaixo de `C`, mas recebe `x`, `y=` e `hook` de `Base`, que não
+  está. O corpo de `C` era escrito no lugar e `D` respondia como `C`.
+- *Condição agora.* Toda classe `k` abaixo da classe estática do receptor
+  (inclusive ela) precisa chegar ao `owner` pela cadeia de superclasses antes
+  de qualquer outra declaração concreta do nome. Declarações abstratas não
+  contam, porque não dão implementação. A cadeia só percorre superclasses
+  porque um mixin que declare o nome já recusa a prova antes, como recusam um
+  declarante abaixo do receptor e uma classe com `noSuchMethod` próprio abaixo
+  dele.
+- *Por que basta.* A implementação que uma instância de `k` usa é a primeira
+  declaração concreta na sua cadeia de superclasses e mixins. Se essa
+  declaração é a do `owner` para toda `k` abaixo do receptor, todo objeto que
+  o tipo estático admite responde com o corpo do `owner`.
+- *Primeira versão, descartada.* Ela recusava sempre que algum `k` tivesse o
+  declarante entre todos os seus supertipos. Assim, a declaração abstrata de
+  `destroyed` em `ViewRef` desligava o inline de `View.destroyed` em todas as
+  views do ngx_next. A caminhada pela cadeia deixa o diagnóstico idêntico ao
+  HEAD.
+- *Caso.* `301_auditoria_a01_inherited_from_unrelated.dart`, com getter de
+  cadeia, getter de operação, *setter* de cadeia, *setter* de campo próprio e
+  método vazio. Cada um é herdado tanto de um getter quanto de um campo de uma
+  classe sem relação com `C`.
+
+**a04: *setter* com parâmetro covariante** (`accessor_inline::inline_setter`).
+
+- *Defeito.* Um *setter* `set y(T a)` de `C<T>` tem o parâmetro covariante pela
+  classe. Chamado por `C<num>` sobre um `C<int>` com um `double`, ele precisa
+  lançar `TypeError`. A forma inlinada escrevia o campo direto e o teste
+  sumia, tanto quando o campo escrito era mais largo (`Object?`) quanto quando
+  era privado.
+- *Condição agora.* Não se inlina *setter* cujo parâmetro é checado
+  (`own_sdk::setter_param_checked`): covariante pela classe, declarado
+  `covariant`, ou que sobrescreve um *setter* covariante.
+- *Caso.* `304_auditoria_a04_generic_setter_covariance.dart`.
+
+**a12: texto do marcador de campo de `this`**
+(`accessor_inline::this_field_read` e `finish_this_fields`).
+
+- *Defeito.* A leitura içada de um campo de `this` era escrita como o marcador
+  `t$hf<i>_` e trocada depois, por busca no texto do método. Se um inline
+  desistia no meio (depois de já ter escrito o marcador), qualquer outro texto
+  igual ao marcador virava `this.campo`: uma *string*, uma propriedade chamada
+  `t$hf0_`, ou um local cujo nome JS contém o marcador.
+- *Condição agora.* O marcador é `\u{1}<i>\u{1}`. Um caractere de controle não
+  aparece em nome nenhum, e o emissor o escreve escapado em todo literal de
+  *string*, inclusive nas *strings* cruas. A busca só encontra marcadores. O
+  nome `t$hf<i>_` só existe depois da troca, como nome do `const` içado.
+- *Casos.* `311_auditoria_a12_placeholder_text.dart`: *strings*, propriedade,
+  local, parâmetro e local não usado chamados `t$hf0_`, e *strings* com o
+  próprio caractere de controle, tanto escapado quanto cru no fonte. Para que
+  o marcador não crie temporários, `expr::is_simple` e `is_pure_operand` o
+  tratam como nome.
+
+**b01 a b05: valores de enum criados de antemão** (`module.rs`, a etapa
+219d5614).
+
+- *Defeito.* Os valores eram criados de antemão, antes do `defineLazy` dos
+  estáticos da classe, quando o valor era escrito sem argumentos com o
+  construtor sem nome. Mas o construtor podia executar código do programa:
+  inicializadores de campo, lista de inicialização, valores padrão, `assert`.
+  Esse código podia ler o que ainda não existia: um enum declarado depois, um
+  `static const` da própria classe, uma classe declarada depois, ou uma
+  biblioteca do ciclo de importação.
+- *Condição agora.* Exige também `enum_construction_runs_no_code`:
+  - nenhum campo de instância;
+  - nenhum mixin;
+  - só o construtor implícito ou `const E();` sem parâmetros, sem lista de
+    inicialização, sem redirecionamento e com corpo vazio.
+
+  O construtor de `_Enum` só guarda o índice e o nome. Então criar o valor
+  antes não lê nada do programa, e o resultado é o mesmo que criar sob
+  demanda. Os demais enums voltam aos getters preguiçosos.
+- *Casos.* `314` a `318_auditoria_b0*` (o b04 com duas bibliotecas em ciclo).
+  Também `302_auditoria_a02_enum_inherits_index.dart`, `319` (enum em
+  biblioteca adiada) e `320` (inicialização de estáticos), que já passavam e
+  ficam como regressão.
+
+**b13: `add` virando `push` em lista provada** (`call.rs`).
+
+- *Defeito.* `JSArray.add` devolve `void` (impresso como `null`). Já
+  `Array.prototype.push` devolve o novo comprimento. Uma *arrow* `void` cujo
+  corpo é `xs.add(v)`, chamada dinamicamente, mostrava o número.
+- *Condição agora.* A chamada vira `(void xs.push(v))`. Em posição de
+  instrução, o compressor tira o `void`, e o diagnóstico só muda em
+  `return this.kt.push(node)`, que vira `this.kt.push(node)`.
+- *Caso.* `326_auditoria_b13_proven_push_return.dart`.
+
+**c01: o corpo inlinado lê um nome que executa código** (`call_inline.rs`,
+`reads_after_call`).
+
+- *Defeito.* Só uma chamada contava como efeito entre os argumentos e a leitura
+  no corpo. Um nome de topo que é getter, ou um `final` de topo com
+  inicializador preguiçoso, executa código que pode mudar o campo ou a
+  variável passada como argumento. Mesmo assim, o argumento era lido no lugar
+  depois desse código.
+- *Condição agora.* Todo identificador do corpo que não é parâmetro conta como
+  chamada, a menos que seja uma variável `const`
+  (`call_inline::const_variable`). Assim, os argumentos lidos depois dele vão
+  para temporários antes.
+- *Caso.* `336_auditoria_c01_inline_body_getter_effect.dart`, que inclui um
+  local de quem chama com o mesmo nome do nome de topo que o corpo lê.
+
+**c02: *cast* implícito no corpo inlinado** (`call_inline.rs`,
+`inline_top_level_call`).
+
+- *Defeito.* Com parâmetros `dynamic`, o corpo tem *casts* implícitos
+  (`return x;` para `bool`, `if (x)`, `!x`, `x && y`). A função os faz; a
+  expressão escrita no lugar não fazia.
+- *Condição agora.* Cada condição precisa ter tipo estático subtipo de `bool`, e
+  o resultado subtipo do tipo de retorno, nenhum dos dois `dynamic`. Fora
+  disso, a chamada fica.
+- *Caso.* `337_auditoria_c02_inline_dynamic_param_return.dart`.
+
+**O que a auditoria conferiu e não quebrou.** Os outros programas do grupo A
+passaram já no HEAD e ficam como regressão:
+
+- leitura de `late` com inicializador (a03);
+- içamento durante a construção (a06);
+- *overrides* em outra biblioteca e em biblioteca adiada (a07 e a13);
+- ordem de avaliação (a08);
+- formas de membro (a10);
+- escritas por `dynamic` (a11);
+- mixins de outra biblioteca (a14);
+- tipos do `tbind` (b09);
+- `identical` genérico anulável (b11);
+- listas provadas:
+  - estáticos preguiçosos (b18);
+  - formas locais (b22);
+  - receptor de outra biblioteca (b23);
+  - remendos do `JSArray` (b26);
+- escritas indiretas de campo (b24);
+- argumentos sem uso com efeito no inline (c03);
+- os demais `c*`.
+
+#### Grupo C: semântica web, igual ao DDC
+
+Nestes casos, a saída de produção é a mesma do DDC. Eles ficam no corpus com o
+cabeçalho `// diverge-ddc:`, que compara com o DDC em vez da VM:
+
+- **b08** (`321`): igualdade de tear-offs genéricos instanciados (`gbind`).
+- **b10** (`323`): *extension type* sobre `int?`, e buracos `undefined` usados
+  como chave.
+- **b12** (`325`): `identical` de NaN, de `0.0` contra `-0.0`, de `1` contra
+  `1.0` e de *strings* montadas segue o `===` do JavaScript.
+- **b14** (`327`): o `for` indexado sobre lista não lança
+  `ConcurrentModificationError`.
+- **b20** (`331`): buracos de lista leem `undefined`.
+
+O **b25** (um nome que existe em `Object.prototype` no prólogo dos parâmetros
+nomeados, `"k" in o`) quebra o programa também no DDC. Mesmo assim, entra como
+defeito na próxima correção.
+
+#### Pendente: a próxima correção (grupo B e b25)
+
+Estes casos ainda falham e não entram no corpus até o conserto:
+
+- **a05**: membro privado de outra biblioteca alcançado via `implements`. O
+  `NoSuchMethodError` vira `undefined`.
+- **a15**: mixin abaixo da classe sobrescrevendo um campo privado. Falha também
+  em desenvolvimento.
+- **b17**: `Box<int>` visto como `Box<num>`. O `null` entra sem `TypeError`.
+- **c12**: mixin de outra biblioteca sobrescrevendo um campo com getter.
+- **b25**: o nome em `Object.prototype` descrito acima.
+
+O `field_writes` e a leitura rápida de `late` (o trabalho seguinte a 16.9)
+não estão nesta correção. Eles só entram consertados contra os casos de
+escrita por interface, *setter* dinâmico, cadeia de *setters*, parâmetro de
+*setter* estreito e `for (campo in …)`.
+
+#### Resultado
+
+**Auditoria.** A produção passou de 26/55 (binário de trabalho) para 45/55, e
+o desenvolvimento ficou em 48/55. As falhas que restam são exatamente os grupos B e C mais o b25.
+
+**Diagnóstico** (mediana de 3 rodadas em µs, HEAD contra esta correção, cada
+caso em três séries; `dart2js` entre parênteses). A saída sem *mangle* difere
+do HEAD só na linha do `push`. A diferença fica no ruído, e detectar na tabela
+foi repetido em ordem invertida.
+
+| caso | HEAD | esta correção | dart2js |
+|---|---:|---:|---:|
+| detectar nas linhas | 39–40 | 38,5–40,5 | 19,5–21 |
+| selecionar linha | 40,5–41,5 | 40–41 | 20 |
+| trocar linhas | 43–44 | 43–44 | 23,5–25 |
+| remover linha | 128–131 | 129–132 | 73–75 |
+| detectar na tabela | 252–262 | 252–272 | 164–166 |
+| atualizar a árvore | 435–445 | 427,5–447,5 | 272,5–277,5 |
+| criar a árvore | 3370–3430 | 3360–3410 | 2550–2590 |
+
+**Tamanho.** O diagnóstico vai de 327.832 para 327.825 bytes.

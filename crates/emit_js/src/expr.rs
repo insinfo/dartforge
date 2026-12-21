@@ -8087,7 +8087,9 @@ pub(crate) fn is_pure_operand(code: &str) -> bool {
             b'(' => {
                 let before = code[..k].trim_end().bytes().last();
                 if before.is_some_and(|p| {
-                    p.is_ascii_alphanumeric() || matches!(p, b'_' | b'$' | b')' | b']')
+                    // `\x01`: the end of a placeholder of a hoisted field
+                    // read (`crate::accessor_inline`), a name.
+                    p.is_ascii_alphanumeric() || matches!(p, b'_' | b'$' | b')' | b']' | 0x01)
                 }) {
                     return false;
                 }
@@ -8107,10 +8109,13 @@ pub(crate) fn is_pure_operand(code: &str) -> bool {
 }
 
 pub fn is_simple(code: &str) -> bool {
+    // `\u{1}` delimits the placeholder of a hoisted read of a final field
+    // of `this` (`crate::accessor_inline`), which becomes a name or
+    // `this.f`: as simple as the name it stood for before.
     code == "this"
         || code
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '$' || c == '_')
+            .all(|c| c.is_alphanumeric() || c == '$' || c == '_' || c == '\u{1}')
 }
 
 impl Ty {

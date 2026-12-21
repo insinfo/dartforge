@@ -955,7 +955,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             None
                         };
                         // `list.add(v)` on a proven array (`crate::proven_array`):
-                        // `list.push(v)`, the argument checked as for the call.
+                        // `void list.push(v)` (`add` returns nothing; `push`
+                        // returns the length), the argument checked as for the
+                        // call.
                         let push = fresh.is_none()
                             && !is_super
                             && name == "add"
@@ -971,7 +973,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let (args, ret, targs) = self.emit_args_for(&mty, arguments, expected);
                         if push && args.len() == 1 && targs.is_empty() {
                             return (
-                                Js::prim(format!("{}.push({})", recv.at(P_PRIMARY), args[0])),
+                                Js::prim(format!(
+                                    "(void {}.push({}))",
+                                    recv.at(P_PRIMARY),
+                                    args[0]
+                                )),
                                 ret,
                             );
                         }
