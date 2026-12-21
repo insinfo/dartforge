@@ -31,6 +31,7 @@ const NestedStylesNgDef = ngx.ComponentDef<NestedStyles>(
   id: 'c804299766',
   styles: ['\n.parent[_ngcontent-%COMP%] {\n  color: red;\n}\n.parent[_ngcontent-%COMP%]   .nested[_ngcontent-%COMP%] {\n  color: green;\n}\n.parent[_ngcontent-%COMP%]:hover {\n  color: blue;\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL3Byb2Nlc3NlZF9zdHlsZXMuZGFydD9jbGFzcz1OZXN0ZWRTdHlsZXMmb3JkZXI9MCJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiLnBhcmVudCB7IGNvbG9yOiByZWQ7IC5uZXN0ZWQgeyBjb2xvcjogZ3JlZW4gfSAmOmhvdmVyIHsgY29sb3I6IGJsdWUgfSB9Il0sCiAgIm1hcHBpbmdzIjogIjtBQUFBLENBQUM7QUFBUyxTQUFPO0FBQXNEO0FBQXZFLENBQUMsT0FBcUIsQ0FBQztBQUFTLFNBQU87QUFBTTtBQUE3QyxDQUFDLE1BQStDO0FBQVMsU0FBTztBQUFLOyIsCiAgIm5hbWVzIjogW10KfQo= */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NestedStyles$debugInfo : null,
 );
@@ -61,6 +62,7 @@ const PrefixedStylesNgDef = ngx.ComponentDef<PrefixedStyles>(
   id: 'c69301628',
   styles: ['\nb[_ngcontent-%COMP%] {\n  -webkit-user-select: none;\n  user-select: none;\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL3Byb2Nlc3NlZF9zdHlsZXMuZGFydD9jbGFzcz1QcmVmaXhlZFN0eWxlcyZvcmRlcj0wIl0sCiAgInNvdXJjZXNDb250ZW50IjogWyJiIHsgdXNlci1zZWxlY3Q6IG5vbmUgfSJdLAogICJtYXBwaW5ncyI6ICI7QUFBQTtBQUFJLHVCQUFhO0FBQWIsZUFBYTtBQUFLOyIsCiAgIm5hbWVzIjogW10KfQo= */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PrefixedStyles$debugInfo : null,
 );
@@ -91,6 +93,7 @@ const GradientStylesNgDef = ngx.ComponentDef<GradientStyles>(
   id: 'c3956263645',
   styles: ['\nb[_ngcontent-%COMP%] {\n  background:\n    linear-gradient(\n      #112233,\n      #201a2ded,\n      #251524e2 10%,\n      #251211cf,\n      #1d1106bf,\n      #121104b1 40%,\n      #020a0897,\n      #0102037f 80%);\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL3Byb2Nlc3NlZF9zdHlsZXMuZGFydD9jbGFzcz1HcmFkaWVudFN0eWxlcyZvcmRlcj0wIl0sCiAgInNvdXJjZXNDb250ZW50IjogWyJiIHsgYmFja2dyb3VuZDogbGluZWFyLWdyYWRpZW50KGluIG9rbGNoIGxvbmdlciBodWUsICMxMjMsIDMwJSwgcmdiKDEgMiAzIC8gNTAlKSA4MCUpIH0iXSwKICAibWFwcGluZ3MiOiAiO0FBQUE7QUFBSTtBQUFBLElBQVk7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQUE7QUFBQTtBQUFBO0FBQXNFOyIsCiAgIm5hbWVzIjogW10KfQo= */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _GradientStyles$debugInfo : null,
 );
@@ -121,6 +124,7 @@ const ImportingStylesNgDef = ngx.ComponentDef<ImportingStyles>(
   id: 'c3414296464',
   styles: ['\ni[_ngcontent-%COMP%] {\n  color: red;\n}\n\n\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL2ZpbGVzL2ltcG9ydGVkLmNzcyJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiaSB7IGNvbG9yOiByZWQgfVxuIl0sCiAgIm1hcHBpbmdzIjogIjtBQUFBO0FBQUksU0FBTztBQUFJOyIsCiAgIm5hbWVzIjogW10KfQo= */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ImportingStyles$debugInfo : null,
 );
@@ -151,6 +155,7 @@ const ConditionalStylesNgDef = ngx.ComponentDef<ConditionalStyles>(
   id: 'c348246599',
   styles: ['@import "https://example.com/x.css" print;\n\n\n@media screen and (min-width: 1px) {\n  i[_ngcontent-%COMP%] {\n    color: red;\n  }\n}\n\n\n@supports (display: grid) {\n  @layer x.y {\n    i[_ngcontent-%COMP%] {\n      color: red;\n    }\n  }\n}\n\n\n@supports (display: grid) {\n  @layer x.y {\n    .chain[_ngcontent-%COMP%] {\n      background: url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>\');\n    }\n  }\n}\n\n\n@media (width >= 400px) {\n  .a[_ngcontent-%COMP%], \n   .b[_ngcontent-%COMP%]    > c[_ngcontent-%COMP%] {\n    inset: 0;\n    -webkit-mask-image: none;\n    mask-image: none;\n  }\n}\n.c[_ngcontent-%COMP%], \n.c.d[_ngcontent-%COMP%] {\n  color: #12345678;\n}\n@media print {\n  .c[_ngcontent-%COMP%] {\n    top: 1px;\n  }\n}\n\n\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL2ZpbGVzL2ltcG9ydGVkLmNzcyIsICJsaWIvZmlsZXMvY2hhaW4uY3NzIiwgImxpYi9maWxlcy9jb25kaXRpb25hbC5jc3MiXSwKICAic291cmNlc0NvbnRlbnQiOiBbImkgeyBjb2xvcjogcmVkIH1cbiIsICJAaW1wb3J0IFwiLi9jb25kaXRpb25hbC5jc3NcIjtcbkBpbXBvcnQgXCIuL2ltcG9ydGVkLmNzc1wiO1xuLyohIHNlY29uZCAqL1xuLmNoYWluIHsgYmFja2dyb3VuZDogdXJsKGRvdC5zdmcpIH1cbiIsICJAaW1wb3J0IFwiLi9pbXBvcnRlZC5jc3NcIiBzY3JlZW4gYW5kIChtaW4td2lkdGg6IDFweCk7XG5AaW1wb3J0IFwiLi9jaGFpbi5jc3NcIiBsYXllcih4LnkpIHN1cHBvcnRzKGRpc3BsYXk6IGdyaWQpO1xuQGltcG9ydCB1cmwoaHR0cHM6Ly9leGFtcGxlLmNvbS94LmNzcykgcHJpbnQ7XG4vKiEgZmlyc3QgKi9cbkBtZWRpYSAod2lkdGggPj0gNDAwcHgpIHsgLmEsIC5iID4gYyB7IGluc2V0OiAwOyBtYXNrLWltYWdlOiBub25lIH0gfVxuLmMgeyAmLCAmLmQgeyBjb2xvcjogIzEyMzQ1Njc4IH0gQG1lZGlhIHByaW50IHsgdG9wOiAxcHggfSB9XG4iXSwKICAibWFwcGluZ3MiOiAiOzs7QUFBQTtBQUFBO0FBQUksV0FBTztBQUFJO0FBQUE7OztBQUFmO0FBQUE7QUFBQTtBQUFJLGFBQU87QUFBSTtBQUFBO0FBQUE7OztBQ0FmO0FBQUE7QUFHQSxLQUFDO0FBQVEsa0JBQVk7QUFBYTtBQUFBO0FBQUE7OztBQ0NsQyxRQUFRLFNBQVM7QUFBUyxHQUFDO0FBQUEsRUFBRyxDQUFDLEVBQUUsRUFBRTtBQUFJLFdBQU87QUFBRyx3QkFBWTtBQUFaLGdCQUFZO0FBQUs7QUFBRTtBQUNwRSxDQUFDO0FBQUQsQ0FBQyxDQUFRLENBQUM7QUFBSSxTQUFPO0FBQVU7QUFBRSxPQUFPO0FBQVAsRUFBakMsQ0FBQztBQUErQyxTQUFLO0FBQUE7QUFBSTsiLAogICJuYW1lcyI6IFtdCn0K */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ConditionalStyles$debugInfo : null,
 );
@@ -181,6 +186,7 @@ const DataStylesNgDef = ngx.ComponentDef<DataStyles>(
   id: 'c2474704291',
   styles: ['\n@media print {\n  @layer d {\n    i[_ngcontent-%COMP%] {\n      top: 0;\n    }\n  }\n}\n\n\nb[_ngcontent-%COMP%] {\n  left: 0;\n}\n\n\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsiZGF0YXVybDpkYXRhOnRleHQvY3NzLGklMjAlN0IlMjB0b3A6JTIwMCUyMCU3RCIsICJkYXRhdXJsOmRhdGE6dGV4dC9jc3M7YmFzZTY0LFludHNaV1owT2pCOSJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiaSB7IHRvcDogMCB9IiwgImJ7bGVmdDowfSJdLAogICJtYXBwaW5ncyI6ICI7QUFBQTtBQUFBO0FBQUE7QUFBSSxXQUFLO0FBQUU7QUFBQTtBQUFBOzs7QUNBWDtBQUFFLFFBQUs7QUFBQzsiLAogICJuYW1lcyI6IFtdCn0K */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DataStyles$debugInfo : null,
 );
@@ -211,6 +217,7 @@ const BrokenStylesNgDef = ngx.ComponentDef<BrokenStyles>(
   id: 'c846879960',
   styles: ['\nb[_ngcontent-%COMP%] {\n  background: url(a b);\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL3Byb2Nlc3NlZF9zdHlsZXMuZGFydD9jbGFzcz1Ccm9rZW5TdHlsZXMmb3JkZXI9MCJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiYiB7IGJhY2tncm91bmQ6IHVybChhIGIpIH0iXSwKICAibWFwcGluZ3MiOiAiO0FBQUE7QUFBSSxjQUFZO0FBQVM7IiwKICAibmFtZXMiOiBbXQp9Cg== */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BrokenStyles$debugInfo : null,
 );

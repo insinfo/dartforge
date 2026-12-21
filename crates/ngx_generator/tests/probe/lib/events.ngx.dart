@@ -65,6 +65,7 @@ const EventsProbeNgDef = ngx.ComponentDef<EventsProbe>(
   template: _EventsProbeView.new,
   id: 'c3946111769',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _EventsProbe$debugInfo : null,
 );

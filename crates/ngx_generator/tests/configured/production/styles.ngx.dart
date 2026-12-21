@@ -33,6 +33,7 @@ const StylesProbeNgDef = ngx.ComponentDef<StylesProbe>(
   id: 'c2192430102',
   styles: ['.a[_ngcontent-%COMP%]   .b[_ngcontent-%COMP%], .c[_ngcontent-%COMP%]:not(.d):is(.e,.f>.g) > .h[_ngcontent-%COMP%]:before{content:"a, b; {c}"}a[href="x, y"][_ngcontent-%COMP%]:nth-child(odd){color:red}.esc\\:aped[_ngcontent-%COMP%], .w-1\\/2[_ngcontent-%COMP%]{color:#00f}@supports (display: grid){.grid[_ngcontent-%COMP%]{display:grid}}@font-face{font-family:F;src:url(f.woff)}@page{margin:1cm}.a.c[_nghost-%COMP%]   .d[_ngcontent-%COMP%], .b.c[_nghost-%COMP%]   .d[_ngcontent-%COMP%]{top:0}[_nghost-%COMP%]:hover > b[_ngcontent-%COMP%], [_nghost-%COMP%]   [x][_ngcontent-%COMP%]{top:0}', '[_nghost-%COMP%]{display:block}.big[_nghost-%COMP%]   b[_ngcontent-%COMP%]{font-size:2em}.dark[_nghost-%COMP%]   b[_ngcontent-%COMP%], .dark   [_nghost-%COMP%]   b[_ngcontent-%COMP%], b[_ngcontent-%COMP%]:hover{color:#fff}', '@media(min-width:10px){a[_ngcontent-%COMP%] > b[_ngcontent-%COMP%] ~ i[_ngcontent-%COMP%] + u[_ngcontent-%COMP%]{top:0}}  .x{left:0}', '@keyframes _ngcontent-%COMP%_spin{0%{top:0}to{top:1px}}b[_ngcontent-%COMP%]{animation:_ngcontent-%COMP%_spin 1s ease-in,other 2s;animation-name:_ngcontent-%COMP%_spin}', 'i[_ngcontent-%COMP%]{color:var(--%NS%tint, red)}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _StylesProbe$debugInfo : null,
 );
@@ -63,6 +64,7 @@ const GlobalStylesProbeNgDef = ngx.ComponentDef<GlobalStylesProbe>(
   id: 'c727612591',
   styles: ['b{--%NS%size: 1px;width:var(--%NS%size)}\n'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _GlobalStylesProbe$debugInfo : null,
 );
@@ -92,6 +94,7 @@ const EmptyStylesProbeNgDef = ngx.ComponentDef<EmptyStylesProbe>(
   template: _EmptyStylesProbeView.new,
   id: 'c1105935555',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _EmptyStylesProbe$debugInfo : null,
 );
@@ -137,6 +140,7 @@ const FileProbeNgDef = ngx.ComponentDef<FileProbe>(
   id: 'c2085931371',
   styles: ['p[_ngcontent-%COMP%]{margin:0}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _FileProbe$debugInfo : null,
 );

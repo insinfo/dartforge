@@ -89,6 +89,7 @@ const TagListNgDef = ngx.ComponentDef<TagList>(
   encapsulation: ngx.ViewEncapsulation.none,
   createContentQuery: _TagList$contentQueryCreate,
   refreshContentQuery: _TagList$contentQueryRefresh,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TagList$debugInfo : null,
 );
@@ -491,6 +492,7 @@ const QueriesProbeNgDef = ngx.ComponentDef<QueriesProbe>(
   template: _QueriesProbeView.new,
   id: 'c3231580591',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _QueriesProbe$debugInfo : null,
 );

@@ -233,6 +233,7 @@ const DirectivesProbeNgDef = ngx.ComponentDef<DirectivesProbe>(
   template: _DirectivesProbeView.new,
   id: 'c3432425788',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DirectivesProbe$debugInfo : null,
 );

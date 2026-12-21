@@ -38,6 +38,7 @@ const TransformKidNgDef = ngx.ComponentDef<TransformKid>(
   inputTransforms: {'on': _TransformKid$transform$enabled, 'closure': _TransformKid$transform$closure},
   readOutput: _TransformKid$readOutput,
   outputs: {'bothChange': 'both', 'sent': 'out', 'plainOut': 'plainOut'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TransformKid$debugInfo : null,
 );
@@ -98,6 +99,7 @@ const WriteOnlyNgDef = ngx.ComponentDef<WriteOnly>(
   encapsulation: ngx.ViewEncapsulation.none,
   inputs: {'written': 'written'},
   setInput: _WriteOnly$setInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _WriteOnly$debugInfo : null,
 );
@@ -529,6 +531,7 @@ const InputTransformsNgDef = ngx.ComponentDef<InputTransforms>(
   template: _InputTransformsView.new,
   id: 'c2701134545',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _InputTransforms$debugInfo : null,
 );

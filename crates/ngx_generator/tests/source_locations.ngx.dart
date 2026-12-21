@@ -121,6 +121,7 @@ const InlineNgDef = ngx.ComponentDef<Inline>(
   template: _InlineView.new,
   id: 'c932960213',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Inline$debugInfo : null,
 );
@@ -168,6 +169,7 @@ const ExternalNgDef = ngx.ComponentDef<External>(
   template: _ExternalView.new,
   id: 'c1435027577',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _External$debugInfo : null,
 );

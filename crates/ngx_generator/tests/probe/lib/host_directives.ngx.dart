@@ -721,6 +721,7 @@ const HostDirectivesNgDef = ngx.ComponentDef<HostDirectives>(
   template: _HostDirectivesView.new,
   id: 'c4123699256',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HostDirectives$debugInfo : null,
 );
@@ -833,6 +834,7 @@ const RecursiveHostNgDef = ngx.ComponentDef<RecursiveHost>(
   id: 'c735192097',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(OwnNgDef)],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _RecursiveHost$debugInfo : null,
 );

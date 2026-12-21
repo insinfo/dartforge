@@ -47,6 +47,7 @@ const NotUtf8NgDef = ngx.ComponentDef<NotUtf8>(
   id: 'c3655664935',
   styles: ['\n.l[_ngcontent-%COMP%]::after {\n  content: "caf\\fffd  \\fffd";\n}\n\n\n.w[_ngcontent-%COMP%]::after {\n  content: "caf\\fffd";\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NotUtf8$debugInfo : null,
 );

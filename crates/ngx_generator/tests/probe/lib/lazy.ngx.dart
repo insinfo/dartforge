@@ -31,6 +31,7 @@ const LazyBoxNgDef = ngx.ComponentDef<LazyBox>(
   template: _LazyBoxView.new,
   id: 'c3395132668',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _LazyBox$debugInfo : null,
 );

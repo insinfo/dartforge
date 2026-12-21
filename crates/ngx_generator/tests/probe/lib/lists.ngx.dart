@@ -60,6 +60,7 @@ const ListsProbeNgDef = ngx.ComponentDef<ListsProbe>(
   template: _ListsProbeView.new,
   id: 'c3754482892',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ListsProbe$debugInfo : null,
 );

@@ -244,6 +244,7 @@ const LiteralsNgDef = ngx.ComponentDef<Literals>(
   template: _LiteralsView.new,
   id: 'c3699310940',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Literals$debugInfo : null,
 );

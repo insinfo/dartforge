@@ -75,6 +75,7 @@ const CardNgDef = ngx.ComponentDef<Card>(
   readInput: _Card$readInput,
   readOutput: _Card$readOutput,
   outputs: {'cardTitleChanged': 'renamed'},
+  onPush: true,
   exportAs: ['acard'],
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Card$debugInfo : null,
@@ -122,6 +123,7 @@ const ItemNgDef = ngx.ComponentDef<Item>(
   id: 'c1862991658',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(_ngx0.MarkedNgDef)],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Item$debugInfo : null,
 );
@@ -167,6 +169,7 @@ const UrlItemNgDef = ngx.ComponentDef<UrlItem>(
   id: 'c3554400537',
   styles: ['\nb[_ngcontent-%COMP%] {\n  color: red;\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL2NvbnN0YW50cy5kYXJ0P2NsYXNzPVVybEl0ZW0mb3JkZXI9MCJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiYiB7IGNvbG9yOiByZWQgfSJdLAogICJtYXBwaW5ncyI6ICI7QUFBQTtBQUFJLFNBQU87QUFBSTsiLAogICJuYW1lcyI6IFtdCn0K */', '\np[_ngcontent-%COMP%] {\n  margin: 0;\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL2ZpbGVfcHJvYmUuaHRtbD9jbGFzcz1VcmxJdGVtJm9yZGVyPTEiXSwKICAic291cmNlc0NvbnRlbnQiOiBbIlxuICBwIHsgbWFyZ2luOiAwIH1cbiJdLAogICJtYXBwaW5ncyI6ICI7QUFDRTtBQUFJLFVBQVE7QUFBRTsiLAogICJuYW1lcyI6IFtdCn0K */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _UrlItem$debugInfo : null,
 );
@@ -239,6 +242,7 @@ const AppConstantsNgDef = ngx.ComponentDef<AppConstants>(
   template: _AppConstantsView.new,
   id: 'c1355567835',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AppConstants$debugInfo : null,
 );

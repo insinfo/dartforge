@@ -80,6 +80,7 @@ const StateControlNgDef = ngx.ComponentDef<StateControl>(
   id: 'c1149206111',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(StateDirectiveNgDef, inputs: {'state': 'value'}, outputs: {'stateChange': 'valueChange'})],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _StateControl$debugInfo : null,
 );
@@ -159,6 +160,7 @@ const TransitiveControlNgDef = ngx.ComponentDef<TransitiveControl>(
   id: 'c2923502323',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(IntermediaryNgDef)],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TransitiveControl$debugInfo : null,
 );
@@ -194,6 +196,7 @@ const BothControlNgDef = ngx.ComponentDef<BothControl>(
   readInput: _BothControl$readInput,
   readOutput: _BothControl$readOutput,
   outputs: {'valueChange': 'value'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BothControl$debugInfo : null,
 );
@@ -236,6 +239,7 @@ const CheckControlNgDef = ngx.ComponentDef<CheckControl>(
   id: 'c884699926',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(StateDirectiveNgDef, inputs: {'state': 'checked'}, outputs: {'stateChange': 'checkedChange'})],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CheckControl$debugInfo : null,
 );
@@ -285,6 +289,7 @@ const ComposedControlNgDef = ngx.ComponentDef<ComposedControl>(
   readInput: _ComposedControl$readInput,
   readOutput: _ComposedControl$readOutput,
   outputs: {'valueChange': 'value'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ComposedControl$debugInfo : null,
 );
@@ -557,6 +562,7 @@ const HostControlsNgDef = ngx.ComponentDef<HostControls>(
   template: _HostControlsView.new,
   id: 'c4208530247',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HostControls$debugInfo : null,
 );

@@ -50,6 +50,7 @@ const ChildOneNgDef = ngx.ComponentDef<ChildOne>(
   readInput: _ChildOne$readInput,
   readOutput: _ChildOne$readOutput,
   outputs: {'changed': 'changed', 'renamed': 'stream'},
+  onPush: true,
   exportAs: ['one'],
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ChildOne$debugInfo : null,
@@ -115,6 +116,7 @@ const ChildTwoNgDef = ngx.ComponentDef<ChildTwo>(
   readInput: _ChildTwo$readInput,
   readOutput: _ChildTwo$readOutput,
   outputs: {'valueChange': 'value', 'done': 'done'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ChildTwo$debugInfo : null,
 );
@@ -303,6 +305,7 @@ const ChildrenProbeNgDef = ngx.ComponentDef<ChildrenProbe>(
   template: _ChildrenProbeView.new,
   id: 'c3406905506',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ChildrenProbe$debugInfo : null,
 );

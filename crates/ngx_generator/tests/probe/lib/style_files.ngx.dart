@@ -32,6 +32,7 @@ const StyleFilesNgDef = ngx.ComponentDef<StyleFiles>(
   id: 'c910186019',
   styles: ['a[_ngcontent-%COMP%] { background: url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>\') }\np[_ngcontent-%COMP%] { background: url("data:application/octet-stream,abc text that is not worth an escape") }\n[_nghost-%COMP%] { --%NS%icon: url(icons/star.svg) }\nq[_ngcontent-%COMP%] { background: url(../../web/published.svg) }', 'b[_ngcontent-%COMP%] { background: url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>#a\') no-repeat, url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>\') }\n@font-face { src: url("data:application/octet-stream,abc text that is not worth an escape") format("woff2") }\n', 'u[_ngcontent-%COMP%] { a: url(files/missing.png); b: url(/root.png); c: url(#id); d: url(data:,); e: url(~icons/x) }', 'i[_ngcontent-%COMP%] { background: url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>\') }'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _StyleFiles$debugInfo : null,
 );
@@ -62,6 +63,7 @@ const BrowserImportsNgDef = ngx.ComponentDef<BrowserImports>(
   id: 'c1871177735',
   styles: ['@import url("//example.com/a.css") screen; @import "late.css"; b[_ngcontent-%COMP%] { top: 0 }'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BrowserImports$debugInfo : null,
 );

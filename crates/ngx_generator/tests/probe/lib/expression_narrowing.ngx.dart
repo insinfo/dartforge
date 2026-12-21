@@ -275,6 +275,7 @@ const ExpressionNarrowingNgDef = ngx.ComponentDef<ExpressionNarrowing>(
   template: _ExpressionNarrowingView.new,
   id: 'c2774003029',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ExpressionNarrowing$debugInfo : null,
 );

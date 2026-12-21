@@ -80,6 +80,7 @@ const SameCNgDef = ngx.ComponentDef<SameC>(
   id: 'c2870462496',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(HostedNgDef)],
+  onPush: true,
   exportAs: ['same'],
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SameC$debugInfo : null,
@@ -231,6 +232,7 @@ const DuplicateExportsNgDef = ngx.ComponentDef<DuplicateExports>(
   template: _DuplicateExportsView.new,
   id: 'c3307139962',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DuplicateExports$debugInfo : null,
 );

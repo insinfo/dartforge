@@ -88,6 +88,7 @@ const ElementsProbeNgDef = ngx.ComponentDef<ElementsProbe>(
   template: _ElementsProbeView.new,
   id: 'c172173671',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ElementsProbe$debugInfo : null,
 );
@@ -117,6 +118,7 @@ const MyElementNgDef = ngx.ComponentDef<MyElement>(
   template: _MyElementView.new,
   id: 'c217378201',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _MyElement$debugInfo : null,
 );
@@ -153,6 +155,7 @@ const SpacesProbeNgDef = ngx.ComponentDef<SpacesProbe>(
   template: _SpacesProbeView.new,
   id: 'c2447450937',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SpacesProbe$debugInfo : null,
 );

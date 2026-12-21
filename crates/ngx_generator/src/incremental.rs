@@ -60,6 +60,9 @@ pub struct Options {
     pub cache: bool,
     /// The configurations of `ngx.json` applied in order, as `ngx build -c`.
     pub configurations: Vec<String>,
+    /// `ngx build --codegen-only`: an application (`"browser"`) does not get
+    /// its default configuration.
+    pub codegen_only: bool,
 }
 
 impl Default for Options {
@@ -69,6 +72,7 @@ impl Default for Options {
             allow_sass: false,
             cache: true,
             configurations: Vec::new(),
+            codegen_only: false,
         }
     }
 }
@@ -333,6 +337,7 @@ fn companion_path(source: &Path) -> PathBuf {
 pub(crate) struct ProjectRead {
     project: serde_json::Map<String, serde_json::Value>,
     targets: Targets,
+    application: bool,
 }
 
 /// The options and the browsers of the package at `root`. What is odd in the
@@ -340,7 +345,10 @@ pub(crate) struct ProjectRead {
 /// they may depend on the date and on the environment, so the cache does not have
 /// them.
 fn project_of(root: &Path, options: &Options) -> Result<ProjectRead, ProgramError> {
-    let project = project::options(root, &options.configurations).map_err(ProgramError)?;
+    let (configurations, application) =
+        crate::application::configurations(root, &options.configurations, options.codegen_only)
+            .map_err(ProgramError)?;
+    let project = project::options(root, &configurations).map_err(ProgramError)?;
     let browsers = browserslist::load(root, &project).map_err(ProgramError)?;
     for warning in &browsers.warnings {
         eprintln!("warning: {warning}");
@@ -348,6 +356,7 @@ fn project_of(root: &Path, options: &Options) -> Result<ProjectRead, ProgramErro
     Ok(ProjectRead {
         project,
         targets: browsers.targets,
+        application,
     })
 }
 
@@ -357,6 +366,9 @@ fn open_compiler(
     read: ProjectRead,
 ) -> Result<Compiler, ProgramError> {
     let mut compiler = Compiler::open_for(root, &read.project, read.targets)?;
+    if read.application {
+        compiler.set_application(&read.project)?;
+    }
     if options.allow_sass {
         compiler.allow_sass();
     }

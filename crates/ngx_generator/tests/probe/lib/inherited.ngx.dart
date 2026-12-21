@@ -95,6 +95,7 @@ const SubNgDef = ngx.ComponentDef<Sub>(
   setInput: _Sub$setInput,
   readInput: _Sub$readInput,
   inputTransforms: {'a': _Sub$transform$a, 'b': _Sub$transform$b, 'c': _Sub$transform$c, 'd': _Sub$transform$d, 'e': _Sub$transform$e},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Sub$debugInfo : null,
 );
@@ -223,6 +224,7 @@ const AppNgDef = ngx.ComponentDef<App>(
   template: _AppView.new,
   id: 'c2207966593',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _App$debugInfo : null,
 );

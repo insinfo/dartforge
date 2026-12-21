@@ -362,6 +362,7 @@ const ElementStylingsNgDef = ngx.ComponentDef<ElementStylings>(
   template: _ElementStylingsView.new,
   id: 'c3897889737',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ElementStylings$debugInfo : null,
 );

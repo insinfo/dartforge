@@ -47,6 +47,7 @@ const NotUtf8NgDef = ngx.ComponentDef<NotUtf8>(
   id: 'c3655664935',
   styles: ['\n.l[_ngcontent-%COMP%]::after {\n  content: "caf\\fffd  \\fffd";\n}\n\n\n.w[_ngcontent-%COMP%]::after {\n  content: "caf\\fffd";\n}\n/*# sourceMappingURL=data:application/json;base64,ewogICJ2ZXJzaW9uIjogMywKICAic291cmNlcyI6IFsibGliL2ZpbGVzL2xhdGluMS5jc3MiLCAibGliL2ZpbGVzL25vdF91dGY4LmNzcyJdLAogICJzb3VyY2VzQ29udGVudCI6IFsiLmw6OmFmdGVyIHsgY29udGVudDogXCJjYWbvv70g77+9XCI7IH1cbiIsICJAaW1wb3J0IFwiLi9sYXRpbjEuY3NzXCI7XG4udzo6YWZ0ZXIgeyBjb250ZW50OiBcImNhZu+/vVwiOyB9XG4iXSwKICAibWFwcGluZ3MiOiAiO0FBQUEsQ0FBQyxDQUFDO0FBQVUsV0FBUztBQUFVOzs7QUNDL0IsQ0FBQyxDQUFDO0FBQVUsV0FBUztBQUFROyIsCiAgIm5hbWVzIjogW10KfQo= */'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NotUtf8$debugInfo : null,
 );

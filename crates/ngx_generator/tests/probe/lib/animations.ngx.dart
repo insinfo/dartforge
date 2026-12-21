@@ -69,6 +69,7 @@ const AnimationsProbeNgDef = ngx.ComponentDef<AnimationsProbe>(
   id: 'c1955241749',
   encapsulation: ngx.ViewEncapsulation.none,
   hostBindings: _AnimationsProbe$HostBindings.new,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AnimationsProbe$debugInfo : null,
 );

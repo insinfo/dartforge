@@ -206,6 +206,7 @@ const BindingsProbeNgDef = ngx.ComponentDef<BindingsProbe>(
   template: _BindingsProbeView.new,
   id: 'c3389140412',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BindingsProbe$debugInfo : null,
 );

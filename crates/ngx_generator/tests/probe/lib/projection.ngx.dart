@@ -107,6 +107,7 @@ const CardBoxNgDef = ngx.ComponentDef<CardBox>(
   id: 'c347119725',
   ngContentSelectors: ['[head], h1.title', '*', 'foot-note', '.late'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _CardBox$debugInfo : null,
 );
@@ -140,6 +141,7 @@ const PlainBoxNgDef = ngx.ComponentDef<PlainBox>(
   template: _PlainBoxView.new,
   id: 'c2914257739',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PlainBox$debugInfo : null,
 );
@@ -179,6 +181,7 @@ const PassBoxNgDef = ngx.ComponentDef<PassBox>(
   id: 'c1142244364',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PassBox$debugInfo : null,
 );
@@ -209,6 +212,7 @@ const ShadowBoxNgDef = ngx.ComponentDef<ShadowBox>(
   template: _ShadowBoxView.new,
   id: 'c3952190610',
   encapsulation: ngx.ViewEncapsulation.shadowDom,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ShadowBox$debugInfo : null,
 );
@@ -381,6 +385,7 @@ const ProjectionProbeNgDef = ngx.ComponentDef<ProjectionProbe>(
   template: _ProjectionProbeView.new,
   id: 'c4022269206',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ProjectionProbe$debugInfo : null,
 );

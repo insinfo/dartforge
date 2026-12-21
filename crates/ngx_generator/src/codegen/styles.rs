@@ -125,6 +125,9 @@ struct Sheets<'a, 's> {
     failure: Option<(Option<String>, String)>,
     /// What the name of an inline entry sheet has after that of its file.
     inline_suffix: Option<String>,
+    /// Where the failure is, when it has a place of its own (that of a Less
+    /// error in an imported sheet).
+    failure_at: Option<Problem>,
 }
 
 impl Sheets<'_, '_> {
@@ -357,7 +360,23 @@ impl css::Files for Sheets<'_, '_> {
                         Err(less::Failure::Unsupported(feature)) => {
                             Err((Some(feature), String::new()))
                         }
-                        Err(less::Failure::Error { message, .. }) => Err((None, message)),
+                        Err(less::Failure::Error {
+                            message,
+                            path: at,
+                            line,
+                            column,
+                        }) => {
+                            // Reported where the official compiler reports it: in
+                            // the Less file (or the one it imports) at its line.
+                            let file = at.unwrap_or_else(|| path.clone());
+                            let text = read_resource(&file).unwrap_or_default();
+                            let offset = less::offset_of(&text, line, column);
+                            if self.failure.is_none() {
+                                self.failure_at =
+                                    Some(Problem::at(&file, &text, offset, message.clone(), false));
+                            }
+                            Err((None, message))
+                        }
                     }
                 } else if !self.c.include_paths.is_empty() {
                     let feature = "Sass with stylePreprocessorOptions.includePaths".to_string();
@@ -471,6 +490,7 @@ impl Compilation<'_> {
             c,
             resolver: Resolver {
                 resources: &c.resources,
+                urls: &c.media_urls,
                 packages: &c.program.packages,
                 directory,
                 media: Vec::new(),
@@ -481,6 +501,7 @@ impl Compilation<'_> {
             by_path: FxHashMap::default(),
             failure: None,
             inline_suffix: None,
+            failure_at: None,
         };
         sheets.add_entry(&css, self.m);
         sheets.files[0].input_map = input_map;
@@ -526,8 +547,12 @@ impl Compilation<'_> {
             files,
             sources,
             failure,
+            failure_at,
             ..
         } = sheets;
+        if let Some(problem) = failure_at {
+            return Err(problem);
+        }
         if let Some((feature, message)) = failure {
             return Err(match feature {
                 Some(feature) => self.unsupported(&feature),

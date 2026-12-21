@@ -38,6 +38,7 @@ const NotSpanNgDef = ngx.ComponentDef<NotSpan>(
   id: 'c456411867',
   ngContentSelectors: [':not(span)', 'span'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NotSpan$debugInfo : null,
 );
@@ -71,6 +72,7 @@ const NotWildNgDef = ngx.ComponentDef<NotWild>(
   id: 'c3824859310',
   ngContentSelectors: ['span', ':not(b):not([x])', '*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NotWild$debugInfo : null,
 );
@@ -102,6 +104,7 @@ const OnlySpanNgDef = ngx.ComponentDef<OnlySpan>(
   id: 'c57673170',
   ngContentSelectors: ['span'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _OnlySpan$debugInfo : null,
 );
@@ -140,6 +143,7 @@ const NotThroughNgDef = ngx.ComponentDef<NotThrough>(
   id: 'c1576405993',
   ngContentSelectors: ['*', 'b'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NotThrough$debugInfo : null,
 );
@@ -623,6 +627,7 @@ const ProjectionNegationsNgDef = ngx.ComponentDef<ProjectionNegations>(
   template: _ProjectionNegationsView.new,
   id: 'c1070364036',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ProjectionNegations$debugInfo : null,
 );

@@ -83,6 +83,7 @@ const DeferredNamesNgDef = ngx.ComponentDef<DeferredNames>(
   setInput: _DeferredNames$setInput,
   readInput: _DeferredNames$readInput,
   inputTransforms: {'name': _DeferredNames$transform$name},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DeferredNames$debugInfo : null,
 );

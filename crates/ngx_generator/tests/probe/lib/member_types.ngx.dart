@@ -740,6 +740,7 @@ const MemberTypesNgDef = ngx.ComponentDef<MemberTypes>(
   template: _MemberTypesView.new,
   id: 'c1999633278',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _MemberTypes$debugInfo : null,
 );

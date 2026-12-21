@@ -81,6 +81,7 @@ const DerivedProbeNgDef = ngx.ComponentDef<DerivedProbe>(
   template: _DerivedProbeView.new,
   id: 'c720551932',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DerivedProbe$debugInfo : null,
 );

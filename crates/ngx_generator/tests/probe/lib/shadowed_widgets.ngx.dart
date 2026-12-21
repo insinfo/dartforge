@@ -49,6 +49,7 @@ const HostNgDef = ngx.ComponentDef<Host>(
   inputs: {'item': 'item'},
   setInput: _Host$setInput,
   readInput: _Host$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Host$debugInfo : null,
 );

@@ -522,7 +522,9 @@ pub struct ComponentMeta {
     pub view_providers_source: Option<String>,
     pub view_providers_expr: Option<ConstExpr>,
     pub animations_source: Option<String>,
-    pub on_push: bool,
+    /// `changeDetection` as written: whether it is `onPush`; `None` without
+    /// one (OnPush unless the dialect or `defaultChangeDetection` says not).
+    pub on_push: Option<bool>,
     pub encapsulation: Encapsulation,
     pub preserve_whitespaces: bool,
     pub schemas: Schemas,
@@ -2106,7 +2108,7 @@ impl Extractor<'_> {
             named("viewProviders").map(|e| self.exported(lib, e, &c.name, "viewProviders"));
         let animations_source =
             named("animations").map(|e| self.exported(lib, e, &c.name, "animations"));
-        let on_push = named("changeDetection").is_some_and(|e| source(lib, e).ends_with("onPush"));
+        let on_push = named("changeDetection").map(|e| source(lib, e).ends_with("onPush"));
         let encapsulation = named("encapsulation").map_or(Encapsulation::Emulated, |e| {
             let s = source(lib, e);
             if s.ends_with("experimentalIsolatedShadowDom") {

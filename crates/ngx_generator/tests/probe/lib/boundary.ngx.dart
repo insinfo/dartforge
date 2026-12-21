@@ -198,6 +198,7 @@ const BoundaryProbeNgDef = ngx.ComponentDef<BoundaryProbe>(
   template: _BoundaryProbeView.new,
   id: 'c3258268335',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BoundaryProbe$debugInfo : null,
 );

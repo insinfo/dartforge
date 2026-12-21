@@ -26,7 +26,7 @@ pub const PROTOCOL: &str = "dfdev/1";
 /// The arguments that [`run`] accepts.
 pub const USAGE: &str =
     "usage: dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--no-cache]
-                    [--threads <n>] [-c <name>[,<name>...]]
+                    [--threads <n>] [-c <name>[,<name>...]] [--codegen-only]
 
 Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
 
@@ -37,7 +37,10 @@ Writes the .ngx.dart files of an ngx_next package, as `ngx build` does.
   --no-cache     generate everything, and leave nothing for the next time
   --threads <n>  threads that compile (default: one per processor)
   -c, --configuration <name>[,<name>...]
-                 apply these configurations of ngx.json in order, as `ngx build -c`";
+                 apply these configurations of ngx.json in order, as `ngx build -c`
+  --codegen-only as `ngx build --codegen-only`: an application (\"browser\" in
+                 ngx.json) does not get its default configuration; its output
+                 (dart2js and dist/) is never written by this command";
 
 /// What the command line asks for.
 #[derive(Debug)]
@@ -64,6 +67,7 @@ impl Command {
                 Some("--partial") => command.partial = true,
                 Some("--sass") => command.options.allow_sass = true,
                 Some("--no-cache") => command.options.cache = false,
+                Some("--codegen-only") => command.options.codegen_only = true,
                 Some("-c" | "--configuration") => {
                     let value = args
                         .next()
@@ -107,8 +111,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
         println!("{USAGE}");
         return Ok(());
     }
-    let command = Command::parse(args)?;
+    let mut command = Command::parse(args)?;
     if command.protocol {
+        // As `ngx watch`: no application output, and no default configuration
+        // of an application.
+        command.options.codegen_only = true;
         let mut session = Session::new(&command.root, command.options, command.partial)?;
         session.serve(io::stdin().lock(), &mut io::stdout().lock())?;
         return Ok(());
@@ -123,6 +130,16 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> Result<(), Box<dyn Error
         libraries(done.refused),
         milliseconds(start),
     );
+    // `ngx build` of an application goes on with its output, which is not
+    // done here.
+    let options = &command.options;
+    if !options.codegen_only
+        && let Ok(root) = paths::canonical(&command.root)
+        && let Ok((_, true)) =
+            crate::application::configurations(&root, &options.configurations, false)
+    {
+        eprintln!("unsupported: {}", crate::application::PUBLICATION_REFUSED);
+    }
     Ok(())
 }
 

@@ -194,6 +194,7 @@ const KnownMembersNgDef = ngx.ComponentDef<KnownMembers>(
   template: _KnownMembersView.new,
   id: 'c451447582',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _KnownMembers$debugInfo : null,
 );

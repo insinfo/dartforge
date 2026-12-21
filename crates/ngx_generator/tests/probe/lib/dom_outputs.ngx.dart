@@ -177,6 +177,7 @@ const DomOutputsNgDef = ngx.ComponentDef<DomOutputs>(
   template: _DomOutputsView.new,
   id: 'c248344475',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DomOutputs$debugInfo : null,
 );

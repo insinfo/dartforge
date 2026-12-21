@@ -56,6 +56,7 @@ const SlotsNgDef = ngx.ComponentDef<Slots>(
   id: 'c3945314347',
   ngContentSelectors: ['b', '[i]', '*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Slots$debugInfo : null,
 );
@@ -268,6 +269,7 @@ const ProjectionBranchesNgDef = ngx.ComponentDef<ProjectionBranches>(
   template: _ProjectionBranchesView.new,
   id: 'c4012876692',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ProjectionBranches$debugInfo : null,
 );

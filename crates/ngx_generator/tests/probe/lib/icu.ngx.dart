@@ -140,6 +140,7 @@ const IcuProbeNgDef = ngx.ComponentDef<IcuProbe>(
   template: _IcuProbeView.new,
   id: 'c1187835892',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _IcuProbe$debugInfo : null,
 );

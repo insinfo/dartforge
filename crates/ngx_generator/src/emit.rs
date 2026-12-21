@@ -205,6 +205,11 @@ pub struct Compiler {
     pub(crate) styles: StyleOptions,
     /// `stylePreprocessorOptions.includePaths` of `ngx.json`, as written.
     pub(crate) include_paths: Vec<String>,
+    /// The URLs of the media of the application output (`"browser"`).
+    pub(crate) media_urls: crate::application::MediaUrls,
+    /// Whether the package is an application (`"browser"`), whose output
+    /// `ngx build` also writes.
+    pub(crate) is_application: bool,
     /// The browsers that the styles are for.
     pub(crate) targets: Targets,
     pub(crate) lowering: LoweringFilter,
@@ -285,6 +290,8 @@ impl Compiler {
             templates: TemplateCache::default(),
             inline_language: Language::Css,
             include_paths: Vec::new(),
+            media_urls: crate::application::MediaUrls::default(),
+            is_application: false,
             sass: false,
             styles: StyleOptions {
                 sources_content: true,
@@ -310,9 +317,50 @@ impl Compiler {
     ///
     /// As [`Compiler::open`], and for a configuration that is not there.
     pub fn open_with(root: &Path, configurations: &[String]) -> Result<Self, ProgramError> {
-        let options = project::options(root, configurations).map_err(ProgramError)?;
+        Self::open_build(root, configurations, false)
+    }
+
+    /// As [`Compiler::open_with`]; with `codegen_only` (`ngx build
+    /// --codegen-only`), an application (`"browser"` in `ngx.json`) does not
+    /// get its default configuration.
+    ///
+    /// # Errors
+    ///
+    /// As [`Compiler::open_with`], and for options of the application output
+    /// that the official command rejects.
+    pub fn open_build(
+        root: &Path,
+        configurations: &[String],
+        codegen_only: bool,
+    ) -> Result<Self, ProgramError> {
+        let (configurations, application) =
+            crate::application::configurations(root, configurations, codegen_only)
+                .map_err(ProgramError)?;
+        let options = project::options(root, &configurations).map_err(ProgramError)?;
         let browsers = browserslist::load(root, &options).map_err(ProgramError)?;
-        Self::open_for(root, &options, browsers.targets)
+        let mut c = Self::open_for(root, &options, browsers.targets)?;
+        if application {
+            c.set_application(&options)?;
+        }
+        Ok(c)
+    }
+
+    /// The options of the application output (after those of the styles, as
+    /// the official command reads them).
+    pub(crate) fn set_application(
+        &mut self,
+        options: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), ProgramError> {
+        self.media_urls =
+            crate::application::media_urls(&self.root, options).map_err(ProgramError)?;
+        self.is_application = true;
+        Ok(())
+    }
+
+    /// Whether `ngx build` would also write the application output, which
+    /// this crate does not.
+    pub fn is_application(&self) -> bool {
+        self.is_application
     }
 
     /// As [`Compiler::open_with`], for the options and the browsers that were read.
@@ -1277,7 +1325,13 @@ impl Emitter<'_> {
                 .for_each(|l| w.line(l));
             content_query_lines(content_queries.as_deref(), w);
             io_maps(m, w);
-            if component.on_push {
+            // As in Angular 22, a component without `changeDetection` is OnPush,
+            // unless `defaultChangeDetection` is `eager`; those of the
+            // AngularDart dialect are checked always.
+            if component
+                .on_push
+                .unwrap_or(!m.is_compat && !self.c.checks.eager_by_default)
+            {
                 w.line("onPush: true,");
             }
             export_as.iter().chain(&providers).for_each(|l| w.line(l));

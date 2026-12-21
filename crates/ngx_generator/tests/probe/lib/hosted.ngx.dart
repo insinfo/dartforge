@@ -196,6 +196,7 @@ const HostedKidNgDef = ngx.ComponentDef<HostedKid>(
   inputs: {'some': 'some'},
   setInput: _HostedKid$setInput,
   readInput: _HostedKid$readInput,
+  onPush: true,
   exportAs: ['hosted'],
   providers: _HostedKid$providers,
   ngxInit: ngxInit,
@@ -237,6 +238,7 @@ const PlainKidNgDef = ngx.ComponentDef<PlainKid>(
   id: 'c898121729',
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(MiddleNgDef)],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PlainKid$debugInfo : null,
 );

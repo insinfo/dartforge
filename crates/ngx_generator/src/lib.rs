@@ -13,6 +13,7 @@
 #[cfg(test)]
 extern crate self as dartforge_ngx_generator;
 
+mod application;
 mod browserslist;
 mod cache;
 mod certain_types;

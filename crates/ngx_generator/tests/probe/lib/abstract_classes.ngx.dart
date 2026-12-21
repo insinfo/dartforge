@@ -31,6 +31,7 @@ const AbstractParentNgDef = ngx.ComponentDef<AbstractParent>(
   template: _AbstractParentView.new,
   id: 'c3669370025',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   animations: [1],
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AbstractParent$debugInfo : null,
@@ -63,6 +64,7 @@ const AbstractChildNgDef = ngx.ComponentDef<AbstractChild>(
   template: _AbstractChildView.new,
   id: 'c1503655244',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   animatedSuperclass: AbstractParentNgDef,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AbstractChild$debugInfo : null,
@@ -142,6 +144,7 @@ const AbstractUserNgDef = ngx.ComponentDef<AbstractUser>(
   template: _AbstractUserView.new,
   id: 'c4163523264',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AbstractUser$debugInfo : null,
 );

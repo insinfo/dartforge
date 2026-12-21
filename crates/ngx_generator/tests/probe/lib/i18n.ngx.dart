@@ -773,6 +773,7 @@ const I18nProbeNgDef = ngx.ComponentDef<I18nProbe>(
   template: _I18nProbeView.new,
   id: 'c3804873147',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _I18nProbe$debugInfo : null,
 );
@@ -813,6 +814,7 @@ const I18nBoxNgDef = ngx.ComponentDef<I18nBox>(
   id: 'c3031291378',
   ngContentSelectors: ['b', '*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _I18nBox$debugInfo : null,
 );
@@ -849,6 +851,7 @@ const I18nSpacesNgDef = ngx.ComponentDef<I18nSpaces>(
   template: _I18nSpacesView.new,
   id: 'c253371',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _I18nSpaces$debugInfo : null,
 );

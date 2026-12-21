@@ -690,6 +690,7 @@ const ControlFlowProbeNgDef = ngx.ComponentDef<ControlFlowProbe>(
   template: _ControlFlowProbeView.new,
   id: 'c3870513829',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ControlFlowProbe$debugInfo : null,
 );

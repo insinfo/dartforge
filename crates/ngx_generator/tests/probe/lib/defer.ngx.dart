@@ -452,6 +452,7 @@ const DeferProbeNgDef = ngx.ComponentDef<DeferProbe>(
   template: _DeferProbeView.new,
   id: 'c1313887823',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DeferProbe$debugInfo : null,
 );

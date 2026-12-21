@@ -253,6 +253,7 @@ const TwoWayLocalsNgDef = ngx.ComponentDef<TwoWayLocals>(
   template: _TwoWayLocalsView.new,
   id: 'c2228921617',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TwoWayLocals$debugInfo : null,
 );

@@ -145,6 +145,9 @@ pub struct CheckOptions {
     /// Whether the line endings of the ICU messages of template files are
     /// normalized.
     pub normalize_icus: bool,
+    /// `defaultChangeDetection` is `eager`: a component without
+    /// `changeDetection` is not OnPush.
+    pub eager_by_default: bool,
 }
 
 impl CheckOptions {
@@ -179,6 +182,14 @@ impl CheckOptions {
             strict_unclaimed_event_names: flag("strictUnclaimedEventNames")?,
             enable_template_source_locations: flag("enableTemplateSourceLocations")?,
             normalize_icus: flag("i18nNormalizeLineEndingsInICUs")?,
+            eager_by_default: match get(json, "defaultChangeDetection") {
+                None => false,
+                Some(Value::String(s)) if s == "onPush" => false,
+                Some(Value::String(s)) if s == "eager" => true,
+                Some(_) => {
+                    return Err("\"defaultChangeDetection\" must be onPush or eager.".to_string());
+                }
+            },
             ..CheckOptions::default()
         };
         let Some(extended) = get(json, "extendedDiagnostics") else {

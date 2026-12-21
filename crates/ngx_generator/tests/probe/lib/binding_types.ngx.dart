@@ -546,6 +546,7 @@ const BindingTypesNgDef = ngx.ComponentDef<BindingTypes>(
   template: _BindingTypesView.new,
   id: 'c3725522221',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BindingTypes$debugInfo : null,
 );

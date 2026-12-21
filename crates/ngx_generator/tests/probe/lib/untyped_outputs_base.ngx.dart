@@ -33,6 +33,7 @@ const EmitterNgDef = ngx.ComponentDef<Emitter>(
   encapsulation: ngx.ViewEncapsulation.none,
   readOutput: _Emitter$readOutput,
   outputs: {'listed': 'listed', 'renamed': 'getter', 'click': 'click', 'missing': 'missing', 'focus': 'focus', 'typed': 'typed', 'emitter': 'emitter', 'custom': 'custom', 'untyped': 'untyped', 'change': 'mapped', 'made': 'made'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Emitter$debugInfo : null,
 );

@@ -188,6 +188,7 @@ const HostDirectivesDeferNgDef = ngx.ComponentDef<HostDirectivesDefer>(
   template: _HostDirectivesDeferView.new,
   id: 'c1598373920',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HostDirectivesDefer$debugInfo : null,
 );

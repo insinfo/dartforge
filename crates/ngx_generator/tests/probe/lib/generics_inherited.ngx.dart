@@ -52,6 +52,7 @@ const InjectedCmpNgDef = ngx.ComponentDef<InjectedCmp>(
   template: _InjectedCmpView.new,
   id: 'c3643238993',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _InjectedCmp$debugInfo : null,
 );
@@ -97,6 +98,7 @@ const NamedCmpNgDef = ngx.ComponentDef<NamedCmp>(
   template: _NamedCmpView.new,
   id: 'c2403505817',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NamedCmp$debugInfo : null,
 );
@@ -151,6 +153,7 @@ const ListsCmpNgDef = ngx.ComponentDef<ListsCmpNgType>(
   inputs: {'value': 'value', 'box': 'box', 'sig': 'sig', 'own': 'own'},
   setInput: _ListsCmp$setInput,
   readInput: _ListsCmp$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ListsCmp$debugInfo : null,
 );
@@ -230,6 +233,7 @@ const RedeclaredCmpNgDef = ngx.ComponentDef<RedeclaredCmp>(
   readInput: _RedeclaredCmp$readInput,
   readOutput: _RedeclaredCmp$readOutput,
   outputs: {'bothChange': 'both', 'event': 'event'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _RedeclaredCmp$debugInfo : null,
 );
@@ -338,6 +342,7 @@ const SortedNgDef = ngx.ComponentDef<Sorted>(
   inputs: {'items': 'items', 'other': 'other'},
   setInput: _Sorted$setInput,
   readInput: _Sorted$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Sorted$debugInfo : null,
 );
@@ -623,6 +628,7 @@ const GenericsRootNgDef = ngx.ComponentDef<GenericsRoot>(
   template: _GenericsRootView.new,
   id: 'c1726940682',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _GenericsRoot$debugInfo : null,
 );

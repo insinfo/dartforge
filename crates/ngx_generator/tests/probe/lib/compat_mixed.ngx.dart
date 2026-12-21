@@ -386,6 +386,7 @@ const NewOneNgDef = ngx.ComponentDef<NewOne>(
   readInput: _NewOne$readInput,
   readOutput: _NewOne$readOutput,
   outputs: {'done': 'done'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NewOne$debugInfo : null,
 );

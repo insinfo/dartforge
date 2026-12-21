@@ -108,6 +108,7 @@ const PipesProbeNgDef = ngx.ComponentDef<PipesProbe>(
   template: _PipesProbeView.new,
   id: 'c3882628963',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PipesProbe$debugInfo : null,
 );

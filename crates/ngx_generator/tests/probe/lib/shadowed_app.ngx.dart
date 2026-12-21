@@ -54,6 +54,7 @@ const ShadowedAppNgDef = ngx.ComponentDef<ShadowedApp>(
   template: _ShadowedAppView.new,
   id: 'c4248981183',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   providers: _ShadowedApp$providers,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ShadowedApp$debugInfo : null,

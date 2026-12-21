@@ -49,6 +49,7 @@ const RefKidNgDef = ngx.ComponentDef<RefKid>(
   id: 'c3290127868',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _RefKid$debugInfo : null,
 );
@@ -334,6 +335,7 @@ const ReferencesProbeNgDef = ngx.ComponentDef<ReferencesProbe>(
   template: _ReferencesProbeView.new,
   id: 'c4289371366',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ReferencesProbe$debugInfo : null,
 );

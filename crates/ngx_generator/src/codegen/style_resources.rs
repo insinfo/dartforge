@@ -100,7 +100,7 @@ pub(super) fn is_absolute(path: &str) -> bool {
 }
 
 /// `path` from `directory`, without `.` and `..`.
-pub(super) fn join(directory: &str, path: &str) -> String {
+pub(crate) fn join(directory: &str, path: &str) -> String {
     let text = if path.is_empty() || is_absolute(path) {
         Cow::Borrowed(if path.is_empty() { directory } else { path })
     } else {
@@ -135,7 +135,7 @@ pub(super) fn parent(path: &str) -> &str {
     }
 }
 
-pub(super) fn is_within(directory: &str, path: &str) -> bool {
+pub(crate) fn is_within(directory: &str, path: &str) -> bool {
     path.strip_prefix(directory)
         .is_some_and(|rest| rest.starts_with('/'))
 }
@@ -168,6 +168,18 @@ pub(crate) fn asset_hash(contents: &[u8]) -> String {
     (0..8)
         .map(|i| ALPHABET[(hash >> (59 - 5 * i) & 31) as usize] as char)
         .collect()
+}
+
+/// The name of a copy without its hash (`unhashedMediaFileName`).
+pub(crate) fn unhashed_name(name: &str) -> String {
+    let Some(hash) = hash_in_name(name) else {
+        return name.to_string();
+    };
+    let marker = format!("-{hash}");
+    match name.rfind(&marker) {
+        Some(at) => format!("{}{}", &name[..at], &name[at + marker.len()..]),
+        None => name.to_string(),
+    }
 }
 
 /// The hash in the name of a copy.
@@ -353,6 +365,9 @@ pub(super) enum Import {
 /// Resolves the URLs of a style sheet, and of the ones that it imports.
 pub(super) struct Resolver<'a> {
     pub resources: &'a StyleResources,
+    /// How the URLs of the media are written (`deployUrl`, `outputPath.media`,
+    /// `outputHashing` of the application output).
+    pub urls: &'a crate::application::MediaUrls,
     pub packages: &'a PackageResolver,
     /// The directory of the style sheet that is not imported.
     pub directory: &'a str,
@@ -450,7 +465,12 @@ impl Resolver<'_> {
                 data
             };
         };
+        let deploy_url = self.urls.deploy_url.as_deref();
         if is_within(web, &path) {
+            // With a deploy URL, the files of `web/` are under it.
+            if let Some(deploy) = deploy_url {
+                return format!("{deploy}{}{suffix}", &url_in_web(web, &path)[2..]);
+            }
             let written = &rebased[..rebased.len() - suffix.len()];
             // It may already be relative to the document.
             if rebased == url && join(web, written) == path {
@@ -458,7 +478,18 @@ impl Resolver<'_> {
             }
             return url_in_web(web, &path) + suffix;
         }
-        let copy = url_in_web(web, &format!("{web}/{MEDIA}/{}", asset.name));
+        // The copy in `web/media` always has its hash; the URL is that of the
+        // published file.
+        let name = if self.urls.hashing {
+            asset.name.clone()
+        } else {
+            unhashed_name(&asset.name)
+        };
+        let published = url_in_web(web, &format!("{web}/{}/{name}", self.urls.directory));
+        let copy = match deploy_url {
+            Some(deploy) => format!("{deploy}{}", &published[2..]),
+            None => published,
+        };
         if !self.media.iter().any(|m| m.name == asset.name) {
             self.media.push(Media {
                 name: asset.name.clone(),
@@ -470,7 +501,7 @@ impl Resolver<'_> {
 }
 
 /// `path` from `directory`.
-pub(super) fn relative(path: &str, directory: &str) -> String {
+pub(crate) fn relative(path: &str, directory: &str) -> String {
     let parts = |p: &'_ str| -> Vec<String> {
         let parts = p.split('/').filter(|s| !s.is_empty());
         parts.map(str::to_string).collect()

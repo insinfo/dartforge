@@ -9,8 +9,12 @@ use serde_json::{Map, Value, json};
 /// with the same name.
 fn built_in(name: &str) -> Option<Value> {
     match name {
-        "production" => Some(json!({"optimization": true, "sourceMap": false})),
-        "development" => Some(json!({"optimization": false, "sourceMap": true})),
+        "production" => {
+            Some(json!({"optimization": true, "sourceMap": false, "outputHashing": "all"}))
+        }
+        "development" => {
+            Some(json!({"optimization": false, "sourceMap": true, "extractLicenses": false}))
+        }
         _ => None,
     }
 }

@@ -123,6 +123,7 @@ const UntypedOutputsNgDef = ngx.ComponentDef<UntypedOutputs>(
   template: _UntypedOutputsView.new,
   id: 'c2081075981',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _UntypedOutputs$debugInfo : null,
 );

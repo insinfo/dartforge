@@ -476,3 +476,52 @@ fn errors_of_the_official_compiler_are_refused() {
         .collect();
     assert_eq!(expected, member_errors);
 }
+
+/// `tests/eager` has what the official compiler writes with
+/// `"defaultChangeDetection": "eager"` where it is not what it writes without it.
+#[test]
+fn components_are_eager_when_the_project_asks_for_it() {
+    let (_dir, root) = package();
+    fs::write(
+        root.join("ngx.json"),
+        r#"{"defaultChangeDetection": "eager"}"#,
+    )
+    .unwrap();
+    let c = Compiler::open(&root).unwrap();
+    let eager = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("eager");
+    let mut differ = 0;
+    for source in discover_sources(&root).unwrap() {
+        let name = source.file_stem().unwrap().to_str().unwrap();
+        if name.starts_with("refused_") {
+            continue;
+        }
+        let relative = source.strip_prefix(root.join("lib")).unwrap();
+        let own = eager.join(relative.with_extension("ngx.dart"));
+        differ += usize::from(own.exists());
+        let expected = fs::read_to_string(&own)
+            .or_else(|_| fs::read_to_string(source.with_extension("ngx.dart")));
+        match (compile(&c, &source), expected) {
+            (Outcome::Generated { text, .. }, Ok(expected)) => {
+                assert_eq!(expected, text, "eager: {name}.ngx.dart")
+            }
+            (Outcome::Nothing(_), Err(_)) => {}
+            (other, _) => panic!("eager: {name}: {other:?}"),
+        }
+    }
+    assert!(differ >= 40, "{differ}");
+    fs::write(
+        root.join("ngx.json"),
+        r#"{"defaultChangeDetection": "lazy"}"#,
+    )
+    .unwrap();
+    let error = Compiler::open(&root)
+        .err()
+        .map(|e| e.to_string())
+        .unwrap_or_default();
+    assert!(
+        error.contains("\"defaultChangeDetection\" must be onPush or eager."),
+        "{error}"
+    );
+}

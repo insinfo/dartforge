@@ -49,6 +49,7 @@ const IcuLinesNgDef = ngx.ComponentDef<IcuLines>(
   template: _IcuLinesView.new,
   id: 'c3554999970',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _IcuLines$debugInfo : null,
 );
@@ -98,6 +99,7 @@ const IcuLinesFileNgDef = ngx.ComponentDef<IcuLinesFile>(
   template: _IcuLinesFileView.new,
   id: 'c2248220380',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _IcuLinesFile$debugInfo : null,
 );

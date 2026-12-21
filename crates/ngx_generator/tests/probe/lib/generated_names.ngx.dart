@@ -107,6 +107,7 @@ const ArrowsNgDef = ngx.ComponentDef<Arrows>(
   template: _ArrowsView.new,
   id: 'c1341370244',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Arrows$debugInfo : null,
 );

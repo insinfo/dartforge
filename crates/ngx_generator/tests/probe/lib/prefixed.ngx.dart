@@ -88,6 +88,7 @@ const PrefixedNgDef = ngx.ComponentDef<Prefixed>(
   readInput: _Prefixed$readInput,
   readOutput: _Prefixed$readOutput,
   outputs: {'bChange': 'b', 'plain': 'plain', 'legacy': 'legacy'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Prefixed$debugInfo : null,
 );
@@ -184,6 +185,7 @@ const PrefixedRootNgDef = ngx.ComponentDef<PrefixedRoot>(
   template: _PrefixedRootView.new,
   id: 'c2448841002',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PrefixedRoot$debugInfo : null,
 );

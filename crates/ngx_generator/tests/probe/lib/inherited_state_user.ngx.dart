@@ -37,6 +37,7 @@ const TwoWayNgDef = ngx.ComponentDef<TwoWay>(
   readInput: _TwoWay$readInput,
   readOutput: _TwoWay$readOutput,
   outputs: {'valueChange': 'value'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TwoWay$debugInfo : null,
 );
@@ -86,6 +87,7 @@ const TwoWayGenericNgDef = ngx.ComponentDef<TwoWayGenericNgType>(
   readInput: _TwoWayGeneric$readInput,
   readOutput: _TwoWayGeneric$readOutput,
   outputs: {'valueChange': 'value'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _TwoWayGeneric$debugInfo : null,
 );
@@ -127,6 +129,7 @@ const ReadSizeNgDef = ngx.ComponentDef<ReadSize>(
   inputs: {'size': 'size', 'only': 'only'},
   setInput: _ReadSize$setInput,
   readInput: _ReadSize$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ReadSize$debugInfo : null,
 );
@@ -169,6 +172,7 @@ const ReadInheritedNgDef = ngx.ComponentDef<ReadInherited>(
   inputs: {'size': 'size', 'only': 'only'},
   setInput: _ReadInherited$setInput,
   readInput: _ReadInherited$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ReadInherited$debugInfo : null,
 );
@@ -212,6 +216,7 @@ const TransformedNgDef = ngx.ComponentDef<Transformed>(
   setInput: _Transformed$setInput,
   readInput: _Transformed$readInput,
   inputTransforms: {'apply': _Transformed$transform$apply, 'prefixed': _Transformed$transform$prefixed, 'sum': _Transformed$transform$sum, 'any': _Transformed$transform$any, 'untyped': _Transformed$transform$other, 'generic': _Transformed$transform$same},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Transformed$debugInfo : null,
 );
@@ -755,6 +760,7 @@ const InheritedStateNgDef = ngx.ComponentDef<InheritedState>(
   template: _InheritedStateView.new,
   id: 'c1852233940',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _InheritedState$debugInfo : null,
 );

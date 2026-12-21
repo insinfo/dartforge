@@ -135,6 +135,7 @@ const HostProbeNgDef = ngx.ComponentDef<HostProbe>(
   id: 'c2214901022',
   encapsulation: ngx.ViewEncapsulation.none,
   hostBindings: _HostProbe$HostBindings.new,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HostProbe$debugInfo : null,
 );

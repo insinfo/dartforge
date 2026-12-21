@@ -86,6 +86,7 @@ const SpacedUserNgDef = ngx.ComponentDef<SpacedUser>(
   setInput: _SpacedUser$setInput,
   readInput: _SpacedUser$readInput,
   inputTransforms: {'size': _SpacedUser$transform$size},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SpacedUser$debugInfo : null,
 );

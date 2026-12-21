@@ -69,6 +69,7 @@ const TypedNgDef = ngx.ComponentDef<Typed>(
   readInput: _Typed$readInput,
   readOutput: _Typed$readOutput,
   outputs: {'bothChange': 'both'},
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Typed$debugInfo : null,
 );
@@ -148,6 +149,7 @@ const RequiredNgDef = ngx.ComponentDef<Required>(
   inputs: {'changed': 'changed'},
   setInput: _Required$setInput,
   readInput: _Required$readInput,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Required$debugInfo : null,
 );

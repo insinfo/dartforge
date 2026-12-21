@@ -585,6 +585,7 @@ const StructuralProbeNgDef = ngx.ComponentDef<StructuralProbe>(
   template: _StructuralProbeView.new,
   id: 'c3171274724',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _StructuralProbe$debugInfo : null,
 );

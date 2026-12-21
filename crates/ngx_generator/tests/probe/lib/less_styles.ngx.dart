@@ -31,6 +31,7 @@ const LessProbeNgDef = ngx.ComponentDef<LessProbe>(
   id: 'c2436667130',
   styles: ['b[_ngcontent-%COMP%] {\n  color: red;\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _LessProbe$debugInfo : null,
 );
@@ -61,6 +62,7 @@ const LessSiblingNgDef = ngx.ComponentDef<LessSibling>(
   id: 'c1056455820',
   styles: ['b[_ngcontent-%COMP%] {\n  color: red;\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _LessSibling$debugInfo : null,
 );
@@ -91,6 +93,7 @@ const LessImportNgDef = ngx.ComponentDef<LessImport>(
   id: 'c214645399',
   styles: ['\nb[_ngcontent-%COMP%] {\n  color: red;\n}\n\n'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _LessImport$debugInfo : null,
 );

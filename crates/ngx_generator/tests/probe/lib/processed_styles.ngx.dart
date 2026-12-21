@@ -31,6 +31,7 @@ const NestedStylesNgDef = ngx.ComponentDef<NestedStyles>(
   id: 'c804299766',
   styles: ['\n.parent[_ngcontent-%COMP%] {\n  color: red;\n}\n.parent[_ngcontent-%COMP%]   .nested[_ngcontent-%COMP%] {\n  color: green;\n}\n.parent[_ngcontent-%COMP%]:hover {\n  color: blue;\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NestedStyles$debugInfo : null,
 );
@@ -61,6 +62,7 @@ const PrefixedStylesNgDef = ngx.ComponentDef<PrefixedStyles>(
   id: 'c69301628',
   styles: ['\nb[_ngcontent-%COMP%] {\n  -webkit-user-select: none;\n  user-select: none;\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PrefixedStyles$debugInfo : null,
 );
@@ -91,6 +93,7 @@ const GradientStylesNgDef = ngx.ComponentDef<GradientStyles>(
   id: 'c3956263645',
   styles: ['\nb[_ngcontent-%COMP%] {\n  background:\n    linear-gradient(\n      #112233,\n      #201a2ded,\n      #251524e2 10%,\n      #251211cf,\n      #1d1106bf,\n      #121104b1 40%,\n      #020a0897,\n      #0102037f 80%);\n}'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _GradientStyles$debugInfo : null,
 );
@@ -121,6 +124,7 @@ const ImportingStylesNgDef = ngx.ComponentDef<ImportingStyles>(
   id: 'c3414296464',
   styles: ['\ni[_ngcontent-%COMP%] {\n  color: red;\n}\n\n'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ImportingStyles$debugInfo : null,
 );
@@ -151,6 +155,7 @@ const ConditionalStylesNgDef = ngx.ComponentDef<ConditionalStyles>(
   id: 'c348246599',
   styles: ['@import "https://example.com/x.css" print;\n\n\n@media screen and (min-width: 1px) {\n  i[_ngcontent-%COMP%] {\n    color: red;\n  }\n}\n\n\n@supports (display: grid) {\n  @layer x.y {\n    i[_ngcontent-%COMP%] {\n      color: red;\n    }\n  }\n}\n\n\n@supports (display: grid) {\n  @layer x.y {\n    .chain[_ngcontent-%COMP%] {\n      background: url(\'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" fill="%23f00" width="10%2520"/>\');\n    }\n  }\n}\n\n\n@media (width >= 400px) {\n  .a[_ngcontent-%COMP%], \n   .b[_ngcontent-%COMP%]    > c[_ngcontent-%COMP%] {\n    inset: 0;\n    -webkit-mask-image: none;\n    mask-image: none;\n  }\n}\n.c[_ngcontent-%COMP%], \n.c.d[_ngcontent-%COMP%] {\n  color: #12345678;\n}\n@media print {\n  .c[_ngcontent-%COMP%] {\n    top: 1px;\n  }\n}\n\n'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ConditionalStyles$debugInfo : null,
 );
@@ -181,6 +186,7 @@ const DataStylesNgDef = ngx.ComponentDef<DataStyles>(
   id: 'c2474704291',
   styles: ['\n@media print {\n  @layer d {\n    i[_ngcontent-%COMP%] {\n      top: 0;\n    }\n  }\n}\n\n\nb[_ngcontent-%COMP%] {\n  left: 0;\n}\n\n'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _DataStyles$debugInfo : null,
 );
@@ -211,6 +217,7 @@ const BrokenStylesNgDef = ngx.ComponentDef<BrokenStyles>(
   id: 'c846879960',
   styles: ['b[_ngcontent-%COMP%] { background: url(a b) }'],
   encapsulation: ngx.ViewEncapsulation.emulated,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _BrokenStyles$debugInfo : null,
 );

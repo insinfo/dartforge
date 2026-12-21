@@ -75,6 +75,7 @@ const CardNgDef = ngx.ComponentDef<Card>(
   id: 'c3769442193',
   ngContentSelectors: ['title, [title]', '.body', 'b:not(.x)', '*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Card$debugInfo : null,
 );
@@ -105,6 +106,7 @@ const AllUnusedNgDef = ngx.ComponentDef<AllUnused>(
   template: _AllUnusedView.new,
   id: 'c658718803',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _AllUnused$debugInfo : null,
 );
@@ -140,6 +142,7 @@ const SomeUnusedNgDef = ngx.ComponentDef<SomeUnused>(
   template: _SomeUnusedView.new,
   id: 'c991868082',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SomeUnused$debugInfo : null,
 );
@@ -170,6 +173,7 @@ const OfListNgDef = ngx.ComponentDef<OfList>(
   template: _OfListView.new,
   id: 'c1111195594',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _OfList$debugInfo : null,
 );
@@ -200,6 +204,7 @@ const NoImportsNgDef = ngx.ComponentDef<NoImports>(
   template: _NoImportsView.new,
   id: 'c287247687',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _NoImports$debugInfo : null,
 );
@@ -586,6 +591,7 @@ const ProjectionNgDef = ngx.ComponentDef<Projection>(
   template: _ProjectionView.new,
   id: 'c3230704989',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Projection$debugInfo : null,
 );
@@ -667,6 +673,7 @@ const ProjectionBlanksNgDef = ngx.ComponentDef<ProjectionBlanks>(
   template: _ProjectionBlanksView.new,
   id: 'c955390948',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _ProjectionBlanks$debugInfo : null,
 );
@@ -1068,6 +1075,7 @@ const DeferNgDef = ngx.ComponentDef<Defer>(
   template: _DeferView.new,
   id: 'c757942483',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Defer$debugInfo : null,
 );
@@ -1183,6 +1191,7 @@ const AttributesNgDef = ngx.ComponentDef<Attributes>(
   template: _AttributesView.new,
   id: 'c589058304',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Attributes$debugInfo : null,
 );
@@ -1457,6 +1466,7 @@ const StructuralNgDef = ngx.ComponentDef<Structural>(
   template: _StructuralView.new,
   id: 'c2956539919',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Structural$debugInfo : null,
 );
@@ -1874,6 +1884,7 @@ const CallsNgDef = ngx.ComponentDef<Calls>(
   template: _CallsView.new,
   id: 'c2414743911',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Calls$debugInfo : null,
 );
@@ -1923,6 +1934,7 @@ const EscapesNgDef = ngx.ComponentDef<Escapes>(
   template: _EscapesView.new,
   id: 'c3998699992',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Escapes$debugInfo : null,
 );
@@ -1968,6 +1980,7 @@ const IcuNgDef = ngx.ComponentDef<Icu>(
   template: _IcuView.new,
   id: 'c571889091',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _Icu$debugInfo : null,
 );
@@ -2015,6 +2028,7 @@ const FileTemplateNgDef = ngx.ComponentDef<FileTemplate>(
   template: _FileTemplateView.new,
   id: 'c524993554',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _FileTemplate$debugInfo : null,
 );

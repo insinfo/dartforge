@@ -757,6 +757,7 @@ const SwitchNarrowingNgDef = ngx.ComponentDef<SwitchNarrowing>(
   template: _SwitchNarrowingView.new,
   id: 'c1960998097',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _SwitchNarrowing$debugInfo : null,
 );

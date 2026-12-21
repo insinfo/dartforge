@@ -37,6 +37,7 @@ const OwnPartNgDef = ngx.ComponentDef<OwnPart>(
   template: _OwnPartView.new,
   id: 'c1497146579',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _OwnPart$debugInfo : null,
 );

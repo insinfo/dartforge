@@ -86,6 +86,7 @@ const PickListNgDef = ngx.ComponentDef<PickListNgType>(
   readInput: _PickList$readInput,
   readOutput: _PickList$readOutput,
   outputs: {'picked': 'picked'},
+  onPush: true,
   exportAs: ['list'],
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _PickList$debugInfo : null,
@@ -296,6 +297,7 @@ const GenericsProbeNgDef = ngx.ComponentDef<GenericsProbeNgType>(
   template: _GenericsProbeView.new,
   id: 'c2800083767',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _GenericsProbe$debugInfo : null,
 );

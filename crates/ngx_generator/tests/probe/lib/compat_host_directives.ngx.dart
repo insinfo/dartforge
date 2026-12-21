@@ -380,6 +380,7 @@ const UsesCompatInjectableNgDef = ngx.ComponentDef<UsesCompatInjectable>(
   template: _UsesCompatInjectableView.new,
   id: 'c1266115347',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   providers: _UsesCompatInjectable$providers,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _UsesCompatInjectable$debugInfo : null,

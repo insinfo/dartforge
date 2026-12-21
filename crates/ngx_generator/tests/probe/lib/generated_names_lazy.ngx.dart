@@ -31,6 +31,7 @@ const LazyNamesNgDef = ngx.ComponentDef<LazyNames>(
   template: _LazyNamesView.new,
   id: 'c1949304313',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _LazyNames$debugInfo : null,
 );

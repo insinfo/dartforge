@@ -84,6 +84,7 @@ const HookKidNgDef = ngx.ComponentDef<HookKid>(
   id: 'c381101124',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HookKid$debugInfo : null,
 );
@@ -115,6 +116,7 @@ const QuietKidNgDef = ngx.ComponentDef<QuietKid>(
   id: 'c2507248729',
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _QuietKid$debugInfo : null,
 );
@@ -161,6 +163,7 @@ const HostedHookKidNgDef = ngx.ComponentDef<HostedHookKid>(
   ngContentSelectors: ['*'],
   encapsulation: ngx.ViewEncapsulation.none,
   hostDirectives: [ngx.HostDirectiveDef(ContentHookNgDef)],
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HostedHookKid$debugInfo : null,
 );
@@ -541,6 +544,7 @@ const HooksOrderNgDef = ngx.ComponentDef<HooksOrder>(
   template: _HooksOrderView.new,
   id: 'c3028561394',
   encapsulation: ngx.ViewEncapsulation.none,
+  onPush: true,
   ngxInit: ngxInit,
   debugInfo: ngx.ngDevModeEnabled ? _HooksOrder$debugInfo : null,
 );
