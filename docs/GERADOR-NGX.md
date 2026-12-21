@@ -624,36 +624,16 @@ do gerador:
 * `code` é `ngx_unsupported` quando falta suporte neste gerador, e `null` quando o
   erro é do programa.
 
-### Proposta: avisos no `dfdev/1`
+### Avisos no `dfdev/1`
 
-Hoje os avisos do gerador (diagnósticos estendidos, `url()` não resolvido, folha
-que não converte) só vão para a stderr; o `ngx serve` do ngx_next os mostra. A
-proposta, para combinar com o lado do ngx_next antes de mudar qualquer coisa
-(nesta rodada nada mudou):
-
-* O `hello` ganha `"features": ["warnings"]`. Quem não conhece o campo segue
-  igual. O nome do protocolo continua `dfdev/1`: a mudança é só acréscimo.
-* O pedido `compile` ganha `"warnings": true` opcional. Só com ele a resposta traz
-  avisos; sem ele, nada muda nem no tamanho da resposta. Assim um cliente antigo
-  nunca recebe o campo, e um novo sabe pelo `hello` se pode pedir.
-* A resposta `compiled` (com `success` `true` ou `false`) traz então
-  `"warnings": [...]`, a lista **inteira** dos avisos do programa naquele estado,
-  na ordem dos arquivos, e não só os das bibliotecas refeitas: o cliente troca a
-  sua lista pela nova, sem guardar estado. Numa recusa, a lista é a da última
-  revisão que deu certo.
-* Cada aviso tem a forma de um item de `diagnostics`: `severity` `"warning"`,
-  `file` absoluto, `line` e `column` a partir de 1 (coluna em unidades UTF-16),
-  `code` (`"NG8113"`, ou `null` quando o oficial não dá código), `message` e
-  `rendered`, este com o texto do `ngx build`
-  (`caminho:linha:coluna: warning NG8113: mensagem` e o trecho do fonte, como na
-  stderr). Mais `library`: o fonte `.dart` a que o aviso pertence (o de uma folha
-  ou de um template externo é o da biblioteca do componente), para o cliente
-  agrupar e limpar por biblioteca.
-* `"severity": "error"` continua só em `diagnostics`, e só para recusas; um aviso
-  nunca recusa.
-
-O `crates/dev` (o mesmo protocolo para o JavaScript) passaria a responder
-`features: []` e a ignorar o `"warnings": true`.
+Implementados como a proposta da rodada 13 (aprovada): o `hello` do gerador tem
+`"features": ["warnings"]`, um `compile` com `"warnings": true` recebe em
+`compiled` a lista inteira dos avisos do programa (a da última revisão que deu
+certo, numa recusa), e o `crates/dev` responde `"features": []` e ignora o pedido.
+O contrato está em [`DEV-PROTOCOLO.md`](DEV-PROTOCOLO.md), seção "Avisos". Os
+avisos continuam também na stderr. `tests/command.rs` confere os dois sentidos:
+cliente que não pede (resposta sem o campo) e cliente que pede (lista inteira,
+mantida numa recusa, vazia depois da correção).
 
 ### Checkout sem arquivos gerados
 

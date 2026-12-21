@@ -66,6 +66,7 @@ impl Resident {
             (&json!("hello"), &json!("dfdev/1"))
         );
         assert_eq!(hello["output"], json!(root));
+        assert_eq!(hello["features"], json!(["warnings"]));
         r
     }
 
@@ -345,5 +346,62 @@ fn an_invalid_request_does_not_end_the_conversation() {
         assert_eq!(r.ask(&request)["t"], "error");
     }
     assert!(r.compile(json!({"t": "compile", "id": 3})).0);
+    r.end();
+}
+
+const WARNED: &str = "import 'package:ngx_next/core.dart';\n\
+    @Component(selector: 'x-enum', template: '')\nenum A { a }\n";
+
+#[test]
+fn the_warnings_go_only_to_a_client_that_asks_for_them() {
+    let (_dir, root) = app();
+    let lib = root.join("lib");
+    fs::write(lib.join("warned.dart"), WARNED).unwrap();
+    let mut r = Resident::start(&root, &[]);
+
+    // A client that does not know the feature: the answer has no new field.
+    let old = r.ask(&json!({"t": "compile", "id": 1}));
+    assert_eq!(old["success"], true, "{old}");
+    assert!(old.get("warnings").is_none(), "{old}");
+
+    // A new client gets every warning of the program, with its library.
+    let new = r.ask(&json!({"t": "compile", "id": 2, "changed": [], "warnings": true}));
+    let warnings = new["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{new}");
+    let w = &warnings[0];
+    let file = lib.join("warned.dart");
+    assert_eq!(w["severity"], "warning");
+    assert_eq!(w["code"], "NGX0006");
+    assert_eq!(PathBuf::from(w["file"].as_str().unwrap()), file);
+    assert_eq!(PathBuf::from(w["library"].as_str().unwrap()), file);
+    assert_eq!((&w["line"], &w["column"]), (&json!(2), &json!(1)));
+    let rendered = w["rendered"].as_str().unwrap();
+    assert!(
+        rendered.contains(":2:1: warning NGX0006: @Component has no effect"),
+        "{rendered}"
+    );
+    assert!(new["diagnostics"].as_array().unwrap().is_empty());
+
+    // The whole list, also when another library changed.
+    fs::write(lib.join("app.html"), "{{ n }}!").unwrap();
+    let changed = json!([lib.join("app.html")]);
+    let a = r.ask(&json!({"t": "compile", "id": 3, "changed": changed, "warnings": true}));
+    assert_eq!(a["warnings"].as_array().unwrap().len(), 1, "{a}");
+
+    // A refusal keeps the list of the last request that succeeded.
+    fs::write(lib.join("other.dart"), REFUSED).unwrap();
+    fs::write(lib.join("a.scss"), "a { b: c }").unwrap();
+    let changed = json!([lib.join("other.dart")]);
+    let a = r.ask(&json!({"t": "compile", "id": 4, "changed": changed, "warnings": true}));
+    assert_eq!(a["success"], false, "{a}");
+    assert_eq!(a["warnings"], new["warnings"]);
+
+    // Fixed: no warning left.
+    fs::write(lib.join("other.dart"), OTHER).unwrap();
+    fs::write(lib.join("warned.dart"), "enum A { a }\n").unwrap();
+    let changed = json!([lib.join("other.dart"), lib.join("warned.dart")]);
+    let a = r.ask(&json!({"t": "compile", "id": 5, "changed": changed, "warnings": true}));
+    assert_eq!(a["success"], true, "{a}");
+    assert_eq!(a["warnings"], json!([]));
     r.end();
 }

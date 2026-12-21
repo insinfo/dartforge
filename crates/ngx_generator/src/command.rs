@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 
 use crate::cache::Store;
 use crate::diagnostics::Problem;
-use crate::incremental::{self, Change, Generator, Options, Refusal, Start, Update, Written};
+use crate::incremental::{
+    self, Change, Generator, Options, Refusal, Start, Update, Warnings, Written,
+};
 use crate::paths;
 
 /// Name and version of the protocol, in the `hello`.
@@ -218,8 +220,8 @@ fn milliseconds(start: Instant) -> f64 {
     (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0
 }
 
-/// Lists problems on stderr. The protocol has no place for the warnings: its
-/// diagnostics are errors.
+/// Lists problems on stderr, also in the protocol: a client gets the warnings only
+/// when it asks for them.
 fn log<'a>(problems: impl Iterator<Item = &'a Problem>) {
     for problem in problems {
         eprintln!("{problem}");
@@ -243,6 +245,8 @@ pub struct Session {
     /// The changes that the generator did not take, because it could not read
     /// the package.
     owed: Changes,
+    /// The warnings of the last request that succeeded.
+    warnings: Vec<Warnings>,
 }
 
 /// What a request says that changed.
@@ -290,6 +294,7 @@ impl Session {
             is_unsaved: false,
             pending: BTreeMap::new(),
             owed: Changes::Files(Vec::new()),
+            warnings: Vec::new(),
         })
     }
 
@@ -307,6 +312,8 @@ impl Session {
             "compiler": env!("CARGO_PKG_VERSION"),
             "input": self.root.to_string_lossy(),
             "output": self.root.to_string_lossy(),
+            // `compile` with `"warnings": true` gets them in `compiled`.
+            "features": ["warnings"],
         });
         send(output, &hello)?;
         for line in input.lines() {
@@ -319,9 +326,13 @@ impl Session {
                     send(output, &json!({"t": "end"}))?;
                     break;
                 }
-                Ok(Request::Compile { id, changes }) => {
+                Ok(Request::Compile {
+                    id,
+                    changes,
+                    warnings,
+                }) => {
                     let is_first = self.generator.is_none();
-                    send(output, &self.answer(&id, changes))?;
+                    send(output, &self.answer(&id, changes, warnings))?;
                     if is_first {
                         // The process may be killed.
                         self.save();
@@ -345,7 +356,7 @@ impl Session {
         }
     }
 
-    fn answer(&mut self, id: &Value, changes: Changes) -> Value {
+    fn answer(&mut self, id: &Value, changes: Changes, with_warnings: bool) -> Value {
         let start = Instant::now();
         let (done, diagnostics, refused) = match self.compile(changes) {
             Ok((done, refused)) => (Some(done), Vec::new(), refused),
@@ -359,7 +370,7 @@ impl Session {
         let mut done = done.unwrap_or_default();
         done.written.append(&mut done.copied);
         let sources: Vec<PathBuf> = refused.into_iter().map(|r| r.source).collect();
-        json!({
+        let mut answer = json!({
             "t": "compiled",
             "id": id,
             "success": success,
@@ -369,7 +380,32 @@ impl Session {
             "entry": null,
             "refused": self.relative(&sources),
             "ms": milliseconds(start),
-        })
+        });
+        // Only for a client that asked: the others never see the field.
+        if with_warnings {
+            answer["warnings"] = Value::Array(self.warning_values());
+        }
+        answer
+    }
+
+    /// The warnings of the last request that succeeded, of every library, in
+    /// the order of their paths.
+    fn warning_values(&self) -> Vec<Value> {
+        let mut sources: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut out = Vec::new();
+        for warnings in &self.warnings {
+            let library = paths::native(&self.root.join(&warnings.source));
+            for p in &warnings.problems {
+                let file = paths::native(&self.root.join(&p.path));
+                let text = sources
+                    .entry(file.clone())
+                    .or_insert_with(|| std::fs::read_to_string(&file).unwrap_or_default());
+                let mut value = diagnostic(&file, p, text);
+                value["library"] = Value::String(library.to_string_lossy().into_owned());
+                out.push(value);
+            }
+        }
+        out
     }
 
     /// Generates what `changes` affects and writes it, with what earlier
@@ -421,7 +457,8 @@ impl Session {
             }
             log(update.refused.iter().flat_map(|r| &r.problems));
         }
-        log(update.warnings.iter().flat_map(|w| &w.problems));
+        let warnings = std::mem::take(&mut update.warnings);
+        log(warnings.iter().flat_map(|w| &w.problems));
         let pending = std::mem::take(&mut self.pending);
         let update = Update {
             changes: pending
@@ -431,7 +468,10 @@ impl Session {
             ..update
         };
         match update.write_noting(self.generator.as_deref_mut()) {
-            Ok(done) => Ok((done, update.refused)),
+            Ok(done) => {
+                self.warnings = warnings;
+                Ok((done, update.refused))
+            }
             Err(e) => {
                 let changes = update.changes.into_iter().map(|c| (c.path, c.text));
                 self.pending = changes.collect();
@@ -502,7 +542,13 @@ fn diagnostic(file: &Path, problem: &Problem, text: &str) -> Value {
     };
     let file = file.to_string_lossy();
     let (line, column) = (problem.line, problem.column);
-    let mut rendered = format!("{file}:{line}:{column}: Error: {message}");
+    // A warning as the stderr says it: `warning NG8113: ...` or `warning: ...`.
+    let (severity, kind) = match (problem.is_warning, problem.code) {
+        (false, _) => ("error", "Error".to_string()),
+        (true, Some(code)) => ("warning", format!("warning {code}")),
+        (true, None) => ("warning", "warning".to_string()),
+    };
+    let mut rendered = format!("{file}:{line}:{column}: {kind}: {message}");
     if let Some(source) = text.lines().nth(line.saturating_sub(1))
         && !source.is_empty()
     {
@@ -518,7 +564,7 @@ fn diagnostic(file: &Path, problem: &Problem, text: &str) -> Value {
         rendered.push_str(&format!("\n{source}\n{indent}^"));
     }
     json!({
-        "severity": "error",
+        "severity": severity,
         "file": file,
         "line": line,
         "column": column,
@@ -531,7 +577,12 @@ fn diagnostic(file: &Path, problem: &Problem, text: &str) -> Value {
 /// A request of the protocol, read as `dartforge dev --protocol` reads it.
 #[derive(Debug, PartialEq)]
 enum Request {
-    Compile { id: Value, changes: Changes },
+    Compile {
+        id: Value,
+        changes: Changes,
+        /// Whether the client wants the warnings (`"warnings": true`).
+        warnings: bool,
+    },
     End,
 }
 
@@ -564,7 +615,12 @@ impl Request {
                         known => known.and(Changes::Files(files)),
                     };
                 }
-                Ok(Request::Compile { id, changes })
+                let warnings = v.get("warnings") == Some(&Value::Bool(true));
+                Ok(Request::Compile {
+                    id,
+                    changes,
+                    warnings,
+                })
             }
             Some(t) => Err((id, format!("unknown request \"{t}\""))),
             None => Err((id, "a request needs \"t\"".into())),
