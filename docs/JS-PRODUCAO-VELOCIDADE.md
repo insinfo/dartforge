@@ -2766,4 +2766,5 @@ ficam dentro de 1%, para os dois lados. Não há piora além do ruído.
 (`ReferenceError: self is not defined`). A renomeação de propriedades troca
 o `self` de `globalThis.self = globalThis` no prólogo pelo nome curto do
 campo. No navegador, `self` existe e não dá erro. É um defeito anterior a
-esta etapa e fica registrado para conserto; o 358 usa outro nome.
+esta etapa; o conserto, pela raiz e para todos os nomes do host, está em
+`docs/JS-PRODUCAO-TAMANHO.md` §24 (caso `359`).

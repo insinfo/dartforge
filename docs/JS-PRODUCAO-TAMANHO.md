@@ -217,6 +217,8 @@ conjunto saem:
   `name`, `message`, `stack`, `constructor`, `prototype`, `call`, `apply`,
   `bind`, `next`, `done`, `value`, `return`, `throw`, `get`, `set`,
   `handleEvent`.
+* os nomes do host (§24): todo identificador livre do arquivo e toda
+  propriedade lida ou escrita num identificador livre.
 
 O mapa nome → nome curto é calculado por frequência sobre o texto
 (propriedade mais usada, nome mais curto) e passado inteiro pelo `cache`
@@ -3469,3 +3471,59 @@ O DartForge é mais lento que o `dart2js` em execução: até 3 vezes nos
 9% a 42% na carga. É um defeito em aberto. A primeira versão do passo 4 e a atual
 dão os mesmos tempos de carga (29,2 contra 29,3 ms; 67,1 contra 66,9; 310,2
 contra 304,5).
+
+## 24. Nomes do host na renomeação de propriedades (2026-12-21)
+
+**O defeito.** Um campo Dart chamado `self` quebrava a produção no Node com
+`ReferenceError: self is not defined`. O prólogo escreve
+`if (typeof self === 'undefined') globalThis.self = globalThis;`. Para a
+renomeação de propriedades, o `self` de `globalThis.self` era só mais uma
+ocorrência do nome do membro Dart, e virava o nome curto dele. Assim o
+`self` global nunca era criado, e o `self.dartMainRunner` do fim do arquivo
+falhava. No navegador `self` existe e o erro não aparecia. O mesmo valia
+para qualquer membro Dart com o nome de uma propriedade que o código lê ou
+escreve num objeto do host. O acesso dinâmico (`dsend`) escondia o defeito,
+porque guarda o nome como *string*, e a *string* reserva o nome.
+
+**O conserto, pela raiz** (`minify.rs`, `host_names`). A renomeação olhava
+só o nome e nunca o receptor. Agora uma análise semântica do arquivo
+compactado (`oxc_semantic`) reserva os nomes que pertencem ao host, sem
+lista escrita à mão:
+
+- **Todo identificador livre do arquivo** (`self`, `window`, `globalThis`,
+  `global`, `process`, `document`, `Map`, `dartPrint` e o que mais o texto
+  citar sem declarar). Um identificador livre é uma variável global e
+  portanto propriedade do objeto global, que o texto pode ler direto ou por
+  um apelido do objeto global (a função do prólogo que devolve `window`,
+  `global` ou `self`).
+- **Toda propriedade lida ou escrita num identificador livre**
+  (`globalThis.self`, `self.$__dfLoad`, `process.on`, `Object.create`).
+
+Um identificador livre nunca nomeia um objeto Dart, porque o arquivo
+declara todos os seus. `DARTFORGE_JSPROD_HOST_NAMES=1` lista os nomes que
+um membro Dart também tem e que deixaram de ser renomeados.
+
+**Custo.**
+
+- O que deixou de ser renomeado:
+  - no synth1000: `Map`, `RegExp`, `Set` (classes do `dart:core` como
+    propriedades do objeto da biblioteca) e `globalThis`;
+  - no extras: os mesmos, mais `process`.
+- Gzip total:
+  - synth1000: 855.077 → 855.330 bytes (+253, +0,03%);
+  - extras: 167.109 → 167.116 bytes;
+  - showcase, forms e router: iguais.
+- O diagnóstico sai byte a byte igual, então a execução medida não muda.
+
+Os nomes de classe que coincidem com construtores globais (`Map`, `Set`,
+`RegExp`) não precisariam ficar, porque o texto nunca os lê como
+propriedade do objeto global. A regra os mantém para cobrir um apelido do
+objeto global sem precisar seguir o apelido.
+
+**Caso.** `corpus/js/359_membros_com_nomes_globais.dart` roda no Node pelo
+executor de produção. Ele tem campos e métodos chamados `self`, `window`,
+`global`, `globalThis`, `process`, `console`, `document`, `navigator`,
+`dartPrint`, `stackTraceLimit`, `dartMainRunner` e `Error`, todos com
+acesso estático. Antes do conserto, a variante só com acesso estático
+falhava com o `ReferenceError`.
+

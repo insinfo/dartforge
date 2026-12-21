@@ -516,6 +516,52 @@ impl IdentifierStrings {
     }
 }
 
+/// The property names that belong to the host, which the renaming must not
+/// touch whatever Dart member shares them: every free identifier of the
+/// file (a global binding, and so a property of the global object, which
+/// the prologue writes as `globalThis.self = globalThis` and the runtime
+/// may read through an alias of the global object), and every property
+/// read or written on a free identifier (`self.$__dfLoad`, `process.on`,
+/// `Object.create`). A free identifier never names a Dart object: the
+/// emitted file declares all of its own.
+fn host_names(program: &oxc_ast::ast::Program<'_>) -> Vec<String> {
+    use oxc_ast::ast::Expression;
+    use oxc_ast_visit::Visit;
+    let scoping = oxc_semantic::SemanticBuilder::new()
+        .build(program)
+        .semantic
+        .into_scoping();
+    struct Props<'s> {
+        scoping: &'s oxc_semantic::Scoping,
+        out: Vec<String>,
+    }
+    impl<'a> Visit<'a> for Props<'_> {
+        fn visit_static_member_expression(
+            &mut self,
+            it: &oxc_ast::ast::StaticMemberExpression<'a>,
+        ) {
+            if let Expression::Identifier(i) = &it.object
+                && i.reference_id
+                    .get()
+                    .is_some_and(|r| self.scoping.get_reference(r).symbol_id().is_none())
+            {
+                self.out.push(it.property.name.as_str().to_string());
+            }
+            oxc_ast_visit::walk::walk_static_member_expression(self, it);
+        }
+    }
+    let mut v = Props {
+        scoping: &scoping,
+        out: scoping
+            .root_unresolved_references()
+            .keys()
+            .map(|k| k.as_str().to_string())
+            .collect(),
+    };
+    v.visit_program(program);
+    v.out
+}
+
 /// Start, in the source, of the [`SDK_END_MARKER`] *string* (`u32::MAX`
 /// without it).
 pub(crate) fn marker_start(program: &oxc_ast::ast::Program<'_>) -> u32 {
@@ -1232,6 +1278,20 @@ pub fn minify_with_properties(
     if std::env::var("DARTFORGE_JSPROD_GROUP_EXTENSION_SYMBOLS").map_or(true, |v| v != "0") {
         crate::private_names::group_extension_symbols(&allocator, &mut program);
         crate::private_names::drop_bare_extension_reads(&mut program);
+    }
+    // The host's names (`host_names`) stay as they are, like the *strings*.
+    // `DARTFORGE_JSPROD_HOST_NAMES=1` lists those a Dart member also has
+    // (diagnostics).
+    let show = std::env::var("DARTFORGE_JSPROD_HOST_NAMES").is_ok_and(|v| v == "1");
+    for n in host_names(&program) {
+        if show
+            && names.renamable.contains(&n)
+            && !names.reserved.contains(&n)
+            && !strings.names.contains(&n)
+        {
+            eprintln!("[jsprod] host name kept: {n}");
+        }
+        strings.record(&n);
     }
     let mut free: Vec<&str> = names
         .renamable
