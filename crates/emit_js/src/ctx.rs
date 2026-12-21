@@ -2529,14 +2529,28 @@ impl<'a> Ctx<'a> {
     }
 
     /// Concrete (non-abstract) member in the chain of superclasses and mixins.
-    pub fn has_concrete_member(&self, c: ClassId, name: &str, setter: bool) -> bool {
+    ///
+    /// A private `name` is a member of `library` only: a class of another
+    /// library that declares the same private name declares another member.
+    pub fn has_concrete_member(
+        &self,
+        c: ClassId,
+        name: &str,
+        setter: bool,
+        library: LibraryId,
+    ) -> bool {
+        let private = name.starts_with('_');
         let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
             if !seen.insert(k) {
                 continue;
             }
-            if let Some(mk) = self.declared_member(k, name, setter) {
+            let same_member = !private || self.lib_of_class(k) == library;
+            if let Some(mk) = self
+                .declared_member(k, name, setter)
+                .filter(|_| same_member)
+            {
                 let abstract_ = match mk {
                     MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => {
                         self.program.function(f).abstract_
@@ -2704,13 +2718,20 @@ impl<'a> Ctx<'a> {
                     Some(n) => (n.to_string(), true),
                     None => (key.clone(), false),
                 };
-                if out
-                    .iter()
-                    .any(|(n, mk)| *n == name && matches!(mk, MemberKind::Setter(_)) == setter)
-                {
+                // Two private members of different libraries share the name
+                // but are different members.
+                let same = |mk: &MemberKind| match mk {
+                    MemberKind::Method(g) | MemberKind::Getter(g) | MemberKind::Setter(g) => {
+                        !name.starts_with('_') || self.program.function(*g).library == f.library
+                    }
+                    MemberKind::Field(_) => true,
+                };
+                if out.iter().any(|(n, mk)| {
+                    *n == name && matches!(mk, MemberKind::Setter(_)) == setter && same(mk)
+                }) {
                     continue;
                 }
-                if self.has_concrete_member(c, &name, setter) {
+                if self.has_concrete_member(c, &name, setter, f.library) {
                     continue;
                 }
                 let mk = match f.kind {

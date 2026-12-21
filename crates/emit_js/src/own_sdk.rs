@@ -162,27 +162,47 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
             mixins.extend(k.mixin_classes.iter().copied());
             // The ancestors of `k` through the superclass and the applied mixins.
             let mut seen: HashSet<ClassId> = HashSet::default();
-            let mut stack: Vec<ClassId> = k
+            // (ancestor, applied as a mixin)
+            let mut stack: Vec<(ClassId, bool)> = k
                 .supertype_class
+                .map(|a| (a, false))
                 .into_iter()
-                .chain(k.mixin_classes.iter().copied())
+                .chain(k.mixin_classes.iter().map(|&a| (a, true)))
                 .collect();
-            while let Some(a) = stack.pop() {
+            let mut ancestors: Vec<ClassId> = Vec::new();
+            let mut applied: Vec<ClassId> = Vec::new();
+            while let Some((a, mixin)) = stack.pop() {
+                if mixin {
+                    applied.push(a);
+                }
                 if a.0 as usize == i || !seen.insert(a) {
                     continue;
                 }
-                desc.entry(a).or_default().extend(
-                    k.instance_members.keys().copied().chain(
-                        forwarders
-                            .get(&ClassId(i as u32))
-                            .into_iter()
-                            .flatten()
-                            .copied(),
-                    ),
-                );
+                ancestors.push(a);
                 let ka = p.class(a);
-                stack.extend(ka.supertype_class);
-                stack.extend(ka.mixin_classes.iter().copied());
+                stack.extend(ka.supertype_class.map(|s| (s, false)));
+                stack.extend(ka.mixin_classes.iter().map(|&m| (m, true)));
+            }
+            // What an instance of `k` answers in place of an ancestor's member:
+            // `k`'s own members, its forwarders, and the members of every mixin
+            // applied in its chain (`class D extends C with M` overrides C's
+            // `x` with M's). A mixin applied above an ancestor `a` does not
+            // override `a`; counting it changes nothing, because `a`'s member
+            // then overrides the mixin's, which keeps it virtual anyway.
+            let mut members: HashSet<dartforge_intern::SymbolId> =
+                k.instance_members.keys().copied().collect();
+            members.extend(
+                forwarders
+                    .get(&ClassId(i as u32))
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
+            for a in applied {
+                members.extend(p.class(a).instance_members.keys().copied());
+            }
+            for a in ancestors {
+                desc.entry(a).or_default().extend(members.iter().copied());
             }
         }
         (desc, mixins, forwarders)
@@ -1079,14 +1099,22 @@ pub fn covariance_checks(
         if !covariant {
             continue;
         }
-        // `null` passes: the local type may have lost the `?` of a function
-        // parameter (`E Function()? orElse`), and the typed call already proved
-        // the nullability.
-        out.push_str(&format!(
-            "if ({0} != null) {1}[_as]({0});\n",
-            l.js,
-            e.rti(&l.ty)
-        ));
+        // Checked against the declared type of the outline, which keeps the
+        // `?` that the local type may have lost (`E Function()? orElse`). A
+        // `null` is checked too: a typed call does not prove it, `List<Object?>
+        // l = <String>[]; l.add(null)` throws `TypeError` as in the DDC.
+        match e.ctx.outline.functions[fid.0 as usize].parameters.get(i) {
+            Some(declared) => out.push_str(&format!(
+                "{1}[_as]({0});\n",
+                l.js,
+                e.rti(&e.ctx.ty_of(declared.ty))
+            )),
+            None => out.push_str(&format!(
+                "if ({0} != null) {1}[_as]({0});\n",
+                l.js,
+                e.rti(&l.ty)
+            )),
+        }
     }
     out
 }

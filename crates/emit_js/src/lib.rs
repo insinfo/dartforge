@@ -8,10 +8,10 @@
 )]
 
 mod accessor_inline;
-mod call_inline;
 mod async_machine;
 pub mod body;
 pub mod call;
+mod call_inline;
 pub mod checks;
 mod closed_list_window;
 mod const_slots;
@@ -1282,17 +1282,35 @@ pub fn write_with_options(
 ///   (`TypeParameter::CanonicalNameCString`): `Y0`, `Y1`… and, inside `n`
 ///   enclosing type parameters, `F<n>Y0`…, where DDC prints `T<n + 1>`
 ///   (`_functionRtiToString`; the production profile patches the same
-///   line of `rti.dart`, `sdk_patches`).
+///   line of `rti.dart`, `sdk_patches`);
+/// * the named parameters of a dynamic call are checked against objects
+///   without a prototype, so that a parameter named after a member of
+///   `Object.prototype` (`toString`, `hasOwnProperty`…) is found as itself
+///   (the production profile patches `rti.dart` and `operations.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
 /// assert!(dartforge_emit_js::patch_dart_sdk(line).contains(r#""Y" + dart.strSafe(i - 1)"#));
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
-    const EDITS: &[(&str, &str)] = &[(
-        r#"genericContext[$add]("T" + dart.strSafe(offset + i));"#,
-        r#"genericContext[$add](offset === 0 ? "Y" + dart.strSafe(i - 1) : "F" + dart.strSafe(offset) + "Y" + dart.strSafe(i - 1));"#,
-    )];
+    const EDITS: &[(&str, &str)] = &[
+        (
+            r#"genericContext[$add]("T" + dart.strSafe(offset + i));"#,
+            r#"genericContext[$add](offset === 0 ? "Y" + dart.strSafe(i - 1) : "F" + dart.strSafe(offset) + "Y" + dart.strSafe(i - 1));"#,
+        ),
+        (
+            "  let requiredNamed = {};\n  let optionalNamed = {};\n  let allNamed",
+            "  let requiredNamed = Object.create(null);\n  let optionalNamed = Object.create(null);\n  let allNamed",
+        ),
+        (
+            "if (!(requiredNamed.hasOwnProperty(name) || optionalNamed.hasOwnProperty(name))) {",
+            "if (!(name in requiredNamed || name in optionalNamed)) {",
+        ),
+        (
+            "requiredNames[$where](name => !namedActuals.hasOwnProperty(name))",
+            "requiredNames[$where](name => !Object.prototype.hasOwnProperty.call(namedActuals, name))",
+        ),
+    ];
     let mut out = std::borrow::Cow::Borrowed(text);
     for (old, new) in EDITS {
         if out.contains(old) {

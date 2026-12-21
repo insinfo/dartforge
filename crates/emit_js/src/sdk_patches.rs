@@ -33,6 +33,34 @@ use std::path::{Path, PathBuf};
 /// switch is an environment variable that, set to `0`, leaves the patch out
 /// (`DARTFORGE_JSPROD_SDK_PATCHES=0` leaves them all out).
 const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    // The named parameters of a dynamic call are checked against two plain
+    // objects keyed by name. A parameter named after a member of
+    // `Object.prototype` (`toString`, `constructor`, `hasOwnProperty`…) broke
+    // it: `{}` inherits those keys, so `#[name]` found the prototype's
+    // function instead of the parameter's type, and an own property named
+    // `hasOwnProperty` hid the method. The objects have no prototype now, so
+    // `name in o` and `o[name]` see only the parameters, and the call's own
+    // arguments are asked through `Object.prototype.hasOwnProperty`. The DDC
+    // fails the same way; the development profile has the same correction
+    // (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_shared/lib/rti.dart",
+        "  var requiredNamed = JS('=Object', '{}');\n  var optionalNamed = JS('=Object', '{}');\n",
+        "  var requiredNamed = JS('=Object', 'Object.create(null)');\n  var optionalNamed = JS('=Object', 'Object.create(null)');\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "      if (!JS<bool>('!', '#.hasOwnProperty(#) || #.hasOwnProperty(#)',\n          requiredNamed, name, optionalNamed, name)) {",
+        "      if (!JS<bool>('!', '# in # || # in #', name, requiredNamed, name,\n          optionalNamed)) {",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "            !JS<bool>('!', '#.hasOwnProperty(#)', namedActuals, name));",
+        "            !JS<bool>('!', 'Object.prototype.hasOwnProperty.call(#, #)',\n                namedActuals, name));",
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/js_helper.dart",

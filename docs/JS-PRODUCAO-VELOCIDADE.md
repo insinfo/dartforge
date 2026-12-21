@@ -2183,21 +2183,97 @@ cabeçalho `// diverge-ddc:`, que compara com o DDC em vez da VM:
   `ConcurrentModificationError`.
 - **b20** (`331`): buracos de lista leem `undefined`.
 
-O **b25** (um nome que existe em `Object.prototype` no prólogo dos parâmetros
-nomeados, `"k" in o`) quebra o programa também no DDC. Mesmo assim, entra como
-defeito na próxima correção.
+O **b25** (um parâmetro nomeado com nome de membro de `Object.prototype`
+numa chamada dinâmica) quebra o programa também no DDC. Mesmo assim, foi
+tratado como defeito e consertado (abaixo).
 
-#### Pendente: a próxima correção (grupo B e b25)
+#### Grupo B e b25: consertados na segunda correção
 
-Estes casos ainda falham e não entram no corpus até o conserto:
+Esses defeitos são anteriores às etapas 16.2 a 16.9: aparecem com todos os
+interruptores desligados. Os casos entram no corpus como `351` a `355`.
 
-- **a05**: membro privado de outra biblioteca alcançado via `implements`. O
-  `NoSuchMethodError` vira `undefined`.
-- **a15**: mixin abaixo da classe sobrescrevendo um campo privado. Falha também
-  em desenvolvimento.
-- **b17**: `Box<int>` visto como `Box<num>`. O `null` entra sem `TypeError`.
-- **c12**: mixin de outra biblioteca sobrescrevendo um campo com getter.
-- **b25**: o nome em `Object.prototype` descrito acima.
+**a05: membro privado de outra biblioteca com o mesmo nome de um privado
+próprio** (`ctx::find_unimplemented_abstract` e `has_concrete_member`).
+
+- *Defeito.* `class Other implements C`, numa biblioteca diferente da de `C`,
+  não pode implementar os privados de `C`. Uma chamada a `c._x` sobre `Other`
+  precisa lançar `NoSuchMethodError`, e para isso a classe recebe um
+  *thrower* sob a chave privada da biblioteca de `C`. Mas a busca da
+  implementação concreta comparava só o texto do nome. Quando `Other`
+  declarava o seu próprio `_x`, que é outro membro, o *thrower* não era
+  escrito, e `c._x` lia `undefined`.
+- *Condição agora.* Um nome privado só é implementado por uma declaração da
+  mesma biblioteca do membro abstrato. Na lista de membros não implementados,
+  dois privados de mesmo nome e bibliotecas diferentes são dois membros.
+- *Caso.* `351_auditoria_a05_private_other_library/`, com uma classe sem os
+  privados, uma com privados de mesmo nome na outra biblioteca e uma com
+  `noSuchMethod` (a VM lança `NoSuchMethodError` também aí, porque o
+  `noSuchMethod` não vê privados de outra biblioteca).
+
+**a15 e c12: campo sobrescrito por um mixin aplicado abaixo**
+(`own_sdk::field_virtuality` e `module::overridden_in_library`).
+
+- *Defeito.* Um campo vira propriedade simples do objeto (lida no lugar,
+  içada, provada `JSArray`, guardada pela identidade) quando nada o
+  sobrescreve. O mapa de sobrescritas juntava, para cada ancestral, só os
+  membros próprios de cada classe descendente. Em `class D extends C with M`,
+  os membros de `M` sobrescrevem os de `C`, mas não eram contados: a
+  propriedade de `C` na instância escondia o getter de `M` no protótipo. Com
+  um campo privado, o teste perguntava só se o declarante era subtipo de `C`,
+  e o mixin não é. A falha aparecia também em desenvolvimento, e também com o
+  mixin vindo de outra biblioteca e declarando só getters.
+- *Condição agora.* Para cada classe, os membros que ela responde no lugar de
+  um ancestral incluem os de todo mixin aplicado na sua cadeia. Contar um
+  mixin aplicado acima do ancestral não muda nada, porque aí é o membro do
+  ancestral que sobrescreve o do mixin, e ele já fica virtual por isso. Um
+  privado da biblioteca declarado por um mixin aplicado a um subtipo de `C`
+  conta como sobrescrita.
+- *Casos.* `352_auditoria_a15_mixin_overrides_field.dart` (campo público e
+  privado sobrescritos por mixin, `late` sobrescrito por `mixin … on C` com
+  `super`) e `354_auditoria_c12_mixin_getter_override_cross_lib/` (mixin de
+  outra biblioteca só com getters, lido por inline, guarda de identidade,
+  lista provada e `late`).
+
+**b17: `null` num parâmetro covariante de uma coleção do SDK**
+(`own_sdk::covariance_checks`).
+
+- *Defeito.* A checagem de entrada de um parâmetro covariante de método do SDK
+  (`List.add`, `insert`, `[]=`, `Set.add`, `Map.[]=`) deixava passar `null`:
+  `if (v != null) T._as(v)`. A justificativa era que a chamada tipada já
+  provava a nulabilidade. Não prova: `List<Object?> l = <String>[];
+  l.add(null)` é bem tipado e precisa lançar `TypeError`, como na VM e no
+  DDC.
+- *Condição agora.* A checagem usa o tipo declarado do *outline*, que guarda o
+  `?` que o tipo do local podia ter perdido (`E Function()? orElse`). Ela é
+  feita também para `null`. A forma antiga só fica se o *outline* não tiver o
+  parâmetro. Em `-O4` essas checagens continuam omitidas, como no `dart2js`.
+- *Caso.* `353_auditoria_b17_proven_generic_other_receiver.dart`, com `add`,
+  `insert`, `[]=`, `addAll`, `Set.add` e `Map.[]=` recebendo `null`, e
+  `contains`, `remove` e a leitura do mapa, que aceitam `Object?`, mais uma
+  lista de `String?`, que aceita.
+
+**b25: parâmetro nomeado com nome de membro de `Object.prototype` numa
+chamada dinâmica** (`sdk_patches.rs` em produção e `lib.rs::patch_dart_sdk`
+em desenvolvimento).
+
+- *Defeito.* Os nomeados de uma chamada dinâmica são checados contra dois
+  objetos `{}` indexados pelo nome. Com um parâmetro chamado `toString`,
+  `constructor` ou `hasOwnProperty`, `o[nome]` achava a função do protótipo
+  no lugar do tipo, e uma propriedade própria `hasOwnProperty` escondia o
+  método. O programa morria com `TypeError`. O DDC quebra do mesmo jeito.
+- *Condição agora.* Os dois objetos são criados com `Object.create(null)`.
+  Assim, `nome in o` e `o[nome]` só veem os parâmetros (e um nome
+  `__proto__` vira propriedade própria). Os argumentos da chamada são
+  consultados por `Object.prototype.hasOwnProperty.call`. A correção vale
+  para os dois perfis.
+- *Caso.* `355_auditoria_b25_named_prologue.dart`, com os sete nomes de
+  `Object.prototype` em chamadas estáticas, dinâmicas e por
+  `Function.apply`, além de ordem de avaliação, padrões constantes,
+  `noSuchMethod`, `super` e fábricas redirecionadas.
+
+**Execução.** A saída do diagnóstico sem *mangle* só muda nas duas linhas do
+`Object.create(null)`, fora do caminho medido. O diagnóstico vai de 327.825
+para 327.859 bytes.
 
 O `field_writes` e a leitura rápida de `late` (o trabalho seguinte a 16.9)
 não estão nesta correção. Eles só entram consertados contra os casos de
@@ -2207,7 +2283,9 @@ escrita por interface, *setter* dinâmico, cadeia de *setters*, parâmetro de
 #### Resultado
 
 **Auditoria.** A produção passou de 26/55 (binário de trabalho) para 45/55, e
-o desenvolvimento ficou em 48/55. As falhas que restam são exatamente os grupos B e C mais o b25.
+o desenvolvimento ficou em 48/55. As falhas que restavam eram exatamente os
+grupos B e C mais o b25. Depois da segunda correção, só falham os cinco casos
+do grupo C, que são comparados com o DDC no corpus.
 
 **Diagnóstico** (mediana de 3 rodadas em µs, HEAD contra esta correção, cada
 caso em três séries; `dart2js` entre parênteses). A saída sem *mangle* difere

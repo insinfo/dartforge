@@ -4301,10 +4301,21 @@ fn overridden_in_library(ctx: &Ctx, c: ClassId, name: &str) -> bool {
         .flatten()
         .collect();
     let library = ctx.program.class(c).library;
+    // A mixin of the library applied to a subtype of `c` (`class D extends C
+    // with M`) overrides `c`'s member too, though `M` is not a subtype of `c`.
+    let applied_below = |m: ClassId| {
+        (0..ctx.program.classes.len()).any(|x| {
+            let x = ClassId(x as u32);
+            ctx.program.class(x).mixin_classes.contains(&m)
+                && ctx.as_super(&ctx.this_ty(x), c).is_some()
+        })
+    };
     keys.iter().any(|&key| {
-        ctx.private_declarers(library, key)
-            .iter()
-            .any(|&k| k != c && ctx.as_super(&ctx.this_ty(k), c).is_some())
+        ctx.private_declarers(library, key).iter().any(|&k| {
+            k != c
+                && (ctx.as_super(&ctx.this_ty(k), c).is_some()
+                    || (ctx.is_mixed_in(k) && applied_below(k)))
+        })
     })
 }
 
