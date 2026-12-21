@@ -29,6 +29,9 @@ pub struct Local {
     pub late_check: bool,
     /// `late final x;`: a single assignment only.
     pub late_final: bool,
+    /// A final local initialized by a non-`const` list literal: always a
+    /// growable JavaScript array (`crate::proven_array`).
+    pub array: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -366,6 +369,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                array: false,
             },
         );
         js
@@ -420,6 +424,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 lazy_init: None,
                 late_check: false,
                 late_final: false,
+                array: false,
             },
         );
     }
@@ -2244,6 +2249,18 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                        if list.final_
+                            && !list.const_
+                            && crate::proven_array::fresh_list_literal(
+                                self.ast(),
+                                e,
+                                declared.is_some(),
+                            )
+                            && let Some(l) =
+                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                        {
+                            l.array = true;
+                        }
                     }
                 }
                 None => {
@@ -2500,7 +2517,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             self.w.close("}");
         } else {
             let indexed = pattern.is_none()
-                && self.indexable_receiver(&ity).is_some()
+                && (self.indexable_receiver(&ity).is_some()
+                    || (!await_ && self.proven_array(iterable).is_some()))
                 && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INDEXED_LOOPS")
                     .is_none_or(|v| v != "0");
             // Production: any other iterable is walked through its Dart

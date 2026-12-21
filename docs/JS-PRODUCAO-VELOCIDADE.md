@@ -1644,3 +1644,68 @@ O que falta para igualar o `dart2js` na árvore e na tabela:
 * `length` e índice nativos nas listas que só podem ser `JSArray`, como um
   campo final iniciado com um literal (`_freeConsumers`);
 * as leituras megamórficas de `this._d` nos métodos de `View`.
+
+### 16.5 Terceira etapa: listas que só podem ser `JSArray` (`emit_js/src/proven_array.rs`)
+
+O perfil da árvore (detectar mudanças) mostrou cerca de 10% do tempo em
+métodos de `JSArray` chamados por símbolo `dartx`: `add` (5,4%), o índice
+(3,5%), `removeLast` e `isEmpty` (1,6%). A maior parte vinha da reserva de
+consumidores das views (`final List<_ViewConsumer> _freeConsumers = [];`,
+`_borrowConsumer` e `_maybeReturnConsumer`). O mundo fechado não prova que todo
+`List` é `JSArray`, porque o programa também instancia `CastList`, `CodeUnits` e
+os invólucros de `package:web`. O `dart2js` segue os valores: uma lista criada
+por literal e guardada numa variável final é um `JSArray` crescível, e ele
+escreve `length`, `[i]` e `push`.
+
+Na produção, a leitura de uma destas variáveis passa a ser tratada como
+`JSArray<E>` pelos caminhos nativos que já existiam para receptores provados:
+* variável de topo ou campo estático final (não `late`, não `const`, não
+  `external`) cujo inicializador é um literal de lista não `const`;
+* campo de instância final com esse inicializador, guardado como propriedade
+  simples (sem sobrescrita nem mixin, a mesma regra da leitura única de §16.2)
+  e lido de `this`, explícito ou implícito;
+* local final com esse inicializador.
+
+Com isso, `length`, `isEmpty` e `isNotEmpty` viram `x.length`, o índice usa a
+leitura nativa com as mesmas regras de limite do nível, o `for`-in anda por
+índice e `add(v)` vira `push(v)`. Um literal é sempre crescível, nada torna fixo
+ou imutável um vetor que já existe, e o argumento passa pela mesma checagem da
+chamada. Por isso, o tipo reificado do vetor precisa ser o estático: um literal
+com argumento de tipo sob um tipo declarado mais largo
+(`final List<num> xs = <int>[]`) fica de fora e continua checando o elemento. O
+tipo refinado só decide esses caminhos. O tipo da leitura continua o
+declarado, porque a inferência de outros literais e os tipos reificados não
+podem ver `JSArray`. O SDK fica de fora, assim como o append experimental de
+listas frescas, que reproduz o `add` original.
+`DARTFORGE_JSPROD_PROVEN_ARRAYS=0` desliga.
+
+O programa `corpus/js/296_listas_literais_finais.dart` cobre os quatro casos,
+uma classe genérica, uma subclasse, um local capturado por fecho, os erros de
+índice fora do limite e as checagens do argumento de `add` (por `dynamic` e
+pela covariância).
+
+O diagnóstico em regime (µs; mediana de três rodadas de cada variante,
+intercaladas, antes e depois desta etapa, `dart2js`):
+
+| caso | antes | depois | dart2js |
+| --- | ---: | ---: | ---: |
+| árvore: detectar | 290 | 275 | 200 |
+| árvore: atualizar | 460 | 435 | 270 |
+| árvore: criar e destruir | 4.010 | 3.910 | — |
+| tabela: detectar | 508 | 437 | 280 |
+| tabela: atualizar | 1.170 | 1.110 | 775 |
+| tabela: criar e destruir | 7.200 | 7.000 | 5.500 |
+
+No three_way, só o tempo de script, a média geométrica foi de 1,321 para 1,312
+vez o `dart2js`. As maiores mudanças foram na atualização parcial (1,41 →
+1,31), na troca de linhas (1,74 → 1,63) e na atualização da tabela grande
+(1,25 → 1,18). As outras operações ficaram dentro do ruído. Na suíte (resolução
+de 0,1 ms), nenhuma operação mudou além do ruído. A carga a frio também não
+mudou: no synth1000, 512,0 ms antes e 508,8 ms depois até o primeiro quadro,
+contra 498,2 ms do `dart2js`.
+
+A troca de tamanho é de 0,1 a 0,2 kB em gzip. No showcase, 131,4 kB passou para
+131,6 kB (+172 bytes). Cada `push` escreve dois caracteres a mais que a chamada
+por símbolo minificado (`x[W](v)`), e o `for`-in por índice é mais longo que o
+`for…of`. O synth1000 ficou com 845,0 kB no total (era 844,9). A compilação não
+mudou: 1.000 componentes em 9,39 s, pico de 1.208 MB.

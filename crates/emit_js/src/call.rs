@@ -954,7 +954,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else {
                             None
                         };
+                        // `list.add(v)` on a proven array (`crate::proven_array`):
+                        // `list.push(v)`, the argument checked as for the call.
+                        let push = fresh.is_none()
+                            && !is_super
+                            && name == "add"
+                            && arguments.args.len() == 1
+                            && arguments.args[0].name.is_none()
+                            && arguments.type_args.is_empty()
+                            && node.is_some_and(|n| match self.expr(n).kind {
+                                ExprKind::Property { target, .. } => {
+                                    self.proven_array(target).is_some()
+                                }
+                                _ => false,
+                            });
                         let (args, ret, targs) = self.emit_args_for(&mty, arguments, expected);
+                        if push && args.len() == 1 && targs.is_empty() {
+                            return (
+                                Js::prim(format!("{}.push({})", recv.at(P_PRIMARY), args[0])),
+                                ret,
+                            );
+                        }
                         if let Some(fact) = fresh.filter(|_| args.len() == 1 && targs.is_empty()) {
                             let helper = crate::fresh_list_append::helper_name(self.ctx);
                             let list = self.temp();

@@ -337,7 +337,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// Translates the common resolution `r` of the identifier `sym` into the
     /// emitter's target; `None` when there is no translation (the emitter's
     /// own lookup decides).
-    fn target_from_resolution(
+    pub(crate) fn target_from_resolution(
         &self,
         sym: dartforge_intern::SymbolId,
         r: &Resolved,
@@ -4128,6 +4128,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 {
                     self.forced_ext = Some(*extension);
                 }
+                // A proven array (`crate::proven_array`): the native length.
+                if matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
+                    && self.forced_ext.is_none()
+                    && let Some(array) = self.proven_array(*target)
+                    && let Some((js, ty)) = self.native_length_get(&recv, &array, &n)
+                {
+                    let ty = if *null_aware {
+                        ty.with_nullable(true)
+                    } else {
+                        ty
+                    };
+                    return (js, ty, guards);
+                }
                 let member = self.access_member(Some(e), &recv_ty, &n, false);
                 let (js, ty) = self.emit_member_get(&recv, &recv_ty, &n, member);
                 let js = self.contravariant_read_check(js, *target, &recv_ty, &n, &ty, true);
@@ -4166,6 +4179,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return (js, ty, guards);
                 }
                 let (ijs, _) = self.emit_expr(*index, None);
+                // A proven array (`crate::proven_array`): the native element
+                // read, with the same bounds rules.
+                let recv_ty = if self.forced_ext.is_none() {
+                    self.array_view(*target, &recv_ty)
+                } else {
+                    recv_ty
+                };
                 let (js, ty) = self.emit_index_get(&recv, &recv_ty, &ijs, Some(e));
                 let ty = if *null_aware {
                     ty.with_nullable(true)
