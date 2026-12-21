@@ -204,9 +204,10 @@ arquivo). O port passa nos testes que o ngx_next tirou do esbuild (`tests/css`):
 folhas de conversão nos dois modos e três conjuntos de navegadores, com os mapas, as
 80 junções de `@import`, com os mapas, e as 20 de minificação.
 
-Recusados ainda: o mapa de uma folha Sass (com `--sass` e `sourceMap`), porque o
-`dartforge-sass` não escreve mapas, e um `sourceMappingURL` de folha CSS que não é um
-caminho relativo, um `file:` ou uma URL `data:` (com `?`, `#` ou `%`).
+Com `--sass` e `sourceMap`, a folha Sass leva o mapa do Dart Sass composto pelo
+esbuild, como no `ngx build` (seção "Mapas das folhas Sass"). Recusado ainda: um
+`sourceMappingURL` de folha CSS que não é um caminho relativo, um `file:` ou uma URL
+`data:` (com `?`, `#` ou `%`).
 
 Um `url()` comum é coberto: o arquivo é copiado para `web/media` com o nome que o
 oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
@@ -298,6 +299,34 @@ numa aplicação:
 * CSS puro carregado por `@use`: aninhamento, `if()` e `@function`.
 * `url()` numa folha de outro diretório, que o oficial reescreve e o crate recusa.
 
+#### Mapas das folhas Sass
+
+Com `sourceMap` (por exemplo `-c development`), o oficial compila a folha com
+`sourceMap: true`, converte o `SingleMapping` do Dart Sass num mapa de entrada do
+esbuild (fontes = URLs `file:` das folhas, conteúdo = texto carregado passado por
+`joinRebasedUrls`, sem nomes) e o esbuild compõe o mapa final. O crate faz o mesmo:
+`dartforge_sass::from_path_with_source_map` devolve o CSS de `CompileResult.css` e o
+`SingleMapping` (o `SourceMapBuffer` do Dart Sass já portado no crate), e
+`codegen/sass.rs` o converte para o mapa de entrada que o port do esbuild já compunha
+para o Less. Duas correções no `dartforge-sass`, que só mudam o mapa: o valor padrão
+de um parâmetro de mixin ou função passa a ter o nó da variável que ele lê
+(`argument.defaultValue.andThen(_expressionNode)`), e a variável lida por um módulo
+que a recebe de `@forward` passa a ter o nó da declaração original (`_memberMap`).
+
+Recusados, com mensagem: folha carregada por um link simbólico (o oficial usa o
+caminho, não o alvo, na URL) e folha com `\r` sozinho (o `SourceFile` do Dart conta
+como fim de linha). Continua valendo o que a seção acima diz do CSS: o mapa só é igual
+quando o CSS é.
+
+Conferido contra o oficial (`ff6d761`, `-c development`, `--sass`):
+`synth_20_scss_deve` (23 bibliotecas), dois pacotes de 32 componentes com aninhamento,
+`@use`/`@forward`/`@import`, `with`, mixins com `@content` e `using`, funções,
+`@extend`, `@media`/`@supports`/`@at-root`, `@each`/`@for`/`@while`, interpolação,
+comentários, propriedades aninhadas, `calc`, Unicode fora do BMP, CRLF e sintaxe
+indentada, um deles com `inlineStyleLanguage: scss`, e um terceiro pacote de 22
+componentes com variáveis que atravessam parâmetros, módulos configurados, `@each`,
+`@for`, sombras e `!global`: todos iguais byte a byte.
+
 Com `--sass`, as 29 recusas do corpus ficam iguais. Quem quiser medir usa
 `Compiler::allow_sass`, `incremental::Options::allow_sass` ou `ngx_compare --sass`.
 
@@ -368,8 +397,15 @@ Os apps de 20 e de 100 componentes ficam na mesma proporção.
 O módulo `browserslist` é port do port do ngx_next (browserslist 4.29.6, com os dados
 do caniuse-lite 1.0.30001835 e do baseline-browser-mapping 2.11.45). As consultas
 que dependem de dados que o ngx_next não tem são erro nos dois (Node.js, Electron,
-uso por país, `extends`). Uma só é recusada aqui: `cover N% in my stats`, porque o
-desempate entre versões com o mesmo uso depende da ordem do arquivo de estatísticas.
+uso por país, `extends`). `cover N% in my stats` desempata versões com o mesmo uso
+pela ordem do `browserslist-stats.json`, como o `jsonDecode` do Dart a guarda (uma
+chave repetida fica no primeiro lugar com o último valor; `null` conta como 0 e para a
+soma). Por isso o arquivo é lido por `browserslist/json.rs`, e não pelo `serde_json`,
+que ordena as chaves. Recusados, com mensagem: inteiros acima de 2^53 no arquivo, ou
+inteiros que somam 2^53 ou mais (o `int` do Dart é exato, o `f64` não), e chaves com
+meio par substituto (`\uD800` sozinho), que uma `String` do Rust não guarda. Conferido
+contra o oficial com 300 arquivos aleatórios, com empates, repetições, `null`, `-0.0` e
+`1e400`, e 8 consultas cada: as 2.400 respostas iguais.
 `tests/browserslist/queries.json` tem o que o oficial responde a 230 consultas.
 
 Os navegadores são lidos a cada processo, porque `last 2 years` e `baseline widely
@@ -461,6 +497,22 @@ agora sai no arquivo, linha e coluna do oficial.
 
 Com `-c production` o quadro é o mesmo. No app, o tempo oficial é só o do código
 gerado: o dart2js dele não roda nesta máquina sem `--dart-sdk`.
+
+### Rodada 13: mapas das folhas Sass
+
+Com `--sass` e `-c development`, contra o `ngx build` de `ff6d761`, mediana de 5,
+pico de memória do processo (`/usr/bin/time -l`), `synth_20_scss_deve`:
+
+| Cenário | Nativo | Oficial |
+| --- | ---: | ---: |
+| A frio | 23,2 ms, 22,6 MB | 59,4 ms, 64,8 MB |
+| Sem mudanças | 7,4 ms, 3,1 MB | 15,2 ms, 26,4 MB |
+| Um template editado | 7,5 ms, 3,1 MB | 15,2 ms, 26,3 MB |
+| Residente, início | 8,2 ms, 6,4 MB | 22,6 ms, 26,4 MB |
+| Residente, um template editado | 4,9 ms, 14,8 MB | 74,0 ms, 63,9 MB |
+
+As 23 saídas iguais nos três cenários em lote. O caminho padrão (sem `--sass`) não
+mudou nesta rodada.
 
 ## 4. Regeneração incremental
 
@@ -572,6 +624,37 @@ do gerador:
 * `code` é `ngx_unsupported` quando falta suporte neste gerador, e `null` quando o
   erro é do programa.
 
+### Proposta: avisos no `dfdev/1`
+
+Hoje os avisos do gerador (diagnósticos estendidos, `url()` não resolvido, folha
+que não converte) só vão para a stderr; o `ngx serve` do ngx_next os mostra. A
+proposta, para combinar com o lado do ngx_next antes de mudar qualquer coisa
+(nesta rodada nada mudou):
+
+* O `hello` ganha `"features": ["warnings"]`. Quem não conhece o campo segue
+  igual. O nome do protocolo continua `dfdev/1`: a mudança é só acréscimo.
+* O pedido `compile` ganha `"warnings": true` opcional. Só com ele a resposta traz
+  avisos; sem ele, nada muda nem no tamanho da resposta. Assim um cliente antigo
+  nunca recebe o campo, e um novo sabe pelo `hello` se pode pedir.
+* A resposta `compiled` (com `success` `true` ou `false`) traz então
+  `"warnings": [...]`, a lista **inteira** dos avisos do programa naquele estado,
+  na ordem dos arquivos, e não só os das bibliotecas refeitas: o cliente troca a
+  sua lista pela nova, sem guardar estado. Numa recusa, a lista é a da última
+  revisão que deu certo.
+* Cada aviso tem a forma de um item de `diagnostics`: `severity` `"warning"`,
+  `file` absoluto, `line` e `column` a partir de 1 (coluna em unidades UTF-16),
+  `code` (`"NG8113"`, ou `null` quando o oficial não dá código), `message` e
+  `rendered`, este com o texto do `ngx build`
+  (`caminho:linha:coluna: warning NG8113: mensagem` e o trecho do fonte, como na
+  stderr). Mais `library`: o fonte `.dart` a que o aviso pertence (o de uma folha
+  ou de um template externo é o da biblioteca do componente), para o cliente
+  agrupar e limpar por biblioteca.
+* `"severity": "error"` continua só em `diagnostics`, e só para recusas; um aviso
+  nunca recusa.
+
+O `crates/dev` (o mesmo protocolo para o JavaScript) passaria a responder
+`features: []` e a ignorar o `"warnings": true`.
+
 ### Checkout sem arquivos gerados
 
 Um fonte pode importar o `.ngx.dart` de outra biblioteca (`import 'x.ngx.dart'`).
@@ -581,7 +664,23 @@ Quando esse arquivo não existe, o crate lê o fonte que o gera, como o oficial.
 
 * As folhas globais (`web/**/*.scss`, `.sass` e `.less` para `.css`).
 * Os mapas de template em `.dart_tool/ngx/template_maps`, com que o `ngx check`, o
-  `ngx serve` e o editor levam um erro do código gerado até o template.
+  `ngx serve` e o editor levam um erro do código gerado até o template. Não há mapa
+  parcial: um mapa com menos trechos que o oficial apontaria o erro para o lugar
+  errado, então o crate não escreve nenhum, e um mapa velho do `ngx build` fica sem
+  efeito porque a impressão digital dele não bate com o `.ngx.dart` novo. O que falta,
+  medido contra `ff6d761`:
+  * a impressão digital (`ngx/fingerprint.dart`: não é o xxHash do cache, são duas
+    trilhas de 64 bits com as constantes do xxHash e a saída em 32 dígitos hex) e o
+    formato `NGXM` versão 2 (LEB128, zigue-zague, caminhos relativos à raiz);
+  * o intervalo de cada nó da expressão como o parser do ngx_next o calcula (98
+    construções de intervalo em `expression_parser/parser.dart`): o `Ast` do crate
+    só guarda o lugar de `Name` e de `Binary`;
+  * as marcas `\x01id\x02`…`\x03id\x04` nos mesmos pontos que o oficial (43 chamadas
+    de `_v` e 4 de `_name` no tradutor, entradas, saídas e eventos em
+    `view_generator.dart`, ligações de host, e o nome da classe em volta do código do
+    template), retiradas na emissão, com a mesma regra de duplicatas;
+  * escrever o mapa só quando os bytes mudam, apagá-lo com o `.ngx.dart` e refazer a
+    biblioteca cujo mapa sumiu (`hasTemplateMap`).
 * A leitura de traduções.
 * Os avisos das folhas Sass, que só importam com `--sass`.
 
