@@ -7,7 +7,7 @@ biblioteca, **byte a byte igual** ao do `ngx build`. Para as bibliotecas no
 dialeto do AngularDart, gera também o `.template.dart`. É a segunda etapa do item
 NG11 de `docs/PENDENCIAS.md`.
 
-Oráculo: o `ngx build` do commit `ac3c952` do ngx_next. Tudo o que entrar no
+Oráculo: o `ngx build` do commit `ff6d761` do ngx_next (até a rodada 11, `ac3c952`). Tudo o que entrar no
 ngx_next depois disso fica de fora até o oráculo ser atualizado.
 
 ## 1. Regras
@@ -223,6 +223,9 @@ oficial dá, ou entra na folha como `data:` quando o pacote não tem `web`.
 | `optimization` | respeitada: `true` ou `{"styles": true}` minifica as folhas dos componentes |
 | `sourceMap` | respeitada: `true` ou `{"styles": true}` põe o mapa na folha; `hidden`, `vendor` e `sourcesContent` como no oficial |
 | `browserslist` | respeitada, como a configuração do browserslist do projeto (`.browserslistrc`, `browserslist`, `package.json` e as variáveis `BROWSERSLIST*`); sem nenhuma, os navegadores do Angular 22 |
+| `defaultChangeDetection` | respeitada: como no Angular 22, um componente do ngx_next sem `changeDetection` gera `onPush: true`; com `eager`, não gera; `ChangeDetectionStrategy.eager` explícito não gera, e os componentes do dialeto AngularDart nunca geram; outro valor é o erro do oficial |
+| `stylePreprocessorOptions` | `includePaths` respeitado (Less; uma folha Sass com eles é recusada); com `sass`, recusado |
+| `browser` e as opções da saída de aplicação | o código gerado as segue: sem `-c`, a configuração é `defaultConfiguration` (senão `production`, que agora tem `outputHashing: all`; `development` tem `extractLicenses: false`); os `url()` das folhas usam `deployUrl`, `outputPath.media` e o nome sem hash com `outputHashing` `none` ou `bundles`; as opções são validadas como no `normalizeApplicationOptions` (mesmos erros, antes de gerar). O que vem depois do código gerado (dart2js e `dist/`) é do CLI do ngx_next: o comando gera os `.ngx.dart` e diz `unsupported:` com a razão. `--codegen-only` faz como o oficial (sem a configuração padrão) |
 
 Uma opção recusada aqui impede a geração do pacote inteiro, com a mensagem
 `ngx.json: ...`.
@@ -437,6 +440,27 @@ Nenhum cenário perde. O custo do Bootstrap está na avaliação do Less (cerca 
 por folha) e no ShadowCss da saída. A arena em blocos pequenos importa no residente:
 com um vetor só, o alocador do macOS guardava os blocos grandes liberados e o processo
 crescia 22 MB por edição.
+
+### Rodada 12: OnPush como padrão e a saída de aplicação
+
+Oráculo `ff6d761`. Todos os corpora refeitos com ele (as sondas, o próprio ngx_next e
+seus apps e2e, `cases4`–`cases11*`, `synth_*`, os de Less), nos três modos, mais
+pacotes de aplicação (`browser` com `deployUrl`, `outputPath.media`,
+`outputHashing` `none`/`media`/`bundles`, `defaultConfiguration`), bibliotecas com
+`defaultChangeDetection` e erros de opção: 0 saídas diferentes; os erros de opção
+saem com o texto do oficial. O erro de Less num `.less` importado por uma folha CSS
+agora sai no arquivo, linha e coluna do oficial.
+
+| Cenário (nativo / oficial) | Tempo | Pico de memória |
+| --- | --- | --- |
+| synth_1000 a frio | 196 / 1.080 ms | 110 / 168 MB |
+| synth_1000 sem mudança | 7,0 / 39 ms | 3,7 / 37 MB |
+| synth_1000 residente, template editado | 1,4 / 75 ms | 17 / 85 MB |
+| app_default (aplicação) a frio | 21 / 59 ms | 22 / 65 MB |
+| app_default residente, início | 15 / 24 ms | 6 / 26 MB |
+
+Com `-c production` o quadro é o mesmo. No app, o tempo oficial é só o do código
+gerado: o dart2js dele não roda nesta máquina sem `--dart-sdk`.
 
 ## 4. Regeneração incremental
 
