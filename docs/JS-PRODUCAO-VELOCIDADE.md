@@ -2768,3 +2768,118 @@ o `self` de `globalThis.self = globalThis` no prólogo pelo nome curto do
 campo. No navegador, `self` existe e não dá erro. É um defeito anterior a
 esta etapa; o conserto, pela raiz e para todos os nomes do host, está em
 `docs/JS-PRODUCAO-TAMANHO.md` §24 (caso `359`).
+
+### 16.14 Segunda escrita de `late final` sob `late:trust` (setter simples)
+
+Esta etapa começa a tarefa de criar a árvore (3.430 µs no dartforge contra
+cerca de 2.600 µs no dart2js) e segue a regra de 16.10. Fica **ligada por
+padrão** em produção; `DARTFORGE_JSPROD_LATE_TRUST=0` desliga
+(`emit_js/src/module.rs`, `trusted_write`).
+
+**Perfil antes.** No perfil da criação da árvore (diag legível,
+`MANGLE=0 PROPS=0`), o setter dos campos `late final` privados,
+definido por `dart.lateFields` com a verificação
+`Object.prototype.hasOwnProperty.call(this, s)`, ficava com 44,0 ms de
+tempo próprio (4,3% do JS). O dart2js não tem nada equivalente. Os campos
+eram os das views geradas (`_e1`, `_t4`, `_c8`, `_cmp1`…), escritos uma vez
+em `createView`, numa biblioteca marcada com
+`@pragma('dart2js:late:trust')`.
+
+**O que muda.** Um campo `late final` sem inicializador cuja decisão de
+confiança é `late:trust` (no campo, senão na classe, senão na biblioteca,
+pela mesma regra de 16.12: `late:check` vence `late:trust` no mesmo nível, e
+o nível mais próximo vence) passa a ter, em produção, o setter de um `late`
+que não é `final`: grava o valor, sem testar se já houve escrita. Vale nos
+dois caminhos: os privados do `dart.lateFields` (vão do grupo dos finais para
+o dos outros) e os públicos de `late_accessors`. A leitura continua a mesma
+(lança `LateError` antes da escrita); só a segunda escrita deixa de ser
+verificada.
+
+**Por que é correta.** O contrato do pragma, como o dart2js o define
+(a documentação de pragmas do dart2js, no SDK): sob `late:trust`, o compilador pode supor
+que as verificações de `late` nunca falhariam, e um programa que as faria
+falhar tem comportamento indefinido. O dart2js com `-O1`, `-O2` e `-O4`
+aceita a segunda escrita de um `late final` confiado sem lançar (conferido
+na etapa 16.12). Retirar a verificação da segunda escrita é, então, o mesmo
+contrato e o mesmo resultado do dart2js. Condições:
+
+1. produção (`ctx.production()`); o desenvolvimento segue o DDC e verifica
+   sempre;
+2. o campo é `late final` e não tem inicializador (com inicializador não há
+   setter);
+3. a decisão de confiança do campo é `late:trust`, pela ordem campo, classe,
+   biblioteca, com `late:check` vencendo no mesmo nível;
+4. nada muda na forma do campo: continua sendo um par get/set, então
+   sobrescritas, `super`, mixins, campos genéricos e implementações por
+   `noSuchMethod` funcionam como antes.
+
+**Casos excluídos.** Sem pragma, ou com `late:check` no campo ou na classe,
+a segunda escrita continua lançando. A escrita dupla de um campo confiado é
+comportamento indefinido e por isso não entra no corpus (a VM lança, o
+dart2js não).
+
+**Casos** (`corpus/js/360_late_final_confiado_escrita`). A VM, o
+desenvolvimento, a produção e o DDC dão o mesmo (conferido sem cache).
+
+- Confiados, escritos uma vez e lidos várias vezes: privados e público numa
+  biblioteca com o pragma, inclusive escrito de outra biblioteca; setter que
+  sobrescreve o campo e chama `super.x = …`; campo de mixin; campo genérico
+  `late final T` com `T = String?` recebendo `null`.
+- Adversariais, que lançam `LateError` na segunda escrita (quebrariam se a
+  confiança vazasse):
+  - `late:check` no campo, privado e público, numa biblioteca confiada;
+  - `late:check` na classe, campo público, numa biblioteca confiada;
+  - `late:check` no campo de uma classe confiada numa biblioteca sem pragma;
+  - biblioteca sem pragma, privado e público.
+
+  Conferi na saída legível que os confiados ficaram sem `fieldAI` e os
+  adversariais com ele.
+
+**Números.** Diagnóstico, µs, mediana por rodada (três rodadas intercaladas,
+HEAD 4ddeb8de → ligada; o dart2js para referência):
+
+| operação | HEAD | ligada | dart2js |
+|---|---:|---:|---:|
+| árvore criar e destruir | 3.460–3.500 | 3.310–3.390 | 2.560–2.630 |
+| árvore detectar | 262–270 | 262–270 | 198–204 |
+| árvore atualizar | 425–435 | 418–428 | 270–288 |
+| tabela criar e destruir | 7.025–7.175 | 6.600–6.725 | 5.425–5.500 |
+| tabela detectar | 390–398 | 388–394 | 276–280 |
+| tabela atualizar | 1.080–1.085 | 1.070–1.095 | 765–775 |
+| linhas detectar | 49–50 | 49–59 | 39–43 |
+| linhas remover | 191–211 | 190–192 | 146–154 |
+| linhas selecionar | 55–61 | 55–60 | 42–46 |
+| linhas trocar | 54 | 53–56 | 44–47 |
+
+Criar a árvore cai cerca de 4% e criar a tabela cerca de 5%. O resto fica
+dentro do ruído. Uma rodada só com a árvore (três pares intercalados) deu
+3.480–3.560 → 3.330–3.390. Tamanho do diag: 327.882 → 327.857 bytes.
+
+- **Suíte** (ms, mediana de 3; desligada → ligada; duas rodadas, a segunda
+  em ordem invertida; o dart2js entre parênteses):
+  - árvore criar: 3,4 → 3,2 e 3,4 → 3,2 (2,6);
+  - tabela grande criar: 6,3 → 6,0 e 6,4 → 6,0 (5,0–5,2);
+  - criar 10k: 32,8 → 31,7 e 33,3 → 32,7 (25,2–25,5);
+  - acrescentar 1k: 4,0 → 3,8 e 3,9 → 3,8;
+  - criar 1k: 3,4 → 3,3 e 3,4 → 3,4;
+  - limpar 10k: 4,2 → 4,4 e 4,3 → 4,3; limpar 1k: 0,4 → 0,5 e 0,4 → 0,4
+    (a resolução da suíte é 0,1 ms e as diferenças trocam de lado);
+  - o resto é igual.
+- **Carga a frio** ("main.dart.js até o render", que é o trecho que o
+  código muda; 15 cargas, duas rodadas):
+  - showcase: 30,7 → 31,0 e 31,1 → 31,2 ms;
+  - synth100: 63,1 → 65,4 e 63,9 → 65,3 ms; repetido com 30 cargas de
+    cada: 65,5 → 65,4 ms;
+  - synth1000: 281,9 → 281,0 e 281,1 → 281,2 ms.
+
+  O primeiro quadro variou de −12 a +21 ms entre as rodadas, para os dois
+  lados, no trecho anterior ao script; a carga média da máquina ficou entre
+  2 e 5 durante as medições.
+- **Tamanho** (gzip, desligada → ligada): showcase 132.469 → 132.488,
+  synth100 152.404 → 152.383, synth1000 inicial 489.655 → 489.556 e total
+  855.390 → 855.404.
+
+**Prova.** `proof.sh`: corpus 360/360 em desenvolvimento e em produção,
+DDC×VM 337/360 mais 23 declarados, e2e 34/34 nos dois modos, testes 1.070
+e ignorados 106 sem falha, oráculos 2/2, oráculo sem cache do `360` 1/1,
+clippy sem mensagens novas.

@@ -2281,7 +2281,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // storage symbol), one call per field after the class
             // (`docs/JS-PRODUCAO-TAMANHO.md` §3.4).
             let key = m.private_sym(ctx, class.library, &f.name);
-            late_fields.push((key, f.name.clone(), f.final_));
+            late_fields.push((key, f.name.clone(), f.final_ && !trusted_write(ctx, f)));
             continue;
         }
         if let Some(sym) = &f.storage {
@@ -2338,7 +2338,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     &format!("this[{sym}]"),
                     is_set.as_deref(),
                     init.as_deref(),
-                    f.final_,
+                    f.final_ && !trusted_write(ctx, f),
                     ctx.late_name(&f.name),
                     &check,
                 );
@@ -4304,6 +4304,20 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
 /// Opt-in (`DARTFORGE_JSPROD_LATE_PLAIN=1`): it shrinks the synth1000 by
 /// 4.8% of gzip and speeds up the tree, but the rows of the diagnosis get
 /// 2% to 3% slower (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.12).
+/// The second write of the `late final` field `f` goes unchecked, as in
+/// `dart2js`: the field has no initializer and is under
+/// `@pragma('dart2js:late:trust')` (on the field, its class or its library,
+/// [`crate::checks::late_trusted_in_scope`]), whose contract makes a second
+/// write undefined behaviour. The setter is then the plain one (no
+/// `hasOwnProperty` test). `DARTFORGE_JSPROD_LATE_TRUST=0` keeps the check.
+fn trusted_write(ctx: &Ctx, f: &FieldInfo) -> bool {
+    f.final_
+        && f.init.is_none()
+        && ctx.production()
+        && dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_TRUST").is_none_or(|v| v != "0")
+        && crate::checks::late_trusted_in_scope(ctx, f.vid)
+}
+
 /// A `late` field stored as a plain property, like a field that is not
 /// `late`: `Some(true)` for a trusted one ([`trusted_plain_late`]), which
 /// has no slot in the constructor; `Some(false)` for one that every
