@@ -3480,3 +3480,94 @@ rodada pegou a máquina com carga 6):
   9964c49: 328.309 → 328.128; gzip 106.615 → 106.528).
 - synth1000 (gzip): total 855.476 → 827.790 bytes (−3,2%); arquivo inicial
   489.628 → 465.796 bytes (−4,9%).
+
+### 16.20 *Setter* herdado de um campo `final` que sobrescreve um campo privado
+
+Defeito de correção, não de velocidade. Existia desde o emissor inicial
+(e7ea7b0f e 4b23d16c). O 5b2daf28e só pôs a emissão sob a condição de haver
+*setter* acima (17.4 do documento de tamanho). Aparece em desenvolvimento e
+em produção, em todos os níveis, inclusive em -O4.
+
+**Sintoma.** Um campo `final` não declara *setter*. Quando ele sobrescreve um
+campo de uma superclasse ou de um *mixin*, a escrita pelo supertipo
+(`A a = B(); a._a = 5`) chama o *setter* herdado. Esse *setter* guarda o valor
+no campo da superclasse. A leitura `a._a` continua dando o campo `final`, e
+`super._a` dá o valor novo. Para um nome privado, o *setter* de
+encaminhamento era `set [_a](v) { super[<armazenamento de B>] = v; }`. Ele
+escrevia o armazenamento do próprio campo `final`: o `final` mudava e o campo
+da superclasse não. Com um `late final` acima, a segunda escrita não lançava;
+com um campo provado lista acima, o valor ia para o lugar errado. Nomes
+públicos já usavam a chave do membro (`super.pub = v`) e estavam certos.
+
+**Correção** (`module.rs`, ramo não `late` dos acessores virtuais). O
+encaminhador usa a chave do membro, como o ramo `late` já fazia:
+`set [_a](v) { super[_a] = v; }`.
+
+**Por que é correta.** O argumento exige três condições.
+1. **Há um acessor acima com a mesma chave.** `super[k] = v` só chama um
+   *setter* se algum protótipo acima de `B` tiver o acessor `k`; se não
+   tiver, o JS cria uma propriedade própria em `this`, que esconde o *getter*
+   de `B`. O encaminhador só é emitido quando a superclasse ou um *mixin*
+   declara o *setter* (`lookup_member(.., setter)`). Nesse caso o campo de
+   cima é sobrescrito, e todo campo sobrescrito é um par de acessores com
+   chave `[nome privado]`:
+   - campo privado comum: `private_field_is_virtual`. Ele vê a sobrescrita
+     por qualquer subtipo da biblioteca, passando por uma classe
+     intermediária sem o campo, por um *mixin* entre as duas, e por uma
+     superclasse genérica (`as_super` sobre o tipo da classe);
+   - `late` sem inicializador: acessores do *helper* `dart.lateFields`, sob a
+     mesma chave;
+   - `late` sob `late:trust` (16.19) e `late` definido uma vez (16.13): as
+     duas formas de propriedade simples exigem campo não virtual
+     (`trusted_plain_late` e `late_once` chamam `private_field_is_virtual`).
+     Sobrescrito, o campo volta a ter acessores;
+   - campo abstrato acima: não tem armazenamento nem acessor. Um `final`
+     sobre um campo abstrato só pode estar numa classe abstrata, e toda
+     subclasse concreta tem o seu próprio *setter* (explícito ou encaminhador
+     de `noSuchMethod`), que vem antes do encaminhador no protótipo. O
+     encaminhador não é alcançado.
+2. **A chave é a mesma em toda a cadeia.** O nome privado é o símbolo da
+   biblioteca (`private_sym(biblioteca, nome)`). Um nome privado só é o mesmo
+   membro dentro da biblioteca, e todas as classes da cadeia que o declaram
+   estão nela.
+3. **As análises que contam escritas não mudam.** `field_writes` (16.11 e
+   16.16) e `late_once` (16.13) contam as escritas pelo **nome**, em qualquer
+   receptor e também por `dynamic`. Elas não seguem o alvo da escrita. Toda
+   chamada do encaminhador vem de uma escrita no código com esse nome (ou do
+   próprio construtor da superclasse, `_l = …`, que também é um sítio do
+   nome). Essa escrita já estava contada para o campo de cima. O encaminhador
+   de 16.16 é outro: é um *setter* do código-fonte, cujo corpo só guarda o
+   parâmetro, e não o encaminhador gerado. A prova de 16.14 (`late final`
+   sob `late:trust` sem teste na segunda escrita) vale para qualquer escrita
+   no campo. O encaminhador só passa a escrever no campo certo.
+
+**Casos excluídos.** Nenhum. A mudança só troca a chave de um encaminhador
+que já existia.
+
+**Caso.** `corpus/js/370_setter_herdado_de_campo_final.dart` cobre:
+- privado e público;
+- dois níveis;
+- superclasse genérica;
+- campo de *mixin* sobrescrito na classe que o aplica;
+- `late final` com inicializador sobrescrevendo;
+- escrita `dynamic`;
+- um campo provado lista pelas escritas (16.11): a escrita encaminhada guarda
+  uma `List.unmodifiable` no campo de cima, inclusive com o tipo estático da
+  subclasse, e o `add` lança `UnsupportedError`;
+- `late final` definido pelo construtor: a escrita encaminhada é a segunda e
+  lança `LateError`;
+- `late` sob `late:trust` sobrescrito;
+- classe intermediária sem o campo e *mixin* entre as duas;
+- campo abstrato acima do campo;
+- `final` sobre campo abstrato, com *setter* explícito e com `noSuchMethod`
+  na subclasse concreta.
+
+O HEAD (b1c726ce) erra o caso em -O1, -O2 e -O4. A correção passa em
+desenvolvimento, -O1, -O2 e -O4. O dart2js -O2 e -O4 batem com a VM. O DDC
+3.6.2 lança `NoSuchMethodError` na escrita `dynamic` (não acha `_a=`), e o
+caso declara `// ddc-wrong:`.
+
+**Efeito no JS dos apps.** Nenhum: em -O2 e em -O4, o diag, a suíte, o
+showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
+inclusive as partes diferidas (1 do showcase, 7 do synth100, 67 do
+synth1000). Tamanho e execução não mudam.

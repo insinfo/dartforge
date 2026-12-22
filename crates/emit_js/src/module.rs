@@ -2369,15 +2369,16 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 crate::emit_line!(cw, "get {key}() {{ return this[{sym}]; }}");
                 if f.final_ {
+                    // The inherited setter, under the member's own key (for
+                    // a private name, `[private name]`, not this class's
+                    // storage `[sym]`, which would write this field).
                     if forward_setter {
-                        cw.line(&format!(
-                            "set {key}(value) {{ super{} = value; }}",
-                            if f.name.starts_with('_') {
-                                format!("[{sym}]")
-                            } else {
-                                js::prop_access(&crate::body::js_member_name(&f.name))
-                            }
-                        ));
+                        let sup = if key.starts_with('[') {
+                            key.clone()
+                        } else {
+                            js::prop_access(&crate::body::js_member_name(&f.name))
+                        };
+                        crate::emit_line!(cw, "set {key}(value) {{ super{sup} = value; }}");
                     }
                 } else if let Some(check) = &covariant_check {
                     crate::emit_line!(
