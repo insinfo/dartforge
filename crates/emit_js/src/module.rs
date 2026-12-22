@@ -3033,15 +3033,18 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     }
 
     // Getter only (or setter only) overriding an inherited field/accessor: emits the missing half.
+    // An enum's superclass is `_Enum` (`index`), which the model leaves out.
     {
         let this_ty = ctx.this_ty(c);
+        let superclass = class
+            .supertype_class
+            .or(if is_enum { ctx.underscore_enum } else { None });
         let mut extra: Vec<String> = Vec::new();
         for (n, _) in &getter_sigs {
             if setter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
                 continue;
             }
-            let has_super_setter = class
-                .supertype_class
+            let has_super_setter = superclass
                 .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, true))
                 .is_some()
                 || ctx
@@ -3066,8 +3069,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if getter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
                 continue;
             }
-            let has_super_getter = class
-                .supertype_class
+            let has_super_getter = superclass
                 .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, false))
                 .is_some()
                 || ctx

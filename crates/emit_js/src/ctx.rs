@@ -2668,6 +2668,12 @@ impl<'a> Ctx<'a> {
     ///
     /// A private `name` is a member of `library` only: a class of another
     /// library that declares the same private name declares another member.
+    ///
+    /// An enum's superclass is `_Enum` (the model gives it none), and the
+    /// emitter writes each enum's `_enumToString`, abstract in `_Enum`: both
+    /// are implementations the enum inherits, so its `noSuchMethod` does not
+    /// get forwarders for `_name` and `_enumToString`, which would replace
+    /// them and make `toString` and `name` throw.
     pub fn has_concrete_member(
         &self,
         c: ClassId,
@@ -2681,6 +2687,11 @@ impl<'a> Ctx<'a> {
         while let Some(k) = queue.pop() {
             if !seen.insert(k) {
                 continue;
+            }
+            let class = self.program.class(k);
+            let is_enum = class.kind == ClassKind::Enum;
+            if is_enum && !setter && name == "_enumToString" && Some(library) == self.program.core {
+                return true;
             }
             let same_member = !private || self.lib_of_class(k) == library;
             if let Some(mk) = self
@@ -2697,10 +2708,11 @@ impl<'a> Ctx<'a> {
                     return true;
                 }
             }
-            let class = self.program.class(k);
             queue.extend(class.mixin_classes.iter().copied());
             if let Some(s) = class.supertype_class {
                 queue.push(s);
+            } else if is_enum && let Some(e) = self.underscore_enum {
+                queue.push(e);
             }
         }
         false

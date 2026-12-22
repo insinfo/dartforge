@@ -3571,3 +3571,78 @@ caso declara `// ddc-wrong:`.
 showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
 inclusive as partes diferidas (1 do showcase, 7 do synth100, 67 do
 synth1000). Tamanho e execução não mudam.
+
+### 16.21 Enum com `noSuchMethod`: `toString` e `name` voltam a funcionar
+
+Defeito de correção, não de velocidade, achado ao montar o caso do defeito de
+armazenamento de campos de enum. Aparece em desenvolvimento e em produção, em
+todos os níveis (`-O1`, `-O2` e `-O4`). O `dart2js` `-O2` e `-O4` bate com a
+VM. Não é regressão recente: o binário de c39fdde7 (antes de 92e3d48d, que
+mexeu em `has_concrete_member`) e binários mais antigos erram igual.
+
+**Sintoma.** Num enum que declara `noSuchMethod`, mesmo sem interface
+(`enum F { b; noSuchMethod(i) => null; }`), `'${F.b}'`, `F.b.name`,
+`values.byName` e `values.asNameMap()` lançavam `NoSuchMethodError`
+(`'_enumToString'`, `'_name'`).
+
+**Causa.** Os encaminhadores de `noSuchMethod` vão para todo membro abstrato
+da interface que não tem implementação concreta herdada
+(`find_unimplemented_abstract`, que pergunta a `has_concrete_member`). O
+enum herda dois membros privados de `dart:core`: `Enum._name` (getter
+abstrato) e `_Enum._enumToString()` (abstrato). As implementações vêm do
+campo `_Enum._name` e do `_enumToString` que o emissor escreve em cada enum.
+`has_concrete_member` não via nenhuma das duas, por dois motivos:
+- ela sobe por `supertype_class`, e o modelo não dá superclasse ao enum
+  (`_Enum` só aparece em `class_supers`);
+- o `_enumToString` do enum é escrito pelo emissor e não está no modelo.
+
+Os encaminhadores gerados ficavam no protótipo do enum, antes dos verdadeiros.
+
+**Correção** (`ctx.rs`, `has_concrete_member`). Para um enum:
+- a busca sobe para `_Enum` quando não há `supertype_class`;
+- `_enumToString` de `dart:core` conta como concreto.
+
+**Mesma causa, outro ponto** (achado pela auditoria). Um enum com
+`noSuchMethod` que implementa uma interface com `set index(int v)` ganha o
+encaminhador do *setter*. Ao lado dele, `emit_class` escreve a metade que
+falta (`get index() { return super.index; }`) quando a superclasse tem o
+*getter*. Mas procurava a superclasse só em `supertype_class`, que é vazia no
+enum. O *setter* sozinho no protótipo escondia o `get index` de `_Enum`:
+`index` dava `undefined` em produção e `NoSuchMethodError` em
+desenvolvimento. A correção (`module.rs`, bloco da metade que falta) usa
+`_Enum` como superclasse do enum.
+
+**Por que é correta.** A regra da linguagem gera encaminhador só para membro
+sem implementação concreta na cadeia de superclasses e *mixins*. No JS, a
+cadeia de protótipos do enum é `E → _Enum`, e `E` tem o `_enumToString`
+emitido. A correção só faz a pergunta enxergar essa mesma cadeia. Os
+membros que continuam sem implementação concreta seguem com encaminhador:
+os da interface do usuário, e os de um enum com `implements`. O membro
+privado de outra biblioteca sem implementação ganha um encaminhador que lança
+`NoSuchMethodError` em vez de chamar o `noSuchMethod` do usuário; esse caso
+não muda e bate com a VM (`ImplPriv` no caso).
+
+**Casos excluídos.** Nenhum. Só enums são afetados: os dois nomes de
+`dart:core` e a metade que falta de um acessor herdado de `_Enum`.
+
+**Caso.** `corpus/js/372_enum_com_nosuchmethod/` (`main.dart` e
+`l372_lib.dart`):
+- enum com `noSuchMethod` sem interface: `toString`, `name`, `index`,
+  `values`, `values.byName`, `switch`, `Enum.compareByIndex` e um membro
+  inexistente por `dynamic`;
+- enum com interface cujos membros ficam para o `noSuchMethod`;
+- enum com *mixin*;
+- enum com valores com argumentos, construtor, campos, método e getter, mais
+  `switch` sobre `values.byName` e `asNameMap`;
+- enum que implementa uma interface com `set index`: leitura de `index`,
+  escrita pelo `noSuchMethod` e `values.byName(..).index`;
+- classes comuns com `noSuchMethod` que estendem `Error`, `ListBase` e
+  `Iterable`, ou implementam `Exception`;
+- membros privados de outra biblioteca: o encaminhador lança.
+
+O HEAD (30cf96fa) erra 11 das 22 linhas em todos os níveis. A correção passa
+em desenvolvimento, `-O1`, `-O2` e `-O4`. O caso bate com o DDC.
+
+**Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
+showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
+inclusive as partes diferidas. Tamanho e execução não mudam.
