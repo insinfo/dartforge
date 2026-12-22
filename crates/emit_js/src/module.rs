@@ -2194,7 +2194,14 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             && !late
             && !native_names.contains(&name)
             && crate::own_sdk::non_virtual_field(ctx, c, v.name);
-        let helper = late && var.initializer.is_none() && ctx.sdk.is_some() && private && !is_mixin;
+        // A checked field of an implemented class keeps its own `late`
+        // accessors, whose setter checks ([`checked_field_of_implemented_class`]).
+        let helper = late
+            && var.initializer.is_none()
+            && ctx.sdk.is_some()
+            && private
+            && !is_mixin
+            && !checked_field_of_implemented_class(ctx, c, &name);
         // A private field that overrides an inherited member of its library
         // (a getter, or a `noSuchMethod` forwarder) is an accessor pair too.
         let private_override = private && !late && private_field_is_virtual(ctx, c, &name);
@@ -2264,6 +2271,24 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let mut late_fields: Vec<(String, String, bool)> = Vec::new();
     // Getters/setters of virtual fields.
     for f in &fields {
+        // The checked setter of a covariant private field stored without a
+        // setter of its own ([`checked_setter_key`]).
+        if let Some(key) = checked_setter_key(ctx, m, c, f.vid) {
+            let vv = ctx.program.variable(f.vid);
+            if ctx.filter.is_none()
+                || vv
+                    .setter
+                    .is_some_and(|g| ctx.fn_state(g) != crate::filter::State::Dead)
+            {
+                let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+                let sym = m.private_sym(ctx, class.library, &f.name);
+                crate::emit_line!(
+                    cw,
+                    "[{key}](v) {{ {}[_as](v); return this[{sym}] = v; }}",
+                    e.rti(&f.ty)
+                );
+            }
+        }
         if !f.virtual_ {
             continue;
         }
@@ -2309,11 +2334,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             };
             // A covariant field: its setter checks the value against the
             // declared type (`Fields<Object> c = Fields<int>(); c.x = 's'`).
-            let covariant_check = if crate::own_sdk::covariant_field(ctx, c, f.vid)
-                && !ctx.libs[class.library.0 as usize].is_sdk
-                && crate::checks::Checks::of_variable(ctx, f.vid).parameters
-                && !matches!(f.ty, Ty::Dynamic)
-            {
+            let covariant_check = if covariant_checked_field(ctx, c, f.vid) {
                 let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
                 Some(e.rti(&f.ty))
             } else {
@@ -4383,14 +4404,106 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
     crate::checks::late_trusted_in_scope(ctx, vid) && !private_field_is_virtual(ctx, c, name)
 }
 
+/// A covariant field of a program class (`own_sdk::covariant_field`) whose
+/// setter checks the value: parameter checks are on (`-O1`/`-O2`,
+/// development) and its type is not `dynamic`. From `-O3` on the check is
+/// dropped, as in `dart2js`.
+pub(crate) fn covariant_checked_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
+    !ctx.libs[ctx.program.class(c).library.0 as usize].is_sdk
+        && crate::checks::Checks::of_variable(ctx, vid).parameters
+        && !matches!(ctx.var_ty(vid), Ty::Dynamic)
+        && crate::own_sdk::covariant_field(ctx, c, vid)
+}
+
+/// The key of the checked setter method of the private field `vid` of `c`:
+/// a covariant, writable field stored without a setter of its own (a plain
+/// property, or the `dart.lateFields` helper's accessor, which does not check
+/// the value). `dart2js -O2` checks a write of such a field through a receiver
+/// other than `this` (`G<Object> g = G<int>(1); g._w = 's'` throws), and so
+/// does this method, which those writes call
+/// ([`crate::expr`] `checked_field_write`). Writes through `this` and reads
+/// keep the plain property.
+pub(crate) fn checked_setter_key(
+    ctx: &Ctx,
+    m: &ModState,
+    c: ClassId,
+    vid: VariableId,
+) -> Option<String> {
+    let v = ctx.program.variable(vid);
+    let name = ctx.name(v.name);
+    if v.static_ || v.final_ || !name.starts_with('_') {
+        return None;
+    }
+    let class = ctx.program.class(c);
+    let is_mixin = class.kind == ClassKind::Mixin;
+    if !(class.kind == ClassKind::Class || is_mixin) || !covariant_checked_field(ctx, c, vid) {
+        return None;
+    }
+    // A field with its own accessor pair already checks in its setter.
+    let stored_plain = if v.late {
+        let VariableRef::Field {
+            unit,
+            member,
+            index,
+        } = v.node
+        else {
+            return None;
+        };
+        let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
+            return None;
+        };
+        let no_init = list
+            .variables
+            .get(index)
+            .is_some_and(|d| d.initializer.is_none());
+        // The `dart.lateFields` helper (not for a `mixin`, whose `late`
+        // fields have their own accessors), or a plain property.
+        (no_init && ctx.sdk.is_some() && !is_mixin) || plain_late(ctx, c, vid).is_some()
+    } else {
+        !private_field_is_virtual(ctx, c, name)
+    };
+    // A key no member of the program can have (`_w#checkedSet` became
+    // `_w$checkedSet`, a valid Dart name, and `0_w` the public `$0_w$1c`):
+    // with the own SDK the private name is a property name, and `_w=`
+    // (`"_w=$1c"`) has a character no Dart identifier has; otherwise it is
+    // a variable holding a symbol, and no private name's variable
+    // (`$P_lib__w`) has a digit after the library prefix (`$P_lib_0_w`).
+    let key_name = if ctx.sdk.is_some() {
+        format!("{name}=")
+    } else {
+        format!("0{name}")
+    };
+    (stored_plain && !ctx.implemented_outside_prototype(c))
+        .then(|| m.private_sym(ctx, class.library, &key_name))
+}
+
 /// Whether the private field `name` of `c` is an accessor pair over its own
 /// storage: it overrides an inherited member, or a subtype overrides it.
 pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> bool {
     overrides_supertype_member(ctx, c, name)
         || overridden_in_library(ctx, c, name)
+        || checked_field_of_implemented_class(ctx, c, name)
         || ctx
             .sym(name)
             .is_some_and(|name| crate::own_sdk::private_nsm_field_conflict(ctx, c, name))
+}
+
+/// Whether `name` is a writable covariant field of `c` whose setter checks
+/// the value ([`covariant_checked_field`]) while some class implements `c`
+/// outside its prototype chain ([`Ctx::implemented_outside_prototype`]). Its
+/// instances lack the checked setter method ([`checked_setter_key`]), so the
+/// field keeps an accessor pair whose setter checks, and the writes use it.
+fn checked_field_of_implemented_class(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    let class = ctx.program.class(c);
+    matches!(class.kind, ClassKind::Class | ClassKind::Mixin)
+        && class.fields.iter().any(|&v| {
+            let var = ctx.program.variable(v);
+            !var.static_
+                && !var.final_
+                && ctx.name(var.name) == name
+                && covariant_checked_field(ctx, c, v)
+        })
+        && ctx.implemented_outside_prototype(c)
 }
 
 /// Whether another class of `c`'s library that has `c` as a supertype

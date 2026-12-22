@@ -32,6 +32,11 @@ pub struct Local {
     /// A final local initialized by a non-`const` list literal: always a
     /// growable JavaScript array (`crate::proven_array`).
     pub array: bool,
+    /// A final local without a declared type, initialized by a generative
+    /// constructor call: its runtime type is exactly its static type, type
+    /// arguments included (a covariant field written through it needs no
+    /// check, `crate::module::checked_setter_key`).
+    pub exact: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,6 +379,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_check: false,
                 late_final: false,
                 array: false,
+                exact: false,
             },
         );
         js
@@ -429,16 +435,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_check: false,
                 late_final: false,
                 array: false,
+                exact: false,
             },
         );
     }
     /// The local `loc` again, under the promoted type `ty`: still a proven
     /// array (`crate::proven_array`) if it was one.
     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
-        let array = loc.array;
+        let (array, exact) = (loc.array, loc.exact);
         self.declare_js(sym, loc.js, ty);
         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
             l.array = array;
+            l.exact = exact;
         }
     }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
@@ -2286,6 +2294,14 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                                 self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                         {
                             l.array = true;
+                        }
+                        if list.final_
+                            && declared.is_none()
+                            && self.generative_construction(e)
+                            && let Some(l) =
+                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                        {
+                            l.exact = true;
                         }
                     }
                 }

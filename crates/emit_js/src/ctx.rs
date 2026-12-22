@@ -129,6 +129,9 @@ pub struct Facts {
     /// Classes that are a supertype of some class outside its `extends`
     /// chain ([`Ctx::nominal_class`]).
     implemented: std::sync::OnceLock<HashSet<ClassId>>,
+    /// Classes that are a supertype of some instantiable class outside its
+    /// prototype chain ([`Ctx::implemented_outside_prototype`]).
+    outside_prototype: std::sync::OnceLock<HashSet<ClassId>>,
     /// The classes in the prototype chain of a native peer (the peer, its
     /// superclasses and their mixins), computed on first use.
     native_chain: std::sync::OnceLock<HashSet<ClassId>>,
@@ -2451,6 +2454,59 @@ impl<'a> Ctx<'a> {
                             break;
                         }
                         k = self.superclass_of(x);
+                    }
+                    let mut seen = HashSet::default();
+                    let mut queue = vec![d];
+                    while let Some(x) = queue.pop() {
+                        for t in &self.class_supers[x.0 as usize] {
+                            if let Some(sc) = t.class() {
+                                if !chain.contains(&sc) {
+                                    out.insert(sc);
+                                }
+                                if seen.insert(sc) {
+                                    queue.push(sc);
+                                }
+                            }
+                        }
+                    }
+                }
+                out
+            })
+            .contains(&c)
+    }
+
+    /// Whether some class that can have instances (not abstract, not a
+    /// mixin declaration, not an extension type) has `c` as a supertype
+    /// without `c` in its prototype chain (its superclasses and the mixins
+    /// applied to them): it implements `c`, directly or through a mixin's
+    /// `implements`, and its instances do not have the methods `c`'s
+    /// prototype carries.
+    pub fn implemented_outside_prototype(&self, c: ClassId) -> bool {
+        self.outside_prototype
+            .get_or_init(|| {
+                let mut out = HashSet::default();
+                for i in 0..self.program.classes.len() as u32 {
+                    let d = ClassId(i);
+                    let class = self.program.class(d);
+                    if class.modifiers.abstract_
+                        || matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
+                    {
+                        continue;
+                    }
+                    let mut chain = HashSet::default();
+                    let mut stack = vec![d];
+                    while let Some(x) = stack.pop() {
+                        if !chain.insert(x) {
+                            continue;
+                        }
+                        let kx = self.program.class(x);
+                        stack.extend(self.superclass_of(x));
+                        stack.extend(kx.mixin_classes.iter().copied());
+                        if kx.kind == ClassKind::Enum
+                            && let Some(e) = self.underscore_enum
+                        {
+                            stack.push(e);
+                        }
                     }
                     let mut seen = HashSet::default();
                     let mut queue = vec![d];

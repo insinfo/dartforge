@@ -4325,6 +4325,75 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         crate::own_sdk::non_virtual_field(self.ctx, m.class, var.name)
     }
 
+    /// `recv[key](v)` instead of `recv.name = v` when the written member is a
+    /// covariant private field stored without a setter of its own and the
+    /// receiver is not `this`: the class's checked setter
+    /// ([`crate::module::checked_setter_key`]) checks the value, as
+    /// `dart2js -O2` does.
+    pub fn checked_field_write(
+        &self,
+        recv_expr: Option<ExprId>,
+        recv: &Js,
+        recv_ty: &Ty,
+        name: &str,
+        v: &Js,
+    ) -> Option<Js> {
+        if matches!(recv.code.as_str(), "this" | "super" | "t$this") || recv_ty.is_dynamic() {
+            return None;
+        }
+        // A receiver whose runtime type is its static type: the value's
+        // static type already fits the field.
+        if let Some(r) = recv_expr
+            && let ExprKind::Identifier(id) = &self.expr(r).kind
+            && self.lookup_local(id.sym).is_some_and(|l| l.exact)
+        {
+            return None;
+        }
+        let m = self.ctx.lookup_member(recv_ty, name, true)?;
+        // The field itself, or its implicit setter.
+        let vid = match m.kind {
+            MemberKind::Field(vid) => vid,
+            MemberKind::Setter(f) => self.ctx.program.function(f).variable?,
+            _ => return None,
+        };
+        let key = crate::module::checked_setter_key(self.ctx, self.m, m.class, vid)?;
+        Some(Js::prim(format!(
+            "{}[{key}]({})",
+            recv.at(P_PRIMARY),
+            v.code
+        )))
+    }
+
+    /// `e` creates an object with a generative constructor (`C<T>(..)`,
+    /// `new C<T>(..)`, not `const`, not a factory): its runtime type is its
+    /// static type.
+    pub fn generative_construction(&self, e: ExprId) -> bool {
+        let target = match &self.expr(e).kind {
+            ExprKind::Call { target, .. } => *target,
+            ExprKind::InstanceCreation { keyword, .. }
+                if !matches!(keyword, Some(ast::CreationKeyword::Const)) =>
+            {
+                e
+            }
+            _ => return false,
+        };
+        let Some(Resolved::Constructor(fid)) = self
+            .common_resolution(e)
+            .or_else(|| self.common_resolution(target))
+        else {
+            return false;
+        };
+        let f = self.ctx.program.function(*fid);
+        // An extension type's constructor gives its representation object,
+        // whose runtime type is not the extension type's.
+        !f.factory
+            && !f.external
+            && f.class.is_some_and(|c| {
+                self.ctx.program.class(c).kind
+                    != dartforge_elements::model::ClassKind::ExtensionType
+            })
+    }
+
     /// The DDC's covariance check of a member read through a receiver other
     /// than `this` (a field, a getter, a method's result or tear-off) whose
     /// declared type uses a type parameter of its class in a contravariant
@@ -6284,6 +6353,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 vty.clone(),
                             );
                         }
+                        // `$this` is the extension's receiver, not the
+                        // class's `this`: a covariant field's write is checked.
+                        if let Some(js) =
+                            self.checked_field_write(None, &Js::prim("$this"), &t, &name, v)
+                        {
+                            return (js, Ty::Dynamic);
+                        }
                         let access = self.member_access(&t, &name, true);
                         (
                             Js::new(format!("$this{access} = {}", v.at(P_ASSIGN)), P_ASSIGN),
@@ -6495,6 +6571,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ))
                     }
                 } else if let Some(js) = self.inline_setter(&recv_js, &recv_ty, &n, v) {
+                    js
+                } else if let Some(js) =
+                    self.checked_field_write(Some(*recv), &recv_js, &recv_ty, &n, v)
+                {
                     js
                 } else {
                     let access = self.member_access(&recv_ty, &n, true);
@@ -7139,6 +7219,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // the emitter's own lookup, on the same receiver type.
                     let (r, rt) = self.emit_member_get(&Js::prim(recv_js.clone()), &rty, &n, None);
                     let recv_ty2 = rty.clone();
+                    let recv_e2 = *recv;
                     let n2 = n.clone();
                     (
                         r,
@@ -7186,6 +7267,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             } else if let Some(js) =
                                 s.inline_setter(&Js::prim(recv_js.clone()), &recv_ty2, &n2, v)
                             {
+                                js
+                            } else if let Some(js) = s.checked_field_write(
+                                Some(recv_e2),
+                                &Js::prim(recv_js.clone()),
+                                &recv_ty2,
+                                &n2,
+                                v,
+                            ) {
                                 js
                             } else {
                                 let access = s.member_access(&recv_ty2, &n2, true);

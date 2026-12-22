@@ -3646,3 +3646,191 @@ em desenvolvimento, `-O1`, `-O2` e `-O4`. O caso bate com o DDC.
 **Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
 showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
 inclusive as partes diferidas. Tamanho e execução não mudam.
+
+### 16.22 Campo privado covariante: escrita checada por um *setter* à parte em `-O1`/`-O2`
+
+Defeito de correção, achado pela auditoria de 16.19 e conferido contra o
+`dart2js` 3.6.2.
+
+**Sintoma.** Em `G<Object> g = G<int>(1); g._w = 's'`, a VM, o DDC e o
+`dart2js -O2` lançam `TypeError`. O dartforge aceitava a escrita em
+desenvolvimento, `-O1` e `-O2`. Isso valia para um campo privado comum, para
+um `late` privado sem inicializador e para um campo privado escrito
+`covariant`. Um campo público covariante já checava no *setter*. O privado
+virava propriedade simples (`private_field_is_virtual`) ou usava o *helper*
+`dart.lateFields`, e nenhum dos dois checa o valor. Em `-O3`/`-O4`, o
+`dart2js` também aceita, porque omite as checagens de parâmetro.
+
+**Desenho.** A primeira versão tornava o campo virtual (par de acessores com
+a checagem no *setter*). A auditoria achou duas coisas nela: um enum genérico
+com campo privado lendo `undefined`, e o micro de pilha em `-O2` indo de 95 ms
+(HEAD) para 275 ms (o `dart2js` dá 150 ms). Ela foi descartada. A versão
+atual segue o `dart2js`: o campo continua propriedade simples, e só as
+escritas que precisam de checagem chamam um método à parte.
+- `module.rs`, `checked_setter_key`: um campo privado, não `final`, de classe
+  ou *mixin* do programa, covariante (`own_sdk::covariant_field`), com as
+  checagens de parâmetro ligadas (`Checks::of_variable(..).parameters`:
+  desenvolvimento, `-O1` e `-O2`, sem `dart2js:parameter:trust`), de tipo
+  diferente de `dynamic`, guardado sem *setter* próprio (propriedade simples,
+  *helper* `dart.lateFields` ou `late` em forma simples). Ele ganha o método
+  `[chave](v) { T[_as](v); return this[armazenamento] = v; }`, emitido só se
+  o *setter* do campo está vivo. A chave não pode coincidir com nenhum membro
+  do programa:
+  - com o SDK próprio, o nome privado é um nome de propriedade, e a chave é
+    `"_x=$1c"`: `=` não existe em identificador Dart;
+  - sem ele, o nome privado é uma variável que guarda um símbolo, e a chave é
+    `$P_lib_0_x`: nenhuma variável de nome privado (`$P_lib__x`) tem dígito
+    depois do prefixo da biblioteca.
+
+  Duas tentativas colidiam. `_x#checkedSet` virava `_x$checkedSet`, um nome
+  Dart válido. `0_x` virava `$0_x$1c` em produção, que também é um nome Dart
+  público válido. A chave com `=` não passa pelo renomeador de propriedades,
+  que só renomeia identificadores. Isso custa alguns bytes em `-O2` (abaixo).
+- `expr.rs`, `checked_field_write`: uma escrita `recv._x = v` cujo membro é
+  esse campo (ou o seu *setter* implícito) vira `recv[chave](v)`, tanto na
+  atribuição simples quanto nas compostas. O receptor implícito de uma
+  extensão ou de um tipo de extensão (`$this`) também passa por ela.
+- Classe implementada fora da cadeia de protótipos
+  (`Ctx::implemented_outside_prototype`): uma classe que pode ter instâncias
+  (não abstrata, não declaração de *mixin*, não tipo de extensão) tem a
+  classe como supertipo sem tê-la na cadeia de superclasses e *mixins*
+  aplicados. As instâncias dela não têm o método. Nesse caso o campo fica
+  virtual (`checked_field_of_implemented_class`, dentro de
+  `private_field_is_virtual`, e fora do *helper* `dart.lateFields`), e o
+  *setter* do par de acessores checa. Isso torna `private_field_is_virtual`
+  mais conservador, nunca menos; B2, `late_once` e `accessor_inline` só
+  perdem casos.
+- Um campo que já tem par de acessores próprio continua checando no próprio
+  *setter* (`covariant_checked_field`).
+
+**Por que é correta.** O argumento exige cinco condições.
+1. **Toda escrita que pode levar um valor de tipo errado passa pela
+   checagem.** Um valor só tem tipo errado quando o argumento de tipo do
+   receptor em tempo de execução é mais estreito que o do tipo estático. As
+   escritas que não passam pelo método são de três tipos:
+   - **Por `this` (ou `super`) dentro da classe:** o tipo estático de `this` é a própria
+     classe com os seus parâmetros de tipo, e o valor já foi checado contra
+     `T` pelo tipo estático da escrita (um `o as T` ou um parâmetro `T`).
+     Por isso a VM também não falha. O `dart2js` faz o mesmo.
+   - **Por `dynamic`:** vai pelo `dput`, que checa pela assinatura.
+   - **Por um local exato:** um `final` sem tipo declarado, inicializado por
+     construtor generativo (`final x = G<int>(1)`), tem tipo em tempo de
+     execução igual ao estático, então o valor estático já cabe.
+     - **Não são exatos:** um construtor fábrica, uma fábrica
+       redirecionada, `const`, uma condicional (`cond ? B() : A()`) e o
+       construtor de um tipo de extensão, cujo objeto é a representação
+       (`generative_construction` exige construtor generativo, não fábrica,
+       de classe que não é tipo de extensão).
+     - A conversão implícita de um valor `dynamic` continua sendo emitida
+       no valor, antes da escrita.
+2. **A ordem e o valor da expressão não mudam.** O receptor e o valor são
+   avaliados antes da chamada, nessa ordem, e o método checa antes de
+   escrever. Ele devolve o valor atribuído, que é o valor da expressão de
+   atribuição. As compostas (`+=`, `++`, `??=`) usam o mesmo caminho do
+   *setter* que já usavam, com o receptor guardado num temporário.
+3. **Nenhuma análise muda.** A leitura e a escrita por `this` continuam na
+   propriedade, e o campo continua não virtual. `accessor_inline`,
+   `super_field_storage`, `late_once` (16.13) e `trusted_plain_late` (16.19)
+   respondem o mesmo. `field_writes` conta pelo nome, e a escrita checada
+   continua sendo uma escrita do nome no código.
+4. **Toda instância que recebe a chamada tem o método.** O método está no
+   protótipo da classe, e o de um *mixin* é copiado para cada aplicação.
+   Toda instância cujo tipo tem a classe como supertipo herda o método,
+   exceto as de classe que a implementa fora da cadeia. Para essas, a
+   classe não usa o método: o campo fica virtual (acima).
+5. **Do `-O3` em diante nada muda.** Sem checagem de parâmetro,
+   `checked_setter_key` não dá chave, e o JS em `-O4` dos apps fica idêntico
+   byte a byte, inclusive as partes diferidas.
+
+**Casos excluídos.**
+- `super._x = v`: o tipo estático é a superclasse com os argumentos de tipo
+  de `this`, como no caso de `this`.
+- Campo de classe do SDK: as escritas internas do SDK não passam pelo
+  emissor desta forma.
+- A atribuição por padrão `(g._x, y) = …` não existe: um padrão de
+  atribuição só aceita variáveis locais, e o CFE rejeita o programa.
+
+**Caso.** `corpus/js/371_campo_privado_covariante.dart` (`ddc-wrong`: o DDC
+3.6.2 não checa o `_n` escrito `covariant` em `A` e estreitado para `int` em
+`B`, em quatro linhas). Ele cobre:
+- campo genérico, `late` e `late` com inicializador escritos por um supertipo,
+  com valor errado e certo;
+- escrita por `this` com cast; subclasse que fixa o argumento de tipo;
+  campo privado `covariant` estreitado; campo contravariante (tipo de
+  função), que não checa e não deve checar; escrita dinâmica;
+- atribuição composta, `++` prefixo e sufixo, `??=` com campo nulo e não
+  nulo, `?.` com receptor nulo e não nulo, cascata;
+- *mixin* com campo covariante (comum e `late`) aplicado com `int`;
+- classe desta biblioteca que implementa a classe e tem `noSuchMethod` (a
+  escrita chega ao encaminhador), a classe implementada escrita com valor
+  errado e certo, e uma classe de outra biblioteca que a implementa
+  (`NoSuchMethodError`, como no HEAD);
+- método do programa chamado `_c$checkedSet` (o nome da primeira chave);
+- escrita pelo receptor implícito de uma extensão, de uma extensão genérica e
+  de um tipo de extensão, e local de construtor de tipo de extensão;
+- local exato com valor `dynamic` (a conversão implícita lança);
+- ordem receptor, valor, checagem, escrita, e o valor da expressão; numa
+  composta, o receptor é avaliado uma vez;
+- local de fábrica, de fábrica redirecionada e de condicional (não exatos) e
+  de construtor generativo (exato);
+- o encaminhador de `noSuchMethod` (abaixo).
+
+O caso bate com a VM em desenvolvimento, `-O1` e `-O2`. Em `-O3`/`-O4`, fica
+na lista de `crates/differential/production_levels.tsv`, e a saída em `-O4`
+é a do `dart2js -O4`. No HEAD (dc52d2f2) em `-O2`, 19 das 47 linhas falham.
+O caso virou diretório (`main.dart` e `l371_lib.dart`) por causa da classe de
+outra biblioteca.
+
+**Retorno de `noSuchMethod` num membro implementado (não é defeito).** Em
+`class N implements C` com `noSuchMethod` devolvendo `'nsm'` para o `int _x`,
+o `int get y` e o `int m()` de `C`, a VM, o `dart2js -O2` e o dartforge `-O2`
+lançam `TypeError` nos três. Em `-O4`, o `dart2js` e o dartforge devolvem
+`'nsm'`: o cast do encaminhador é uma checagem implícita, que o `-O3` omite.
+
+**Auditoria.** A auditoria independente achou três regressões e duas
+lacunas na primeira versão deste desenho. Todas foram corrigidas acima e
+entraram no caso:
+- uma classe que implementa a classe com `noSuchMethod` não tinha o método
+  (`is not a function` em desenvolvimento e com `--sdk-ddc`);
+- num implementador de outra biblioteca, o erro mudava de tipo;
+- a chave `_x$checkedSet` colidia com um método do programa (e, na segunda
+  rodada, a chave `$0_x$1c` com um método público);
+- a escrita pelo receptor implícito de extensão e de tipo de extensão não
+  checava;
+- o construtor de tipo de extensão contava como local exato.
+
+Fora do escopo:
+- Um *setter* explícito que sobrescreve um *setter* covariante não herda a
+  checagem (privado e público, `extends` e `implements`, classe e enum). O
+  `dart2js -O2` checa, e o HEAD erra igual. Vai para a lista de defeitos
+  antigos.
+- O DDC (e o `dart2js`) checam a escrita de fora num `late final` genérico,
+  e a VM 3.6.2 não. O `-O1`/`-O2` seguem a VM.
+- Valor errado num implementador de outra biblioteca: a VM lança
+  `TypeError`, e nós lançamos `NoSuchMethodError`, como o HEAD.
+
+**Custo e dívida aberta.** Em `-O4` (o build de produção do ngx_next), o JS
+dos apps não muda. Em `-O2`, o JS muda:
+- diag: gzip 108.354 → 108.524;
+- suíte: 109.533 → 109.705;
+- showcase: 135.476 → 135.941;
+- synth100: 165.070 → 165.341;
+- synth1000: 645.958 → 646.244.
+
+No diag, as escritas checadas são duas (`_factory` e `_hostBindings` de
+`ComponentRef._create`), feitas uma vez por componente raiz. Nenhuma está num
+caminho quente.
+
+Dois micros, em `-O2`, mediana de 7 execuções, no formato patch / HEAD /
+`dart2js -O2`:
+- pilha genérica com escrita por receptor que não é `this`: 125 / 93 / 143 ms;
+- caixas `Box<int>` escritas por um local e por uma função genérica:
+  243 / 45 / 29 ms.
+
+O segundo fica 5 vezes mais lento que o HEAD e 8 vezes mais lento que o
+`dart2js`. O `dart2js` elimina a checagem porque a sua inferência vê que
+`Box` só é instanciada com `int`. Isso fica registrado como dívida aberta:
+ela só fecha quando o segundo micro chegar ao `dart2js -O2`. A eliminação por
+instanciação única é o primeiro item da inferência portada
+(`docs/JS-IR-E-INFERENCIA.md`). O atalho de identidade (pular a checagem
+quando o valor vem do mesmo campo) não entra.
