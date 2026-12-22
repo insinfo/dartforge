@@ -12,7 +12,11 @@
 //! setter (explicit, of an interface, of an extension, reached through
 //! `dynamic` or `noSuchMethod`) is written through its name too, and what its
 //! body stores is written through the stored field's name, so following
-//! setters is not needed: the name of the field is in the body.
+//! setters is not needed: the name of the field is in the body. The one
+//! exception is a setter whose whole body stores its parameter
+//! (`set _s(T v) => _d.x = v;`, `forwarding_write`): that write is fresh when
+//! every write of the setter's name is, the setter is the only declaration
+//! the name can write and its parameter has the field's type (§16.16).
 //!
 //! A private name is the same member only within its library, so it is keyed
 //! by the library. A pattern assignment (`(a, b) = e`) only assigns locals.
@@ -23,7 +27,9 @@
 //! growable `JSArray` or `null` ([`crate::proven_array`]).
 
 use crate::ctx::Ctx;
-use dartforge_elements::model::{LibraryId, UnitId, VariableId, VariableRef};
+use dartforge_elements::model::{
+    FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId, VariableId, VariableRef,
+};
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, ForInTarget, StmtKind,
 };
@@ -43,6 +49,71 @@ pub struct Writes {
     /// any operator, an increment, a `for`-in variable, a field parameter and
     /// an initializer-list entry (`crate::late_once`).
     sites: HashMap<Key, u32>,
+    /// The forwarding setters that write each name (`set s(T v) => o.x =
+    /// v;`): the write stores whatever the setter receives, so it is fresh
+    /// when every write of the setter's name is ([`fresh_list_field`]).
+    forwards: HashMap<Key, Vec<(Key, FunctionElementId)>>,
+    /// The declarations that can be written through each name of a
+    /// forwarding setter: setters (of classes, extensions or top-level) and
+    /// variables (fields and top-level ones, with their implicit setters).
+    setter_declarations: HashMap<Key, u32>,
+}
+
+/// The write `o.x = v` that is the whole body of the instance setter `f`
+/// (`set s(T v) => o.x = v;` or `{ o.x = v; }`), with `v` its parameter.
+fn forwarding_write(ctx: &Ctx, f: FunctionElementId) -> Option<(UnitId, ExprId)> {
+    let fe = ctx.program.function(f);
+    if fe.kind != FunctionKind::Setter
+        || fe.static_
+        || fe.abstract_
+        || fe.external
+        || fe.class.is_none()
+    {
+        return None;
+    }
+    let FunctionRef::Function { unit, function } = fe.node else {
+        return None;
+    };
+    let ast = &ctx.program.unit(unit).ast;
+    let func = ast.function(function);
+    let mut e = match func.body {
+        ast::FunctionBody::Expression(e) => e,
+        ast::FunctionBody::Block(b) => match &ast.stmt(b).kind {
+            StmtKind::Block(stmts) if stmts.len() == 1 => match &ast.stmt(stmts[0]).kind {
+                StmtKind::Expression(e) => *e,
+                _ => return None,
+            },
+            _ => return None,
+        },
+        _ => return None,
+    };
+    while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
+        e = *i;
+    }
+    let ExprKind::Assign {
+        op: AssignOp::Assign,
+        value,
+        ..
+    } = &ast.expr(e).kind
+    else {
+        return None;
+    };
+    // The value is the parameter, as written: an expression body declares no
+    // local, so a local of that name is the parameter (as in
+    // `accessor_inline`'s setters).
+    let parameter = func
+        .parameters
+        .as_deref()
+        .and_then(|p| p.first())
+        .and_then(|p| p.name)
+        .map(|n| n.sym)?;
+    let resolved = ctx.bodies.units.get(unit.0 as usize)?;
+    (matches!(ast.expr(*value).kind, ExprKind::Identifier(n) if n.sym == parameter)
+        && matches!(
+            resolved.get_resolved(*value),
+            Some(Resolved::Parameter { .. } | Resolved::Local(_))
+        ))
+    .then_some((unit, e))
 }
 
 /// A fresh list literal without type arguments, or `null`.
@@ -68,6 +139,31 @@ impl Writes {
     pub(crate) fn compute(ctx: &Ctx) -> Writes {
         let p = ctx.program;
         let mut w = Writes::default();
+        let forwarders: HashMap<(UnitId, ExprId), FunctionElementId> = (0..p.functions.len()
+            as u32)
+            .map(FunctionElementId)
+            .filter_map(|f| forwarding_write(ctx, f).map(|at| (at, f)))
+            .collect();
+        let key_of = |name: SymbolId, library: LibraryId| {
+            let private = ctx.interner.resolve(name).starts_with('_');
+            (private.then_some(library), name)
+        };
+        let names: HashSet<Key> = forwarders
+            .values()
+            .map(|&f| key_of(p.function(f).name, p.function(f).library))
+            .collect();
+        for f in p.functions.iter() {
+            let k = key_of(f.name, f.library);
+            if f.kind == FunctionKind::Setter && names.contains(&k) {
+                *w.setter_declarations.entry(k).or_default() += 1;
+            }
+        }
+        for v in p.variables.iter() {
+            let k = key_of(v.name, v.library);
+            if names.contains(&k) {
+                *w.setter_declarations.entry(k).or_default() += 1;
+            }
+        }
         for (ui, u) in p.units.iter().enumerate() {
             let unit = UnitId(ui as u32);
             let library = p.unit(unit).library;
@@ -114,7 +210,7 @@ impl Writes {
                     _ => {}
                 }
             }
-            for x in ast.exprs.iter() {
+            for (xi, x) in ast.exprs.iter().enumerate() {
                 match &x.kind {
                     ExprKind::Assign { op, target, value } => {
                         let fresh =
@@ -122,7 +218,12 @@ impl Writes {
                                 && fresh_or_null(ast, *value);
                         if let Some(k) = name(*target) {
                             *w.sites.entry(k).or_default() += 1;
-                            if !fresh {
+                            let forward = forwarders.get(&(unit, ExprId(xi as u32)));
+                            if let Some(&f) = forward {
+                                let fe = p.function(f);
+                                let setter = key_of(fe.name, fe.library);
+                                w.forwards.entry(k).or_default().push((setter, f));
+                            } else if !fresh {
                                 w.spoiled.insert(k);
                             }
                         }
@@ -224,5 +325,25 @@ pub(crate) fn fresh_list_field(ctx: &Ctx, v: VariableId) -> bool {
     }
     let private = ctx.interner.resolve(var.name).starts_with('_');
     let key = (private.then_some(var.library), var.name);
-    !ctx.field_writes().spoiled.contains(&key)
+    let w = ctx.field_writes();
+    if w.spoiled.contains(&key) {
+        return false;
+    }
+    // A forwarding setter stores what it receives: fresh when every write of
+    // its own name is fresh (none forwarded again), it is the only
+    // declaration that name can write (so every write's context is its
+    // parameter) and its parameter has the field's type, so the literal's
+    // reified type, taken from that context, is the field's.
+    let ty = ctx.var_ty(v);
+    w.forwards.get(&key).is_none_or(|fs| {
+        fs.iter().all(|(setter, f)| {
+            !w.spoiled.contains(setter)
+                && !w.forwards.contains_key(setter)
+                && w.setter_declarations.get(setter) == Some(&1)
+                && ctx.outline.functions[f.0 as usize]
+                    .parameters
+                    .first()
+                    .is_some_and(|prm| ctx.ty_of(prm.ty) == ty)
+        })
+    })
 }

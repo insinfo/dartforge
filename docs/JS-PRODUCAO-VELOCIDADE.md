@@ -2883,3 +2883,212 @@ dentro do ruído. Uma rodada só com a árvore (três pares intercalados) deu
 DDC×VM 337/360 mais 23 declarados, e2e 34/34 nos dois modos, testes 1.070
 e ignorados 106 sem falha, oráculos 2/2, oráculo sem cache do `360` 1/1,
 clippy sem mensagens novas.
+
+### 16.15 Tentativas revertidas: receitas `D(...)` por local e teste de interface pela marca
+
+Duas tentativas para criar a árvore, as duas revertidas. O código não ficou;
+o patch do teste pela marca fica fora da árvore, só para referência.
+
+**Lição de método.** O perfil legível (`MANGLE=0 PROPS=0`) mostrava 22 ms
+em `D` (`t$R`, a avaliação da receita com `Map.get`). Na produção de verdade
+as receitas fechadas já são constantes de módulo (`shapes.rs`,
+`DARTFORGE_JSPROD_FIXED_RECIPES`), então esse custo não existe nela. O
+perfil para decidir tem de ser o da saída de produção; o legível serve só
+para dar nome às funções.
+
+**1. Receitas em variável por local.** Experimento feito à mão sobre o diag
+de produção: cada `T(\`R\`)` restante virou `(S$n || (S$n = T(\`R\`)))`.
+O resultado foi +14 kB sem gzip e nenhuma diferença em nenhuma operação:
+árvore 3.300–3.380 contra 3.310–3.400 µs, e o resto também dentro do ruído.
+Não entrou no código.
+
+**2. `x is I` lendo a marca no local.** O perfil de produção mostrou o custo
+real dentro de `looseIdentical` (o `bindingUpdated` do ngx): a cada vínculo
+de objeto, três testes `is Function || is Stream || is Record`. Todos passam
+pela mesma função do rti, `_isTestViaProperty`, cujo acesso `x[tag]` fica
+megamórfico. O dart2js, nesse ponto, reduziu tudo a `a === b` pela inferência
+global.
+
+- *Limite superior.* Retirando os três testes à mão, sem garantia de
+  correção, só para medir: árvore criar 3.330–3.370 → 3.180–3.280 µs e
+  árvore atualizar 420–432 → 362–385 µs.
+- *A forma genérica.* Para uma interface cujo rti instala
+  `_isTestViaProperty`, emitir
+  `x instanceof Object ? !!x[dart.tagOf(I)] : I[_is](x)`.
+  - É o mesmo teste: `_installSpecializedIsTest` escolhe essa função para
+    todo rti de interface (tipo 9) que não seja `Object`, nem os simples
+    (`int`, `double`, `num`, `String`, `bool`), nem `List`, e que tenha todos
+    os argumentos definitivamente de topo.
+  - A marca vem de `getSpecializedTestTag` do nome, guardada no mesmo campo.
+  - Só para um nome simples, e não para tipos de interop, `@JS` nem nativos.
+  - Não depende de inferência, então tear-off, closure, `Stream` e record
+    seguem pelo `==` como antes.
+  - O caso `corpus/js/361_is_interface_por_marca.dart` cobre os dois
+    caminhos:
+    - objetos Dart: classe, mixin, `implements`, enum, record, closure,
+      tear-off de método e estático, `Stream` com `==` próprio, `Future`,
+      coleções;
+    - valores que não são objetos Dart: string, número, bool, lista, null;
+    - a comparação de `looseIdentical` com tear-off igual e não idêntico,
+      closure, streams e records.
+
+    A VM, o desenvolvimento, a produção e o DDC dão o mesmo. O caso ficou no
+    corpus como guarda para uma próxima tentativa.
+- *Medição* (diag completo numa página, µs, 3 a 9 amostras por variante):
+
+  | forma | árvore criar | árvore atualizar | tabela criar | tabela detectar | tabela atualizar | linhas detectar | linhas selecionar | linhas trocar |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|
+  | antes | 3.300–3.370 | 420–437 | 6.575–6.775 | 382–398 | 1.070–1.115 | 49–50 | 51–62 | 52–54 |
+  | marca por `dart.tagOf` | 3.240–3.300 | 380–405 | 6.425–6.675 | 388–400 | 1.080–1.110 | 51–55 | 55–66 | 55–58 |
+  | marca em variável içada | 3.210–3.320 | 390–410 | 6.425–6.775 | 406–418 | 1.140–1.190 | 48–50 | 51–64 | 52–53 |
+
+  - Com só as operações de linha na página, a primeira forma empata com
+    "antes". A piora aparece quando a árvore e a tabela rodam antes, na
+    mesma página.
+  - Uma variante com a forma nova em todo o programa, menos em
+    `looseIdentical`, empatou com "antes" em tudo. Então o ganho e a piora
+    vêm os dois desse único ponto e dependem de como o V8 otimiza e embute
+    a função nos `updateView`.
+- *Tamanho* (gzip, forma por `dart.tagOf`): showcase +647 bytes (0,49%),
+  synth100 +602 (0,40%), synth1000 +475 (0,06%).
+
+Nenhuma das duas formas ganha sem piorar outra operação além do ruído, e
+por isso foi revertida. O caminho que sobra é o do dart2js: provar, por
+inferência, os tipos que chegam a `looseIdentical`. É uma análise global,
+fora do escopo desta etapa.
+
+### 16.16 Listas provadas através de setter e getter de encaminhamento
+
+Fica **ligada por padrão**, como parte de `DARTFORGE_JSPROD_PROVEN_ARRAYS`
+(16.5 e 16.11). Código em `emit_js/src/field_writes.rs`
+(`forwarding_write`) e `emit_js/src/proven_array.rs`
+(`forwarding_getter_array`, e o `x!` em `proven_array_element`).
+
+**Perfil antes.** No perfil de produção da criação da árvore, o índice e o
+`length` de `JSArray` chamados por símbolo `dartx` (`t[b](n)` e `t[C]`)
+somavam cerca de 18 ms nos laços de `_destroyChildViews`,
+`detectChangesInEmbeddedViews` e `detectChangesInChildComponents`. As listas
+são `_ViewData.containers` e `components`, lidas por
+`final containers = _containers;` (um getter `=> _d.containers`) e escritas
+por `(_containers ??= []).add(c)` (um setter `=> _d.containers = value`). O
+dart2js lê e indexa direto, pela inferência. Aqui, o setter tornava o campo
+"estragado": a escrita no corpo dele grava o parâmetro, não um literal. Pelo
+mesmo motivo, o getter não era seguido. Limite superior, com a troca feita à
+mão só nesses três laços: tabela detectar −5%, árvore atualizar −2,5%,
+árvore criar −1%.
+
+**O que se prova.** São três extensões, cada uma com as condições que a
+prova exige.
+
+1. *Setter de encaminhamento* (`field_writes.rs`). A escrita
+   `o.x = v` que é o corpo inteiro de um setter de instância (`=> o.x = v`
+   ou `{ o.x = v; }`, com `v` o parâmetro, pelo nome e pela resolução, como
+   em `accessor_inline`) não estraga `x` por si. Ela conta como "fresca"
+   para `fresh_list_field(x)` quando valem todas estas condições:
+   - todas as escritas do nome do setter no programa (`s = e`, `o.s = e`,
+     `s ??= e`, cascatas, `super.s = e`, por `dynamic`) são de literal
+     novo sem argumentos de tipo, ou `null`;
+   - o nome do setter não é encaminhado de novo, ou seja, nenhum outro setter
+     de encaminhamento escreve nele (não há cadeia);
+   - o setter é a única declaração que o nome pode escrever (nenhum outro
+     setter, de classe, extensão ou topo, nem variável com esse nome; os
+     privados contam por biblioteca);
+   - o tipo declarado do parâmetro é o tipo do campo.
+
+   *Por que é correta.* O setter só recebe os valores das escritas do seu
+   nome, que são todas contadas na passada por nome. Ele grava exatamente o
+   que recebe. Como só há uma declaração, o contexto de cada literal é o
+   parâmetro dela. Então o tipo reificado do literal é o tipo do parâmetro,
+   que é o do campo, e o campo segue guardando só um `JSArray` crescível com
+   o tipo reificado igual ao estático, ou `null` (o argumento de 16.11).
+2. *Getter de encaminhamento* (`proven_array.rs`). A leitura de um getter
+   explícito `g` (por `this` implícito ou por um receptor) é provada quando
+   valem todas estas condições:
+   - toda instância da classe estática do receptor responde `g` com essa
+     declaração (`single_target`). Para o `this` implícito, a classe é a do
+     método;
+   - o corpo é `=> v`, `=> this.v` ou `=> f.v`, com `f` um campo de `this`
+     lido com o tipo declarado. Também vale o bloco `{ return …; }`;
+   - a leitura de `v` tem um único alvo para a classe que o contém
+     (`single_target`);
+   - `v` é provado pelas regras de 16.5/16.11 (`this_field_array`);
+   - o tipo declarado de `g` é o de `v`.
+
+   *Por que é correta.* A chamada roda esse corpo. Ele devolve o valor do
+   campo, sem efeito, e o campo só guarda arrays (ou `null`) com o tipo
+   reificado igual ao do getter.
+3. *`x!`*: é o valor de `x`, então é provado quando `x` é.
+
+A forma do local final sem tipo declarado iniciado por uma leitura provada já
+existia (16.11). Com isso, `final containers = _containers;` fica provado, e
+`containers.length`, `containers[i]` e o `for`-in viram nativos.
+
+**Casos excluídos.**
+- um setter cujo corpo faz outra coisa além de gravar o parâmetro;
+- um nome de setter com duas declarações (interface e implementação, ou
+  sobrescrita);
+- um parâmetro mais estreito que o campo;
+- um getter sobrescrito, ou com tipo mais largo que o do campo;
+- `(_xs ??= []).add(v)` continua pelo caminho comum (a expressão composta não
+  é provada);
+- as condições de 16.5 e 16.11 sobre o campo continuam valendo (não `late`,
+  não sobrescrito, não de mixin, fora do SDK).
+
+**Casos** (`corpus/js/362_lista_por_setter_e_getter.dart`). A VM, o
+desenvolvimento, a produção e o DDC dão o mesmo (conferido sem cache).
+
+- Provado: campo escrito só por um setter de encaminhamento com literais e
+  `null`, lido por getter de encaminhamento num local, por índice, por
+  `length` e por `x!`. Na saída legível, o laço usa `e.length` e `e[n]`.
+- Adversariais, que mantêm o `add` pelo método e o erro do Dart:
+  - uma escrita de lista fixa pelo setter: `UnsupportedError`;
+  - um getter com tipo mais largo que o campo: `TypeError` ao pôr um
+    `double`;
+  - um getter sobrescrito por uma lista `const`: `UnsupportedError`;
+  - um setter com parâmetro mais estreito que o campo: `TypeError`;
+  - um nome de setter declarado na interface e na implementação.
+
+**Números.** Diagnóstico com todas as operações numa página (µs, 9
+amostras por variante em cada uma das duas rodadas intercaladas, HEAD
+da64e623 → ligada):
+
+| operação | HEAD | ligada |
+|---|---:|---:|
+| tabela detectar | 386–400 | 368–376 |
+| tabela atualizar | 1.075–1.105 | 1.055–1.085 |
+| tabela criar e destruir | 6.700–6.875 | 6.550–6.900 |
+| árvore detectar | 264–274 | 254–267 |
+| árvore atualizar | 423–438 | 413–423 |
+| árvore criar e destruir | 3.290–3.410 | 3.290–3.390 |
+| linhas detectar | 48–50 | 46–49,5 |
+| linhas remover | 188–216 | 183–213 |
+| linhas trocar | 52–54,5 | 50,5–53 |
+| linhas selecionar | 51–65 | 51–63 |
+
+- **Suíte** (ms):
+  - três rodadas de 3 e de 5 execuções: árvore criar 3,3 → 3,2, 3,2 → 3,2
+    e 3,2 → 3,2;
+  - tabela grande criar e criar 10k oscilaram 0,1–0,3 ms para os dois
+    lados entre as rodadas. Para separar o ruído, foram medidas duas cópias
+    de cada variante, 8 execuções cada:
+    - criar 10k: 32,55 e 32,80 (HEAD) contra 32,80 e 32,70 (ligada);
+    - limpar 10k: 4,2 e 4,3 contra 4,3 e 4,4;
+    - tabela grande sozinha (`RT_FILTER=largetable`): 5,6 e 5,6 contra 5,5
+      e 5,6;
+  - o resto é igual.
+- **Carga a frio** ("main.dart.js até o render", 30 cargas):
+  - synth1000: 283,5 → 283,2 ms;
+  - showcase: 31,5 → 31,4 ms;
+  - nas rodadas de 15 cargas, synth100: 64,8 → 65,9 e 65,1 → 65,1 ms.
+- **Tamanho** (gzip):
+  - showcase: 132.488 → 132.543 (+55);
+  - synth100: 152.383 → 152.438 (+55);
+  - synth1000: inicial 489.556 → 489.628 (+72), total 855.404 → 855.476.
+
+**Prova.** `proof.sh`:
+- corpus 362/362 em desenvolvimento e em produção;
+- DDC×VM 339/362, mais 23 declarados;
+- e2e 34/34 nos dois modos;
+- testes: 1.070 passaram; ignorados: 106 passaram; nenhuma falha;
+- oráculos 2/2, e os oráculos sem cache de `361` e `362` 1/1 cada;
+- clippy sem mensagens novas.

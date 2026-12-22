@@ -38,7 +38,9 @@ use crate::body::FnEmitter;
 use crate::ctx::{Ctx, MemberKind};
 use crate::expr::IdentTarget;
 use crate::ty::Ty;
-use dartforge_elements::model::{VariableId, VariableRef};
+use dartforge_elements::model::{
+    FunctionElementId, FunctionKind, FunctionRef, VariableId, VariableRef,
+};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
 
@@ -136,6 +138,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     pub(crate) fn proven_array_element(&self, e: ExprId) -> Option<Ty> {
         match &self.expr(e).kind {
             ExprKind::Parenthesized(i) => self.proven_array_element(*i),
+            // `x!` is the value of `x`.
+            ExprKind::Unary {
+                op: ast::UnaryOp::NullAssert,
+                operand,
+            } => self.proven_array_element(*operand),
             ExprKind::Identifier(name) => {
                 let r = self.common_resolution(e)?;
                 if self.ctx.is_write_target(self.unit, e) {
@@ -153,7 +160,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     | IdentTarget::Static(_, MemberKind::Field(v)) => {
                         literal_list_variable(self.ctx, v)
                     }
-                    IdentTarget::ThisMember(m) => self.this_field_array(m.kind),
+                    IdentTarget::ThisMember(m) => match m.kind {
+                        MemberKind::Getter(f)
+                            if self.ctx.program.function(f).variable.is_none() =>
+                        {
+                            let class = self.class?;
+                            let this_ty = Ty::Iface {
+                                class,
+                                args: Vec::new(),
+                                nullable: false,
+                            };
+                            self.forwarding_getter_array(f, &this_ty)
+                        }
+                        kind => self.this_field_array(kind),
+                    },
                     _ => None,
                 }
             }
@@ -170,7 +190,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     } => match *member {
                         MemberRef::Variable(v) => v,
                         // The implicit getter of the field.
-                        MemberRef::Function(f) => self.ctx.program.function(f).variable?,
+                        MemberRef::Function(f) => match self.ctx.program.function(f).variable {
+                            Some(v) => v,
+                            None => {
+                                let recv = self.common_type(*target)?;
+                                return self.forwarding_getter_array(f, &recv);
+                            }
+                        },
                     },
                     // `prefix.x`
                     Resolved::Element(dartforge_elements::model::Element::Variable(v))
@@ -199,6 +225,98 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The getter `f`, called on a receiver of static type `recv`, only
+    /// returns the value of a field proven to hold arrays (§16.16): every
+    /// instance of `recv`'s class answers with `f` (`single_target`), its body
+    /// is `=> v` or `=> r.v` with `r` `this` or a field of `this`, the read of
+    /// `v` has one target too, and the getter's declared type is the field's
+    /// (the array's reified type).
+    fn forwarding_getter_array(&self, f: FunctionElementId, recv: &Ty) -> Option<Ty> {
+        let ctx = self.ctx;
+        let fe = ctx.program.function(f);
+        let owner = fe.class?;
+        if fe.kind != FunctionKind::Getter
+            || fe.static_
+            || fe.abstract_
+            || fe.external
+            || fe.variable.is_some()
+            || fe.patched_by.is_some()
+            || !crate::accessor_inline::single_target(ctx, recv, owner, &[fe.name])
+        {
+            return None;
+        }
+        let FunctionRef::Function { unit, function } = fe.node else {
+            return None;
+        };
+        let ast = &ctx.program.unit(unit).ast;
+        let af = ast.function(function);
+        if af.modifier != ast::AsyncModifier::None {
+            return None;
+        }
+        let mut e = match af.body {
+            ast::FunctionBody::Expression(e) => e,
+            ast::FunctionBody::Block(b) => match &ast.stmt(b).kind {
+                ast::StmtKind::Block(stmts) if stmts.len() == 1 => match &ast.stmt(stmts[0]).kind {
+                    ast::StmtKind::Return(Some(e)) => *e,
+                    _ => return None,
+                },
+                _ => return None,
+            },
+            _ => return None,
+        };
+        while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
+            e = *i;
+        }
+        let resolved = ctx.bodies.units.get(unit.0 as usize)?;
+        // The field a resolution names (directly or by its implicit getter).
+        let field = |r: Option<&Resolved>| -> Option<VariableId> {
+            match r? {
+                Resolved::Member {
+                    member,
+                    via_super: false,
+                    ..
+                } => match *member {
+                    MemberRef::Variable(v) => Some(v),
+                    MemberRef::Function(g) => ctx.program.function(g).variable,
+                },
+                _ => None,
+            }
+        };
+        let owner_ty = Ty::Iface {
+            class: owner,
+            args: Vec::new(),
+            nullable: false,
+        };
+        let (v, holder) = match &ast.expr(e).kind {
+            // `=> v`: a field of `this`.
+            ExprKind::Identifier(_) => (field(resolved.get_resolved(e))?, owner_ty),
+            ExprKind::Property {
+                target,
+                null_aware: false,
+                ..
+            } => {
+                let v = field(resolved.get_resolved(e))?;
+                let holder = match &ast.expr(*target).kind {
+                    ExprKind::This => owner_ty,
+                    // `=> _d.v`: `_d` a field of `this`, read with its
+                    // declared type.
+                    ExprKind::Identifier(_) => ctx.var_ty(field(resolved.get_resolved(*target))?),
+                    _ => return None,
+                };
+                (v, holder)
+            }
+            _ => return None,
+        };
+        let var = ctx.program.variable(v);
+        if var.static_
+            || !crate::accessor_inline::single_target(ctx, &holder, var.class?, &[var.name])
+            || ctx.ty_of(ctx.outline.functions[f.0 as usize].return_type) != ctx.var_ty(v)
+        {
+            return None;
+        }
+        self.this_field_array(MemberKind::Field(v))
     }
 
     /// A final instance field read from `this`, stored as a plain property
