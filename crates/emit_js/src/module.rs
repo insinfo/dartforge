@@ -2074,9 +2074,11 @@ struct FieldInfo {
     /// (production profile): no visible storage, no `= null` in the constructor.
     helper: bool,
     /// A trusted `late` field stored as a plain property ([`plain_late`]):
-    /// no `= null` in the constructor, the property appears on its first
-    /// write. (A field of [`crate::late_once`] keeps its `= null`.)
-    absent: bool,
+    /// it starts as `undefined` (`= void 0`) in the constructor, in
+    /// declaration order like any field, so that every object of the class
+    /// gets the property at the same point of its shape. (A field of
+    /// [`crate::late_once`] starts as `null`.)
+    undefined_init: bool,
     name: String,
     /// Storage symbol (`this[sym]`); `None` → direct property.
     storage: Option<String>,
@@ -2218,7 +2220,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             name,
             virtual_,
             helper,
-            absent: plain_late == Some(true),
+            undefined_init: plain_late == Some(true),
             storage,
             is_set,
             late,
@@ -4299,11 +4301,12 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
 /// behaviour, a `late final` may be written twice), so what is left of the
 /// field is its storage. The field must be one a plain property can stand
 /// for: not overridden and not overriding ([`private_field_is_virtual`]),
-/// not of a mixin nor of a native or SDK class.
-///
-/// Opt-in (`DARTFORGE_JSPROD_LATE_PLAIN=1`): it shrinks the synth1000 by
-/// 4.8% of gzip and speeds up the tree, but the rows of the diagnosis get
-/// 2% to 3% slower (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.12).
+/// not of a mixin nor of a native or SDK class. Each generative constructor
+/// of the declaring class stores `undefined` into it in declaration order
+/// ([`FieldInfo::undefined_init`]): without that store the property appeared
+/// on the first write, after the constructor, and the row operations of the
+/// diagnosis got 2% to 3% slower (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.12,
+/// §16.19). `DARTFORGE_JSPROD_LATE_PLAIN=0` keeps the accessors.
 /// The second write of the `late final` field `f` goes unchecked, as in
 /// `dart2js`: the field has no initializer and is under
 /// `@pragma('dart2js:late:trust')` (on the field, its class or its library,
@@ -4339,7 +4342,7 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
         || ctx.sdk.is_none()
         || !v.late
         || v.static_
-        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_PLAIN").is_none_or(|x| x != "1")
+        || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_PLAIN").is_some_and(|x| x == "0")
         || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_TRUST").is_some_and(|x| x == "0")
     {
         return false;
@@ -4628,17 +4631,26 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
 /// (`this.c = this.b = this.a = null;`, written backwards so that the
 /// properties are still created in declaration order): the views of an ngdart
 /// project initialize dozens of nullable fields in a row.
+/// A trusted plain `late` field ([`FieldInfo::undefined_init`]) starts as
+/// `undefined` in a chain of its own (`this.b = this.a = void 0;`), still in
+/// declaration order.
 #[derive(Default)]
 struct NullInits {
     production: bool,
     targets: Vec<String>,
+    /// The chain in `targets` is of `void 0`, not of `null`.
+    undefined: bool,
 }
 
 /// Bound expression depth independently of the number of fields in a class.
 const MAX_NULL_INITIALIZER_CHAIN: usize = 128;
 
 impl NullInits {
-    fn push(&mut self, target: String, body: &mut Writer) {
+    fn push(&mut self, target: String, undefined: bool, body: &mut Writer) {
+        if undefined != self.undefined {
+            self.flush(body);
+            self.undefined = undefined;
+        }
         if self.production {
             self.targets.push(target);
             // A single enormous assignment chain exceeds JavaScript parsers'
@@ -4647,14 +4659,18 @@ impl NullInits {
                 self.flush(body);
             }
         } else {
-            crate::emit_line!(body, "{target} = null;");
+            crate::emit_line!(body, "{target} = {};", self.value());
         }
+    }
+
+    fn value(&self) -> &'static str {
+        if self.undefined { "void 0" } else { "null" }
     }
 
     fn flush(&mut self, body: &mut Writer) {
         if !self.targets.is_empty() {
             self.targets.reverse();
-            crate::emit_line!(body, "{} = null;", self.targets.join(" = "));
+            crate::emit_line!(body, "{} = {};", self.targets.join(" = "), self.value());
             self.targets.clear();
         }
     }
@@ -4673,7 +4689,7 @@ fn emit_field_inits(
         ..NullInits::default()
     };
     for f in fields {
-        if skip.contains(&f.name) || f.helper || f.absent {
+        if skip.contains(&f.name) || f.helper {
             continue;
         }
         let target = match &f.storage {
@@ -4702,7 +4718,7 @@ fn emit_field_inits(
                     body.line("}");
                 }
             }
-            _ => nulls.push(target, body),
+            _ => nulls.push(target, f.undefined_init, body),
         }
     }
     nulls.flush(body);
@@ -4722,7 +4738,7 @@ fn const_stores_in_order(
 ) -> bool {
     let mut order: Vec<String> = fields
         .iter()
-        .filter(|f| !f.helper && !f.absent && !skip.contains(&f.name))
+        .filter(|f| !f.helper && !skip.contains(&f.name))
         .map(|f| f.name.clone())
         .collect();
     let mut stored = |name: String| {
@@ -4744,7 +4760,7 @@ fn const_stores_in_order(
     }
     let declared: Vec<&String> = fields
         .iter()
-        .filter(|f| !f.helper && !f.absent)
+        .filter(|f| !f.helper)
         .map(|f| &f.name)
         .collect();
     order.iter().collect::<Vec<_>>() == declared
@@ -4794,7 +4810,7 @@ fn emit_field_inits_in_constructor(
         ..NullInits::default()
     };
     for f in fields {
-        if skip.contains(&f.name) || f.helper || f.absent {
+        if skip.contains(&f.name) || f.helper {
             continue;
         }
         let target = match &f.storage {
@@ -4811,7 +4827,7 @@ fn emit_field_inits_in_constructor(
                 flush_stmts(e, body);
                 crate::emit_line!(body, "{target} = {};", js.code);
             }
-            _ => nulls.push(target, body),
+            _ => nulls.push(target, f.undefined_init, body),
         }
     }
     nulls.flush(body);

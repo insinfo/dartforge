@@ -2461,7 +2461,7 @@ mediana de 3 rodadas, três séries; `dart2js` entre parênteses):
   175,3 → 175,4, extras 167,0 → 167,1, synth100 182,7, synth1000
   853,8 → 853,5. O diagnóstico vai de 327.859 para 327.905 bytes.
 
-### 16.12 Forma compacta de `late` sob `late:trust`: propriedade simples (desligada)
+### 16.12 Forma compacta de `late` sob `late:trust`: propriedade simples (desligada; religada em 16.19)
 
 Esta etapa tentou a forma compacta pedida em 16.11 e segue a regra de 16.10.
 O resultado é correto e menor, mas fica **desligado por padrão**: as
@@ -3167,7 +3167,7 @@ Tamanho e execução não mudam.
 
 ### 16.18 O resultado de membros externos de `dart:js_interop` é checado na fronteira
 
-A inferência (16.19) precisa saber se o tipo declarado de um valor vindo do
+A inferência global, em preparação, precisa saber se o tipo declarado de um valor vindo do
 JavaScript é garantido. O dartforge não checava nada. Para decidir, os mesmos
 programas foram compilados com o `dart2js` 3.6.2 (`-O2` e `-O4`) e com o DDC.
 Em cada um, o JavaScript devolve `5` ou `undefined` para um `external String
@@ -3271,3 +3271,212 @@ método estático, método genérico dentro de classe genérica, `T?` com
 `undefined` e `JSAny?`. Bate com o DDC em desenvolvimento e em produção. No
 HEAD (b34be331), falhava em 15 das 25 linhas. O JS em `-O4` dos apps e o
 das partes deferred ficam idênticos byte a byte.
+
+### 16.19 Forma compacta de `late` sob `late:trust`, religada: `undefined` no construtor
+
+A forma de 16.12 passa a ser o padrão, com uma mudança: cada construtor
+generativo da classe que declara o campo grava `undefined` nele, na ordem de
+declaração, junto das outras inicializações de campo
+(`this.b = this.a = void 0;`, uma cadeia como a dos `null`).
+`DARTFORGE_JSPROD_LATE_PLAIN=0` volta aos acessores. Com essa opção, o
+`main.dart.js` do diagnóstico sai idêntico byte a byte ao do HEAD 4b955a2f
+(`module.rs`: `trusted_plain_late`, `FieldInfo::undefined_init`, `NullInits`).
+
+**Por que a gravação.** Em 16.12, a propriedade nascia na primeira escrita,
+depois do construtor. As linhas do diagnóstico pioravam de 2% a 3%, e a causa
+não foi achada. Na experiência à mão da rodada de desenho da IR, a mesma forma
+com `this.f = void 0` no começo do construtor ficou sem a piora nas linhas e
+ganhou mais na árvore. Com a gravação, todo objeto da classe tem a propriedade
+desde o construtor, na mesma posição. Assim, o objeto não troca de mapa ao
+receber o campo, e as classes não ganham uma propriedade nomeada fora do
+construtor. A troca de `void 0` por `null` nas 15 gravações do diagnóstico
+não muda nada (medido em "detectar na tabela", tabela abaixo).
+
+**Argumento de correção.** O comportamento observável de um campo confiado,
+num programa sem comportamento indefinido, é o de 16.12: a leitura devolve o
+último valor escrito. A gravação de `undefined` não pode apagar uma escrita,
+pelas condições abaixo.
+
+1. As condições de 16.12 valem todas. Em particular:
+   - o campo é privado, não virtual e de uma classe comum;
+   - a classe não é mixin, não é aplicada como mixin, não é nativa e não é do
+     SDK.
+
+   Então só os construtores da classe que declara o campo o inicializam, e
+   cada objeto roda exatamente um construtor generativo não redirecionador de
+   cada classe da sua cadeia. Por isso a gravação acontece uma vez por objeto.
+2. A gravação fica no ponto dos inicializadores de campo do construtor. Esse
+   ponto vem antes da lista de inicializadores, da chamada ao construtor da
+   superclasse e do corpo. Antes dele, rodaram só:
+   - os inicializadores de campo e as listas de inicializadores das
+     subclasses;
+   - os inicializadores dos mixins aplicados entre a subclasse e a classe que
+     declara o campo (`dart.mixinNew`);
+   - o prólogo de parâmetros e o `$ti` do próprio construtor.
+
+   O Dart proíbe `this` em todos esses lugares, e eles só escrevem campos da
+   própria classe ou do mixin. Então nenhum código pode ter escrito o campo
+   antes da gravação. Toda escrita vinda
+   do construtor da superclasse, inclusive por um método sobrescrito que ele
+   chame, vem depois.
+3. Um campo escrito por parâmetro `this.f` ou pela lista de inicializadores do
+   construtor não recebe a gravação (o mesmo `skip` dos `null`): a primeira
+   gravação é a do valor.
+4. Um construtor redirecionador não grava nada, porque o construtor alvo
+   grava. Uma fábrica não é generativa.
+5. Os campos de `crate::late_once` (16.13) continuam começando com `null`. Os
+   campos fora de `late:trust` continuam com acessores e verificações.
+
+**Casos excluídos e comportamento indefinido.** São os de 16.12: a leitura
+antes da escrita devolve `undefined`, e o `dart2js` devolve o sentinela. A
+segunda escrita de `late final` sobrescreve, como no `dart2js`. O corpus não
+testa esses dois casos sob `late:trust`, porque a VM lança neles e o pragma os
+declara indefinidos. Fora de `late:trust` (sem pragma, ou com `late:check` no
+campo ou na classe), a leitura antes da escrita e a segunda escrita continuam
+lançando `LateError`. O caso abaixo testa as duas coisas.
+
+**Caso** (`corpus/js/369_late_confiado_comeca_undefined/`). A VM, o
+desenvolvimento e a produção dão o mesmo, com a opção ligada e desligada. Cada
+item quebraria se a gravação viesse depois de uma escrita, chegasse ao campo
+de outra classe ou rodasse numa classe que não declara o campo:
+
+- o construtor da superclasse chama um método sobrescrito que escreve um
+  `late final` e um `late String?` (com `null`) da subclasse, e o corpo da
+  subclasse os lê;
+- o construtor da superclasse lê, por um método sobrescrito, um campo que a
+  lista de inicializadores da subclasse escreveu antes de `super()`;
+- uma closure criada no construtor lê o campo depois da escrita;
+- parâmetro `this._f`, parâmetro `super._f`, construtor redirecionador,
+  fábrica e classe genérica (o `$ti` vem antes);
+- um campo redeclarado por uma subclasse da mesma biblioteca, com
+  `super._r`;
+- uma `mixin class` aplicada como mixin;
+- um campo privado de mesmo nome (`_p`) numa subclasse de outra biblioteca:
+  são dois membros e duas propriedades;
+- `late:check` na classe, dentro da biblioteca confiada, e uma biblioteca sem
+  pragma: a leitura antes da escrita (também dentro do construtor) e a
+  segunda escrita de `late final` lançam.
+
+Os casos `303`, `345`, `357` e `360` também passam.
+
+**Números.** Diagnóstico em µs, produção P (com renomeação), Chrome
+159.0.8154.113, mediana de rodadas intercaladas com mínimo e máximo. HEAD =
+4b955a2f. A medida que decide é a da cópia do ngx_next com o commit 9964c49
+(a varredura da detecção de mudanças sobre `_ViewData`), que é o que o usuário
+recebe. Diagnóstico completo, 10 rodadas:
+
+| operação | HEAD | 16.19 | d2j 3.6.2 | d2j 3.14.5 |
+|---|---:|---:|---:|---:|
+| detectar na árvore | 221,2 [212,5–226] | 174,5 [166–182] (−21%) | 175,8 | 176,8 |
+| atualizar a árvore | 380 [375–385] | 337,5 [327,5–342,5] (−11%) | 262,5 | 266,3 |
+| criar a árvore | 3315 [3290–3370] | 3220 [3180–3260] (−2,9%) | 2605 | 2570 |
+| atualizar a tabela | 960 [945–985] | 970 [940–975] | 710 | 707,5 |
+| detectar na tabela | 280 [278–286] | 284 [278–288] | 204 | 208 |
+| criar a tabela | 6725 [6650–6875] | 6763 [6550–6850] | 5400 | 5362 |
+| selecionar linha | 45,7 [41,5–48,5] | 45,8 [43–47,5] | 30,2 | 31,5 |
+| trocar linhas | 45 [43–47,5] | 45,2 [43,5–50,5] | 31,3 | 31,8 |
+| remover linha | 163 [160–192] | 165,5 [161–168] | 121,5 | 119,5 |
+| detectar nas linhas | 40,2 [38,5–42,5] | 40,8 [39–43] | 29,2 | 29,8 |
+
+(As colunas do `dart2js` são de uma rodada de 8 com as mesmas variantes,
+minificadas, como o P.)
+
+**"Detectar na tabela" e as diferenças de +1% a +2%.** Na tabela acima,
+nenhuma operação piora fora da faixa do HEAD. Numa primeira rodada de 8, com
+o `dart2js` junto, "detectar na tabela" saiu 279 → 285, "criar a tabela"
+6625 → 6775 e "remover linha" 162,5 → 166, também dentro das faixas. Para
+separar o efeito do patch do efeito dos nomes curtos (a renomeação de
+propriedades conta frequências, e o patch muda os nomes de várias
+propriedades), foram medidas três comparações:
+
+- **A operação sozinha**, 12 rodadas: 234 [230–240] no HEAD contra 230
+  [228–232] com o patch (−1,7%). Numa rodada de 12 com cinco variantes, o HEAD
+  deu 233.
+- **Os mesmos nomes nos dois builds, por edição do JS minificado do HEAD:**
+  as chamadas a `dart.lateFields` das 10 classes são retiradas, e `void 0` é
+  gravado no começo do construtor.
+  - Sozinha, a operação dá 228 contra 233 do HEAD.
+  - No diagnóstico completo, dá 285 contra 279, igual ao patch (284).
+
+  A diferença do diagnóstico completo, portanto, não vem dos nomes. Ela
+  aparece só depois das operações anteriores, e sozinha a operação fica mais
+  rápida.
+- **Sem renomeação nos dois builds (`PROPS=0`)**, diagnóstico completo, 8
+  rodadas:
+  - "detectar na tabela": 298 → 302;
+  - "criar a tabela": 6788 → 6700;
+  - "remover linha": 158 → 155;
+  - "atualizar a tabela": 1067,5 → 1017,5.
+
+Um perfil de 300 iterações, com os mesmos nomes nos dois builds, não aponta
+uma função que explique a diferença na sequência. O tempo próprio de
+`detectChangesInternal` e do getter `late` com inicializador da view da
+célula muda de lugar entre execuções. A diferença fica registrada como efeito
+de sequência dentro do ruído. A medição será refeita depois de C8 e do
+inliner, que mudam a forma desses objetos.
+
+Medida anterior, na cópia do ngx_next de antes do 9964c49 (8 rodadas; "16.12"
+é a forma antiga, sem a gravação, ligada no HEAD com
+`DARTFORGE_JSPROD_LATE_PLAIN=1`):
+
+| operação | HEAD | 16.19 | 16.12 |
+|---|---:|---:|---:|
+| detectar na árvore | 254,3 | 205,5 (−19%) | 233,8 |
+| atualizar a árvore | 417,5 | 362,5 (−13%) | 388,7 |
+| criar a árvore | 3340 | 3220 (−3,6%) | 3260 |
+| atualizar a tabela | 1070 | 1065 | 1067,5 |
+| detectar na tabela | 372 | 379 | 377 |
+| criar a tabela | 6725 | 6750 | 6600 |
+| selecionar linha | 60 | 56 | 58,2 |
+| trocar linhas | 52 | 51,8 | 51,5 |
+| remover linha | 187 | 186 | 187,5 |
+| detectar nas linhas | 48 | 48 | 48,5 |
+
+Na mesma cópia, a operação "detectar na tabela" sozinha deu cerca de +2% (247
+→ 252 em 20 rodadas). Com `null` no lugar de `void 0`, deu o mesmo que o
+patch. Com a opção desligada, deu o mesmo que o HEAD.
+
+**Suíte e carga a frio** (`rtbench`, a suíte 3 vezes, 15 cargas de cada app,
+mediana em ms; cópia do ngx_next de antes do 9964c49):
+
+| benchmark | d2j 3.6.2 | HEAD | 16.19 |
+|---|---:|---:|---:|
+| criar 1k linhas | 2,80 | 3,30 | 3,20 |
+| substituir 1k linhas | 2,80 | 3,40 | 3,30 |
+| criar 10k linhas | 25,30 | 32,70 | 32,40 |
+| anexar 1k a 10k | 2,90 | 3,90 | 3,70 |
+| limpar 10k linhas | 4,00 | 4,20 | 4,10 |
+| árvore: criar | 2,60 | 3,20 | 3,20 |
+| árvore: atualizar | 0,30 | 0,50 | 0,50 |
+| tabela grande: criar | 5,20 | 6,00 | 5,90 |
+| tabela grande: atualizar | 0,90 | 1,20 | 1,20 |
+
+As outras oito linhas da suíte são iguais nas três colunas.
+
+| primeiro quadro | d2j 3.6.2 | HEAD | 16.19 |
+|---|---:|---:|---:|
+| showcase | 317,4 | 344,6 | 335,4 |
+| synth100 | 363,7 | 358,0 | 349,5 |
+| synth1000 | 614,7 | 620,5 | 621,1 |
+
+Com a cópia do ngx_next com o 9964c49 (suíte 9 vezes, mediana em ms), HEAD →
+16.19:
+- criar 1k linhas 3,30 → 3,20;
+- criar 10k linhas 32,6 → 32,3;
+- anexar 1k a 10k 3,90 → 3,70;
+- detectar na árvore 0,30 → 0,20;
+- limpar 10k linhas 4,40 → 4,50; as outras linhas são iguais.
+
+A suíte arredonda cada amostra a 0,1 ms. Pela média de 12 execuções, "limpar
+10k linhas" fica 5,20 → 5,07 e "limpar 1k linhas" 0,59 → 0,60. Primeiro quadro,
+HEAD → 16.19 (15 cargas, na segunda de duas rodadas; na primeira, o fim da
+rodada pegou a máquina com carga 6):
+- showcase 335,4 → 322,3;
+- synth100 364,2 → 350,6;
+- synth1000 621,3 → 614,6.
+
+**Tamanho.**
+- Diagnóstico P: 327.960 → 327.779 bytes; gzip 106.497 → 106.391 (com o
+  9964c49: 328.309 → 328.128; gzip 106.615 → 106.528).
+- synth1000 (gzip): total 855.476 → 827.790 bytes (−3,2%); arquivo inicial
+  489.628 → 465.796 bytes (−4,9%).
