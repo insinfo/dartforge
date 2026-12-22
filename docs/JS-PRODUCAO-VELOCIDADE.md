@@ -3237,8 +3237,7 @@ substituído. O dartforge deixava esses resultados sem checagem.
 *Correção* (`Ctx::js_checked_result_at`). `js_null_check` recebe o tipo do
 resultado naquele uso, já com os argumentos de tipo do receptor e da chamada
 substituídos, e o cast usa esse tipo quando o declarado tem parâmetros de tipo.
-Fica sem checagem só o uso cujo tipo instanciado ainda tem parâmetros de tipo,
-dentro de código genérico. Em `-O3`/`-O4`, nada muda.
+Em `-O3`/`-O4`, nada muda.
 
 *Caso.* `corpus/js/367_interop_checa_o_resultado_generico.dart`
 (`diverge-ddc`): getters e métodos de extension types genéricos e uma função
@@ -3248,3 +3247,27 @@ desenvolvimento e em produção. No HEAD, falhava em 7 das 13 linhas. O JS em
 `-O4` dos apps (showcase, forms, router, extras, synth100, synth1000, a
 suíte) e o das partes deferred em `-O2` e `-O4` ficam idênticos byte a
 byte.
+
+**Dentro de código genérico** (terceiro patch). O segundo patch deixava sem
+checagem o uso cujo tipo, já substituído, ainda nomeia parâmetros de tipo:
+`T ler<T extends JSAny?>(Box<T> b) => b.x`, o mesmo num método de classe
+genérica, num membro do próprio tipo de extensão (`T get viaThis => x`),
+numa extensão genérica, numa closure e num método estático genérico. O
+dart2js `-O2` e o DDC checam esses usos contra o `T` reificado:
+`ler<JSString>` com `x = 5` lança, `ler<JSNumber>` passa, e `undefined`
+lança quando `T` não é anulável. O dart2js `-O4` não checa.
+
+*Correção.* `Ctx::js_checked_result_at` devolve o tipo do uso também quando
+ele nomeia parâmetros de tipo. O cast (`as_cast`) lê o `T` do ambiente em
+tempo de execução, pelo mesmo caminho de um `as T` escrito no código (os
+argumentos de tipo das funções genéricas e o rti do receptor já são
+passados). Só fica sem checagem o uso sem tipo (`inst` ausente), que nenhum
+ponto de leitura ou chamada produz.
+
+*Caso.* `corpus/js/368_interop_checa_o_resultado_em_codigo_generico.dart`
+(`diverge-ddc`, 25 linhas): função genérica, método de classe genérica e de
+subclasse que fixa `T`, membro do tipo de extensão, extensão, closure,
+método estático, método genérico dentro de classe genérica, `T?` com
+`undefined` e `JSAny?`. Bate com o DDC em desenvolvimento e em produção. No
+HEAD (b34be331), falhava em 15 das 25 linhas. O JS em `-O4` dos apps e o
+das partes deferred ficam idênticos byte a byte.

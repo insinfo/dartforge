@@ -1287,7 +1287,8 @@ impl<'a> Ctx<'a> {
     /// not of that type (`external String get name` given `5` or
     /// `undefined`). Omitted with the implicit downcasts (`-O3` up), as in
     /// `dart2js`. `None` for `package:js`'s classes (only
-    /// [`Self::js_null_checkable`]), setters, top types and types with type
+    /// [`Self::js_null_checkable`]), setters, top types and, without the
+    /// type of the use ([`Self::js_checked_result_at`]), types with type
     /// parameters.
     pub fn js_checked_result(&self, mk: &MemberKind) -> Option<Ty> {
         self.js_checked_result_at(mk, None)
@@ -1297,8 +1298,9 @@ impl<'a> Ctx<'a> {
     /// declared type with type parameters (`external T get x` of a generic
     /// extension type, `external T f<T extends JSAny?>()`) is checked against
     /// the instantiated one, as `dart2js` and the DDC do (the CFE's downcast
-    /// is to the substituted type). Not when `inst` still has type
-    /// parameters.
+    /// is to the substituted type). Inside generic code `inst` still names
+    /// the type parameters of the enclosing function or class, and the cast
+    /// reads them at run time (the reified `T`), as both do too.
     pub fn js_checked_result_at(&self, mk: &MemberKind, inst: Option<&Ty>) -> Option<Ty> {
         if !self.is_js_member_kind(mk) {
             return None;
@@ -1333,14 +1335,12 @@ impl<'a> Ctx<'a> {
                 self.program.class(c).kind == ClassKind::ExtensionType
                     || self.js_classes.get(&c).is_some_and(|j| j.static_interop)
             }
-            None => {
-                extension.is_some() || top_level || self.js_interop_libs.contains(&library)
-            }
+            None => extension.is_some() || top_level || self.js_interop_libs.contains(&library),
         };
         let ty = match inst {
             _ if !ty.mentions_params() => ty,
-            Some(t) if !t.mentions_params() => t.clone(),
-            _ => return None,
+            Some(t) => t.clone(),
+            None => return None,
         };
         if !lowered || matches!(ty, Ty::Dynamic | Ty::Void) {
             return None;
