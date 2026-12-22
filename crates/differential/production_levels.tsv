@@ -25,3 +25,4 @@
 4	131_string_codeunits_runes	index range check	`'abc'.codeUnitAt(3)` returns `NaN` instead of throwing `RangeError`
 3	277_covariancia_de_sobrescritas_do_sdk	parameter check	`JSNumber.compareTo` and `JSString.compareTo`, overriding `Comparable<T>.compareTo(T)`, no longer check their argument: mixed lists sort and the comparisons return a number
 3	371_campo_privado_covariante	parameter check	the writes of a wrong value to private covariant fields (generic, `late`, `covariant`) through a supertype no longer throw `TypeError`
+3	376_escrita_dinamica_tipo_do_setter_herdado	dynamic-call argument check	the dynamic writes of a wrong value through the setter inherited by a final field no longer throw `TypeError`

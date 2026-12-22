@@ -3657,6 +3657,59 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             setter_sigs.push((f.name.clone(), f.ty.clone()));
         }
     }
+    // A final field that overrides an assignable member keeps the inherited
+    // setter (the forwarding one above). Its field entry says `isFinal`, and
+    // `dput` reads the setter entries before the field entries: without an
+    // entry under the setter's own type a dynamic write
+    // (`dynamic b = B(); b.x = 5`) is a `NoSuchMethodError`. A setter that
+    // the class declares itself already has its entry.
+    for f in fields.iter().filter(|f| {
+        f.final_
+            && f.virtual_
+            && !f.helper
+            && !(f.late && f.init.is_none())
+            && ctx.declared_member(c, &f.name, true).is_none()
+    }) {
+        if let Some(ty) = inherited_setter_ty(ctx, c, None, class.library, &f.name) {
+            setter_sigs.push((f.name.clone(), ty));
+        }
+    }
+    // The same for a final field of an applied mixin (`mixin MF on A { final
+    // int x = 2; }`, `class C extends A with MF {}`): the setter is the one
+    // below that mixin in `c`'s chain, so the entry goes in `c`'s signature.
+    // A member of the same name in `c` or in a later mixin hides the field,
+    // and a setter the mixin declares already has the mixin's own entry. A
+    // private field of a mixin from another library is left out: its key
+    // belongs to that library.
+    let mixins = ctx.mixins_of(c);
+    for (i, &mx) in mixins.iter().enumerate() {
+        let mx_lib = ctx.program.class(mx).library;
+        for &vid in ctx.program.class(mx).fields.iter() {
+            let var = ctx.program.variable(vid);
+            if var.static_ || !var.final_ || (var.late && !field_has_initializer(ctx, vid)) {
+                continue;
+            }
+            let name = ctx.name(var.name);
+            if (name.starts_with('_') && mx_lib != class.library)
+                || ctx.declared_member(mx, name, true).is_some()
+            {
+                continue;
+            }
+            // A private name of another library is another member: it does
+            // not hide this one.
+            let hidden = |k: ClassId| {
+                (!name.starts_with('_') || ctx.program.class(k).library == mx_lib)
+                    && (ctx.declared_member(k, name, false).is_some()
+                        || ctx.declared_member(k, name, true).is_some())
+            };
+            if hidden(c) || mixins[i + 1..].iter().any(|&later| hidden(later)) {
+                continue;
+            }
+            if let Some(ty) = inherited_setter_ty(ctx, c, Some(i), mx_lib, name) {
+                setter_sigs.push((name.to_string(), ty));
+            }
+        }
+    }
     getter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
     setter_sigs.retain(|(n, _)| ctx.signature_live(signature_name(n)) || alias_accessor(n));
     let fields_sig: Vec<&FieldInfo> = fields
@@ -4472,6 +4525,117 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
         return false;
     }
     crate::checks::late_trusted_in_scope(ctx, vid) && !private_field_is_virtual(ctx, c, name)
+}
+
+/// The value type of the concrete setter that a `final` field `name` of `c`
+/// inherits, instantiated for `c`: the one its forwarding setter reaches
+/// with `super.name = v`. The walk follows the prototype chain above `c`:
+/// `c`'s mixins, the last applied first, then each superclass with its own
+/// members before its mixins (a mixin application copies only the members
+/// the mixin declares). Interfaces, `on` clauses and abstract members are
+/// not in that chain and do not count. A field counts when it has a setter:
+/// not `final`, or `late final` without an initializer. `None` when no
+/// concrete setter is above.
+///
+/// `below_mixin: Some(i)` starts below `c`'s mixin `i` instead (for a field
+/// that mixin declares): its mixins before `i`, then the superclasses.
+/// `lib` is the library of the field's declaration: a private name is the
+/// same member only in that library, so classes of other libraries are
+/// passed over.
+fn inherited_setter_ty(
+    ctx: &Ctx,
+    c: ClassId,
+    below_mixin: Option<usize>,
+    lib: LibraryId,
+    name: &str,
+) -> Option<Ty> {
+    let setter_key = ctx.sym(&format!("{name}_="));
+    let field_name = ctx.sym(name);
+    let private = name.starts_with('_');
+    // The value type of `k`'s own concrete setter, in `k`'s type parameters.
+    let concrete = |k: ClassId| -> Option<Ty> {
+        let class = ctx.program.class(k);
+        if private && class.library != lib {
+            return None;
+        }
+        if let Some(fid) = setter_key.and_then(|s| class.instance_members.get(&s).copied()) {
+            let f = ctx.program.function(fid);
+            if f.abstract_ {
+                return None;
+            }
+            return match f.kind {
+                FunctionKind::ImplicitAccessor => Some(ctx.var_ty(f.variable?)),
+                FunctionKind::Setter => Some(
+                    ctx.outline.functions[fid.0 as usize]
+                        .parameters
+                        .first()
+                        .map(|p| ctx.ty_of(p.ty))
+                        .unwrap_or(Ty::Dynamic),
+                ),
+                _ => None,
+            };
+        }
+        // A `late final` field without an initializer accepts one write.
+        let vid = class.fields.iter().copied().find(|&v| {
+            let var = ctx.program.variable(v);
+            Some(var.name) == field_name
+                && !var.static_
+                && var.late
+                && var.final_
+                && !field_has_initializer(ctx, v)
+        })?;
+        Some(ctx.var_ty(vid))
+    };
+    let mut k = c;
+    let (declarer, ty) = 'found: loop {
+        if k != c
+            && let Some(t) = concrete(k)
+        {
+            break 'found (k, t);
+        }
+        let mixins = ctx.mixins_of(k);
+        let below = match below_mixin {
+            Some(i) if k == c => i.min(mixins.len()),
+            _ => mixins.len(),
+        };
+        for &mx in mixins[..below].iter().rev() {
+            if let Some(t) = concrete(mx) {
+                break 'found (mx, t);
+            }
+        }
+        k = ctx.superclass_of(k)?;
+    };
+    // The declarer's type parameters, as `c` instantiates them.
+    let params = &ctx.class_params[declarer.0 as usize];
+    if params.is_empty() {
+        return Some(ty);
+    }
+    let Some(Ty::Iface { args, .. }) = ctx.as_super(&ctx.this_ty(c), declarer) else {
+        return Some(ty);
+    };
+    let mut map = HashMap::default();
+    for (i, p) in params.iter().enumerate() {
+        map.insert(p.id, args.get(i).cloned().unwrap_or(Ty::Dynamic));
+    }
+    Some(ty.subst(&map))
+}
+
+/// Whether the instance field `vid` is declared with an initializer.
+fn field_has_initializer(ctx: &Ctx, vid: VariableId) -> bool {
+    let VariableRef::Field {
+        unit,
+        member,
+        index,
+    } = ctx.program.variable(vid).node
+    else {
+        return false;
+    };
+    let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
+        return false;
+    };
+    list.variables
+        .get(index)
+        .is_some_and(|d| d.initializer.is_some())
 }
 
 /// A covariant field of a program class (`own_sdk::covariant_field`) whose

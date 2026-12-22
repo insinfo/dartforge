@@ -3980,3 +3980,151 @@ showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
 inclusive as partes diferidas. Tamanho e execução não mudam. O tempo de
 compilação do synth1000 em `-O4` também não muda (11,06 s nos dois, 3
 rodadas).
+
+### 16.24 Escrita dinâmica num campo `final` que sobrescreve um membro gravável
+
+Defeito de correção, não de velocidade. Existia desde o emissor inicial e
+aparece em desenvolvimento e em produção, em todos os níveis. O DDC 3.6.2
+tem o mesmo defeito: o *runtime* é o dele.
+
+**Sintoma.** Um campo `final` que sobrescreve um campo (ou um *setter*) de
+uma superclasse ou de um *mixin* não tem *setter* próprio: a escrita chama o
+*setter* herdado, também por `dynamic`. Com `dynamic b = B(); b.x = 5`, a VM
+e o dart2js guardam 5 no campo de `A`, e `b.x` continua dando o `final`. O
+dartforge lançava `NoSuchMethodError`. Pelo tipo estático (`A a = B();
+a.x = 5`) já estava certo: a escrita vai direto ao *setter* de
+encaminhamento (`set x(v) { super.x = v; }`).
+
+**Causa.** A escrita dinâmica do *runtime* (`dput`) procura o tipo do
+*setter* (`getSetterType`): primeiro nas entradas de *setter* da assinatura
+da classe e das de cima, depois nas entradas de campo, e só aceita um campo
+que não seja `isFinal`. A classe com o `final` tem só a entrada de campo,
+com `isFinal`, e ela esconde a entrada de campo gravável da superclasse. Um
+*setter* explícito acima (`set z(int v)`) já funcionava, porque a entrada
+de *setter* herdada vem antes das entradas de campo.
+
+**Correção** (`module.rs`, assinaturas da classe). Um campo `final` com
+acessores, que não declara *setter* próprio, ganha uma entrada de *setter*
+quando herda um *setter* concreto. O tipo é o desse *setter*, instanciado
+para a classe (`inherited_setter_ty`). A busca segue a cadeia de protótipos
+acima da classe:
+- os *mixins* da classe, do último aplicado para o primeiro;
+- depois cada superclasse, primeiro os membros dela e depois os *mixins*
+  dela, do último para o primeiro.
+De cada *mixin* contam só os membros que ele declara. Interfaces, cláusulas
+`on` e membros abstratos não estão na cadeia e não contam. Um campo conta
+quando tem *setter*: não `final`, ou `late final` sem inicializador. O tipo
+do *setter* implícito de um campo é o do campo. Os parâmetros de tipo do
+declarante são substituídos pelos argumentos que a classe lhe dá
+(`as_super`).
+
+O mesmo vale para um campo `final` declarado por um *mixin* aplicado
+(`mixin MF on A { final int x = 2; }`, `class C extends A with MF {}`). A
+entrada vai para a assinatura da classe que aplica, porque o *setter* é o
+que está abaixo daquele *mixin* na cadeia dela. Não há entrada quando um
+membro com o mesmo nome na classe ou num *mixin* aplicado depois esconde o
+campo, nem quando o próprio *mixin* declara o *setter* (a entrada dele já
+existe).
+
+Um nome privado só é o mesmo membro dentro da biblioteca. Por isso a busca
+pula as classes de outras bibliotecas quando o nome é privado. Pelo mesmo
+motivo, o campo privado de um *mixin* de outra biblioteca fica sem entrada,
+porque a chave é da biblioteca do *mixin*.
+
+**Por que é correta.** O argumento exige quatro condições.
+1. **A entrada só existe quando há o *setter* de encaminhamento, e ele
+   chega a um *setter* concreto.** O encaminhador `set x(v) { super.x = v; }`
+   é emitido quando a superclasse ou um *mixin* tem o *setter*
+   (`forward_setter`), e em desenvolvimento sempre. Um *setter* concreto na
+   cadeia faz `forward_setter` verdadeiro. O `dput` faz `obj[x] = v`, que
+   chama o encaminhador. O `super.x = v` dele sobe pelo protótipo e chega
+   ao primeiro acessor `x` acima, que é o *setter* concreto achado pela
+   busca. Os membros abstratos e de interface não têm acessor no protótipo,
+   e por isso a busca também os ignora. Sem *setter* concreto acima não há
+   entrada, e a escrita continua `NoSuchMethodError`, como na VM (classe
+   `R` e `late final` com inicializador sem nada acima).
+2. **O tipo é o que o *setter* chamado aceita.** O `dput` checa o valor
+   contra a entrada antes de escrever. A entrada tem o tipo do parâmetro do
+   *setter* concreto que o encaminhador alcança: não o do `final`
+   (`final int n` sobre `num n` aceita `1.5`), não o de um *setter*
+   abstrato ou de interface mais estreito no caminho
+   (`set sx(covariant int v);`), e não o de uma superclasse abaixo de um
+   *mixin* dela. Um parâmetro de tipo do declarante vira o argumento da
+   classe (`H extends G<int>`: `int?`). Um parâmetro da própria classe fica
+   para a instância (`P<U> extends G<List<U>>`: a entrada é a função
+   `_ti => …`, como as demais).
+3. **Não esconde um *setter* próprio.** Se a classe declara o *setter*
+   (`final int x; set x(int v)`), a entrada dela já existe e a nova não é
+   posta. Campos `late` sem inicializador e os do *helper* `dart.lateFields`
+   têm *setter* próprio e também ficam de fora.
+4. **Só a assinatura muda.** O código das classes, os acessores e as
+   análises que contam escritas (`field_writes`, `late_once`) não mudam. A
+   entrada passa pelo mesmo filtro de liveness das outras
+   (`signature_live`): sem escrita ou leitura dinâmica do nome, ela some em
+   produção.
+
+**Casos excluídos.**
+- Campo privado de um *mixin* de outra biblioteca: fica sem entrada, como no
+  HEAD. A escrita dinâmica, de dentro da biblioteca do *mixin*, continua
+  `NoSuchMethodError`. Fica na lista.
+- Encaminhador de `noSuchMethod` acima no lugar do *setter*: fora do
+  escopo, fica na lista.
+
+**Casos.** `corpus/js/375_escrita_dinamica_em_campo_final/` cobre,
+em todos os níveis:
+- campo sobre campo, *mixin*, e superclasse genérica com `null`;
+- tipo do *setter* mais largo que o do `final`, e dois *mixins* (vale o
+  último);
+- `late final` acima (a segunda escrita lança `LateError`);
+- *setter* declarado na própria classe, e subclasse genérica;
+- nenhum *setter* acima (`NoSuchMethodError`), e `noSuchMethod` que não é
+  chamado;
+- a escrita pelo supertipo;
+- da auditoria: o *mixin* de uma superclasse antes da própria superclasse,
+  um *setter* de interface ou abstrato mais estreito acima do concreto,
+  `late final` com inicializador no caminho (com e sem *setter* acima), o
+  `final` declarado pelo próprio *mixin*, o *mixin* com `final` e *setter*
+  próprios, e o `final` privado sobre o membro de mesmo nome de outra
+  biblioteca (`l375_lib.dart`), inclusive a escrita feita por ela.
+
+`corpus/js/376_escrita_dinamica_tipo_do_setter_herdado.dart`: o valor de
+tipo errado lança `TypeError` (`int`, genérico, *mixin* genérico,
+subclasse genérica e `final` do *mixin*). O dart2js `-O4` tira essas
+checagens, então o 376 fica fora dos níveis 3 e 4 (`production_levels.tsv`).
+Os dois declaram `// ddc-wrong:`.
+
+**Auditoria.** A primeira versão buscava o *setter* com `lookup_member`. Essa
+busca em largura sobre os supertipos põe a superclasse antes dos *mixins*
+dela e vê interfaces e membros abstratos. Por isso ela errava o tipo em três
+programas que o HEAD acertava. Também tomava `late final` com inicializador
+por *setter*, por causa do caso especial de `declared_member`. A auditoria
+achou ainda o `final` declarado num *mixin*, que o HEAD também errava. Os
+cinco casos estão no 375 e no 376. A segunda rodada achou mais três
+regressões, já corrigidas e postas no 375:
+- o *mixin* que declara o `final` e o próprio *setter*;
+- o nome privado comparado como texto, sem a biblioteca, nos campos da
+  classe e nos de *mixin*. Um `final _z` sobre um `_z` de outra biblioteca
+  ganhava entrada, e a escrita dinâmica criava uma propriedade própria que
+  escondia o `final`.
+
+A terceira rodada não achou regressão: partes (`part`), o mesmo `_x` em três
+bibliotecas, *mixin* privado com campo público sobre classe de outra
+biblioteca e `late final` com inicializador num *mixin* dão a saída da VM.
+Ela notou um resto da comparação por texto: um *mixin* posterior de outra
+biblioteca com um getter de mesmo nome privado escondia a entrada do `final`
+de um *mixin* anterior. A saída já era a da VM, mas a regra agora é a mesma
+dos outros pontos (um nome privado de outra biblioteca não esconde), e o
+caso `QThenLib` está no 375.
+
+Fora do escopo: o `forward_setter` de
+produção ainda usa `lookup_member`, e emite um encaminhador a mais quando só
+há um membro abstrato ou um `late final` com inicializador acima. Este
+patch não muda isso: sem entrada na assinatura, a escrita dinâmica não
+chega a ele, e a escrita estática é a mesma do HEAD. Fica na lista, junto
+com o encaminhador de `noSuchMethod` numa classe concreta com `final` sobre
+um *setter* abstrato.
+
+**Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
+showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
+inclusive as partes diferidas. No corpus, o JS só muda no 370 (duas
+entradas de assinatura do `_a` privado), no 375 e no 376.
