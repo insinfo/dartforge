@@ -108,6 +108,13 @@ pub struct Facts {
     pub fn_js: HashMap<FunctionElementId, Option<String>>,
     /// Variables (fields, top-level) with an explicit `@JS(...)`.
     pub var_js: HashMap<VariableId, Option<String>>,
+    /// Top-level functions and variables, and libraries, whose `@JS` is
+    /// `dart:js_interop`'s (not `package:js`'s, which re-exports
+    /// `dart:_js_annotations`): the CFE lowers their `external` members with a
+    /// cast of the result to the declared type ([`Ctx::js_checked_result`]).
+    pub js_interop_fns: HashSet<FunctionElementId>,
+    pub js_interop_vars: HashSet<VariableId>,
+    pub js_interop_libs: HashSet<LibraryId>,
     /// `dart:_interceptors::JSObject`: target of the erasure of interop
     /// extension types in rti recipes (it is what the DDC emits).
     pub js_object_ic: Option<ClassId>,
@@ -562,6 +569,9 @@ impl<'a> Ctx<'a> {
         let mut js_libs = HashMap::default();
         let mut fn_js = HashMap::default();
         let mut var_js = HashMap::default();
+        let mut js_interop_fns = HashSet::default();
+        let mut js_interop_vars = HashSet::default();
+        let mut js_interop_libs = HashSet::default();
         for (li, lib) in self.program.libraries.iter().enumerate() {
             // In the SDK, only the `@JS('…')` names of the unpatched `external`
             // extension members of `dart:js_interop` (`callAsFunction`, which
@@ -580,6 +590,9 @@ impl<'a> Ctx<'a> {
                             for a in &d.metadata {
                                 if let Some(n) = self.ann_js(uid, a) {
                                     js_libs.insert(lib_id, n);
+                                    if self.ann_is_js_interop(uid, a) {
+                                        js_interop_libs.insert(lib_id);
+                                    }
                                 }
                             }
                         }
@@ -601,6 +614,9 @@ impl<'a> Ctx<'a> {
                                 for a in d.metadata.iter() {
                                     if let Some(n) = self.ann_js(uid, a) {
                                         fn_js.insert(fe, n);
+                                        if self.ann_is_js_interop(uid, a) {
+                                            js_interop_fns.insert(fe);
+                                        }
                                     }
                                 }
                             }
@@ -612,6 +628,9 @@ impl<'a> Ctx<'a> {
                                     for a in d.metadata.iter() {
                                         if let Some(n) = self.ann_js(uid, a) {
                                             var_js.insert(vid, n);
+                                            if self.ann_is_js_interop(uid, a) {
+                                                js_interop_vars.insert(vid);
+                                            }
                                         }
                                     }
                                 }
@@ -720,6 +739,24 @@ impl<'a> Ctx<'a> {
         self.facts_mut().js_libs = js_libs;
         self.facts_mut().fn_js = fn_js;
         self.facts_mut().var_js = var_js;
+        self.facts_mut().js_interop_fns = js_interop_fns;
+        self.facts_mut().js_interop_vars = js_interop_vars;
+        self.facts_mut().js_interop_libs = js_interop_libs;
+    }
+
+    /// The annotation `a` of `unit` is `dart:js_interop`'s `@JS` (`package:js`
+    /// re-exports the one of `dart:_js_annotations`).
+    fn ann_is_js_interop(&self, unit: UnitId, a: &ast::Annotation) -> bool {
+        let binding = match &a.name[..] {
+            [n] => self.program.lookup_in_unit(unit, n.sym),
+            [p, n] => self.program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+            _ => None,
+        };
+        matches!(
+            binding.and_then(|b| b.getter),
+            Some(Element::Class(c))
+                if self.program.library(self.program.class(c).library).uri == "dart:js_interop"
+        )
     }
 
     /// Annotation `@JSName('x')` (from `dart:_js_helper`): the JS name of the native member.
@@ -1238,6 +1275,71 @@ impl<'a> Ctx<'a> {
             }
             MemberKind::Field(v) => self.is_js_var(v),
         }
+    }
+
+    /// The declared type an interop read or call of `mk` is cast to, when the
+    /// result is checked: an `external` member of `dart:js_interop`'s kind
+    /// (an extension type over a JS type, a `@staticInterop` class or an
+    /// extension on one, or a top-level member whose `@JS`, or its library's,
+    /// is `dart:js_interop`'s). The CFE lowers each to a dynamic property read
+    /// or call followed by an implicit downcast to the declared type, so
+    /// `dart2js` and the DDC throw at the boundary when the JavaScript value is
+    /// not of that type (`external String get name` given `5` or
+    /// `undefined`). Omitted with the implicit downcasts (`-O3` up), as in
+    /// `dart2js`. `None` for `package:js`'s classes (only
+    /// [`Self::js_null_checkable`]), setters, top types and types with type
+    /// parameters.
+    pub fn js_checked_result(&self, mk: &MemberKind) -> Option<Ty> {
+        if !self.is_js_member_kind(mk) {
+            return None;
+        }
+        let (class, extension, library, ty, top_level) = match *mk {
+            MemberKind::Method(f) | MemberKind::Getter(f) => {
+                let fe = self.program.function(f);
+                if matches!(
+                    fe.kind,
+                    FunctionKind::Constructor
+                        | FunctionKind::SyntheticConstructor
+                        | FunctionKind::Setter
+                ) || fe.factory
+                {
+                    return None;
+                }
+                let ty = self.ty_of(self.outline.functions[f.0 as usize].return_type);
+                let top_level = fe.class.is_none()
+                    && fe.extension.is_none()
+                    && self.js_interop_fns.contains(&f);
+                (fe.class, fe.extension, fe.library, ty, top_level)
+            }
+            MemberKind::Field(v) => {
+                let var = self.program.variable(v);
+                let top_level = var.class.is_none() && self.js_interop_vars.contains(&v);
+                (var.class, None, var.library, self.var_ty(v), top_level)
+            }
+            MemberKind::Setter(_) => return None,
+        };
+        let lowered = match class {
+            Some(c) => {
+                self.program.class(c).kind == ClassKind::ExtensionType
+                    || self.js_classes.get(&c).is_some_and(|j| j.static_interop)
+            }
+            None => {
+                extension.is_some() || top_level || self.js_interop_libs.contains(&library)
+            }
+        };
+        if !lowered || ty.mentions_params() || matches!(ty, Ty::Dynamic | Ty::Void) {
+            return None;
+        }
+        if let Ty::Iface {
+            class,
+            nullable: true,
+            ..
+        } = &ty
+            && Some(*class) == self.object
+        {
+            return None;
+        }
+        Some(ty)
     }
 
     /// `_isNullCheckableJsInterop`: an interop member (not `@staticInterop`)

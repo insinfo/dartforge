@@ -582,8 +582,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         js
     }
 
-    /// `dart.jsInteropNullCheck(e)` when the interop member is non-nullable.
+    /// The result of the interop read or call `js` of `mk`: cast to the
+    /// declared type for a member of `dart:js_interop`'s kind
+    /// ([`Ctx::js_checked_result`]), `dart.jsInteropNullCheck(e)` when another
+    /// interop member is non-nullable.
     pub fn js_null_check(&self, js: Js, mk: &MemberKind) -> Js {
+        if self.checks.downcasts
+            && !self.in_const
+            && let Some(ty) = self.ctx.js_checked_result(mk)
+        {
+            return self.as_cast(&js, &ty);
+        }
         if self.ctx.js_null_checkable(mk) {
             return Js::prim(format!("dart.jsInteropNullCheck({})", js.code));
         }

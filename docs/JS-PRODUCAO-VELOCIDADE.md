@@ -3164,3 +3164,65 @@ Tamanho e execução não mudam.
 - testes: 1.070 passaram; ignorados: 106 passaram; nenhuma falha;
 - oráculos 2/2, e o oráculo sem cache de cada caso novo 1/1;
 - clippy sem mensagens novas.
+
+### 16.18 O resultado de membros externos de `dart:js_interop` é checado na fronteira
+
+A inferência (16.19) precisa saber se o tipo declarado de um valor vindo do
+JavaScript é garantido. O dartforge não checava nada. Para decidir, os mesmos
+programas foram compilados com o `dart2js` 3.6.2 (`-O2` e `-O4`) e com o DDC.
+Em cada um, o JavaScript devolve `5` ou `undefined` para um `external String
+get name`, nas três formas de interop.
+
+| forma | `dart2js -O2` | `dart2js -O4` | DDC | dartforge antes |
+|---|---|---|---|---|
+| extension type sobre `JSObject` | lança no acesso | não checa | lança no acesso | não checava |
+| `@staticInterop` com extensão | lança no acesso | não checa | lança no acesso | não checava |
+| `@JS` de topo de `dart:js_interop` | lança no acesso | não checa | lança no acesso | não checava |
+| classe `@JS` do `package:js` | não checa | não checa | (sem oráculo) | não checa |
+
+Detalhes do `-O2` e do DDC, que dão o mesmo resultado:
+- **Tipos primitivos:** `String` recebendo `5` ou `undefined` lança, e `int`
+  recebendo `5.5` também. `double` aceita `5`: todo número JS é `double`.
+- **Anuláveis:** `String?` e `JSObject?` aceitam `undefined`.
+- **Tipos JS:** `JSObject` recebendo `undefined` lança, e `JSString` recebendo
+  `5` também.
+- **Argumentos de callback:** os argumentos de uma função Dart chamada pelo
+  JavaScript (`.toJS`) são checados. O dartforge já fazia isso.
+- **Métodos genéricos do SDK:** `getProperty<T>`, `callMethod<T>` e `toDart`
+  também são checados. O dartforge já fazia isso.
+
+**Causa.** O CFE baixa cada membro externo de `dart:js_interop` para uma
+leitura ou chamada dinâmica seguida de um downcast implícito ao tipo
+declarado. O dartforge emitia só a leitura.
+
+**Correção** (`Ctx::js_checked_result` e `FnEmitter::js_null_check`). O
+resultado é convertido com `as` para o tipo declarado (`as_cast`, o mesmo de um
+`e as T`). Isso vale para:
+- membros de um extension type;
+- membros de uma classe `@staticInterop` e de uma extensão sobre ela;
+- funções, getters e variáveis de topo cujo `@JS`, ou o da biblioteca, é o de
+  `dart:js_interop`. O `package:js` reexporta o `@JS` de
+  `dart:_js_annotations`: o dartforge resolve a anotação para saber qual é.
+
+Ficam de fora:
+- as classes `@JS` do `package:js`, que continuam só com o
+  `jsInteropNullCheck` de antes;
+- setters, construtores, tipos topo e tipos com parâmetros de tipo.
+
+Como os outros downcasts implícitos, a conversão não é emitida do `-O3` em
+diante (`omit_implicit_checks`), como no `dart2js`.
+
+**Efeito.** Os apps são compilados com `-O4`, e o `main.dart.js` da suíte, do
+diag, do showcase, do synth100 e do synth1000 sai idêntico byte a byte ao do
+HEAD. Em `-O4`, o programa do caso devolve o mesmo que o `dart2js -O4`, sem
+lançar.
+
+**Caso.** `corpus/js/366_interop_checa_o_resultado_externo.dart`
+(`diverge-ddc`):
+- cada tipo da lista acima, recebendo um valor fora do tipo ou `undefined`;
+- funções e getters de topo;
+- um membro estático `@staticInterop`;
+- três callbacks chamados pelo JavaScript com argumentos errados.
+
+O caso bate com o DDC em desenvolvimento e em produção. No HEAD, falhava em
+13 das 21 linhas.
