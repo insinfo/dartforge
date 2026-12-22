@@ -132,6 +132,9 @@ pub struct Facts {
     /// Classes that are a supertype of some instantiable class outside its
     /// prototype chain ([`Ctx::implemented_outside_prototype`]).
     outside_prototype: std::sync::OnceLock<HashSet<ClassId>>,
+    /// The accessors of the `noSuchMethod` forwarders of each class
+    /// ([`Ctx::nsm_accessor_forwarders`]).
+    nsm_accessors: std::sync::OnceLock<HashMap<ClassId, HashSet<SymbolId>>>,
     /// The classes in the prototype chain of a native peer (the peer, its
     /// superclasses and their mixins), computed on first use.
     native_chain: std::sync::OnceLock<HashSet<ClassId>>,
@@ -2473,6 +2476,34 @@ impl<'a> Ctx<'a> {
                 out
             })
             .contains(&c)
+    }
+
+    /// The getters and setters that the `noSuchMethod` forwarders of each
+    /// concrete program class with a user `noSuchMethod` define (its
+    /// unimplemented abstract accessors). They are emitted after the fields
+    /// and are absent from `instance_members`.
+    pub fn nsm_accessor_forwarders(&self) -> &HashMap<ClassId, HashSet<SymbolId>> {
+        self.nsm_accessors.get_or_init(|| {
+            let mut forwarders: HashMap<ClassId, HashSet<SymbolId>> = HashMap::default();
+            for (i, k) in self.program.classes.iter().enumerate() {
+                let c = ClassId(i as u32);
+                if k.modifiers.abstract_
+                    || k.kind == ClassKind::Mixin
+                    || self.libs[k.library.0 as usize].is_sdk
+                    || !self.has_user_nsm(c)
+                {
+                    continue;
+                }
+                for (name, kind) in self.unimplemented_abstract(c) {
+                    if matches!(kind, MemberKind::Getter(_) | MemberKind::Setter(_))
+                        && let Some(name) = self.interner.lookup(name)
+                    {
+                        forwarders.entry(c).or_default().insert(name);
+                    }
+                }
+            }
+            forwarders
+        })
     }
 
     /// Whether some class that can have instances (not abstract, not a

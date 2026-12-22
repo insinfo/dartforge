@@ -3834,3 +3834,149 @@ ela só fecha quando o segundo micro chegar ao `dart2js -O2`. A eliminação por
 instanciação única é o primeiro item da inferência portada
 (`docs/JS-IR-E-INFERENCIA.md`). O atalho de identidade (pular a checagem
 quando o valor vem do mesmo campo) não entra.
+
+### 16.23 Campo sob um acessor herdado: *mixin* aplicado sobre o membro e campo de enum
+
+Defeito de correção, achado pela auditoria de 16.20. Existia antes deste
+trabalho e aparece em desenvolvimento, `-O1`, `-O2` e `-O4`. O `dart2js` `-O2`
+e `-O4` bate com a VM.
+
+**Sintoma.**
+- `mixin class MC { final int _a = 7; }` aplicada em `class Z extends A with
+  MC`, sobre o campo `A._a`: depois de `z._a = 5`, a leitura dava `5 5`, e a
+  VM dá `7 7`.
+- O mesmo vale para um `mixin` comum com campo sobre um campo ou getter da
+  classe onde é aplicado.
+- Campo de enum sob um acessor:
+  - de um *mixin* do enum (`enum G with MG { c; final int _w = 5; }`, com
+    `int get _w` em `MG`): lia 1;
+  - de um *mixin* com nome público (`p`): lia 1;
+  - de um encaminhador de `noSuchMethod` (`enum E implements HasV`, com
+    `set _v` na interface): lia `undefined` (`TypeError` em
+    desenvolvimento).
+
+**Causa comum.** O campo era guardado como propriedade própria simples sob a
+chave do membro, enquanto havia na cadeia de protótipos da instância um
+acessor com a mesma chave. A escrita do construtor e as escritas de fora
+passavam pelo acessor. Isso acontecia em dois pontos:
+- `private_field_is_virtual` não olhava o ponto de aplicação do *mixin*. Via
+  a sobrescrita por um subtipo da biblioteca e o membro de um supertipo do
+  próprio *mixin* (`on`), mas não o membro da classe sobre a qual ele é
+  aplicado (nem de um *mixin* aplicado antes dele);
+- o ramo de enum de `emit_class` forçava propriedade simples e ignorava a
+  sobrescrita.
+
+**Correção** (`module.rs`). Uma função só decide a forma do armazenamento de
+um campo: `field_form` devolve `Plain`, `PlainLate`, `Accessors`,
+`LateAccessors` ou `LateHelper`. Ela é consultada por todos os leitores:
+- o emissor (`emit_class`, que deriva o armazenamento e a virtualidade dela);
+- `super.x` (`expr.rs`, `super_field_storage`);
+- a leitura e a escrita no lugar (`accessor_inline::plain_field`);
+- o *setter* checado (`checked_setter_key`).
+
+Antes, cada um repetia a decisão com variações. Por exemplo, `super_field_storage`
+e `accessor_inline` não consideravam os nomes de supertipo nativo, e o
+*setter* checado repetia a condição do *helper*. Dentro de `field_form`, um
+campo só é propriedade simples se nenhum acessor com a sua chave pode estar
+na cadeia de protótipos:
+- nome privado: `private_field_is_virtual`, que ganhou
+  `overrides_at_mixin_application` e já tinha
+  `checked_field_of_implemented_class` (16.22). A condição nova vale quando
+  o *mixin* declara o nome e uma classe onde ele é aplicado tem, acima da
+  aplicação, um membro ou um encaminhador de `noSuchMethod` com esse nome:
+  na cadeia da superclasse ou num *mixin* aplicado antes;
+- campo público de enum: `enum_field_shadowed`. Ela procura um membro de
+  mesmo nome num *mixin* do enum ou acima dele, em `_Enum`, em `Object` (o
+  *getter* `runtimeType`), ou entre os encaminhadores de `noSuchMethod` do
+  enum;
+- outro campo público: `own_sdk::non_virtual_field` e os nomes de supertipo
+  nativo, como antes.
+
+Um `late` privado sem inicializador também não usa mais o *helper*
+`dart.lateFields` quando é covariante checado e sobrescreve um membro. Uma
+escrita pelo supertipo chega ao *setter* dele, e o do *helper* não checa
+(16.22). Linha `late implementado` do caso 371.
+
+**Por que é correta.**
+1. **A forma nova só troca propriedade simples por par de acessores**, e só
+   onde há acessor de mesma chave acima. O par de acessores é a forma geral
+   do campo virtual: o *getter* e o *setter* de cada classe ficam no seu
+   protótipo, sobre um armazenamento com chave própria (`C.x`). A escrita do
+   construtor vai ao armazenamento, e uma escrita de fora vai ao acessor mais
+   baixo da cadeia, como manda a regra do Dart para o membro mais específico.
+2. **As otimizações não mudam.** B2 (`trusted_plain_late`), `late_once` e
+   `accessor_inline` exigem classe comum e não *mixin*
+   (`ClassKind::Class` e `!is_mixed_in`). Elas nunca se aplicavam aos
+   campos afetados, que são de *mixin* ou de enum. `field_writes` conta pelo
+   nome. A condição nova de `private_field_is_virtual` só a torna verdadeira
+   em mais casos.
+3. **Os leitores concordam por construção.** Todos leem `field_form`.
+   `late_once` e `trusted_plain_late` são entradas de `field_form` (via
+   `plain_late`), então usam a virtualidade de base, `private_field_is_virtual`
+   e `non_virtual_field`. É a mesma que `field_form` usa.
+
+**Casos excluídos.**
+- Campo de enum público que só implementa um membro de interface, sem
+  `noSuchMethod`: não há acessor na cadeia, e o campo continua propriedade
+  simples.
+- Campo de *mixin* nunca aplicado: não é instanciado.
+
+**Caso.** `corpus/js/373_campo_sob_acessor_herdado.dart`. Ele cobre:
+- `mixin class` com `final` sobre o campo, inclusive `super._a`;
+- `mixin` com campo gravável sobre campo, e com campo sobre getter;
+- dois *mixins* (o segundo com `final` sobre o campo do primeiro);
+- `mixin ... on A`;
+- enum com *mixin* de getter privado, com *mixin* de get/set público e com
+  *mixin* de getter público;
+- enum com encaminhador de `noSuchMethod` privado e público, mais `values`,
+  `name` e `index`;
+- *mixin* com campo sobre um encaminhador de `noSuchMethod` da classe onde é
+  aplicado (o membro vem de `implements`);
+- enum com campo `runtimeType`.
+
+O HEAD (e32bda83) erra 8 das 13 linhas em `-O2`, e da mesma forma nos
+outros níveis. A correção passa em desenvolvimento, `-O1`, `-O2` e `-O4`. O
+caso declara `// ddc-wrong:`. O DDC 3.6.2 erra três linhas: deixa
+`z._a = 5` mudar o `final` da `mixin class`, e deixa o *setter* de
+`noSuchMethod` mudar o `final` do enum.
+
+**Auditoria.** A auditoria independente compilou os 316 programas do corpus
+com o HEAD e com a correção, em `-O1`, `-O2` e `-O4`: só o 373 muda. O
+synth1000 e um programa pesado de SDK também saem idênticos. Ela achou três
+casos vizinhos que o HEAD também errava, corrigidos acima e postos nos casos:
+- o encaminhador de `noSuchMethod` acima da aplicação do *mixin*;
+- o campo de enum sob o `runtimeType` de `Object`;
+- o `late` covariante implementado com o *helper*.
+
+Fora do escopo: um enum que declara um campo `name` e é lido estaticamente
+dá o `name` da extensão `EnumName` (resolução de membro, não armazenamento),
+no HEAD também. Fica na lista, ao lado da leniência de `name`.
+
+**Segunda auditoria.** Ela confirmou as três correções e comparou de novo o
+corpus inteiro, HEAD contra correção: em `-O1` e `-O2` mudam só 371 e 373, e
+em `-O4` só 373. Ela achou mais um caso vizinho, antigo, só em
+desenvolvimento: um campo `final` privado sob o encaminhador de
+`noSuchMethod` de um *setter* da subclasse, ou da classe que aplica o
+*mixin* (o *setter* vem de uma interface). A gravação do construtor caía no
+encaminhador e dava `JSNoSuchMethodError`. A causa era que
+`private_nsm_field_conflict` só via esses encaminhadores com o SDK próprio,
+porque o conjunto ficava no cache do modo SDK. O conjunto agora é um fato do
+programa (`Ctx::nsm_accessor_forwarders`), calculado uma vez e usado pelos
+dois modos. A produção lê o mesmo conjunto de antes. O 373 ganhou as duas
+linhas (`final sob encaminhador` e `final de mixin sob encaminhador`).
+
+Fica de fora uma mudança de comportamento. A escrita de um valor de tipo
+errado num `late final T` genérico (`LF<Object> lf = LFY<int>(); lf._f =
+'s'`) agora lança `TypeError` em desenvolvimento e em `-O1`/`-O2` quando a
+classe tem um implementador. Antes, no campo privado, não lançava. O
+`dart2js -O2` lança; a VM e o DDC aceitam, o que é um furo de soundness: a
+leitura por `LF<int>` devolve uma `String`. A checagem completa de
+`late final` covariante (campo próprio e herdado, privado e público, com e
+sem implementador) vem num patch próprio, com o marcador `vm-wrong` no
+corpus.
+
+**Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
+showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
+inclusive as partes diferidas. Tamanho e execução não mudam. O tempo de
+compilação do synth1000 em `-O4` também não muda (11,06 s nos dois, 3
+rodadas).

@@ -471,12 +471,7 @@ pub(crate) fn plain_field(ctx: &Ctx, class: ClassId, v: VariableId) -> bool {
     if var.late || var.static_ || var.external || !program_class(ctx, class) {
         return false;
     }
-    let name = ctx.interner.resolve(var.name);
-    if name.starts_with('_') {
-        !crate::module::private_field_is_virtual(ctx, class, name)
-    } else {
-        crate::own_sdk::non_virtual_field(ctx, class, var.name)
-    }
+    crate::module::field_form(ctx, class, v) == crate::module::FieldForm::Plain
 }
 
 /// `DARTFORGE_JSPROD_LATE_READ=1` reads the storage of a `late` field before

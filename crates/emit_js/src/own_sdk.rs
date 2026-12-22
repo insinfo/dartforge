@@ -138,26 +138,7 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
         // Synthetic noSuchMethod accessors are emitted after fields and are
         // absent from instance_members. A final field must not use their
         // public property as its constructor storage.
-        let mut forwarders: HashMap<ClassId, HashSet<dartforge_intern::SymbolId>> =
-            HashMap::default();
-        for (i, k) in p.classes.iter().enumerate() {
-            let c = ClassId(i as u32);
-            if !k.modifiers.abstract_
-                && k.kind != dartforge_elements::model::ClassKind::Mixin
-                && !ctx.libs[k.library.0 as usize].is_sdk
-                && ctx.has_user_nsm(c)
-            {
-                for (name, kind) in ctx.unimplemented_abstract(c) {
-                    if matches!(
-                        kind,
-                        crate::ctx::MemberKind::Getter(_) | crate::ctx::MemberKind::Setter(_)
-                    ) && let Some(name) = ctx.interner.lookup(name)
-                    {
-                        forwarders.entry(c).or_default().insert(name);
-                    }
-                }
-            }
-        }
+        let forwarders = ctx.nsm_accessor_forwarders().clone();
         for (i, k) in p.classes.iter().enumerate() {
             mixins.extend(k.mixin_classes.iter().copied());
             // The ancestors of `k` through the superclass and the applied mixins.
@@ -210,16 +191,13 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
 }
 
 /// Private noSuchMethod accessors collide only within their declaring library.
+/// The same in both SDK modes: the forwarders are emitted in development too.
 pub(crate) fn private_nsm_field_conflict(
     ctx: &Ctx,
     c: ClassId,
     name: dartforge_intern::SymbolId,
 ) -> bool {
-    let Some(sdk) = ctx.sdk.as_ref() else {
-        return false;
-    };
-    let (_, _, forwarders) = field_virtuality(ctx, sdk);
-    forwarders.iter().any(|(&k, names)| {
+    ctx.nsm_accessor_forwarders().iter().any(|(&k, names)| {
         names.contains(&name)
             && ctx.lib_of_class(k) == ctx.lib_of_class(c)
             && (k == c || ctx.as_super(&ctx.this_ty(k), c).is_some())

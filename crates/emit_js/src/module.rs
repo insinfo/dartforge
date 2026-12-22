@@ -2149,11 +2149,6 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     };
 
     // Instance fields.
-    let native_names = if ctx.sdk.is_some() {
-        native_member_names(ctx, c)
-    } else {
-        HashSet::default()
-    };
     let mut fields: Vec<FieldInfo> = Vec::new();
     for &vid in &class.fields {
         let v = ctx.program.variable(vid);
@@ -2179,44 +2174,33 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         }
         let var = &list.variables[index];
         let private = name.starts_with('_');
-        // Production profile: a public field that nobody overrides is a plain
-        // property (`own_sdk::non_virtual_field`).
-        // A member name of a native supertype stays an accessor:
-        // `defineExtensionAccessors` copies the *getter* to the `dartx` key, which
-        // is where it is read from.
-        // A trusted `late` field without an initializer is a plain field
-        // ([`plain_late`]).
-        let plain_late = plain_late(ctx, c, vid).filter(|_| !native_names.contains(&name));
+        // The form of the field's storage, the one decision every reader
+        // shares ([`field_form`]).
+        let form = field_form(ctx, c, vid);
+        let plain_late = match form {
+            FieldForm::PlainLate { trusted } => Some(trusted),
+            _ => None,
+        };
         let trusted = plain_late.is_some();
         let late = v.late && !trusted;
-        let plain = !private
-            && !is_enum
-            && !late
-            && !native_names.contains(&name)
-            && crate::own_sdk::non_virtual_field(ctx, c, v.name);
-        // A checked field of an implemented class keeps its own `late`
-        // accessors, whose setter checks ([`checked_field_of_implemented_class`]).
-        let helper = late
-            && var.initializer.is_none()
-            && ctx.sdk.is_some()
-            && private
-            && !is_mixin
-            && !checked_field_of_implemented_class(ctx, c, &name);
-        // A private field that overrides an inherited member of its library
-        // (a getter, or a `noSuchMethod` forwarder) is an accessor pair too.
-        let private_override = private && !late && private_field_is_virtual(ctx, c, &name);
-        let storage = if helper {
-            None
-        } else if late {
-            Some(m.private_sym(ctx, class.library, &format!("_#{cname}#{name}")))
-        } else if private && !private_override {
-            Some(m.private_sym(ctx, class.library, &name))
-        } else if is_enum || plain {
-            None
-        } else {
-            Some(m.private_sym(ctx, class.library, &format!("{cname}.{name}")))
+        let helper = form == FieldForm::LateHelper;
+        let storage = match form {
+            FieldForm::LateHelper => None,
+            FieldForm::LateAccessors => {
+                Some(m.private_sym(ctx, class.library, &format!("_#{cname}#{name}")))
+            }
+            FieldForm::Plain | FieldForm::PlainLate { .. } if private => {
+                Some(m.private_sym(ctx, class.library, &name))
+            }
+            FieldForm::Plain | FieldForm::PlainLate { .. } => None,
+            FieldForm::Accessors => {
+                Some(m.private_sym(ctx, class.library, &format!("{cname}.{name}")))
+            }
         };
-        let virtual_ = late || private_override || (!private && !is_enum && !plain);
+        let virtual_ = matches!(
+            form,
+            FieldForm::Accessors | FieldForm::LateAccessors | FieldForm::LateHelper
+        );
         let ty = ctx.var_ty(vid);
         // A `late` field that can hold `null` records whether it was set
         // (`null` is a value), as the CFE lowers it.
@@ -4345,6 +4329,92 @@ fn trusted_write(ctx: &Ctx, f: &FieldInfo) -> bool {
         && crate::checks::late_trusted_in_scope(ctx, f.vid)
 }
 
+/// How an instance field is stored. The emitter ([`emit_class`]), `super.x`
+/// (`expr.rs`, `super_field_storage`), the in-place accessors
+/// (`accessor_inline::plain_field`) and the checked setter
+/// ([`checked_setter_key`]) all read it from [`field_form`], so no two of them
+/// can decide differently.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FieldForm {
+    /// A data property of the instance under the member's key (the private
+    /// name, or the public name of a field nothing overrides, or an enum's).
+    Plain,
+    /// A `late` field stored as a plain property ([`plain_late`]).
+    PlainLate { trusted: bool },
+    /// A `get`/`set` pair over a storage of its own (a virtual field).
+    Accessors,
+    /// A `late` field's own `get`/`set` pair, with the `LateError` checks.
+    LateAccessors,
+    /// A private `late` field without an initializer through the
+    /// `dart.lateFields` helper (own SDK only).
+    LateHelper,
+}
+
+/// The [`FieldForm`] of the instance field `vid` of `c`.
+///
+/// A field is a plain property only when no accessor with its key can be in
+/// the prototype chain of an instance: not overridden and not overriding
+/// ([`private_field_is_virtual`], which also covers a mixin applied over a
+/// member and a checked field of an implemented class, and
+/// `own_sdk::non_virtual_field` for a public name), not under an accessor of
+/// a mixin, of `_Enum` or of a `noSuchMethod` forwarder for an enum's field
+/// ([`enum_field_shadowed`]), and not a member name of a native supertype
+/// (`defineExtensionAccessors` copies the getter to the `dartx` key).
+pub(crate) fn field_form(ctx: &Ctx, c: ClassId, vid: VariableId) -> FieldForm {
+    let v = ctx.program.variable(vid);
+    let name = ctx.name(v.name);
+    let class = ctx.program.class(c);
+    let private = name.starts_with('_');
+    let native = !private && ctx.sdk.is_some() && native_member_names(ctx, c).contains(name);
+    if let Some(trusted) = plain_late(ctx, c, vid).filter(|_| !native) {
+        return FieldForm::PlainLate { trusted };
+    }
+    if v.late {
+        let no_init = match v.node {
+            VariableRef::Field {
+                unit,
+                member,
+                index,
+            } => match &ctx.program.unit(unit).ast.member(member).kind {
+                MemberKind::Field(list) => list
+                    .variables
+                    .get(index)
+                    .is_some_and(|d| d.initializer.is_none()),
+                _ => false,
+            },
+            _ => false,
+        };
+        // A checked field of an implemented class keeps its own accessors,
+        // whose setter checks ([`checked_field_of_implemented_class`]).
+        // So does a checked field that overrides a member: a write through
+        // the supertype reaches its setter, which must check, and the
+        // helper's does not.
+        return if no_init
+            && ctx.sdk.is_some()
+            && private
+            && class.kind != ClassKind::Mixin
+            && !checked_field_of_implemented_class(ctx, c, name)
+            && !(covariant_checked_field(ctx, c, vid) && private_field_is_virtual(ctx, c, name))
+        {
+            FieldForm::LateHelper
+        } else {
+            FieldForm::LateAccessors
+        };
+    }
+    let virtual_ = if private {
+        private_field_is_virtual(ctx, c, name)
+    } else if class.kind == ClassKind::Enum {
+        enum_field_shadowed(ctx, c, name)
+    } else {
+        native || !crate::own_sdk::non_virtual_field(ctx, c, v.name)
+    };
+    if virtual_ {
+        FieldForm::Accessors
+    } else {
+        FieldForm::Plain
+    }
+}
+
 /// A `late` field stored as a plain property, like a field that is not
 /// `late`: `Some(true)` for a trusted one ([`trusted_plain_late`]), which
 /// has no slot in the constructor; `Some(false)` for one that every
@@ -4440,28 +4510,10 @@ pub(crate) fn checked_setter_key(
         return None;
     }
     // A field with its own accessor pair already checks in its setter.
-    let stored_plain = if v.late {
-        let VariableRef::Field {
-            unit,
-            member,
-            index,
-        } = v.node
-        else {
-            return None;
-        };
-        let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
-            return None;
-        };
-        let no_init = list
-            .variables
-            .get(index)
-            .is_some_and(|d| d.initializer.is_none());
-        // The `dart.lateFields` helper (not for a `mixin`, whose `late`
-        // fields have their own accessors), or a plain property.
-        (no_init && ctx.sdk.is_some() && !is_mixin) || plain_late(ctx, c, vid).is_some()
-    } else {
-        !private_field_is_virtual(ctx, c, name)
-    };
+    let stored_plain = matches!(
+        field_form(ctx, c, vid),
+        FieldForm::Plain | FieldForm::PlainLate { .. } | FieldForm::LateHelper
+    );
     // A key no member of the program can have (`_w#checkedSet` became
     // `_w$checkedSet`, a valid Dart name, and `0_w` the public `$0_w$1c`):
     // with the own SDK the private name is a property name, and `_w=`
@@ -4483,9 +4535,101 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
     overrides_supertype_member(ctx, c, name)
         || overridden_in_library(ctx, c, name)
         || checked_field_of_implemented_class(ctx, c, name)
+        || overrides_at_mixin_application(ctx, c, name)
         || ctx
             .sym(name)
             .is_some_and(|name| crate::own_sdk::private_nsm_field_conflict(ctx, c, name))
+}
+
+/// Whether the public field `name` of the enum `c` has a member of the same
+/// name (or its setter) above it in the prototype chain: in a mixin applied
+/// to the enum (or above that mixin), in `_Enum`, or as one of the enum's
+/// `noSuchMethod` forwarders. A plain property written by the constructor
+/// would then go through that accessor.
+fn enum_field_shadowed(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    let keys: Vec<_> = [ctx.sym(name), ctx.sym(&format!("{name}_="))]
+        .into_iter()
+        .flatten()
+        .collect();
+    let class = ctx.program.class(c);
+    // `Object` too: its `runtimeType` getter would take a field's store.
+    let mut stack: Vec<ClassId> = class.mixin_classes.clone();
+    stack.extend(ctx.underscore_enum);
+    stack.extend(ctx.object);
+    let mut seen = HashSet::default();
+    while let Some(k) = stack.pop() {
+        if !seen.insert(k) {
+            continue;
+        }
+        let kc = ctx.program.class(k);
+        if keys.iter().any(|s| kc.instance_members.contains_key(s)) {
+            return true;
+        }
+        stack.extend(kc.supertype_class);
+        stack.extend(kc.mixin_classes.iter().copied());
+    }
+    ctx.has_user_nsm(c)
+        && ctx
+            .unimplemented_abstract(c)
+            .iter()
+            .any(|(n, _)| n.as_str() == name)
+}
+
+/// Whether the mixin `c` (a `mixin` or a class used as one) declares the
+/// private `name` while a class it is applied to has a member of that name
+/// above the application: in its superclass chain or in a mixin applied
+/// before `c` (`class Z extends A with M, C`). The application then overrides
+/// that member, and `c`'s field is an accessor pair; as a plain property the
+/// constructor's store would go through the accessor above.
+fn overrides_at_mixin_application(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    if !ctx.is_mixed_in(c) {
+        return false;
+    }
+    let keys: Vec<_> = [ctx.sym(name), ctx.sym(&format!("{name}_="))]
+        .into_iter()
+        .flatten()
+        .collect();
+    let library = ctx.program.class(c).library;
+    // A member of `k`, or one of its `noSuchMethod` forwarders (they are not
+    // in `instance_members`; the interface member may come from `implements`).
+    let declares = |k: ClassId| {
+        let kc = ctx.program.class(k);
+        let same = |lib: LibraryId| !name.starts_with('_') || lib == library;
+        (same(kc.library) && keys.iter().any(|s| kc.instance_members.contains_key(s)))
+            || (ctx.has_user_nsm(k)
+                && ctx.unimplemented_abstract(k).iter().any(|(n, mk)| {
+                    n.as_str() == name
+                        && match mk {
+                            crate::ctx::MemberKind::Method(f)
+                            | crate::ctx::MemberKind::Getter(f)
+                            | crate::ctx::MemberKind::Setter(f) => {
+                                same(ctx.program.function(*f).library)
+                            }
+                            crate::ctx::MemberKind::Field(_) => true,
+                        }
+                }))
+    };
+    (0..ctx.program.classes.len()).any(|x| {
+        let xc = ctx.program.class(ClassId(x as u32));
+        let Some(pos) = xc.mixin_classes.iter().position(|&m| m == c) else {
+            return false;
+        };
+        let mut stack: Vec<ClassId> = xc.mixin_classes[..pos].to_vec();
+        stack.extend(xc.supertype_class);
+        let mut seen = HashSet::default();
+        while let Some(k) = stack.pop() {
+            if Some(k) == ctx.object || k == c || !seen.insert(k) {
+                continue;
+            }
+            if declares(k) {
+                return true;
+            }
+            let kc = ctx.program.class(k);
+            stack.extend(kc.supertype_class);
+            stack.extend(kc.mixin_classes.iter().copied());
+        }
+        false
+    })
 }
 
 /// Whether `name` is a writable covariant field of `c` whose setter checks

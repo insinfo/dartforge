@@ -4314,15 +4314,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let MemberKind::Field(vid) = m.kind else {
             return false;
         };
-        let var = self.ctx.program.variable(vid);
-        if var.late {
-            // A `late` field stored as a plain property (`plain_late`).
-            return crate::module::plain_late(self.ctx, m.class, vid).is_some();
-        }
-        if name.starts_with('_') {
-            return !crate::module::private_field_is_virtual(self.ctx, m.class, name);
-        }
-        crate::own_sdk::non_virtual_field(self.ctx, m.class, var.name)
+        // A plain property, `late` or not ([`crate::module::field_form`]).
+        matches!(
+            crate::module::field_form(self.ctx, m.class, vid),
+            crate::module::FieldForm::Plain | crate::module::FieldForm::PlainLate { .. }
+        )
     }
 
     /// `recv[key](v)` instead of `recv.name = v` when the written member is a

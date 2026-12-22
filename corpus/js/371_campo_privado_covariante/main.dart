@@ -139,6 +139,18 @@ extension type XT(G<Object> g) implements G<Object> {
   void poe(Object o) => _w = o;
 }
 
+// A covariant `late` field of a class that implements another: a write
+// through the implemented class reaches its setter, which checks (it is not
+// the `dart.lateFields` helper's, which does not).
+class GL<T> {
+  late T _l;
+}
+
+class XL<T> implements GL<T> {
+  @override
+  late T _l;
+}
+
 // A local initialized by an extension type's constructor is not exact: the
 // object is the representation.
 extension type XT2.feito(G<Object> g) implements G<Object> {
@@ -249,6 +261,8 @@ void main() {
   print('tipo de extensao ${t(() => xt.poe('s'))} ${t(() => xt.poe(4))} ${xt.w}');
   final xt2 = XT2(G<int>(1));
   print('construtor de tipo de extensao ${t(() => xt2._w = 's')} ${xt2.w}');
+  GL<Object> gl = XL<int>();
+  print('late implementado ${t(() => gl._l = 's')} ${t(() => gl._l = 1)}');
   C c = N();
   print('nsm campo ${t(() => c._x)}');
   print('nsm getter ${t(() => c.y)}');
