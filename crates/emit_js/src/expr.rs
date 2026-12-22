@@ -693,6 +693,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ..
             } => {
                 let (js, ty, guards) = self.emit_selector(e, expected);
+                // A null-shorting guard makes the whole chain `null` when
+                // its receiver is: the chain's value is nullable whatever the
+                // last selector gives (`(a?.b.c)!` checks).
+                let ty = if guards.is_empty() {
+                    ty
+                } else {
+                    ty.with_nullable(true)
+                };
                 (self.wrap_guards(js, guards), ty)
             }
             _ => self.emit_expr_inner(e, expected),
@@ -4613,7 +4621,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } else {
             self.ctx.sym(name)
         };
-        let fid = *class.constructors.get(&key?)?;
+        let key = key?;
+        // A named mixin application (`class B = A with M;`) declares no
+        // constructor: it forwards each of its superclass's.
+        let (sig, factory, declared) = match class.constructors.get(&key) {
+            Some(&fid) => (
+                self.ctx.fn_ty(fid),
+                self.ctx.program.function(fid).factory,
+                true,
+            ),
+            None => (self.forwarded_constructor_ty(c, key)?, false, false),
+        };
         let params = &self.ctx.class_params[c.0 as usize];
         let mut subst = HashMap::default();
         for (p, a) in params.iter().zip(targs.iter()) {
@@ -4624,7 +4642,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             args: targs.clone(),
             nullable: false,
         };
-        let ty = match self.ctx.fn_ty(fid).subst_prop(&subst) {
+        let ty = match sig.clone().subst_prop(&subst) {
             Ty::Fn {
                 pos,
                 opt,
@@ -4641,12 +4659,43 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             },
             t => t,
         };
-        let f = self.ctx.program.function(fid);
         let cname = if name == "new" {
             "new".to_string()
         } else {
             static_member_name(name)
         };
+        // A forwarded constructor of a class without type parameters has no
+        // static tear-off: a closure that calls it, cached as a module
+        // constant so that `B.new == B.new`.
+        if !declared && self.ctx.class_params[c.0 as usize].is_empty() {
+            let Ty::Fn {
+                pos, opt, named, ..
+            } = &ty
+            else {
+                return None;
+            };
+            let mut values: Vec<String> = (0..pos.len() + opt.len())
+                .map(|i| format!("a{i}"))
+                .collect();
+            if !named.is_empty() {
+                values.push("opts".into());
+            }
+            let values = values.join(", ");
+            let code = format!(
+                "dart.fn(({values}) => new {}.{cname}({values}), {})",
+                self.class_ref(c),
+                self.rti(&ty)
+            );
+            self.m.note_const_record(self.lib);
+            let lv = self.lib_var(self.lib);
+            return Some((
+                Js::prim(format!(
+                    "{lv}.$C({}, () => {code})",
+                    js::string_literal(&code)
+                )),
+                ty,
+            ));
+        }
         // The static tearoff exists when the class has no type parameters of
         // its own (it passes the class's `rti` to the constructor itself).
         if self.ctx.class_params[c.0 as usize].is_empty() {
@@ -4664,7 +4713,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // parameters (`GGen.new` is a `GGen<T> Function<T>(int)`), and a
         // canonical constant; with them, its instantiation (`gbind`, equal
         // for equal types, canonical for constant ones).
-        let (generic, generic_ty) = self.generic_ctor_tearoff(c, fid, &cname, f.factory);
+        let (generic, generic_ty) = self.generic_ctor_tearoff(c, sig, &cname, factory);
         if targs.is_empty() {
             return Some((generic, generic_ty));
         }
@@ -4745,8 +4794,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             static_member_name(name)
         };
         let factory = self.ctx.program.function(fid).factory;
+        let sig = self.ctx.fn_ty(fid);
         let (js, ty) =
-            self.generic_ctor_tearoff_over(c, fid, &cname, factory, &alias_params, &args);
+            self.generic_ctor_tearoff_over(c, sig, &cname, factory, &alias_params, &args);
         self.alias_tearoffs
             .insert(js.code.clone(), (td, name.to_string()));
         Some((js, ty))
@@ -4758,7 +4808,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     fn generic_ctor_tearoff(
         &mut self,
         c: ClassId,
-        fid: dartforge_elements::model::FunctionElementId,
+        sig: Ty,
         cname: &str,
         factory: bool,
     ) -> (Js, Ty) {
@@ -4771,7 +4821,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 nullable: false,
             })
             .collect();
-        self.generic_ctor_tearoff_over(c, fid, cname, factory, &params, &args)
+        self.generic_ctor_tearoff_over(c, sig, cname, factory, &params, &args)
     }
 
     /// [`Self::generic_ctor_tearoff`] generic over `params` (a type alias's),
@@ -4781,7 +4831,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     fn generic_ctor_tearoff_over(
         &mut self,
         c: ClassId,
-        fid: dartforge_elements::model::FunctionElementId,
+        sig: Ty,
         cname: &str,
         factory: bool,
         params: &[crate::ty::TyParam],
@@ -4822,7 +4872,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // The constructor's signature in terms of the fresh parameters.
         let class_map: HashMap<u32, Ty> =
             class_params.iter().map(|p| p.id).zip(inst_args).collect();
-        let (pos, opt, named, nullable) = match self.ctx.fn_ty(fid).subst(&class_map) {
+        let (pos, opt, named, nullable) = match sig.subst(&class_map) {
             Ty::Fn {
                 pos,
                 opt,
@@ -4938,7 +4988,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.ctx.sym(name)
         };
         if let Some(sym) = key {
-            if class.constructors.contains_key(&sym) {
+            // A named mixin application forwards its superclass's
+            // constructors (`class B = A with M;`: `B.new`).
+            if self.ctx.has_constructor(c, sym) {
                 // Raw `C.new`: generic over the class's parameters (an
                 // implicit instantiation, with a context, happens in
                 // `coerce_to`).
@@ -5227,7 +5279,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let is_inc = matches!(op, UnaryOp::PrefixInc | UnaryOp::PostfixInc);
                 let prefix = matches!(op, UnaryOp::PrefixInc | UnaryOp::PrefixDec);
                 let bop = if is_inc { BinaryOp::Add } else { BinaryOp::Sub };
-                self.emit_compound(operand, bop, None, Some(1), prefix, e)
+                let (js, ty) = self.emit_compound(operand, bop, None, Some(1), prefix, e);
+                // `a?.x++` is `null` when `a` is (null-shorting).
+                if null_shorted(self.ast(), operand) {
+                    return (js, ty.with_nullable(true));
+                }
+                (js, ty)
             }
         }
     }
@@ -5887,6 +5944,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     // -----------------------------------------------------------------------
 
     fn emit_assign(&mut self, op: AssignOp, target: ExprId, value: ExprId, e: ExprId) -> (Js, Ty) {
+        let (js, ty) = self.emit_assign_value(op, target, value, e);
+        // `a?.x = v` is `null` when `a` is (null-shorting).
+        if null_shorted(self.ast(), target) {
+            return (js, ty.with_nullable(true));
+        }
+        (js, ty)
+    }
+
+    fn emit_assign_value(
+        &mut self,
+        op: AssignOp,
+        target: ExprId,
+        value: ExprId,
+        e: ExprId,
+    ) -> (Js, Ty) {
         match op {
             AssignOp::Assign => {
                 // A local's context is its declared type (`writeType`), not
@@ -8011,6 +8083,42 @@ pub fn binop_name(op: BinaryOp) -> &'static str {
         BinaryOp::IfNull => "??",
         // `a ~ b`: a compile-time error (`NOT_BINARY_OPERATOR`); it never reaches emission.
         BinaryOp::NotBinary => "~",
+    }
+}
+
+/// `e` is a selector chain (or an assignment or increment of one) with a
+/// null-aware link (`?.`, `?[`) below its last selector: when that link's
+/// receiver is `null`, the whole chain is `null`, whatever its last selector
+/// gives. Parentheses end a chain.
+pub(crate) fn null_shorted(ast: &ast::Ast, e: ExprId) -> bool {
+    let mut cur = e;
+    loop {
+        cur = match &ast.expr(cur).kind {
+            ExprKind::Property {
+                target, null_aware, ..
+            }
+            | ExprKind::Index {
+                target, null_aware, ..
+            } => {
+                if *null_aware {
+                    return true;
+                }
+                *target
+            }
+            ExprKind::Call { target, .. }
+            | ExprKind::TypeArguments { target, .. }
+            | ExprKind::Assign { target, .. } => *target,
+            ExprKind::Unary {
+                op:
+                    UnaryOp::NullAssert
+                    | UnaryOp::PrefixInc
+                    | UnaryOp::PrefixDec
+                    | UnaryOp::PostfixInc
+                    | UnaryOp::PostfixDec,
+                operand,
+            } => *operand,
+            _ => return false,
+        };
     }
 }
 

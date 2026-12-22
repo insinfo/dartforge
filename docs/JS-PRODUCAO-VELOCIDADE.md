@@ -3092,3 +3092,75 @@ da64e623 → ligada):
 - testes: 1.070 passaram; ignorados: 106 passaram; nenhuma falha;
 - oráculos 2/2, e os oráculos sem cache de `361` e `362` 1/1 cada;
 - clippy sem mensagens novas.
+
+### 16.17 Quatro defeitos antigos achados pela auditoria da inferência
+
+A auditoria adversarial da inferência global (16.18) achou quatro defeitos que
+já existiam com ela desligada, em desenvolvimento e em produção. Nenhum é de
+velocidade. Foram corrigidos à parte, antes da inferência.
+
+1. **Encurtamento de null entre parênteses** (`expr.rs`, `emit_expr` e
+   `null_shorted`).
+   - **Sintoma:** `(a?.b.c)!` não verificava e dava `null` quando `a` era
+     `null`. O mesmo valia para `(a?.b.m())!`, `(lo?[0].x)!` e o valor de
+     `(a?.x = 7)`, `(a?.x += 1)`, `(a?.x ??= v)`, `(a?.x++)` e `(++a?.x)`.
+   - **Causa:** a emissão da cadeia embrulhava os guardas
+     (`t = a, t == null ? null : t.b.c`), mas devolvia o tipo do último
+     seletor, que não é anulável. O `!` de fora via um tipo não anulável e
+     não emitia `dart.nullCheck`.
+   - **Correção:** uma cadeia com guarda tem tipo anulável. Uma atribuição ou
+     um incremento cujo alvo é uma cadeia com elo `?.` ou `?[` abaixo dele
+     também.
+   - **Sem os parênteses**, `a?.b!.c` continua dentro da cadeia e não lança.
+2. **Tear-off de construtor de uma aplicação de mixin** (`expr.rs`,
+   `ctor_tearoff`).
+   - **Sintoma:** `class B = A with M;` não declara construtores: encaminha
+     os da superclasse. `B.new` virava `dart.dload(B, "new")` e lançava
+     `NoSuchMethodError`.
+   - **Correção:** o acesso estático aceita o construtor encaminhado
+     (`has_constructor`). O tear-off usa o tipo encaminhado
+     (`forwarded_constructor_ty`):
+     - sem parâmetros de tipo, é uma closure `new B.new(…)` guardada como
+       constante do módulo, para que `B.new == B.new` e `identical` deem
+       verdadeiro;
+     - com parâmetros de tipo, segue o caminho genérico de sempre, que passou
+       a receber a assinatura em vez do construtor.
+3. **Campo abstrato com `noSuchMethod`** (`ctx.rs`, `has_concrete_member` e
+   `abstract_variable`).
+   - **Sintoma:** `abstract Object? x;` declara só um getter e um setter
+     abstratos. Numa classe concreta com `noSuchMethod`, o setter era
+     encaminhado, mas o getter não. A leitura dava o armazenamento (`null`),
+     e não o resultado de `noSuchMethod`.
+   - **Causa:** `has_concrete_member` tratava todo campo como concreto.
+   - **Correção:** um campo é abstrato quando o seu acessor implícito é. Uma
+     redeclaração abstrata de um campo concreto herdado continua implementada
+     pelo armazenamento da superclasse, sem encaminhador.
+4. **`(a?.x = 7)!` em produção**: o mesmo defeito do item 1, pelo valor da
+   atribuição.
+
+**Casos.**
+- `corpus/js/363_encurtamento_de_null_entre_parenteses.dart`: cada forma do
+  item 1, com o receptor `null` e não `null`, mais `a?.b!.c` sem parênteses e
+  uma leitura por índice.
+- `corpus/js/364_tear_off_de_aplicacao_de_mixin.dart`: `B.new`, `B.named` com
+  nomeados, `map(B.new)`, `identical(B.new, B.new)`, `H<String>.new`, o
+  genérico cru `H.named` instanciado depois e a instanciação implícita num
+  contexto tipado.
+- `corpus/js/365_campo_abstrato_e_nosuchmethod.dart`: campos abstratos
+  lidos e escritos por `noSuchMethod`, com `is`, e uma redeclaração abstrata
+  de um campo concreto herdado numa classe com `noSuchMethod`.
+
+Os três falham no HEAD (c39fdde7) em desenvolvimento e em produção, e passam
+com a correção. Eles batem com o DDC.
+
+**Efeito no JS dos apps.** Nenhum: o `main.dart.js` da suíte, do diag, do
+showcase, do synth100 e do synth1000 sai idêntico byte a byte ao do HEAD.
+Tamanho e execução não mudam.
+
+**Prova.** `proof.sh`:
+- corpus 365/365 em desenvolvimento e em produção;
+- DDC×VM 342/365, mais 23 declarados;
+- e2e 34/34 nos dois modos;
+- testes: 1.070 passaram; ignorados: 106 passaram; nenhuma falha;
+- oráculos 2/2, e o oráculo sem cache de cada caso novo 1/1;
+- clippy sem mensagens novas.

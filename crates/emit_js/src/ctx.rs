@@ -2574,7 +2574,7 @@ impl<'a> Ctx<'a> {
                     MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => {
                         self.program.function(f).abstract_
                     }
-                    MemberKind::Field(v) => self.program.variable(v).external && false,
+                    MemberKind::Field(v) => self.abstract_variable(v),
                 };
                 if !abstract_ {
                     return true;
@@ -2587,6 +2587,23 @@ impl<'a> Ctx<'a> {
             }
         }
         false
+    }
+
+    /// The instance variable `v` is declared `abstract` (`abstract int x;`):
+    /// only its implicit accessors carry the flag.
+    pub fn abstract_variable(&self, v: VariableId) -> bool {
+        let var = self.program.variable(v);
+        let Some(c) = var.class else {
+            return false;
+        };
+        self.program
+            .class(c)
+            .instance_members
+            .get(&var.name)
+            .is_some_and(|&f| {
+                let f = self.program.function(f);
+                f.variable == Some(v) && f.abstract_
+            })
     }
 
     /// The class (itself or an ancestor, not counting Object) declares `noSuchMethod`.
