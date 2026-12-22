@@ -1290,6 +1290,16 @@ impl<'a> Ctx<'a> {
     /// [`Self::js_null_checkable`]), setters, top types and types with type
     /// parameters.
     pub fn js_checked_result(&self, mk: &MemberKind) -> Option<Ty> {
+        self.js_checked_result_at(mk, None)
+    }
+
+    /// [`Self::js_checked_result`] at a use whose result type is `inst`: a
+    /// declared type with type parameters (`external T get x` of a generic
+    /// extension type, `external T f<T extends JSAny?>()`) is checked against
+    /// the instantiated one, as `dart2js` and the DDC do (the CFE's downcast
+    /// is to the substituted type). Not when `inst` still has type
+    /// parameters.
+    pub fn js_checked_result_at(&self, mk: &MemberKind, inst: Option<&Ty>) -> Option<Ty> {
         if !self.is_js_member_kind(mk) {
             return None;
         }
@@ -1327,7 +1337,12 @@ impl<'a> Ctx<'a> {
                 extension.is_some() || top_level || self.js_interop_libs.contains(&library)
             }
         };
-        if !lowered || ty.mentions_params() || matches!(ty, Ty::Dynamic | Ty::Void) {
+        let ty = match inst {
+            _ if !ty.mentions_params() => ty,
+            Some(t) if !t.mentions_params() => t.clone(),
+            _ => return None,
+        };
+        if !lowered || matches!(ty, Ty::Dynamic | Ty::Void) {
             return None;
         }
         if let Ty::Iface {

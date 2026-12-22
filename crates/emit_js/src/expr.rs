@@ -3147,11 +3147,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let f = self.ctx.program.function(fid);
                 if self.ctx.is_js_member(fid) {
                     return match f.kind {
-                        FunctionKind::Getter => (
-                            self.js_null_check(Js::prim(js), &MemberKind::Getter(fid)),
-                            self.ctx
-                                .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type),
-                        ),
+                        FunctionKind::Getter => {
+                            let ret = self
+                                .ctx
+                                .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type);
+                            (
+                                self.js_null_check(Js::prim(js), &MemberKind::Getter(fid), &ret),
+                                ret,
+                            )
+                        }
                         FunctionKind::Setter => (Js::prim(js), Ty::Dynamic),
                         _ => (
                             Js::prim(format!(
@@ -3187,7 +3191,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (js, ty) = self.element_ref(el).expect("variable");
                 if self.ctx.is_js_var(vid) {
                     return (
-                        self.js_null_check(Js::prim(js), &MemberKind::Field(vid)),
+                        self.js_null_check(Js::prim(js), &MemberKind::Field(vid), &ty),
                         ty,
                     );
                 }
@@ -3293,14 +3297,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     )),
                     self.ctx.fn_ty(fid),
                 ),
-                MemberKind::Getter(fid) => (
-                    self.js_null_check(Js::prim(js), &mk),
-                    self.ctx
-                        .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type),
-                ),
+                MemberKind::Getter(fid) => {
+                    let ret = self
+                        .ctx
+                        .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type);
+                    (self.js_null_check(Js::prim(js), &mk, &ret), ret)
+                }
                 MemberKind::Setter(_) => (Js::prim(js), Ty::Dynamic),
                 MemberKind::Field(vid) => {
-                    (self.js_null_check(Js::prim(js), &mk), self.ctx.var_ty(vid))
+                    let ty = self.ctx.var_ty(vid);
+                    (self.js_null_check(Js::prim(js), &mk, &ty), ty)
                 }
             };
         }
@@ -3549,7 +3555,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     )),
                     ty,
                 ),
-                _ => (self.js_null_check(Js::prim(js), &m.kind), ty),
+                _ => (self.js_null_check(Js::prim(js), &m.kind, &ty), ty),
             };
         }
         match m.kind {
@@ -3655,7 +3661,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         _ => Ty::Dynamic,
                     };
                     Some((
-                        self.js_null_check(Js::prim(read), &MemberKind::Getter(fid)),
+                        self.js_null_check(Js::prim(read), &MemberKind::Getter(fid), &ret),
                         ret,
                     ))
                 }

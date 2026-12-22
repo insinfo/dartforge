@@ -944,6 +944,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     args.join(", ")
                                 )),
                                 &m.kind,
+                                &ret,
                             ),
                             ret,
                         )
@@ -1281,7 +1282,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 js::prop_access(&js_name),
                 args.join(", ")
             ));
-            return Some((self.js_null_check(call, &MemberKind::Method(fid)), ret));
+            return Some((self.js_null_check(call, &MemberKind::Method(fid), &ret), ret));
         }
         let ext_name = self.extension_js_name(ext);
         let lib_var = self.lib_var(e.library);
@@ -1698,7 +1699,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let (args, ret, _) = self.emit_args_for(&fty, arguments, expected);
                     self.interop_args = saved;
                     (
-                        self.js_null_check(Js::prim(format!("{js}({})", args.join(", "))), &mk),
+                        self.js_null_check(
+                            Js::prim(format!("{js}({})", args.join(", "))),
+                            &mk,
+                            &ret,
+                        ),
                         ret,
                     )
                 }
@@ -1902,6 +1907,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         self.js_null_check(
                             Js::prim(format!("{js}({})", args.join(", "))),
                             &MemberKind::Method(fid),
+                            &ret,
                         ),
                         ret,
                     );

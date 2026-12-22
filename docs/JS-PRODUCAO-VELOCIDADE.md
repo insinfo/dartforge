@@ -3207,7 +3207,7 @@ resultado é convertido com `as` para o tipo declarado (`as_cast`, o mesmo de um
 Ficam de fora:
 - as classes `@JS` do `package:js`, que continuam só com o
   `jsInteropNullCheck` de antes;
-- setters, construtores, tipos topo e tipos com parâmetros de tipo.
+- setters, construtores e tipos topo.
 
 Como os outros downcasts implícitos, a conversão não é emitida do `-O3` em
 diante (`omit_implicit_checks`), como no `dart2js`.
@@ -3226,3 +3226,25 @@ lançar.
 
 O caso bate com o DDC em desenvolvimento e em produção. No HEAD, falhava em
 13 das 21 linhas.
+
+**Tipos com parâmetros de tipo** (segundo patch). Um resultado declarado com
+parâmetro de tipo também é checado pelo `dart2js -O2` e pelo DDC, contra o tipo
+instanciado: `external T get x` de um `Box<JSString>` recebendo `5`, `external
+T m()` recebendo `undefined` e `external T f<T extends JSAny?>()` chamado como
+`f<JSNumber>` recebendo `"x"` lançam nos dois. O CFE faz o downcast para o tipo
+substituído. O dartforge deixava esses resultados sem checagem.
+
+*Correção* (`Ctx::js_checked_result_at`). `js_null_check` recebe o tipo do
+resultado naquele uso, já com os argumentos de tipo do receptor e da chamada
+substituídos, e o cast usa esse tipo quando o declarado tem parâmetros de tipo.
+Fica sem checagem só o uso cujo tipo instanciado ainda tem parâmetros de tipo,
+dentro de código genérico. Em `-O3`/`-O4`, nada muda.
+
+*Caso.* `corpus/js/367_interop_checa_o_resultado_generico.dart`
+(`diverge-ddc`): getters e métodos de extension types genéricos e uma função
+genérica de topo, com o tipo certo, com outro tipo e com `undefined`, e um
+argumento de tipo inferido pelo contexto. O caso bate com o DDC em
+desenvolvimento e em produção. No HEAD, falhava em 7 das 13 linhas. O JS em
+`-O4` dos apps (showcase, forms, router, extras, synth100, synth1000, a
+suíte) e o das partes deferred em `-O2` e `-O4` ficam idênticos byte a
+byte.
