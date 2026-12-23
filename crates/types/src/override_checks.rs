@@ -2466,6 +2466,7 @@ pub fn enum_statics(
                 let f = program.function(m.function);
                 m.class == owner
                     && f.node == dartforge_elements::model::FunctionRef::None
+                    && f.variable.is_none()
                     && interner.resolve(f.name) == "name"
             };
             let found = |cx: &mut Ctx<'_>, text: &str| {

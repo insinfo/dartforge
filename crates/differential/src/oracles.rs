@@ -671,6 +671,49 @@ pub fn run_node(env: &Environment, dir: &Path) -> Output {
     run("node", &["main.mjs".into()], dir, env.timeout)
 }
 
+/// `dart compile js -O2` + Node: the executor that supports the expected
+/// output of a `// vm-wrong:` program (`ProgramResult::vm_wrong_failure`).
+/// Not cached: only those few programs run it, and only in `verify` and in
+/// the oracle test.
+pub fn dart2js_oracle(env: &Environment, program: &Program, dir: &Path) -> Output {
+    let sdk = match env.oracle(program) {
+        Ok(sdk) => sdk,
+        Err(e) => return Output::error(e),
+    };
+    let _ = std::fs::create_dir_all(dir);
+    let compiled = dir.join(format!("{}.dart2js.js", program.name));
+    let mut args: Vec<String> = vec![
+        "compile".into(),
+        "js".into(),
+        "-O2".into(),
+        "-o".into(),
+        compiled.to_string_lossy().into_owned(),
+    ];
+    args.extend(experiments_arg(program));
+    args.push(
+        program
+            .entry
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let s = run(&sdk.dart(), &args, program.dir(), env.timeout);
+    if s.code != 0 {
+        return s;
+    }
+    let text = match std::fs::read_to_string(&compiled) {
+        Ok(text) => text,
+        Err(e) => return Output::error(format!("reading {}: {e}", compiled.display())),
+    };
+    // dart2js's output for the browser reads `self`; Node has `globalThis`.
+    let main = dir.join("dart2js_main.js");
+    if let Err(e) = std::fs::write(&main, format!("var self = globalThis;\n{text}")) {
+        return Output::error(format!("writing {}: {e}", main.display()));
+    }
+    run("node", &["dart2js_main.js".into()], dir, env.timeout)
+}
+
 /// Contract oracle: `dartdevc` + Node. Cached by content hash.
 pub fn ddc_oracle(env: &Environment, program: &Program, dir: &Path) -> Output {
     let label = match env.oracle(program) {

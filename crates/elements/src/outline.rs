@@ -1760,6 +1760,15 @@ fn extract_type_params(
         .collect()
 }
 
+/// A member the model adds without a declaration (an enum's `index` and
+/// `name` getters): no node and no field. A declared member with its name
+/// replaces it outright; it is not a duplicate declaration, and `name` is
+/// `dart:core`'s `EnumName` extension, which any instance member beats.
+fn synthetic_member(pools: &ElementPools, f: FunctionElementId) -> bool {
+    let f = &pools.functions[f.0 as usize];
+    matches!(f.node, FunctionRef::None) && f.variable.is_none()
+}
+
 /// Extracts methods, constructors and fields of a class/mixin/enum.
 pub(crate) fn extract_members(
     pools: &mut ElementPools,
@@ -1824,7 +1833,9 @@ pub(crate) fn extract_members(
 
                     if ast_fn.static_ {
                         elem.static_members.insert(key, fn_id);
-                    } else if let Some(old) = elem.instance_members.insert(key, fn_id) {
+                    } else if let Some(old) = elem.instance_members.insert(key, fn_id)
+                        && !synthetic_member(pools, old)
+                    {
                         elem.shadowed_instance_members.push((key, old));
                     }
                 }
@@ -1940,7 +1951,9 @@ pub(crate) fn extract_members(
                             elem.static_members.insert(setter_key, sid);
                         }
                     } else {
-                        if let Some(old) = elem.instance_members.insert(var_sym, getter_id) {
+                        if let Some(old) = elem.instance_members.insert(var_sym, getter_id)
+                            && !synthetic_member(pools, old)
+                        {
                             elem.shadowed_instance_members.push((var_sym, old));
                         }
                         if let Some(sid) = setter_id {

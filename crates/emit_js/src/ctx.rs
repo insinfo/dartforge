@@ -2210,8 +2210,14 @@ impl<'a> Ctx<'a> {
             return None;
         };
         let f = self.program.function(fid);
+        // The synthetic `name` getter of an enum is the core `EnumName.name`
+        // extension, not an instance member. A field the enum declares with
+        // that name also has no node (an implicit accessor), but it is a real
+        // instance member and wins over the extension.
         if class.kind == ClassKind::Enum
             && name == "name"
+            && f.kind == FunctionKind::Getter
+            && f.variable.is_none()
             && matches!(f.node, dartforge_elements::model::FunctionRef::None)
         {
             return None;

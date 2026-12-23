@@ -889,11 +889,22 @@ impl<'a> MemberResolver<'a> {
             ));
         }
 
-        // Tie-break by specificity: picks the most specific `on` type
+        // Tie-break by specificity (`_isMoreSpecific`): when exactly one of
+        // the two is from a platform library, the other wins; then the most
+        // specific `on` type.
+        let sdk = |e: ExtensionId| {
+            self.program.libraries[self.program.extensions[e.0 as usize].library.0 as usize].is_sdk
+        };
         let mut best_idx = 0;
         for i in 1..candidates.len() {
-            let on_best = candidates[best_idx].2;
-            let on_current = candidates[i].2;
+            let (ext_best, _, on_best) = candidates[best_idx];
+            let (ext_current, _, on_current) = candidates[i];
+            if sdk(ext_best) != sdk(ext_current) {
+                if sdk(ext_best) {
+                    best_idx = i;
+                }
+                continue;
+            }
             let mut env = SubtypeEnv::new(self.table, self.hierarchy, self.core);
             if is_subtype(on_current, on_best, &mut env)
                 && !is_subtype(on_best, on_current, &mut env)

@@ -931,17 +931,22 @@ impl InheritanceManager {
         let prog = p.program();
         let interner = p.interner();
         let k = prog.class(c);
-        // The synthetic `index` that the outline puts in an enum is not a member
-        // of the analyzer's element: it comes from `Enum` (concrete, see
-        // `the_abstract_`).
+        // The synthetic `index` and `name` that the outline puts in an enum
+        // (no node, no field) are not members of the analyzer's element:
+        // `index` comes from `Enum` (concrete, see `the_abstract_`), and `name`
+        // is `dart:core`'s `EnumName` extension, which any applicable user
+        // extension beats. A field, getter or method `name` that the enum
+        // declares replaces the synthetic one and stays.
         let is_enum = k.kind == ClassKind::Enum;
         let mut members: Vec<(SymbolId, FunctionElementId)> = k
             .instance_members
             .iter()
             .filter(|&(&s, &f)| {
+                let g = prog.function(f);
                 !(is_enum
-                    && matches!(prog.function(f).node, FunctionRef::None)
-                    && interner.resolve(s) == "index")
+                    && matches!(g.node, FunctionRef::None)
+                    && g.variable.is_none()
+                    && matches!(interner.resolve(s), "index" | "name"))
             })
             .map(|(&s, &f)| (s, f))
             .collect();

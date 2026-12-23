@@ -3804,8 +3804,9 @@ Fora do escopo:
   checagem (privado e público, `extends` e `implements`, classe e enum). O
   `dart2js -O2` checa, e o HEAD erra igual. Vai para a lista de defeitos
   antigos.
-- O DDC (e o `dart2js`) checam a escrita de fora num `late final` genérico,
-  e a VM 3.6.2 não. O `-O1`/`-O2` seguem a VM.
+- O `dart2js -O2` checa a escrita de fora num `late final` genérico, e a VM
+  3.6.2 e o DDC não. Primeiro o `-O1`/`-O2` seguiam a VM; a 16.26 passou a
+  checar, como o `dart2js -O2`, porque a VM viola a linguagem nesse ponto.
 - Valor errado num implementador de outra biblioteca: a VM lança
   `TypeError`, e nós lançamos `NoSuchMethodError`, como o HEAD.
 
@@ -4247,3 +4248,226 @@ inclusive as partes diferidas. Não há tempo de execução a medir. No corpus,
 o JS muda só onde um campo `late` privado sem inicializador é virtual: ele
 sai do *helper* para os próprios acessores (297, 357, 369, 370 e, em `-O4`,
 371). A saída desses programas não muda.
+
+### 16.26 `late final` covariante: a escrita checada como em qualquer campo covariante
+
+Defeito de correção, não de velocidade. A VM 3.6.2 (e a 3.14.5) e o DDC
+também erram aqui; o `dart2js -O2` acerta.
+
+**Sintoma.** Num `late final T _f` sem inicializador, cujo tipo usa um
+parâmetro de tipo da classe, a escrita por um supertipo com um valor de tipo
+errado (`A<Object> a = A<int>(); a._f = 's'`) não lançava `TypeError` em
+produção quando o campo ficava no *helper* `dart.lateFields` (privado, sem
+implementador). Também não lançava quando o campo já tinha valor: o par de
+acessores testava "já inicializado" antes do tipo e dava `LateError`. O
+`dart2js -O2` dá `TypeError` nos dois casos.
+
+**A VM viola a linguagem.** O *setter* implícito de um campo cujo tipo usa
+um parâmetro de tipo da classe tem parâmetro covariante por classe, e tem
+de checar o argumento, seja o campo `final` ou não. A VM checa um `late T`
+não final e um `T?` comum, mas não um `late final T`. Depois da escrita, a
+leitura por `A<int>` devolve uma `String` de um *getter* de tipo `int`: é
+um furo de soundness, visível no próprio caso. A inferência que vamos
+portar confia no tipo dos campos, então depende dessa checagem. Pela
+escrita dinâmica, a VM checa.
+
+**Correção** (`module.rs`):
+1. `checked_setter_key` aceita `late final` sem inicializador, que é
+   gravável uma vez. A escrita por um receptor que não é `this` passa pelo
+   *setter* checado à parte (16.22), que checa o tipo e então grava pela
+   chave do campo. Com o *helper*, essa gravação vai ao *setter* do
+   *helper*, que lança `LateError` na segunda vez.
+2. `late_accessors`: a checagem covariante vem antes do teste de "já
+   inicializado", como no `dart2js -O2`. Variáveis `late` locais e
+   estáticas não têm checagem, e nelas nada muda.
+3. `checked_field_of_implemented_class` usa o mesmo predicado de
+   `checked_setter_key` (`assignable_field`: não `final`, ou `late final`
+   sem inicializador). Antes ele exigia `!final`. Com isso, um `late final`
+   privado de uma classe implementada fora da cadeia de protótipos ficava
+   no *helper*, sem checagem: o caso típico é um *fake* com
+   `noSuchMethod` em outra biblioteca. Agora o campo fica com o par de
+   acessores, cujo *setter* checa. Achado da auditoria.
+
+**Por que é correta.** O argumento exige três condições.
+1. **Toda escrita externa é checada.** As formas de um `late final` são as
+   de `field_form`. Par de acessores (`LateAccessors`): o *setter* checa,
+   agora antes do teste. *Helper* e propriedade simples (`LateHelper`,
+   `PlainLate`): a escrita por outro receptor vai ao *setter* checado, pela
+   mesma regra de 16.22. Escrita por `this` não precisa de checagem, porque o
+   tipo estático do valor já é o do campo. Escrita dinâmica: o `dput` checa
+   pela assinatura, como antes.
+2. **A ordem dos erros é a do `dart2js -O2`.** Valor de tipo errado dá
+   `TypeError`, com ou sem valor anterior. Valor certo numa segunda escrita
+   dá `LateError`.
+3. **Em `-O3`/`-O4` nada muda.** As checagens de parâmetro saem nesses
+   níveis (`covariant_checked_field`), como no `dart2js`. O caso fica fora
+   desses níveis pela linha de `production_levels.tsv`.
+
+**Casos excluídos.**
+- `late final` com inicializador não tem *setter*: a escrita estática é
+  rejeitada, e a dinâmica dá `NoSuchMethodError` (linha do caso).
+- A escrita de um valor errado no campo privado pelo próprio implementador
+  de outra biblioteca (o encaminhador de `noSuchMethod` de um membro
+  privado inacessível) é o defeito antigo da nota da 16.22. A VM checa o
+  valor antes e dá `TypeError` em `late T` e em `T?`. No `late final` ela
+  dá `NoSuchMethodError` só porque não checa esse *setter*, que é o defeito
+  deste caso. O `dart2js -O2` dá `TypeError` nos três. O dartforge dá
+  `NoSuchMethodError` nos três, antes e depois deste patch. Fica na lista
+  (`docs/PENDENCIAS.md`, JS15).
+- O backend nativo: a referência dele continua a VM, porque ele segue a VM
+  nesse ponto e está fora deste patch.
+
+**Harness: o marcador `vm-wrong`.** É simétrico ao `ddc-wrong`. O
+`// vm-wrong: motivo` declara que a VM viola a linguagem no programa. A
+referência de todos os modos passa a ser a saída esperada versionada, ao
+lado da entrada (`<nome>.expected.txt`; num diretório,
+`main.expected.txt`). Isso vale para o desenvolvimento e a produção. No
+nativo, a referência continua a VM. Há quatro falhas:
+1. o arquivo da saída esperada falta ou está vazio;
+2. a VM passou a dar a saída esperada (marcador obsoleto);
+3. existe um `.expected.txt` sem o marcador no cabeçalho, ou com outro nome
+   (`dir/<dir>.expected.txt`, ou `<dir>.expected.txt` ao lado do
+   diretório);
+4. o `dart2js -O2` não dá exatamente essa saída, e é ele que sustenta o
+   marcador.
+
+As três primeiras só precisam da VM. Por isso o relatório comum também as
+aplica (`vm_wrong_marker_failure`): a linha `VMWRONG!` diz o motivo, o
+programa sai como `FAIL` e não conta no placar, e a execução falha mesmo
+para um programa de `PENDENTES`. A CI as pega no relatório de
+desenvolvimento e de produção. Um `.expected.txt` solto, sem programa de
+mesmo nome, não é visto. A quarta roda o
+`dart2js` e fica no `verify` e no teste `ddc_matches_dart_run` da prova
+(`check_vm_wrong`). O passo `verify` da CI pesada só registra o resultado,
+como para os outros oráculos. Testes de unidade cobrem as quatro falhas,
+o relatório sem `dart2js`, a referência do nativo e o programa sem
+marcador. O cabeçalho é lido como os outros marcadores (nas 20 primeiras
+linhas), e um BOM antes do comentário não esconde o marcador.
+
+Limites do formato. A saída esperada é só a saída padrão, com código 0 e
+sem stderr. O mesmo arquivo serve ao desenvolvimento, a `-O1` e a `-O2`.
+Então o programa não pode terminar com exceção não capturada. Também não
+pode imprimir mensagens de `LateError` com o nome do campo (`-O1` e o
+desenvolvimento mantêm o nome, `-O2` e o `dart2js -O2` o omitem), nem nomes
+de tipo, que o `dart2js` minifica. O 374 classifica os erros por isso. Use
+o marcador só com um argumento escrito de que a VM viola a linguagem.
+
+**Caso.** `corpus/js/374_late_final_covariante/`, com `main.dart`,
+`l374_lib.dart` e `main.expected.txt` (a saída do `dart2js -O2`). Cobre o
+campo próprio, o herdado, o de classe com implementador, o do implementador
+e o de *mixin*, privados e públicos. Cobre também o campo privado de uma
+classe da biblioteca que um *fake* de outra biblioteca implementa. Cobre também a segunda
+escrita com tipo errado e com tipo certo, a escrita dinâmica e o
+`late final` com inicializador. Em `-O3`/`-O4` fica fora
+(`production_levels.tsv`, `parameter check`).
+
+**Efeito no JS dos apps.** Em `-O4` (o build de produção do ngx_next) o
+diag, a suíte, o showcase, o synth100 e o synth1000 saem idênticos byte a
+byte, inclusive as partes diferidas. Em `-O2`, o diag, a suíte e o showcase
+também saem idênticos. O synth100 e o synth1000 ganham um método, o
+*setter* checado de `_QuerySignal._signal` (`late final Signal<R>`):
+gzip somado, com as partes, 181.211 → 181.227 bytes (+16) e 829.778 →
+829.800 (+22). O método nunca é chamado: a única escrita do campo é a do
+construtor, por `this`, que continua propriedade direta. A execução não
+muda.
+
+### 16.27 Membro de instância ganha de extensão: o `name` do enum
+
+Defeito de correção. O `name` de um enum é a extensão `EnumName` de
+`dart:core` (o `Enum` só tem `_name`). O modelo põe em todo enum um *getter*
+sintético `name`, sem nó e sem campo, para os *back ends*. Um membro que o
+enum declara com esse nome é membro de instância e ganha da extensão. Quatro
+pontos não faziam essa distinção:
+
+1. **Campo `name`** (`enum N { x('y'); const N(this.name); final String
+   name; }`): `N.x.name` dava `x` em todos os modos, e a VM dá `y`. O caso
+   especial de `Ctx::declared_member` (`ctx.rs`) pulava o sintético pelo
+   teste "sem nó". Só que o *getter* implícito de um campo também não tem
+   nó. Agora o teste exige também `kind == Getter` e nenhum campo. O mesmo
+   teste da análise (`override_checks.rs`, `in_interface`) tomava o campo
+   pelo sintético e aceitava um `static set name` no mesmo enum, que a VM
+   recusa (`conflicting_static_and_instance`).
+2. **Método `name`** (`String name() => …`): a análise recusava `M.m.name()`
+   e o *tear-off* (`invocation_of_non_function_expression`). O membro
+   declarado substitui o sintético em `instance_members`, e o sintético ia
+   para `shadowed_instance_members` como declaração duplicada. A regra de
+   duplicata ("métodos; acessores de campo; acessores escritos") punha o
+   *getter* sintético de volta. Agora o `outline` não registra o sintético
+   como sombreado (`synthetic_member`).
+3. **Extensão de plataforma contra extensão do usuário.** Quando duas
+   extensões se aplicam e só uma é de biblioteca de plataforma, a outra é
+   mais específica (`_isMoreSpecific`). A inferência já seguia essa regra. A
+   escolha própria do emissor (`find_extension_member`) e a resolução de
+   `scope.rs` olhavam só o tipo `on`. Com uma `extension on Object { String
+   get name }` do usuário em escopo, `e.name` num `Enum` saía `EnumName`.
+4. **O sintético na interface da análise.** A interface de um enum
+   (`inheritance.rs`, `declared`) já tirava o `index` sintético, mas não o
+   `name`. Então, num enum sem `name` próprio, `P.plain.name` era membro
+   `String` para a análise e nem consultava as extensões. Agora o `name`
+   sintético também sai da interface. A leitura passa pela resolução de
+   extensões (a `EnumName`, ou a do usuário que se aplica), como na VM.
+   Efeitos: a ambiguidade entre duas extensões do usuário é acusada, um
+   `name` de extensão do usuário com outro tipo (`int`, função, método)
+   tipa e roda, o *setter* e a escrita composta por extensão são aceitos,
+   e um enum que só declara `set name`, ou que implementa uma interface
+   com `name` sem declará-lo, é recusado como na VM. Sem essa mudança, a
+   regra de plataforma do item 3 fazia o emissor chamar a extensão do
+   usuário enquanto a análise tipava o sintético: valor de um membro com o
+   tipo de outro.
+
+**Por que é correta.**
+1. **O sintético é reconhecido sem ambiguidade.** Só o modelo cria função
+   sem nó e sem campo (`index` e `name` do enum). Um *getter*, método ou
+   campo declarado tem nó ou campo.
+2. **A busca de membro de instância vem antes da de extensão.** O emissor
+   e a análise já faziam isso para qualquer outro nome: classe, *mixin*,
+   tipo de extensão e variável de tipo limitada saíam certos na sonda.
+   Com o sintético fora do caminho, o `name` declarado segue a mesma
+   regra.
+3. **A regra de plataforma é a da especificação** e a do analisador (a
+   mesma de `most_specific_extension` na inferência). Ela só decide quando
+   exatamente uma das extensões é de plataforma, e só entre extensões que
+   já se aplicam.
+
+**Casos excluídos.** O `index` sintético não muda: um enum não pode
+declarar `index`. Dois defeitos antigos vistos na auditoria ficam na lista:
+o campo `final` com *setter* explícito de mesmo nome (`docs/PENDENCIAS.md`,
+JS17) e o desempate "instanciado aos limites" que falta ao emissor (JS18).
+
+**Casos.** `corpus/js/378_membro_de_instancia_ganha_de_extensao/` (com
+`l378_lib.dart`) cobre, em todos os níveis:
+- campo, *getter* e método `name` no enum, pelo tipo do enum, por `Enum`,
+  por `dynamic`, por variável de tipo limitada, por `?.` e por tipo de
+  extensão que implementa o enum;
+- *tear-off* do método;
+- *mixin* `on Enum` que declara `name`;
+- campo que implementa um *getter* de interface;
+- tipo de extensão sobre `Enum` com o próprio `name`;
+- enum sem `name` (a extensão, e `NoSuchMethodError` por `dynamic`);
+- extensão do usuário sobre o tipo do enum;
+- membros de extensão `on Object` contra membros de classe, *mixin*, tipo
+  de extensão e variável de tipo limitada (*getter*, método, operador e
+  *tear-off*);
+- a extensão `on Object` do usuário, que ganha da `EnumName` na biblioteca
+  onde está em escopo (`l378_lib.dart`).
+
+`corpus/js/379_enum_campo_name_e_estatico_erro.dart`: o `static set name`
+ao lado do campo é erro de compilação.
+
+No HEAD, o 378 divergia da VM em todos os modos e não compilava por causa
+do método.
+
+**Auditoria.** A auditoria rodou 69 programas (acessos ao `name` por todos
+os tipos de receptor, padrões, `byName`/`asNameMap`, extensões do SDK
+contra as do usuário com `show`/`hide`/prefixo, e erros de compilação
+esperados). Ela achou o defeito do item 4, que a regra de plataforma
+tornava visível: `[P.plain.name] is List<int>` com uma extensão `int get
+name` do usuário. Achou também a ambiguidade aceita em silêncio, o *setter*
+por extensão recusado e quatro programas inválidos aceitos. Todos esses
+agora dão o resultado da VM. Dos 69, só diferem o JS17, o JS18 e uma
+diferença de plataforma (`identical` entre *strings* concatenadas).
+
+**Efeito no JS dos apps.** Nenhum além do da 16.26 (o *setter* checado de
+`_QuerySignal._signal` no synth100 e no synth1000 em `-O2`): em `-O4` os
+cinco apps saem idênticos byte a byte ao HEAD, e em `-O2` o diag, a suíte e
+o showcase também.

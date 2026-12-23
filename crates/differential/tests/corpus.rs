@@ -53,7 +53,9 @@ fn corpus_has_valid_oracles() {
 
 /// `dartdevc`+Node reproduces the VM on 100% of the corpus, except the
 /// programs whose header declares `// diverge-ddc: reason` or
-/// `// ddc-wrong: reason` — those must actually diverge.
+/// `// ddc-wrong: reason` — those must actually diverge. A `// vm-wrong:`
+/// program's marker must hold too: the VM differs from the expected output
+/// and `dart2js -O2` prints it exactly.
 #[test]
 #[ignore]
 fn ddc_matches_dart_run() {
@@ -74,6 +76,9 @@ fn ddc_matches_dart_run() {
         if let Some(failure) = r.oracle_failure() {
             problems.push(format!("{}: {failure}", r.program.name));
             continue;
+        }
+        if let Some(failure) = dartforge_differential::check_vm_wrong(&env, r) {
+            problems.push(format!("{}: {failure}", r.program.name));
         }
         let declared = r
             .program

@@ -200,9 +200,13 @@ fn first_differing_line(a: &str, b: &str) -> usize {
 }
 
 impl ProgramResult {
-    /// DartForge's reference output (the VM, or DDC if the header declares a divergence).
+    /// DartForge's reference output (the VM, or DDC if the header declares a
+    /// divergence, or the versioned expected output of a `// vm-wrong:`
+    /// program in the web modes; the native backend follows the VM).
     pub fn reference(&self) -> &Output {
-        if !self.native && self.program.reference_is_ddc() {
+        if let Some(expected) = self.program.expected.as_ref().filter(|_| !self.native) {
+            expected
+        } else if !self.native && self.program.reference_is_ddc() {
             &self.ddc
         } else {
             &self.dart
@@ -246,8 +250,10 @@ impl ProgramResult {
     /// every program where it applied.
     pub fn production_reference(&self) -> std::borrow::Cow<'_, Output> {
         let r = self
-            .production_vm
+            .program
+            .expected
             .as_ref()
+            .or(self.production_vm.as_ref())
             .unwrap_or_else(|| self.reference());
         // `-O1` keeps the names, as `dart2js -O1`.
         if std::env::var("DARTFORGE_JSPROD_LATE_NAMES").is_ok_and(|v| v == "0")
@@ -286,6 +292,7 @@ impl ProgramResult {
     /// were run.
     pub fn ok(&self) -> bool {
         self.forge.is_some()
+            && self.vm_wrong_marker_failure().is_none()
             && self.forge_vs_reference().is_none()
             && self.production.as_ref().is_none_or(|_| {
                 self.production_vs_reference().is_none()
@@ -401,6 +408,9 @@ pub fn format_report(results: &[ProgramResult]) -> String {
         {
             let _ = writeln!(out, "ORACLE! {name} ({failure})");
         }
+        if let Some(failure) = r.vm_wrong_marker_failure() {
+            let _ = writeln!(out, "VMWRONG! {name} ({failure})");
+        }
         if r.dart.code != 0 {
             let _ = writeln!(
                 out,
@@ -446,6 +456,18 @@ pub fn format_report(results: &[ProgramResult]) -> String {
             }
         }
         let Some(forge) = &r.forge else { continue };
+        // A `// vm-wrong:` marker that does not hold (the `VMWRONG!` line
+        // above says why) fails the program in both profiles, whatever the
+        // outputs, pending or excluded: no comparison against an expected
+        // output that is not the reference, and no place in the scoreboards.
+        if r.vm_wrong_marker_failure().is_some() {
+            let _ = writeln!(out, "FAIL   {name}  (vm-wrong marker)");
+            groups
+                .entry("vm-wrong marker".to_string())
+                .or_default()
+                .push(name.clone());
+            continue;
+        }
         if r.program.pending {
             // A feature not implemented yet (`PENDENTES`): failing is
             // expected and does not enter the groups; passing fails the run,
@@ -472,7 +494,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
             }
             Some(d) => {
                 let _ = writeln!(out, "FAIL   {name}  ({})", describe(d));
-                let columns: Vec<(&str, &str)> = if native {
+                let mut columns: Vec<(&str, &str)> = if native {
                     vec![
                         ("dart run", &r.dart.stdout),
                         ("dartforge native", &forge.stdout),
@@ -484,6 +506,9 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                         ("dartforge", &forge.stdout),
                     ]
                 };
+                if let Some(expected) = r.program.expected.as_ref().filter(|_| !native) {
+                    columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
+                }
                 let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
                 let codes = if native {
                     format!("exit codes: dart={} forge={}", r.dart.code, forge.code)
@@ -547,6 +572,8 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                 // too — but grouping is done by the failure key.
                 let blame = if r.production_vs_forge().is_some() {
                     "production≠executor"
+                } else if r.program.expected.is_some() {
+                    "production≠expected"
                 } else {
                     "production≠VM"
                 };
@@ -556,18 +583,15 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                 } else {
                     "dartforge dev"
                 };
-                let _ = write!(
-                    out,
-                    "{}",
-                    side_by_side(
-                        &[
-                            ("dart run", &r.dart.stdout),
-                            (label, &forge.stdout),
-                            ("dartforge prod", &prod.stdout)
-                        ],
-                        focus(d)
-                    )
-                );
+                let mut columns: Vec<(&str, &str)> = vec![
+                    ("dart run", &r.dart.stdout),
+                    (label, &forge.stdout),
+                    ("dartforge prod", &prod.stdout),
+                ];
+                if let Some(expected) = r.program.expected.as_ref().filter(|_| !native) {
+                    columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
+                }
+                let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
                 let _ = writeln!(
                     out,
                     "       exit codes: dart={} other={} prod={}",
@@ -1142,6 +1166,34 @@ mod tests {
             compare(&s("a\nb", 0), &s("a\nb\n", 0)),
             Some(Divergence::Line(2))
         );
+    }
+
+    /// A `// vm-wrong:` program whose output matches but whose marker is
+    /// obsolete fails in the body and in the scoreboard, in both profiles.
+    #[test]
+    fn a_broken_vm_wrong_marker_is_a_failure_in_the_report() {
+        let mut program = Program::test("vmw");
+        program.vm_wrong = Some("reason".into());
+        program.expected = Some(s("TypeError\n", 0));
+        let r = ProgramResult {
+            program,
+            dart: s("TypeError\n", 0),
+            ddc: s("TypeError\n", 0),
+            forge: Some(s("TypeError\n", 0)),
+            native: false,
+            production: Some(s("TypeError\n", 0)),
+            production_vm: None,
+            jit: None,
+            alternative: None,
+        };
+        let text = format_report(&[r]);
+        assert!(
+            text.contains("VMWRONG! vmw (declares vm-wrong but the VM prints"),
+            "{text}"
+        );
+        assert!(text.contains("FAIL   vmw  (vm-wrong marker)"), "{text}");
+        assert!(!text.contains("ok     vmw"), "{text}");
+        assert!(text.contains("DartForge development:     0/1 ok"), "{text}");
     }
 
     #[test]

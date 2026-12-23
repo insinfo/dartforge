@@ -2013,8 +2013,10 @@ pub(crate) fn late_accessors(
         .unwrap_or_default();
     let setter = if final_ {
         let assigned = is_set.map_or_else(|| format!("{store} != null"), str::to_string);
+        // The covariant check comes first: a value of the wrong type is a
+        // `TypeError` even when the field is already set (`dart2js -O2`).
         format!(
-            "if ({assigned}) dart.throw(new _internal.LateError.fieldAI({name}));\n{check}{store} = v;{mark}"
+            "{check}if ({assigned}) dart.throw(new _internal.LateError.fieldAI({name}));\n{store} = v;{mark}"
         )
     } else {
         format!("{check}{store} = v;{mark}")
@@ -4653,6 +4655,13 @@ fn field_has_initializer(ctx: &Ctx, vid: VariableId) -> bool {
         .is_some_and(|d| d.initializer.is_some())
 }
 
+/// Whether the instance field `vid` has a setter: not `final`, or a `late
+/// final` without an initializer, which is written once.
+fn assignable_field(ctx: &Ctx, vid: VariableId) -> bool {
+    let v = ctx.program.variable(vid);
+    !v.final_ || (v.late && !field_has_initializer(ctx, vid))
+}
+
 /// A covariant field of a program class (`own_sdk::covariant_field`) whose
 /// setter checks the value: parameter checks are on (`-O1`/`-O2`,
 /// development) and its type is not `dynamic`. From `-O3` on the check is
@@ -4680,7 +4689,9 @@ pub(crate) fn checked_setter_key(
 ) -> Option<String> {
     let v = ctx.program.variable(vid);
     let name = ctx.name(v.name);
-    if v.static_ || v.final_ || !name.starts_with('_') {
+    // A `late final` without an initializer is written once, and that write
+    // is checked too (`dart2js -O2`; the VM 3.6.2 does not check it).
+    if v.static_ || !assignable_field(ctx, vid) || !name.starts_with('_') {
         return None;
     }
     let class = ctx.program.class(c);
@@ -4822,7 +4833,7 @@ fn checked_field_of_implemented_class(ctx: &Ctx, c: ClassId, name: &str) -> bool
         && class.fields.iter().any(|&v| {
             let var = ctx.program.variable(v);
             !var.static_
-                && !var.final_
+                && assignable_field(ctx, v)
                 && ctx.name(var.name) == name
                 && covariant_checked_field(ctx, c, v)
         })

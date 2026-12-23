@@ -26,3 +26,4 @@
 3	277_covariancia_de_sobrescritas_do_sdk	parameter check	`JSNumber.compareTo` and `JSString.compareTo`, overriding `Comparable<T>.compareTo(T)`, no longer check their argument: mixed lists sort and the comparisons return a number
 3	371_campo_privado_covariante	parameter check	the writes of a wrong value to private covariant fields (generic, `late`, `covariant`) through a supertype no longer throw `TypeError`
 3	376_escrita_dinamica_tipo_do_setter_herdado	dynamic-call argument check	the dynamic writes of a wrong value through the setter inherited by a final field no longer throw `TypeError`
+3	374_late_final_covariante	parameter check	the writes of a wrong value to covariant `late final` fields through a supertype no longer throw `TypeError`, and a second write throws `LateError` (the reference is the `vm-wrong` expected output, from dart2js -O2)

@@ -3872,10 +3872,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if !within_bounds {
                 continue;
             }
-            // Specificity: the more specific `on` wins; on a tie → the current library.
+            // Specificity (`_isMoreSpecific`,
+            // `extension_member_resolver.dart:382-418`): when exactly one of
+            // the two is from a platform library, the other wins; then the
+            // more specific `on`; on a tie → the current library.
             let score = if e.library == self.lib { 1 } else { 0 };
+            let sdk = |x: dartforge_elements::model::ExtensionId| {
+                self.ctx.libs[self.ctx.program.extension(x).library.0 as usize].is_sdk
+            };
             let better = match &best {
                 None => true,
+                Some((bext, _, _, _)) if sdk(ext) != sdk(*bext) => !sdk(ext),
                 Some((bext, _, bsubst, bscore)) => {
                     let bon = self
                         .ctx

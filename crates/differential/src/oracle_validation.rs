@@ -37,6 +37,93 @@ impl ProgramResult {
     }
 }
 
+impl ProgramResult {
+    /// The checks of the `// vm-wrong:` marker that need no other executor
+    /// than the VM, which every mode runs (the report applies them too): an
+    /// expected output file without the marker, a missing or empty expected
+    /// output, or a VM that prints it (the marker is obsolete). `None` when
+    /// none fails, and for a program with neither marker nor file.
+    pub fn vm_wrong_marker_failure(&self) -> Option<String> {
+        let path = || crate::corpus::expected_path(&self.program.entry);
+        if let Some(orphan) = &self.program.expected_orphan {
+            return Some(if self.program.vm_wrong.is_none() {
+                format!(
+                    "{} exists but the header has no vm-wrong marker",
+                    orphan.display()
+                )
+            } else {
+                format!(
+                    "{} is not read: the expected output is {}",
+                    orphan.display(),
+                    path().display()
+                )
+            });
+        }
+        self.program.vm_wrong.as_ref()?;
+        let expected = match &self.program.expected {
+            Some(e) if !e.stdout.is_empty() => e,
+            _ => {
+                return Some(format!(
+                    "declares vm-wrong but {} is missing or empty",
+                    path().display()
+                ));
+            }
+        };
+        if crate::report::compare(expected, &self.dart).is_none() {
+            return Some(
+                "declares vm-wrong but the VM prints the expected output (obsolete marker)"
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    /// Why the `// vm-wrong:` marker of the program does not hold, if it
+    /// does not: one of [`ProgramResult::vm_wrong_marker_failure`], or
+    /// `dart2js -O2` (`dart2js`, which supports it) does not print exactly
+    /// the expected output. `None` for a program without the marker.
+    ///
+    /// ```
+    /// use dartforge_differential::{Output, Program, ProgramResult};
+    /// let out = |s: &str| Output { stdout: s.into(), stderr: String::new(), code: 0 };
+    /// let mut program = Program::test("example");
+    /// program.vm_wrong = Some("unchecked covariant write".into());
+    /// program.expected = Some(out("TypeError\n"));
+    /// let result = ProgramResult { program, dart: out("ok\n"), ddc: out("ok\n"),
+    ///     forge: None, native: false, production: None, production_vm: None,
+    ///     jit: None, alternative: None };
+    /// assert!(result.vm_wrong_failure(Some(&out("TypeError\n"))).is_none());
+    /// ```
+    pub fn vm_wrong_failure(&self, dart2js: Option<&Output>) -> Option<String> {
+        if let Some(failure) = self.vm_wrong_marker_failure() {
+            return Some(failure);
+        }
+        self.program.vm_wrong.as_ref()?;
+        let expected = self.program.expected.as_ref()?;
+        match dart2js {
+            None => Some("declares vm-wrong but dart2js -O2 was not run".to_string()),
+            Some(d) => crate::report::compare(expected, d).map(|div| {
+                format!(
+                    "declares vm-wrong but dart2js -O2 does not print the expected output ({div:?}; stderr: {})",
+                    d.first_stderr_line()
+                )
+            }),
+        }
+    }
+}
+
+/// Runs `dart2js -O2` on a `// vm-wrong:` program and returns why its marker
+/// does not hold ([`ProgramResult::vm_wrong_failure`]); `None` without the
+/// marker.
+pub fn check_vm_wrong(env: &crate::Environment, r: &ProgramResult) -> Option<String> {
+    if let Some(failure) = r.vm_wrong_marker_failure() {
+        return Some(failure);
+    }
+    r.program.vm_wrong.as_ref()?;
+    let d = crate::oracles::dart2js_oracle(env, &r.program, &env.output_dir("dart2js", &r.program));
+    r.vm_wrong_failure(Some(&d))
+}
+
 fn failure(executor: &str, output: &Output) -> String {
     format!(
         "{executor} exited with {}: {}",
@@ -96,6 +183,92 @@ mod tests {
             jit: None,
             alternative: None,
         }
+    }
+
+    fn out(stdout: &str) -> Output {
+        Output {
+            stdout: stdout.into(),
+            stderr: String::new(),
+            code: 0,
+        }
+    }
+
+    fn vm_wrong(dart: &str, expected: Option<&str>) -> ProgramResult {
+        let mut r = result(out(dart), out(dart), false, false);
+        r.program.vm_wrong = Some("the VM skips a covariant check".into());
+        r.program.expected = Some(out(expected.unwrap_or("")));
+        r
+    }
+
+    #[test]
+    fn vm_wrong_holds_when_dart2js_prints_the_expected_output_and_the_vm_does_not() {
+        let r = vm_wrong("ok\n", Some("TypeError\n"));
+        assert_eq!(r.vm_wrong_failure(Some(&out("TypeError\n"))), None);
+        assert_eq!(r.reference(), &out("TypeError\n"));
+        assert_eq!(r.production_reference().as_ref(), &out("TypeError\n"));
+    }
+
+    #[test]
+    fn vm_wrong_fails_when_the_vm_prints_the_expected_output() {
+        let r = vm_wrong("TypeError\n", Some("TypeError\n"));
+        let failure = r.vm_wrong_failure(Some(&out("TypeError\n"))).unwrap();
+        assert!(failure.contains("obsolete"), "{failure}");
+    }
+
+    #[test]
+    fn vm_wrong_fails_when_dart2js_does_not_print_the_expected_output() {
+        let r = vm_wrong("ok\n", Some("TypeError\n"));
+        let failure = r.vm_wrong_failure(Some(&out("ok\n"))).unwrap();
+        assert!(failure.contains("dart2js -O2"), "{failure}");
+        assert!(r.vm_wrong_failure(None).is_some());
+    }
+
+    #[test]
+    fn vm_wrong_fails_without_the_expected_output() {
+        let r = vm_wrong("ok\n", None);
+        let failure = r.vm_wrong_failure(Some(&out("TypeError\n"))).unwrap();
+        assert!(failure.contains("missing"), "{failure}");
+    }
+
+    #[test]
+    fn programs_without_the_marker_have_no_vm_wrong_failure() {
+        let r = result(out("ok\n"), out("ok\n"), false, false);
+        assert_eq!(r.vm_wrong_failure(None), None);
+        assert_eq!(r.vm_wrong_marker_failure(), None);
+    }
+
+    #[test]
+    fn an_expected_output_without_the_marker_fails() {
+        let mut r = result(out("ok\n"), out("ok\n"), false, false);
+        r.forge = Some(out("ok\n"));
+        assert!(r.ok());
+        r.program.expected_orphan = Some("x.expected.txt".into());
+        let failure = r.vm_wrong_marker_failure().unwrap();
+        assert!(failure.contains("no vm-wrong marker"), "{failure}");
+        assert!(r.vm_wrong_failure(None).is_some());
+        assert!(!r.ok());
+    }
+
+    #[test]
+    fn the_report_rejects_an_obsolete_marker_without_dart2js() {
+        // The report runs no dart2js: the checks that only need the VM
+        // still make the program fail.
+        let mut r = vm_wrong("TypeError\n", Some("TypeError\n"));
+        r.forge = Some(out("TypeError\n"));
+        assert!(r.forge_vs_reference().is_none());
+        assert!(!r.ok());
+        let mut r = vm_wrong("ok\n", Some("TypeError\n"));
+        r.forge = Some(out("TypeError\n"));
+        assert!(r.ok());
+    }
+
+    #[test]
+    fn the_native_reference_stays_the_vm() {
+        // The native backend follows the VM (`docs/JS-PRODUCAO-VELOCIDADE.md`
+        // §16.26): the expected output is the reference of the web modes.
+        let mut r = vm_wrong("ok\n", Some("TypeError\n"));
+        r.native = true;
+        assert_eq!(r.reference(), &out("ok\n"));
     }
 
     fn rejection() -> Output {

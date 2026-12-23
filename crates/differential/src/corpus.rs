@@ -16,6 +16,11 @@
 //! * `// definicoes: a=1 b=texto` — `-Da=1 -Db=texto` in every executor, for
 //!   the `fromEnvironment` constants;
 //! * `// diverge-ddc: reason` — the web prints, by definition, something else;
+//! * `// vm-wrong: reason` — the VM violates the language on this program
+//!   (the reason is the written argument); the reference of every mode is
+//!   the versioned expected output next to the entry (`<entry
+//!   stem>.expected.txt`, see [`expected_path`]), which `dart2js -O2` must
+//!   print exactly and the VM must not (`verify` checks both);
 //! * `// diverge-hosts: reason` — the WebAssembly hosts (the browser and the
 //!   executor) print, by definition of the host ABI, different things: the
 //!   browser cross-check (`DARTFORGE_BROWSER`) does not apply.
@@ -27,6 +32,8 @@
 use std::path::{Path, PathBuf};
 
 use dartforge_frontend::LanguageVersion;
+
+use crate::Output;
 
 /// A corpus program: a standalone `x.dart` or a directory with `main.dart`.
 #[derive(Debug, Clone)]
@@ -50,6 +57,18 @@ pub struct Program {
     /// is right: the reference stays the VM, and DDC's failure does not invalidate
     /// the oracle — the harness checks that the defect still happens.
     pub ddc_wrong: Option<String>,
+    /// Reason declared in the header (`// vm-wrong: …`) when the VM violates
+    /// the language on the program: [`Program::expected`] is the reference.
+    pub vm_wrong: Option<String>,
+    /// With `vm_wrong`: the versioned expected output ([`expected_path`]),
+    /// exit code 0 and no stderr. A missing file gives an empty stdout, which
+    /// no executor matches.
+    pub expected: Option<Output>,
+    /// An expected output file the harness does not read: the header has no
+    /// `// vm-wrong:`, or the file has another name than [`expected_path`]
+    /// (`dir/<dir>.expected.txt`, or `<dir>.expected.txt` next to the
+    /// directory). The harness reports it as an error.
+    pub expected_orphan: Option<PathBuf>,
     /// `// requer-dart: x.y`: the current version the program runs in (3.6 without the header).
     pub requires: LanguageVersion,
     /// The entry's `// @dart=x.y`, when present.
@@ -70,17 +89,30 @@ pub struct Header {
     pub diverge_ddc: Option<String>,
     pub diverge_hosts: Option<String>,
     pub ddc_wrong: Option<String>,
+    pub vm_wrong: Option<String>,
     pub requires: Option<LanguageVersion>,
     pub compile_error: bool,
     pub experiments: Vec<String>,
     pub defines: Vec<String>,
 }
 
+/// The expected output of a `// vm-wrong:` program: next to the entry, with
+/// its stem (`374_x.dart` → `374_x.expected.txt`, `dir/main.dart` →
+/// `dir/main.expected.txt`).
+pub fn expected_path(entry: &Path) -> PathBuf {
+    let stem = entry
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    entry.with_file_name(format!("{stem}.expected.txt"))
+}
+
 /// Reads the harness headers in the first lines of the file.
 pub fn read_header(source: &str) -> Header {
     let mut c = Header::default();
     for l in source.lines().take(20) {
-        let Some(rest) = l.trim().strip_prefix("//") else {
+        // A byte order mark before the first line's comment is not text.
+        let Some(rest) = l.trim().trim_start_matches('\u{feff}').strip_prefix("//") else {
             continue;
         };
         let rest = rest.trim_start();
@@ -90,6 +122,8 @@ pub fn read_header(source: &str) -> Header {
             c.diverge_hosts.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("ddc-wrong:") {
             c.ddc_wrong.get_or_insert_with(|| m.trim().to_string());
+        } else if let Some(m) = rest.strip_prefix("vm-wrong:") {
+            c.vm_wrong.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(v) = rest.strip_prefix("requer-dart:") {
             c.requires = c.requires.or(LanguageVersion::parse(v));
         } else if rest.trim_end() == "erro-de-compilacao" {
@@ -121,6 +155,27 @@ impl Program {
                 .find(|l| !l.is_empty() && !l.starts_with('#'))?;
             Some(dir.join(rel))
         });
+        let canonical = expected_path(&entry);
+        let mut candidates = vec![canonical.clone()];
+        if entry.file_name().is_some_and(|f| f == "main.dart")
+            && let Some(dir) = entry.parent()
+        {
+            let file = format!("{name}.expected.txt");
+            candidates.push(dir.join(&file));
+            if let Some(up) = dir.parent() {
+                candidates.push(up.join(&file));
+            }
+        }
+        let expected_orphan = candidates
+            .into_iter()
+            .find(|p| p.is_file() && (c.vm_wrong.is_none() || *p != canonical));
+        let expected = c.vm_wrong.as_ref().map(|_| Output {
+            stdout: std::fs::read_to_string(expected_path(&entry))
+                .unwrap_or_default()
+                .replace("\r\n", "\n"),
+            stderr: String::new(),
+            code: 0,
+        });
         Program {
             name,
             entry,
@@ -129,6 +184,9 @@ impl Program {
             diverge_ddc: c.diverge_ddc,
             diverge_hosts: c.diverge_hosts,
             ddc_wrong: c.ddc_wrong,
+            vm_wrong: c.vm_wrong,
+            expected,
+            expected_orphan,
             requires: c.requires.unwrap_or(LanguageVersion::FLOOR),
             marker: dartforge_frontend::features::version_marker(&source).map(|m| m.0),
             compile_error: c.compile_error,
@@ -148,6 +206,9 @@ impl Program {
             diverge_ddc: None,
             diverge_hosts: None,
             ddc_wrong: None,
+            vm_wrong: None,
+            expected: None,
+            expected_orphan: None,
             requires: LanguageVersion::FLOOR,
             marker: None,
             compile_error: false,
@@ -349,6 +410,57 @@ mod tests {
         let h = read_header("// ddc-wrong: wrong capture\nvoid main() {}");
         assert_eq!(h.ddc_wrong, Some("wrong capture".into()));
         assert_eq!(h.diverge_ddc, None);
+    }
+
+    #[test]
+    fn vm_defect_header_and_expected_output_path() {
+        let h = read_header("// vm-wrong: unchecked covariant write\nvoid main() {}");
+        assert_eq!(h.vm_wrong, Some("unchecked covariant write".into()));
+        assert_eq!(h.ddc_wrong, None);
+        assert_eq!(
+            expected_path(Path::new("corpus/js/374_x.dart")),
+            Path::new("corpus/js/374_x.expected.txt")
+        );
+        assert_eq!(
+            expected_path(Path::new("corpus/js/119b/main.dart")),
+            Path::new("corpus/js/119b/main.expected.txt")
+        );
+        // Without the marker there is no expected output, whatever is on disk.
+        assert_eq!(Program::test("x").expected, None);
+        // A byte order mark before the marker does not hide it.
+        let h = read_header("\u{feff}// vm-wrong: with a BOM\nvoid main() {}");
+        assert_eq!(h.vm_wrong, Some("with a BOM".into()));
+    }
+
+    /// An expected output under another name than [`expected_path`], or one
+    /// without the marker, is reported, not silently ignored.
+    #[test]
+    fn misplaced_and_orphan_expected_outputs() {
+        let root = std::env::temp_dir().join(format!("dartforge-expected-{}", std::process::id()));
+        let dir = root.join("9_x");
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("main.dart");
+        std::fs::write(&entry, "// vm-wrong: reason\nvoid main() {}\n").unwrap();
+        let load = || Program::new("9_x".into(), entry.clone(), vec![entry.clone()]);
+        assert_eq!(load().expected_orphan, None);
+        // Next to the directory instead of `main.expected.txt`.
+        std::fs::write(root.join("9_x.expected.txt"), "TypeError\n").unwrap();
+        assert_eq!(load().expected_orphan, Some(root.join("9_x.expected.txt")));
+        std::fs::remove_file(root.join("9_x.expected.txt")).unwrap();
+        // Inside the directory with the directory's name.
+        std::fs::write(dir.join("9_x.expected.txt"), "TypeError\n").unwrap();
+        assert_eq!(load().expected_orphan, Some(dir.join("9_x.expected.txt")));
+        std::fs::remove_file(dir.join("9_x.expected.txt")).unwrap();
+        // The right name, read, with the marker; without it, an orphan.
+        std::fs::write(dir.join("main.expected.txt"), "TypeError\r\n").unwrap();
+        let p = load();
+        assert_eq!(p.expected_orphan, None);
+        assert_eq!(p.expected.unwrap().stdout, "TypeError\n");
+        std::fs::write(&entry, "void main() {}\n").unwrap();
+        let p = load();
+        assert_eq!(p.expected_orphan, Some(dir.join("main.expected.txt")));
+        assert_eq!(p.expected, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

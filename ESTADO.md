@@ -1,6 +1,7 @@
 # Estado do DartForge
 
-**Atualizado em 22/12/2026, sobre o commit `7432a29b`.**
+**Atualizado em 22/12/2026, junto com a correção do `late final` genérico e do enum com
+campo `name`.**
 
 O DartForge é um compilador experimental de Dart, escrito em Rust, que gera
 JavaScript, WebAssembly e executáveis nativos. **Ainda não está aprovado para
@@ -18,8 +19,8 @@ não foram medidos de novo: a data ao lado de cada um diz quanto confiar nele.
 
 | Parte | Situação | Evidência mais recente |
 |---|---|---|
-| JavaScript de desenvolvimento | funciona | 376 de 376 programas do corpus iguais à referência (22/12) |
-| JavaScript de produção | funciona; em desenvolvimento ativo | 376 de 376 (22/12); perde do `dart2js` em velocidade no navegador e em tamanho nos aplicativos pequenos |
+| JavaScript de desenvolvimento | funciona | 379 de 379 programas do corpus iguais à referência (22/12) |
+| JavaScript de produção | funciona; em desenvolvimento ativo | 379 de 379 (22/12); perde do `dart2js` em velocidade no navegador e em tamanho nos aplicativos pequenos |
 | Executável nativo (AOT) | funciona | 277 de 277 no corpus e 164 de 164 em `dart:io` no Windows (28/11) |
 | JIT com recarga | funciona | 276 de 277 contra a VM, nenhuma diferença em relação ao AOT (28/11) |
 | WebAssembly | funciona | 2.829 de 2.863 programas da suíte `tests/language` iguais à VM (03/11); módulos bem maiores que os do `dart2wasm` |
@@ -102,14 +103,13 @@ tipos inferidos do programa inteiro. O DartForge escreve o JavaScript direto da
 
 **Defeitos conhecidos** (rodada de correções de dezembro):
 
-- um valor do tipo errado é aceito, em alguns casos, num campo `late final` de tipo
-  genérico em `-O1` e `-O2`, onde o `dart2js` lança erro; a VM também aceita
-  (correção em validação);
-- num enum que declara um campo `name`, a leitura `E.x.name` devolve o nome do enum
-  em vez do valor do campo (correção em validação);
-- closures com parâmetro `_` têm o tipo de execução errado;
+- closures com parâmetro `_` têm o tipo de execução errado (JS16);
+- num campo `final` com um setter explícito de mesmo nome, o construtor chama o setter
+  (JS17);
 - um campo com `$` no nome, num formato como `_$P$_a`, pode colidir com um nome
-  interno (JS13 em [docs/PENDENCIAS.md](docs/PENDENCIAS.md)).
+  interno (JS13).
+
+Os programas mínimos estão em [docs/PENDENCIAS.md](docs/PENDENCIAS.md).
 
 Medições e argumentos de correção:
 [docs/JS-PRODUCAO-VELOCIDADE.md](docs/JS-PRODUCAO-VELOCIDADE.md) e

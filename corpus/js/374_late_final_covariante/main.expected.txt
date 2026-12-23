@@ -1,0 +1,11 @@
+proprio privado: TypeError ok TypeError LateError 1
+proprio publico: TypeError ok TypeError LateError
+proprio dinamico: TypeError ok TypeError ok TypeError
+herdado privado: TypeError ok TypeError LateError 1
+herdado publico: TypeError ok TypeError LateError
+herdado dinamico: TypeError ok TypeError ok TypeError
+com implementador: TypeError ok TypeError TypeError ok TypeError
+implementador: TypeError ok TypeError TypeError ok TypeError
+mixin: TypeError ok TypeError ok
+implementado em outra biblioteca: TypeError ok TypeError LateError 1 true
+com inicializador: NoSuchMethodError
