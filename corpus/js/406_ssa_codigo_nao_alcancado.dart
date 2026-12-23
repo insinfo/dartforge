@@ -78,6 +78,14 @@ int locals(P p, int x) {
   return y;
 }
 
+/// A value known not to be null (`p ?? q`), used only after the throw.
+int known(P? p, P q, bool b) {
+  final r = p ?? q;
+  final w = b ? q : r;
+  w.v = w.v;
+  return q.add(todo(), w.c + w.v % 1009);
+}
+
 void attempt(void Function() f) {
   try {
     f();
@@ -96,4 +104,6 @@ void main() {
   attempt(() => print(p.choose(true)));
   attempt(() => print(p.choose(false)));
   attempt(() => print(locals(p, 3)));
+  attempt(() => print(known(null, q, true)));
+  attempt(() => print(known(p, q, false)));
 }

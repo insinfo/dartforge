@@ -133,7 +133,10 @@ pub fn remove_dead(g: &mut Graph, world: &dyn World) {
 /// (`SsaTypeKnownRemover`, `ssa/codegen_helpers.dart`): nothing is moved to
 /// another region after this.
 pub fn remove_known(g: &mut Graph) {
-    for n in 0..g.nodes.len() {
+    // What is in no region is not written, and an input of it may be a node that
+    // the dead code elimination emptied.
+    let written: Vec<usize> = g.regions.iter().flatten().map(|n| n.index()).collect();
+    for n in written {
         for k in 0..g.nodes[n].inputs.len() {
             let mut i = g.nodes[n].inputs[k];
             while let Op::Known(_) = g.op(i) {
