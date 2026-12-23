@@ -26,6 +26,7 @@ use dartforge_diagnostics::codes::compile_time_error as c;
 use dartforge_diagnostics::{Diagnostic, Span};
 use dartforge_frontend::ast::{self, DeclKind, FunctionKind, Initializer, MemberKind};
 use dartforge_intern::{Interner, SymbolId};
+use std::collections::HashSet;
 
 /// A declared (non-synthetic) field.
 struct Field {
@@ -137,6 +138,25 @@ fn owner<'a>(u: &Unit<'a>, d: &'a ast::Decl, names: &Interner) -> Option<Owner<'
     })
 }
 
+/// The name of a declaration that has constructors.
+fn name_of(d: &ast::Decl) -> Option<SymbolId> {
+    match &d.kind {
+        DeclKind::Class(k) => Some(k.name.sym),
+        DeclKind::Mixin(k) => Some(k.name.sym),
+        DeclKind::Enum(k) => Some(k.name.sym),
+        DeclKind::ExtensionType(k) => Some(k.name.sym),
+        _ => None,
+    }
+}
+
+/// The names that some declaration of the library augments.
+fn augmented_names(units: &[Unit<'_>]) -> HashSet<SymbolId> {
+    let decls = units
+        .iter()
+        .flat_map(|u| u.unit.declarations.iter().map(|&d| u.ast.decl(d)));
+    decls.filter(|d| d.augment).filter_map(name_of).collect()
+}
+
 /// The `FieldFormalParameter` node: from the metadata (or the first modifier)
 /// to the name, or to the end of a function parameter's list (with the `?`).
 fn param_span(source: &str, p: &ast::Parameter) -> Span {
@@ -180,13 +200,30 @@ fn param_span(source: &str, p: &ast::Parameter) -> Span {
 
 pub fn check(units: &[Unit<'_>], names: &Interner) -> Vec<(usize, Diagnostic)> {
     let mut out = Vec::new();
+    let augmented = augmented_names(units);
     for (iu, u) in units.iter().enumerate() {
         let a = u.ast;
         for &did in &u.unit.declarations {
             let decl = a.decl(did);
-            let Some(owner) = owner(u, decl, names) else {
+            let Some(mut owner) = owner(u, decl, names) else {
                 continue;
             };
+            // The fields are those of the whole chain (`augmented.getField`):
+            // a constructor may set the field that another part declares.
+            if let Some(name) = name_of(decl).filter(|n| augmented.contains(n)) {
+                for other in units {
+                    for &d in &other.unit.declarations {
+                        let d = other.ast.decl(d);
+                        if std::ptr::eq(d, decl) || name_of(d) != Some(name) {
+                            continue;
+                        }
+                        if let Some(part) = self::owner(other, d, names) {
+                            owner.fields.extend(part.fields);
+                            owner.synthetics.extend(part.synthetics);
+                        }
+                    }
+                }
+            }
             // The verifier's map: the declared fields (without the enum's
             // `index`), with the starting state.
             let index = names.lookup("index");
@@ -390,4 +427,56 @@ pub fn check(units: &[Unit<'_>], names: &Interner) -> Vec<(usize, Diagnostic)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dartforge_frontend::{Feature, LanguageVersion, LibraryFeatures};
+
+    /// `(unit, code, text)` of the diagnostics of a library with the `macros`
+    /// experiment.
+    fn run<const N: usize>(sources: [&str; N]) -> Vec<(usize, String, String)> {
+        let mut names = Interner::new();
+        let features = LibraryFeatures::new(LanguageVersion::FLOOR, &[Feature::Macros]);
+        let parsed =
+            sources.map(|s| dartforge_frontend::parser::parse_with(s, &mut names, features));
+        let units: Vec<Unit<'_>> = (0..N)
+            .map(|i| Unit {
+                ast: &parsed[i].ast,
+                unit: &parsed[i].unit,
+                source: sources[i],
+            })
+            .collect();
+        check(&units, &names)
+            .into_iter()
+            .map(|(u, d)| {
+                let code = d.code.map_or("", |c| c.info().name);
+                (u, code.into(), sources[u][d.span.start..d.span.end].into())
+            })
+            .collect()
+    }
+
+    /// A constructor sets the fields of every part of an augmented class, and
+    /// only those.
+    #[test]
+    fn fields_of_the_whole_augmentation_chain() {
+        let found = run([
+            "class A { final int x; A.a(this.y) : x = 1; }\nclass B { int z = 0; }\n",
+            "augment class A { int y = 0; A.b(int v) : x = v, y = v; A.c(this.z); A.d() : w = 1; }\n",
+        ]);
+        let expected = [
+            (1, "initializing_formal_for_non_existent_field", "this.z"),
+            (1, "initializer_for_non_existent_field", "w = 1"),
+        ];
+        assert_eq!(found, expected.map(|(u, c, t)| (u, c.into(), t.into())));
+    }
+
+    /// Two classes of the same name without `augment` stay apart.
+    #[test]
+    fn a_repeated_name_is_not_an_augmentation() {
+        let found = run(["class A { int x = 0; }\nclass A { A() : x = 1; }\n"]);
+        let code = "initializer_for_non_existent_field";
+        assert_eq!(found, [(0, code.into(), "x = 1".into())]);
+    }
 }

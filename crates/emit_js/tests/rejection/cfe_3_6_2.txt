@@ -4,6 +4,8 @@
 # DartForge still accepts. `=== every` ones have an independent error on each of
 # the lines listed, and DartForge finds them all. The verdicts came from the
 # official compiler, not from what DartForge answers.
+# A rule that a later language version dropped has the marker `// @dart = 3.6`,
+# because without a package a file is at DartForge's current version.
 === accepted
 typedef C = void Function([@Deprecated.optional() int? p]);
 void main() {}
@@ -1116,7 +1118,8 @@ void main() {}
 final int foo = 0;
 set foo(String v) {}
 void main() {}
-=== refused 1
+=== refused 2
+// @dart = 3.6
 int get foo => 0;
 set foo(String v) {}
 void main() {}
@@ -1131,16 +1134,19 @@ void main() {}
 late final int foo = 0;
 set foo(String v) {}
 void main() {}
-=== refused 1
+=== refused 2
+// @dart = 3.6
 class C { static final int foo = 0; static set foo(String v) {} }
 void main() {}
-=== refused 1
+=== refused 2
+// @dart = 3.6
 extension type E(int i) { static final int foo = 0; static set foo(String v) {} }
 void main() {}
 === missed 1
 mixin C { static final int foo = 0; static set foo(String v) {} }
 void main() {}
-=== refused 1
+=== refused 2
+// @dart = 3.6
 enum C { a; static final int foo = 0; static set foo(String v) {} }
 void main() {}
 === accepted

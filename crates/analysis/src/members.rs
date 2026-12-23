@@ -784,6 +784,10 @@ fn name_designates_another(
     else {
         return false;
     };
+    // An augmentation is a part of the class that the name designates.
+    if program.unit(decl.unit).ast.decl(decl.decl).augment {
+        return false;
+    }
     match designated {
         Element::Class(c) => program
             .class(c)

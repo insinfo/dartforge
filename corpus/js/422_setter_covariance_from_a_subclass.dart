@@ -1,3 +1,4 @@
+// ddc-wrong: dartdevc 3.6.2 ignores a getter written over the inherited field when the same class brings the covariant setter of an interface (`getter below ok` prints 4, the value of the field); the VM and dart2js -O2 call the getter and print 8.
 // A subclass that brings a covariant setter of an interface to a field or a
 // setter it inherits checks the value (the forwarding stub of the CFE,
 // `ForwardingNode.finalize`), against the type of the implementation.

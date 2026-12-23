@@ -316,6 +316,12 @@ fn apply_members(
         let m = ast.member(mid);
         if !m.augment {
             if let Some((sym, span)) = member_name(ast, m) {
+                // A getter and a setter of the same name are two members.
+                let key = match &m.kind {
+                    MemberKind::Method(fid) => method_key(f, ast.function(*fid)).map(|(_, k)| k),
+                    _ => None,
+                };
+                let key = key.unwrap_or(sym);
                 let c = &pools.classes[cid.0 as usize];
                 let exists_ = match &m.kind {
                     MemberKind::Constructor(k) => {
@@ -326,7 +332,7 @@ fn apply_members(
                         })
                     }
                     _ => {
-                        c.instance_members.contains_key(&sym) || c.static_members.contains_key(&sym)
+                        c.instance_members.contains_key(&key) || c.static_members.contains_key(&key)
                     }
                 };
                 if exists_ {
@@ -347,18 +353,8 @@ fn apply_members(
                 let func = ast.function(*fid);
                 let Some(n) = func.name else { continue };
                 let kind = function_type(func.kind);
-                let mut sym = n.sym;
-                if kind == FunctionKind::Operator
-                    && f.interner.resolve(sym) == "-"
-                    && func.parameters.as_ref().is_some_and(|p| p.is_empty())
-                {
-                    sym = f.interner.intern("unary-");
-                }
-                let key = if kind == FunctionKind::Setter {
-                    let s = format!("{}_=", f.interner.resolve(sym));
-                    f.interner.intern(&s)
-                } else {
-                    sym
+                let Some((sym, key)) = method_key(f, func) else {
+                    continue;
                 };
                 let c = &pools.classes[cid.0 as usize];
                 let map = if func.static_ {
@@ -574,6 +570,27 @@ fn member_name(ast: &ast::Ast, m: &ast::Member) -> Option<(SymbolId, Span)> {
                 .unwrap_or((k.class_name.sym, k.class_name.span)),
         ),
         MemberKind::Field(v) => v.variables.first().map(|x| (x.name.sym, x.name.span)),
+    }
+}
+
+/// The name of a method and its key among the members of the class
+/// ([`ClassElement::instance_members`]): `unary-` for `-` without parameters,
+/// and `x_=` for the setter `x`.
+fn method_key(f: &mut Merge<'_>, func: &ast::Function) -> Option<(SymbolId, SymbolId)> {
+    let mut sym = func.name?.sym;
+    match function_type(func.kind) {
+        FunctionKind::Operator
+            if f.interner.resolve(sym) == "-"
+                && func.parameters.as_ref().is_some_and(|p| p.is_empty()) =>
+        {
+            sym = f.interner.intern("unary-");
+            Some((sym, sym))
+        }
+        FunctionKind::Setter => {
+            let key = format!("{}_=", f.interner.resolve(sym));
+            Some((sym, f.interner.intern(&key)))
+        }
+        _ => Some((sym, sym)),
     }
 }
 

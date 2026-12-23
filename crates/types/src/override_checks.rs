@@ -810,6 +810,9 @@ impl Ctx<'_> {
 /// and enums and extension ones (`checkStaticAccessors`/`checkExtension`),
 /// and the interface of the classes `classes` (`checkInterface`, which
 /// `InheritanceOverrideVerifier` calls after the overrides).
+///
+/// From language version 3.9 on (`getter-setter-error`) the types need not be
+/// related: neither the analyzer nor the CFE (`checkGetterSetterTypes`) asks it.
 pub fn getters_and_setters(
     program: &Program,
     interner: &Interner,
@@ -819,6 +822,13 @@ pub fn getters_and_setters(
     lib: dartforge_elements::model::LibraryId,
     classes: &[ClassId],
 ) -> Vec<(UnitId, Diagnostic)> {
+    if program
+        .library(lib)
+        .features
+        .has(dartforge_frontend::Feature::GetterSetterError)
+    {
+        return Vec::new();
+    }
     let mut cx = Ctx {
         program,
         interner,

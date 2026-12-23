@@ -675,16 +675,12 @@ fn type_parameter_variance() {
     );
 }
 
-/// `getter_not_subtype_setter_types` (`types::override_checks::getters_and_setters`):
-/// top-level, static and the interface (the inherited getter carries the class
-/// name).
-#[test]
-fn getter_and_setter_with_incompatible_types() {
+fn getter_and_setter_errors(source: &str, version: &str) -> Vec<(String, String)> {
     let tmp = tempdir().unwrap();
     let sdk = mock_sdk(tmp.path());
     let mut interner = Interner::new();
     let main_dart = tmp.path().join("main.dart");
-    let source = "int get a => 0;\nset a(String v) {}\nget b => 0;\nset b(int v) {}\nclass A {\n  static num get s => 0;\n  static set s(int v) {}\n  int get foo => 0;\n}\nclass B extends A {\n  set foo(String v) {}\n}\n";
+    let source = &format!("// @dart = {version}\n{source}");
     fs::write(&main_dart, source).unwrap();
     let (prog, _) = dartforge_elements::load::load_lenient(&main_dart, &sdk, None, &mut interner);
     let mut table = TypeTable::new();
@@ -702,6 +698,16 @@ fn getter_and_setter_with_incompatible_types() {
     .map(|(_, d)| (source[d.span.start..d.span.end].to_string(), d.message))
     .collect();
     v.sort();
+    v
+}
+
+/// `getter_not_subtype_setter_types` (`types::override_checks::getters_and_setters`):
+/// top-level, static and the interface (the inherited getter carries the class
+/// name).
+#[test]
+fn getter_and_setter_with_incompatible_types() {
+    let source = "int get a => 0;\nset a(String v) {}\nget b => 0;\nset b(int v) {}\nclass A {\n  static num get s => 0;\n  static set s(int v) {}\n  int get foo => 0;\n}\nclass B extends A {\n  set foo(String v) {}\n}\n";
+    let v = getter_and_setter_errors(source, "3.6");
     assert_eq!(
         v,
         vec![
@@ -711,6 +717,8 @@ fn getter_and_setter_with_incompatible_types() {
             ("s".to_string(), "The return type of getter 's' is 'num' which isn't a subtype of the type 'int' of its setter 's'.".to_string()),
         ]
     );
+    // `getter-setter-error`: from 3.9 on the types need not be related.
+    assert!(getter_and_setter_errors(source, "3.9").is_empty());
 }
 
 /// `types::override_checks::abstract_members`: an abstract member in a concrete

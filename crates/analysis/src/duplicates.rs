@@ -10,7 +10,8 @@
 //! setters, one of setters); a field or top-level variable induces a getter
 //! and, if it is neither `final` nor `const`, a setter; a getter and a setter
 //! with the same name form a pair and do not collide. The error goes on the
-//! name of the **second** declaration.
+//! name of the **second** declaration. What has `augment` adds to a declaration
+//! instead of making one, and is never the second (`element.isAugmentation`).
 
 use crate::Unit;
 use dartforge_diagnostics::codes::compile_time_error as c;
@@ -397,6 +398,9 @@ fn top_level_unit(rel: &mut Reporter<'_>, units: &[Unit<'_>], i: usize, names: &
         }
     }
     for &d in &u.unit.declarations {
+        if u.ast.decl(d).augment {
+            continue;
+        }
         let (name, e) = match &u.ast.decl(d).kind {
             DeclKind::Class(x) => (x.name, OTHER),
             DeclKind::Mixin(x) => (x.name, OTHER),
@@ -833,9 +837,11 @@ fn members(rel: &mut Reporter<'_>, ast: &Ast, ctx: &mut DeclContext) {
     let is_enum = ctx.kind == DeclKindTag::Enum;
     let mut named: Vec<(String, Span)> = ctx.named_primary.take().into_iter().collect();
     for &m in &ctx.members {
+        let augment = ast.member(m).augment;
         match &ast.member(m).kind {
             MemberKind::Constructor(k) => {
-                if k.primary_body_part
+                if augment
+                    || k.primary_body_part
                     || ctx.name.as_deref() != Some(rel.name(k.class_name).as_str())
                 {
                     continue;
@@ -871,7 +877,10 @@ fn members(rel: &mut Reporter<'_>, ast: &Ast, ctx: &mut DeclContext) {
                     } else {
                         (&mut ctx.ig, &mut ctx.is)
                     };
-                    rel.check_property(g, Some(s), &name, v.name.span, !vl.final_ && !vl.const_);
+                    if !augment {
+                        let mutable = !vl.final_ && !vl.const_;
+                        rel.check_property(g, Some(s), &name, v.name.span, mutable);
+                    }
                     if is_enum && name == "values" {
                         rel.report(c::VALUES_DECLARATION_IN_ENUM, v.name.span, &[]);
                     }
@@ -895,7 +904,9 @@ fn members(rel: &mut Reporter<'_>, ast: &Ast, ctx: &mut DeclContext) {
                 } else {
                     (&mut ctx.ig, &mut ctx.is)
                 };
-                rel.check(g, Some(s), &name, n.span, Elem { kind, ..OTHER });
+                if !augment {
+                    rel.check(g, Some(s), &name, n.span, Elem { kind, ..OTHER });
+                }
                 if is_enum && name == "values" && !(f.static_ && kind == ElemKind::Setter) {
                     rel.report(c::VALUES_DECLARATION_IN_ENUM, n.span, &[]);
                 }
@@ -1054,6 +1065,33 @@ mod tests {
             run("abstract class E { E operator -(); E operator -(); }\n").len(),
             1
         );
+    }
+
+    /// What has `augment` is not a second definition, across the units of the
+    /// library too; a plain repetition inside an augmentation still is.
+    #[test]
+    fn augmentations_do_not_repeat_the_name() {
+        use dartforge_frontend::{Feature, LanguageVersion, LibraryFeatures};
+        let sources = [
+            "class C { external void f(); int get g => 1; C.x(); }\nint top() => 1;\n",
+            "augment class C {\n  augment void f() {}\n  augment int get g => 2;\n  \
+             augment C.x();\n  void h() {}\n  final int h = 0;\n}\naugment int top() => 2;\nclass D {}\n\
+             class D {}\n",
+        ];
+        let mut interner = Interner::new();
+        let features = LibraryFeatures::new(LanguageVersion::FLOOR, &[Feature::Macros]);
+        let parsed =
+            sources.map(|s| dartforge_frontend::parser::parse_with(s, &mut interner, features));
+        let units = [0, 1].map(|i| Unit {
+            ast: &parsed[i].ast,
+            unit: &parsed[i].unit,
+            source: sources[i],
+        });
+        let found: Vec<(usize, &str)> = duplicates(&units, &interner, false, true)
+            .iter()
+            .map(|(u, d)| (*u, &sources[*u][d.span.start..d.span.end]))
+            .collect();
+        assert_eq!(found, [(1, "D"), (1, "h")]);
     }
 
     /// Two `class A` in the same unit are the same element in 6.11: their
