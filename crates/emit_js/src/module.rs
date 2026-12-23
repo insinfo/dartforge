@@ -3500,10 +3500,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 ""
             };
-            crate::emit_line!(
-                w,
-                "({cref}.{n} = function({params}) {{ {ti}{call} }}).prototype = {cref}.prototype;"
-            );
+            // `length` needs `dart.defineValue` ([`constructor_assignment`]),
+            // as in the mixin application's forwarders.
+            let text = format!("function({params}) {{ {ti}{call} }}");
+            w.line(&constructor_assignment(ctx, c, &cref, &n, &text));
         }
     } else if ctor_members.is_empty()
         && !is_mixin
@@ -5124,17 +5124,20 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             } else {
                 static_member_name(&n)
             };
-            if base == "core.Object" {
-                crate::emit_line!(
-                    w,
-                    "({app}.{n} = function() {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); }}).prototype = {app}.prototype;"
-                );
+            // `length` is an own read-only property of every class function,
+            // so a plain `=` does not take (and throws in strict code);
+            // [`constructor_assignment`] writes it with `dart.defineValue`,
+            // and the other names as before.
+            let text = if base == "core.Object" {
+                format!(
+                    "function() {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); }}"
+                )
             } else {
-                crate::emit_line!(
-                    w,
-                    "({app}.{n} = function(...args) {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); {base}.{n}.apply(this, args); }}).prototype = {app}.prototype;"
-                );
-            }
+                format!(
+                    "function(...args) {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); {base}.{n}.apply(this, args); }}"
+                )
+            };
+            w.line(&constructor_assignment(ctx, c, &app, &n, &text));
         }
         crate::emit_line!(w, "dart.applyMixin({app}, {mref});");
         base = app;
