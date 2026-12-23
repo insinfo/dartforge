@@ -4664,6 +4664,184 @@ outros 5 a coluna de explicação diz o que difere. O 331 entrou depois, só
 em `-O4`, pelas checagens de limite que esse nível retira; o defeito JS22
 (`docs/PENDENCIAS.md`), que ele também mostra, está em `diverge-ddc`.
 
+### 16.30 O `this` dos construtores fica como `this`; o link dos construtores fica de fora
+
+**A mudança.** O passe que troca um `this` repetido por um local
+(`alias_this.rs`, `JS-PRODUCAO-TAMANHO.md` §8.4) deixa de fora os
+construtores Dart. Eles são reconhecidos pela forma do comando
+(`dart_constructor`):
+`(… = function(…) {…}).prototype = …;` ou
+`f(…, function(…) {…}).prototype = …;`. A primeira forma cobre `C.n = …` e
+`M[dart.mixinNew] = …`; a segunda, `dart.defineValue(C, "n", …)`.
+`DARTFORGE_JSPROD_CONSTRUCTOR_THIS=0` volta a trocá-los. Com essa opção, os
+cinco apps saem byte a byte iguais aos do HEAD em `-O2` e `-O4`. Os métodos
+e as outras funções continuam com o local.
+
+**Por que é correta.** O passe é uma reescrita de texto que preserva o
+sentido. Ela troca `this` por um local que vale `this`, numa função que não
+é flecha. Não entrar numa função é sempre seguro: o texto dela fica como o
+emissor o escreveu. O reconhecimento olha só a forma do comando. Uma função
+que não seja construtor e tenha essa forma também perde o local, e isso só
+custa bytes. Um construtor com outra forma continua com o local, e isso só
+custa a forma do objeto (abaixo). Os dois erros possíveis afetam tamanho e
+velocidade, não o resultado. Não há caso novo no corpus, porque não há
+condição de correção nova a quebrar. O corpus nos três níveis está na prova.
+
+**Por que é mais rápida (provado).** O V8 dimensiona os objetos que uma
+função construtora cria pelo número de gravações `this.x = …` que ele conta
+no texto da função e no das funções da cadeia de `[[Prototype]]` dela, mais
+uma folga de 8 (`JSFunction::CalculateExpectedNofProperties`). Num
+construtor Dart, essa cadeia é só `Function.prototype`, então contam só as
+gravações dele mesmo: as do construtor da superclasse, chamado por
+`.call(this)`, ficam fora da conta (é o que o link de 16.30.1 mudaria). Uma gravação
+por um local (`let t = this; t.x = …`) não entra na conta. Os campos além
+da estimativa vão para um armazenamento à parte, e cada leitura deles passa
+por mais uma indireção. Medido com `%DebugPrint` no Node 24, numa cadeia de
+duas funções no formato do DDC: 14 campos na de cima, 6 na de baixo, e a de
+baixo chama a de cima por `A.call(this)`.
+
+| forma | campos no objeto | campos à parte |
+|---|---:|---:|
+| `this.x =` | 14 | 6 |
+| `this.x =`, com o link (16.30.1) | 20 | 0 |
+| local para o `this` (o HEAD) | 10 | 10 |
+| local para o `this`, com o link | 12 | 8 |
+
+Nos apps, o *heap* do showcase minificado depois do primeiro desenho
+(*snapshot* do V8 no Chrome) mostra o mesmo efeito:
+- os objetos com armazenamento à parte caem de 1.793 para 924;
+- os bytes desse armazenamento caem de 158.156 para 137.236;
+- os bytes dos próprios objetos sobem de 186.352 para 200.772, porque os
+  campos agora estão dentro deles;
+- a soma cai 1,9%;
+- o `ComponentRef` (12 instâncias) passa de 1.104 bytes à parte para nenhum.
+
+O ganho em criar a árvore e a tabela vem daí. Só ganha a função que o `new`
+chama. As outras com a mesma forma, como o construtor de uma superclasse
+abstrata (só chamado por `.call(this)`) e o `dart.mixinNew`, apenas deixam
+de encurtar o `this`, um custo de bytes que já está na tabela de tamanho.
+Separá-las pede o que o emissor sabe (classe abstrata, alvo de `new`), não
+só a forma do texto. Fica como refinamento.
+
+**Execução.** Diagnóstico em `-O4`, Chrome sem interface, pelo método das
+cargas de página: 12 rodadas × 3 cargas por variante × 12 amostras por carga,
+as 5 primeiras descartadas (`benchmark/runtime/web/loads.dart`), com a ordem
+girando. O HEAD entra duas vezes, com o mesmo arquivo (A/A). A variação é
+contra o HEAD, com o intervalo de 95% por *bootstrap* pareado nas rodadas.
+Uma variação dentro do limite do A/A não conta. Na tabela, A é o passe
+desligado inteiro (abaixo), e a última coluna é o `dart2js` 3.14.5 `-O4`.
+
+| cenário | HEAD (µs) | limite A/A | 16.30 | A | `dart2js` 3.14.5 |
+|---|---:|---:|---|---|---|
+| árvore: detectar | 174,0 | 1,6% | +0,6% (dentro) | −4,0% | +0,7% |
+| árvore: atualizar | 333,8 | 1,5% | −1,1% (dentro) | −1,5% (dentro) | −19,9% |
+| árvore: criar e destruir | 3234,9 | 1,4% | −8,0% | −7,9% | −22,4% |
+| tabela: atualizar | 965,0 | 1,5% | +1,3% (dentro) | +1,8% (perda) | −26,4% |
+| tabela: detectar | 283,0 | 1,4% | −2,5% | −2,5% | −27,2% |
+| tabela: criar e destruir | 6737,6 | 0,7% | −5,0% | −4,3% | −22,5% |
+| linhas: selecionar | 46,2 | 3,3% | −7,0% | −11,9% | −35,1% |
+| linhas: trocar | 45,5 | 1,1% | −4,4% | −11,0% | −28,6% |
+| linhas: remover | 167,0 | 2,1% | −3,3% | −6,6% | −27,2% |
+| linhas: detectar | 40,5 | 1,2% | −4,9% | −11,1% | −24,7% |
+
+Só a árvore em criar e destruir tem dois grupos de tempo entre as cargas
+(corte em 3.100 µs). O HEAD põe todas as cargas no lento; esta seção põe 92%
+no rápido, e A, 97%.
+
+A seção ganha em sete cenários e não perde em nenhum além do A/A. A dívida
+com o `dart2js` 3.14.5 continua grande. Contra esta seção, ele é de 16%
+(árvore: criar e destruir) a 30% (linhas: selecionar) mais rápido em todos
+os cenários, menos a árvore em detectar, que empata.
+
+**Carga a frio** (15 cargas, perfil novo a cada uma, mediana do primeiro
+desenho): showcase 318,6 ms no HEAD, 305,6 com esta seção e 315,9 com A;
+synth1000 591,1, 586,6 e 586,6.
+
+**Tamanho** (bytes do HEAD; variação de bruto / gzip):
+
+| app | nível | HEAD (bruto / gzip) | 16.30 | A |
+|---|---|---|---|---|
+| diag | `-O4` | 328.084 / 106.498 | +1.193 / −417 (−0,4%) | +4.581 / −1.282 (−1,2%) |
+| diag | `-O2` | 335.307 / 108.508 | +1.193 / −420 (−0,4%) | +4.667 / −1.441 (−1,3%) |
+| suíte | `-O4` | 331.159 / 107.590 | +1.204 / −447 (−0,4%) | +4.620 / −1.417 (−1,3%) |
+| suíte | `-O2` | 338.539 / 109.699 | +1.204 / −442 (−0,4%) | +4.707 / −1.511 (−1,4%) |
+| showcase | `-O4` | 409.516 / 133.332 | +1.840 / −591 (−0,4%) | +7.141 / −1.703 (−1,3%) |
+| showcase | `-O2` | 419.339 / 135.915 | +1.847 / −581 (−0,4%) | +7.249 / −1.794 (−1,3%) |
+| synth100 | `-O4` | 1.074.355 / 163.343 | +15.272 / −208 (−0,1%) | +77.055 / +237 (+0,1%) |
+| synth100 | `-O2` | 1.082.334 / 165.326 | +15.272 / −281 (−0,2%) | +77.114 / +238 (+0,1%) |
+| synth1000 | `-O4` | 8.157.123 / 644.222 | +140.192 / +4.616 (+0,7%) | +731.146 / +61.050 (+9,5%) |
+| synth1000 | `-O2` | 8.165.354 / 646.186 | +140.192 / +4.682 (+0,7%) | +731.229 / +61.113 (+9,5%) |
+
+O gzip cai nos quatro apps menores porque `this.x =` se repete igual em
+todo construtor. No synth1000 ele sobe 0,7%.
+
+**O passe desligado inteiro (A), medido e não adotado.** Sem o local também
+nos métodos, as linhas ficam de 3% a 7% mais rápidas que nesta seção, e a
+árvore em detectar, 4,6%. Tudo além do A/A, e a carga a frio do synth1000 não
+muda. Mas o gzip do synth1000 sobe 9,5% (+61 KB), e a tabela em atualizar
+piora 1,8%, além do A/A. Duas hipóteses para a causa nos métodos foram
+testadas e deram negativo:
+- o local declarado com `var` em vez de `let`, sem a checagem de zona
+  morta nas flechas que o leem;
+- o local omitido nas funções em que uma flecha cita o `this`.
+
+Com o *profiler*, as funções mais caras das linhas saem iguais nas duas
+formas. O ganho de A nos métodos está medido, mas sem causa conhecida. Um
+meio-termo vem num passo próprio, por cima desta seção: o local só onde ele
+rende bytes e não é quente, com uma regra geral da função e sem lista de
+nomes.
+
+**Conferência das medições.** O freeze da prova (`git archive`) gravava a
+hora do commit em todo arquivo. Um arquivo desfeito na árvore ficava com
+hora mais antiga que o último build, e o cargo reaproveitava o artefato
+velho: um build saiu com o link já desfeito. Agora a cópia vai por conteúdo
+e sem as horas, e as medições desta seção saíram de builds limpos. O build
+limpo de d9c09095 (16.28), num diretório-alvo novo, dá o JS do diagnóstico
+idêntico ao medido naquela seção.
+
+#### 16.30.1 Registro: o link dos construtores, medido e deixado de fora
+
+**O que era.** Em produção, `Object.setPrototypeOf(C.n, alvo)` depois dos
+construtores de cada classe. O alvo é o construtor que `C.n` chama primeiro:
+o da superclasse, o de redirecionamento na mesma classe, o da base da
+aplicação de *mixin* ou o `core._Enum.new`. Ficavam de fora as classes de
+interop JS, as nativas e as que não chamam nada. Os links vão depois de
+todos os construtores da classe, porque o alvo de um redirecionamento pode
+ser definido depois (`Duration`). Com o link, o V8 passa a contar as
+gravações da cadeia inteira (tabela acima).
+
+**Medição** (uma carga de página por rodada, o método anterior ao desta
+seção). No diagnóstico em `-O4`, contra o mesmo compilador sem o link
+(14 rodadas intercaladas), nenhum cenário mudou além do ruído: criar a
+árvore −0,3%, criar a tabela −0,7%, e todas as faixas incluem zero. Por cima
+do passe do `this` fora dos construtores, ou desligado, o link também não
+somou nada em criar (−5,0% e −4,4% contra o HEAD, contra −6,2% e −6,5% sem
+ele). O custo de tamanho, em gzip `-O4`, e o número de links:
+
+| app | gzip | links |
+|---|---:|---:|
+| diag | +941 | — |
+| suíte | +921 | 145 |
+| showcase | +1.082 | 177 |
+| synth100 | +2.414 | 650 |
+| synth1000 | +16.903 | 5.270 |
+
+A carga a frio (21 cargas, mediana do primeiro desenho) foi de 332 para 310
+ms no showcase, de 340 para 345 ms no synth100 e de 578 para 595 ms no
+synth1000. O *heap* do synth100 caiu 0,4% (objetos com armazenamento à
+parte: de 13.234 para 12.426).
+
+**Decisão.** Sem ganho de execução por cima desta seção, o link fica fora
+da árvore. O patch foi guardado fora do repositório, com o caso
+`390_construtores_ligados_a_superclasse` do corpus: cadeias, construtores
+nomeados e de redirecionamento, `call`/`apply`/`bind`/`length`/`name`,
+*mixins*, enum, genérico, `ListBase`, construtor que lança no meio,
+redirecionamento antes do alvo e `Duration`. Todos os modos davam o
+resultado da VM. O mesmo trabalho achou um defeito antigo, que não depende
+do link: o encaminhador de um construtor nomeado `length` numa aplicação de
+*mixin* é gravado com `=` e não pega. Ele foi para `docs/PENDENCIAS.md`
+(JS23).
+
 ### 16.31 Conversões de `dynamic` e checagens de covariância que faltavam
 
 Seis lugares aceitavam um valor do tipo errado em `-O1`, `-O2` e em

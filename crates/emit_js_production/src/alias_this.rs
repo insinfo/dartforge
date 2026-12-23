@@ -13,8 +13,24 @@
 //! Left as they are: a class `constructor` (before `super()` the `this` does
 //! not exist), bodies with directives, and the `this` of class field
 //! initializers, which is not the enclosing function's.
+//!
+//! Also left as they are: the Dart constructors, recognized by the shape of
+//! the statement, `(… = function(…) {…}).prototype = …;` or
+//! `f(…, function(…) {…}).prototype = …;` (`C.n = …`,
+//! `dart.defineValue(C, "n", …)`, `M[dart.mixinNew] = …`). V8 sizes the
+//! objects a constructor makes by the `this.x = …` stores it counts in the
+//! source of the function and of the functions of its `[[Prototype]]` chain
+//! (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.30), which for a Dart constructor is
+//! only itself; a store through a local (`t$this.x = …`) is not counted, and
+//! the fields past the estimate go to a separate store. Only the function
+//! `new` runs gains; the others of that shape (superclass constructors run by
+//! `.call(this)`, `dart.mixinNew`) just keep their bytes.
+//! `DARTFORGE_JSPROD_CONSTRUCTOR_THIS=0` aliases them too.
 
-use oxc_ast::ast::{Class, Function, MethodDefinition, MethodDefinitionKind, ThisExpression};
+use oxc_ast::ast::{
+    Class, Expression, ExpressionStatement, Function, MethodDefinition, MethodDefinitionKind,
+    ThisExpression,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
 
@@ -29,9 +45,44 @@ struct Collector {
     stack: Vec<Frame>,
     next_is_constructor: bool,
     edits: Vec<(u32, u32, &'static str)>,
+    /// Starts of the Dart constructor functions ([`dart_constructor`]);
+    /// `None` when they are aliased like any function.
+    constructors: Option<rustc_hash::FxHashSet<u32>>,
+}
+
+/// The function of a Dart constructor statement:
+/// `(… = function(…) {…}).prototype = …;` (`C.n = …`) or
+/// `f(…, function(…) {…}).prototype = …;` (`dart.defineValue(C, "n", …)`).
+fn dart_constructor(it: &ExpressionStatement<'_>) -> Option<u32> {
+    let Expression::AssignmentExpression(a) = &it.expression else {
+        return None;
+    };
+    let oxc_ast::ast::AssignmentTarget::StaticMemberExpression(left) = &a.left else {
+        return None;
+    };
+    if left.property.name != "prototype" {
+        return None;
+    }
+    let function = match left.object.without_parentheses() {
+        Expression::AssignmentExpression(inner) => &inner.right,
+        Expression::CallExpression(call) => call.arguments.last()?.as_expression()?,
+        _ => return None,
+    };
+    match function {
+        Expression::FunctionExpression(f) => Some(f.span.start),
+        _ => None,
+    }
 }
 
 impl<'a> Visit<'a> for Collector {
+    fn visit_expression_statement(&mut self, it: &ExpressionStatement<'a>) {
+        if let Some(set) = self.constructors.as_mut()
+            && let Some(start) = dart_constructor(it)
+        {
+            set.insert(start);
+        }
+        walk::walk_expression_statement(self, it);
+    }
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
         if it.kind == MethodDefinitionKind::Constructor {
             self.next_is_constructor = true;
@@ -49,7 +100,11 @@ impl<'a> Visit<'a> for Collector {
         self.stack.pop();
     }
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let constructor = std::mem::take(&mut self.next_is_constructor);
+        let constructor = std::mem::take(&mut self.next_is_constructor)
+            || self
+                .constructors
+                .as_ref()
+                .is_some_and(|set| set.contains(&it.span.start));
         let body = it
             .body
             .as_ref()
@@ -100,6 +155,9 @@ pub fn apply(source: &str) -> String {
         stack: Vec::new(),
         next_is_constructor: false,
         edits: Vec::new(),
+        constructors: std::env::var("DARTFORGE_JSPROD_CONSTRUCTOR_THIS")
+            .map_or(true, |v| v != "0")
+            .then(rustc_hash::FxHashSet::default),
     };
     c.visit_program(&parsed.program);
     if c.edits.is_empty() {
@@ -143,5 +201,24 @@ mod tests {
         assert_eq!(apply(constructor), constructor);
         let field = "(function () { class A { x = this.a + this.b + this.c + this.d; } })();";
         assert_eq!(apply(field), field);
+    }
+
+    #[test]
+    fn dart_constructors_keep_this() {
+        let plain = "(function () { (C.n = function(a) { this.a = a; this.b = 1; this.c = 2; this.d = 3; }).prototype = C.prototype; })();";
+        assert_eq!(apply(plain), plain);
+        let defined = "(function () { dart.defineValue(C, \"length\", function() { this.a = this.b = this.c = this.d = 1; }).prototype = C.prototype; })();";
+        assert_eq!(apply(defined), defined);
+        // A method assigned the same way, without `.prototype`, is aliased.
+        let method =
+            "(function () { C.m = function() { return this.a + this.b + this.c + this.d; }; })();";
+        assert!(apply(method).contains("let t$this = this;"));
+        // Inside a constructor: an arrow keeps `this` (it is the
+        // constructor's), a nested function is aliased on its own.
+        let nested = "(function () { (C.n = function() { this.a = () => this.b + this.c + this.d + this.e; this.f = function() { return this.g + this.h + this.i + this.j; }; }).prototype = C.prototype; })();";
+        let out = apply(nested);
+        assert!(out.contains("this.a = () => this.b"), "{out}");
+        assert_eq!(out.matches("let t$this = this;").count(), 1, "{out}");
+        assert!(out.contains("return t$this.g + t$this.h"), "{out}");
     }
 }

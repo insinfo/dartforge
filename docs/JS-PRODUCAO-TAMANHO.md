@@ -545,7 +545,7 @@ local de uma letra (a variável do receptor em `ssa/codegen.dart`), e cada
 citação custa um byte em vez dos quatro de `this`, que nenhum minificador
 encurta.
 
-A regra (`emit_js_production/src/aliasthis.rs`, antes da minificação): numa
+A regra (`emit_js_production/src/alias_this.rs`, antes da minificação): numa
 função (não flecha) cujo corpo cita `this` `k` vezes, com `3k > 11` (cada
 citação economiza 3 bytes, contra os ~11 de `let t=this;` depois da troca de
 nomes), o corpo ganha `let t$this = this;` no começo, e cada `this` dele vira
@@ -554,6 +554,12 @@ estão o `constructor` de classe (antes do `super()` o `this` não existe), os
 corpos com diretivas, o `this` dos valores padrão de parâmetro (roda antes da
 declaração) e o dos inicializadores de campo de classe, que não é o da função
 envolvente. `DARTFORGE_JSPROD_THIS=0` desliga.
+
+Desde 2026-12 ficam de fora também os construtores Dart
+(`(C.n = function(…) {…}).prototype = …`, direto ou por `dart.defineValue`). O V8
+dimensiona o objeto pelas gravações `this.x =` que conta no construtor, e uma gravação
+pelo local não entra na conta (`JS-PRODUCAO-VELOCIDADE.md` §16.30).
+`DARTFORGE_JSPROD_CONSTRUCTOR_THIS=0` volta a trocá-los.
 
 O limiar foi medido: com `2k > 13` o `new_sali` sai com 12.103.052 bytes; com
 `3k > 11`, 12.082.759.
