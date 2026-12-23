@@ -27,6 +27,7 @@
 3	371_campo_privado_covariante	parameter check	the writes of a wrong value to private covariant fields (generic, `late`, `covariant`) through a supertype no longer throw `TypeError`
 3	376_escrita_dinamica_tipo_do_setter_herdado	dynamic-call argument check	the dynamic writes of a wrong value through the setter inherited by a final field no longer throw `TypeError`
 3	374_late_final_covariante	parameter check	the writes of a wrong value to covariant `late final` fields through a supertype no longer throw `TypeError`, and a second write throws `LateError` (the reference is the `vm-wrong` expected output, from dart2js -O2)
+3	380_late_publico_em_classe_fechada	parameter check	the write of a `String` to the covariant `late` field of `_Box<int>` through `_Box<Object>` no longer throws `TypeError`
 3	282_accepted_by_the_cfe	dynamic-call argument check	`(LooseBox() as dynamic).put('x')`: the stub of a `covariant num` parameter no longer throws `TypeError`
 3	296_listas_literais_finais	parameter check	`largos.add(1.5)` on a `List<int>` seen as `List<num>` and `Caixa<int>.poe('não')` through `Caixa<dynamic>` no longer throw `TypeError`, nor does the implicit downcast of `numeros.add(d)` (at -O4 `numeros[10]`, `numeros[-1]` and `livres[5]` no longer throw `RangeError` either)
 4	298_identical_e_listas_de_outro_receptor	index range check	`r.nos[5].id` on a two-element list reads `id` of `undefined`: the uncaught error is no longer a `RangeError`, and the program ends there

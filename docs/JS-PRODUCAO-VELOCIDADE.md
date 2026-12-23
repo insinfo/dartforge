@@ -4472,6 +4472,151 @@ diferença de plataforma (`identical` entre *strings* concatenadas).
 cinco apps saem idênticos byte a byte ao HEAD, e em `-O2` o diag, a suíte e
 o showcase também.
 
+### 16.28 Campo `late` público confiado de classe privada ou `final`: propriedade simples
+
+A forma de 16.12 e 16.19 passa a valer também para um campo de nome
+público, como o `_ViewData.view` das views do ngx. Até aqui esse campo
+ficava com o par `get`/`set` no protótipo e o armazenamento sob um nome à
+parte (`_$_ViewData$view$1`). As leituras de dentro da classe já iam ao
+armazenamento, mas a escrita (`d.view = this`) passava pelo *setter*, e a
+leitura de fora pelo *getter*, que ainda testava `null`. Agora o campo é a
+propriedade `view` do objeto, gravada com `undefined` no construtor como em
+16.19. `DARTFORGE_JSPROD_LATE_PUBLIC=0` volta aos acessores. Com essa opção,
+os cinco apps (diagnóstico, suíte, showcase, synth100 e synth1000) saem
+idênticos byte a byte aos do HEAD ed97c38d em `-O2` e `-O4` (`module.rs`,
+`trusted_plain_late`).
+
+**Condições** (todas exigidas, além das de 16.12 e 16.19, menos a do nome
+privado):
+
+1. A classe é privada ou `final`. Isso é só um recorte, não uma parte da
+   prova: uma classe privada ainda pode ser estendida de fora por um
+   `typedef` público ou por uma subclasse pública, e uma subclasse `base`
+   de uma classe `final` também. Quem garante a correção é a condição 2,
+   que olha o programa inteiro (a auditoria conferiu: a sobrescrita vinda
+   de outra biblioteca por um `typedef` deixa o campo com os acessores).
+2. O campo não é virtual no programa inteiro
+   (`own_sdk::non_virtual_field`, o mesmo teste dos campos públicos que não
+   são `late`):
+   - nenhuma subclasse o sobrescreve (por campo, *getter* ou *setter*);
+   - ele não sobrescreve membro de superclasse nem de *mixin* aplicado;
+   - nenhum encaminhador de `noSuchMethod` com esse nome, na classe, nas
+     superclasses ou nas subclasses;
+   - ele não é covariante: `covariant` escrito, tipo em que uma variável de
+     tipo da classe ocorre em posição covariante (`late T x`; um `late void
+     Function(T) x` não é covariante e vira propriedade), ou sobrescrita de
+     *setter* covariante de um supertipo. Esse fica com o *setter* que
+     checa.
+3. O nome não é membro de um supertipo nativo (`field_form`, o filtro
+   `native` de antes).
+
+**Por que é correta.** Pelo contrato do `late:trust` (16.12), num programa
+sem comportamento indefinido a leitura devolve o último valor escrito, e é
+só isso que precisa valer. Toda leitura e escrita do nome alcança a
+propriedade própria do objeto:
+
+- Uma instância da classe, ou de uma subclasse, não tem acessor com esse
+  nome em nenhum ponto da cadeia de protótipos (condição 2). Então
+  `o.view`, `o.view = v`, o acesso por `dynamic` e o de outra biblioteca
+  leem e escrevem a propriedade própria. Numa subclasse que não
+  sobrescreve, a leitura e a escrita composta de `super.view` saem como
+  `this.view` (`expr.rs`, `super_field_storage`, o mesmo de 16.12). A
+  escrita simples sai como `super.view = v`, ou `Reflect.set` no
+  construtor e em `async`. Sem *setter* na cadeia, o JS define a
+  propriedade no receptor.
+- O nome público é o mesmo que um campo comum não `late` desse nome
+  teria (forma `Plain`). O *mangling* de propriedades e o escape de nomes
+  tratam essa propriedade como tratam aquele campo, com os mesmos limites:
+  um campo chamado `$ti` quebra o tipo do objeto nas duas formas e já
+  quebrava antes desta seção (`docs/PENDENCIAS.md`, JS19).
+- Um implementador (`implements`) é outro objeto, com o seu próprio membro.
+  O acesso a ele não passa pela propriedade desta classe.
+- A gravação de `undefined` no construtor segue o argumento de 16.19: ela
+  vem antes de qualquer código que possa escrever o campo, e acontece uma
+  vez por objeto.
+- O campo covariante fica de fora porque a escrita por um tipo mais largo
+  (`_Box<Object> b = _Box<int>()`, `b.item = 's'`) precisa do `TypeError`.
+  A covariância que só uma subclasse traz (`_FSub extends _F implements
+  G<num>`, com `set g(T)` em `G`) não é vista por nenhuma forma, nem pelos
+  campos comuns: é um defeito antigo (JS20), igual com e sem esta seção.
+
+**Casos excluídos.** São os de 16.12: a leitura antes da escrita dá
+`undefined`, e a segunda escrita de `late final` sobrescreve. Ficam também
+com os acessores: classe pública não `final` (inclusive `base` e
+`sealed`), campo com inicializador, campo virtual e campo covariante. A
+condição 1 é mais estreita que o necessário: a 2 já olha o programa
+inteiro. Abrir para outras classes fica para depois, com corpus próprio.
+
+**Casos.** `corpus/js/380_late_publico_em_classe_fechada/` (com
+`l380_lib.dart`), comparado à VM em `-O1`, `-O2` e dev:
+- o `view` de uma classe `final` privada, escrito pelo construtor de outra
+  classe e lido por nome e por `dynamic`;
+- uma classe confiada inteira, com escrita por `this.x`, pela lista de
+  inicializadores, composta (`+=`, `++`) e por `dynamic`;
+- `super.value` lido e escrito numa subclasse que não sobrescreve;
+- `late int?` com `null` escrito e `??=`;
+- os que ficam com os acessores e têm de dar o mesmo resultado: campo
+  sobrescrito na biblioteca, campo implementado, campo covariante
+  (`TypeError`) e campo sem `late:trust` (`LateError`);
+- uma classe `final` de outra biblioteca, com escrita e leitura por nome e
+  por `dynamic`.
+
+Em `-O3` e `-O4`, o caso covariante dá `s` em vez de `TypeError`, como em
+qualquer checagem implícita nesses níveis (o mesmo no HEAD). Um campo privado
+covariante confiado também foi conferido: dá `TypeError` em `-O1`, `-O2` e
+dev, como a VM.
+
+**Auditoria.** A auditoria rodou 14 programas, com cerca de 200 casos,
+contra a VM em `-O1`, `-O2` (também minificado), `-O4` e dev. Os casos
+incluíram subclasses de fora por `typedef`, *mixins*, encaminhadores de
+`noSuchMethod`, extensões e tipos de extensão de mesmo nome, nomes do JS e
+do runtime (`constructor`, `length`, `then`, `toJSON`, `$identityHash`,
+palavras reservadas), `super.x` em todo tipo de corpo, padrões, bibliotecas
+`deferred` e `late:check` mais perto vencendo o `late:trust`. Nada divergiu
+por causa da mudança. Três divergências apareceram iguais no HEAD e foram
+para `docs/PENDENCIAS.md`: o campo chamado `$ti` (JS19), a covariância
+trazida por uma subclasse (JS20) e a chamada dinâmica `d(5)` de um objeto
+cujo `call` é campo ou *getter* (JS21).
+
+**Efeito no JS dos apps.** Os cinco apps mudam em `-O2` e `-O4`. O texto sem
+minificação do showcase mostra uma só troca: o `_ViewData.view` perde o par
+`get`/`set`, e as leituras e escritas passam a usar `view`. Bytes, contra o
+HEAD ed97c38d (o mesmo JS do 2c7bc944):
+
+| app | `-O4` bruto | `-O4` gzip | `-O2` bruto | `-O2` gzip |
+|---|---|---|---|---|
+| diag | −48 | −14 | −48 | −13 |
+| suíte | −48 | 0 | −48 | −4 |
+| showcase | −48 | −29 | −48 | −24 |
+| synth100 | −48 | −26 | −48 | −29 |
+| synth1000 | −52 | +35 | −52 | −82 |
+
+O gzip do synth1000 em `-O4` sobe 35 bytes (0,005%). É efeito da troca dos
+nomes minificados, não de código a mais.
+
+**Execução** (diagnóstico em `-O4`, Chrome sem interface, 14 rodadas
+intercaladas com a ordem das variantes girando, máquina ociosa e sob a
+trava; mediana das medianas e a faixa da variação pareada):
+
+| cenário | HEAD | 16.28 | variação | `dart2js -O4` |
+|---|---|---|---|---|
+| árvore: detectar | 176,0 | 175,5 | +0,1% (−3,9..+4,8) | 200,0 |
+| árvore: atualizar | 333,8 | 332,5 | +0,0% (−6,5..+4,7) | 277,5 |
+| árvore: criar e destruir | 3224,9 | 3190,0 | −0,3% (−5,7..+4,7) | 2590,0 |
+| tabela: atualizar | 957,5 | 962,5 | +0,5% (−2,1..+4,8) | 770,0 |
+| tabela: detectar | 282,0 | 284,0 | +0,7% (−1,4..+4,4) | 279,0 |
+| tabela: criar e destruir | 6750,0 | 6737,5 | +0,0% (−2,6..+2,2) | 5525,0 |
+| linhas: selecionar | 45,8 | 46,3 | +1,1% (−3,2..+13,4) | 43,5 |
+| linhas: trocar | 45,0 | 45,0 | −0,0% (−4,3..+3,5) | 45,0 |
+| linhas: remover | 164,5 | 165,5 | +0,9% (−9,8..+3,8) | 149,0 |
+| linhas: detectar | 40,5 | 40,5 | +0,0% (−3,7..+17,1) | 40,8 |
+
+Todas as faixas incluem zero: a mudança não altera a execução além do
+ruído. O ganho é o tamanho e uma leitura sem teste fora da classe. O
+diagnóstico só tem um campo nessas condições. A dívida com o `dart2js`
+continua a mesma de 16.19: atualizar e criar a árvore e a tabela, e remover
+linhas, são de 10% a 19% mais lentos que o `dart2js -O4`.
+
 ### 16.29 `==` sem conversão e `case null` com `undefined`
 
 **O defeito.** Com os dois lados podendo ser nulos, o emissor escrevia o

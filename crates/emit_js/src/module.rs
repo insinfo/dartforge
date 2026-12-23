@@ -4512,9 +4512,6 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
         return false;
     }
     let name = ctx.name(v.name);
-    if !name.starts_with('_') {
-        return false;
-    }
     let class = ctx.program.class(c);
     if class.kind != ClassKind::Class
         || ctx.libs[class.library.0 as usize].is_sdk
@@ -4522,6 +4519,23 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
         || crate::own_sdk::is_native_class(ctx, c)
     {
         return false;
+    }
+    // A public name: only in a class nothing outside its library can extend
+    // or implement (a private or `final` class), and only when the whole
+    // program shows the field non-virtual (`own_sdk::non_virtual_field`:
+    // nothing overrides it, it overrides nothing, no `noSuchMethod`
+    // forwarder). The property then has the public name, which every
+    // access (also `dynamic` and from other libraries) reads and writes
+    // (`DARTFORGE_JSPROD_LATE_PUBLIC=0` keeps the accessors).
+    if !name.starts_with('_') {
+        let sealed_off = ctx.name(class.name).starts_with('_') || class.modifiers.final_;
+        if !sealed_off
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_LATE_PUBLIC")
+                .is_some_and(|x| x == "0")
+            || !crate::own_sdk::non_virtual_field(ctx, c, v.name)
+        {
+            return false;
+        }
     }
     let VariableRef::Field {
         unit,
@@ -4541,7 +4555,8 @@ pub(crate) fn trusted_plain_late(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool
     {
         return false;
     }
-    crate::checks::late_trusted_in_scope(ctx, vid) && !private_field_is_virtual(ctx, c, name)
+    crate::checks::late_trusted_in_scope(ctx, vid)
+        && (!name.starts_with('_') || !private_field_is_virtual(ctx, c, name))
 }
 
 /// The value type of the concrete setter that a `final` field `name` of `c`
