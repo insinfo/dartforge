@@ -1169,12 +1169,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     } else {
                         Some(name.sym)
                     };
-                    let Some(f) = key.and_then(|k| {
-                        self.ctx.program.classes[c.0 as usize]
-                            .constructors
-                            .get(&k)
-                            .copied()
-                    }) else {
+                    let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) else {
                         return self.unsupported(&format!("constructor `{prop_name}`"), span);
                     };
                     let args = self.type_argument_recipes(type_args);
@@ -1189,6 +1184,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let typ = self.ctx.get_type(self.unit_id, expr_id);
                     return self.instantiated_constructor_tearoff(
                         f.0 as usize,
+                                    concrete,
                         object,
                         tuple,
                         typ,
@@ -1209,22 +1205,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && self
                         .ctx
                         .compiled_library(self.ctx.program.classes[c.0 as usize].library)
-                    && let Some(f) = (if prop_name == "new" {
+                    && let Some((f, concrete)) = (if prop_name == "new" {
                         self.ctx.interner.lookup("")
                     } else {
                         Some(name.sym)
                     })
-                    .and_then(|k| {
-                        self.ctx.program.classes[c.0 as usize]
-                            .constructors
-                            .get(&k)
-                            .copied()
-                    })
+                    .and_then(|k| self.forwarded_constructor(c, k))
                     && let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
                     && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
                 {
                     return self.instantiated_constructor_tearoff(
                         f.0 as usize,
+                                    concrete,
                         object,
                         tuple,
                         Some(typ),
@@ -1270,17 +1262,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     } else {
                         Some(name.sym)
                     };
-                    if let Some(f) = key.and_then(|k| {
-                        self.ctx.program.classes[c.0 as usize]
-                            .constructors
-                            .get(&k)
-                            .copied()
-                    }) {
+                    if let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) {
                         if let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
                             && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
                         {
                             return self.instantiated_constructor_tearoff(
                                 f.0 as usize,
+                                    concrete,
                                 object,
                                 tuple,
                                 Some(typ),
@@ -1316,8 +1304,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 .tearoff_instantiation(expr_id)
                                 .is_none()
                         {
-                            let t = self.constructor_tearoff(f.0 as usize, span);
-                            self.tearoff_generic_signature(&t, expr_id);
+                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
+                            self.tearoff_generic_signature(&t, concrete, expr_id);
                             return t;
                         }
                         // A generic tear-off through an alias that does not just forward the
@@ -1368,6 +1356,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 });
                                 return self.instantiated_constructor_tearoff(
                                     f.0 as usize,
+                                    concrete,
                                     object,
                                     tuple,
                                     None,
@@ -1384,8 +1373,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             );
                         }
                         if forwards {
-                            let t = self.constructor_tearoff(f.0 as usize, span);
-                            self.tearoff_generic_signature(&t, expr_id);
+                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
+                            self.tearoff_generic_signature(&t, concrete, expr_id);
                             return t;
                         }
                     }
@@ -1413,12 +1402,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         } else {
                             Some(name.sym)
                         };
-                        if let Some(f) = key.and_then(|k| {
-                            self.ctx.program.classes[c.0 as usize]
-                                .constructors
-                                .get(&k)
-                                .copied()
-                        }) && !matches!(resolved, Some(Resolved::Member { .. }))
+                        if let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) && !matches!(resolved, Some(Resolved::Member { .. }))
                         {
                             // A generic class with the type arguments
                             // inferred from the context (`putIfAbsent(k,
@@ -1429,14 +1413,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             {
                                 return self.instantiated_constructor_tearoff(
                                     f.0 as usize,
+                                    concrete,
                                     object,
                                     tuple,
                                     Some(typ),
                                     span,
                                 );
                             }
-                            let t = self.constructor_tearoff(f.0 as usize, span);
-                            self.tearoff_generic_signature(&t, expr_id);
+                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
+                            self.tearoff_generic_signature(&t, concrete, expr_id);
                             return t;
                         }
                     }
@@ -1729,18 +1714,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             .map(|t| self.ctx.table.get(t).clone())
                         && self.ctx.program.classes[c.0 as usize].kind
                             == dartforge_elements::model::ClassKind::MixinApplication
-                        && let Some(f) = constructor
-                            .map(|n| n.sym)
-                            .or_else(|| match &ast.ty(*ty).kind {
-                                ast::TypeKind::Named { name, .. } if name.len() == 2 => {
-                                    Some(name[1].sym)
-                                }
-                                _ => self.ctx.interner.lookup(""),
-                            })
-                            .and_then(|n| self.constructor_of(c, n)) =>
+                        && let Some(created) =
+                            self.new_mixin_application(ast, c, *ty, *constructor, arguments) =>
                     {
                         self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
-                        self.instantiate(ast, f, &arguments.args, expr.span)
+                        match created {
+                            Some(f) => self.instantiate(ast, f, &arguments.args, expr.span),
+                            None => self.instantiate_with_implicit_constructor(c, expr.span),
+                        }
                     }
                     // `new E(…)`/`const E.name(…)` of an extension type: the
                     // primary one is not an element (`extension_types.rs`).
@@ -1760,13 +1741,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 None => match &ast.ty(*ty).kind {
                                     ast::TypeKind::Named { name, .. }
                                         if name.len() == 2
-                                            && matches!(
-                                                self.ctx
-                                                    .program
-                                                    .lookup(self.ctx.program.unit(self.unit_id).library, name[0].sym)
-                                                    .and_then(|b| b.getter),
-                                                Some(dartforge_elements::model::Element::Class(c)) if c == decl
-                                            ) =>
+                                            && self
+                                                .ctx
+                                                .program
+                                                .lookup(
+                                                    self.ctx.program.unit(self.unit_id).library,
+                                                    name[0].sym,
+                                                )
+                                                .and_then(|b| b.getter)
+                                                .and_then(|e| self.extension_type_of_element(e))
+                                                == Some(decl) =>
                                     {
                                         Some(name[1].sym)
                                     }

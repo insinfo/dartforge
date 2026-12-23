@@ -3563,10 +3563,20 @@ pub(crate) fn instantiation(
     } else {
         inf.program.lookup_in_unit(cx.unit, name[0].sym)
     };
-    // `new C.the_name()` arrives as a two-part type when `C` is not a prefix.
+    // `new C.the_name()` arrives as a two-part type when `C` is not a prefix;
+    // `C` may be an alias of a class.
+    let names_class = |el: Option<Element>| match el {
+        Some(Element::Class(_)) => true,
+        Some(Element::Typedef(td)) => matches!(
+            inf.table
+                .get(inf.outline.typedefs[td.0 as usize].target_type),
+            Type::Interface { .. } | Type::ExtensionType { .. }
+        ),
+        _ => false,
+    };
     let (binding, constructor, ctor_of_name) = match (binding, name.len()) {
         (None, 2) => match inf.program.lookup_in_unit(cx.unit, name[0].sym) {
-            Some(b) if matches!(b.getter, Some(Element::Class(_))) && constructor.is_none() => {
+            Some(b) if names_class(b.getter) && constructor.is_none() => {
                 (Some(b), Some(name[1]), true)
             }
             _ => (binding, constructor, false),
@@ -3644,16 +3654,29 @@ pub(crate) fn instantiation(
             (c, ex)
         }
         Some(Element::Typedef(td)) => {
-            let t = inf.type_from_annotation(cx, ty);
+            let alias = &inf.outline.typedefs[td.0 as usize];
+            let (generic, target) = (!alias.type_params.is_empty(), alias.target_type);
+            let t = if ctor_of_name {
+                target
+            } else {
+                inf.type_from_annotation(cx, ty)
+            };
+            if let Some(n) = constructor.filter(|_| ctor_of_name && !targs.is_empty()) {
+                types_in_constructor(inf, cx.unit, name[0].span, n, targs);
+            }
+            let written = !ctor_of_name && !targs.is_empty();
             match inf.table.get(t).clone() {
                 Type::Interface { class, args, .. }
                 | Type::ExtensionType {
                     decl: class, args, ..
                 } => {
-                    if targs.is_empty() && inferable_alias(inf, td) {
+                    if !written && inferable_alias(inf, td) {
                         explicit_alias = Some(td);
                     }
-                    (class, Some(args.to_vec()))
+                    // Without written arguments, those of a generic alias are
+                    // inferred: through the alias, or, when it only renames the
+                    // class's parameters, as the class's.
+                    (class, (written || !generic).then(|| args.to_vec()))
                 }
                 ref other => {
                     // `typedef F = void Function()`: the alias does not name a class.
@@ -3745,12 +3768,14 @@ pub(crate) fn instantiation(
             owner = s;
             rounds += 1;
         }
-        let implicit = constructor.is_none() && inf.program.class(owner).constructors.is_empty();
+        // `new C.new()` names the unnamed constructor.
+        let unnamed = constructor.is_none_or(|n| Some(n.sym) == inf.sym.new_);
+        let implicit = unnamed && inf.program.class(owner).constructors.is_empty();
         if !implicit {
             undefined_constructor(inf, a, ty, name, constructor, ctor_of_name, constant);
         }
         // Without a declared constructor: the implicit default (generative).
-        if constructor.is_none() && inf.program.class(c).constructors.is_empty() {
+        if unnamed && inf.program.class(c).constructors.is_empty() {
             let k = inf.program.class(c);
             if matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
                 && (k.modifiers.abstract_ || k.modifiers.sealed)

@@ -2168,6 +2168,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn instantiated_constructor_tearoff(
         &mut self,
         fid: usize,
+        concrete: Option<dartforge_elements::model::ClassId>,
         object: Operand,
         tuple: Operand,
         typ: Option<TypeId>,
@@ -2176,9 +2177,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(error) = self.interop_tearoff(fid, span) {
             return error;
         }
-        let target = super::symbol_of(self.ctx, fid);
+        let target = self.constructor_tearoff_target(fid, concrete);
         let symbol_ent = format!("{target}$teari");
-        self.note_tearoff(&symbol_ent, fid);
+        self.note_constructor_tearoff(&symbol_ent, fid, concrete);
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
             let infos = self.function_params(fid);
@@ -2216,6 +2217,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     })
                     .collect();
+                e.concrete_class = concrete;
                 let r = e.instantiate_evaluated_with_rti(
                     dartforge_elements::model::FunctionElementId(fid as u32),
                     &evaluated,
@@ -2358,6 +2360,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(error) = self.interop_tearoff(fid, span) {
             return error;
         }
+        // `c` is a mixin application when the constructor is not its own.
+        let concrete = (self.ctx.program.functions[fid].class != Some(c)).then_some(c);
         let vars: Vec<String> = (0..params.len()).map(|i| format!("M{i}")).collect();
         let strings: Vec<String> = args
             .iter()
@@ -2365,7 +2369,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .collect();
         let string_object = format!("C{}<{}>", self.ctx.id_rti(c), strings.join(","));
         let tuple_text = format!("L<{}>", strings.join(","));
-        let target = super::symbol_of(self.ctx, fid);
+        let target = self.constructor_tearoff_target(fid, concrete);
         let symbol_ent = format!(
             "{target}$teara{:08x}",
             (hash_name(&string_object) as u64) as u32
@@ -2408,6 +2412,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     text: tuple_text.clone(),
                     variables: true,
                 });
+                e.concrete_class = concrete;
                 let r = e.instantiate_evaluated_with_rti(
                     dartforge_elements::model::FunctionElementId(fid as u32),
                     &evaluated,
@@ -2436,9 +2441,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Generic tear-off without instantiation (`final f = C.new;`): the signature
     /// is the static type, the generic function (`<Y0>(Y0) => C<Y0>` in the VM), not
     /// that of the constructor with the class parameters as `dynamic`.
-    pub fn tearoff_generic_signature(&mut self, t: &Operand, e: ast::ExprId) {
+    ///
+    /// That of a constructor a mixin application forwards is always the static
+    /// type: the constructor's own signature returns the superclass.
+    pub fn tearoff_generic_signature(
+        &mut self,
+        t: &Operand,
+        concrete: Option<dartforge_elements::model::ClassId>,
+        e: ast::ExprId,
+    ) {
         if let Some(typ) = self.ctx.get_type(self.unit_id, e)
-            && matches!(self.ctx.table.get(typ), dartforge_types::table::Type::Function { type_params, .. } if !type_params.is_empty())
+            && matches!(self.ctx.table.get(typ), dartforge_types::table::Type::Function { type_params, .. } if concrete.is_some() || !type_params.is_empty())
         {
             let r = self.type_recipe(typ);
             let rti = self.recipe_rti(&r);
@@ -2446,13 +2459,50 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    pub fn constructor_tearoff(&mut self, fid: usize, span: Span) -> Operand {
+    /// The symbol a constructor tear-off derives its entry from: the
+    /// constructor's, or — forwarded by the mixin application `concrete` — its
+    /// path in `concrete` (`df.<library>.B.new`), which names no function.
+    fn constructor_tearoff_target(
+        &self,
+        fid: usize,
+        concrete: Option<dartforge_elements::model::ClassId>,
+    ) -> String {
+        match concrete {
+            Some(c) => super::forwarded_constructor_symbol(self.ctx, fid, c),
+            None => super::symbol_of(self.ctx, fid),
+        }
+    }
+
+    /// [`Self::note_tearoff`] of a constructor, named by the class it creates.
+    fn note_constructor_tearoff(
+        &mut self,
+        symbol: &str,
+        fid: usize,
+        concrete: Option<dartforge_elements::model::ClassId>,
+    ) {
+        self.note_tearoff(symbol, fid);
+        if let Some(c) = concrete {
+            let class = self
+                .ctx
+                .symbol_name(self.ctx.program.classes[c.0 as usize].name);
+            let name = self.ctx.symbol_name(self.ctx.program.functions[fid].name);
+            self.tearoff_names
+                .insert(symbol.to_string(), (format!("{class}.{name}"), true));
+        }
+    }
+
+    pub fn constructor_tearoff(
+        &mut self,
+        fid: usize,
+        concrete: Option<dartforge_elements::model::ClassId>,
+        span: Span,
+    ) -> Operand {
         if let Some(error) = self.interop_tearoff(fid, span) {
             return error;
         }
-        let target = super::symbol_of(self.ctx, fid);
+        let target = self.constructor_tearoff_target(fid, concrete);
         let symbol_ent = format!("{target}$tear");
-        self.note_tearoff(&symbol_ent, fid);
+        self.note_constructor_tearoff(&symbol_ent, fid, concrete);
         if self.ctx.arc_memory {
             self.arc_shared_functions.insert(symbol_ent.clone());
         }
@@ -2488,7 +2538,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // function in the class parameters (`C<T> Function<T>()`),
                 // and the type arguments of the call come in the hidden slot
                 // (none: `dynamic`).
-                let class = self.ctx.program.functions[fid].class;
+                let class = concrete.or(self.ctx.program.functions[fid].class);
+                e.concrete_class = concrete;
                 let n = class
                     .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
                     .map_or(0, |d| d.type_params.len());

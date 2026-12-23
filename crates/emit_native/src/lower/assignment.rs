@@ -800,8 +800,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     return self.assign_member(None, member, ast, op, value, span);
                 }
+                let class = self.user_class_of(*recv);
                 let recv_op = self.lower_expr(ast, *recv);
-                self.assign_member(Some(recv_op), member, ast, op, value, span)
+                self.assign_member(Some((recv_op, class)), member, ast, op, value, span)
             }
             ast::ExprKind::Index {
                 target: t,
@@ -978,10 +979,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// Writes into a member: a field (of `recv`, or of `this` when `recv` is
-    /// None), a static global, or a setter.
+    /// None), a static global, or a setter. The class that comes with `recv` is
+    /// that of its static type.
     fn assign_member(
         &mut self,
-        recv: Option<Operand>,
+        recv: Option<(Operand, Option<dartforge_elements::model::ClassId>)>,
         member: MemberRef,
         ast: &ast::Ast,
         op: ast::AssignOp,
@@ -989,6 +991,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
     ) -> Operand {
         let composite = matches!(op, ast::AssignOp::Compound(_));
+        let (recv, receiver_class) = match recv {
+            Some((r, class)) => (Some(r), class),
+            None => (None, self.enclosing_class),
+        };
+        // The resolution kept the getter (`v += 1` in the class that declares the
+        // getter and inherits the setter): the write is of the setter.
+        let member = match member {
+            MemberRef::Function(f) => {
+                let function = &self.ctx.program.functions[f.0 as usize];
+                let setter = (function.kind == FunctionKind::Getter && !function.static_)
+                    .then(|| format!("{}_=", self.ctx.symbol_name(function.name)))
+                    .and_then(|key| self.member_in_class(receiver_class?, &key))
+                    .map(|s| dartforge_elements::model::FunctionElementId(s as u32));
+                MemberRef::Function(setter.unwrap_or(f))
+            }
+            member => member,
+        };
         let vid = match member {
             MemberRef::Variable(v) => Some(v),
             MemberRef::Function(f) => self.ctx.program.functions[f.0 as usize].variable,
@@ -1065,28 +1084,43 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 } else {
                     // The getter may come from a superinterface (`List.last=`
                     // with the `last` of `Iterable`): the lookup is that of the interface
-                    // of the type, not only that of the superclass chain.
-                    self.member_in_class(cid, &name)
-                        .map(|fid| dartforge_elements::model::FunctionElementId(fid as u32))
-                        .or_else(|| interface_getter(self.ctx, cid, &name))
+                    // of the type, not only that of the superclass chain. And
+                    // from a class below the setter's (`class B extends A`
+                    // with the setter in `A` and the getter in `B`): then it
+                    // starts at the class of the receiver.
+                    let of = |c| {
+                        self.member_in_class(c, &name)
+                            .map(|fid| dartforge_elements::model::FunctionElementId(fid as u32))
+                            .or_else(|| interface_getter(self.ctx, c, &name))
+                    };
+                    of(cid).or_else(|| of(receiver_class?))
                 }
             });
-            let Some(getter) = getter else {
-                return self.unsupported("missing getter for compound assignment", span);
-            };
-            let getter_member = MemberRef::Function(getter);
-            if static_ty {
-                Some(self.read_static_member(getter_member, span))
-            } else {
-                let Some(receiver) = obj.clone() else {
-                    return self.unsupported("setter outside an instance member", span);
-                };
-                let getter_fid = getter.0 as usize;
-                if let Some(vid) = self.ctx.program.functions[getter_fid].variable {
-                    Some(self.read_field_with_late(receiver, vid, span))
-                } else {
-                    Some(self.call_member(receiver, getter_fid, &[], span))
+            match (getter, obj.clone()) {
+                (Some(getter), _) if static_ty => {
+                    Some(self.read_static_member(MemberRef::Function(getter), span))
                 }
+                (None, _) if static_ty => {
+                    return self.unsupported("missing getter for compound assignment", span);
+                }
+                (_, None) => {
+                    return self.unsupported("setter outside an instance member", span);
+                }
+                (Some(getter), Some(receiver)) => {
+                    let getter_fid = getter.0 as usize;
+                    Some(match self.ctx.program.functions[getter_fid].variable {
+                        Some(vid) => self.read_field_with_late(receiver, vid, span),
+                        None => self.call_member(receiver, getter_fid, &[], span),
+                    })
+                }
+                // No class to look it up in (a receiver whose type is a type
+                // parameter): what the object has.
+                (None, Some(receiver)) => Some(self.call_by_name(
+                    receiver,
+                    super::sdk_source::AccessKind::Read,
+                    &name,
+                    &[],
+                )),
             }
         } else {
             None

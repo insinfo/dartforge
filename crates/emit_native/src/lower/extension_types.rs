@@ -175,17 +175,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The extension type that the expression names (`E`, `p.E`, `E<T>` — the
-    /// creation's static type carries the arguments), if it is one.
+    /// The extension type that the expression names (`E`, `p.E`, an alias of it,
+    /// `E<T>` — the creation's static type carries the arguments), if it is one.
     pub fn named_extension_type(&self, ast: &ast::Ast, e: ExprId) -> Option<ClassId> {
-        let c = match &ast.expr(e).kind {
+        let element = match &ast.expr(e).kind {
             ExprKind::TypeArguments { target, .. } => {
                 return self.named_extension_type(ast, *target);
             }
             ExprKind::Identifier(n) => match self.ctx.get_resolved(self.unit_id, e).cloned() {
-                Some(Resolved::Element(Element::Class(c))) => c,
+                Some(Resolved::Element(el)) => el,
                 None if self.lookup_local(n.sym).is_none() => match self.resolve_by_name(n.sym)? {
-                    Resolved::Element(Element::Class(c)) => c,
+                    Resolved::Element(el) => el,
                     _ => return None,
                 },
                 _ => return None,
@@ -194,13 +194,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target,
                 name,
                 null_aware: false,
-            } => match self.prefixed_element(ast, *target, name.sym)? {
-                Element::Class(c) => c,
-                _ => return None,
-            },
+            } => self.prefixed_element(ast, *target, name.sym)?,
             _ => return None,
         };
-        self.ctx.is_extension_type(c).then_some(c)
+        self.extension_type_of_element(element)
+    }
+
+    /// The extension type that `element` declares, or aliases.
+    pub fn extension_type_of_element(&self, element: Element) -> Option<ClassId> {
+        match element {
+            Element::Class(c) => self.ctx.is_extension_type(c).then_some(c),
+            Element::Typedef(t) => {
+                let data = self.ctx.outline.typedefs.get(t.0 as usize)?;
+                match self.ctx.table.get(data.target_type) {
+                    dartforge_types::table::Type::ExtensionType { decl, .. } => Some(*decl),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The extension type creation that the call `target(…)` performs: `E(…)`,
@@ -276,7 +288,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else {
                 return self.unsupported("extension type constructor not found", span);
             };
-            return self.constructor_tearoff(f.0 as usize, span);
+            return self.constructor_tearoff(f.0 as usize, None, span);
         }
         let class = &self.ctx.program.classes[c.0 as usize];
         let symbol_ent = format!(
@@ -477,6 +489,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Some((expr, arguments)),
             span,
         )
+    }
+
+    /// The `call` that `value(…)` runs when the static type of `value` is an
+    /// extension type (or a type parameter bounded by one), and that type:
+    /// erasure leaves the value with the type of the representation.
+    pub fn implicit_call_te(
+        &self,
+        ast: &ast::Ast,
+        value: ExprId,
+    ) -> Option<(MemberRef, Option<TypeId>)> {
+        let mut receiver = self.ctx.get_type_raw(self.unit_id, value);
+        if matches!(ast.expr(value).kind, ExprKind::This) && self.this_ext_type.is_some() {
+            receiver = self.implicit_receiver();
+        }
+        let mut ty = receiver?;
+        let class = loop {
+            match self.ctx.table.get(ty) {
+                dartforge_types::table::Type::ExtensionType { decl, .. } => break *decl,
+                dartforge_types::table::Type::TypeParameter { param, .. } => {
+                    ty = self.ctx.table.param(*param).bound;
+                }
+                _ => return None,
+            }
+        };
+        let call = self.ctx.interner.lookup("call")?;
+        let member = self.member_te_in_class(class, call)?;
+        Some((self.resolved_member_te(Some(&member))?, Some(ty)))
     }
 
     /// Member `sym` seen without a receiver in the body of a member of the current

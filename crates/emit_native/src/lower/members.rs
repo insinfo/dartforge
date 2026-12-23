@@ -2272,17 +2272,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         cid: ClassId,
         name_str: SymbolId,
     ) -> Option<FunctionElementId> {
+        let (f, concrete) = self.forwarded_constructor(cid, name_str)?;
+        if concrete.is_some() {
+            self.concrete_class = concrete;
+        }
+        Some(f)
+    }
+
+    /// The constructor `name_str` of `cid`, declared or forwarded by a named
+    /// mixin application; `cid` itself comes along in the second case, as the
+    /// concrete class of the objects it creates (`concrete_class`).
+    pub(super) fn forwarded_constructor(
+        &self,
+        cid: ClassId,
+        name_str: SymbolId,
+    ) -> Option<(FunctionElementId, Option<ClassId>)> {
         let mut c = cid;
         loop {
             let class_ref = &self.ctx.program.classes[c.0 as usize];
             if let Some(&f) = class_ref.constructors.get(&name_str) {
-                if c != cid {
-                    if self.ctx.program.functions[f.0 as usize].factory {
-                        return None;
-                    }
-                    self.concrete_class = Some(cid);
+                if c == cid {
+                    return Some((f, None));
                 }
-                return Some(f);
+                return (!self.ctx.program.functions[f.0 as usize].factory)
+                    .then_some((f, Some(cid)));
             }
             if class_ref.kind != dartforge_elements::model::ClassKind::MixinApplication
                 || !class_ref.constructors.is_empty()

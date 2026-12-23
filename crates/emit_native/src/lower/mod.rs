@@ -144,10 +144,32 @@ fn owner_in_symbol(
 /// reload (hot reload R1).
 pub fn symbol_of(ctx: &Context, fid: usize) -> String {
     let f = &ctx.program.functions[fid];
-    let name_str = ctx.symbol_name(f.name);
     if ctx.entry_main == Some(fid) {
         return "dart_main".to_string();
     }
+    path_symbol(ctx, fid, f.library, f.class)
+}
+
+/// The path of the constructor `fid` in the named mixin application `class`,
+/// which forwards it without declaring it.
+pub(crate) fn forwarded_constructor_symbol(
+    ctx: &Context,
+    fid: usize,
+    class: dartforge_elements::model::ClassId,
+) -> String {
+    let library = ctx.program.classes[class.0 as usize].library;
+    path_symbol(ctx, fid, library, Some(class))
+}
+
+/// `df.<library>.<owner>.<member>` of `fid` seen in `library` and `class`.
+fn path_symbol(
+    ctx: &Context,
+    fid: usize,
+    library: dartforge_elements::model::LibraryId,
+    class: Option<dartforge_elements::model::ClassId>,
+) -> String {
+    let f = &ctx.program.functions[fid];
+    let name_str = ctx.symbol_name(f.name);
     let member = match f.kind {
         FunctionKind::Constructor | FunctionKind::SyntheticConstructor => {
             if name_str.is_empty() {
@@ -161,8 +183,8 @@ pub fn symbol_of(ctx: &Context, fid: usize) -> String {
     };
     format!(
         "df.{}.{}.{}",
-        crate::context::escape_str(&ctx.library_name(f.library)),
-        crate::context::escape_str(&owner_in_symbol(ctx, f.class, f.extension)),
+        crate::context::escape_str(&ctx.library_name(library)),
+        crate::context::escape_str(&owner_in_symbol(ctx, class, f.extension)),
         crate::context::escape_str(&member)
     )
 }

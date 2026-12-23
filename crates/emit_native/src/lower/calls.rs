@@ -98,6 +98,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             );
         }
 
+        // `value(args)` with `value` of an extension type that has a `call`:
+        // that member, not the representation's (which may have none).
+        if let Some((member, receiver)) = self.implicit_call_te(ast, *target) {
+            let recv = self.lower_target(ast, *target);
+            return self.call_member_te(ast, recv, member, receiver, expr_id, arguments, expr.span);
+        }
+
         if let ExprKind::Identifier(id) = &ast.expr(*target).kind {
             let resolved = self.ctx.get_resolved(self.unit_id, *target).cloned();
             // A local or parameter that keeps a function value (local function,
@@ -416,7 +423,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 && self
                     .ctx
                     .compiled_library(self.ctx.program.classes[c.0 as usize].library)
-                && let Some(f) = self.constructor_of(c, method_name.sym)
+                && let Some(f) = self.constructor_of(c, self.constructor_key(method_name.sym))
             {
                 let concrete = self.concrete_class.take();
                 let evaluated = self.evaluate_args(ast, &arguments.args);
@@ -775,15 +782,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The constructor that `A(…)`/`A.name(…)`/`p.A(…)` creates when `A` is a
     /// named mixin application: the call's static type is the application,
-    /// and the target names the class (`A`, `p.A`) or its constructor
-    /// (`A.name`, `p.A.name`).
+    /// and the target names the class (`A`, `p.A`, an alias of it) or its
+    /// constructor (`A.name`, `A<T>.name`, `p.A.name`, `A.new`).
     fn mixin_application_creation(
         &mut self,
         ast: &ast::Ast,
         target: ExprId,
         expr_id: ExprId,
     ) -> Option<dartforge_elements::model::FunctionElementId> {
-        use dartforge_elements::model::{ClassKind, Element};
+        use dartforge_elements::model::ClassKind;
         let t = self.ctx.get_type_raw(self.unit_id, expr_id)?;
         let dartforge_types::table::Type::Interface { class: c, .. } = self.ctx.table.get(t) else {
             return None;
@@ -792,20 +799,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if self.ctx.program.classes[c.0 as usize].kind != ClassKind::MixinApplication {
             return None;
         }
-        let names_class = |e: ExprId| -> bool {
-            let lib = self.ctx.program.unit(self.unit_id).library;
-            let binding = match &ast.expr(e).kind {
-                ExprKind::Identifier(n) => self.ctx.program.lookup(lib, n.sym),
-                ExprKind::Property { target, name, .. } => match &ast.expr(*target).kind {
-                    ExprKind::Identifier(p) => {
-                        self.ctx.program.lookup_prefixed(lib, p.sym, name.sym)
-                    }
-                    _ => None,
-                },
-                _ => None,
-            };
-            matches!(binding.and_then(|b| b.getter), Some(Element::Class(k)) if k == c)
-        };
+        let names_class = |e: ExprId| self.class_named_by(ast, e) == Some(c);
         let name = if names_class(target) {
             self.ctx.interner.lookup("")?
         } else {
@@ -814,11 +808,45 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     target: inner,
                     name,
                     ..
-                } if names_class(*inner) => name.sym,
+                } if names_class(*inner) => self.constructor_key(name.sym),
                 _ => return None,
             }
         };
         self.constructor_of(c, name)
+    }
+
+    /// The class that `C`, `p.C`, `C<T…>` or an alias of a class names in the
+    /// scope of the unit.
+    fn class_named_by(
+        &self,
+        ast: &ast::Ast,
+        e: ExprId,
+    ) -> Option<dartforge_elements::model::ClassId> {
+        use dartforge_elements::model::Element;
+        let binding = match &ast.expr(e).kind {
+            ExprKind::TypeArguments { target, .. } => return self.class_named_by(ast, *target),
+            ExprKind::Identifier(n) => self.ctx.program.lookup_in_unit(self.unit_id, n.sym),
+            ExprKind::Property { target, name, .. } => match &ast.expr(*target).kind {
+                ExprKind::Identifier(p) => {
+                    self.ctx
+                        .program
+                        .lookup_prefixed_in_unit(self.unit_id, p.sym, name.sym)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        match binding?.getter? {
+            Element::Class(c) => Some(c),
+            Element::Typedef(td) => {
+                let data = self.ctx.outline.typedefs.get(td.0 as usize)?;
+                match self.ctx.table.get(data.target_type) {
+                    dartforge_types::table::Type::Interface { class, .. } => Some(*class),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// The named mixin application `A` that `A()` creates when neither it nor
@@ -830,33 +858,75 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ast: &ast::Ast,
         target: ExprId,
     ) -> Option<dartforge_elements::model::ClassId> {
-        use dartforge_elements::model::{ClassKind, Element};
-        let lib = self.ctx.program.unit(self.unit_id).library;
-        let binding = match &ast.expr(target).kind {
-            ExprKind::Identifier(n) => self.ctx.program.lookup(lib, n.sym),
-            ExprKind::Property { target, name, .. } => match &ast.expr(*target).kind {
-                ExprKind::Identifier(p) => self.ctx.program.lookup_prefixed(lib, p.sym, name.sym),
-                _ => None,
-            },
+        let c = match &ast.expr(target).kind {
+            // `A.new()`.
+            ExprKind::Property { target, name, .. } if self.ctx.symbol_name(name.sym) == "new" => {
+                self.class_named_by(ast, *target)?
+            }
+            _ => self.class_named_by(ast, target)?,
+        };
+        self.without_declared_constructors(c).then_some(c)
+    }
+
+    /// `new A(…)`/`new A.name(…)` of the named mixin application `c`: the
+    /// constructor it forwards, or `None` inside for the implicit default ones.
+    pub(super) fn new_mixin_application(
+        &mut self,
+        ast: &ast::Ast,
+        c: dartforge_elements::model::ClassId,
+        ty: ast::TypeId,
+        constructor: Option<ast::Name>,
+        arguments: &ast::Arguments,
+    ) -> Option<Option<dartforge_elements::model::FunctionElementId>> {
+        // `new A.name(…)` without type arguments comes as the two-part type
+        // `A.name`, which is also how `p.A` is written.
+        let written = constructor.or_else(|| match &ast.ty(ty).kind {
+            ast::TypeKind::Named { name, .. }
+                if name.len() == 2
+                    && self
+                        .ctx
+                        .program
+                        .lookup_prefixed_in_unit(self.unit_id, name[0].sym, name[1].sym)
+                        .is_none() =>
+            {
+                Some(name[1])
+            }
             _ => None,
+        });
+        let name = match written {
+            Some(n) => self.constructor_key(n.sym),
+            None => self.ctx.interner.lookup("")?,
         };
-        let Some(Element::Class(c)) = binding.and_then(|b| b.getter) else {
-            return None;
-        };
+        if let Some(f) = self.constructor_of(c, name) {
+            return Some(Some(f));
+        }
+        (self.ctx.symbol_name(name).is_empty()
+            && arguments.args.is_empty()
+            && self.without_declared_constructors(c))
+        .then_some(None)
+    }
+
+    /// The named mixin application `c` can be created, and neither it nor the
+    /// classes it forwards to declare a constructor.
+    fn without_declared_constructors(&self, c: dartforge_elements::model::ClassId) -> bool {
+        use dartforge_elements::model::ClassKind;
         let class = &self.ctx.program.classes[c.0 as usize];
         if class.kind != ClassKind::MixinApplication || class.modifiers.abstract_ {
-            return None;
+            return false;
         }
         let mut k = c;
         loop {
             let class = &self.ctx.program.classes[k.0 as usize];
             if !class.constructors.is_empty() || !self.ctx.compiled_library(class.library) {
-                return None;
+                return false;
             }
             if class.kind != ClassKind::MixinApplication {
-                return Some(c);
+                return true;
             }
-            k = class.supertype_class?;
+            match class.supertype_class {
+                Some(s) => k = s,
+                None => return false,
+            }
         }
     }
 
@@ -969,6 +1039,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .any(|i| i.deferred && i.prefix == Some(p.sym))
     }
 
+    /// The name under which the class keeps the constructor written `C.name`:
+    /// `C.new` is the unnamed one.
+    fn constructor_key(&self, name: dartforge_intern::SymbolId) -> dartforge_intern::SymbolId {
+        if self.ctx.symbol_name(name) == "new" {
+            return self.ctx.interner.lookup("").unwrap_or(name);
+        }
+        name
+    }
+
     /// The class whose static members `target.x` reaches: the class
     /// literal `C` (or `p.C`), or an alias `typedef A = C<…>` (specification
     /// §15 "Type Aliases": `A.x` is the static member `x` of `C`; the type
@@ -983,7 +1062,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Resolved::Element(Element::Typedef(td)) => {
                 let data = self.ctx.outline.typedefs.get(td.0 as usize)?;
                 match self.ctx.table.get(data.target_type) {
-                    dartforge_types::table::Type::Interface { class, .. } => Some(*class),
+                    dartforge_types::table::Type::Interface { class, .. }
+                    | dartforge_types::table::Type::ExtensionType { decl: class, .. } => {
+                        Some(*class)
+                    }
                     _ => None,
                 }
             }
