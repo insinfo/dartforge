@@ -1013,7 +1013,7 @@ pub fn getters_and_setters(
         };
         // A variable of a library or of an extension against a written setter:
         // the CFE only compares the fields of classes.
-        if cx.table.for_js
+        if cx.table.for_compile
             && matches!(k.0, Holder::Unit(_) | Holder::Extension(_))
             && match *g {
                 Accessor::Function(f) => {
@@ -1689,7 +1689,7 @@ pub fn abstract_members(
                     let (mut pos, mut names) = cx.effective_covariant(intf, concrete.function, key);
                     // The CFE also takes the covariance of the interface's own
                     // parameter: the class gets a stub that checks the argument.
-                    if cx.table.for_js {
+                    if cx.table.for_compile {
                         let (p, n) = cx.effective_covariant(mem.owner, mem.function, key);
                         pos.extend(p);
                         names.extend(n);
@@ -2367,7 +2367,7 @@ pub fn conflicting_members(
             }
             // An extension type's own member hides both (the CFE's verdict; the
             // analyzer reports anyway).
-            if cx.table.for_js
+            if cx.table.for_compile
                 && cls.kind == K::ExtensionType
                 && [the_name.clone(), format!("{the_name}_=")].iter().any(|n| {
                     interner
@@ -2813,7 +2813,7 @@ pub fn enum_members(
                     inherited = cx.implemented(s, key, 1);
                 }
                 let Some(a) = inherited else { continue };
-                if cx.table.for_js && !is_enum && !extends_concrete_member(program, cid, a) {
+                if cx.table.for_compile && !is_enum && !extends_concrete_member(program, cid, a) {
                     continue;
                 }
                 let owner = program.class(a.owner);
@@ -2845,7 +2845,7 @@ pub fn enum_members(
             .and_then(|k| cx.inherited(this_one, k))
             .or_else(|| values_set.and_then(|k| cx.inherited(this_one, k)));
         if let Some((a, _)) = inherited
-            && (!cx.table.for_js || is_enum || extends_concrete_member(program, cid, a))
+            && (!cx.table.for_compile || is_enum || extends_concrete_member(program, cid, a))
         {
             output.push((
                 decl.unit,

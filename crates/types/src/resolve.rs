@@ -970,7 +970,7 @@ impl<'a> OutlineResolver<'a> {
         library: LibraryId,
         scope: &HashMap<SymbolId, TypeParamId>,
     ) {
-        if !self.table.for_js
+        if !self.table.for_compile
             || self.table.preserve_decoration
             || !self.names_generic_alias(unit, written)
         {

@@ -157,18 +157,24 @@ pub struct TypeTable {
     canonical: FxHashMap<TypeId, TypeId>,
     /// Enables the creation of decorated types ([`TypeTable::decorate`]).
     pub preserve_decoration: bool,
-    /// The types are for a JS compiler, which refuses a program on its errors:
-    /// where the analyzer and the CFE disagree, the verdict is the CFE's for the
-    /// web (a tear-off of an enum's constructor, a `void` scrutinee, constants
-    /// whose `int` is also a `double`…), so that no program `dart2js` accepts
-    /// is refused. It also types patterns with the full pattern flow
+    /// The types are for a compiler (JS or native), which refuses a program on
+    /// its errors, and not for `analyze` or the language server: where the
+    /// analyzer and the CFE disagree, the verdict is the CFE's (a `void`
+    /// scrutinee, a constant `a!`…), so that no program the official compilers
+    /// accept is refused.
+    pub for_compile: bool,
+    /// The program is for the web, set by the JS compilers together with
+    /// [`TypeTable::for_compile`]: where `dart2js` and the VM disagree, the
+    /// verdict is `dart2js`'s. An integral constant is both an `int` and a
+    /// `double` (`const double d = 1.0 as int`), and an enum's constructor can be
+    /// torn off. It also types patterns with the full pattern flow
     /// (`inference/patterns/matching.rs`): what a `case` that did not match says
     /// of the scrutinee reaches the next cases (after `case null`, the value is
-    /// not null). `analyze` keeps the analyzer's verdicts (and has that flow
-    /// through [`TypeTable::preserve_decoration`]); the native back end still
-    /// reads the promotions of the simpler one.
-    pub for_js: bool,
-    /// With [`TypeTable::for_js`], the bounds written through an alias with
+    /// not null). `analyze` has that flow through
+    /// [`TypeTable::preserve_decoration`]; the native back end still reads the
+    /// promotions of the simpler one.
+    pub web_target: bool,
+    /// With [`TypeTable::for_compile`], the bounds written through an alias with
     /// arguments (`X extends Finv<Y>`), decorated with it: the default types of
     /// the parameters depend on the alias's variances
     /// ([`crate::ops::default_types`]), which the expansion does not have. The
@@ -408,7 +414,8 @@ impl TypeTable {
             decorated: FxHashMap::default(),
             canonical: FxHashMap::default(),
             preserve_decoration: false,
-            for_js: false,
+            for_compile: false,
+            web_target: false,
             alias_bounds: FxHashMap::default(),
             the_unknown_param: None,
             fresh_formals: FxHashMap::default(),

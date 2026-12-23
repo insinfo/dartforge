@@ -929,7 +929,7 @@ pub(crate) fn function_type_literal(
     if !function_type_alias(inf, cx, base) {
         return false;
     }
-    if inf.table.for_js {
+    if inf.table.for_compile {
         // The path of any other receiver reports a missing getter.
         let type_ = inf.core.type_;
         if read
@@ -4089,8 +4089,9 @@ fn constructor_tearoff(
     // The implicit unnamed one does not appear in the table, but `E.new` is
     // also a reference to it. Factories declared in the enum can be
     // referenced.
-    // The CFE only refuses them in a call.
-    if !inf.table.for_js
+    // `dart2js` only refuses them in a call; the VM, in a tear-off too
+    // ("Enum constructors can't be torn off").
+    if !inf.table.web_target
         && inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
         && (constructor.is_some_and(|f| !inf.program.function(f).factory)
             || (constructor.is_none() && Some(name.sym) == inf.sym.new_))
@@ -5490,7 +5491,7 @@ fn unary(
                         // In the CFE the `1` is a literal in the parameter's
                         // context, so it can be a `double`.
                         if let Some(p) = param
-                            && !(inf.table.for_js && inf.sub(double, p))
+                            && !(inf.table.for_compile && inf.sub(double, p))
                         {
                             let sp = inf.span_expr(cx.unit, without_parentheses(inf, cx, operand));
                             inf.verify_assignable(

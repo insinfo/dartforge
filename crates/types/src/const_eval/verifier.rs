@@ -921,7 +921,7 @@ impl Verifier<'_, '_> {
         // `const`. In 3.13.4 (`link.dart:284-323`, `_computeHasNonFinalField`)
         // only a field with storage counts: `abstract int x;` does not (in
         // 3.6.2, `element.dart:329-356`, it does, but not for its CFE).
-        let reference_313 = self.m.table.for_js
+        let reference_313 = self.m.table.for_compile
             || program.reference(self.unit) == dartforge_diagnostics::AnalyzerReference::V3_13;
         if data.kind == ClassKind::Class {
             let mut queue: Vec<ClassId> = vec![cls];

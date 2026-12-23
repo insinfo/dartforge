@@ -1196,7 +1196,7 @@ fn invoke_value(
                 if let Some(m) = inf.interface_member(t_nn, call, false) {
                     if !m.method {
                         // So does it with an extension type's getter.
-                        if inf.table.for_js
+                        if inf.table.for_compile
                             && matches!(inf.table.get(t_nn), Type::ExtensionType { .. })
                             && matches!(inf.table.get(m.ty), Type::Function { .. })
                         {
@@ -1242,7 +1242,7 @@ fn invoke_value(
                     }
                     if !m.method {
                         // The CFE calls what the extension's getter returns.
-                        if inf.table.for_js
+                        if inf.table.for_compile
                             && m.of_extension
                             && matches!(inf.table.get(m.ty), Type::Function { .. })
                         {

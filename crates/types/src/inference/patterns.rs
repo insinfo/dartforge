@@ -1071,7 +1071,7 @@ pub(crate) fn switch_expression(
     ctx: TypeId,
 ) -> TypeId {
     let t = infer_free(inf, cx, the_value);
-    if !inf.table.for_js {
+    if !inf.table.for_compile {
         expr::void_use(inf, cx, the_value, t);
     }
     let before = cx.flow.clone();

@@ -133,7 +133,7 @@ pub fn collect_into(
         }
         ExprKind::Unary { op, operand } => {
             if matches!(op, UnaryOp::Not | UnaryOp::Neg | UnaryOp::BitNot)
-                || *op == UnaryOp::NullAssert && m.table.for_js
+                || *op == UnaryOp::NullAssert && m.table.for_compile
             {
                 collect_into(m, cx, *operand, params_list, in_const, nodes);
             } else {

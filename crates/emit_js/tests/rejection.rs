@@ -26,7 +26,8 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
         None,
     );
     let mut table = TypeTable::new();
-    table.for_js = true;
+    table.for_compile = true;
+    table.web_target = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, diags, units) =
         dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);

@@ -360,7 +360,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             let the_labels = pending_labels(cx);
             let t = infer_free(inf, cx, *value);
             // The CFE lets a `void` scrutinee pass.
-            if !inf.table.for_js {
+            if !inf.table.for_compile {
                 expr::void_use(inf, cx, *value, t);
             }
             let after_value = cx.flow.clone();

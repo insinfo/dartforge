@@ -94,7 +94,8 @@ impl World {
     /// Resolves the outline of `program`.
     pub fn new(program: Program, interner: &Interner) -> World {
         let mut table = TypeTable::new();
-        table.for_js = true;
+        table.for_compile = true;
+        table.web_target = true;
         let core = CoreTypes::init(&mut table, &program, interner);
         let (outline, diagnostics, units) =
             dartforge_types::resolve_outline_with_units(&program, interner, &mut table, &core);

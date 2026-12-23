@@ -340,7 +340,7 @@ impl<'a> Engine<'a> {
     /// On the web an integral constant is both an `int` and a `double`
     /// (`1.0 is int`): the type of the two that `v.ty` is not.
     fn other_js_number(&self, v: &Value) -> Option<TypeId> {
-        if !self.table.for_js {
+        if !self.table.web_target {
             return None;
         }
         match v.state {
@@ -1674,7 +1674,7 @@ impl<'a> Engine<'a> {
         // the operand first (its error wins); only then are `++`/`--` the
         // generic error.
         // The CFE evaluates `a!`.
-        if op == UnaryOp::NullAssert && self.table.for_js {
+        if op == UnaryOp::NullAssert && self.table.for_compile {
             return match self.evaluate(cx, operand, in_const) {
                 Constant::Value(v) if v.state.is_null() => {
                     self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION)
@@ -2213,7 +2213,7 @@ impl<'a> Engine<'a> {
         else {
             return false;
         };
-        if !self.table.for_js {
+        if !self.table.for_compile {
             return false;
         }
         let of_representation = matches!(
@@ -2234,10 +2234,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The extension type whose primary constructor `e` tears off (`X.new`),
-    /// which is not an element and stays unresolved. Only on the web: a constant
-    /// for the CFE, not for the analyzer.
+    /// which is not an element and stays unresolved. Only for a compiler: a
+    /// constant for the CFE, not for the analyzer.
     pub fn extension_primary_tearoff(&self, u: UnitId, e: ExprId) -> Option<ClassId> {
-        if !self.table.for_js || self.resolved(u, e).is_some() {
+        if !self.table.for_compile || self.resolved(u, e).is_some() {
             return None;
         }
         let a = self.ast(u);
@@ -2253,12 +2253,12 @@ impl<'a> Engine<'a> {
             .filter(|k| self.extension_primary_of(*k, Some(name.sym)).is_some())
     }
 
-    /// The class that `r` names; on the web, also through a `typedef` of an
+    /// The class that `r` names; for a compiler, also through a `typedef` of an
     /// extension type.
     fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
         match r {
             Resolved::Element(Element::Class(k)) => Some(*k),
-            Resolved::Element(Element::Typedef(t)) if self.table.for_js => {
+            Resolved::Element(Element::Typedef(t)) if self.table.for_compile => {
                 match self
                     .table
                     .get(self.outline.typedefs[t.0 as usize].target_type)

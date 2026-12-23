@@ -1071,7 +1071,8 @@ pub fn compile_with_options<R>(
     };
     let t = Instant::now();
     let mut table = TypeTable::new();
-    table.for_js = true;
+    table.for_compile = true;
+    table.web_target = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, outline_diags, outline_units) =
         dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);

@@ -1,7 +1,7 @@
 //! The compile-time errors only the analyzer gives: the verdicts of the CFE
 //! (Dart 3.6.2, `dartdevc` target) that differ from the analyzer's, in the
 //! checks that have no types to consult. Those of the type phases are decided
-//! where they are found, through `TypeTable::for_js`.
+//! where they are found, through `TypeTable::for_compile`.
 //!
 //! Each case was asked of the CFE itself, with the programs next to it in both
 //! directions; `tests/rejection.rs` keeps them.
