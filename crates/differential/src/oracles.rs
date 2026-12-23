@@ -1217,6 +1217,23 @@ pub fn jit_executor() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(name))
 }
 
+/// The source SDK DLL that `ir` imports, as `dartforge run` chooses it: the SDK is
+/// compiled with the declarations (`-D`) and flags the IR records, and the
+/// executor refuses any other.
+fn source_sdk_dll_of(ir: &str) -> Result<PathBuf, String> {
+    let environment = dartforge_emit_native::ir_environment(ir)?;
+    let flags = dartforge_emit_native::ir_dart_flags(ir)?
+        .unwrap_or(dartforge_emit_native::DartFlags::DEVELOPMENT);
+    let sdk = dartforge_emit_native::sdk_module::compiled_sdk_for(
+        &dartforge_emit_native::dart_sdk()?,
+        &dartforge_emit_native::driver::NativeDriverOptions::default().clang,
+        dartforge_emit_native::sdk_module::SdkProfile::Development,
+        flags,
+        environment.as_ref(),
+    )?;
+    Ok(sdk.dll)
+}
+
 /// The output of a rejected native compilation (AOT or the JIT's IR). An
 /// error of the program (loading, diagnostic) is the VM's compilation error:
 /// code 254 (`dart run`). An unsupported construct is our failure and gets 1.
@@ -1254,12 +1271,15 @@ pub fn dartforge_jit(
     let ir = match dartforge_native_ir_jit(program) {
         Ok(ir) => ir,
         Err(e) => {
+            // Without the prefix, which hides the `error` the diagnostics start
+            // with.
+            let e = e.strip_prefix("[emit-ir] ").unwrap_or(&e);
             // A rejected negative program: the same rejection as `--native`.
             let output = if program.compile_error {
                 let source = std::fs::read_to_string(&program.entry).unwrap_or_default();
-                rejection(forge_error_line(&e, &source))
+                rejection(forge_error_line(e, &source))
             } else {
-                compile_error_output(e.strip_prefix("[emit-ir] ").unwrap_or(&e))
+                compile_error_output(e)
             };
             let aot = with_aot.then(|| AotFromSameIr {
                 output: output.clone(),
@@ -1305,9 +1325,10 @@ pub fn dartforge_jit(
         env_vars.push(("DARTFORGE_GC_STRESS", "1".to_string()));
     }
     // A program with the SDK from source (P5c/P5d): the executor loads the
-    // DLL of the compiled SDK (the same one the AOT imports).
+    // DLL of the SDK compiled with the program's declarations (the same one the
+    // AOT imports).
     if ir.contains("declare void @df.register.") {
-        match dartforge_emit_native::sdk_module::source_sdk_dll() {
+        match source_sdk_dll_of(&ir) {
             Ok(dll) => env_vars.push(("DARTFORGE_SDK_DLL", dll.to_string_lossy().into_owned())),
             Err(e) => {
                 let output = Output {
