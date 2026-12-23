@@ -47,11 +47,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def mutate(crates):
     def sub(f, a, b, n=1):
-        with open(os.path.join(crates, f)) as file:
+        with open(os.path.join(crates, f), encoding="utf-8") as file:
             s = file.read()
         if s.count(a) != n:
             sys.exit(f"{f}: {s.count(a)} of {n} times: {a}")
-        with open(os.path.join(crates, f), "w") as file:
+        with open(os.path.join(crates, f), "w", encoding="utf-8", newline="\n") as file:
             file.write(s.replace(a, b))
 
     g='emit_js/src/ssa/generate.rs'; o='js_ir/src/opt.rs'; b='js_ir/src/build.rs'; a='js_ir/src/assemble.rs'; f='emit_js/src/ssa/fields.rs'; e='emit_js/src/expr.rs'
@@ -123,7 +123,7 @@ def main():
         run = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts/fuzz-js-ssa.py"), "--bin", os.path.join(target, "release"),
              "--out", os.path.join(out, "programs"), "--seed", str(a.seed), "--count", str(a.count), "--jobs", str(a.jobs)] + ["--no-verify"] * a.no_verify,
-            env={**os.environ, "MUTANT": str(n)}, capture_output=True, text=True)
+            env={**os.environ, "MUTANT": str(n)}, capture_output=True, encoding="utf-8", errors="replace")
         seen = [l for l in run.stdout.splitlines() if l.startswith("seed") and not re.search("vm-|invalid", l)]
         ran = f"{a.count} programs" in run.stdout
         print(f"defect {n:2}: {len(seen):3} of {a.count} programs  {DEFECTS[n]}", flush=True)

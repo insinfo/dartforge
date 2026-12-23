@@ -1079,7 +1079,7 @@ class Runner:
 
     def sh(self, args, env=None, limit=60):
         try:
-            r = subprocess.run(args, capture_output=True, text=True, timeout=limit, env={**os.environ, **(env or {})}, cwd=self.out)
+            r = subprocess.run(args, capture_output=True, encoding="utf-8", errors="replace", timeout=limit, env={**os.environ, **(env or {})}, cwd=self.out)
             return r.returncode, r.stdout, r.stderr
         except subprocess.TimeoutExpired:
             return -9, "", "timeout"
@@ -1087,7 +1087,7 @@ class Runner:
     def run(self, name, text, off=True):
         """(status, details): `ok`, `invalid` (the VM refuses) or the failure."""
         src = os.path.join(self.out, name + ".dart")
-        with open(src, "w") as f:
+        with open(src, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         code, vm, err = self.sh([self.dart, "run", src])
         if code != 0:
@@ -1149,7 +1149,7 @@ def entered(report):
     """How many of the generated functions got each answer from the slice."""
     seen, out = set(), {}
     if os.path.exists(report):
-        with open(report, errors="replace") as f:
+        with open(report, encoding="utf-8", errors="replace") as f:
             for l in f:
                 c = l.rstrip("\n").split("\t")
                 if len(c) == 4 and c[0] == "SSA" and c[3][:2] == ".f" and c[3][2:].isdigit() and c[3] not in seen:
@@ -1220,6 +1220,8 @@ def reduce(runner, functions, seed, only, status, name):
 
 
 def main():
+    # Windows would use the ANSI code page for a pipe.
+    sys.stdout.reconfigure(encoding="utf-8")
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--bin", required=True)
     p.add_argument("--out", required=True)
