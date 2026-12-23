@@ -2071,7 +2071,8 @@ struct FieldInfo {
     /// Emits a getter/setter pair (virtual field).
     virtual_: bool,
     /// Private `late` without an initializer through the `dart.lateField` helper
-    /// (production profile): no visible storage, no `= null` in the constructor.
+    /// (production profile): the value lives under the helper's own symbol, so
+    /// there is no `= null` in the constructor.
     helper: bool,
     /// A trusted `late` field stored as a plain property ([`plain_late`]):
     /// it starts as `undefined` (`= void 0`) in the constructor, in
@@ -2080,7 +2081,10 @@ struct FieldInfo {
     /// [`crate::late_once`] starts as `null`.)
     undefined_init: bool,
     name: String,
-    /// Storage symbol (`this[sym]`); `None` → direct property.
+    /// The key every write of the class's own code uses (`this[key]`): the
+    /// data property, the storage of the accessors, or, for a field through
+    /// the helper, the key of the helper's `get`/`set` pair, whose setter
+    /// stores the value. `None` → the direct property of a public name.
     storage: Option<String>,
     /// `late` with a nullable type: the symbol of its "was set" flag.
     is_set: Option<String>,
@@ -2185,7 +2189,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         let late = v.late && !trusted;
         let helper = form == FieldForm::LateHelper;
         let storage = match form {
-            FieldForm::LateHelper => None,
+            // The key of the helper's `get`/`set` pair on the prototype: a
+            // constructor's `this[key] = v` goes through its setter, which
+            // records the value.
+            FieldForm::LateHelper => Some(m.private_sym(ctx, class.library, &name)),
             FieldForm::LateAccessors => {
                 Some(m.private_sym(ctx, class.library, &format!("_#{cname}#{name}")))
             }
@@ -2291,8 +2298,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // from a *bootstrap* helper (`dart.lateField`, which creates the
             // storage symbol), one call per field after the class
             // (`docs/JS-PRODUCAO-TAMANHO.md` §3.4).
-            let key = m.private_sym(ctx, class.library, &f.name);
-            late_fields.push((key, f.name.clone(), f.final_ && !trusted_write(ctx, f)));
+            // The key is the field's storage ([`field_form`]), the one its
+            // constructors write.
+            if let Some(key) = &f.storage {
+                late_fields.push((
+                    key.clone(),
+                    f.name.clone(),
+                    f.final_ && !trusted_write(ctx, f),
+                ));
+            }
             continue;
         }
         if let Some(sym) = &f.storage {
@@ -3811,8 +3825,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             .iter()
             .map(|f| {
                 let key = match &f.storage {
-                    _ if f.helper => format!("[{}]", m.private_sym(ctx, class.library, &f.name)),
-                    Some(s) if f.name.starts_with('_') || f.late => format!("[{s}]"),
+                    Some(s) if f.helper || f.name.starts_with('_') || f.late => format!("[{s}]"),
                     _ => js::prop_key(&crate::body::js_member_name(&f.name)),
                 };
                 let ty = if f.late {
@@ -4439,15 +4452,17 @@ pub(crate) fn field_form(ctx: &Ctx, c: ClassId, vid: VariableId) -> FieldForm {
         };
         // A checked field of an implemented class keeps its own accessors,
         // whose setter checks ([`checked_field_of_implemented_class`]).
-        // So does a checked field that overrides a member: a write through
-        // the supertype reaches its setter, which must check, and the
-        // helper's does not.
+        // So does a virtual field (overridden or overriding): the helper's
+        // pair has the member's key, so a constructor's `this[key] = v`
+        // would reach an overriding setter instead of this field's storage,
+        // and a write through the supertype would reach the helper's
+        // setter, which does not check.
         return if no_init
             && ctx.sdk.is_some()
             && private
             && class.kind != ClassKind::Mixin
             && !checked_field_of_implemented_class(ctx, c, name)
-            && !(covariant_checked_field(ctx, c, vid) && private_field_is_virtual(ctx, c, name))
+            && !private_field_is_virtual(ctx, c, name)
         {
             FieldForm::LateHelper
         } else {

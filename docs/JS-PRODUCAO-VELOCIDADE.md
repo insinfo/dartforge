@@ -4128,3 +4128,122 @@ um *setter* abstrato.
 showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
 inclusive as partes diferidas. No corpus, o JS só muda no 370 (duas
 entradas de assinatura do `_a` privado), no 375 e no 376.
+
+### 16.25 Campo `late` privado gravado pelo construtor, no *helper* `dart.lateFields`
+
+**Sintoma.** Em `-O1`, `-O2` e `-O4`, um campo `late` privado sem
+inicializador iniciado pelo construtor perdia o valor:
+
+```dart
+class D {
+  late final int _d;
+  D(int v) : _d = v;
+  int get d => _d;
+}
+```
+
+`D(1).d` lançava `LateInitializationError`, e uma segunda escrita era
+aceita sem `LateError`. O mesmo valia para o parâmetro `this._d`, para um
+construtor redirecionado, para `super._d` (o construtor da superclasse grava),
+para o `late` não final e para os tipos anuláveis e genéricos. O
+desenvolvimento estava certo. Nenhum programa do corpus nem app pegava o
+caso. Quando todo construtor grava o campo e nada mais grava, o campo vira
+propriedade comum (16.13), e nas views do ngx ele cai em 16.12. O defeito
+só aparecia quando o campo ficava no *helper*: uma escrita fora do
+construtor, um construtor que não grava, ou um campo não final regravado.
+
+**Causa.** Na forma `LateHelper`, o par `get`/`set` vem de
+`dart.lateFields`, no protótipo, sob a chave do nome privado (`"_d$1"`). O
+valor fica sob um símbolo do próprio *helper*. O `FieldInfo` desses campos
+não tinha `storage`, e o construtor (`field_target`) caía no ramo do nome
+público: gravava `this._d`, uma propriedade que ninguém lê.
+
+**Correção.** O `storage` do `FieldInfo` de um campo `LateHelper` passa a
+ser a chave do par do *helper*, calculada uma vez, no mesmo ponto que lê
+`field_form`. A chamada `dart.lateFields` e a entrada da assinatura de
+campos tiram a chave desse `storage`, sem recalcular. O construtor grava
+`this["_d$1"] = v`, que chama o *setter* do *helper*. Também foi achado
+um segundo defeito: um campo `LateHelper` sobrescrito na própria
+biblioteca. Para ele, a mesma escrita chamaria o *setter* da subclasse, não
+o armazenamento do campo. Antes ela também se perdia em `this._d`. Agora
+`field_form` só escolhe o *helper* para um campo que não é virtual
+(`private_field_is_virtual`). O campo virtual fica com os próprios
+acessores (`LateAccessors`), com o armazenamento num símbolo da classe,
+gravado direto pelo construtor, como no desenvolvimento.
+
+**Por que é correta.** O argumento exige três condições.
+1. **Toda escrita do construtor passa pelo *setter* do *helper*.** O par é
+   um acessor no protótipo da classe. Em JS, uma atribuição a uma chave
+   cujo acessor está na cadeia de protótipos chama o *setter*, sem criar
+   propriedade própria. O *setter* grava no símbolo que o *getter* lê e,
+   no `final`, lança `LateError` se o símbolo já existe.
+2. **Nada acima da classe tem acessor com a chave.** A chave é o nome
+   privado da biblioteca. Um campo virtual, sobrescrito ou que sobrescreve,
+   não usa o *helper* (correção acima). Assim, a primeira definição
+   encontrada a partir da instância é o par do próprio campo, também para
+   uma instância de subclasse, inclusive de outra biblioteca, que não vê o
+   nome.
+3. **Os outros pontos que gravam o campo já usavam essa chave.** As
+   escritas de expressão (`this._d = v`, `o._d = v`, compostas) e o
+   `super._d` usam a chave do membro privado (`expr.rs`). Os inicializadores
+   de campo e os `null` do construtor (`emit_field_inits`,
+   `emit_field_inits_in_constructor`) pulam os campos do *helper*, que não
+   têm inicializador. Os tipos de extensão não têm campos `late`.
+
+**Casos excluídos.** Não há outra forma de gravar o campo no construtor.
+Uma classe `const` não pode ter campo `late final`. Os enums não podem ter
+campo `late`. Um `mixin` não usa o *helper*. Uma `mixin class` não tem
+construtor que grave campo. Por isso fica de fora o único caso em que um
+campo do *helper* é sobrescrito sem que `private_field_is_virtual` o veja:
+a `mixin class` estendida e também aplicada abaixo (`class E extends MC`,
+`class F extends E with MC`), ou aplicada duas vezes. A VM tem ali dois
+armazenamentos, e o dartforge e o dart2js `-O2` têm um só. Isso não muda
+com este patch e fica na lista. O construtor primário (3.13) grava pelo
+mesmo `field_target` e pula o *helper* nos inicializadores, mas não há
+oráculo 3.13 no corpus para ele.
+
+**Casos.** `corpus/js/377_late_gravado_pelo_construtor/` (com
+`l377_lib.dart`) cobre, em todos os níveis:
+- a lista de inicialização, o parâmetro `this._d`, o construtor
+  redirecionado e o `super._b` (formal e por `super.list`);
+- o `final` e o não final, o campo com inicializador regravado pela lista,
+  os tipos anuláveis com `null`, e a classe genérica;
+- a segunda escrita depois do construtor (`LateError` no `final`) e a
+  escrita depois de um construtor que não grava;
+- a `mixin class`, o campo `trusted` (16.12) e o campo de 16.13;
+- o campo de outra biblioteca, também por uma subclasse do programa;
+- um campo que ninguém lê;
+- o campo sobrescrito na biblioteca, com *getter*/*setter* e com campo, e o
+  `super._n`.
+
+No HEAD, `-O1`, `-O2` e `-O4` divergiam da VM em 27 linhas. Com a correção,
+todos os modos dão a saída da VM.
+
+**Efeito em `-O4` num programa não sólido.** Os acessores próprios usam
+`null` como "não iniciado", e o *helper* usa a presença do símbolo. Em
+`-O4`, sem a checagem implícita, um `null` gravado num `late Object`
+privado virtual agora lê `LateError`. No HEAD e no dart2js `-O4`, a leitura
+dava `null`. Em `-O1`/`-O2` e na VM, a escrita já lança `TypeError`. O
+programa é indefinido pelo contrato de `-O4`, e o mesmo contraste já
+existia entre o *helper* e os outros `LateAccessors` (campo com
+inicializador, campo de *mixin*).
+
+**Auditoria.** Foram 143 programas adversariais, mais o 377, com as formas
+de construção, campos anuláveis, genéricos e sobrescritos, mixins, `implements`,
+`late:trust`/`late:check`, leituras por `super`/`dynamic` e a minificação.
+Todos dão a saída da VM em `-O1`, `-O2`, `-O4` e dev (onde o dart2js
+`-O4` diverge da VM, o `-O4` segue o dart2js). No HEAD, 55 deles divergiam.
+Os achados viraram as notas acima (`-O4` não sólido, `mixin class`
+aplicada sobre si, construtor primário). A auditoria também achou uma
+colisão antiga: a chave mutilada de um armazenamento (`_#P#_a` vira
+`_$P$_a$1`) pode ser igual à de um campo do usuário chamado `_$P$_a`. O
+patch leva os campos virtuais sem inicializador para essa forma. A colisão
+pede um nome de usuário com `$` nesse formato e vem da mutilação de nomes,
+não da forma do campo. Fica na lista (`docs/PENDENCIAS.md`, JS13).
+
+**Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
+showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
+inclusive as partes diferidas. Não há tempo de execução a medir. No corpus,
+o JS muda só onde um campo `late` privado sem inicializador é virtual: ele
+sai do *helper* para os próprios acessores (297, 357, 369, 370 e, em `-O4`,
+371). A saída desses programas não muda.
