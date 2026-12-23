@@ -2671,15 +2671,15 @@ pub(crate) fn infer_at(
             cx.cascade_bases.push(bv);
             // `nullAwareAccess_rightBegin` on the target's temporary
             // (`tryMarkNonNullable`): with a `Null` target, the non-null is `Never`
-            // and the sections become unreachable (the first is the dead node); at
-            // the end, the join with the null-shortcut path is reachable again.
-            let shorthand = if *null_aware && matches!(inf.table.get(r), Type::Never) {
-                let s = cx.flow.clone();
+            // and the sections become unreachable (the first is the dead node).
+            // `nullAwareAccess_end`: the join with the path that skips the
+            // sections, which knows nothing of what they promote or assign.
+            let skipped = null_aware.then(|| cx.flow.clone());
+            if let Some(s) = &skipped
+                && matches!(inf.table.get(r), Type::Never)
+            {
                 cx.flow = s.unreachable();
-                Some(s)
-            } else {
-                None
-            };
+            }
             let secs = sections.to_vec();
             for s in secs {
                 // The section (the cascade's `MethodInvocation`/`PropertyAccess`/
@@ -2711,7 +2711,7 @@ pub(crate) fn infer_at(
                 }
                 infer_free(inf, cx, s);
             }
-            if let Some(s) = shorthand {
+            if let Some(s) = skipped {
                 let after = cx.flow.clone();
                 cx.flow = inf.join(cx, &s, &after);
             }
