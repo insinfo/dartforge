@@ -184,12 +184,16 @@ struct EmissionFacts {
     user_nsm_classes: std::sync::OnceLock<Vec<ClassId>>,
     /// [`Ctx::class_supers`], computed on first use.
     class_supers: std::sync::OnceLock<Vec<Box<[ClassId]>>>,
+    /// [`Ctx::class_subs`], computed on first use.
+    class_subs: std::sync::OnceLock<Vec<Vec<ClassId>>>,
     /// [`Ctx::field_writes`], computed on first use.
     field_writes: std::sync::OnceLock<crate::field_writes::Writes>,
     /// [`Ctx::late_once`], computed on first use.
     late_once: std::sync::OnceLock<rustc_hash::FxHashSet<VariableId>>,
     /// The answers of `accessor_inline::single_target`.
     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
+    /// [`Ctx::ssa_program`], computed on first use.
+    ssa_program: std::sync::OnceLock<Option<crate::ssa::Program>>,
 }
 
 /// Everything emission reads: the analyzed program, the [`Facts`] (reached as if
@@ -998,6 +1002,14 @@ impl<'a> Ctx<'a> {
         })
     }
 
+    /// What the optimizing pipeline knows of the program (`crate::ssa`).
+    pub(crate) fn ssa_program(&self) -> Option<&crate::ssa::Program> {
+        self.emission
+            .ssa_program
+            .get_or_init(|| crate::ssa::Program::new(self))
+            .as_ref()
+    }
+
     /// The memo of `accessor_inline::single_target`, shared by the contexts
     /// of an emission.
     pub(crate) fn single_targets(
@@ -1053,6 +1065,21 @@ impl<'a> Ctx<'a> {
             done.into_iter().map(Option::unwrap_or_default).collect()
         });
         &all[k.0 as usize]
+    }
+
+    /// Every class that has `c` in its [`Self::class_supers`], sorted.
+    pub(crate) fn class_subs(&self, c: ClassId) -> &[ClassId] {
+        let all = self.emission.class_subs.get_or_init(|| {
+            let n = self.program.classes.len();
+            let mut subs = vec![Vec::new(); n];
+            for k in (0..n as u32).map(ClassId) {
+                for s in self.class_supers(k) {
+                    subs[s.0 as usize].push(k);
+                }
+            }
+            subs
+        });
+        &all[c.0 as usize]
     }
 
     /// Dynamic Object forwarding cannot implement a lexical super selection.

@@ -109,6 +109,25 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `JSArray<E>` when the expression `e` can only be a growable
     /// JavaScript array made by a list literal (see the module).
     pub(crate) fn proven_array(&self, e: ExprId) -> Option<Ty> {
+        self.array_type(|s| s.proven_array_element(e))
+    }
+
+    /// The same for a read of the variable `v`, when `v` is static or `plain`:
+    /// every object that the read may see has this field for the name.
+    pub(crate) fn proven_array_variable(&self, v: VariableId, plain: bool) -> Option<Ty> {
+        let var = self.ctx.program.variable(v);
+        self.array_type(|s| {
+            if var.static_ || var.class.is_none() {
+                literal_list_variable(s.ctx, v)
+            } else if plain {
+                s.this_field_array(MemberKind::Field(v))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn array_type(&self, element: impl FnOnce(&Self) -> Option<Ty>) -> Option<Ty> {
         // The experimental append of fresh lists (`fresh_list_append.rs`)
         // reproduces the original `add`, and so it keeps the whole path.
         if !self.ctx.production()
@@ -126,7 +145,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        let element = self.proven_array_element(e)?;
+        let element = element(self)?;
         Some(Ty::Iface {
             class: js_array,
             args: vec![element],

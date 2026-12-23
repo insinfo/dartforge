@@ -599,6 +599,7 @@ dependencies = [
  "dartforge-frontend",
  "dartforge-instrument",
  "dartforge-intern",
+ "dartforge-js-ir",
  "dartforge-macros-host",
  "dartforge-types",
  "oxc_allocator",
@@ -709,6 +710,18 @@ dependencies = [
  "dartforge-llvm",
  "dartforge-runtime",
  "llvm-sys",
+]
+
+[[package]]
+name = "dartforge-js-ir"
+version = "0.1.0"
+dependencies = [
+ "dartforge-elements",
+ "dartforge-frontend",
+ "dartforge-intern",
+ "dartforge-types",
+ "rustc-hash",
+ "tempfile",
 ]
 
 [[package]]

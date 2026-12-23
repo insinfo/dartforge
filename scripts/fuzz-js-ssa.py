@@ -1,0 +1,1193 @@
+#!/usr/bin/env python3
+"""Random Dart programs for the SSA slice of the production JavaScript profile.
+
+Each seed gives one program, always the same: many small functions with nested
+control flow, loops with labels, `try`/`finally`, assignments inside
+expressions, `?.`/`??`/cascades, edge numbers, strings, `undefined`, fields with side
+effects and accessors that write to the trace. The program runs on the Dart VM
+and, compiled at `-O2`, with the SSA slice on and off; the three outputs must
+be equal. When both JavaScript outputs agree and the VM does not, `dart2js -O2`
+of the same SDK decides, call by call: `vm-differs` if it agrees with them (a difference of the
+web, or a defect of the VM: `docs/JS-IR-E-INFERENCIA.md` has the one known),
+`both-wrong` if it agrees with the VM, and `three-differ` otherwise. The programs avoid what the web defines differently: integers stay
+below 2^53, bit operations are masked, a double is printed through `d`, and
+nothing asks `is int`/`is double`.
+
+  fuzz-js-ssa.py --bin DIR --out DIR [--seed N] [--count N] [--jobs N] [--functions N]
+  fuzz-js-ssa.py --bin DIR --out DIR --reduce SEED
+
+`DIR` (--bin) has `dartforge-jsprod`; `dart` comes from $DART_SDK and `node`
+from PATH. Exit code 1 when a program fails; `vm-differs` is only reported.
+"""
+
+import argparse
+import concurrent.futures
+import copy
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+
+PRELUDE = r"""
+// The hole of a grown list is `undefined` in JavaScript: `null` for Dart.
+Object? undef() => (<Object?>[]..length = 1)[0];
+int? undefInt() => (<int?>[]..length = 1)[0];
+final StringBuffer trace = StringBuffer();
+int fuel = 0;
+class Fuel { @override String toString() => 'fuel'; }
+void tick() { if (++fuel > 3000) throw Fuel(); }
+void put(String s) { if (trace.length < 6000) { trace.write(s); trace.write(';'); } }
+String d(num v) {
+  final x = v.toDouble();
+  if (x.isNaN) return 'NaN';
+  if (x == 0) return x.isNegative ? '-0' : '0';
+  if (x.isInfinite) return x > 0 ? 'Inf' : '-Inf';
+  return x.toStringAsPrecision(9);
+}
+String show(Object? o) => switch (o) {
+      null => 'null', num() => d(o), String() => "'$o'", bool() => '$o',
+      A() => '${o.name}(${o.f},${d(o.g)},${o.s},${o.c},${o.n},${o.next == null ? '-' : '+'},${tag(o._i)},${tag(o._s)},${tag(o._m)})', Unset() => 'unset',
+      Fuel() => 'fuel', E() => 'E${o.index}', H() => 'H', List() => 'list${o.length}', Record() => 'record', Function() => 'function', TypeError() => 'TypeError', RangeError() => 'RangeError',
+      UnsupportedError() => 'Unsupported', StateError() => 'State', Error() => 'Error', _ => 'other',
+    };
+String tag(Object? o) => o is A ? o.name : show(o);
+String cap(String s) => s.length > 24 ? s.substring(s.length - 24) : s;
+int li(int v) { put('i$v'); return v; }
+double ld(double v) { put('d${d(v)}'); return v; }
+bool lb(bool v) { put('b$v'); return v; }
+String ls(String v) { put('s$v'); return v; }
+T lg<T>(T v) { put('g${show(v)}'); return v; }
+int G = 1;
+double GD = -0.0;
+String GS = 'g';
+int? GN;
+A? GA;
+int lazyInit = initLazy();
+int initLazy() { put('lazy'); return 5; }
+enum E { x, y, z }
+mixin M { int h = 1; }
+class H with M implements Comparable<H> { @override int compareTo(H o) => 0; }
+int inc(int x) => x + 1;
+// One value of each kind that is not a number, a text or a `bool`.
+final List<Object?> kinds = [E.x, H(), <int>[1], (1, 'r'), inc, E.y, <String, int>{'a': 1}, H().compareTo, const <String>[]];
+Object? kind(int i) => kinds[i % kinds.length];
+E en(int i) => E.values[i % 3];
+const Object unset = Unset();
+class Unset { const Unset(); }
+@pragma('dart2js:prefer-inline')
+bool same(Object? a, Object? b) {
+  if (identical(a, b)) return true;
+  if (a is String && b is String) return a == b;
+  if (a is num && b is num) return a == b || (a.isNaN && b.isNaN);
+  if (a is Function || a is Stream || a is Record) return a == b;
+  return false;
+}
+class A {
+  A(this.f, this.g, this.s, {this.next, this.n, this.k = 3}) { put('A$f'); }
+  A.quiet(this.f) : g = 0.5, s = 'q', k = f + 1;
+  int f;
+  double g;
+  String s;
+  bool c = false;
+  int? n;
+  A? next;
+  Object? o;
+  // Written with fewer kinds of values than their type has.
+  Object? _i = unset;
+  Object? _s;
+  Object? _m = unset;
+  Object? _z;
+  Object? _k = 1.5;
+  final int k;
+  String get name => 'A';
+  int get noisy { put('get$f'); return f; }
+  set noisy(int v) { put('set$v'); f = v; }
+  int m(int v) { f = v; GS = 'm'; put('m$v'); return k; }
+  int pure(int v) => v + k;
+  A self() { put('self'); return this; }
+  A? maybe(bool b) => b ? this : null;
+  void bump() { f++; G += 2; }
+}
+class B extends A {
+  B(super.f, super.g, super.s) : extra = f;
+  int extra;
+  @override
+  Object? _s = 7;
+  @override
+  String get name => 'B';
+  @override
+  int get noisy { put('getB'); return extra; }
+  @override
+  set noisy(int v) { put('setB$v'); extra = v; }
+  @override
+  int m(int v) { super.m(v); extra++; return -k; }
+}
+// The `_k` that `D` inherits is also the one of `K`, which is no supertype of `A`.
+class K { Object? _k = 1.5; }
+class D extends A implements K {
+  D() : super(3, 0.5, 'd');
+}
+void viaK(Object? o, String v) { if (o is K) o._k = v; }
+"""
+
+# With accessors in the place of the fields of `A`: a read of a field through `A`
+# is then a call.
+IMPLEMENTS = r"""
+class C implements A {
+  int _f = 2;
+  @override
+  int get f { put('C.f'); return _f; }
+  @override
+  set f(int v) { put('C.f=$v'); _f = v; }
+  @override
+  double get g => 1.5;
+  @override
+  set g(double v) { put('C.g=${d(v)}'); }
+  @override
+  String s = 'c';
+  @override
+  bool c = true;
+  @override
+  int? get n { put('C.n'); return _f > 3 ? null : _f; }
+  @override
+  set n(int? v) { put('C.n=$v'); }
+  @override
+  A? next;
+  @override
+  Object? o = 'o';
+  @override
+  Object? _i = false;
+  @override
+  Object? get _s { put('C._s'); return _f.isEven ? null : 'c'; }
+  @override
+  set _s(Object? v) { put('C._s=${show(v)}'); }
+  @override
+  Object? _m;
+  @override
+  Object? _z;
+  @override
+  Object? _k;
+  @override
+  int get k { put('C.k'); return 4; }
+  @override
+  String get name => 'C';
+  @override
+  int noisy = 9;
+  @override
+  int m(int v) => v;
+  @override
+  int pure(int v) => v - 1;
+  @override
+  A self() => this;
+  @override
+  A? maybe(bool b) => null;
+  @override
+  void bump() { put('C.bump'); }
+}
+"""
+EXTENDS = r"""
+class C extends A {
+  C() : super(2, 1.5, 'c', k: 4);
+  @override
+  String get name => 'C';
+  @override
+  A? maybe(bool b) => null;
+}
+"""
+
+PARAMS = [("int", "a"), ("int", "b"), ("double", "x"), ("String", "s"), ("bool", "c"),
+          ("int?", "n"), ("A", "p"), ("A?", "q"), ("Object?", "o"), ("String?", "t")]
+VECTORS = [
+    "3, -7, 1.5, 'ab', true, null, A(4, 2.5, 'p'), null, 'o', null",
+    "0, 1, -0.0, '', false, 0, B(-2, double.nan, ''), D(), 0, ''",
+    "-1, 999983, double.nan, 'zé', true, 5, C(), C(), null, 'tt'",
+    "65535, 2, double.infinity, '10', false, -4, D(), B(1, 1e300, 'w'), true, 'ab'",
+    # The same object under several names.
+    "7, 7, 0.1, 'a', true, 7, A(1000000, 3.0, 'x', n: 0), =p, =p, 'a'",
+]
+VAR = 10**12
+KEEP = 10**6
+SAFE = 2**52
+
+
+class Block:
+    """A statement: a line, or a header with bodies and separators."""
+
+    def __init__(self, parts):
+        self.parts = parts  # str or list of Block
+
+    def text(self, ind=1):
+        out = []
+        for p in self.parts:
+            if isinstance(p, str):
+                out.append("  " * ind + p)
+            else:
+                out.extend(b.text(ind + 1) for b in p)
+        return "\n".join(out)
+
+
+def line(s):
+    return Block([s])
+
+
+class Gen:
+    def __init__(self, rng, index, wide):
+        self.r, self.index, self.wide = rng, index, wide
+        self.scopes = [{}]
+        self.fixed = set()
+        self.counter = 0
+        self.labels = []  # (label or None, is_loop)
+        self.depth = 0
+        self.loops = 0
+        self.in_catch = 0
+        self.in_closure = 0
+        for t, n in PARAMS:
+            self.scopes[0].setdefault(t, []).append(n)
+
+    # ------------------------------------------------------------ names
+    def fresh(self, p="v"):
+        self.counter += 1
+        return f"{p}{self.counter}"
+
+    def declare(self, t, n, fixed=False):
+        self.scopes[-1].setdefault(t, []).append(n)
+        if fixed:
+            self.fixed.add(n)
+
+    def names(self, t, assign=False):
+        return [n for s in self.scopes for n in s.get(t, []) if not (assign and n in self.fixed)]
+
+    def pick(self, *weighted):
+        total = sum(w for w, _ in weighted)
+        k = self.r.random() * total
+        for w, f in weighted:
+            k -= w
+            if k < 0:
+                return f()
+        return weighted[-1][1]()
+
+    def var(self, t):
+        v = self.names(t)
+        return self.r.choice(v) if v else None
+
+    # ------------------------------------------------------------ places
+    def place(self, t, dep):
+        """An assignable expression of type `t`."""
+        fields = {"int": ["f", "noisy"], "double": ["g"], "String": ["s"], "bool": ["c"],
+                  "int?": ["n"], "A?": ["next"], "Object?": ["o"]}.get(t, [])
+        tops = {"int": ["G", "lazyInit"] if self.wide else ["G"], "double": ["GD"], "String": ["GS"], "int?": ["GN"], "A?": ["GA"]}.get(t, [])
+        local = self.names(t, True)
+        c = []
+        if local:
+            c += [(6, lambda: self.r.choice(local))]
+        if fields:
+            c += [(3, lambda: f"{self.recv(dep)}.{self.r.choice(fields)}")]
+        if tops:
+            c += [(1.5, lambda: self.r.choice(tops))]
+        return self.pick(*c)
+
+    def recv(self, dep):
+        return self.pick((6, lambda: self.var("A")), (1, lambda: f"{self.var('A?')}!"),
+                         (1 if dep > 0 else 0, lambda: f"({self.e('A', dep - 1)})"))
+
+    # ------------------------------------------------------------ expressions
+    def e(self, t, dep):
+        if t == "int":
+            return self.int(dep)[0]
+        return getattr(self, {"double": "double", "String": "string", "bool": "bool", "int?": "intn",
+                              "String?": "stringn", "A": "a", "A?": "an", "Object?": "obj"}[t])(dep)
+
+    def small(self, dep):
+        """An int no larger than KEEP."""
+        s, b = self.int(dep)
+        return s if b <= KEEP else f"({s}) % 1000003"
+
+    def int(self, dep):
+        r = self.r
+        if dep <= 0:
+            return self.pick((5, lambda: (self.var("int"), VAR)),
+                             (3, lambda: ((lambda v: (f"({v})" if v < 0 else str(v), abs(v)))(r.choice([0, 1, 2, -1, 3, 7, 10, 255, 65535, -8])))),
+                             (1, lambda: ("G", VAR)))
+
+        def add():
+            (a, x), (b, y) = self.int(dep - 1), self.int(dep - 1)
+            return (f"({a} {r.choice('+-')} {b})", x + y)
+
+        def mul():
+            (a, x), (b, y) = self.int(dep - 1), self.int(dep - 1)
+            if x * y > SAFE:
+                a, b, x, y = f"({a} % 9973)", f"({b} % 9973)", 9973, 9973
+            return (f"({a} * {b} + 0)", x * y)
+
+        def bits():
+            (a, _), (b, _) = self.int(dep - 1), self.int(dep - 1)
+            return self.pick((3, lambda: (f"(({a} {r.choice('&|^')} {b}) & {r.choice(['0xFFFF', '0xFF', '0x7FFFFFFF'])})", 2**31)),
+                             (1, lambda: (f"(~{a} & 0xFFFFF)", 2**20)),
+                             (1, lambda: (f"((({a}) & 0xFFFF) << {r.choice([0, 1, 5, 15])})", 2**31)),
+                             (1, lambda: (f"((({a}) & 0x7FFFFFFF) {r.choice(['>>', '>>>'])} {r.choice([0, 1, 3, 31])})", 2**31)),
+                             (1, lambda: (f"((({a}) & 0xFFFF) >> ({b} % 40))", 2**16)))
+
+        def div():
+            a, x = self.int(dep - 1)
+            b, _ = self.int(dep - 1)
+            return self.pick((2, lambda: (f"({a} % {r.choice([1, 2, 3, 7, -5, 1000])})", 1000)),
+                             (2, lambda: (f"({a} ~/ {r.choice([1, 2, 3, -7, 10])} + 0)", x)),
+                             (1, lambda: (f"({a} ~/ ({b}) + 0)", x)),
+                             (1, lambda: (f"({a} % (({b}).abs() % 5 + 1))", 5)),
+                             (1, lambda: (f"({a}.remainder({r.choice([2, 5, -3])}) + 0)", 5)))
+
+        def assign():
+            w = self.place("int", dep - 1)
+            return self.pick((3, lambda: (f"({w} = {self.small(dep - 1)})", KEEP)),
+                             (2, lambda: (f"({w} {r.choice(['+=', '-='])} {self.small(dep - 1)})", VAR)),
+                             (3, lambda: (r.choice([f"({w}++)", f"({w}--)", f"(++{w})", f"(--{w})"]), VAR)))
+
+        def cond():
+            c = self.bool(dep - 1)
+            (a, x), (b, y) = self.int(dep - 1), self.int(dep - 1)
+            return (f"({c} ? {a} : {b})", max(x, y))
+
+        def call():
+            if self.index == 0:
+                return (f"li({self.small(dep - 1)})", KEEP)
+            return (f"f{r.randrange(max(0, self.index - 6), self.index)}({self.args(dep - 1)})", VAR)
+
+        return self.pick(
+            (3, lambda: self.int(0)), (4, add), (2, mul), (2, bits), (2, div), (3, assign), (2, cond),
+            (1.5, lambda: (f"li({self.small(dep - 1)})", KEEP)),
+            (2.5, lambda: (f"{self.recv(dep - 1)}.{r.choice(['f', 'noisy', 'k', 'f'])}", VAR)),
+            (1.5, lambda: (f"{self.recv(dep - 1)}.{r.choice(['m', 'pure'])}({self.small(dep - 1)})", VAR)),
+            (1.5, lambda: (f"({self.intn(dep - 1)} ?? {self.int(dep - 1)[0]})", VAR)),
+            (0.7, lambda: (f"{self.var('int?')}!", VAR)),
+            (1, lambda: (f"({self.string(dep - 1)}).length", 100)),
+            (0.5, lambda: (f"({self.string(dep - 1)}).codeUnitAt({r.choice(['0', '1'])})", 70000)),
+            (0.7, lambda: (f"({self.double(dep - 1)} % 100).{r.choice(['toInt', 'floor', 'round', 'ceil', 'truncate'])}() + 0".join("()"), 101)),
+            (0.7, lambda: (f"({self.int(dep - 1)[0]}).{r.choice(['abs()', 'sign', 'abs()'])}", VAR)),
+            (0.4, lambda: (f"(-({self.int(dep - 1)[0]}) + 0)", VAR)),
+            (0.3 if self.wide else 0.05, lambda: ("lazyInit", VAR)),
+            (0.8, call),
+            (0.5, lambda: (f"({self.string(dep - 1)}).compareTo({self.string(dep - 1)})", 1)))
+
+    def args(self, dep):
+        return ", ".join(self.small(min(dep, 1)) if t == "int" else self.e(t, min(dep, 1)) for t, _ in PARAMS)
+
+    def double(self, dep):
+        r = self.r
+        if dep <= 0:
+            return self.pick((5, lambda: self.var("double")),
+                             (3, lambda: r.choice(["0.0", "(-0.0)", "0.5", "1.0", "(-1.5)", "1e10", "double.nan", "double.infinity", "double.maxFinite"])),
+                             (1, lambda: "GD"))
+        return self.pick(
+            (3, lambda: self.double(0)),
+            (4, lambda: f"({self.double(dep - 1)} {r.choice('+-*/')} {self.double(dep - 1)})"),
+            (1, lambda: f"({self.double(dep - 1)} % {r.choice(['3.0', '0.7', '-2.5'])})"),
+            (1.5, lambda: f"({self.int(dep - 1)[0]} / {self.int(dep - 1)[0]})"),
+            (1, lambda: f"({self.int(dep - 1)[0]}).toDouble()"),
+            (1, lambda: f"({self.double(dep - 1)} {r.choice('+-*')} {self.int(dep - 1)[0]})"),
+            (1, lambda: f"(-({self.double(dep - 1)}))"),
+            (1, lambda: f"({self.double(dep - 1)}).{r.choice(['abs()', 'floorToDouble()', 'truncateToDouble()', 'roundToDouble()'])}"),
+            (2, lambda: f"{self.recv(dep - 1)}.g"),
+            (2, lambda: f"({self.place('double', dep - 1)} {r.choice(['=', '+=', '*=', '-='])} {self.double(dep - 1)})"),
+            (1, lambda: f"ld({self.double(dep - 1)})"),
+            (2, lambda: f"({self.bool(dep - 1)} ? {self.double(dep - 1)} : {self.double(dep - 1)})"))
+
+    def string(self, dep):
+        r = self.r
+        if dep <= 0:
+            return self.pick((5, lambda: self.var("String")),
+                             (3, lambda: r.choice(["''", "'a'", "'0'", "'é'", "'xy'", "'null'"])), (1, lambda: "GS"))
+        return self.pick(
+            (3, lambda: self.string(0)),
+            (3, lambda: f"cap({self.string(dep - 1)} + {self.string(dep - 1)})"),
+            (3, lambda: "cap('" + r.choice(["", "k", "$$"]).replace("$$", "\\$") + "${" + self.int(dep - 1)[0] + " + 0}${" + self.string(dep - 1) + "}')"),
+            (1, lambda: "'${" + self.bool(dep - 1) + "}'"),
+            (1, lambda: "'${" + self.stringn(dep - 1) + "}'"),
+            (2, lambda: f"{self.recv(dep - 1)}.s"),
+            (2, lambda: f"({self.place('String', dep - 1)} = {self.string(dep - 1)})"),
+            (1, lambda: f"ls({self.string(dep - 1)})"),
+            (1.5, lambda: f"({self.stringn(dep - 1)} ?? {self.string(dep - 1)})"),
+            (1, lambda: f"show({self.obj(dep - 1)})"),
+            (0.7, lambda: f"({self.string(dep - 1)}).substring({r.choice(['0', '1', '2'])})"),
+            (0.5, lambda: f"{self.recv(dep - 1)}.name"),
+            (2, lambda: f"({self.bool(dep - 1)} ? {self.string(dep - 1)} : {self.string(dep - 1)})"))
+
+    def bool(self, dep):
+        r = self.r
+        if dep <= 0:
+            return self.pick((4, lambda: self.var("bool")), (1, lambda: r.choice(["true", "false"])),
+                             (3, lambda: f"({self.var('int')} {r.choice(['<', '>', '<=', '>=', '==', '!='])} {r.choice(['0', '1', '5', self.var('int')])})"),
+                             (1, lambda: f"({self.var(r.choice(['int?', 'A?', 'String?', 'Object?']))} {r.choice(['==', '!='])} null)"))
+        ops = ["<", ">", "<=", ">=", "==", "!="]
+        return self.pick(
+            (3, lambda: self.bool(0)),
+            (3, lambda: f"({self.int(dep - 1)[0]} {r.choice(ops)} {self.int(dep - 1)[0]})"),
+            (2, lambda: f"({self.double(dep - 1)} {r.choice(ops)} {self.double(dep - 1)})"),
+            (1, lambda: f"({self.string(dep - 1)} {r.choice(ops[4:])} {self.string(dep - 1)})"),
+            (4, lambda: f"({self.bool(dep - 1)} {r.choice(['&&', '||'])} {self.bool(dep - 1)})"),
+            (2, lambda: f"!{self.bool(dep - 1)}"),
+            (1, lambda: f"({self.bool(dep - 1)} {r.choice(['==', '!=', '&', '|', '^'])} {self.bool(dep - 1)})"),
+            (2, lambda: f"lb({self.bool(dep - 1)})"),
+            (1.5, lambda: f"({self.place('bool', dep - 1)} = {self.bool(dep - 1)})"),
+            (1.5, lambda: self.equal(dep)),
+            (2, lambda: self.slot(dep)),
+            (1, lambda: f"identical({self.an(dep - 1)}, {self.an(dep - 1)})"),
+            (1, lambda: f"({self.r.choice([self.var('Object?'), self.var('A?'), self.var('A'), 'lg<Object?>(' + self.obj(dep - 1) + ')'])} is{r.choice(['', '!'])} {r.choice(self.IS)})"),
+            (0.3, lambda: f"(lg<Object?>({self.obj(dep - 1)}) is Object)"),
+            (1, lambda: f"({self.double(dep - 1)}).{r.choice(['isNaN', 'isNegative', 'isInfinite', 'isFinite'])}"),
+            (0.7, lambda: f"({self.int(dep - 1)[0]}).{r.choice(['isEven', 'isOdd'])}"),
+            (0.7, lambda: f"({self.string(dep - 1)}).{r.choice(['isEmpty', 'isNotEmpty'])}"),
+            (1, lambda: f"({self.bool(dep - 1)} ? {self.bool(dep - 1)} : {self.bool(dep - 1)})"))
+
+    def slot(self, dep):
+        field, t = self.r.choice([("_i", "int?"), ("_i", "int"), ("_s", "String"), ("_s", "String?"), ("_m", "Object?"), ("_i", "Object?"), ("_s", "Object?"), ("_z", "String?"), ("_k", "String"), ("_k", "String")])
+        v = self.e(t, dep - 1)
+        read = f"{self.recv(dep - 1)}.{field}"
+        return self.pick((3, lambda: f"same({read}, {v})"), (2, lambda: f"({read} {self.r.choice(['==', '!='])} {v})"),
+                         (2, lambda: f"({read} is{self.r.choice(['', '!'])} {self.r.choice(self.IS + ['Unset'])})"),
+                         (1, lambda: f"identical({read}, {self.r.choice(['unset', 'null', v if t != 'int' else 'null'])})"))
+
+    def s_slot(self):
+        field, t = self.r.choice([("_i", "int?"), ("_i", "int"), ("_s", "String"), ("_s", "String"), ("_m", "Object?"), ("_m", "Unset"), ("_z", "String"), ("_z", "E"), ("_k", "double")])
+        v = "unset" if t == "Unset" else self.r.choice(["E.x", "E.y", "en(2)"]) if t == "E" else self.small(self.dep()) if t == "int" else self.e(t, self.dep())
+        if self.wide and self.r.random() < 0.1:
+            return line(f"({self.var('A')} as dynamic).{self.r.choice(['_i', '_s'])} = {v};")
+        if self.r.random() < 0.08:
+            return line(f"viaK({self.an(0)}, 'k');")
+        r = self.recv(1)
+        if self.r.random() < 0.4 and t != "Unset" and "=" not in r:
+            n = self.fresh()
+            return Block([f"final {t} {n} = {v};", f"if (!same({r}.{field}, {n})) {{", [line(f"put('w{field}');"), line(f"{r}.{field} = {n};")], "}"])
+        return line(f"{r}.{field} {self.r.choice(['=', '=', '??='])} {v};")
+
+    def s_related(self):
+        """A write through a class that is no supertype of the one of the field,
+        and what the field is seen to hold."""
+        a, r = self.an(0), self.recv(0)
+        return Block([f"viaK({a}, 'k');", f"put('k${{{r}._k is String}}${{{r}._k is double}}${{same({r}._k, 'k')}}');"])
+
+    def s_checked(self):
+        """A check that the receiver and the arguments of a call share."""
+        x = self.r.choice(["q!", "q!", "(o as A)"])
+        n = self.fresh()
+        return self.pick((2, lambda: line(f"{x}.{self.r.choice(['m', 'pure'])}({x}.f % 1009);")),
+                         (1, lambda: line(f"put('${{{x}.m({x}.k + {self.small(0)})}}');")),
+                         (1, lambda: Block(["{", [line(f"final {n} = {x};"), line(f"{n}.m({n}.f % 7);")], "}"])),
+                         # Only the argument asks for the check: the receiver is promoted.
+                         (4, lambda: Block(["{", [line(f"final Object? {n} = {self.r.choice(['q', 'q', 'o'])};"), line(f"final {n}f = ({n} as A).f % 7;"), line(f"put('${{{n}.{self.r.choice(['m', 'pure'])}({n}f)}}');")], "}"])),
+                         (4, lambda: Block(["{", [line(f"final A? {n} = {self.r.choice(['q', 'q', 'p.next'])};"), line(f"final {n}f = {n}!.f % 7;"), line(f"put('${{{n}.{self.r.choice(['m', 'pure'])}({n}f)}}');")], "}"])))
+
+    def s_ordered(self):
+        """A condition with effects, computed before the receiver of the call
+        whose argument asks for it."""
+        n, b = self.fresh(), lambda: self.r.choice([f"lb({self.bool(1)})", self.bool(1), f"lb({self.bool(0)})"])
+        r = self.r.choice([f"{self.var('A')}.self()", "lg(p)", f"lg({self.var('A')})"])
+        return Block(["{", [line(f"final bool {n} = {self.bool(1)} ? {b()} : {b()};"),
+                            line(f"put('${{{r}.{self.r.choice(['m', 'pure'])}({n} ? {self.small(0)} : {self.small(0)})}}');")], "}"])
+
+    def equal(self, dep):
+        t = self.r.choice(["int?", "String?", "A?", "Object?", "Object?"])
+        u = self.r.choice([t, t, "Object?", "null"])
+        right = "null" if u == "null" else self.e(u, dep - 1)
+        return f"({self.e(t, dep - 1)} {self.r.choice(['==', '!='])} {right})"
+
+    def intn(self, dep):
+        if dep <= 0:
+            return self.pick((5, lambda: self.var("int?")), (1, lambda: "GN"), (1, lambda: self.var("int")))
+        return self.pick(
+            (3, lambda: self.intn(0)),
+            (3, lambda: f"{self.an(dep - 1)}?.{self.r.choice(['f', 'n', 'noisy', 'k'])}"),
+            (1, lambda: f"{self.an(dep - 1)}?.next?.f"),
+            (1, lambda: f"{self.an(dep - 1)}?.m({self.small(dep - 1)})"),
+            (1, lambda: f"{self.an(dep - 1)}?.self().f"),
+            (1.5, lambda: f"({self.place('int?', dep - 1)} = {self.intn(dep - 1)})"),
+            (1.5, lambda: f"({self.place('int?', dep - 1)} ??= {self.small(dep - 1)})"),
+            (1, lambda: f"({self.bool(dep - 1)} ? {self.intn(dep - 1)} : null)"),
+            (0.7, lambda: f"lg<int?>({self.intn(dep - 1)})"),
+            (1, lambda: f"{self.recv(dep - 1)}.n"))
+
+    def stringn(self, dep):
+        if dep <= 0:
+            return self.pick((5, lambda: self.var("String?")), (1, lambda: self.var("String")), (0.5, lambda: "null"))
+        return self.pick((3, lambda: self.stringn(0)), (2, lambda: f"{self.an(dep - 1)}?.s"),
+                         (1, lambda: f"({self.place('String?', dep - 1)} = {self.stringn(dep - 1)})"),
+                         (1, lambda: f"({self.place('String?', dep - 1)} ??= {self.string(dep - 1)})"),
+                         (1, lambda: f"({self.bool(dep - 1)} ? {self.string(dep - 1)} : null)"))
+
+    def a(self, dep):
+        if dep <= 0:
+            return self.var("A")
+        r = self.r
+        return self.pick((4, lambda: self.var("A")), (1, lambda: f"{self.var('A?')}!"),
+                         (1, lambda: f"{self.recv(dep - 1)}.self()"),
+                         (1, lambda: f"({self.an(dep - 1)} ?? {self.a(dep - 1)})"),
+                         (1, lambda: f"A({self.small(dep - 1)}, {self.double(dep - 1)}, {self.string(dep - 1)}, {r.choice(['n', 'k'])}: {self.small(dep - 1)})"),
+                         (0.7, lambda: f"A.quiet({self.small(dep - 1)})"),
+                         (0.7, lambda: f"B({self.small(dep - 1)}, {self.double(dep - 1)}, {self.string(dep - 1)})"),
+                         (1.5, lambda: f"({self.var('A')}{self.cascade(dep - 1)})"),
+                         (1, lambda: f"({self.bool(dep - 1)} ? {self.a(dep - 1)} : {self.a(dep - 1)})"))
+
+    def cascade(self, dep):
+        def one():
+            return self.pick((2, lambda: f"..f = {self.small(dep)}"), (1, lambda: f"..noisy = {self.small(dep)}"),
+                             (1, lambda: f"..m({self.small(dep)})"), (1, lambda: "..bump()"),
+                             (1, lambda: f"..g {self.r.choice(['=', '+='])} {self.double(dep)}"),
+                             (0.5, lambda: "..f += 1"), (0.5, lambda: f"..n ??= {self.small(dep)}"))
+        return "".join(one() for _ in range(self.r.randint(1, 2)))
+
+    def an(self, dep):
+        if dep <= 0:
+            return self.pick((5, lambda: self.var("A?")), (1, lambda: self.var("A")), (0.7, lambda: "GA"))
+        return self.pick((3, lambda: self.an(0)), (1, lambda: f"({self.an(dep - 1)})?.next"),
+                         (1, lambda: f"{self.recv(dep - 1)}.next"),
+                         (1, lambda: f"{self.recv(dep - 1)}.maybe({self.bool(dep - 1)})"),
+                         (1.5, lambda: f"({self.place('A?', dep - 1)} = {self.an(dep - 1)})"),
+                         (0.7, lambda: f"({self.place('A?', dep - 1)} ??= {self.a(dep - 1)})"),
+                         (0.7, lambda: f"({self.var('A?')}?{self.cascade(dep - 1)})"),
+                         (1, lambda: f"({self.bool(dep - 1)} ? {self.a(dep - 1)} : null)"))
+
+    def obj(self, dep):
+        t = self.r.choice(["int", "String", "bool", "A?", "int?", "Object?", "Object?", "double"])
+        if self.r.random() < 0.15:
+            return self.other()
+        if self.r.random() < 0.12 and dep > 0:
+            return f"{self.recv(dep - 1)}.{self.r.choice(['_i', '_s', '_m'])}"
+        if t == "Object?":
+            return self.var("Object?") if dep <= 0 or self.r.random() < 0.6 else f"({self.place('Object?', dep - 1)} = {self.obj(dep - 1)})"
+        return self.e(t, dep - 1 if dep > 0 else 0)
+
+    IS = ["num", "String", "bool", "A", "B", "String?", "E", "E", "H", "M", "Enum", "List", "Record", "Function", "Comparable", "Object", "Map"]
+
+    def other(self):
+        """An object of the kinds nothing else here has."""
+        return self.pick((3, lambda: f"kind({self.r.randrange(9)})"), (2, lambda: f"en({self.r.randrange(3)})"), (2, lambda: self.r.choice(["E.x", "E.y"])))
+
+    # ------------------------------------------------------------ statements
+    def body(self, n):
+        self.scopes.append({})
+        self.depth += 1
+        out = []
+        for _ in range(self.r.randint(1, n)):
+            s = self.stmt()
+            out.append(s)
+            if s.parts[0].split()[0].rstrip(";") in ("return", "break", "continue", "throw", "rethrow"):
+                break
+        self.depth -= 1
+        self.scopes.pop()
+        return out
+
+    def dep(self):
+        return self.r.choice([0, 1, 1, 2, 2, 3])
+
+    TYPES = ["int", "int", "int", "double", "String", "bool", "int?", "String?", "A", "A?", "Object?"]
+
+    def stmt(self):
+        r = self.r
+        nest = self.depth < 5
+        loop = nest and self.loops < 3
+        ws = [
+            (1.5, self.s_slot), (0.5, self.s_related), (0.7, self.s_checked), (0.7, self.s_ordered), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
+            (6 if nest else 0, self.s_if), (4.5 if loop else 0, self.s_loop), (2 if nest else 0, self.s_try),
+            ((1.2 if self.wide else 0.06) if nest else 0, self.s_switch), (0.7 if nest else 0, self.s_block),
+            (0.6 if self.depth > 1 else 0, lambda: line(f"return {self.int(self.dep())[0]};")),
+            (0.4 if self.depth > 1 else 0, self.s_throw),
+            (3 if self.labels else 0, self.s_jump),
+        ]
+        if self.wide:
+            ws += [(1, self.s_closure), (1 if loop else 0, self.s_forin), (0.7, self.s_list)]
+        return self.pick(*ws)
+
+    def s_decl(self):
+        t = self.r.choice(self.TYPES)
+        n = self.fresh()
+        if self.r.random() < 0.12 and t in ("int", "String", "A"):
+            v = self.small(1) if t == "int" else self.e(t, 1)
+            s = Block([f"late {t} {n};", f"if (lb({self.bool(1)})) {n} = {v};"])
+            s = Block([f"{t} {n};", f"if ({self.bool(1)}) {{ {n} = {v}; }} else {{ {n} = {v}; }}"]) if not self.wide or self.r.random() < 0.7 else s
+        else:
+            v = self.small(self.dep()) if t == "int" else self.e(t, self.dep())
+            fin = self.r.random() < 0.25
+            s = line(f"{'final ' if fin else ''}{t} {n} = {v};")
+            if fin:
+                self.fixed.add(n)
+        self.declare(t, n)
+        return s
+
+    def s_assign(self):
+        t = self.r.choice(self.TYPES)
+        if t == "A":
+            t = "A?"
+        w = self.place(t, 1)
+        if t == "int":
+            return self.pick((3, lambda: line(f"{w} = {self.small(self.dep())};")), (3, lambda: line(f"{w} {self.r.choice(['+=', '-='])} {self.small(self.dep())};")),
+                             (2, lambda: line(f"{w}{self.r.choice(['++', '--'])};")))
+        op = {"double": ["=", "+=", "*="], "int?": ["=", "=", "??="], "A?": ["=", "=", "??="], "String?": ["=", "??="]}.get(t, ["="])
+        v = self.small(self.dep()) if t == "int?" and self.r.random() < 0.5 else self.e(t, self.dep())
+        return line(f"{w} {self.r.choice(op)} {v};")
+
+    def s_effect(self):
+        return self.pick((3, lambda: line(f"{self.recv(1)}.m({self.small(self.dep())});")), (2, lambda: line(f"{self.recv(1)}.bump();")),
+                         (2, lambda: line(f"{self.var('A?')}?.bump();")), (2, lambda: line(f"{self.var('A')}{self.cascade(1)};")),
+                         (2, lambda: line(f"li({self.small(self.dep())});")))
+
+    def s_if(self):
+        c = self.bool(self.dep())
+        parts = [f"if ({c}) {{", self.body(3)]
+        k = self.r.random()
+        if k < 0.2:
+            parts += [f"}} else if ({self.bool(self.dep())}) {{", self.body(2)]
+        if k < 0.5:
+            parts += ["} else {", self.body(3)]
+        return Block(parts + ["}"])
+
+    def s_block(self):
+        if self.r.random() < 0.5:
+            return Block(["{", self.body(3), "}"])
+        lab = self.fresh("L")
+        self.labels.append((lab, False))
+        b = self.body(3)
+        self.labels.pop()
+        return Block([f"{lab}: {{", b, "}"])
+
+    def s_loop(self):
+        lab = self.fresh("L") if self.r.random() < 0.4 else None
+        i = self.fresh("i")
+        lim = self.r.choice(["1", "2", "3", "4", f"({self.small(1)}) % 4"])
+        kind = self.r.randrange(5)
+        self.scopes.append({})
+        cond = self.bool(self.dep())
+        self.declare("int", i, fixed=True)
+        self.labels.append((lab, True))
+        self.loops += 1
+        pre = f"{lab}: " if lab else ""
+        if kind <= 1:
+            extra = f" && {self.bool(1)}" if self.r.random() < 0.3 else ""
+            upd = self.r.choice([f"{i}++", f"++{i}", f"{i} += 2", f"{i}++, {self.place('int', 0)} = {self.small(1)}"])
+            s = Block([f"{pre}for (int {i} = 0; {i} < {lim}{extra}; {upd}) {{", self.body(3), "}"])
+        elif kind == 2:
+            s = Block([f"int {i} = 3;", f"{pre}while ({i}-- > 0 && {cond}) {{", self.body(3), "}"])
+        elif kind == 3:
+            s = Block([f"int {i} = 0;", f"{pre}do {{", self.body(3), f"}} while (++{i} < 3 && {cond});"])
+        else:
+            b = self.body(3)
+            s = Block([f"int {i} = 0;", f"{pre}while (true) {{", [line(f"if (++{i} > {self.r.choice([1, 3, 4])}) break;")] + b, "}"])
+        self.loops -= 1
+        self.labels.pop()
+        self.scopes.pop()
+        if kind > 1:
+            s = Block(["{", [s], "}"])
+        return s
+
+    def s_jump(self):
+        lab, is_loop = self.r.choice(self.labels)
+        inner_loop = next((l for l in reversed(self.labels) if l[1]), None)
+        word = self.r.choice(["break", "continue"]) if is_loop else "break"
+        if (lab, is_loop) == inner_loop and is_loop and self.no_switch():
+            jump = word
+        elif lab:
+            jump = f"{word} {lab}"
+        else:
+            jump = None
+        if jump is None:
+            return line("G++;")
+        return line(f"{jump};") if self.r.random() < 0.25 else line(f"if ({self.bool(self.dep())}) {jump};")
+
+    def no_switch(self):
+        return not self.labels or self.labels[-1][1] or True
+
+    def s_try(self):
+        k = self.r.random() if self.wide or self.r.random() < 0.1 else 1
+        saved = self.labels
+        parts = ["try {", self.body(3)]
+        if k < 0.75:
+            if self.r.random() < 0.3:
+                parts += [f"}} on {self.r.choice(['TypeError', 'String', 'RangeError'])} {{", self.body(2)]
+            n = self.fresh("e")
+            self.in_catch += 1
+            parts += [f"}} catch ({n}) {{", [line(f"put('catch${{show({n})}}');")] + self.body(2)]
+            if self.r.random() < 0.15:
+                parts[-1].append(line("rethrow;"))
+                last = parts[-1][-2].parts[0].split()[0].rstrip(";")
+                if last in ("return", "break", "continue", "throw"):
+                    parts[-1].pop()
+            self.in_catch -= 1
+        if k >= 0.5:
+            parts += ["} finally {", self.body(2)]
+        self.labels = saved
+        return Block(parts + ["}"])
+
+    def s_throw(self):
+        return line(self.r.choice([f"throw {self.string(1)};", "throw 'x';" if self.r.random() < 0.8 else "throw StateError('x');", f"if ({self.bool(1)}) throw 'if';"]))
+
+    def s_switch(self):
+        saved, self.labels = self.labels, [l for l in self.labels if l[0]]
+        k = self.r.randrange(3)
+        if k == 0:
+            subj, cases = f"({self.int(self.dep())[0]}) % 4", ["0", "1", "2", "3"]
+        elif k == 1:
+            subj, cases = self.string(1), ["'a'", "'ab'", "''", "'null'"]
+        else:
+            subj, cases = f"E.values[({self.int(1)[0]}) % 3]", ["E.x", "E.y", "E.z"]
+        parts = [f"switch ({subj}) {{"]
+        self.r.shuffle(cases)
+        cases = cases[:self.r.randint(1, 3)] if k != 2 else cases
+        i = 0
+        while i < len(cases):
+            if self.r.random() < 0.25 and i + 1 < len(cases):
+                parts.append(f"case {cases[i]}:")
+                i += 1
+            b = self.body(2)
+            if b[-1].parts[0].split()[0].rstrip(";") not in ("return", "throw") or b[-1].parts[0].startswith("return") is False:
+                b.append(line("break;"))
+            parts += [f"case {cases[i]}:", b]
+            i += 1
+        if k != 2 and self.r.random() < 0.6:
+            parts += ["default:", self.body(2)]
+        self.labels = saved
+        return Block(parts + ["}"])
+
+    # constructs the slice refuses today: they check the way back to the emitter
+    def s_closure(self):
+        n = self.fresh("h")
+        saved, self.labels = self.labels, []
+        self.in_closure += 1
+        s = Block([f"int {n}(int z{n}) {{", self.body(2), [line(f"return z{n} + {self.small(1)};")], "}",
+                   f"li({n}({self.small(1)}));"])
+        self.in_closure -= 1
+        self.labels = saved
+        return s
+
+    def s_forin(self):
+        n = self.fresh("w")
+        items = f"[{self.small(1)}, {self.small(1)}]"
+        self.scopes.append({})
+        self.declare("int", n)
+        self.labels.append((None, True))
+        self.loops += 1
+        s = Block([f"for (int {n} in {items}) {{", self.body(2), "}"])
+        self.loops -= 1
+        self.labels.pop()
+        self.scopes.pop()
+        return s
+
+    def s_list(self):
+        n = self.fresh("l")
+        return Block([f"final {n} = <int>[{self.small(1)}, if ({self.bool(1)}) {self.small(1)}];", f"{n}.add({self.small(1)});",
+                      f"{n}[0] {self.r.choice(['=', '+='])} {self.small(1)};", f"put('${{{n}.length}} ${{{n}[{n}.length - 1]}}');"])
+
+
+class Memory(Gen):
+    """Reads and writes of few places with few calls between them: what is known
+    of the memory lives long enough for a wrong rule to be seen. The other
+    functions write to the trace all the time, and a call forgets everything."""
+
+    def __init__(self, rng, index, wide):
+        super().__init__(rng, index, False)
+        self.objects = ["p", "p", "r", "w"]
+
+    def start(self):
+        return [line("final A r = q ?? p;"), line("A w = c ? p : r;")]
+
+    def finish(self):
+        return [line("put('$a $b $s $c $n ${d(x)} ${show(o)} $t');"), line("put('${p.f} ${r.f} ${w.f} ${p.s} ${show(r.n)} ${show(p.o)} ${show(r._m)}');")]
+
+    def recv(self, dep):
+        return self.r.choice(self.objects)
+
+    def place(self, t, dep):
+        fields = {"int": ["f"], "double": ["g"], "String": ["s"], "bool": ["c"], "int?": ["n"], "A?": ["next"], "Object?": ["o"]}.get(t, [])
+        local = self.names(t, True)
+        if fields and (not local or self.r.random() < 0.6):
+            return f"{self.recv(0)}.{self.r.choice(fields)}"
+        return self.r.choice(local)
+
+    def int(self, dep):
+        r = self.r
+        return self.pick((4, lambda: (self.var("int"), VAR)), (5, lambda: (f"{self.recv(0)}.f", VAR)),
+                         (2, lambda: (str(r.choice([0, 1, 2, 5])), 5)), (0.7, lambda: ("G", VAR)),
+                         (3 if dep > 0 else 0, lambda: (f"({self.int(dep - 1)[0]} {r.choice('+-')} {self.int(dep - 1)[0]})", VAR)),
+                         (1 if dep > 0 else 0, lambda: (f"({self.bool(dep - 1)} ? {self.int(dep - 1)[0]} : {self.int(dep - 1)[0]})", VAR)))
+
+    def small(self, dep):
+        s, b = self.int(dep)
+        return s if b <= KEEP else f"({s}) % 1009"
+
+    def bool(self, dep):
+        r = self.r
+        return self.pick((2, lambda: self.var("bool")), (1, lambda: f"{self.recv(0)}.c"),
+                         (4, lambda: f"({self.int(dep - 1)[0]} {r.choice(['<', '>', '==', '!='])} {self.int(dep - 1)[0]})"),
+                         (1, lambda: f"({self.intn(0)} {r.choice(['==', '!='])} {r.choice(['null', self.intn(0)])})"),
+                         (1.5, lambda: self.alike()), (0.7, lambda: self.slot(1)),
+                         (1, lambda: f"identical({self.recv(0)}, {self.recv(0)})"))
+
+    def alike(self):
+        """The equality of values that may be `null` or `undefined`."""
+        k = self.r.randrange(3)
+        a, b = (self.intn(0), self.intn(0)) if k == 0 else (self.obj(0), self.obj(0))
+        if self.r.random() < 0.3:
+            return f"({self.obj(0)} is{self.r.choice(['', '!'])} {self.r.choice(self.IS)})"
+        return f"({a} == {b})" if k == 0 else f"same({a}, {b})" if k == 1 else f"identical({self.an(0)}, {self.obj(0)})"
+
+    def intn(self, dep):
+        return self.pick((3, lambda: self.var("int?")), (3, lambda: f"{self.recv(0)}.n"), (1, lambda: "undefInt()"), (0.5, lambda: "null"))
+
+    def an(self, dep):
+        return self.pick((3, lambda: "q"), (3, lambda: f"{self.recv(0)}.next"), (1, lambda: self.recv(0)))
+
+    def obj(self, dep):
+        return self.pick((3, lambda: self.var("Object?")), (3, lambda: f"{self.recv(0)}.{self.r.choice(['o', '_m', '_s', '_i'])}"),
+                         (2, lambda: "undef()"), (1, lambda: "null"), (1, lambda: self.intn(0)), (1, self.other))
+
+    def string(self, dep):
+        return self.pick((3, lambda: self.var("String")), (3, lambda: f"{self.recv(0)}.s"), (1, lambda: "'k'"))
+
+    def double(self, dep):
+        return self.pick((3, lambda: self.var("double")), (3, lambda: f"{self.recv(0)}.g"), (1, lambda: "0.5"))
+
+    def dep(self):
+        return self.r.choice([0, 1, 1, 2])
+
+    def value(self, t):
+        return self.small(self.dep()) if t == "int" else self.e(t, 1)
+
+    def stmt(self):
+        r = self.r
+        nest = self.depth < 5
+        return self.pick(
+            (6, self.s_store), (1, self.s_slot), (0.7, self.s_related), (0.4, self.s_checked), (4, self.s_load), (2.5, self.s_swap), (1.5, self.s_locals), (1, self.s_undefined),
+            (0.8, lambda: line(f"{self.recv(0)}.{r.choice(['bump()', 'm(' + self.small(0) + ')'])};")),
+            (0.5, lambda: line(f"put(show({self.obj(0)}));")),
+            (0.4 if self.depth > 1 else 0, lambda: line(f"return {self.int(1)[0]};")),
+            (0.6 if self.depth > 1 else 0, lambda: line(f"if ({self.bool(1)}) throw 'm';")),
+            (1.5 if nest else 0, self.s_left),
+            (4 if nest else 0, self.s_if), (3.5 if nest and self.loops < 3 else 0, self.s_loop), (3 if nest else 0, self.s_try),
+            (1.5 if nest else 0, self.s_block), (3 if self.labels else 0, self.s_jump))
+
+    def s_store(self):
+        t = self.r.choice(["int", "int", "int", "String", "bool", "int?", "double", "Object?"])
+        w = self.place(t, 0)
+        if t == "int" and self.r.random() < 0.4:
+            return line(f"{w}{self.r.choice(['++', '--', ' += 2'])};")
+        return line(f"{w} = {self.value(t)};")
+
+    def s_load(self):
+        """A read that is used after a write of the same place."""
+        t = self.r.choice(["int", "int", "String", "int?"])
+        n, w = self.fresh(), self.place(t, 0)
+        other = self.place(t, 0)
+        self.fixed.add(n)
+        s = Block([f"final {t} {n} = {w};", f"{w} = {self.value(t)};", f"{other} = {n};"])
+        self.declare(t, n)
+        return s
+
+    def s_swap(self):
+        t = self.r.choice(["int", "int", "String"])
+        n = self.fresh()
+        a, b = self.place(t, 0), self.place(t, 0)
+        return Block(["{", [line(f"final {t} {n} = {a};"), line(f"{a} = {b};"), line(f"{b} = {n};")], "}"])
+
+    def s_locals(self):
+        n = self.fresh()
+        return Block(["{", [line(f"final int {n} = a;"), line("a = b;"), line(f"b = {n}{self.r.choice(['', '', ' + 1'])};")], "}"])
+
+    def s_left(self):
+        """A `try` that writes a value known outside and is left by a jump, a
+        `return` or a `throw`; its `finally` reads or writes the same place, and
+        what follows reads it."""
+        t = self.r.choice(["int", "int", "String"])
+        w, lab = f"{self.recv(0)}.{'f' if t == 'int' else 's'}", self.fresh("L")
+        x, y = self.fresh(), self.fresh()
+        loop = self.r.random() < 0.4 and self.loops < 3
+        jump = lambda: self.r.choice([f"break {lab};", f"break {lab};", "return a;", "throw 'left';"])
+        b = [line(f"{w} = {x};")]
+        if self.r.random() < 0.6:
+            b.append(line(f"if ({self.bool(1)}) {jump()}"))
+            b.append(line(f"{w} = {y};"))
+        b.append(line(f"break {lab};" if self.r.random() < 0.7 else jump()))
+        k = self.r.randrange(3)
+        f = f"{self.place(t, 0)} = {w};" if k == 0 else f"{w} = {self.value(t)};" if k == 1 else f"{w} += {'1' if t == 'int' else chr(39) + 'f' + chr(39)};"
+        s = Block(["{", [line(f"final {t} {x} = {self.value(t)}, {y} = {self.value(t)};"),
+                         Block([f"{lab}: while (true) {{" if loop else f"{lab}: {{", [Block(["try {", b, "} finally {", [line(f)], "}"])], "}"]),
+                         line(f"{self.place(t, 0)} = {w};")], "}"])
+        return s
+
+    def s_undefined(self):
+        return line(self.r.choice([f"{self.place('Object?', 0)} = undef();", f"{self.place('int?', 0)} = undefInt();"]))
+
+    def s_try(self):
+        """`try`-`finally`, the body often left only by a jump."""
+        b, f = self.body(3), self.body(2)
+        named = [l for l in self.labels if l[0]]
+        last = b[-1].parts[0].split()[0].rstrip(";")
+        if self.r.random() < 0.5 and last not in ("return", "break", "continue", "throw"):
+            if named:
+                lab, loop = self.r.choice(named)
+                b.append(line(f"{self.r.choice(['break', 'continue']) if loop else 'break'} {lab};"))
+            elif self.r.random() < 0.3:
+                b.append(line("return p.f;"))
+        return Block(["try {", b, "} finally {", f, "}"])
+
+
+def program(seed, count):
+    out = []
+    for i in range(count):
+        rng = random.Random(f"{seed}/{i}")
+        if rng.random() < 0.35:
+            g = Memory(rng, i, False)
+            out.append(g.start() + g.body(7) + g.finish())
+            continue
+        g = Gen(rng, i, rng.random() < 0.1)
+        out.append(g.body(6))
+    return out
+
+
+def render(functions, seed, only=None):
+    head = ", ".join(f"{t} {n}" for t, n in PARAMS)
+    out = [PRELUDE + (IMPLEMENTS if seed % 4 == 0 else EXTENDS)]
+    for i, b in enumerate(functions):
+        if b is None:
+            out.append(f"int f{i}({head}) => 0;")
+            continue
+        body = "\n".join(s.text() for s in b)
+        tick = "  tick();\n"
+        out.append(f"int f{i}({head}) {{\n{tick}{body}\n  return G;\n}}")
+    out.append("void run(String name, int Function(A, A?) f, A p, A? q) {\n  fuel = 0; G = 1; GD = -0.0; GS = 'g'; GN = null; GA = null; trace.clear();\n"
+               "  String r;\n  try { r = d(f(p, q)); } catch (e) { r = 'threw ${show(e)}'; }\n"
+               "  print('$name $r ${show(p)} ${show(q)} $G ${d(GD)} $GS $GN ${show(GA)}');\n  print(trace);\n}")
+    out.append("void main() {")
+    for i in range(len(functions)):
+        for v, a in enumerate(VECTORS):
+            if functions[i] is None or (only is not None and (i, v) != only and only != (i, None)):
+                continue
+            parts = split_args(a)
+            alias = parts[7] == "=p"
+            call = ", ".join(parts[:6] + ["p", "p" if alias else "q"] + [x.lstrip("=") for x in parts[8:]])
+            out.append(f"  run('f{i}.{v}', (p, q) => f{i}({call}), {parts[6]}, {'null' if alias else parts[7]});")
+    out.append("}")
+    return "\n".join(out) + "\n"
+
+
+def split_args(text):
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+            continue
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        cur += ch
+    return parts + [cur.strip()]
+
+
+# ------------------------------------------------------------------ running
+class Runner:
+    def __init__(self, bin_dir, out, verify=True):
+        self.bin = os.path.join(bin_dir, "dartforge-jsprod")
+        self.out = os.path.abspath(out)
+        self.dart = os.path.join(os.environ["DART_SDK"], "bin", "dart")
+        self.verify = verify
+        os.makedirs(self.out, exist_ok=True)
+
+    def sh(self, args, env=None, limit=60):
+        try:
+            r = subprocess.run(args, capture_output=True, text=True, timeout=limit, env={**os.environ, **(env or {})}, cwd=self.out)
+            return r.returncode, r.stdout, r.stderr
+        except subprocess.TimeoutExpired:
+            return -9, "", "timeout"
+
+    def run(self, name, text, off=True):
+        """(status, details): `ok`, `invalid` (the VM refuses) or the failure."""
+        src = os.path.join(self.out, name + ".dart")
+        with open(src, "w") as f:
+            f.write(text)
+        code, vm, err = self.sh([self.dart, "run", src])
+        if code != 0:
+            return "invalid", err[:1500]
+        report = src[:-5] + ".rep"
+        if os.path.exists(report):
+            os.remove(report)
+        got = {}
+        for mode, value in (("ssa", "1"), ("off", "0")):
+            js = f"{src[:-5]}.{mode}.js"
+            env = {"DARTFORGE_JSPROD_SSA": value}
+            if mode == "ssa":
+                env["DARTFORGE_JSPROD_SSA_REPORT"] = report
+                if self.verify:
+                    env["DARTFORGE_JSPROD_SSA_VERIFY"] = "1"
+            code, out, err = self.sh([self.bin, "-O2", "-o", js, src], env)
+            err = "\n".join(l for l in err.split("\n") if not l.startswith("warning:"))
+            if code != 0 and mode == "ssa" and "error:" in err and "panicked" not in err:
+                # An error of the program for the front end: nothing of the slice.
+                if self.sh([self.bin, "-O2", "-o", js, src], {"DARTFORGE_JSPROD_SSA": "0"})[0] == code:
+                    return "rejected", err[:1500]
+            if code != 0 or "violation" in err:
+                return f"{mode}-compile", (out + err)[:1500]
+            code, got[mode], err = self.sh(["node", js])
+            if code != 0:
+                return f"{mode}-crash", first_difference(vm, got[mode]) + f"\n{err[:600]}"
+            if mode == "ssa" and got[mode] == vm and not off:
+                return "ok", ""
+        if got["ssa"] != got["off"]:
+            wrong = "ssa" if got["off"] == vm else "both" if got["ssa"] != vm else "off"
+            return f"{wrong}-differs", first_difference(got["off"], got["ssa"], "off", "ssa")
+        if got["ssa"] != vm:
+            return self.decide(src, vm, got["ssa"])
+        return "ok", ""
+
+    def decide(self, src, vm, ours):
+        """The VM against both outputs of dartforge: `dart2js` says who is right."""
+        js = src[:-5] + ".d2j.js"
+        code, out, err = self.sh([self.dart, "compile", "js", "-O2", "--no-source-maps", "-o", js, src], limit=180)
+        if code != 0:
+            return "three-differ", f"dart2js: {(out + err)[:600]}\n" + first_difference(vm, ours)
+        code, theirs, err = self.sh(["node", "-e", "globalThis.self = globalThis; require(process.argv[1])", js])
+        lines = [x.split("\n") for x in (vm, ours, theirs)]
+        if code != 0 or len({len(x) for x in lines}) != 1:
+            return "three-differ", first_difference(vm, ours) + f"\ndart2js: {err[:600]}"
+        # A line is one call. Where the VM and dartforge agree there is nothing
+        # to decide, whatever dart2js says.
+        apart = [(v, o, t) for v, o, t in zip(*lines) if v != o]
+        for v, o, t in apart:
+            if t == v:
+                return "both-wrong", first_difference(v, o)
+        for v, o, t in apart:
+            if t != o:
+                return "three-differ", first_difference(v, o) + "\n" + first_difference(t, o, "dart2js", "dartforge")
+        return "vm-differs", first_difference(vm, ours)
+
+
+def entered(report):
+    """How many of the generated functions got each answer from the slice."""
+    seen, out = set(), {}
+    if os.path.exists(report):
+        with open(report, errors="replace") as f:
+            for l in f:
+                c = l.rstrip("\n").split("\t")
+                if len(c) == 4 and c[0] == "SSA" and c[3][:2] == ".f" and c[3][2:].isdigit() and c[3] not in seen:
+                    seen.add(c[3])
+                    out[c[1]] = out.get(c[1], 0) + 1
+    return out
+
+
+def first_difference(vm, js, left="VM", right="JS"):
+    a, b = vm.split("\n"), js.split("\n")
+    for i in range(max(len(a), len(b))):
+        x, y = a[i] if i < len(a) else "(none)", b[i] if i < len(b) else "(none)"
+        if x != y:
+            name = next((l.split()[0] for l in reversed(a[:i + 1]) if l.startswith("f") and "." in l.split()[0]), "?")
+            at = next((k for k in range(min(len(x), len(y))) if x[k] != y[k]), min(len(x), len(y)))
+            return f"{name}: {left} …{x[max(0, at - 40):at + 60]}\n{' ' * len(name)}  {right} …{y[max(0, at - 40):at + 60]}"
+    return "?"
+
+
+# ------------------------------------------------------------------ reduction
+def reduce(runner, functions, seed, only, status, name):
+    """Removes functions and statements while the same failure stays."""
+    def fails(fs):
+        return runner.run(name, render(fs, seed, only))[0] == status
+
+    fs = copy.deepcopy(functions)
+    trial = [b if i <= only[0] else None for i, b in enumerate(fs)]
+    if not fails(trial):
+        return None
+    fs = trial
+    for i in range(only[0]):
+        if fs[i] is not None:
+            saved, fs[i] = fs[i], None
+            if not fails(fs):
+                fs[i] = saved
+
+    def lists(b):
+        for s in b:
+            for p in s.parts:
+                if isinstance(p, list):
+                    yield p
+                    yield from lists(p)
+
+    changed = True
+    while changed:
+        changed = False
+        for b in [x for x in fs if x is not None]:
+            for l in [b] + list(lists(b)):
+                size = max(1, len(l) // 2)
+                while size >= 1:
+                    k = 0
+                    while k < len(l):
+                        saved = l[k:k + size]
+                        inner = [x for s in saved for p in s.parts if isinstance(p, list) for x in p]
+                        done = False
+                        for new in ([], inner) if inner else ([],):
+                            l[k:k + size] = new
+                            if fails(fs):
+                                done = changed = True
+                                break
+                            l[k:k + len(new)] = saved
+                        if not done:
+                            k += size
+                    size //= 2
+    text = render(fs, seed, only)
+    runner.run(name, text)
+    return text
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--bin", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--count", type=int, default=40)
+    p.add_argument("--functions", type=int, default=60)
+    p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--reduce", type=int)
+    p.add_argument("--keep", action="store_true", help="keep the files of the programs that pass")
+    a = p.parse_args()
+    runner = Runner(os.path.abspath(a.bin), a.out)
+    if a.reduce is not None:
+        fs = program(a.reduce, a.functions)
+        name = f"r{a.reduce}"
+        status, info = runner.run(name, render(fs, a.reduce))
+        print(status, info)
+        if status in ("ok", "invalid"):
+            return 0
+        where = info.split(":")[0]
+        only = tuple(int(x) for x in where[1:].split(".")) if re.fullmatch(r"f\d+(\.\d+)?", where) else None
+        if only is None:
+            for i in range(a.functions):
+                if runner.run(name, render([b if j <= i else None for j, b in enumerate(fs)], a.reduce, (i, None)))[0] == status:
+                    only = (i, None)
+                    break
+        text = only and reduce(runner, fs, a.reduce, only, status, name)
+        shown = [l for l in (text or "").split("\n") if l.strip() and not l.endswith("=> 0;")]
+        shown = shown[next((i for i, l in enumerate(shown) if l.startswith("int f") and "Object? o" in l), 0):]
+        print("\n".join(l for l in shown) if text else "not reproduced alone")
+        print(runner.run(name, text)[1] if text else "")
+        return 1
+    start = time.time()
+    bad = web = 0
+    why = {}
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as pool:
+        def one(seed):
+            return seed, runner.run(f"s{seed}", render(program(seed, a.functions), seed))
+        for seed, (status, info) in pool.map(one, range(a.seed, a.seed + a.count)):
+            for reason, n in entered(os.path.join(runner.out, f"s{seed}.rep")).items():
+                why[reason] = why.get(reason, 0) + n
+            if status == "ok":
+                if not a.keep:
+                    for ext in (".dart", ".ssa.js", ".off.js", ".rep"):
+                        f = os.path.join(runner.out, f"s{seed}{ext}")
+                        if os.path.exists(f):
+                            os.remove(f)
+                continue
+            bad += status != "vm-differs"
+            web += status == "vm-differs"
+            print(f"seed {seed}: {status}\n{info}", flush=True)
+    taken, total = why.pop("ok", 0), sum(why.values())
+    total += taken
+    print(f"{a.count} programs, {bad} failed, {web} where dart2js agrees and the VM does not, {time.time() - start:.0f}s; {taken} of {total} functions written by the slice")
+    print("refused: " + ", ".join(f"{r} {n}" for r, n in sorted(why.items(), key=lambda x: -x[1])))
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -32,6 +32,7 @@ pub mod pattern;
 mod proven_array;
 pub mod rejection;
 pub mod sdk_patches;
+mod ssa;
 pub mod type_check;
 mod typed_loops;
 mod typed_read_guards;

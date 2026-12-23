@@ -6,7 +6,6 @@
 //! names below are unusual so that no other method shares them). Both
 //! settings match the VM.
 
-use std::path::Path;
 use std::process::Command;
 
 const PROGRAM: &str = r#"

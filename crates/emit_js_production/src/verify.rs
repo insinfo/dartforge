@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn top_level_class_and_lazy_definitions() {
-        let m = vec![(
+        let m = [(
             "a.js".to_string(),
             concat!(
                 "L$a.C = class C extends core.Object {\n  static f() { return 1; }\n  static ['_#new#tearOff'](...args) { return new L$a.C.new(...args); }\n  g() {}\n};\n",

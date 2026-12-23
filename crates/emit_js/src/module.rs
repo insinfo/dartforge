@@ -1418,6 +1418,7 @@ pub(crate) fn function_text(
     let FunctionRef::Function { unit, function } = f.node else {
         return (String::new(), AsyncKind::None);
     };
+    crate::ssa::consider(ctx, fid);
     let af = ctx.program.unit(unit).ast.function(function);
     let mut e = FnEmitter::new(ctx, m, unit, class, is_static);
     e.checks = crate::checks::Checks::of_function(ctx, fid);
@@ -1470,10 +1471,14 @@ pub(crate) fn function_text(
     }
     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
-    e.start_this_fields();
-    e.emit_body(&af.body);
-    let body = finish_body(&mut e);
-    let body = e.finish_this_fields(body);
+    let body = if let Some(body) = crate::ssa::body_text(&mut e, fid) {
+        body
+    } else {
+        e.start_this_fields();
+        e.emit_body(&af.body);
+        let body = finish_body(&mut e);
+        e.finish_this_fields(body)
+    };
     let head = match head_name {
         Some(n) => format!("{n}({}) {{", params_js.join(", ")),
         None => format!("function({}) {{", params_js.join(", ")),

@@ -1087,7 +1087,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// T._as(t)`, as `dart2js` writes it. The check of `null` stays, since `T`
     /// may be nullable at run time. `DARTFORGE_JSPROD_NON_NULL_CASTS=0` keeps
     /// the full check.
-    fn non_null_cast(&mut self, v: &Js, vty: &Ty, t: &Ty) -> Option<Js> {
+    pub(crate) fn non_null_cast(&mut self, v: &Js, vty: &Ty, t: &Ty) -> Option<Js> {
         if !self.ctx.production()
             || vty.is_dynamic()
             || !vty.is_nullable()

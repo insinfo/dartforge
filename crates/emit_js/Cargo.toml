@@ -15,6 +15,7 @@ dartforge-intern = { path = "../intern" }
 dartforge-frontend = { path = "../frontend" }
 dartforge-elements = { path = "../elements" }
 dartforge-types = { path = "../types" }
+dartforge-js-ir = { path = "../js_ir" }
 rustc-hash = "2"
 dartforge-analysis = { path = "../analysis" }
 dartforge-macros-host = { path = "../macros_host" }

@@ -194,10 +194,8 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
             }
             false
         };
-        if (0..ctx.program.classes.len()).any(|k| {
-            let k = ClassId(k as u32);
-            below(k) && inherits_other(k)
-        }) {
+        let mut from = std::iter::once(&c).chain(ctx.class_subs(c));
+        if from.any(|&k| inherits_other(k)) {
             single = false;
             break 'names;
         }
