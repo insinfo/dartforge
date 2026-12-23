@@ -50,6 +50,7 @@ pub mod phases;
 pub mod private_decls;
 pub mod publication;
 pub mod records;
+pub mod rejection;
 pub mod simple_bounds;
 pub mod todos;
 pub mod wildcards;

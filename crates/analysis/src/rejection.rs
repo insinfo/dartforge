@@ -13,7 +13,7 @@
 //! same error; the position is the analyzer's range, which for a call or a
 //! member access may start a few columns before the CFE's offset.
 
-use dartforge_analysis::simple_bounds::{self, SimpleBounds};
+use crate::simple_bounds::{self, SimpleBounds};
 use dartforge_diagnostics::{Diagnostic, ErrorType, Severity, Span};
 use dartforge_elements::model::{LibraryId, Program, UnitId, UnitRole};
 use dartforge_intern::Interner;
@@ -31,7 +31,7 @@ pub use analyzer_only::NOT_IN_THE_CFE;
 /// they are known:
 ///
 /// ```
-/// use dartforge_emit_js::rejection::CompileError;
+/// use dartforge_analysis::rejection::CompileError;
 /// let e = CompileError::in_source("/a/b.dart", "int x = 'a';\n", 8, "No.", Some("invalid_assignment"));
 /// assert_eq!((e.line, e.column), (1, 9));
 /// assert_eq!(e.to_string(), "/a/b.dart:1:9: Error: No.\nint x = 'a';\n        ^");
@@ -201,7 +201,7 @@ pub fn is_internal_library(e: &CompileError) -> bool {
 /// analyzer's names of them, which the CFE's format has no place for.
 ///
 /// ```
-/// use dartforge_emit_js::rejection::{CompileError, summary};
+/// use dartforge_analysis::rejection::{CompileError, summary};
 /// let e = CompileError::in_source("/a/b.dart", "int x = 'a';\n", 8, "No.", Some("invalid_assignment"));
 /// assert_eq!(summary(&[e.clone(), e]), "2 compilation error(s): invalid_assignment");
 /// ```
@@ -467,15 +467,15 @@ fn declaration_errors(
 struct Decisions;
 
 impl Decisions {
-    fn set(decisions: dartforge_analysis::clauses::MixinDecisions) -> Decisions {
-        dartforge_analysis::clauses::set_mixin_decisions(Some(decisions));
+    fn set(decisions: crate::clauses::MixinDecisions) -> Decisions {
+        crate::clauses::set_mixin_decisions(Some(decisions));
         Decisions
     }
 }
 
 impl Drop for Decisions {
     fn drop(&mut self) {
-        dartforge_analysis::clauses::set_mixin_decisions(None);
+        crate::clauses::set_mixin_decisions(None);
     }
 }
 
@@ -500,9 +500,9 @@ fn library_errors(
         .copied()
         .filter(|u| program.unit(*u).role != UnitRole::Patch)
         .collect();
-    let units: Vec<dartforge_analysis::Unit<'_>> = ids
+    let units: Vec<crate::Unit<'_>> = ids
         .iter()
-        .map(|u| dartforge_analysis::Unit {
+        .map(|u| crate::Unit {
             ast: &program.unit(*u).ast,
             unit: &program.unit(*u).unit,
             source: &program.unit(*u).source,
@@ -514,33 +514,22 @@ fn library_errors(
     let new_syntax =
         program.library_reference(lib) == dartforge_diagnostics::AnalyzerReference::V3_13;
     let paths: Vec<String> = ids.iter().map(|u| program.unit_path(*u)).collect();
-    let mut by_index = dartforge_analysis::duplicates::duplicates_with_paths(
-        &units,
-        &paths,
-        interner,
-        wildcard,
-        !new_syntax,
-    );
-    by_index.extend(dartforge_analysis::enums::without_constants(&units));
-    by_index.extend(dartforge_analysis::constructors::check(&units, interner));
+    let mut by_index =
+        crate::duplicates::duplicates_with_paths(&units, &paths, interner, wildcard, !new_syntax);
+    by_index.extend(crate::enums::without_constants(&units));
+    by_index.extend(crate::constructors::check(&units, interner));
     found.extend(by_index.into_iter().map(|(i, d)| (ids[i], d)));
     for (i, u) in units.iter().enumerate() {
-        let mut here = dartforge_analysis::externals::initializers(*u);
-        here.extend(dartforge_analysis::a_context::check(*u));
-        here.extend(dartforge_analysis::c2_syntactic::check(*u, interner));
-        here.extend(dartforge_analysis::records::check(
-            u,
-            interner,
-            library.features,
-        ));
-        here.extend(dartforge_analysis::initialization::uninitialized_constants(
-            u, interner,
-        ));
-        here.extend(dartforge_analysis::phases::colon_for_default_value(
+        let mut here = crate::externals::initializers(*u);
+        here.extend(crate::a_context::check(*u));
+        here.extend(crate::c2_syntactic::check(*u, interner));
+        here.extend(crate::records::check(u, interner, library.features));
+        here.extend(crate::initialization::uninitialized_constants(u, interner));
+        here.extend(crate::phases::colon_for_default_value(
             *u,
             library.features.version().major < 3,
         ));
-        here.extend(dartforge_analysis::phases::built_in_as_type(
+        here.extend(crate::phases::built_in_as_type(
             *u,
             interner,
             library
@@ -550,31 +539,24 @@ fn library_errors(
                     .features
                     .has(dartforge_frontend::features::Feature::Macros),
         ));
-        here.extend(dartforge_analysis::operators::arity(*u, interner));
+        here.extend(crate::operators::arity(*u, interner));
         found.extend(here.into_iter().map(|d| (ids[i], d)));
     }
-    found.extend(dartforge_analysis::imports::deferred_extensions(
+    found.extend(crate::imports::deferred_extensions(program, lib));
+    found.extend(crate::imports::internal_and_deferred_directives(
         program, lib,
     ));
-    found.extend(dartforge_analysis::imports::internal_and_deferred_directives(program, lib));
-    found.extend(dartforge_analysis::imports::ambiguous_exports(
-        program, lib, interner,
-    ));
-    found.extend(dartforge_analysis::imports::deferred_types(
-        program, lib, interner,
-    ));
-    found.extend(dartforge_analysis::modifiers::outside_library(
-        program, lib, interner,
-    ));
-    found.extend(dartforge_analysis::clauses::check(program, lib, interner));
-    found.extend(dartforge_analysis::members::check(program, lib, interner));
+    found.extend(crate::imports::ambiguous_exports(program, lib, interner));
+    found.extend(crate::imports::deferred_types(program, lib, interner));
+    found.extend(crate::modifiers::outside_library(program, lib, interner));
+    found.extend(crate::clauses::check(program, lib, interner));
+    found.extend(crate::members::check(program, lib, interner));
     found.extend(simple_bounds::check(program, lib, interner, bounds));
 
     uninitialized_finals(
         program, interner, table, core, outline, lib, &ids, &units, found,
     );
-    let classes =
-        dartforge_analysis::clauses::inheritance_verifier_proceeds(program, lib, interner);
+    let classes = crate::clauses::inheritance_verifier_proceeds(program, lib, interner);
     found.extend(t::phase_inheritance::inconsistencies(
         program, interner, table, core, outline, &classes,
     ));
@@ -617,10 +599,7 @@ fn library_errors(
     found.extend(t::a_main::main_function(
         program, interner, table, core, outline, lib,
     ));
-    let open = |id| {
-        dartforge_analysis::clauses::gate(program, lib, interner, id)
-            == dartforge_analysis::clauses::Gate::Open
-    };
+    let open = |id| crate::clauses::gate(program, lib, interner, id) == crate::clauses::Gate::Open;
     found.extend(t::phase_generics::generic_conflicts(
         program, interner, table, core, outline, lib, &open,
     ));
@@ -662,7 +641,7 @@ fn uninitialized_finals(
     outline: &OutlineTypes,
     lib: LibraryId,
     ids: &[UnitId],
-    units: &[dartforge_analysis::Unit<'_>],
+    units: &[crate::Unit<'_>],
     found: &mut Vec<(UnitId, Diagnostic)>,
 ) {
     use dartforge_elements::model::VariableRef;
@@ -700,7 +679,7 @@ fn uninitialized_finals(
         non_nullable.insert((ui, v.name.span.start), !nullable);
     }
     let uninitialized =
-        dartforge_analysis::initialization::uninitialized_finals_with(units, interner, &|u, s| {
+        crate::initialization::uninitialized_finals_with(units, interner, &|u, s| {
             non_nullable.get(&(u, s)).copied()
         });
     found.extend(uninitialized.into_iter().map(|(i, d)| (ids[i], d)));

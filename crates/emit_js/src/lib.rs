@@ -30,7 +30,7 @@ mod nonnegative;
 pub mod own_sdk;
 pub mod pattern;
 mod proven_array;
-pub mod rejection;
+pub use dartforge_analysis::rejection;
 pub mod sdk_patches;
 mod ssa;
 pub mod type_check;
