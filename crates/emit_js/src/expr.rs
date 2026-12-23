@@ -1126,14 +1126,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if guards.is_empty() {
             return js;
         }
-        let mut code = js.code;
+        // Each guard is inside the previous one: without the parentheses, the
+        // comma would end the conditional and the next guard would test the
+        // value its temporary got in the last iteration of a loop.
+        let mut js = js;
         for g in guards.iter().rev() {
-            code = format!(
+            let code = format!(
                 "{} = {}, {} == null ? null : {}",
-                g.temp, g.init, g.temp, code
+                g.temp,
+                g.init,
+                g.temp,
+                js.at(P_ASSIGN)
             );
+            js = Js::new(code, P_COMMA);
         }
-        Js::new(code, P_COMMA).paren()
+        js.paren()
     }
 
     fn emit_expr_inner(&mut self, e: ExprId, expected: Option<&Ty>) -> (Js, Ty) {
@@ -7019,6 +7026,25 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         )
     }
 
+    /// The receiver of a compound assignment, evaluated once: in the guard when
+    /// the last access is null-aware, else in the prefix that goes with the read.
+    fn compound_receiver(&mut self, receiver: Js, null_aware: bool) -> String {
+        if matches!(receiver.code.as_str(), "this" | "super") {
+            return receiver.code;
+        }
+        let temp = self.temp();
+        if null_aware {
+            self.compound_guards.push(Guard {
+                temp: temp.clone(),
+                init: receiver.code,
+            });
+        } else {
+            self.pending_prefix
+                .push(format!("{temp} = {}", receiver.code));
+        }
+        temp
+    }
+
     /// `x op= v`, `++x`, `x++`.
     /// `node` is the compound assignment or the `++`/`--`: the common
     /// resolution of the operator is recorded on it.
@@ -7065,7 +7091,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 )
             }
             ExprKind::Property {
-                target: recv, name, ..
+                target: recv,
+                name,
+                null_aware,
             } if self.ext_type_member(target).is_some() => {
                 // Extension type getter and setter: the receiver is evaluated once.
                 let Some((owner, member)) = self.ext_type_member(target) else {
@@ -7073,14 +7101,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 let n = self.name(name.sym).to_string();
                 let recv_e = *recv;
-                let (rjs, _, _guards) = self.emit_target(recv_e);
-                let recv_js = if matches!(rjs.code.as_str(), "this" | "super") {
-                    rjs.code.clone()
-                } else {
-                    let tmp = self.temp();
-                    self.pending_prefix.push(format!("{tmp} = {}", rjs.code));
-                    tmp
-                };
+                let (rjs, _, guards) = self.emit_target(recv_e);
+                self.compound_guards.extend(guards);
+                let recv_js = self.compound_receiver(rjs, *null_aware);
                 let (r, rt) =
                     self.ext_type_read(&Js::prim(recv_js.clone()), Some(recv_e), owner, member);
                 let setter = self.ext_type_setter(owner, &n);
@@ -7106,21 +7129,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ExprKind::Index {
                 target: recv,
                 index,
-                ..
+                null_aware,
             } if self.ext_type_member(target).is_some() => {
                 // `x[i] op= v` with an extension type's `[]`/`[]=`.
                 let Some((owner, _)) = self.ext_type_member(target) else {
                     unreachable!()
                 };
                 let recv_e = *recv;
-                let (rjs, _, _guards) = self.emit_target(recv_e);
-                let recv_js = if matches!(rjs.code.as_str(), "this" | "super") {
-                    rjs.code.clone()
-                } else {
-                    let tmp = self.temp();
-                    self.pending_prefix.push(format!("{tmp} = {}", rjs.code));
-                    tmp
-                };
+                let (rjs, _, guards) = self.emit_target(recv_e);
+                self.compound_guards.extend(guards);
+                let recv_js = self.compound_receiver(rjs, *null_aware);
                 let read_op = self.ext_type_operator_fn(owner, "[]");
                 let write_op = self.ext_type_operator_fn(owner, "[]=");
                 let ctx_i = read_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
@@ -7215,21 +7233,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let (rjs, rty, guards) = self.emit_target(*recv);
                     self.compound_guards.extend(guards);
                     let rty = if *null_aware { rty.non_null() } else { rty };
-                    let recv_js = if matches!(rjs.code.as_str(), "this" | "super") {
-                        rjs.code.clone()
-                    } else if *null_aware {
-                        let tmp = self.temp();
-                        self.compound_guards.push(Guard {
-                            temp: tmp.clone(),
-                            init: rjs.code,
-                        });
-                        tmp
-                    } else {
-                        let tmp = self.temp();
-                        // The temp's initialization prefix goes with the read.
-                        self.pending_prefix.push(format!("{tmp} = {}", rjs.code));
-                        tmp
-                    };
+                    let recv_js = self.compound_receiver(rjs, *null_aware);
                     // `Ext(x).b op= v`: the read and the write go through the
                     // explicit extension.
                     let forced = self.forced_ext;
@@ -7311,20 +7315,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (rjs, rty, guards) = self.emit_target(*recv);
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
-                let recv_js = if matches!(rjs.code.as_str(), "this" | "super") {
-                    rjs.code.clone()
-                } else if *null_aware {
-                    let tmp = self.temp();
-                    self.compound_guards.push(Guard {
-                        temp: tmp.clone(),
-                        init: rjs.code,
-                    });
-                    tmp
-                } else {
-                    let tmp = self.temp();
-                    self.pending_prefix.push(format!("{tmp} = {}", rjs.code));
-                    tmp
-                };
+                let recv_js = self.compound_receiver(rjs, *null_aware);
                 let forced = self.forced_ext.take();
                 let (ijs, _) = self.emit_expr(*index, None);
                 let idx_js = self.temp();
