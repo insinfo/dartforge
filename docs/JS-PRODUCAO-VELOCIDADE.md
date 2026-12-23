@@ -4471,3 +4471,49 @@ diferença de plataforma (`identical` entre *strings* concatenadas).
 `_QuerySignal._signal` no synth100 e no synth1000 em `-O2`): em `-O4` os
 cinco apps saem idênticos byte a byte ao HEAD, e em `-O2` o diag, a suíte e
 o showcase também.
+
+### 16.29 `==` sem conversão e `case null` com `undefined`
+
+**O defeito.** Com os dois lados podendo ser nulos, o emissor escrevia o
+`==` do JavaScript sempre que os dois tipos eram primitivos ou um deles era
+`dynamic`. Esse `==` converte: `int? == dynamic` com `1` e `'1'` dava
+`true`, e também `0 == ''` e `1 == true`. Valia em desenvolvimento e em
+produção. Dois casos vizinhos erravam pelo motivo oposto: `T extends num?`
+virava `===`, que separa `null` de `undefined`, e um `switch` com
+`case null` compara com `===` e não casava com o `undefined` de um valor
+vindo do JavaScript.
+
+**A regra** (`emit_equals`, `expr.rs`):
+1. Um lado que não pode ser nulo e é primitivo ou enum: `===`. "Pode ser
+   nulo" olha o limite da variável de tipo (`is_potentially_nullable`).
+2. Os dois podem ser nulos e são do mesmo tipo de valor (número, `String`,
+   `bool` ou enum): `==`. Entre dois números, dois textos, dois booleanos
+   ou dois objetos o JavaScript não converte nada, e `null == undefined`.
+3. Os dois podem ser nulos e os tipos são outros: `a === b || a == null &&
+   b == null`, só quando os dois textos são simples (cada um aparece duas
+   vezes); senão, `dart.equals`.
+
+`emit_switch` (`body.rs`) acrescenta `?? null` ao valor quando ele pode ser
+nulo e algum caso pode casar com nulo.
+
+**Por que é correta.** O `==` de `int`, `double`, `num`, `String`, `bool` e
+enum é identidade de valor, e nenhum dos seis pode ser sobrescrito pelo
+programa. `===` é essa identidade para dois valores presentes (`NaN` difere
+de si e `0 === -0.0`, como no Dart), e a segunda metade de 3 trata `null` e
+`undefined` como o mesmo valor. Em 2, dois operandos do mesmo tipo de valor
+nunca passam pela conversão.
+
+**Casos.** `corpus/js/381_igualdade_sem_conversao.dart` compara cada par de
+17 tipos estáticos com 23 valores que o JavaScript confunde, em `==`, `!=`,
+`identical`, variáveis de tipo limitadas, `switch`, padrões, `contains` e
+`indexOf`; antes, 23 linhas divergiam da VM. `382_nulo_e_undefined.dart`
+lê valores ausentes por `dart:js_interop` (a referência é o DDC).
+
+**Efeito no JS dos apps.** Nenhum: diag, showcase, synth100 e synth1000
+saem idênticos em `-O2` e `-O4`.
+
+**Níveis.** `production_levels.tsv` ganhou 23 programas que só dependem de
+uma checagem retirada em `-O3` ou `-O4`, cada um comparado com o dart2js
+3.6.2 nos três níveis. Em 18 a saída em `-O4` é igual à do dart2js; nos
+outros 5 a coluna de explicação diz o que difere. O 331 fica fora: ele
+também depende do defeito JS22 (`docs/PENDENCIAS.md`).

@@ -27,3 +27,26 @@
 3	371_campo_privado_covariante	parameter check	the writes of a wrong value to private covariant fields (generic, `late`, `covariant`) through a supertype no longer throw `TypeError`
 3	376_escrita_dinamica_tipo_do_setter_herdado	dynamic-call argument check	the dynamic writes of a wrong value through the setter inherited by a final field no longer throw `TypeError`
 3	374_late_final_covariante	parameter check	the writes of a wrong value to covariant `late final` fields through a supertype no longer throw `TypeError`, and a second write throws `LateError` (the reference is the `vm-wrong` expected output, from dart2js -O2)
+3	282_accepted_by_the_cfe	dynamic-call argument check	`(LooseBox() as dynamic).put('x')`: the stub of a `covariant num` parameter no longer throws `TypeError`
+3	296_listas_literais_finais	parameter check	`largos.add(1.5)` on a `List<int>` seen as `List<num>` and `Caixa<int>.poe('não')` through `Caixa<dynamic>` no longer throw `TypeError`, nor does the implicit downcast of `numeros.add(d)` (at -O4 `numeros[10]`, `numeros[-1]` and `livres[5]` no longer throw `RangeError` either)
+4	298_identical_e_listas_de_outro_receptor	index range check	`r.nos[5].id` on a two-element list reads `id` of `undefined`: the uncaught error is no longer a `RangeError`, and the program ends there
+4	300_campos_lista_e_late	index range check	the read past the end of a proven list field no longer throws `RangeError`
+3	304_auditoria_a04_generic_setter_covariance	parameter check	generic setters called through `C<num>` on a `C<int>` and through `N<Object?>` on an `N<String>` accept the wrong value
+3	309_auditoria_a10_member_shapes	parameter check	a covariant field and a setter parameter narrowed by the subclass accept an `Animal` where a `Dog` is required
+3	310_auditoria_a11_dynamic_writes	dynamic-call argument check	dynamic writes of a wrong value to typed fields no longer throw `TypeError`
+3	321_auditoria_b08_gbind_arity	dynamic-call argument check	`d('bad')` with dynamic `d` an `opt<int>` tear-off no longer throws `TypeError` (dart2js -O4 checked without the `Function.apply` with named arguments, which stops the dart2js program at every level)
+3	335_auditoria_b26_jsarray_patches	parameter check	`cov.add(1.5)` on a `List<int>` seen as `List<num>` and `dyn.add(3)` on a `List<String>` no longer throw `TypeError` (dart2js -O4 also drops the range check of `removeLast` on an empty list; ours stays)
+3	337_auditoria_c02_inline_dynamic_param_return	implicit downcast	dynamic values returned as `bool`, `int` or `String`, or used as a condition, no longer throw `TypeError`; the value of a condition that is not a `bool` differs from dart2js -O4 in two lines
+3	340_auditoria_c05_field_writes_via_interface	parameter check	`add` of a `double` to a `List<int>` seen as `List<num>` no longer throws `TypeError` (at -O4 the read past the end no longer throws `RangeError` either)
+3	341_auditoria_c06_field_writes_dynamic_forwarding_setter	parameter check	`v.addNum(2.5)` on a `List<int>` stored in a `List<num>` field no longer throws `TypeError`
+3	343_auditoria_c08_field_writes_narrow_setter_param	parameter check	`add` of a wrong element to a list stored through a setter with a narrower parameter no longer throws `TypeError` (dart2js -O4 also prints the result of `push` for a `void` method; ours prints `null`, as the VM)
+3	344_auditoria_c09_field_writes_forin_loop_variable	parameter check	`c.addNum(1.5)` on a `List<int>` stored by a `for-in` in a `List<num>` field no longer throws `TypeError`
+3	347_auditoria_c13_cross_lib_subclass_writes	parameter check	`add` of a wrong element to a list written by a subclass of another library or by a cascade no longer throws `TypeError`
+4	348_auditoria_c14_proven_local_from_field_read	index range check	`k[5]` past the end returns `undefined` instead of throwing `RangeError` (dart2js -O4 keeps this check)
+3	353_auditoria_b17_proven_generic_other_receiver	parameter check	`add`, `insert`, `[]=` and `addAll` of a wrong element to SDK collections seen with a wider type argument no longer throw `TypeError`; the values they then hold change the last lines
+3	356_escritas_de_campo_pelo_nome	parameter check	`typedItems.add(1.5)` on a `List<int>` in a `List<num>` field no longer throws `TypeError`
+3	362_lista_por_setter_e_getter	parameter check	`l!.add(1.5)` on a `List<int>` read as `List<num>?` no longer throws `TypeError`
+3	366_interop_checa_o_resultado_externo	implicit downcast	the results of `external` members and the arguments of a Dart callback called by JavaScript are no longer cast to their declared types
+3	367_interop_checa_o_resultado_generico	implicit downcast	the results of generic `external` members are no longer cast to the type argument
+3	368_interop_checa_o_resultado_em_codigo_generico	implicit downcast	the results of `external` members read in generic code are no longer cast to the type variable
+3	375_escrita_dinamica_em_campo_final	dynamic-call argument check	`ql._q = 's'` through `dynamic`, on the setter that a mixin's final field overrides, no longer throws `TypeError`
