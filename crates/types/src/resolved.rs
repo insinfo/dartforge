@@ -182,6 +182,9 @@ pub struct UnitBodyTypes {
     /// The `RelationalPattern.element` (the operator found in the matched type),
     /// by the relational pattern.
     pub relational_operators: std::collections::HashMap<ast::PatternId, Resolved>,
+    /// The `x++`/`--x` whose implicit `1` is a `double`: the CFE infers it as a
+    /// literal in the context of the operator's parameter (`operator +(double)`).
+    pub double_increments: std::collections::HashSet<ast::ExprId>,
 }
 
 impl UnitBodyTypes {
@@ -215,6 +218,7 @@ impl UnitBodyTypes {
             promoted_contexts: std::collections::HashSet::new(),
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
+            double_increments: std::collections::HashSet::new(),
         }
     }
 
@@ -248,6 +252,7 @@ impl UnitBodyTypes {
             && self.promoted_contexts.is_empty()
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
+            && self.double_increments.is_empty()
     }
 
     /// Allocates the vectors of tables created lazily (see [`Self::new`]).

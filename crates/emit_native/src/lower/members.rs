@@ -2211,6 +2211,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(value) = value {
                 let ty = match value {
                     Constant::Bool(_) => Type::I1,
+                    Constant::Int(_) => Type::I64,
                     _ => Type::Ref,
                 };
                 return self.emit(Instruction::Const(value), ty);

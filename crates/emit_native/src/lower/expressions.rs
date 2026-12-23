@@ -1489,7 +1489,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // `index`/`name` of a program enum value (the
                 // implicit fields, which the element does not compile).
                 if let Some(c) = self.user_class_of(*target)
-                    && let Some(op) = self.enum_member(c, prop_name, target_op.clone())
+                    && let Some(op) =
+                        self.enum_access(c, prop_name, resolved.as_ref(), target_op.clone())
                 {
                     return op;
                 }
@@ -1990,7 +1991,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         // `index`/`name` of a program enum value.
         if let Some(c) = self.user_class_of(target)
-            && let Some(op) = self.enum_member(c, prop_name, target_op.clone())
+            && let Some(op) = self.enum_access(c, prop_name, None, target_op.clone())
         {
             return op;
         }
@@ -2036,7 +2037,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let this = self.this_param.clone()?;
         let name_str = self.ctx.symbol_name(sym).to_string();
         if let Some(c) = self.enclosing_class
-            && let Some(op) = self.enum_member(c, &name_str, this.clone())
+            && let Some(op) = self.enum_access(c, &name_str, None, this.clone())
         {
             return Some(op);
         }

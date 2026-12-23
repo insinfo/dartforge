@@ -164,7 +164,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && !self.ctx.is_extension_type(c)
         {
             // `index`/`name` of an enum.
-            if let Some(op) = self.enum_member(c, &text, val_ref.clone()) {
+            if let Some(op) = self.enum_access(c, &text, None, val_ref.clone()) {
                 return op;
             }
             for k in crate::lower::members::linearization(self.ctx, c) {

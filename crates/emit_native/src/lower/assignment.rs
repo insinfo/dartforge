@@ -24,10 +24,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn lower_rhs(&mut self, ast: &ast::Ast, rhs: Rhs, as_type: Type) -> Operand {
         match rhs {
             Rhs::Expr(e) => self.lower_expr(ast, e),
-            Rhs::One if as_type == Type::F64 => Operand::Constant(Constant::Double(1.0)),
+            Rhs::One if as_type == Type::F64 || self.double_increment() => {
+                Operand::Constant(Constant::Double(1.0))
+            }
             Rhs::One => Operand::Constant(Constant::Int(1)),
             Rhs::Value(v) => Operand::Val(v),
         }
+    }
+
+    /// The `1` of the `++`/`--` in progress is a `double`: the operator is not
+    /// `double`'s, but one with a `double` parameter.
+    fn double_increment(&self) -> bool {
+        self.active_compound.is_some_and(|e| {
+            self.ctx
+                .bodies
+                .units
+                .get(self.unit_id.0 as usize)
+                .is_some_and(|u| u.double_increments.contains(&e))
+        })
     }
 
     /// `cur == null`; a scalar (a non-nullable `int`, `double` or `bool`) is

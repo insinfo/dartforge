@@ -145,6 +145,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.environment_key(unit, key, 0)?;
                 match self.environment_value(unit, key, kind, has) {
                     Some(Constant::Bool(value)) => Some(Primitive::Bool(value)),
+                    Some(Constant::Int(value)) => Some(Primitive::Int(value)),
                     _ => {
                         if let Some(default) = arguments.args.iter().find(|a| {
                             a.name

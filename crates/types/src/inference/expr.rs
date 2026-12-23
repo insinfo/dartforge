@@ -5474,6 +5474,12 @@ fn unary(
                         _ => (inf.core.dynamic_, None),
                     };
                     let r = refine_numeric(inf, read, &m, sym.unwrap(), &[int], ret);
+                    let double = inf.core.double;
+                    if param.is_some_and(|p| inf.sub(double, p) && !inf.sub(int, p)) {
+                        inf.body_types.units[cx.unit.0 as usize]
+                            .double_increments
+                            .insert(e);
+                    }
                     // `++a`/`a++`: the implicit `1` (`int`) against the operator's parameter,
                     // reported at the operand
                     // (`_checkForIntNotAssignable`, an611:src/generated/error_verifier.dart:3899-3906);
@@ -5483,7 +5489,6 @@ fn unary(
                     if !inf.is_dynamic(read) && !matches!(inf.table.get(read), Type::Void) {
                         // In the CFE the `1` is a literal in the parameter's
                         // context, so it can be a `double`.
-                        let double = inf.core.double;
                         if let Some(p) = param
                             && !(inf.table.for_js && inf.sub(double, p))
                         {

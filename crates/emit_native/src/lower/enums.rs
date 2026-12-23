@@ -254,6 +254,27 @@ pub fn is_enum(ctx: &Context, cid: ClassId) -> bool {
     c.kind == ClassKind::Enum && ctx.compiled_library(c.library)
 }
 
+/// The enum `cid` has an instance member `name` of its own, declared or from a
+/// mixin, and not only the one the element model adds (no node and no field).
+fn declares_name(ctx: &Context, cid: ClassId) -> bool {
+    let Some(name) = ctx.interner.lookup("name") else {
+        return false;
+    };
+    super::members::linearization(ctx, cid)
+        .into_iter()
+        .any(|c| {
+            ctx.program
+                .class(c)
+                .instance_members
+                .get(&name)
+                .is_some_and(|&f| {
+                    let f = ctx.program.function(f);
+                    f.variable.is_some()
+                        || !matches!(f.node, dartforge_elements::model::FunctionRef::None)
+                })
+        })
+}
+
 /// How many implicit fields come before the declared layout (2 in an enum).
 pub fn layout_base(ctx: &Context, cid: ClassId) -> usize {
     if is_enum(ctx, cid) { 2 } else { 0 }
@@ -350,6 +371,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             e
         })
+    }
+
+    /// [`Self::enum_member`] for the access `o.name` the program writes, with
+    /// `o` of static type `cid`: `None` when the access is not the implicit
+    /// field. `name` is not a member of the enum, but `dart:core`'s `EnumName`
+    /// extension: a `name` the enum declares or takes from a mixin comes
+    /// first, and so does the extension of the program that resolution chose.
+    pub fn enum_access(
+        &mut self,
+        cid: ClassId,
+        name: &str,
+        resolved: Option<&Resolved>,
+        value: Operand,
+    ) -> Option<Operand> {
+        if name == "name" && is_enum(self.ctx, cid) {
+            if let Some(Resolved::ExtensionMember { member, .. }) = resolved
+                && !self
+                    .ctx
+                    .program
+                    .library(self.ctx.program.function(*member).library)
+                    .is_sdk
+            {
+                return None;
+            }
+            if declares_name(self.ctx, cid) {
+                return None;
+            }
+        }
+        self.enum_member(cid, name, value)
     }
 
     /// `E.values`: the list of the values, in declaration order.
