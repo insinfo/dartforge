@@ -1115,8 +1115,10 @@ fn invoke_value(
             // function type, the `call` through `TypePropertyResolver`; a
             // potentially nullable receiver is `UNCHECKED_INVOCATION_OF_NULLABLE_VALUE`
             // at the function (the parent is `FunctionExpressionInvocation`), and
-            // recovery goes on through the bound.
+            // recovery goes on through the bound. A bound that is an extension
+            // type is nullable there only through a written `?`.
             if let Some(call) = inf.sym.call
+                && !inf.bounded_by_extension_type(t)
                 && inf.requires_null_check(cx.lib, t, call, false)
                 && let ExprKind::Call { target, .. } = &inf.program.unit(cx.unit).ast.expr(e).kind
             {

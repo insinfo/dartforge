@@ -638,6 +638,7 @@ fn emit_ir_internal(
     let source_libraries: Vec<dartforge_elements::model::LibraryId> = Vec::new();
 
     let mut table = TypeTable::new();
+    table.for_compile = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, outline_diags) =
         dartforge_types::resolve_outline(&program, &interner, &mut table, &core);

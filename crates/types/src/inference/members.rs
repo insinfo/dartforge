@@ -694,6 +694,11 @@ impl<'a> BodyInferrer<'a> {
                 return false;
             }
         }
+        // The CFE takes the bound of the type parameter in the same way: only a
+        // written `?` makes the extension type nullable.
+        if self.table.for_compile && self.bounded_by_extension_type(recv) {
+            return false;
+        }
         if self.the_is_unknown(recv) || self.is_non_nullable(recv) {
             return false;
         }
@@ -702,6 +707,28 @@ impl<'a> BodyInferrer<'a> {
             return false;
         }
         self.extension_member(lib, recv, name, setter).is_none()
+    }
+
+    /// `t` is a type parameter without a written `?` whose (resolved) bound is an
+    /// extension type without one: potentially nullable for the type system
+    /// (the extension type is not a subtype of `Object`), but usable without a
+    /// null check in an implicit call, and everywhere for the CFE.
+    pub(crate) fn bounded_by_extension_type(&self, t: TypeId) -> bool {
+        let mut b = t;
+        for _ in 0..16 {
+            match self.table.get(b) {
+                Type::TypeParameter {
+                    param,
+                    nullable: false,
+                } => b = self.table.param(*param).bound,
+                Type::Intersection { bound, .. } => b = *bound,
+                Type::ExtensionType {
+                    nullable: false, ..
+                } => return b != t,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Arguments of extension `e` for the receiver, if it applies.
@@ -1247,12 +1274,20 @@ impl<'a> BodyInferrer<'a> {
         setter: bool,
     ) -> Option<InterfaceMember> {
         // Static extension fields have no accessors in the model (instance ones
-        // do, among the instance members).
-        if let Some(&v) =
-            self.program.extension(e).fields.iter().find(|&&v| {
-                self.program.variable(v).name == name && self.program.variable(v).static_
-            })
-        {
+        // do, among the instance members). A field that cannot be assigned
+        // leaves the write to a declared setter of the same name.
+        let field = self.program.extension(e).fields.iter().copied().find(|&v| {
+            let v = self.program.variable(v);
+            v.name == name && v.static_
+        });
+        let declared_setter = setter
+            .then(|| self.setter_key(name))
+            .flatten()
+            .filter(|k| self.program.extension(e).static_members.contains_key(k));
+        if let Some(v) = field.filter(|&v| {
+            let v = self.program.variable(v);
+            declared_setter.is_none() || !(v.final_ || v.const_)
+        }) {
             let t = self.variable_type(v);
             return Some(InterfaceMember {
                 resolved: Resolved::Element(dartforge_elements::model::Element::Variable(v)),

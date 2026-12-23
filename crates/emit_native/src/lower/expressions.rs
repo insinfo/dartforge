@@ -1159,6 +1159,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && self
                         .ctx
                         .compiled_library(self.ctx.program.classes[c.0 as usize].library)
+                    // The primary constructor of an extension type has no
+                    // function of its own: it is torn off further down.
+                    && super::extension_types::primary_name(self.ctx, c)
+                        .is_none_or(|p| self.ctx.symbol_name(p) != if prop_name == "new" { "" } else { prop_name })
                 {
                     let key = if prop_name == "new" {
                         self.ctx.interner.lookup("")
