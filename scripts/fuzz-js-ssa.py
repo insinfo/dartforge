@@ -130,6 +130,36 @@ class D extends A implements K {
   D() : super(3, 0.5, 'd');
 }
 void viaK(Object? o, String v) { if (o is K) o._k = v; }
+// The same name as a field that nobody overrides (`Q.k`), as one that a class
+// overrides with an accessor (`N.k`, not below `N2`), and as an accessor of a
+// class that is none of them.
+class N {
+  N(this.k, this.v);
+  final int k;
+  int v;
+  int add(int x, int y) => x + y;
+  int fail() => throw 'fail';
+}
+class N2 extends N { N2(super.k, super.v); }
+class N3 extends N {
+  N3() : super(1, 2);
+  @override
+  int get k { put('N3.k'); return 5; }
+}
+class Q {
+  Q(this.k);
+  final int k;
+  int add(int x, int y) => x - y;
+}
+class X {
+  int get k { put('X.k'); return 6; }
+  int get v { put('X.v'); return 7; }
+}
+Object odd(int i) => switch (i % 6) { 0 => N(3, 4), 1 => N2(5, 6), 2 => N3(), 3 => Q(8), 4 => X(), _ => 'odd' };
+N oddN(int i) => switch (i % 3) { 0 => N(3, 4), 1 => N2(5, 6), _ => N3() };
+int never() => throw 'never';
+// The variable is not promoted by a test of this.
+Object? kept(Object? x) => x;
 """
 
 # With accessors in the place of the fields of `A`: a read of a field through `A`
@@ -403,6 +433,7 @@ class Gen:
             (3, lambda: f"cap({self.string(dep - 1)} + {self.string(dep - 1)})"),
             (3, lambda: "cap('" + r.choice(["", "k", "$$"]).replace("$$", "\\$") + "${" + self.int(dep - 1)[0] + " + 0}${" + self.string(dep - 1) + "}')"),
             (1, lambda: "'${" + self.bool(dep - 1) + "}'"),
+            (1, lambda: self.starts(dep)),
             (1, lambda: "'${" + self.stringn(dep - 1) + "}'"),
             (2, lambda: f"{self.recv(dep - 1)}.s"),
             (2, lambda: f"({self.place('String', dep - 1)} = {self.string(dep - 1)})"),
@@ -412,6 +443,13 @@ class Gen:
             (0.7, lambda: f"({self.string(dep - 1)}).substring({r.choice(['0', '1', '2'])})"),
             (0.5, lambda: f"{self.recv(dep - 1)}.name"),
             (2, lambda: f"({self.bool(dep - 1)} ? {self.string(dep - 1)} : {self.string(dep - 1)})"))
+
+    def starts(self, dep):
+        """A text whose first part has the type `bool` and code that starts
+        with a quote."""
+        s = self.string(dep - 1)
+        first = self.r.choice([f"'ab'.startsWith({s})", f"'ab'.contains({s})", f"'ab'.endsWith({s})", f"'a' == {s}", "'ab'.isEmpty"])
+        return "'${" + first + "}${" + self.bool(dep - 1) + "}" + self.r.choice(["", "", "-", "${" + self.small(0) + "}"]) + "'"
 
     def bool(self, dep):
         r = self.r
@@ -433,7 +471,7 @@ class Gen:
             (1.5, lambda: self.equal(dep)),
             (2, lambda: self.slot(dep)),
             (1, lambda: f"identical({self.an(dep - 1)}, {self.an(dep - 1)})"),
-            (1, lambda: f"({self.r.choice([self.var('Object?'), self.var('A?'), self.var('A'), 'lg<Object?>(' + self.obj(dep - 1) + ')'])} is{r.choice(['', '!'])} {r.choice(self.IS)})"),
+            (1, lambda: self.is_a(self.r.choice([self.var('Object?'), self.var('A?'), self.var('A'), 'lg<Object?>(' + self.obj(dep - 1) + ')']))),
             (0.3, lambda: f"(lg<Object?>({self.obj(dep - 1)}) is Object)"),
             (1, lambda: f"({self.double(dep - 1)}).{r.choice(['isNaN', 'isNegative', 'isInfinite', 'isFinite'])}"),
             (0.7, lambda: f"({self.int(dep - 1)[0]}).{r.choice(['isEven', 'isOdd'])}"),
@@ -485,6 +523,47 @@ class Gen:
         r = self.r.choice([f"{self.var('A')}.self()", "lg(p)", f"lg({self.var('A')})"])
         return Block(["{", [line(f"final bool {n} = {self.bool(1)} ? {b()} : {b()};"),
                             line(f"put('${{{r}.{self.r.choice(['m', 'pure'])}({n} ? {self.small(0)} : {self.small(0)})}}');")], "}"])
+
+    def s_tested(self):
+        """A field that never changes, read in a loop from a value that only a
+        test, a promotion or a cast inside or outside the loop says has it:
+        other values have an accessor of that name, whose effect is seen."""
+        r = self.r
+        z, s, i = self.fresh("z"), self.fresh("s"), self.fresh("i")
+        t, given = r.choice([("N2", "Object"), ("N2", "N"), ("Q", "Object"), ("Q", "Object"), ("Q", "dynamic"), ("N", "Object")])
+        value = f"{'oddN' if given == 'N' else 'odd'}({self.r.choice([str(r.randrange(6)), str(r.randrange(6)), self.small(1)])})"
+        read = f"{s} += {z}.k;"
+        k = r.randrange(9)
+        if k == 8:
+            value, given = f"{self.bool(1)} ? {t if t != 'N' else 'N2'}({'3, 4' if t != 'Q' else '3'}) : null", t + "?"
+        test = f"{z} != null" if k == 8 else f"{z} is {t}"
+        j = self.fresh("i")
+        b = [[line(f"if ({test}) {read}")],
+             [line(f"if ({z} is! {t}) {{ {r.choice(['break', 'continue'])}; }} else {{ {read} }}")],
+             [line(f"if ({self.bool(1)} && {z} is {t} && {z}.k > {r.randrange(6)}) {read}")],
+             [line(f"{s} += {z} is {t} ? {z}.k : 1;")],
+             [line(f"if ({self.bool(1)}) {s} += ({z} as {t}).k;")],
+             [Block([f"if ({test}) {{", [Block([f"for (int {j} = 0; {j} < 2; {j}++) {{", [line(read)], "}"])], "}"])],
+             [Block([f"if ({test}) {{", [line(r.choice([f"put('t${{{z}.k}}');", "G++;"])), line(read)], "} else {", [line(f"{s}--;")], "}"])],
+             [line(read)],
+             [line(f"if ({test}) {read}")]][k]
+        loop = Block([f"for (int {i} = 0; {i} < {r.choice([0, 1, 2, 3])}; {i}++) {{", b, "}"])
+        if k == 7:
+            loop = Block([f"if ({test}) {{", [loop], "}"])
+        return Block(["{", [line(f"final {given} {z} = {value};"), line(f"int {s} = 0;"), loop, line(f"put('${s}');")], "}"])
+
+    def s_unreached(self):
+        """An argument that always throws before others that read or write the
+        fields that the `finally` around it reads."""
+        r = self.r
+        m, lab, out = self.fresh("m"), self.fresh("L"), r.random() < 0.5
+        cls = r.choice(["N2", "Q"])
+        after = r.choice([f"{m}.k", f"{m}.k", f"{m}.k + {self.small(0)}"] + ([f"{m}.v = {m}.k", f"{m}.v"] if cls == "N2" else []))
+        first = r.choice(["never()", f"{m}.fail()" if cls == "N2" else "never()", f"({self.bool(1)} ? never() : 1)", f"{m}.add(1, never())"])
+        reads = [f"put('${{{m}.k}}');"] + ([f"put('${{{m}.v}}');"] if cls == "N2" else [])
+        t = Block(["try {", [line(f"put('${{{m}.add({first}, {after})}}');")], "} finally {", [line(x) for x in reads] + ([line(f"break {lab};")] if out else []), "}"])
+        return Block(["{", [line(f"final {m} = {cls}({self.small(0)}{', 2' if cls == 'N2' else ''});")] +
+                      ([Block([f"{lab}: {{", [t], "}"]), line(reads[0])] if out else [t]), "}"])
 
     def equal(self, dep):
         t = self.r.choice(["int?", "String?", "A?", "Object?", "Object?"])
@@ -559,6 +638,15 @@ class Gen:
 
     IS = ["num", "String", "bool", "A", "B", "String?", "E", "E", "H", "M", "Enum", "List", "Record", "Function", "Comparable", "Object", "Map"]
 
+    def is_a(self, x):
+        """`x is T`. A variable of type `A?` that is not an `A` has the type
+        `Null`, and the front end reads the members of that wrong (JS24 of
+        `docs/PENDENCIAS.md`): until then such a variable is not promoted."""
+        t = self.r.choice(self.IS)
+        if t in ("A", "Object", "num", "Comparable", "String") and any(x in self.names(n) for n in ("A?", "int?", "String?")):
+            x = f"kept({x})"
+        return f"({x} is{self.r.choice(['', '!'])} {t})"
+
     def other(self):
         """An object of the kinds nothing else here has."""
         return self.pick((3, lambda: f"kind({self.r.randrange(9)})"), (2, lambda: f"en({self.r.randrange(3)})"), (2, lambda: self.r.choice(["E.x", "E.y"])))
@@ -587,7 +675,7 @@ class Gen:
         nest = self.depth < 5
         loop = nest and self.loops < 3
         ws = [
-            (1.5, self.s_slot), (0.5, self.s_related), (0.7, self.s_checked), (0.7, self.s_ordered), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
+            (1.5, self.s_slot), (0.5, self.s_related), (0.7, self.s_checked), (0.7, self.s_ordered), (0.8, self.s_tested), (0.5, self.s_unreached), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
             (6 if nest else 0, self.s_if), (4.5 if loop else 0, self.s_loop), (2 if nest else 0, self.s_try),
             ((1.2 if self.wide else 0.06) if nest else 0, self.s_switch), (0.7 if nest else 0, self.s_block),
             (0.6 if self.depth > 1 else 0, lambda: line(f"return {self.int(self.dep())[0]};")),
@@ -826,7 +914,7 @@ class Memory(Gen):
         k = self.r.randrange(3)
         a, b = (self.intn(0), self.intn(0)) if k == 0 else (self.obj(0), self.obj(0))
         if self.r.random() < 0.3:
-            return f"({self.obj(0)} is{self.r.choice(['', '!'])} {self.r.choice(self.IS)})"
+            return self.is_a(self.obj(0))
         return f"({a} == {b})" if k == 0 else f"same({a}, {b})" if k == 1 else f"identical({self.an(0)}, {self.obj(0)})"
 
     def intn(self, dep):
@@ -840,7 +928,7 @@ class Memory(Gen):
                          (2, lambda: "undef()"), (1, lambda: "null"), (1, lambda: self.intn(0)), (1, self.other))
 
     def string(self, dep):
-        return self.pick((3, lambda: self.var("String")), (3, lambda: f"{self.recv(0)}.s"), (1, lambda: "'k'"))
+        return self.pick((3, lambda: self.var("String")), (3, lambda: f"{self.recv(0)}.s"), (1, lambda: "'k'"), (0.5 if dep > 0 else 0, lambda: self.starts(dep)))
 
     def double(self, dep):
         return self.pick((3, lambda: self.var("double")), (3, lambda: f"{self.recv(0)}.g"), (1, lambda: "0.5"))
@@ -855,7 +943,7 @@ class Memory(Gen):
         r = self.r
         nest = self.depth < 5
         return self.pick(
-            (6, self.s_store), (1, self.s_slot), (0.7, self.s_related), (0.4, self.s_checked), (4, self.s_load), (2.5, self.s_swap), (1.5, self.s_locals), (1, self.s_undefined),
+            (6, self.s_store), (1, self.s_slot), (0.7, self.s_related), (0.4, self.s_checked), (0.8, self.s_tested), (0.5, self.s_unreached), (4, self.s_load), (2.5, self.s_swap), (1.5, self.s_locals), (1, self.s_undefined),
             (0.8, lambda: line(f"{self.recv(0)}.{r.choice(['bump()', 'm(' + self.small(0) + ')'])};")),
             (0.5, lambda: line(f"put(show({self.obj(0)}));")),
             (0.4 if self.depth > 1 else 0, lambda: line(f"return {self.int(1)[0]};")),
@@ -1140,9 +1228,10 @@ def main():
     p.add_argument("--functions", type=int, default=60)
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--reduce", type=int)
+    p.add_argument("--no-verify", action="store_true", help="only the outputs decide, not the verifier of the graph")
     p.add_argument("--keep", action="store_true", help="keep the files of the programs that pass")
     a = p.parse_args()
-    runner = Runner(os.path.abspath(a.bin), a.out)
+    runner = Runner(os.path.abspath(a.bin), a.out, not a.no_verify)
     if a.reduce is not None:
         fs = program(a.reduce, a.functions)
         name = f"r{a.reduce}"

@@ -22,7 +22,7 @@ direto escreve tudo, como antes. O que falta para ligar está em
 | Kernel → grafo, com funções pequenas escritas no lugar | `js_ir/src/build.rs` | `ssa/builder.dart` |
 | Simplificação, valores repetidos, leituras de memória repetidas | `js_ir/src/assemble.rs` | `ssa/optimize.dart` (`SsaInstructionSimplifier`, `SsaGlobalValueNumberer`, `SsaLoadElimination`) |
 | Código morto | `js_ir/src/opt.rs` | `SsaDeadCodeEliminator` |
-| Conferência do grafo | `js_ir/src/verify_graph.rs` | `ssa/validate.dart` |
+| Conferência do grafo | `js_ir/src/verify_graph.rs` | `ssa/validate.dart`; aqui também confere que todo campo é lido de quem o tem |
 | Grafo → JavaScript | `emit_js/src/ssa/generate.rs` | `ssa/codegen.dart`, `ssa/codegen_helpers.dart` |
 
 A forma de um campo (propriedade simples, acessor, `late`) vem só de
@@ -55,7 +55,20 @@ com rótulo e `try` são nós que possuem regiões (`graph.rs`).
   concordam.
 - **`try`.** Uma variável escrita num `try` mora numa célula, e não num valor: o
   `finally` a vê onde quer que o corpo tenha parado.
-- **Exceções.** Um nó que pode lançar não é removido nem movido.
+- **Exceções.** Um nó que pode lançar não é removido nem movido. Só a leitura
+  de um campo que nunca muda sai de um laço, e só quando não pode lançar no
+  lugar para onde vai.
+- **O que um teste garante.** A leitura de um campo depende de o objeto ter esse
+  campo, e não só de não ser `null`: outra classe pode ter um acessor com o mesmo
+  nome. Quando essa garantia vem de um teste, de uma promoção ou de um cast sem
+  checagem, e não do próprio valor, a leitura passa por um nó `Known` (o
+  `HTypeKnown` do dart2js). O `Known` só sai de um laço até onde a garantia já
+  valia antes dele, e a leitura não sai sem o `Known`. Ele não gera código.
+- **Código não alcançado.** O que vem depois de uma saída (os argumentos depois
+  de um que sempre lança) não entra em região nenhuma. Nada o vê, e ele não
+  altera o que se sabe da memória.
+- **Texto e `+`.** Uma concatenação começa com `""` quando a primeira parte é um
+  `bool`. Isso é decidido pelo tipo da parte, nunca pelo começo do código dela.
 - **Escrita no lugar de uso.** Um valor usado uma vez só é escrito no uso quando
   nada entre os dois pode afetá-lo (`is_movable`, `absorb`).
   Escrito o texto, a ordem do que se pode observar é comparada com a do grafo em
@@ -126,14 +139,15 @@ dele.
   Quando os dois JavaScripts concordam e a VM não, o `dart2js -O2` do mesmo SDK desempata,
   chamada por chamada. Igual a nós (`vm-differs`): só é relatado. Igual à VM
   (`both-wrong`), ou diferente dos dois (`three-differ`): reprova.
-- `scripts/mutate-js-ssa.py` põe 16 defeitos no SSA, um por vez. O gerador só
-  serve de prova enquanto acusa todos.
+- `scripts/mutate-js-ssa.py` põe 19 defeitos no SSA, um por vez. O gerador só
+  serve de prova enquanto acusa todos. Com `--no-verify`, só a saída dos programas
+  conta, sem o verificador do grafo.
 - `scripts/prove-js-ssa.sh` faz a prova inteira com o SSA ligado: corpus em `-O2`,
   `-O3` e `-O4`, programas aleatórios, defeitos e, com `NGX_NEXT=dir`, os fluxos
   do ngx_next no navegador.
 - `cargo test -p dartforge-emit-js-production --test ssa -- --ignored` é a versão
   curta: os casos do SSA no corpus e 40 programas aleatórios.
-- `corpus/js/383` a `388` e `400`: casos do SSA.
+- `corpus/js/383` a `388`, `400` e `405` a `407`: casos do SSA.
 
 ### Defeito conhecido da VM
 

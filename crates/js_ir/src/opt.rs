@@ -129,6 +129,25 @@ pub fn remove_dead(g: &mut Graph, world: &dyn World) {
     }
 }
 
+/// Takes out the [`Op::Known`]s, whose value is their input
+/// (`SsaTypeKnownRemover`, `ssa/codegen_helpers.dart`): nothing is moved to
+/// another region after this.
+pub fn remove_known(g: &mut Graph) {
+    for n in 0..g.nodes.len() {
+        for k in 0..g.nodes[n].inputs.len() {
+            let mut i = g.nodes[n].inputs[k];
+            while let Op::Known(_) = g.op(i) {
+                i = g.node(i).inputs[0];
+            }
+            g.nodes[n].inputs[k] = i;
+        }
+    }
+    let nodes = &g.nodes;
+    for r in &mut g.regions {
+        r.retain(|n| !matches!(nodes[n.index()].op, Op::Known(_)));
+    }
+}
+
 /// Whether the two branches of `n` only leave, both to the same place with the
 /// same values.
 fn same_exit(g: &Graph, n: NodeId, a: &[NodeId], b: &[NodeId]) -> bool {

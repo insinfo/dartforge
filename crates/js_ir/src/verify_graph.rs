@@ -17,6 +17,10 @@
 //! * Values: every input is computed on the way to its use, in this region
 //!   before it or in one around, before the structure ("Definition does not
 //!   dominate use").
+//! * Types: a field is only read from what is known to have it, by the value of
+//!   the input alone. What a test says of it is a `Known` made inside the test,
+//!   which the rule above keeps there: `dart2js` does not ask it, and a read
+//!   taken out of its test runs the accessor of another class.
 //! * Phis: right after their structure, one for each value of every break that
 //!   leaves it (inputs × predecessors), and what each break gives is in the set
 //!   of the phi. The same for the parameters of a loop, its entry and its
@@ -212,7 +216,13 @@ impl Verifier<'_> {
                 }
                 usize::from(!matches!(node.op, Op::CellGet(_)))
             }
-            Op::FieldGet(_) => 1,
+            Op::FieldGet(f) => {
+                let x = node.inputs[0];
+                if !self.world.has_field(f, g.value(x)) {
+                    return Err(format!("{x:?} may be an object without {f:?}"));
+                }
+                1
+            }
             Op::FieldSet(_) => 2,
             Op::StaticGet(_) => 0,
             Op::StaticSet(_) => 1,
@@ -226,7 +236,7 @@ impl Verifier<'_> {
                 condition(0)?;
                 1
             }
-            Op::IsNull | Op::Is(_) | Op::Known | Op::NullCheck => 1,
+            Op::IsNull | Op::Is(_) | Op::Known(_) | Op::NullCheck => 1,
             Op::Block(_) | Op::Try { .. } | Op::Caught(_) => 0,
             Op::Loop(body) => {
                 let count = node.inputs.len();

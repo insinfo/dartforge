@@ -875,7 +875,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         || (self.ctx.str_num_patch()
                             && (self.ctx.is_num_like(recv_ty) || self.ctx.is_bool(recv_ty))))
                 {
-                    let code = self.interpolation_part(recv.clone(), recv_ty, true);
+                    let (code, _) = self.interpolation_part(recv.clone(), recv_ty, true);
                     return (Js::new(code, P_ASSIGN), self.ctx.t_string());
                 }
                 return (
@@ -1282,7 +1282,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 js::prop_access(&js_name),
                 args.join(", ")
             ));
-            return Some((self.js_null_check(call, &MemberKind::Method(fid), &ret), ret));
+            return Some((
+                self.js_null_check(call, &MemberKind::Method(fid), &ret),
+                ret,
+            ));
         }
         let ext_name = self.extension_js_name(ext);
         let lib_var = self.lib_var(e.library);
@@ -1883,7 +1886,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         _ => None,
                     };
                     let (v, vty) = self.emit_expr(arguments.args[0].value, param.as_ref());
-                    let line = self.interpolation_part(v, &vty, true);
+                    let (line, _) = self.interpolation_part(v, &vty, true);
                     return (Js::prim(format!("{js}({line})")), Ty::Void);
                 }
                 if let Some(r) = self.identical_to_literal(fid, arguments) {

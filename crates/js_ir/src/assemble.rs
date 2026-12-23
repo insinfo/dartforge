@@ -38,6 +38,10 @@ pub trait World {
     }
     /// Nobody writes the field after its object can be seen.
     fn is_final(&self, v: VariableId) -> bool;
+    /// Every object in `v` keeps the field `f` as a property of its own, with
+    /// no accessor in its place: what [`Op::FieldGet`] takes for granted. `null`
+    /// is asked apart ([`can_throw`]).
+    fn has_field(&self, f: VariableId, v: Value) -> bool;
     /// What the call may write and read.
     fn effects(&self, callee: Callee) -> SideEffects;
 }
@@ -68,6 +72,13 @@ pub struct Mark {
 
 type Key = (Op, SourceId, Vec<NodeId>);
 
+#[derive(Debug, Clone, Copy)]
+struct Fact {
+    of: NodeId,
+    value: Value,
+    region: RegionId,
+}
+
 pub struct Assembler<'w> {
     pub graph: Graph,
     pub world: &'w dyn World,
@@ -81,7 +92,8 @@ pub struct Assembler<'w> {
     /// How many times each place was written: a node that reads one is available
     /// while its count is the same.
     writes: [u32; 3],
-    facts: Vec<(NodeId, Value)>,
+    /// What is known of a value, and the region from whose end on it is not.
+    facts: Vec<Fact>,
 }
 
 impl<'w> Assembler<'w> {
@@ -119,9 +131,22 @@ impl<'w> Assembler<'w> {
     pub fn value(&self, n: NodeId) -> Value {
         let n = self.graph.unchecked(n);
         let mut v = self.graph.value(n);
-        for &(m, w) in &self.facts {
-            if m == n {
-                v = self.world.classes().intersection(v, w);
+        for f in &self.facts {
+            if f.of == n {
+                v = self.world.classes().intersection(v, f.value);
+            }
+        }
+        v
+    }
+
+    /// What `n` may be before the structure still open at the end of `region`:
+    /// only what was known by then.
+    fn value_at(&self, region: RegionId, n: NodeId) -> Value {
+        let n = self.graph.unchecked(n);
+        let mut v = self.graph.value(n);
+        for f in &self.facts {
+            if f.of == n && self.graph.is_within(region, f.region) {
+                v = self.world.classes().intersection(v, f.value);
             }
         }
         v
@@ -129,7 +154,21 @@ impl<'w> Assembler<'w> {
 
     /// From here on, in this region, `n` is in `v`.
     pub fn assume(&mut self, n: NodeId, v: Value) {
-        self.facts.push((self.graph.unchecked(n), v));
+        self.facts.push(Fact {
+            of: self.graph.unchecked(n),
+            value: v,
+            region: self.region.unwrap_or(NOWHERE),
+        });
+    }
+
+    /// The statements of `inner` became those of `outer`, and what was learned
+    /// in them since `m` with them.
+    pub fn move_facts(&mut self, m: Mark, inner: RegionId, outer: RegionId) {
+        for f in &mut self.facts[m.facts..] {
+            if f.region == inner {
+                f.region = outer;
+            }
+        }
     }
 
     /// The condition `n` came out `holds`.
@@ -290,14 +329,7 @@ impl<'w> Assembler<'w> {
 
     /// The node that computes `op`: a new one, or one that already did.
     pub fn add(&mut self, op: Op, inputs: &[NodeId], ty: TypeId) -> NodeId {
-        // An operation sees the value; what uses it as an object of its static
-        // type goes through the check.
-        let mut inputs: Vec<NodeId> = inputs.to_vec();
-        for i in &mut inputs {
-            if self.graph.op(*i) == Op::Known {
-                *i = self.graph.unchecked(*i);
-            }
-        }
+        let inputs: Vec<NodeId> = inputs.to_vec();
         let n = match self.simplify(op, &inputs, ty) {
             Some(n) => n,
             None => self.add_raw(op, inputs, ty),
@@ -312,6 +344,27 @@ impl<'w> Assembler<'w> {
             return self.bool(b, ty);
         }
         n
+    }
+
+    /// The field `f` of `r`, whose static type here is `receiver`.
+    ///
+    /// `dart2js` gives the uses after a test the `HTypeKnown` of the test
+    /// instead of the value (`SsaTypeConversionInserter`), pinned to its
+    /// branch. Here the value stays the same node and what is known of it is
+    /// beside the graph, so the read asks for its own.
+    pub fn field_get(&mut self, f: VariableId, r: NodeId, receiver: TypeId, ty: TypeId) -> NodeId {
+        // Nothing is read again.
+        if let Some(v) = self.find(Place::Field(f, self.graph.unchecked(r))) {
+            return v;
+        }
+        let needed = self.world.declared(receiver).value;
+        let known = self.world.classes().is_in(self.graph.value(r), needed);
+        let r = if known {
+            r
+        } else {
+            self.add(Op::Known(receiver), &[r], receiver)
+        };
+        self.add(Op::FieldGet(f), &[r], ty)
     }
 
     /// The condition, when it is known here.
@@ -385,10 +438,10 @@ impl<'w> Assembler<'w> {
         {
             return n;
         }
-        let value = self.value_of(op, &key.2, ty);
         let n = NodeId(self.graph.nodes.len() as u32);
-        let here = self.region.unwrap_or(ENTRY);
+        let here = self.region.unwrap_or(NOWHERE);
         let region = self.outside_loops(op, &key.2, effects, here);
+        let value = self.value_of(op, &key.2, ty, region);
         self.graph.nodes.push(Node {
             op,
             inputs: key.2.clone(),
@@ -398,16 +451,19 @@ impl<'w> Assembler<'w> {
             source: self.source,
             name: None,
         });
-        if self.region.is_some() {
-            let nodes = &mut self.graph.regions[region.index()];
-            // The loop is the last one until it is closed.
-            let at = nodes.len() - usize::from(region != here);
-            nodes.insert(at, n);
+        if self.region.is_none() {
+            // It never runs: what is after it does not see it, and it reads and
+            // writes nothing that what is after it (a `finally`) would ask for.
+            return n;
         }
+        let nodes = &mut self.graph.regions[region.index()];
+        // The loop is the last one until it is closed.
+        let at = nodes.len() - usize::from(region != here);
+        nodes.insert(at, n);
         for r in op.regions() {
             self.graph.owners[r.index()] = Some(n);
         }
-        if numbered && self.region.is_some() {
+        if numbered {
             let old = self.available.insert(key.clone(), (n, version));
             self.log.push((key, old));
         }
@@ -435,8 +491,12 @@ impl<'w> Assembler<'w> {
 
     /// The region where the node may be computed once for all the iterations
     /// (`SsaGlobalValueNumberer.moveLoopInvariantCode`): it reads nothing that
-    /// changes, cannot throw whatever the conditions around it say, and its
-    /// inputs are made outside.
+    /// changes, cannot throw, and its inputs are made outside.
+    ///
+    /// It then runs also when the conditions around it do not hold. A read takes
+    /// what it needs of its receiver from the value of that input alone, so the
+    /// input carries the condition: a [`Op::Known`] goes out only up to where
+    /// what is known by then is enough for it.
     fn outside_loops(
         &self,
         op: Op,
@@ -444,12 +504,15 @@ impl<'w> Assembler<'w> {
         effects: SideEffects,
         mut region: RegionId,
     ) -> RegionId {
-        if !matches!(op, Op::FieldGet(_) | Op::StaticGet(_))
+        let needed = match op {
+            Op::Known(t) => Some(self.world.declared(t).value),
+            Op::FieldGet(_) | Op::StaticGet(_) => None,
+            _ => return region,
+        };
+        if region == NOWHERE
             || effects.has_side_effects()
             || effects.depends_on_something()
-            || can_throw(&self.graph, op, inputs, &|n| {
-                self.graph.value(self.graph.unchecked(n))
-            })
+            || can_throw(&self.graph, op, inputs, &|n| self.graph.value(n))
         {
             return region;
         }
@@ -457,7 +520,8 @@ impl<'w> Assembler<'w> {
         while let Some(owner) = self.graph.owners[r.index()] {
             r = self.graph.node(owner).region;
             if let Op::Loop(_) = self.graph.op(owner) {
-                if !inputs.iter().all(|&i| self.graph.sees(r, i)) {
+                let holds = |v: Value| self.world.classes().is_in(self.value_at(r, inputs[0]), v);
+                if !inputs.iter().all(|&i| self.graph.sees(r, i)) || !needed.is_none_or(holds) {
                     break;
                 }
                 region = r;
@@ -466,8 +530,8 @@ impl<'w> Assembler<'w> {
         region
     }
 
-    /// What the result may be, from the operation alone.
-    fn value_of(&self, op: Op, inputs: &[NodeId], ty: TypeId) -> Value {
+    /// What the result may be, from the operation alone, computed in `region`.
+    fn value_of(&self, op: Op, inputs: &[NodeId], ty: TypeId, region: RegionId) -> Value {
         let declared = || self.world.declared(ty).value;
         match op {
             Op::Null => Value::NULL,
@@ -476,10 +540,22 @@ impl<'w> Assembler<'w> {
             Op::Identical | Op::Same | Op::IsNull | Op::Not | Op::Is(_) => Value::BOOL,
             Op::Concat(_) => Value::STRING,
             Op::NullCheck => self.value(inputs[0]).without(kind::NULL),
-            Op::As(..) | Op::Known => self
+            Op::As(..) => self
                 .world
                 .classes()
                 .intersection(self.value(inputs[0]), declared()),
+            Op::Known(_) => {
+                let v = self
+                    .world
+                    .classes()
+                    .intersection(self.value_at(region, inputs[0]), declared());
+                // The intersection of two sets may be larger than each.
+                if self.world.classes().is_in(v, declared()) {
+                    v
+                } else {
+                    declared()
+                }
+            }
             Op::Constant(_) => {
                 // The kind of a number or string literal.
                 let n = match op {

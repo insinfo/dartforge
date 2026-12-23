@@ -329,7 +329,7 @@ impl Builder<'_, '_> {
 
     /// Opens a structure: `op` gets its regions from the caller.
     fn open(&mut self, op: Op, inputs: Vec<NodeId>) -> usize {
-        let region = self.a.region.unwrap_or(ENTRY);
+        let region = self.a.region.unwrap_or(NOWHERE);
         let of = self.a.add_raw(op, inputs, self.cx.core.void_);
         self.frame.joins.push(Join {
             of,
@@ -1113,7 +1113,7 @@ impl Builder<'_, '_> {
     ) -> Built<NodeId> {
         let f = match target {
             Member::Field(f) if self.cx.host.is_plain(f, receiver) => {
-                return Ok(self.a.add(Op::FieldGet(f), &[r], ty));
+                return Ok(self.a.field_get(f, r, receiver, ty));
             }
             Member::Field(f) => (self.cx.program.variable(f).getter)
                 .ok_or(Refusal("ssa: field without a getter"))?,
@@ -1336,6 +1336,7 @@ impl Builder<'_, '_> {
             let outer = &mut graph.regions[join.region.index()];
             outer.pop();
             outer.extend(nodes);
+            self.a.move_facts(mark, region, join.region);
             self.a.region = Some(join.region);
             self.a.memory = exit.memory.clone();
             return Ok(value);

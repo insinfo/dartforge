@@ -7,7 +7,10 @@ must fail at least one program, and none (0) must not. A defect whose text is no
 longer in the source stops here: write it again for the new text, or it no longer
 measures anything.
 
-  mutate-js-ssa.py --out DIR [--count N] [--seed N] [--jobs N] [--only 0,3,12]
+  mutate-js-ssa.py --out DIR [--count N] [--seed N] [--jobs N] [--only 0,3,12] [--no-verify]
+
+With --no-verify the verifier of the graph is off: only what the programs print
+tells a defect.
 """
 
 import argparse
@@ -35,6 +38,9 @@ DEFECTS = {
     14: "the superclass of an enum",
     15: "a check of the receiver written after the arguments",
     16: "a structure that is an expression written again",
+    17: "a read does not depend on the test of its receiver",
+    18: "a value that is not computed stays in the memory",
+    19: "a text that starts with a quote taken for a string",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -48,7 +54,7 @@ def mutate(crates):
         with open(os.path.join(crates, f), "w") as file:
             file.write(s.replace(a, b))
 
-    g='emit_js/src/ssa/generate.rs'; o='js_ir/src/opt.rs'; b='js_ir/src/build.rs'; a='js_ir/src/assemble.rs'; f='emit_js/src/ssa/fields.rs'
+    g='emit_js/src/ssa/generate.rs'; o='js_ir/src/opt.rs'; b='js_ir/src/build.rs'; a='js_ir/src/assemble.rs'; f='emit_js/src/ssa/fields.rs'; e='emit_js/src/expr.rs'
     sub('js_ir/src/lib.rs','pub mod assemble;','''pub fn mutant(n: u32) -> bool {
     static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *M.get_or_init(|| std::env::var("MUTANT").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) == n
@@ -72,6 +78,17 @@ pub mod assemble;''')
     sub(f,'            None => Value::NULL,','            None => if dartforge_js_ir::mutant(13) { Value::EMPTY } else { Value::NULL },')
     sub('js_ir/src/value.rs','        let class = p.class(c);\n        class.supertype_class.or(match','        let class = p.class(c);\n        if crate::mutant(14) { return class.supertype_class; }\n        class.supertype_class.or(match')
     sub(g,'if self.is_silent(n) || self.expressions.contains(&n) {','if self.is_silent(n) || !dartforge_js_ir::mutant(16) && self.expressions.contains(&n) {')
+    sub(a,'        let r = if known {','        let r = if known || crate::mutant(17) {')
+    sub(a,'''            // writes nothing that what is after it (a `finally`) would ask for.
+''','''            // writes nothing that what is after it (a `finally`) would ask for.
+            if crate::mutant(18) && let Some(place) = place {
+                self.graph.nodes[n.index()].region = ENTRY;
+                let v = if is_set { *key.2.last().expect("a value") } else { n };
+                self.store(place, v);
+            }
+''')
+    sub(g,'if !starts_as_string {','if if dartforge_js_ir::mutant(19) { !parts[0].starts_with(\'"\') } else { !starts_as_string } {')
+    sub(e,'if starts_as_string == Some(false) {','if if dartforge_js_ir::mutant(19) { !parts[0].starts_with(\'"\') } else { starts_as_string == Some(false) } {')
     sub(g,'op if op.is_check() && self.receivers','op if !dartforge_js_ir::mutant(15) && op.is_check() && self.receivers')
 
 
@@ -81,6 +98,7 @@ def main():
     p.add_argument("--count", type=int, default=30)
     p.add_argument("--seed", type=int, default=20000)
     p.add_argument("--jobs", type=int, default=4)
+    p.add_argument("--no-verify", action="store_true")
     p.add_argument("--only", default=",".join(map(str, DEFECTS)))
     a = p.parse_args()
     out = os.path.abspath(a.out)
@@ -104,7 +122,7 @@ def main():
     for n in map(int, a.only.split(",")):
         run = subprocess.run(
             [sys.executable, os.path.join(ROOT, "scripts/fuzz-js-ssa.py"), "--bin", os.path.join(target, "release"),
-             "--out", os.path.join(out, "programs"), "--seed", str(a.seed), "--count", str(a.count), "--jobs", str(a.jobs)],
+             "--out", os.path.join(out, "programs"), "--seed", str(a.seed), "--count", str(a.count), "--jobs", str(a.jobs)] + ["--no-verify"] * a.no_verify,
             env={**os.environ, "MUTANT": str(n)}, capture_output=True, text=True)
         seen = [l for l in run.stdout.splitlines() if l.startswith("seed") and not re.search("vm-|invalid", l)]
         ran = f"{a.count} programs" in run.stdout

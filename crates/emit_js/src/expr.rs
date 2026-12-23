@@ -1703,33 +1703,36 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// and a non-nullable `bool` with the JavaScript `+`, which gives the
     /// same `true`/`false` as `JSBool.toString`
     /// (`DARTFORGE_JSPROD_STR_PRIMITIVES=0` keeps `dart.strSafe`).
-    pub(crate) fn interpolation_part(&mut self, v: Js, vty: &Ty, alone: bool) -> String {
+    ///
+    /// Also whether the text is a string for JavaScript: a `bool` is not until
+    /// it is added to one. The first character of the text does not tell it:
+    /// `"abc".startsWith(x)` is a `bool`.
+    pub(crate) fn interpolation_part(&mut self, v: Js, vty: &Ty, alone: bool) -> (String, bool) {
         if self.ctx.is_string(vty) {
-            return if alone {
-                v.into_at(P_ASSIGN)
-            } else {
-                v.into_at(P_ADD)
-            };
+            let level = if alone { P_ASSIGN } else { P_ADD };
+            return (v.into_at(level), true);
         }
         if self.ctx.production() && self.ctx.str_num_patch() {
             if self.ctx.is_num_like(vty) {
-                return format!("dart.strNum({})", v.into_at(P_ASSIGN));
+                return (format!("dart.strNum({})", v.into_at(P_ASSIGN)), true);
             }
             if self.ctx.is_bool(vty) {
                 // `+` is left-associative and the caller starts every
                 // concatenation with a string.
                 return if alone {
-                    format!("\"\" + {}", v.into_at(P_ADD + 1))
+                    (format!("\"\" + {}", v.into_at(P_ADD + 1)), true)
                 } else {
-                    v.into_at(P_ADD + 1)
+                    (v.into_at(P_ADD + 1), false)
                 };
             }
         }
-        if self.ctx.is_num_like(vty) && !vty.is_class(self.ctx.num_) || self.ctx.is_bool(vty) {
-            format!("dart.strSafe({})", v.code)
-        } else {
-            format!("dart.str({})", v.code)
-        }
+        let text =
+            if self.ctx.is_num_like(vty) && !vty.is_class(self.ctx.num_) || self.ctx.is_bool(vty) {
+                format!("dart.strSafe({})", v.code)
+            } else {
+                format!("dart.str({})", v.code)
+            };
+        (text, true)
     }
 
     fn emit_string_lit(&mut self, lit: &ast::StringLit) -> (Js, Ty) {
@@ -1748,17 +1751,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .count()
             == 1;
         let mut interpolated = false;
+        // Whether the first part is a string for JavaScript.
+        let mut starts_as_string = None;
         for part in lit.parts.iter() {
             match part {
                 ast::StringPart::Text(t) => pending.extend(t.code_units()),
                 ast::StringPart::Interpolation(e) => {
                     interpolated = true;
                     if !pending.is_empty() {
+                        starts_as_string.get_or_insert(true);
                         parts.push(js::string_literal_units(pending.drain(..)));
                     }
                     let (v, vty) = self.emit_expr(*e, None);
                     // A lone interpolation (`"$b"`) is the whole string.
-                    parts.push(self.interpolation_part(v, &vty, alone));
+                    let (part, is_string) = self.interpolation_part(v, &vty, alone);
+                    starts_as_string.get_or_insert(is_string);
+                    parts.push(part);
                 }
             }
         }
@@ -1772,7 +1780,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return (Js::new(parts.remove(0), precedence), self.ctx.t_string());
         }
         // Make sure the concatenation starts with a string.
-        if !parts[0].starts_with('"') {
+        if starts_as_string == Some(false) {
             parts.insert(0, "\"\"".into());
         }
         (Js::new(parts.join(" + "), P_ADD), self.ctx.t_string())

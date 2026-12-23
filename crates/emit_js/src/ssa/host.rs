@@ -13,7 +13,7 @@ use dartforge_js_ir::declared::{Declared, DeclaredTypes};
 use dartforge_js_ir::effects::SideEffects;
 use dartforge_js_ir::graph::Callee;
 use dartforge_js_ir::inline::Inline;
-use dartforge_js_ir::value::{Classes, RuntimeClasses, Value};
+use dartforge_js_ir::value::{Classes, RuntimeClasses, Value, kind};
 use dartforge_types::table::TypeId;
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
@@ -115,6 +115,28 @@ impl World for ContextHost<'_, '_> {
     fn is_final(&self, v: VariableId) -> bool {
         let v = self.ctx.program.variable(v);
         (v.final_ || v.const_) && !v.late && !v.external
+    }
+    fn has_field(&self, f: VariableId, v: Value) -> bool {
+        let program = self.ctx.program;
+        let field = program.variable(f);
+        let Some(owner) = field.class else {
+            return false;
+        };
+        let classes = &self.program.classes;
+        // No mixin declares the name (`accessor_inline::single_target`): an
+        // object gets it from the first class of its chain that does.
+        let other = |k: ClassId| {
+            let member = program.class(k).instance_members.get(&field.name);
+            k != owner && member.is_some_and(|&m| !program.function(m).abstract_)
+        };
+        v.kinds & !kind::SPECIAL == 0
+            && classes.classes_of(&v).all(|k| {
+                classes.is_subtype(k, owner)
+                    && !std::iter::successors(Some(k), |&k| {
+                        (k != owner).then(|| self.ctx.superclass_of(k)).flatten()
+                    })
+                    .any(other)
+            })
     }
     fn effects(&self, _: Callee) -> SideEffects {
         SideEffects::ALL

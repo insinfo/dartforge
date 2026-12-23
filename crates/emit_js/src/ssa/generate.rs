@@ -132,10 +132,7 @@ impl Generator<'_, '_, '_> {
             if !op.is_exit()
                 && !op.is_structure()
                 && !op.is_free()
-                && !matches!(
-                    op,
-                    Op::Phi { .. } | Op::LoopParam { .. } | Op::Known | Op::CellNew(_)
-                )
+                && !matches!(op, Op::Phi { .. } | Op::LoopParam { .. } | Op::CellNew(_))
                 && !self.is_movable(n)
                 && written.next() != Some(n)
             {
@@ -150,7 +147,7 @@ impl Generator<'_, '_, '_> {
     /// No code of its own.
     fn is_silent(&self, n: NodeId) -> bool {
         let op = self.g.op(n);
-        op.is_free() || self.inline[n.index()] || matches!(op, Op::Known | Op::LoopParam { .. })
+        op.is_free() || self.inline[n.index()] || matches!(op, Op::LoopParam { .. })
     }
 
     /// Nobody can tell where it runs.
@@ -554,9 +551,7 @@ impl Generator<'_, '_, '_> {
 
     /// Whether the text of the value `v` has the variable of `p`.
     fn reads(&self, v: NodeId, p: NodeId) -> bool {
-        v == p
-            || (self.inline[v.index()] || self.g.op(v) == Op::Known)
-                && self.g.node(v).inputs.iter().any(|&i| self.reads(i, p))
+        v == p || self.inline[v.index()] && self.g.node(v).inputs.iter().any(|&i| self.reads(i, p))
     }
 
     fn declare_phis(&mut self, n: NodeId, out: &mut String) {
@@ -599,9 +594,6 @@ impl Generator<'_, '_, '_> {
 
     /// The text that gives the value of `n` where it is used.
     fn value(&mut self, n: NodeId) -> Written<Js> {
-        if let Op::Known = self.g.op(n) {
-            return self.value(self.g.node(n).inputs[0]);
-        }
         if !self.g.op(n).is_free() && !self.inline[n.index()] {
             return Ok(Js::prim(self.name(n)));
         }
@@ -818,20 +810,24 @@ impl Generator<'_, '_, '_> {
             Op::Not => negation(&texts[0]),
             Op::Is(t) => self.e.is_test(&texts[0], &ctx.ty_of(t)),
             Op::NullCheck => Js::prim(format!("dart.nullCheck({})", texts[0].code)),
-            Op::Known => texts.swap_remove(0),
             Op::Concat(c) => {
                 let types = &self.g.calls[c.index()].input_types;
                 let alone = texts.len() == 1;
                 let mut parts: Vec<String> = Vec::with_capacity(texts.len() + 1);
+                let mut starts_as_string = true;
                 for (i, text) in texts.into_iter().enumerate() {
                     let ty = self.ty(input(i), Some(TypeOf(types[i])));
-                    parts.push(self.e.interpolation_part(text, &ty, alone));
+                    let (part, is_string) = self.e.interpolation_part(text, &ty, alone);
+                    if i == 0 {
+                        starts_as_string = is_string;
+                    }
+                    parts.push(part);
                 }
                 if alone {
                     return Ok(Js::new(parts.remove(0), P_ASSIGN));
                 }
                 // The first operand makes it a concatenation.
-                if !parts[0].starts_with('"') {
+                if !starts_as_string {
                     parts.insert(0, "\"\"".into());
                 }
                 Js::new(parts.join(" + "), P_ADD)
@@ -864,7 +860,8 @@ impl Generator<'_, '_, '_> {
             | Op::Continue(_)
             | Op::Return
             | Op::Throw
-            | Op::Unreachable => return refuse("ssa: operation"),
+            | Op::Unreachable
+            | Op::Known(_) => return refuse("ssa: operation"),
         })
     }
 

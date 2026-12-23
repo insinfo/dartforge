@@ -183,8 +183,11 @@ pub enum Op {
     /// A cast that is checked: its value is the input, whose static type is in
     /// the call.
     As(TypeId, CallId),
-    /// A static type that nobody checks: its value is the input.
-    Known,
+    /// The input is one of the type here, by a test around it, a promotion or a
+    /// cast that nobody checks (`HTypeKnown`): its value is the input. What only
+    /// a value of the type has is read through it, and so stays inside what lets
+    /// it have it. [`crate::opt::remove_known`] takes them out before the text.
+    Known(TypeId),
     /// `e!`: its value is the input.
     NullCheck,
     /// A string from its parts, with their static types.
@@ -259,9 +262,13 @@ impl Op {
     }
     /// The value is that of the first input.
     pub fn is_check(self) -> bool {
-        matches!(self, Op::As(..) | Op::Known | Op::NullCheck)
+        matches!(self, Op::As(..) | Op::Known(_) | Op::NullCheck)
     }
 }
+
+/// The region of a node that is not in the graph: made after an exit, where
+/// nothing runs. No region sees it.
+pub const NOWHERE: RegionId = RegionId(u32::MAX);
 
 /// Where a graph was ([`Graph::checkpoint`]).
 #[derive(Debug, Clone, Copy)]
@@ -294,17 +301,18 @@ impl Graph {
         RegionId(self.regions.len() as u32 - 1)
     }
     /// Whether `r` is inside the region of `n`, or it: `n` is seen there.
-    pub fn sees(&self, mut r: RegionId, n: NodeId) -> bool {
-        let of = self.node(n).region;
-        loop {
-            if r == of {
-                return true;
-            }
-            match self.owners[r.index()] {
+    pub fn sees(&self, r: RegionId, n: NodeId) -> bool {
+        self.is_within(r, self.node(n).region)
+    }
+    /// Whether `r` is `outer` or inside it.
+    pub fn is_within(&self, mut r: RegionId, outer: RegionId) -> bool {
+        while r != outer {
+            match self.owners.get(r.index()).copied().flatten() {
                 Some(o) => r = self.node(o).region,
                 None => return false,
             }
         }
+        true
     }
     /// What [`Self::rollback`] goes back to, when only `at` grew of what exists.
     pub fn checkpoint(&self, at: RegionId) -> Checkpoint {

@@ -187,6 +187,7 @@ fn optimized(e: &mut FnEmitter<'_, '_>, f: FunctionElementId) -> Result<String, 
     check(ctx, f, &graph, &host, "built");
     dartforge_js_ir::opt::remove_dead(&mut graph, &host);
     check(ctx, f, &graph, &host, "without dead code");
+    dartforge_js_ir::opt::remove_known(&mut graph);
     generate::generate(e, &host, &graph)
 }
 
