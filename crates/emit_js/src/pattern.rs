@@ -153,7 +153,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         j
                     }
                 };
-                let assign = format!("({jsn} = {value_js}, true)");
+                // A `dynamic` value is cast to the declared type of the
+                // variable it is assigned to (`AssignedVariablePattern.
+                // needsCast` of the CFE). This `as` is not marked as implicit
+                // (`isTypeError`), so `dart2js` keeps it at `-O3` and `-O4`,
+                // unlike the conversion of the whole value
+                // (`FnEmitter::coerce_to_pattern`), which is implicit.
+                let target = if self.pattern_assign && vty.is_dynamic() {
+                    self.common_pattern_type(p)
+                } else {
+                    None
+                };
+                let value = match target {
+                    Some(t)
+                        if self.checks.explicit_casts && !crate::own_sdk::is_top(self.ctx, &t) =>
+                    {
+                        self.as_cast(&v, &t).code
+                    }
+                    _ => value_js.to_string(),
+                };
+                let assign = format!("({jsn} = {value}, true)");
                 match test {
                     Some(t) => format!("{} && {assign}", Js::new(t, P_PRIMARY).at(P_AND)),
                     None => assign,
@@ -366,12 +385,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             .filter_map(|f| self.pattern_field_name(f))
                             .collect();
                         names.sort();
+                        // The fields of a `dynamic` value are `dynamic`.
+                        let field = if vty.is_dynamic() {
+                            Ty::Dynamic
+                        } else {
+                            self.ctx.t_object_q()
+                        };
                         (
-                            vec![self.ctx.t_object_q(); npos],
-                            names
-                                .into_iter()
-                                .map(|n| (n, self.ctx.t_object_q()))
-                                .collect(),
+                            vec![field.clone(); npos],
+                            names.into_iter().map(|n| (n, field.clone())).collect(),
                         )
                     }
                 };

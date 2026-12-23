@@ -27,8 +27,8 @@ pub(crate) fn schema(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId) -> Typ
 }
 
 /// The schema of `p`; in an assignment pattern (`assignment`), an untyped
-/// variable is an existing local and contributes its declared type
-/// (`analyzeAssignedVariablePatternSchema`).
+/// variable is an existing local and contributes its promoted type, or the
+/// declared one (`analyzeAssignedVariablePatternSchema`).
 fn schema_in(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId, assignment: bool) -> TypeId {
     let a = &inf.program.unit(cx.unit).ast;
     let u = inf.core.unknown;
@@ -39,7 +39,7 @@ fn schema_in(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId, assignment: bo
             var_: false,
             final_: false,
         } if assignment => match cx.lookup(name.sym) {
-            Some(MemberName::Local(id)) => cx.local(id).ty,
+            Some(MemberName::Local(id)) => cx.flow.current_type(id, cx.local(id).ty),
             _ => u,
         },
         PatternKind::Wildcard { ty } | PatternKind::Variable { ty, .. } => match ty {
@@ -243,6 +243,7 @@ fn type_check(
                             .insert(p, offset);
                     }
                     let decl = cx.local(id).ty;
+                    record_pattern_type(inf, cx, p, decl, false);
                     let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
                     let reason = super::flow::NonPromotionReason::Write {
                         name: name.sym,
@@ -966,6 +967,7 @@ pub(crate) fn declaration(
     } else {
         (infer(inf, cx, the_value, s), None)
     };
+    record_coercion(inf, cx, p, s, t);
     if matching::enabled(inf) {
         matching::irrefutable(inf, cx, p, t, final_, false, Some(the_value));
     } else {
@@ -1030,6 +1032,7 @@ pub(crate) fn pattern_assignment(
     } else {
         (infer(inf, cx, the_value, s), None)
     };
+    record_coercion(inf, cx, p, s, t);
     if matching::enabled(inf) {
         matching::irrefutable(inf, cx, p, t, false, true, None);
     } else {
@@ -1043,7 +1046,18 @@ pub(crate) fn pattern_assignment(
     t
 }
 
-/// Schema of an assignment pattern: variables contribute their declared type.
+/// Records the conversion of a `dynamic` initializer to the schema `s` of the
+/// pattern `p` (see [`crate::resolved::UnitBodyTypes::pattern_coercions`]).
+fn record_coercion(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId, s: TypeId, t: TypeId) {
+    if inf.is_dynamic(t) && !inf.the_is_unknown(s) {
+        let s = inf.greatest_closure_of(s);
+        inf.body_types.units[cx.unit.0 as usize]
+            .pattern_coercions
+            .insert(p, s);
+    }
+}
+
+/// Schema of an assignment pattern: variables contribute their type.
 fn assignment_schema(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId) -> TypeId {
     schema_in(inf, cx, p, true)
 }

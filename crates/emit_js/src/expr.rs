@@ -520,6 +520,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.common_ty_in_scope(id)
     }
 
+    /// Converts `value`, the `dynamic` value of the declaration or assignment
+    /// by the pattern `p`, to the type the pattern asks for. The value is still
+    /// `dynamic` for the pattern, as in the CFE. The conversion is implicit
+    /// (`isTypeError`): `-O3` and `-O4` drop it, and leave the tests and the
+    /// casts of the parts.
+    pub fn coerce_to_pattern(&self, p: dartforge_frontend::ast::PatternId, value: Js) -> Js {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize);
+        let Some(&id) = unit.and_then(|u| u.pattern_coercions.get(&p)) else {
+            return value;
+        };
+        match self.common_ty_in_scope(id) {
+            Some(t) if self.checks.downcasts && !crate::own_sdk::is_top(self.ctx, &t) => {
+                self.as_cast(&value, &t)
+            }
+            _ => value,
+        }
+    }
+
+    /// The declared type of the variable that the assignment pattern `p`
+    /// writes, whatever type the variable is promoted to at that point.
+    pub fn common_pattern_type(&self, p: dartforge_frontend::ast::PatternId) -> Option<Ty> {
+        let id = *self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit.0 as usize)?
+            .pattern_types
+            .get(&p)?;
+        self.common_ty_in_scope(id)
+    }
+
     /// Type `e`, of type `ty`, has as a receiver: that of a type variable
     /// promoted to an intersection (`i` in `if (i is Hook) i.run()`, with `i` of
     /// type `D`) is the promoted type, whose members are the ones accessed. The
@@ -910,7 +941,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 | Ty::Null => true,
                 _ => false,
             };
-            if needs_cast && js.code != "null" && self.checks.downcasts {
+            // `null as dynamic`: only a type that may refuse `null` checks it.
+            let may_fail = js.code != "null"
+                || matches!(expected, Ty::Param { .. })
+                || !self.ctx.is_subtype(&Ty::Null, expected);
+            if needs_cast && may_fail && self.checks.downcasts {
                 return (self.as_cast(&js, expected), expected.clone());
             }
             return (js, ty);
@@ -1538,7 +1573,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::Assign { op, target, value } => self.emit_assign(*op, *target, *value, e),
             ExprKind::PatternAssign { pattern, value } => {
-                let (vjs, vty) = self.emit_expr(*value, None);
+                let (mut vjs, vty) = self.emit_expr(*value, None);
+                if vty.is_dynamic() {
+                    vjs = self.coerce_to_pattern(*pattern, vjs);
+                }
                 let t = self.temp();
                 let mut binds = Vec::new();
                 self.pattern_assign = true;
@@ -4217,7 +4255,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     return (js, ty, guards);
                 }
-                let (ijs, _) = self.emit_expr(*index, None);
+                let ijs = self.emit_index_operand(*index, &recv_ty, "[]");
                 // A proven array (`crate::proven_array`): the native element
                 // read, with the same bounds rules.
                 let recv_ty = if self.forced_ext.is_none() {
@@ -5115,6 +5153,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         None
+    }
+
+    /// The `index` of `recv[index]`, converted to the type of the first
+    /// parameter of the operator `name` (`[]` or `[]=`) like any argument. The
+    /// explicit extension of the receiver is not that of the index.
+    fn emit_index_operand(&mut self, index: ExprId, recv_ty: &Ty, name: &str) -> Js {
+        let member = match self.forced_ext {
+            None if recv_ty.is_dynamic() => return self.emit_expr(index, None).0,
+            None => self.ctx.lookup_member(&recv_ty.non_null(), name, false),
+            Some(_) => None,
+        };
+        let expected = match member.map(|m| self.ctx.member_ty(&m)) {
+            Some(Ty::Fn { pos, .. }) => pos.into_iter().next(),
+            Some(_) => None,
+            None => self.extension_parameter_ty(recv_ty, name, false, 0),
+        };
+        let forced = self.forced_ext.take();
+        let (js, _) = self.emit_expr(index, expected.as_ref());
+        self.forced_ext = forced;
+        js
     }
 
     /// `recv[i]`; `node` is the index expression in the source, when there is
@@ -6228,7 +6286,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The parameter type of the setter `f`.
     fn setter_parameter_ty(&self, f: dartforge_elements::model::FunctionElementId) -> Option<Ty> {
-        if self.ctx.program.function(f).kind != FunctionKind::Setter {
+        let function = self.ctx.program.function(f);
+        if function.kind == FunctionKind::ImplicitAccessor {
+            return function.variable.map(|v| self.ctx.var_ty(v));
+        }
+        if function.kind != FunctionKind::Setter {
             return None;
         }
         let p = self.ctx.outline.functions[f.0 as usize]
@@ -6641,9 +6703,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (rjs, rty)
                 };
-                let forced = self.forced_ext.take();
-                let (ijs, _) = self.emit_expr(*index, None);
-                self.forced_ext = forced;
+                let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
                 let discarded = self.discarded_index_target == Some(target);
                 let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
                 (self.wrap_guards(js, guards), vty.clone())
@@ -7324,11 +7384,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
-                let forced = self.forced_ext.take();
-                let (ijs, _) = self.emit_expr(*index, None);
+                let forced = self.forced_ext;
+                let ijs = self.emit_index_operand(*index, &rty, "[]");
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
-                self.forced_ext = forced;
                 let (r, rt) = self.emit_index_get(
                     &Js::prim(recv_js.clone()),
                     &rty,

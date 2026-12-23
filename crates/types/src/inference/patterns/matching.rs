@@ -755,6 +755,7 @@ pub(crate) fn type_check(
                 }
                 if let Some(MemberName::Local(id)) = cx.lookup(name.sym) {
                     let decl = cx.local(id).ty;
+                    record_pattern_type(inf, cx, p, decl, false);
                     if irrefutable_now(cx) && !inf.is_dynamic(t) && !inf.sub(t, decl) {
                         wrong_type_in_irrefutable(inf, t, decl, pattern_span);
                     }

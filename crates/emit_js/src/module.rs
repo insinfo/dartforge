@@ -2337,6 +2337,13 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 js::prop_key(&crate::body::js_member_name(&f.name))
             };
+            // The inherited setter that a final field forwards to does not check
+            // the value, and a supertype makes it covariant.
+            let forward_check = ctx.setter_stubs().under(ctx, c, &f.name).map(|stub| {
+                let e = FnEmitter::new(ctx, m, f.unit, Some(c), false);
+                format!("{}[_as](v); ", e.rti(&stub.ty))
+            });
+            let forward_check = forward_check.as_deref().unwrap_or_default();
             // A covariant field: its setter checks the value against the
             // declared type (`Fields<Object> c = Fields<int>(); c.x = 's'`).
             let covariant_check = if covariant_checked_field(ctx, c, f.vid) {
@@ -2383,7 +2390,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         js::prop_access(&crate::body::js_member_name(&f.name))
                     };
                     if forward_setter {
-                        crate::emit_line!(cw, "set {key}(v) {{ super{sup} = v; }}");
+                        crate::emit_line!(cw, "set {key}(v) {{ {forward_check}super{sup} = v; }}");
                     }
                 } else {
                     crate::emit_line!(cw, "set {key}(v) {{");
@@ -2404,7 +2411,14 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         } else {
                             js::prop_access(&crate::body::js_member_name(&f.name))
                         };
-                        crate::emit_line!(cw, "set {key}(value) {{ super{sup} = value; }}");
+                        if forward_check.is_empty() {
+                            crate::emit_line!(cw, "set {key}(value) {{ super{sup} = value; }}");
+                        } else {
+                            crate::emit_line!(
+                                cw,
+                                "set {key}(v) {{ {forward_check}super{sup} = v; }}"
+                            );
+                        }
                     }
                 } else if let Some(check) = &covariant_check {
                     crate::emit_line!(
@@ -2893,19 +2907,33 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         let _ = &mut se;
     }
 
-    // Setter forwarding stubs: a mixin's setter under a covariant supertype
-    // setter checks the value; the getter keeps forwarding.
-    if !is_mixin {
+    // Setter forwarding stubs: an inherited setter that does not check the
+    // value, under a covariant supertype setter; the getter keeps forwarding.
+    {
         let se = FnEmitter::new(ctx, m, unit, Some(c), false);
-        for (name, ty) in crate::own_sdk::setter_covariance_stubs(ctx, c) {
-            let key = sig_key(&name, &se, c);
-            let access = se.member_access(&ctx.this_ty(c), &name, true);
+        for stub in ctx.setter_stubs().of(c) {
+            let name = ctx.name(stub.name);
+            let declared = !name.starts_with('_') || stub.library == class.library;
+            // The accessors of the final field check the value themselves.
+            if declared && fields.iter().any(|f| f.name == name) {
+                continue;
+            }
+            let (key, write, read) = if name.starts_with('_') {
+                let key = format!("[{}]", m.private_sym(ctx, stub.library, name));
+                (key.clone(), key.clone(), key)
+            } else {
+                let this_ty = ctx.this_ty(c);
+                let access = |setter| se.member_access(&this_ty, name, setter);
+                (sig_key(name, &se, c), access(true), access(false))
+            };
             cw.line(&format!(
-                "set {key}(v) {{ {}[_as](v); super{access} = v; }}",
-                se.rti(&ty)
+                "set {key}(v) {{ {}[_as](v); super{write} = v; }}",
+                se.rti(&stub.ty)
             ));
-            let getter = se.member_access(&ctx.this_ty(c), &name, false);
-            cw.line(&format!("get {key}() {{ return super{getter}; }}"));
+            let own = declared && getter_sigs.iter().any(|(n, _)| n == name);
+            if stub.getter && !own {
+                cw.line(&format!("get {key}() {{ return super{read}; }}"));
+            }
         }
     }
 
@@ -3068,6 +3096,10 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         let mut extra: Vec<String> = Vec::new();
         for (n, _) in &getter_sigs {
             if setter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
+                continue;
+            }
+            // Written above, with its check.
+            if ctx.setter_stubs().under(ctx, c, n).is_some() {
                 continue;
             }
             let has_super_setter = superclass
@@ -4586,43 +4618,56 @@ fn inherited_setter_ty(
     lib: LibraryId,
     name: &str,
 ) -> Option<Ty> {
+    inherited_setter(ctx, c, below_mixin, lib, name).map(|(_, ty)| ty)
+}
+
+/// The value type of the concrete setter `name` that `k` itself declares
+/// (its own or a field's), in `k`'s type parameters.
+pub(crate) fn own_concrete_setter(ctx: &Ctx, k: ClassId, lib: LibraryId, name: &str) -> Option<Ty> {
+    let class = ctx.program.class(k);
+    if name.starts_with('_') && class.library != lib {
+        return None;
+    }
     let setter_key = ctx.sym(&format!("{name}_="));
-    let field_name = ctx.sym(name);
-    let private = name.starts_with('_');
-    // The value type of `k`'s own concrete setter, in `k`'s type parameters.
-    let concrete = |k: ClassId| -> Option<Ty> {
-        let class = ctx.program.class(k);
-        if private && class.library != lib {
+    if let Some(fid) = setter_key.and_then(|s| class.instance_members.get(&s).copied()) {
+        let f = ctx.program.function(fid);
+        if f.abstract_ {
             return None;
         }
-        if let Some(fid) = setter_key.and_then(|s| class.instance_members.get(&s).copied()) {
-            let f = ctx.program.function(fid);
-            if f.abstract_ {
-                return None;
-            }
-            return match f.kind {
-                FunctionKind::ImplicitAccessor => Some(ctx.var_ty(f.variable?)),
-                FunctionKind::Setter => Some(
-                    ctx.outline.functions[fid.0 as usize]
-                        .parameters
-                        .first()
-                        .map(|p| ctx.ty_of(p.ty))
-                        .unwrap_or(Ty::Dynamic),
-                ),
-                _ => None,
-            };
-        }
-        // A `late final` field without an initializer accepts one write.
-        let vid = class.fields.iter().copied().find(|&v| {
-            let var = ctx.program.variable(v);
-            Some(var.name) == field_name
-                && !var.static_
-                && var.late
-                && var.final_
-                && !field_has_initializer(ctx, v)
-        })?;
-        Some(ctx.var_ty(vid))
-    };
+        return match f.kind {
+            FunctionKind::ImplicitAccessor => Some(ctx.var_ty(f.variable?)),
+            FunctionKind::Setter => Some(
+                ctx.outline.functions[fid.0 as usize]
+                    .parameters
+                    .first()
+                    .map(|p| ctx.ty_of(p.ty))
+                    .unwrap_or(Ty::Dynamic),
+            ),
+            _ => None,
+        };
+    }
+    // A `late final` field without an initializer accepts one write.
+    let field_name = ctx.sym(name);
+    let vid = class.fields.iter().copied().find(|&v| {
+        let var = ctx.program.variable(v);
+        Some(var.name) == field_name
+            && !var.static_
+            && var.late
+            && var.final_
+            && !field_has_initializer(ctx, v)
+    })?;
+    Some(ctx.var_ty(vid))
+}
+
+/// [`inherited_setter_ty`], with the class that declares the setter.
+pub(crate) fn inherited_setter(
+    ctx: &Ctx,
+    c: ClassId,
+    below_mixin: Option<usize>,
+    lib: LibraryId,
+    name: &str,
+) -> Option<(ClassId, Ty)> {
+    let concrete = |k: ClassId| own_concrete_setter(ctx, k, lib, name);
     let mut k = c;
     let (declarer, ty) = 'found: loop {
         if k != c
@@ -4645,16 +4690,16 @@ fn inherited_setter_ty(
     // The declarer's type parameters, as `c` instantiates them.
     let params = &ctx.class_params[declarer.0 as usize];
     if params.is_empty() {
-        return Some(ty);
+        return Some((declarer, ty));
     }
     let Some(Ty::Iface { args, .. }) = ctx.as_super(&ctx.this_ty(c), declarer) else {
-        return Some(ty);
+        return Some((declarer, ty));
     };
     let mut map = HashMap::default();
     for (i, p) in params.iter().enumerate() {
         map.insert(p.id, args.get(i).cloned().unwrap_or(Ty::Dynamic));
     }
-    Some(ty.subst(&map))
+    Some((declarer, ty.subst(&map)))
 }
 
 /// Whether the instance field `vid` is declared with an initializer.
@@ -4677,7 +4722,7 @@ fn field_has_initializer(ctx: &Ctx, vid: VariableId) -> bool {
 
 /// Whether the instance field `vid` has a setter: not `final`, or a `late
 /// final` without an initializer, which is written once.
-fn assignable_field(ctx: &Ctx, vid: VariableId) -> bool {
+pub(crate) fn assignable_field(ctx: &Ctx, vid: VariableId) -> bool {
     let v = ctx.program.variable(vid);
     !v.final_ || (v.late && !field_has_initializer(ctx, vid))
 }
@@ -4746,9 +4791,11 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
         || overridden_in_library(ctx, c, name)
         || checked_field_of_implemented_class(ctx, c, name)
         || overrides_at_mixin_application(ctx, c, name)
-        || ctx
-            .sym(name)
-            .is_some_and(|name| crate::own_sdk::private_nsm_field_conflict(ctx, c, name))
+        || ctx.sym(name).is_some_and(|name| {
+            crate::own_sdk::private_nsm_field_conflict(ctx, c, name)
+                || ctx.setter_stubs().overrides(c, name)
+                || ctx.setter_stubs().under(ctx, c, ctx.name(name)).is_some()
+        })
 }
 
 /// Whether the public field `name` of the enum `c` has a member of the same

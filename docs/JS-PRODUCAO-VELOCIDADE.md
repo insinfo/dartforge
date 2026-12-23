@@ -4660,5 +4660,60 @@ saem idênticos em `-O2` e `-O4`.
 **Níveis.** `production_levels.tsv` ganhou 23 programas que só dependem de
 uma checagem retirada em `-O3` ou `-O4`, cada um comparado com o dart2js
 3.6.2 nos três níveis. Em 18 a saída em `-O4` é igual à do dart2js; nos
-outros 5 a coluna de explicação diz o que difere. O 331 fica fora: ele
-também depende do defeito JS22 (`docs/PENDENCIAS.md`).
+outros 5 a coluna de explicação diz o que difere. O 331 entrou depois, só
+em `-O4`, pelas checagens de limite que esse nível retira; o defeito JS22
+(`docs/PENDENCIAS.md`), que ele também mostra, está em `diverge-ddc`.
+
+### 16.31 Conversões de `dynamic` e checagens de covariância que faltavam
+
+Seis lugares aceitavam um valor do tipo errado em `-O1`, `-O2` e em
+desenvolvimento, onde a VM e o dart2js `-O2` dão `TypeError`. Um valor errado
+num campo, num parâmetro ou numa variável é o que a inferência global
+(`crates/js_infer`) não pode ver, porque confia no tipo declarado.
+
+**1. Padrão sobre um valor `dynamic`** (`(a, _) = d`,
+`final (String a, _) = d`). O CFE faz duas coisas, e o emissor agora também:
+- converte o valor inteiro ao tipo que o padrão pede (`needsCoercion` em
+  `analyzePatternAssignment` e `analyzePatternVariableDeclaration`), por
+  exemplo `d as (String, Object?)`. Uma variável promovida pede o tipo
+  promovido. A inferência comum grava esse tipo em `pattern_coercions`
+  (`crates/types/src/resolved.rs`). A conversão é implícita: `-O3` e `-O4` a
+  retiram;
+- numa atribuição, converte cada parte `dynamic` ao tipo declarado da
+  variável (`AssignedVariablePattern.needsCast`). Este `as` não é marcado como
+  implícito, e fica em todos os níveis. Numa declaração, a parte é testada
+  (`StateError`).
+
+O `for`-in com padrão não converte o elemento, só testa. As partes de um valor
+`dynamic` são `dynamic`, e não `Object?`.
+
+**2. `null as dynamic`.** `coerce_with` (`expr.rs`) pulava a checagem quando o
+código do valor era `null`. Agora só pula se o tipo de destino aceita `null`.
+
+**3. O índice de `a[i]`** em leitura, escrita e atribuição composta é um
+argumento do operador, e é convertido como qualquer outro. Antes, um operador
+do usuário recebia o valor errado, e uma `List` dava `RangeError`.
+
+**4. A escrita de um campo estático** (`C.x = d`): `setter_parameter_ty` não
+conhecia o *setter* implícito de um campo.
+
+**5. Covariância trazida por uma subclasse** (JS20). `class S extends F
+implements G<num>`, com `num g` em `F`: `S` ganha `set g(v)`, que checa o valor
+contra o tipo da implementação e chama `super.g = v`
+(`compute_setter_stubs`, `own_sdk.rs`). O campo de `F` deixa de ser propriedade
+simples quando há um *stub* abaixo, e a escrita não é mais embutida ali.
+
+**6. *Setter* próprio sob uma interface covariante.** `overrides_covariant`
+procurava o *setter* do supertipo pelo nome do *getter*, e nunca o achava:
+`class D implements G<num> { set g(num v) {…} }` aceitava qualquer valor.
+
+**Níveis.** Tudo, menos o `as` por variável de 1, sai em `-O3` e `-O4`, como as
+outras checagens. Os cinco programas estão em `production_levels.tsv`.
+
+**Aplicações.** Em `-O2`, a única checagem nova no JS do diagnóstico e do
+router do ngx_next é o índice `tables[state]` de `_createTables` (`dart:core`,
+`uri.dart:4248`, com `state` sem tipo), que roda na primeira análise de uma
+`Uri`. No showcase, no forms, no extras e no synth1000 não há nenhuma. Em
+`-O4` o JS dos seis sai igual.
+
+**Casos.** `corpus/js/420` a `424`.

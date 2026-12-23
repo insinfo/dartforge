@@ -20,10 +20,11 @@ use crate::js::{self, Js, P_ADD, P_PRIMARY, P_REL};
 use crate::module::{FragmentKey, ModState};
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    ClassId, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId, VariableId,
-    VariableRef,
+    ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId,
+    VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind, StringPart};
+use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::collections::BTreeSet;
 
@@ -234,6 +235,9 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
     {
         return false;
     }
+    if ctx.setter_stubs().overrides(c, name) {
+        return false;
+    }
     let text = ctx.interner.resolve(name);
     let setter = ctx.interner.lookup(&format!("{text}_="));
     let has = |k: ClassId| {
@@ -284,6 +288,12 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
 /// or of a type that mentions a type parameter of the class covariantly. Its
 /// implicit setter checks the value, as the DDC's (`T.as(value)`).
 pub fn covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
+    declares_covariant_field(ctx, c, vid)
+        || overrides_covariant_setter(ctx, c, ctx.program.variable(vid).name)
+}
+
+/// The declaration of the field `vid` of `c` alone makes it covariant.
+fn declares_covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
     let v = ctx.program.variable(vid);
     if let VariableRef::Field { unit, member, .. } = v.node
         && let ast::MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind
@@ -292,7 +302,7 @@ pub fn covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
         return true;
     }
     let ids: HashSet<u32> = ctx.covariant_param_ids(c);
-    occurs_covariantly(&ctx.var_ty(vid), &ids, true) || overrides_covariant_setter(ctx, c, v.name)
+    occurs_covariantly(&ctx.var_ty(vid), &ids, true)
 }
 
 /// The setter `name=` of some supertype of `c` has a covariant parameter:
@@ -1283,9 +1293,11 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
     {
         return Vec::new();
     }
-    let Some(sc) = class.supertype_class else {
+    // An enum extends a class of the SDK, whose members are checked.
+    let sc = class.supertype_class;
+    if sc.is_none() && class.mixin_classes.is_empty() {
         return Vec::new();
-    };
+    }
     // `c` and its supertypes.
     let mut closure: Vec<ClassId> = Vec::new();
     let mut stack = vec![c];
@@ -1346,10 +1358,14 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         });
         // The superclass as `c` instantiates it (`class H<T> extends G<T>`:
         // `G<H.T>`), so the implementation's types are in `c`'s parameters.
-        let sc_ty = ctx
-            .as_super(&ctx.this_ty(c), sc)
-            .unwrap_or_else(|| ctx.this_ty(sc));
-        let Some(imp) = from_mixin.or_else(|| ctx.lookup_member(&sc_ty, &name, false)) else {
+        let from_superclass = || {
+            let sc = sc?;
+            let sc_ty = ctx
+                .as_super(&ctx.this_ty(c), sc)
+                .unwrap_or_else(|| ctx.this_ty(sc));
+            ctx.lookup_member(&sc_ty, &name, false)
+        };
+        let Some(imp) = from_mixin.or_else(from_superclass) else {
             continue;
         };
         let crate::ctx::MemberKind::Method(imp_fid) = imp.kind else {
@@ -1451,96 +1467,164 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
     out
 }
 
-/// The setters a program class `c` takes from an applied mixin that do not
-/// check their value although a supertype's same-named setter is covariant
-/// (`class Class = Super<int> with Mixin`, `Super<T>.field` of type `T?`,
-/// `Mixin.field` of type `int?`): the CFE's forwarding stub checks the value
-/// against the mixin's type. Returns `(name, value type in c)`.
-pub fn setter_covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<(String, Ty)> {
-    let class = ctx.program.class(c);
-    if ctx.libs[class.library.0 as usize].is_sdk
-        || !crate::checks::Checks::level_default(ctx).parameters
-        || class.mixin_classes.is_empty()
-    {
-        return Vec::new();
+/// A setter that a program class inherits from a superclass or an applied
+/// mixin that does not check its value, although a supertype of the class
+/// makes it covariant (`class S extends F implements G<num>`, with `num g` in
+/// `F` and `T g` in `G<T>`): the class gets a setter that checks the value
+/// against the type of the implementation and calls `super`, as the
+/// forwarding stub of the CFE does (`ForwardingNode.finalize`,
+/// front_end/lib/src/kernel/forwarding_node.dart: the covariance of the
+/// superclass's member is not that of the combined signature).
+pub(crate) struct SetterStub {
+    pub name: SymbolId,
+    /// The library of the declaration, for a private name.
+    pub library: LibraryId,
+    /// The type of the value, in the parameters of the class.
+    pub ty: Ty,
+    /// The class inherits the getter of the pair, which the setter alone
+    /// would hide.
+    pub getter: bool,
+}
+
+/// The [`SetterStub`]s of the program ([`Ctx::setter_stubs`]).
+#[derive(Default)]
+pub(crate) struct SetterStubs {
+    by_class: HashMap<ClassId, Vec<SetterStub>>,
+    /// The implementations under a stub: their class and their name.
+    overridden: HashSet<(ClassId, SymbolId)>,
+    /// The classes with a stub, by the name of the member.
+    classes: HashMap<SymbolId, Vec<ClassId>>,
+}
+
+impl SetterStubs {
+    pub fn of(&self, c: ClassId) -> &[SetterStub] {
+        self.by_class.get(&c).map_or(&[], Vec::as_slice)
     }
-    // The value type of a setter `g` declared in `k`, and whether `k`
-    // checks it (covariant by `k`'s type parameters or written `covariant`).
-    let setter_value =
-        |k: ClassId, g: dartforge_elements::model::FunctionElementId| -> (Ty, bool) {
-            let ids: HashSet<u32> = ctx.covariant_param_ids(k);
-            let f = ctx.program.function(g);
-            let (ty, written) = match f.variable {
-                Some(v) => (ctx.var_ty(v), false),
-                None => {
-                    let ty = ctx.outline.functions[g.0 as usize]
-                        .parameters
-                        .first()
-                        .map_or(Ty::Dynamic, |p| ctx.ty_of(p.ty));
-                    (ty, ast_params(ctx, g).first().is_some_and(|p| p.covariant))
+    /// The stub of `c` over the member that a declaration `name` of `c`
+    /// overrides: a private name of another library is another member.
+    pub fn under(&self, ctx: &Ctx, c: ClassId, name: &str) -> Option<&SetterStub> {
+        self.of(c).iter().find(|stub| {
+            ctx.name(stub.name) == name
+                && (!name.starts_with('_') || stub.library == ctx.lib_of_class(c))
+        })
+    }
+    /// A stub overrides the member `name` of `c`: a field is then an accessor
+    /// pair over its own storage.
+    pub fn overrides(&self, c: ClassId, name: SymbolId) -> bool {
+        self.overridden.contains(&(c, name))
+    }
+    pub fn classes_with(&self, name: SymbolId) -> &[ClassId] {
+        self.classes.get(&name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The members with a setter that the declarations of `k` alone make
+/// covariant.
+fn declared_covariant_setters(ctx: &Ctx, k: ClassId) -> Vec<SymbolId> {
+    let class = ctx.program.class(k);
+    let mut out = Vec::new();
+    for (&key, &g) in &class.instance_members {
+        let f = ctx.program.function(g);
+        if f.kind != FunctionKind::Setter || f.static_ {
+            continue;
+        }
+        if param_covariant_in(ctx, k, g, 0)
+            && let Some(name) = ctx.name(key).strip_suffix("_=")
+        {
+            out.extend(ctx.sym(name));
+        }
+    }
+    for &v in &class.fields {
+        if !ctx.program.variable(v).static_
+            && crate::module::assignable_field(ctx, v)
+            && declares_covariant_field(ctx, k, v)
+        {
+            out.push(ctx.program.variable(v).name);
+        }
+    }
+    out
+}
+
+pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
+    let mut out = SetterStubs::default();
+    if !crate::checks::Checks::level_default(ctx).parameters {
+        return out;
+    }
+    let classes = || (0..ctx.program.classes.len() as u32).map(ClassId);
+    let covariant: HashMap<ClassId, Vec<SymbolId>> = classes()
+        .map(|k| (k, declared_covariant_setters(ctx, k)))
+        .filter(|(_, names)| !names.is_empty())
+        .collect();
+    let is_sdk = |k: ClassId| ctx.libs[ctx.lib_of_class(k).0 as usize].is_sdk;
+    // The member `name`, of the library `lib` when private, is covariant in
+    // `k`: its concrete setter there checks the value.
+    let covers = |k: ClassId, name: SymbolId, lib: LibraryId, private: bool| {
+        std::iter::once(&k).chain(ctx.class_supers(k)).any(|x| {
+            covariant.get(x).is_some_and(|names| names.contains(&name))
+                && (!private || ctx.lib_of_class(*x) == lib)
+        })
+    };
+    for c in classes() {
+        let class = ctx.program.class(c);
+        if matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
+            || is_sdk(c)
+            || ctx.is_js_class(c)
+        {
+            continue;
+        }
+        let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
+        for k in std::iter::once(&c).chain(ctx.class_supers(c)) {
+            for &name in covariant.get(k).into_iter().flatten() {
+                let private = ctx.name(name).starts_with('_');
+                let lib = ctx.lib_of_class(if private { *k } else { c });
+                if !names.contains(&(name, lib)) {
+                    names.push((name, lib));
                 }
-            };
-            let covariant = written || occurs_covariantly(&ty, &ids, true);
-            (ty, covariant)
-        };
-    let mut out: Vec<(String, Ty)> = Vec::new();
-    for &mx in class.mixin_classes.iter().rev() {
-        for (&sym, &g) in &ctx.program.class(mx).instance_members {
-            let key = ctx.interner.resolve(sym);
-            let Some(name) = key.strip_suffix("_=") else {
+            }
+        }
+        names.sort_unstable_by_key(|(name, lib)| (ctx.name(*name), lib.0));
+        for (name, library) in names {
+            let text = ctx.name(name);
+            let private = text.starts_with('_');
+            // The storage of a private field of another library cannot depend
+            // on this class in development, where a module is written alone.
+            if private && library != class.library && !ctx.production() {
+                continue;
+            }
+            if crate::module::own_concrete_setter(ctx, c, library, text).is_some() {
+                continue;
+            }
+            let Some((owner, ty)) = crate::module::inherited_setter(ctx, c, None, library, text)
+            else {
                 continue;
             };
-            if ctx.program.function(g).abstract_
-                || class.instance_members.contains_key(&sym)
-                || out.iter().any(|(n, _)| n == name)
+            if is_sdk(owner) || is_top(ctx, &ty) || covers(owner, name, library, private) {
+                continue;
+            }
+            // The superclass has the stub already.
+            if !ctx.mixins_of(c).contains(&owner)
+                && ctx
+                    .superclass_of(c)
+                    .is_some_and(|sc| !is_sdk(sc) && covers(sc, name, library, private))
             {
                 continue;
             }
-            let (_, checked) = setter_value(mx, g);
-            if checked {
-                continue;
-            }
-            // A covariant same-named setter among the other supertypes.
-            let mut seen = HashSet::default();
-            let mut queue: Vec<ClassId> = ctx.class_supers[c.0 as usize]
-                .iter()
-                .filter_map(|s| s.class())
-                .collect();
-            let mut needed = false;
-            while let Some(k) = queue.pop() {
-                if Some(k) == ctx.object || k == mx || !seen.insert(k) {
-                    continue;
-                }
-                if let Some(&h) = ctx.program.class(k).instance_members.get(&sym)
-                    && setter_value(k, h).1
-                {
-                    needed = true;
-                    break;
-                }
-                queue.extend(
-                    ctx.class_supers[k.0 as usize]
-                        .iter()
-                        .filter_map(|s| s.class()),
-                );
-            }
-            if !needed {
-                continue;
-            }
-            let Some(sup) = ctx.as_super(&ctx.this_ty(c), mx) else {
-                continue;
-            };
-            let subst: HashMap<u32, Ty> = ctx.class_params[mx.0 as usize]
-                .iter()
-                .map(|q| q.id)
-                .zip(sup.args().iter().cloned())
-                .collect();
-            let ty = setter_value(mx, g).0.subst(&subst);
-            if !is_top(ctx, &ty) {
-                out.push((name.to_string(), ty));
-            }
+            let getter = ctx
+                .lookup_member(&ctx.this_ty(c), text, false)
+                .is_some_and(|m| match m.kind {
+                    crate::ctx::MemberKind::Getter(f) => !ctx.program.function(f).abstract_,
+                    _ => true,
+                });
+            out.overridden.insert((owner, name));
+            out.classes.entry(name).or_default().push(c);
+            out.by_class.entry(c).or_default().push(SetterStub {
+                name,
+                library,
+                ty,
+                getter,
+            });
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
     out
 }
 
@@ -1649,7 +1733,14 @@ fn overrides_covariant(
     i: usize,
     p: &ast::Parameter,
 ) -> bool {
-    let name = ctx.program.function(fid).name;
+    let function = ctx.program.function(fid);
+    // A setter has the name of its getter, and another key in the class.
+    let is_setter = function.kind == FunctionKind::Setter;
+    let name = match is_setter {
+        true => ctx.sym(&format!("{}_=", ctx.name(function.name))),
+        false => Some(function.name),
+    };
+    let Some(name) = name else { return false };
     let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
@@ -1667,6 +1758,13 @@ fn overrides_covariant(
         let Some(&g) = ctx.program.class(k).instance_members.get(&name) else {
             continue;
         };
+        // The setter of a field.
+        if let Some(v) = ctx.program.function(g).variable
+            && is_setter
+            && declares_covariant_field(ctx, k, v)
+        {
+            return true;
+        }
         let gp = &ctx.outline.functions[g.0 as usize].parameters;
         let j = if p.kind == ast::ParameterKind::Named {
             gp.iter().position(|q| {

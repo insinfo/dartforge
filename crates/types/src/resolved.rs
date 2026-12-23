@@ -107,10 +107,17 @@ pub struct UnitBodyTypes {
     pub tearoff_instantiations: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
     /// The type of each pattern that exhaustiveness reads (the analyzer's
     /// `PatternConverter`, `an611:src/generated/exhaustiveness.dart:520-680`):
-    /// the declared type of a variable, the written type of a wildcard or a
+    /// the declared type of a variable (also of one that an assignment pattern
+    /// writes, `AssignedVariablePattern`), the written type of a wildcard or a
     /// cast, the required type of an object, list (`List<E>`) or map
     /// (`Map<K, V>`) pattern.
     pub pattern_types: std::collections::HashMap<ast::PatternId, TypeId>,
+    /// The type to which an initializer of static type `dynamic` is converted
+    /// before the pattern of a declaration or an assignment matches it, by the
+    /// outermost pattern: the greatest closure of the pattern's schema
+    /// (`needsCoercion` in `analyzePatternVariableDeclaration` and
+    /// `analyzePatternAssignment` of the CFE's `TypeAnalyzer`).
+    pub pattern_coercions: std::collections::HashMap<ast::PatternId, TypeId>,
     /// The type of the extension property read by an object pattern field
     /// (`ExtensionKey`), by the field's subpattern.
     pub extension_fields: std::collections::HashMap<ast::PatternId, TypeId>,
@@ -195,6 +202,7 @@ impl UnitBodyTypes {
             instantiations: std::collections::HashMap::new(),
             tearoff_instantiations: std::collections::HashMap::new(),
             pattern_types: std::collections::HashMap::new(),
+            pattern_coercions: std::collections::HashMap::new(),
             extension_fields: std::collections::HashMap::new(),
             extension_arguments: std::collections::HashMap::new(),
             invalid_patterns: std::collections::HashSet::new(),
@@ -227,6 +235,7 @@ impl UnitBodyTypes {
             && self.instantiations.is_empty()
             && self.tearoff_instantiations.is_empty()
             && self.pattern_types.is_empty()
+            && self.pattern_coercions.is_empty()
             && self.extension_fields.is_empty()
             && self.extension_arguments.is_empty()
             && self.invalid_patterns.is_empty()

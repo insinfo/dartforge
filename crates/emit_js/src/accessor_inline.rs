@@ -154,6 +154,16 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
     };
     let mut single = true;
     'names: for &name in names {
+        // A setter that checks the value and calls `owner`'s.
+        if ctx
+            .setter_stubs()
+            .classes_with(name)
+            .iter()
+            .any(|&d| below(d))
+        {
+            single = false;
+            break 'names;
+        }
         for &d in ctx
             .member_declarers()
             .get(&name)

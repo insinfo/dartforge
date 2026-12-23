@@ -1782,6 +1782,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 let schema = self.pattern_schema(*pattern);
                 let (vjs, vty) = self.emit_expr(*value, schema.as_ref());
                 let (vjs, vty) = match &schema {
+                    _ if vty.is_dynamic() => (self.coerce_to_pattern(*pattern, vjs), vty),
                     Some(s) => self.coerce_to(vjs, vty, s),
                     None => (vjs, vty),
                 };

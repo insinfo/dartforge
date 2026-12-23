@@ -36,6 +36,7 @@
 3	309_auditoria_a10_member_shapes	parameter check	a covariant field and a setter parameter narrowed by the subclass accept an `Animal` where a `Dog` is required
 3	310_auditoria_a11_dynamic_writes	dynamic-call argument check	dynamic writes of a wrong value to typed fields no longer throw `TypeError`
 3	321_auditoria_b08_gbind_arity	dynamic-call argument check	`d('bad')` with dynamic `d` an `opt<int>` tear-off no longer throws `TypeError` (dart2js -O4 checked without the `Function.apply` with named arguments, which stops the dart2js program at every level)
+4	331_auditoria_b20_proven_nullable_holes	index range check	the bounds check that -O4 drops: the reads past the end of a growable list give `null` or the element 0 instead of throwing `RangeError` (dart2js -O4 drops it too, except on the empty list)
 3	335_auditoria_b26_jsarray_patches	parameter check	`cov.add(1.5)` on a `List<int>` seen as `List<num>` and `dyn.add(3)` on a `List<String>` no longer throw `TypeError` (dart2js -O4 also drops the range check of `removeLast` on an empty list; ours stays)
 3	337_auditoria_c02_inline_dynamic_param_return	implicit downcast	dynamic values returned as `bool`, `int` or `String`, or used as a condition, no longer throw `TypeError`; the value of a condition that is not a `bool` differs from dart2js -O4 in two lines
 3	340_auditoria_c05_field_writes_via_interface	parameter check	`add` of a `double` to a `List<int>` seen as `List<num>` no longer throws `TypeError` (at -O4 the read past the end no longer throws `RangeError` either)
@@ -51,3 +52,8 @@
 3	367_interop_checa_o_resultado_generico	implicit downcast	the results of generic `external` members are no longer cast to the type argument
 3	368_interop_checa_o_resultado_em_codigo_generico	implicit downcast	the results of `external` members read in generic code are no longer cast to the type variable
 3	375_escrita_dinamica_em_campo_final	dynamic-call argument check	`ql._q = 's'` through `dynamic`, on the setter that a mixin's final field overrides, no longer throws `TypeError`
+3	420_pattern_assignment_casts	implicit downcast	the conversion of the whole `dynamic` value to the type the pattern asks for goes away: a declaration throws `StateError` instead of `TypeError`, and an assignment to a promoted variable accepts the wrong value; the cast to the declared type of each variable stays (dart2js -O4 also removes it where the dropped conversion would have proved it, in 9 lines)
+3	421_cast_written_as_dynamic	implicit downcast	the value of `as dynamic` goes unchecked to the typed place that receives it, and the program ends at the first use that needs the value (dart2js -O4 too, one step later)
+3	422_setter_covariance_from_a_subclass	parameter check	the setters that the subclasses check accept a `String` where a `num` is required
+3	423_method_covariance_from_a_subclass	parameter check	the methods and operators that the subclasses check accept a `String` where a `num` is required (dart2js -O4 keeps the check of `Written.put`, whose type is narrower than that of the interface)
+3	424_private_setter_covariance_from_a_subclass	parameter check	the private setters that the subclasses check accept a `String` where a `num` is required
