@@ -263,12 +263,20 @@ mod tests {
     }
 
     #[test]
-    fn the_native_reference_stays_the_vm() {
-        // The native backend follows the VM (`docs/JS-PRODUCAO-VELOCIDADE.md`
-        // §16.26): the expected output is the reference of the web modes.
+    fn the_native_reference_is_the_expected_output() {
+        // The marker says the VM violates the language: the native backend is
+        // held to the language too, not to the VM.
         let mut r = vm_wrong("ok\n", Some("TypeError\n"));
         r.native = true;
-        assert_eq!(r.reference(), &out("ok\n"));
+        assert_eq!(r.reference(), &out("TypeError\n"));
+        r.forge = Some(out("TypeError\n"));
+        assert!(r.ok());
+        r.forge = Some(out("ok\n"));
+        assert!(!r.ok());
+        // An obsolete marker fails here as well.
+        r.dart = out("TypeError\n");
+        r.forge = Some(out("TypeError\n"));
+        assert!(!r.ok());
     }
 
     fn rejection() -> Output {

@@ -201,10 +201,10 @@ fn first_differing_line(a: &str, b: &str) -> usize {
 
 impl ProgramResult {
     /// DartForge's reference output (the VM, or DDC if the header declares a
-    /// divergence, or the versioned expected output of a `// vm-wrong:`
-    /// program in the web modes; the native backend follows the VM).
+    /// divergence, or, in every mode, the versioned expected output of a
+    /// `// vm-wrong:` program: the VM is the one that violates the language).
     pub fn reference(&self) -> &Output {
-        if let Some(expected) = self.program.expected.as_ref().filter(|_| !self.native) {
+        if let Some(expected) = &self.program.expected {
             expected
         } else if !self.native && self.program.reference_is_ddc() {
             &self.ddc
@@ -506,7 +506,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                         ("dartforge", &forge.stdout),
                     ]
                 };
-                if let Some(expected) = r.program.expected.as_ref().filter(|_| !native) {
+                if let Some(expected) = &r.program.expected {
                     columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
                 }
                 let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
@@ -588,7 +588,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                     (label, &forge.stdout),
                     ("dartforge prod", &prod.stdout),
                 ];
-                if let Some(expected) = r.program.expected.as_ref().filter(|_| !native) {
+                if let Some(expected) = &r.program.expected {
                     columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
                 }
                 let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
@@ -1194,6 +1194,33 @@ mod tests {
         assert!(text.contains("FAIL   vmw  (vm-wrong marker)"), "{text}");
         assert!(!text.contains("ok     vmw"), "{text}");
         assert!(text.contains("DartForge development:     0/1 ok"), "{text}");
+    }
+
+    /// A `// vm-wrong:` program in the native mode: the expected output is the
+    /// reference, and the report shows it next to the VM's.
+    #[test]
+    fn a_native_vm_wrong_failure_shows_the_expected_output() {
+        let mut program = Program::test("vmw");
+        program.vm_wrong = Some("reason".into());
+        program.expected = Some(s("TypeError\n", 0));
+        let mut r = ProgramResult {
+            program,
+            dart: s("ok\n", 0),
+            ddc: s("", 0),
+            forge: Some(s("ok\n", 0)),
+            native: true,
+            production: None,
+            production_vm: None,
+            jit: None,
+            alternative: None,
+        };
+        let text = format_report(std::slice::from_ref(&r));
+        assert!(text.contains("FAIL   vmw  (stdout line 1)"), "{text}");
+        assert!(text.contains("expected (vm-wrong)"), "{text}");
+        assert!(text.contains("dart run"), "{text}");
+        r.forge = Some(s("TypeError\n", 0));
+        let text = format_report(&[r]);
+        assert!(text.contains("ok     vmw"), "{text}");
     }
 
     #[test]
