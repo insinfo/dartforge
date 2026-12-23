@@ -2685,7 +2685,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     }
 
     fn emit_switch(&mut self, value: ExprId, cases: &[ast::SwitchCase]) {
-        let (vjs, vty) = self.emit_expr(value, None);
+        let (mut vjs, vty) = self.emit_expr(value, None);
         // Classic JS switch when the value is primitive/enum and all cases are constants.
         let all_const = cases.iter().all(|c| match c.pattern {
             None => true,
@@ -2699,6 +2699,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             let label = self.fresh_label();
             let has_case_labels = cases.iter().any(|c| !c.labels.is_empty());
             self.switch_labels.push(None);
+            // `switch` compares with `===`, and a `null` from JavaScript may
+            // be `undefined`.
+            if self.ctx.is_potentially_nullable(&vty)
+                && cases
+                    .iter()
+                    .filter_map(|c| c.pattern)
+                    .any(|p| self.may_match_null(p))
+            {
+                vjs = Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN);
+            }
             if has_case_labels {
                 // `continue label` to another case: a loop with a state variable.
                 let state = self.temp();
@@ -3031,6 +3041,18 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             }
             ast::PatternKind::Parenthesized(p) => self.is_simple_const_pattern(*p),
             _ => false,
+        }
+    }
+
+    /// A constant of [`Self::is_simple_const_pattern`] may be `null`.
+    fn may_match_null(&self, p: ast::PatternId) -> bool {
+        match &self.ast().pattern(p).kind {
+            ast::PatternKind::Constant(e) => self
+                .common_type(*e)
+                .is_none_or(|t| self.ctx.is_potentially_nullable(&t)),
+            ast::PatternKind::Or(a, b) => self.may_match_null(*a) || self.may_match_null(*b),
+            ast::PatternKind::Parenthesized(p) => self.may_match_null(*p),
+            _ => true,
         }
     }
 

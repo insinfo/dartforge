@@ -5831,8 +5831,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // is the receiver, and its `==` is identity whatever the other side
         // is (`JSString`/`JSNumber`/`JSBool`). `DARTFORGE_JSPROD_PRIMITIVE_EQUALS=0`
         // keeps `dart.equals`.
+        // A type variable may be `null` when its bound may
+        // (`T extends num?`): `null` and `undefined` are not `===`.
+        let (ln, rn) = (
+            ctx.is_potentially_nullable(lt),
+            ctx.is_potentially_nullable(rt),
+        );
         if ctx.production()
-            && !lt.is_nullable()
+            && !ln
             && ctx.is_js_primitive(lt)
             && !matches!(lt, Ty::Null)
             && dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_EQUALS")
@@ -5844,10 +5850,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && (ctx.is_js_primitive(&rt.non_null()) || rt.is_dynamic());
         let is_enum = lt.class().is_some_and(|c| ctx.is_enum_class(c));
         if prim || is_enum {
-            if !lt.is_nullable() || !rt.is_nullable() {
+            if !ln || !rn {
                 return Js::new(format!("{} === {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
             }
-            return Js::new(format!("{} == {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
+            // Both may be `null` (or `undefined`): JavaScript's `==`, only
+            // when it converts nothing. Between two kinds of values it does:
+            // `1 == '1'`, `0 == ''` and `1 == true` hold.
+            if js_equality_kind(ctx, lt).is_some_and(|k| js_equality_kind(ctx, rt) == Some(k)) {
+                return Js::new(format!("{} == {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
+            }
+            // The `==` of a primitive and of an enum value is identity.
+            if is_simple(&l.code) && is_simple(&r.code) {
+                let (l, r) = (&l.code, &r.code);
+                return Js::prim(format!("({l} === {r} || {l} == null && {r} == null)"));
+            }
         }
         Js::prim(format!("dart.equals({}, {})", l.code, r.code))
     }
@@ -8326,6 +8342,27 @@ pub fn is_simple(code: &str) -> bool {
         || code
             .chars()
             .all(|c| c.is_alphanumeric() || c == '$' || c == '_' || c == '\u{1}')
+}
+
+/// Values that JavaScript's `==` compares without converting one of them.
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum JsEqualityKind {
+    Number,
+    String,
+    Bool,
+    /// Two objects are compared by identity.
+    Enum,
+}
+
+fn js_equality_kind(ctx: &crate::ctx::Ctx, t: &Ty) -> Option<JsEqualityKind> {
+    let class = ctx.resolve_param_bound(t).class();
+    Some(match class? {
+        c if [ctx.int_, ctx.double_, ctx.num_].contains(&Some(c)) => JsEqualityKind::Number,
+        c if Some(c) == ctx.string_ => JsEqualityKind::String,
+        c if Some(c) == ctx.bool_ => JsEqualityKind::Bool,
+        c if ctx.is_enum_class(c) => JsEqualityKind::Enum,
+        _ => return None,
+    })
 }
 
 impl Ty {
