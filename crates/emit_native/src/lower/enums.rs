@@ -588,6 +588,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .get(&s)
                 .copied()
         });
+        // Without a declared constructor (or with named factories only), the
+        // value runs the implicit one, which has no element in the model
+        // (`buildEnumSyntheticConstructors` of the CFE): the initializers of
+        // the declared fields.
+        if ctor.is_none() {
+            let saved = self.this_param.replace(obj.clone());
+            self.lower_synthetic_constructor(ast, cid);
+            self.this_param = saved;
+        }
         if let Some(f) = ctor {
             let fid = f.0 as usize;
             if super::members::has_body(self.ctx, fid) {
