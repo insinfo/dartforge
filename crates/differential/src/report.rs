@@ -254,6 +254,7 @@ impl ProgramResult {
             .expected
             .as_ref()
             .or(self.production_vm.as_ref())
+            .or(self.program.prod_follows_vm.as_ref().map(|_| &self.dart))
             .unwrap_or_else(|| self.reference());
         // `-O1` keeps the names, as `dart2js -O1`.
         if std::env::var("DARTFORGE_JSPROD_LATE_NAMES").is_ok_and(|v| v == "0")

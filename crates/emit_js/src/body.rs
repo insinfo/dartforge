@@ -471,6 +471,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.temps.push(n.clone());
         n
     }
+    /// A name as [`Self::temp`]'s, for who declares it: a temporary of the
+    /// function is read through the context where a function inside it uses it
+    /// (the elements of a literal are written in one), at every step of a loop.
+    fn loop_temp(&mut self) -> String {
+        let n = format!("t${}", self.temp_counter);
+        self.temp_counter += 1;
+        n
+    }
     /// Element type of `t` seen as what the current generator produces:
     /// `Iterable<E>` in a `sync*`, `Stream<E>` in an `async*` (the `E` of
     /// `yield*` and of the `yield` context). `None` outside a generator or when
@@ -2559,62 +2567,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             crate::emit_line!(self.w, "yield {it}.cancel();");
             self.w.close("}");
         } else {
-            let indexed = pattern.is_none()
-                && (self.indexable_receiver(&ity).is_some()
-                    || (!await_ && self.proven_array(iterable).is_some()))
-                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_INDEXED_LOOPS")
-                    .is_none_or(|v| v != "0");
-            // Production: any other iterable is walked through its Dart
-            // iterator, `for (it = x.iterator; it.moveNext();) { v = it.current; … }`,
-            // which is how Dart defines `for`-in and what `dart2js` writes.
-            // The JavaScript `for…of` reached the same iterator through the
-            // runtime's `JsIterator`, one `{value, done}` object per step
-            // (`DARTFORGE_JSPROD_ITERATOR_LOOPS=0` keeps the `for…of`).
-            // The private libraries of the runtime (`dart:_runtime`,
-            // `dart:_rti`…) keep the `for…of`: part of their code runs while
-            // the runtime loads, before the extension members of the
-            // JavaScript arrays they walk are installed.
-            // A `List` keeps it too: it is almost always a JavaScript array,
-            // which the `for…of` walks natively, and any other list reaches
-            // its Dart iterator the same way as before.
-            let is_list = self
-                .ctx
-                .list_
-                .is_some_and(|l| self.ctx.as_super(&ity, l).is_some());
-            let iterator_loop = !indexed
-                && !is_list
-                && self.ctx.production()
-                && !self.ctx.program.library(self.lib).uri.starts_with("dart:_")
-                && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ITERATOR_LOOPS")
-                    .is_none_or(|v| v != "0");
-            let source = if iterator_loop {
-                let it = self.temp();
-                // The member as `Iterable` declares it, also for a `dynamic`
-                // receiver that -O3 does not cast.
-                let iterable = self
-                    .ctx
-                    .iterable_
-                    .and_then(|c| self.ctx.as_super(&ity, c))
-                    .or_else(|| {
-                        self.ctx
-                            .iterable_
-                            .map(|c| Ty::iface_args(c, vec![Ty::Dynamic]))
-                    })
-                    .unwrap_or(ity.clone());
-                let key = self.member_key_string(&iterable, "iterator");
-                let get = match key.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
-                    Some(k) if js::is_js_ident(k) => format!(".{k}"),
-                    _ => format!("[{key}]"),
-                };
-                crate::open_block!(
-                    self.w,
-                    "for ({it} = {}{get}; {it}.moveNext();) {{",
-                    ijs.at(js::P_PRIMARY)
-                );
-                Some(format!("{it}.current"))
-            } else {
-                None
-            };
+            let source = self.open_array_walk(iterable, &ijs, &ity);
             match pattern {
                 Some(p) if p.0 != u32::MAX => {
                     match &source {
@@ -2632,22 +2585,6 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         let (ljs, _) = self.emit_assign_to(*e, &Js::prim(var_js.clone()), &elem_ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
-                }
-                None if indexed => {
-                    // Production: an iterable the world proves a JavaScript
-                    // array (or typed array) is walked by index, as the
-                    // `for…of` it replaces does (the length is read at every
-                    // step), without the iterator protocol
-                    // (`DARTFORGE_JSPROD_INDEXED_LOOPS=0` keeps the `for…of`).
-                    let (list, i) = (self.temp(), self.temp());
-                    crate::open_block!(
-                        self.w,
-                        "for ({list} = {}, {i} = 0; {i} < {list}.length; {i}++) {{",
-                        ijs.at(P_ASSIGN)
-                    );
-                    let value =
-                        self.checked_loop_value(&format!("{list}[{i}]"), &elem_ty, &decl_ty);
-                    crate::emit_line!(self.w, "let {var_js} = {value};");
                 }
                 None => match &source {
                     Some(cur) => {
@@ -2667,6 +2604,136 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             self.w.close("}");
         }
         self.pop_scope();
+    }
+
+    /// Production: opens the loop of a synchronous `for`-`in` (the statement
+    /// or the element of a literal) over `iterable`, of value `ijs` and type
+    /// `ity`, and returns the text of the current element. `None` leaves the
+    /// JavaScript `for…of`, which is the loop of the development profile, as
+    /// in DDC.
+    ///
+    /// Dart walks an iterable with its iterator, and the one of a list throws
+    /// `ConcurrentModificationError` when the length is another one at the next
+    /// step. The `for…of` over a JavaScript array has no such test. As in
+    /// `dart2js` (`_buildForInIndexable` and `_buildForInIterator`):
+    ///
+    /// * a JavaScript array is walked by index, and the length is compared
+    ///   after the body, before the next step (a `continue` gets there, a
+    ///   `break` does not: the iterator would not be asked again either). The
+    ///   first step needs no test, for nothing runs before it. The length of
+    ///   the condition is the first one: each later step starts by comparing
+    ///   it with the current one;
+    /// * without the comparison when the length cannot change
+    ///   ([`Self::walked_array`]);
+    /// * any other iterable is walked with its Dart iterator, which compares:
+    ///   `for (it = x.iterator; it.moveNext();) { v = it.current; … }`;
+    /// * a `List` that is not known to be an array almost always is one. The
+    ///   loop asks once, at its start, and is one of the two above. Making the
+    ///   iterator of an array costs more than walking a short one
+    ///   (`docs/JS-PRODUCAO-VELOCIDADE.md`, §16.32).
+    ///
+    /// The private libraries of the runtime (`dart:_runtime`, `dart:_rti`…)
+    /// keep the `for…of` for what is not known to be an array: part of their
+    /// code runs while the runtime loads, before the extension members of the
+    /// arrays they walk are installed.
+    pub(crate) fn open_array_walk(
+        &mut self,
+        iterable: ExprId,
+        ijs: &Js,
+        ity: &Ty,
+    ) -> Option<String> {
+        if !self.ctx.production() {
+            return None;
+        }
+        if let Some(fixed) = self.walked_array(iterable, ity) {
+            let (list, i) = (self.loop_temp(), self.loop_temp());
+            let source = ijs.at(P_ASSIGN);
+            if fixed {
+                crate::open_block!(
+                    self.w,
+                    "for (let {list} = {source}, {i} = 0; {i} < {list}.length; {i}++) {{"
+                );
+            } else {
+                let n = self.loop_temp();
+                self.m.use_sdk("_js_helper");
+                crate::open_block!(
+                    self.w,
+                    "for (let {list} = {source}, {n} = {list}.length, {i} = 0; {i} < {n}; {list}.length === {n} || _js_helper.throwConcurrentModificationError({list}), {i}++) {{"
+                );
+            }
+            return Some(format!("{list}[{i}]"));
+        }
+        if self.ctx.program.library(self.lib).uri.starts_with("dart:_") {
+            return None;
+        }
+        // The member as `Iterable` declares it, also for a `dynamic`
+        // receiver that -O3 does not cast.
+        let iterable = self
+            .ctx
+            .iterable_
+            .and_then(|c| self.ctx.as_super(ity, c))
+            .or_else(|| {
+                self.ctx
+                    .iterable_
+                    .map(|c| Ty::iface_args(c, vec![Ty::Dynamic]))
+            })
+            .unwrap_or(ity.clone());
+        let key = self.member_key_string(&iterable, "iterator");
+        let get = match key.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
+            Some(k) if js::is_js_ident(k) => format!(".{k}"),
+            _ => format!("[{key}]"),
+        };
+        let it = self.loop_temp();
+        let list = |l| self.ctx.as_super(ity, l).is_some();
+        if !self.ctx.list_.is_some_and(list) {
+            crate::open_block!(
+                self.w,
+                "for (let {it} = {}{get}; {it}.moveNext();) {{",
+                ijs.at(js::P_PRIMARY)
+            );
+            return Some(format!("{it}.current"));
+        }
+        let (array, n, i) = (self.loop_temp(), self.loop_temp(), self.loop_temp());
+        self.m.use_sdk("_js_helper");
+        crate::open_block!(
+            self.w,
+            "for (let {it} = {}, {array} = Array.isArray({it}), {n} = {array} ? {it}.length : ({it} = {it}{get}, 0), {i} = 0; {array} ? {i} < {n} : {it}.moveNext(); {array} && ({it}.length === {n} || _js_helper.throwConcurrentModificationError({it}), {i}++)) {{",
+            ijs.at(P_ASSIGN)
+        );
+        Some(format!("({array} ? {it}[{i}] : {it}.current)"))
+    }
+
+    /// Whether `iterable`, of type `ity`, can only be a JavaScript array (or
+    /// typed array), and then whether nothing changes its length during the
+    /// loop: a typed array, a constant list and a literal, which only the loop
+    /// sees. The literal is also here because the world counts no iterator for
+    /// it (`dartforge_world::impact`, `iteration_protocol`).
+    /// `DARTFORGE_JSPROD_INDEXED_LOOPS=0` leaves the others to the iterator.
+    fn walked_array(&self, iterable: ExprId, ity: &Ty) -> Option<bool> {
+        if self.fixed_list(iterable) {
+            return Some(true);
+        }
+        if dartforge_elements::env_switch!("DARTFORGE_JSPROD_INDEXED_LOOPS")
+            .is_some_and(|v| v == "0")
+        {
+            return None;
+        }
+        if let Some(class) = self.indexable_receiver(ity) {
+            return Some(self.ctx.filter.is_some_and(|f| f.typed_array_class(class)));
+        }
+        self.proven_array(iterable).map(|_| false)
+    }
+
+    /// `e` is a list literal, or reads a constant that is one.
+    pub(crate) fn fixed_list(&self, e: ExprId) -> bool {
+        match &self.expr(e).kind {
+            ast::ExprKind::Parenthesized(i) => self.fixed_list(*i),
+            ast::ExprKind::List { .. } => true,
+            ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. } => self
+                .common_resolution(e)
+                .is_some_and(|r| crate::proven_array::constant_list(self.ctx, r)),
+            _ => false,
+        }
     }
 
     /// Destructures `value_js` with the pattern, declaring the variables (irrefutable pattern).

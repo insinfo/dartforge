@@ -1,10 +1,10 @@
-// diverge-ddc: o for indexado sobre lista não lança ConcurrentModificationError, como no DDC (semântica web)
+// diverge-ddc: o for…of do DDC sobre uma lista não lança ConcurrentModificationError; só vale no desenvolvimento
+// prod-follows-vm: a produção compara o tamanho a cada passo e lança, como o dart2js
 // Attacks: indexed for-in over proven arrays (577722bb, body.rs). Dart's
 // for-in over a List uses its iterator, which throws
 // ConcurrentModificationError when the length changes during the loop. An
 // index loop that re-reads `length` silently visits the added elements (or
-// skips after a removal). Possibly pre-existing (the JS for...of over a List
-// behaves the same way); kept as coverage for the new proven paths.
+// skips after a removal), as the JS for...of of DDC does.
 
 final List<int> top = [1, 2, 3];
 

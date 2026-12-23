@@ -90,7 +90,7 @@ não muda. Cada uma tem a sua chave de diagnóstico (`=0` desliga).
 | `t$R` guarda o que avaliou num `Map` próprio (mesmos objetos canônicos, uma busca) | `emit_js_production/src/own_sdk.rs` | `DARTFORGE_JSPROD_RECIPE_CACHE` | todos |
 | corpo `async` sem `yield` no texto vira função comum, chamada uma vez no mesmo passo registrado na zona (`_wrapJsFunctionForAsync`), com o mesmo *completer* e os mesmos `_asyncStartSync`/`_asyncReturn`/`_asyncRethrow` | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_SYNC_ASYNC_BODIES` | todos |
 | `length`/`isEmpty`/`isNotEmpty` de receptor provado primitiva indexável → `.length` | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_NATIVE_LENGTH` | todos |
-| `for (x in l)` com `l` provado *array* (ou *typed array*) → laço por índice, lendo `length` a cada passo como o `for…of` que substitui | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_INDEXED_LOOPS` | todos |
+| `for (x in l)` com `l` provado *array* (ou *typed array*) → laço por índice, com o tamanho comparado a cada passo (§16.32) | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_INDEXED_LOOPS` | todos |
 | `r[i]` checado com receptor e índice sem efeitos → `(r[i] ?? r[$_get](i))`: o método só para `undefined`/`null` (fora da faixa, onde lança o `RangeError`; ou elemento `null`, que devolve de novo) | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_CHECKED_READS` | `-O1`–`-O3` |
 | `r[i] = v` com faixa confiada e sem checagem de parâmetro no SDK → escrita JavaScript; num `JSArray`, antes, a checagem de lista imutável (`immutable$list`, pelo próprio `checkMutable`); índice ou valor com efeitos vão a temporários na ordem do Dart | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_INDEX_SET` | `-O4` |
 | `n.toDouble()` (número não anulável) e `i.toInt()` (`int`) → `n` | `emit_js/src/call.rs` | `DARTFORGE_JSPROD_NUMBER_IDENTITY` | todos |
@@ -778,7 +778,7 @@ sua chave (`=0` desliga). Programa de teste:
 | mudança | onde | chave |
 | --- | --- | --- |
 | uma constante (`dart.const`, `constList`, `constMap`, `constSet`, símbolo, registro constante) cujo texto é fechado — só nomes de biblioteca, *aliases* do prelúdio e outras constantes — vira `(K ??= <constante>)`, com `K` uma variável do prelúdio do módulo: a primeira avaliação é a do contrato (o mesmo objeto canônico) e as outras devolvem esse objeto. Uma constante dentro de outra perde o próprio `K` (é avaliada uma vez, com a de fora), e o inicializador de um estático preguiçoso, fora das suas *closures*, não ganha nenhum (roda uma vez) | `emit_js/src/const_slots.rs` | `DARTFORGE_JSPROD_CONST_SLOTS` |
-| `for (x in it)` com `it` que não é *array* provado nem `List` → `for (t = it[$iterator]; t.moveNext();) { x = t.current; … }`, o protocolo do Dart e o que o `dart2js` escreve. `List` fica com o `for…of` (quase sempre um *array*, percorrido nativamente) e as bibliotecas privadas do runtime (`dart:_…`), que rodam enquanto o runtime carrega, também | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_ITERATOR_LOOPS` |
+| `for (x in it)` com `it` que não é *array* provado → `for (t = it[$iterator]; t.moveNext();) { x = t.current; … }`, o protocolo do Dart e o que o `dart2js` escreve. Uma `List` que pode não ser *array* pergunta antes se é um (§16.32). Só as bibliotecas privadas do runtime (`dart:_…`), que rodam enquanto o runtime carrega, ficam com o `for…of` | `emit_js/src/body.rs` (`open_array_walk`) | — |
 | `v as T` com `v: S?` e `S <: T` (o `_current as E` dos iteradores) → `(t = v) != null ? t : T._as(t)`: um valor não nulo já tem o tipo; `null` continua checado | `emit_js/src/expr.rs` | `DARTFORGE_JSPROD_NON_NULL_CASTS` |
 | `x is C`, `C` classe do programa sem parâmetros de tipo cujos subtipos são todos subclasses por `extends` (ninguém a implementa, mistura ou usa em `on`) → `x instanceof C` | `emit_js/src/ctx.rs` (`nominal_class`), `body.rs` | `DARTFORGE_JSPROD_INSTANCEOF` |
 | `is num`/`is double` → `typeof x == "number"`; `is int` (de um nome) → `typeof x == "number" && Math.floor(x) === x`, os testes do próprio rti | `emit_js/src/body.rs` | `DARTFORGE_JSPROD_NUMBER_TESTS` |
@@ -2179,8 +2179,10 @@ cabeçalho `// diverge-ddc:`, que compara com o DDC em vez da VM:
   como chave.
 - **b12** (`325`): `identical` de NaN, de `0.0` contra `-0.0`, de `1` contra
   `1.0` e de *strings* montadas segue o `===` do JavaScript.
-- **b14** (`327`): o `for` indexado sobre lista não lança
-  `ConcurrentModificationError`.
+- **b14** (`327`): o `for` sobre lista não lança
+  `ConcurrentModificationError`. Desde §16.32 isso só vale no
+  desenvolvimento, que segue o DDC. A produção segue o dart2js e lança (`//
+  prod-follows-vm:`).
 - **b20** (`331`): buracos de lista leem `undefined`.
 
 O **b25** (um parâmetro nomeado com nome de membro de `Object.prototype`
@@ -4895,3 +4897,118 @@ router do ngx_next é o índice `tables[state]` de `_createTables` (`dart:core`,
 `-O4` o JS dos seis sai igual.
 
 **Casos.** `corpus/js/420` a `424`.
+
+### 16.32 Lista alterada durante o laço: a produção lança, como o dart2js
+
+**Defeito.** O iterador de uma lista compara o tamanho a cada passo e lança
+`ConcurrentModificationError` com a lista no erro. O `for…of` do JavaScript e o
+laço por índice que o substituía não comparam: um `add` no meio do `for` era
+percorrido, e um `removeLast` encurtava o laço, sem erro. Se o corpo acrescenta a
+cada volta, o laço não termina. O caso `327` (b14) aceitava isso por ser igual ao
+DDC. Para a produção, a referência é o dart2js, que lança.
+
+Além do `for (final x in lista)`, estavam errados em produção:
+
+- `for` com padrão, com variável já declarada e com campo como variável;
+- `for` dentro de literal de lista, conjunto ou mapa;
+- os mesmos laços em função `async`, `sync*` e *closure*;
+- `lista.addAll(lista)`, que não terminava: o `addAll` do SDK do DDC percorre com
+  `for`-`in` a lista em que empilha.
+
+Já lançavam `forEach`, `map`, `where`, `reduce` e os outros métodos do `JSArray`, e
+o `for` sobre um `Iterable`. Em `[...lista]` nada roda entre um elemento e outro.
+`insertAll`, `setAll`, `setRange` e `replaceRange` com a própria lista dão o mesmo
+que o dart2js 3.6.2 e o 3.14.5. Onde isso difere da VM, a diferença é da biblioteca
+da web.
+
+**Conserto.** `open_array_walk` (`emit_js/src/body.rs`) abre todo `for`-`in` síncrono
+da produção, no comando e no literal. São as formas de `_buildForInIndexable` e
+`_buildForInIterator` do dart2js:
+
+| Iterável | Forma |
+|---|---|
+| *array* provado | `for (l = e, n = l.length, i = 0; i < n; l.length === n \|\| throwConcurrentModificationError(l), i++)` |
+| *array* cujo tamanho não muda | o mesmo, sem a comparação |
+| `List` que pode não ser *array* | pergunta uma vez, `a = Array.isArray(l)`, e segue por uma das outras duas formas: `a ? i < n : l.moveNext()`, `a ? l[i] : l.current` |
+| qualquer outro | `for (t = e[$iterator]; t.moveNext();)`, em que o iterador compara |
+
+- A comparação fica no passo do laço. Um `continue` passa por ela e um `break` não,
+  como no Dart: quem sai do laço não pede o próximo elemento.
+- A condição usa o tamanho do começo. Na primeira volta ele acabou de ser lido, e
+  nas outras a comparação que veio antes garante que é o atual.
+- O tamanho não muda num *array* tipado, numa lista constante e num literal que só
+  o laço enxerga. O literal também precisa do índice por outro motivo: o mundo
+  não conta o iterador dele, e a poda o tiraria.
+- Um corpo sem chamadas nem escritas também dispensaria a comparação. Não foi
+  feito: o V8 já junta as leituras do tamanho nesse caso, e a regra só pouparia
+  bytes.
+- `JSArray.addAll` ganhou o caminho de `_addAllFromArray` do SDK 3.14.5, por um
+  remendo (`sdk_patches.rs`): o tamanho é lido uma vez, e a própria lista lança.
+
+As bibliotecas `dart:_…` continuam com o `for…of` no que não é *array* provado: parte
+delas roda enquanto o runtime carrega, antes dos membros de extensão dos
+*arrays*. O modo de desenvolvimento não muda e é igual ao DDC 3.6.2, conferido
+rodando o DDC. A chave `DARTFORGE_JSPROD_ITERATOR_LOOPS` deixou de existir, porque o
+que ela religava está errado.
+
+**Corpus.** O cabeçalho `// prod-follows-vm:` diz que a diferença declarada por `//
+diverge-ddc:` não vale para a produção. Usam os dois o `327` e o
+`408_lista_alterada_durante_o_laco`, com cada forma de laço e as saídas por
+`break`, `continue`, `return` e exceção. O `addAll` da própria lista
+trava o DDC e por isso fica em `emit_js_production/tests/list_loops.rs`.
+
+Os temporários são declarados no cabeçalho do laço. Um literal com `for` é escrito
+numa função interna: declarados na função de fora, eles eram lidos do contexto a
+cada passo.
+
+**Medidas**, sobre `5ee2b96c`. Laços da página da suíte: de 111 `for…of` sobram 45,
+54 passaram à pergunta e 26 ao índice com comparação; os 22 com iterador não
+mudaram. No `synth1000`, de 682 `for…of` sobram 44, e 626 passaram à pergunta (570 são o mesmo `get filtered`,
+um literal com `for` e `if` dentro de um `computed`). Nas funções que têm um laço com a pergunta estão
+0,65% das amostras da suíte (`destroyInternal`, 0,58%).
+
+Tempo no Chrome, `-O4` minificado, SSA desligado, 12 rodadas de 2 cargas, mediana
+contra `5ee2b96c`:
+
+| cenário | limite A/A | com a comparação | `dart2js` 3.14.5 |
+|---|---:|---:|---:|
+| tree detect | 2,0% | +0,6% | +0,6% |
+| tree update | 2,3% | +0,0% | −18,6% |
+| tree create+destroy | 0,8% | −0,5% | −22,2% |
+| table update | 1,5% | −0,3% | −25,8% |
+| table detect | 1,1% | −0,7% | −26,2% |
+| table create+destroy | 1,3% | +0,0% | −21,7% |
+| rows select | 2,6% | −0,5% | −36,5% |
+| rows swap | 3,7% | −0,5% | −30,1% |
+| rows remove | 0,9% | +0,0% | −28,5% |
+| rows detect | 0,6% | +0,0% | −25,9% |
+
+Nenhum cenário sai do ruído. Num laço isolado (Node, ns por laço; o relógio anda de
+335 em 335 ns nas linhas de 1000, e as diferenças pequenas não valem):
+
+| laço sobre `List` não provada | `for…of` (errado) | iterador | pergunta | `dart2js` 3.14.5 |
+|---|---:|---:|---:|---:|
+| soma, 3 elementos | 5,3 | 18,7 | 5,3 | 8,0 |
+| soma, 30 | 23,3 | 58,3 | 11,7 | 35,0 |
+| soma, 1000 | 670 | 1340 | 670 | 1005 |
+| literal com `for` e `if`, 3 | 29,3 | 45,3 | 29,3 | 21,3 |
+| literal com `for` e `if`, 30 | 58,3 | 105,0 | 70,0 | 58,3 |
+| literal com `for` e `if`, 1000 | 1675 | 3015 | 2345 | 2010 |
+
+O literal longo é o custo que fica: cerca de 40% acima do `for…of` em 1000
+elementos e 17% acima do dart2js.
+
+Tamanho em `-O4`, bruto e gzip:
+
+| app | bruto | gzip |
+|---|---:|---:|
+| showcase | +9.031 | +1.663 |
+| forms | +13.568 | +2.297 |
+| router | +14.976 | +2.845 |
+| extras | +13.387 | +2.219 |
+| diag | +6.998 | +1.256 |
+| synth100 | +15.856 | +1.446 |
+| synth1000 | +74.006 | +3.743 |
+
+Compilar o `synth1000` custa 0,5% a mais de instruções (298 → 299,4 G), no mesmo
+tempo e memória.

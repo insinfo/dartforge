@@ -39,7 +39,7 @@ use crate::ctx::{Ctx, MemberKind};
 use crate::expr::IdentTarget;
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    FunctionElementId, FunctionKind, FunctionRef, VariableId, VariableRef,
+    FunctionElementId, FunctionKind, FunctionRef, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -64,6 +64,64 @@ pub(crate) fn fresh_list_literal(a: &ast::Ast, e: ExprId, declared: bool) -> boo
     }
 }
 
+/// `r` is a constant whose initializer is a list literal: a JavaScript array
+/// that nothing changes.
+pub(crate) fn constant_list(ctx: &Ctx, r: &Resolved) -> bool {
+    use dartforge_elements::model::Element;
+    let v = match r {
+        Resolved::Element(Element::Variable(v)) => Some(*v),
+        Resolved::Element(Element::Function(f)) => ctx.program.function(*f).variable,
+        Resolved::Member { member, .. } => match *member {
+            MemberRef::Variable(v) => Some(v),
+            MemberRef::Function(f) => ctx.program.function(f).variable,
+        },
+        _ => None,
+    };
+    let Some((v, vid)) = v.map(|v| (ctx.program.variable(v), v)) else {
+        return false;
+    };
+    let Some((unit, init)) = (v.const_).then(|| initializer(ctx, vid)).flatten() else {
+        return false;
+    };
+    let ast = &ctx.program.unit(unit).ast;
+    let mut e = init;
+    while let ExprKind::Parenthesized(i) = &ast.expr(e).kind {
+        e = *i;
+    }
+    matches!(ast.expr(e).kind, ExprKind::List { .. })
+}
+
+/// The initializer of a top-level variable or field.
+fn initializer(ctx: &Ctx, vid: VariableId) -> Option<(UnitId, ExprId)> {
+    let (unit, list, index) = declaration(ctx, vid)?;
+    Some((unit, list.variables.get(index)?.initializer?))
+}
+
+/// The declaration of a top-level variable or field: its list and its place
+/// in it.
+fn declaration<'a>(
+    ctx: &Ctx<'a>,
+    vid: VariableId,
+) -> Option<(UnitId, &'a ast::VariableList, usize)> {
+    match ctx.program.variable(vid).node {
+        VariableRef::TopLevel { unit, decl, index } => {
+            match &ctx.program.unit(unit).ast.decl(decl).kind {
+                ast::DeclKind::Variables(l) => Some((unit, l, index)),
+                _ => None,
+            }
+        }
+        VariableRef::Field {
+            unit,
+            member,
+            index,
+        } => match &ctx.program.unit(unit).ast.member(member).kind {
+            ast::MemberKind::Field(l) => Some((unit, l, index)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The element type of `ty` when it is `List<E>`.
 fn list_element(ctx: &Ctx, ty: &Ty) -> Option<Ty> {
     match ty {
@@ -81,23 +139,7 @@ fn literal_list_variable(ctx: &Ctx, vid: VariableId) -> Option<Ty> {
     if !v.final_ || v.late || v.const_ || v.external || ctx.libs[v.library.0 as usize].is_sdk {
         return None;
     }
-    let (unit, list, index) = match v.node {
-        VariableRef::TopLevel { unit, decl, index } => {
-            match &ctx.program.unit(unit).ast.decl(decl).kind {
-                ast::DeclKind::Variables(l) => (unit, l, index),
-                _ => return None,
-            }
-        }
-        VariableRef::Field {
-            unit,
-            member,
-            index,
-        } => match &ctx.program.unit(unit).ast.member(member).kind {
-            ast::MemberKind::Field(l) => (unit, l, index),
-            _ => return None,
-        },
-        _ => return None,
-    };
+    let (unit, list, index) = declaration(ctx, vid)?;
     let init = list.variables.get(index)?.initializer?;
     if !fresh_list_literal(&ctx.program.unit(unit).ast, init, list.ty.is_some()) {
         return None;

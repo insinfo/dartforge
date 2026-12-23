@@ -2379,7 +2379,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.pop_scope();
                     return;
                 }
+                let source = self.open_array_walk(*iterable, &ijs, &ity);
                 match target {
+                    ast::ForInTarget::Declared { name, ty, .. } if source.is_some() => {
+                        let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
+                        let value = self.checked_loop_value(source.as_ref().unwrap(), &et, &t);
+                        let jsn = self.declare(name.sym, t);
+                        crate::emit_line!(self.w, "let {jsn} = {value};");
+                    }
                     ast::ForInTarget::Declared { name, ty, .. } => {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
                         let jsn = self.declare(name.sym, t.clone());
@@ -2391,13 +2398,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     ast::ForInTarget::Pattern { pattern, .. } => {
                         let t = self.temp();
-                        crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
+                        match &source {
+                            Some(x) => crate::emit_line!(self.w, "{t} = {x};"),
+                            None => crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code),
+                        }
                         self.emit_pattern_bind_stmt(*pattern, &t, &et);
                     }
                     ast::ForInTarget::Expression(e) => {
-                        let t = self.temp();
-                        crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
-                        let (ljs, _) = self.emit_assign_to(*e, &Js::prim(t), &et);
+                        let x = source.unwrap_or_else(|| {
+                            let t = self.temp();
+                            crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
+                            t
+                        });
+                        let (ljs, _) = self.emit_assign_to(*e, &Js::prim(x), &et);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }

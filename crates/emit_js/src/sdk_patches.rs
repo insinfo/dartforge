@@ -33,6 +33,28 @@ use std::path::{Path, PathBuf};
 /// switch is an environment variable that, set to `0`, leaves the patch out
 /// (`DARTFORGE_JSPROD_SDK_PATCHES=0` leaves them all out).
 const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    // `JSArray.addAll` of a JavaScript array: the `for`-in of the runtime
+    // walks it natively, with no test of the length, so `list.addAll(list)`
+    // never ended. `_addAllFromArray` of the `JSArray` of dart2js 3.14.5: the
+    // number of elements is read once and a list added to itself throws.
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  void addAll(Iterable<E> collection) {\n    int i = this.length;\n    checkGrowable('addAll');\n",
+        r#"  void addAll(Iterable<E> collection) {
+    int i = this.length;
+    checkGrowable('addAll');
+    if (JS<bool>('!', 'Array.isArray(#)', collection)) {
+      int end = JS<int>('!', '#.length', collection);
+      if (end == 0) return;
+      if (identical(this, collection)) throw ConcurrentModificationError(this);
+      for (int k = 0; k < end; k++) {
+        JS('void', '#.push(#[#])', this, collection, k);
+      }
+      return;
+    }
+"#,
+    ),
     // The named parameters of a dynamic call are checked against two plain
     // objects keyed by name. A parameter named after a member of
     // `Object.prototype` (`toString`, `constructor`, `hasOwnProperty`…) broke
