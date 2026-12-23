@@ -423,7 +423,7 @@ pub fn apply(source: &str) -> Result<(String, usize), String> {
         {
             let snippet = ns
                 .escapes_at
-                .map(|i| &source[i as usize..(i as usize + 120).min(source.len())]);
+                .map(|i| &source[i as usize..source.floor_char_boundary(i as usize + 120)]);
             eprintln!(
                 "[jsprod] flatten {n}: escapes={} bindings={:?} at {:?}",
                 ns.escapes,

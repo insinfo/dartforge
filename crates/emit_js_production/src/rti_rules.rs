@@ -209,7 +209,7 @@ fn mask_is_only_recipes(js: &str) -> String {
             // (`_Utils.isIdentical(t, rti)`).
             let test = after.starts_with("[_is](")
                 || (after.starts_with(')') && js[..p].ends_with(", ") && {
-                    let before = &js[p.saturating_sub(48)..p];
+                    let before = &js[js.floor_char_boundary(p.saturating_sub(48))..p];
                     before
                         .rfind("isIdentical(")
                         .is_some_and(|k| !before[k..].contains(')'))

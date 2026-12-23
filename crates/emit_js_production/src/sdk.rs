@@ -1395,7 +1395,7 @@ pub fn prune_with_index(src: &str, index: &SdkIndex, roots: &[String]) -> (Strin
                     eprintln!(
                         "[jsprod] [{target}] {:>7}B {:?}",
                         end - start,
-                        &t[..t.len().min(100)]
+                        &t[..t.floor_char_boundary(100)]
                     );
                 }
             }
@@ -1417,7 +1417,7 @@ pub fn prune_with_index(src: &str, index: &SdkIndex, roots: &[String]) -> (Strin
                     let key = key_of(i);
                     eprintln!(
                         "[jsprod] {target} cited by [{key}] {:?}",
-                        &t[..t.len().min(110)]
+                        &t[..t.floor_char_boundary(110)]
                     );
                     n += 1;
                 }
