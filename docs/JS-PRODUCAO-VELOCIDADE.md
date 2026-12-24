@@ -4316,15 +4316,15 @@ escrita dinâmica, a VM checa.
   deste caso. O `dart2js -O2` dá `TypeError` nos três. O dartforge dá
   `NoSuchMethodError` nos três, antes e depois deste patch. Fica na lista
   (`docs/PENDENCIAS.md`, JS15).
-- O backend nativo: a referência dele continua a VM, porque ele segue a VM
-  nesse ponto e está fora deste patch.
+- O backend nativo, fora deste patch: ele já dava o `TypeError`. A referência
+  dele era a VM; hoje é a saída esperada, como nos outros modos.
 
 **Harness: o marcador `vm-wrong`.** É simétrico ao `ddc-wrong`. O
 `// vm-wrong: motivo` declara que a VM viola a linguagem no programa. A
 referência de todos os modos passa a ser a saída esperada versionada, ao
 lado da entrada (`<nome>.expected.txt`; num diretório,
-`main.expected.txt`). Isso vale para o desenvolvimento e a produção. No
-nativo, a referência continua a VM. Há quatro falhas:
+`main.expected.txt`). Isso vale para o desenvolvimento, a produção e o
+nativo (AOT e JIT). Há quatro falhas:
 1. o arquivo da saída esperada falta ou está vazio;
 2. a VM passou a dar a saída esperada (marcador obsoleto);
 3. existe um `.expected.txt` sem o marcador no cabeçalho, ou com outro nome

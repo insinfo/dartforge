@@ -28,6 +28,7 @@ Etapas (`crates/emit_native/src/lib.rs`, `emitir_ir` e `compilar`):
    bitcode ThinLTO na produção), com ids de classe fixados pela tabela do SDK
    compilado (`Context::com_sdk_da_fonte_e_ids`, `crates/emit_native/src/lib.rs:233-238`).
    É o único modo desde o espaço unificado (o casamento por nome saiu, §3).
+   Antes do lowering, os erros de compilação recusam o programa (§8).
 2. **Lowering para a HIR própria** (`crates/emit_native/src/hir.rs`,
    `crates/emit_native/src/lower/`). Chamada a função do usuário é direta; a
    método de instância do usuário é um `switch` sobre a classe dinâmica
@@ -438,3 +439,81 @@ as duas direções (base com `return e` e folha `{}`, base `{}` e folha `int`), 
 dinâmica e por *tear-off*: saída idêntica à VM. No wasm, em que um tipo de função errado numa
 chamada indireta é armadilha, o mesmo programa roda sem erro. O JS nunca precisou de nada: uma
 função JS sempre devolve o valor do `return`.
+
+---
+
+## 8. Programa que o compilador recusa
+
+Quem compila segue o CFE; o `analyze` e o LSP seguem o analyzer. O nativo
+(`compile-native`, `aot`, `run`) decide pela mesma lista do JS,
+`dartforge_analysis::rejection` (`crates/analysis/src/rejection.rs`): roda os
+verificadores do `analyze`, tira o que só o analyzer acusa
+(`rejection/analyzer_only.rs`) e escreve cada erro como o CFE,
+`arquivo:linha:coluna: Error: mensagem`. Antes, o nativo olhava uma lista
+curta de códigos e aceitava programas inválidos (283, 284, 285, 288 e 379 de
+`corpus/js`).
+
+Duas opções da `TypeTable` separam os casos:
+
+- **`for_compile`** (JS e nativo): onde o CFE e o analyzer divergem, vale o
+  CFE. Constantes `n!` e `s?.length`, a representação de uma criação
+  (`X(4).i`), o tear-off do construtor de um tipo de extensão, e as regras de
+  sobrescrita que só o analyzer tem (`corpus/native/179` e `180`).
+- **`web_target`** (só JS): o que depende do destino. A constante inteira que
+  também é `double`, o inteiro que o JavaScript não representa e o tear-off do
+  construtor de um `enum`, que o `dart2js` aceita e a VM recusa
+  (`corpus/native/187`).
+
+A promoção depois de um padrão é a do CFE nos dois (`corpus/native/185` e
+`186`).
+
+**Regras que saem se o oráculo mudar.** O oráculo é o Dart 3.6.2. Duas regras
+de `for_compile`, comuns ao JS e ao nativo, copiam o que o CFE 3.6.2 faz e o
+3.14.5 não faz mais, qualquer que seja a versão de linguagem da biblioteca:
+
+- `operator ==(dynamic)` sobrescrito é comparado como se recebesse `Object`
+  (`dynamic_operand_as_object`, `crates/types/src/override_checks.rs`). O CFE
+  3.14.5 recusa a sobrescrita. Caso `corpus/js/434`.
+- O tipo inferido para o alvo de uma *redirecting factory* que é uma aplicação
+  de *mixin* só conta os parâmetros antes do primeiro `this.x` ou `super.x` sem
+  tipo escrito (`typed_when_forwarded`,
+  `crates/types/src/inference/functions.rs`). O 3.14.5 conta todos:
+  `factory Z(int i) = K`, com `J(this.t)` e `class K<T> = J<T> with M
+  implements Z`, cria `K<int>` em vez de `K<dynamic>`. Caso `corpus/js/440`.
+
+Se o oráculo passar para o 3.14.5, as duas regras e os dois casos saem juntos.
+
+**Divergência aceita: variável e setter de mesmo nome em dois imports.** O
+programa é inválido (o `dart analyze` 3.6.2 acusa `ambiguous_import`), e o
+próprio CFE mudou de regra. O JS e o nativo o recusam.
+
+```dart
+// a.dart
+int v = 1;
+// b.dart
+set v(int x) => print('set $x');
+// main.dart
+import 'a.dart';
+import 'b.dart';
+void main() { v += 1; print(v); }
+```
+
+- VM 3.6.2: aceita e escreve na variável (imprime `2`), em qualquer ordem dos
+  imports, com prefixo e por reexportação.
+- VM 3.14.5: recusa com `Setter not found: 'v'`. Com `b.dart` importado antes
+  de `a.dart`, aceita e chama o setter; se o setter chega por uma
+  reexportação, recusa também nessa ordem.
+- dartforge: `Error: The name 'v' is defined in the libraries '…/a.dart' and
+  '…/b.dart'.`
+
+Se a metade de leitura é `final`, `const` ou `late final`, não há ambiguidade:
+a leitura é da variável e a escrita é do setter (`corpus/native/204`).
+
+**Índice `dynamic` de uma atribuição composta.** O índice é avaliado uma vez e
+convertido duas: para o parâmetro de `[]` e para o de `[]=`. Se o valor da
+expressão é descartado (`a[d]++;`, `a[d] op= v;`, também em cascata, `?[`,
+`super[…]` e extensão), a conversão para `[]=` vem antes da leitura; em `??=`,
+depois do teste de `null` e antes do valor. Em `++a[d];`, `--a[d];`,
+`(a[d]++);` e `(a[d] += 1);` o CFE trata o valor como usado, e a conversão vem
+depois da leitura e do valor. Só a ordem dos erros muda (`corpus/js/428`,
+`corpus/js/449`, `corpus/native/203`).
