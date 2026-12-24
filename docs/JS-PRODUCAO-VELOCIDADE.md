@@ -4938,6 +4938,43 @@ router do ngx_next é o índice `tables[state]` de `_createTables` (`dart:core`,
 
 **Casos.** `corpus/js/420` a `424`, e `429` para 7 a 10.
 
+#### 16.31.1 A auditoria dos 420 programas, classificada
+
+Os programas das auditorias do emissor, contra a VM 3.6.2, em `-O1` e `-O2`, com o
+SSA desligado e ligado (`ab83ec9f` com os itens 7 a 10). São 263 iguais à VM, 56
+que diferem dela e são iguais ao `dart2js` 3.6.2, 50 recusados pelos dois e 51 que
+diferem dos dois. Destes 51, linha a linha:
+
+| Grupo | Programas |
+|---|---|
+| Só texto sem garantia | 12 |
+| A VM viola a linguagem (*setter* de `late final`, `vm-wrong` da §16.26); a linha é igual à do `dart2js` | 12 |
+| Defeito já registrado | 27 |
+
+Quatro dos doze de `late final` têm também uma linha errada só com o SSA ligado: é
+o defeito novo JS37.
+
+**Texto.** Três programas imprimem o tempo que levaram. Os outros nove imprimem o
+`toString` de uma função, o nome de uma classe interna do SDK (`_TypeError`,
+`_Future`) ou a mensagem de um `NoSuchMethodError`. `Type.toString` diz que não há
+formato garantido (`sdk/lib/core/type.dart`), e `Object.toString` diz que o texto
+padrão serve para depurar (`object.dart`); a mensagem do erro não tem formato
+documentado. O `dart2js` sem minificar também difere da VM em cada uma dessas
+linhas: `Closure 'main__closure0'`, `NullError`, `method not found: '_w='`.
+
+**Registrados.** JS13 (2), JS15 (3), JS16 (6), JS17 (3), JS18 (1), JS19 (3),
+JS21 (3), JS31 (1), JS32 (1), JS33 (3) e JS34 (1).
+
+**Novos**, do mais grave ao menos: JS37 (valor errado aceito, só com o SSA ligado) e
+JS36 (exceção errada, em todos os modos). O JS36 veio de outra sonda, não dos 51. O
+JS16 é mais amplo do que estava escrito, e é o mais grave dos que valem no modo
+padrão.
+
+**Recusados.** Os 50 têm a mesma causa nos dois. Em 45 o primeiro erro sai na mesma
+posição. Em quatro a regra é a mesma, com o erro noutro ponto da declaração; no
+último a duplicata sai na mesma posição, depois de um erro de avaliação da
+constante que a VM não dá.
+
 ### 16.32 Lista alterada durante o laço: a produção lança, como o dart2js
 
 **Defeito.** O iterador de uma lista compara o tamanho a cada passo e lança
