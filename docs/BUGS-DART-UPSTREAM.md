@@ -612,7 +612,7 @@ void main() {
 
 - **Expected:** Prints `1` twice: `f` has the same type as `id`. `dart analyze` 3.6.2 and 3.14.5 finds no error.
 - **Actual:** `dart run` and dartdevc 3.6.2 and 3.14.5 refuse the last call: `The argument type 'Never Function(Never)' can't be assigned to the parameter type 'int Function(int)'`. `apply(id, 1)` compiles.
-- **Notes:** In the source of 3.14.5, a tear-off is instantiated in the context that still has unknown parts (`instantiateTearOff`), and a variable goes through `ensureAssignableResult`, which first closes the context with `computeGreatestClosure`, so the parameter becomes `Never`. We have not checked which of the two the specification asks for: if it is the front end, the defect is in the analyzer. Quote it before opening the issue.
+- **Notes:** In the source of 3.14.5, a tear-off is instantiated in the context that still has unknown parts (`instantiateTearOff`), and a variable goes through `ensureAssignableResult`, which first closes the context with `computeGreatestClosure`, so the parameter becomes `Never`. The specification, in "Generic Function Instantiation" (`dartLangSpec.tex`), speaks of "an expression whose static type G is a generic function type" and does not separate a tear-off from a variable. It leaves the computation of the type arguments to a future version, and `inference.md` has a TODO for it.
 - *Origem:* investigação do JS74, 24/12/2026.
 
 ## Como repetir
