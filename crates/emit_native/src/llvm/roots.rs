@@ -16,6 +16,8 @@
 //!   live value would lose its root. Parameters interfere with each other and with what
 //!   is live at the entry; the `phi`s of a block, with each other and with what is live
 //!   at its start.
+//! * An address into an object (`crate::derived`) is no reference, but each of
+//!   its uses is also one of the object: whatever points into it, it lives.
 //! * The `alloca`s of type `Ref` (mutable locals, G2) keep their own
 //!   slot: the slot follows each write.
 //!
@@ -207,6 +209,10 @@ pub fn analyze_with_options(
         .collect();
     let n = candidates.len();
     let idx = |v: &ValueId| index.get(v).copied();
+    let owners = crate::derived::owners(func);
+    // The candidate that a use of `v` keeps alive: `v` itself, or the owner of
+    // the address `v`.
+    let used = |v: &ValueId| idx(v).or_else(|| idx(owners.get(v)?));
 
     let position: HashMap<BlockId, usize> = func
         .blocks
@@ -227,7 +233,7 @@ pub fn analyze_with_options(
             }
             for (origin, op) in incoming {
                 if let Operand::Val(v) = op
-                    && let Some(i) = idx(v)
+                    && let Some(i) = used(v)
                 {
                     phi_uses.entry((*origin, block.id)).or_default().push(i);
                 }
@@ -266,7 +272,7 @@ pub fn analyze_with_options(
         // block are collection points.
         let mut before = live_set.clone();
         for v in terminator_uses(&block.terminator) {
-            if let Some(i) = idx(&v) {
+            if let Some(i) = used(&v) {
                 before.by(i);
             }
         }
@@ -284,7 +290,7 @@ pub fn analyze_with_options(
                 before.take_out(d);
             }
             for v in uses_of(inst) {
-                if let Some(i) = idx(&v) {
+                if let Some(i) = used(&v) {
                     before.by(i);
                 }
             }
@@ -302,7 +308,7 @@ pub fn analyze_with_options(
         let block = &func.blocks[b];
         let mut live_set = exit;
         for v in terminator_uses(&block.terminator) {
-            if let Some(i) = idx(&v) {
+            if let Some(i) = used(&v) {
                 live_set.by(i);
             }
         }
@@ -314,7 +320,7 @@ pub fn analyze_with_options(
                 live_set.take_out(d);
             }
             for v in uses_of(inst) {
-                if let Some(i) = idx(&v) {
+                if let Some(i) = used(&v) {
                     live_set.by(i);
                 }
             }

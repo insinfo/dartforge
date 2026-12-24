@@ -5,6 +5,7 @@ pub mod compact_stack_trace;
 pub mod context;
 pub mod contracts;
 pub mod cross;
+mod derived;
 #[cfg(feature = "embedded-llvm")]
 pub mod distributed_lto;
 pub mod driver;

@@ -9,6 +9,7 @@
 
 use super::super::cfg::Cfg;
 use super::super::operands::{largest_ids, operands, terminator_operands};
+use crate::derived::CORE_STORAGE;
 use crate::hir::*;
 use std::collections::{HashMap, HashSet};
 
@@ -26,41 +27,17 @@ struct Origin {
 }
 
 fn origins(f: &Function) -> HashMap<ValueId, Origin> {
-    let mut der = HashMap::new();
-    loop {
-        let before = der.len();
-        for (v, inst, _) in f.blocks.iter().flat_map(|b| &b.instructions) {
-            if der.contains_key(v) {
-                continue;
-            }
-            let o = match inst {
-                Instruction::CallRuntime { name, args, .. }
-                    if matches!(name.as_str(), "df.typed_data" | "df.core_storage") =>
-                {
-                    match args.as_slice() {
-                        [(Operand::Val(list), Type::Ref)] => Some(Origin {
-                            list: *list,
-                            root: *v,
-                            core: name == "df.core_storage",
-                        }),
-                        _ => None,
-                    }
-                }
-                Instruction::Add(a, b) => [a, b].into_iter().find_map(|o| match o {
-                    Operand::Val(x) => der.get(x).copied(),
-                    _ => None,
-                }),
-                Instruction::Sub(Operand::Val(a), _) => der.get(a).copied(),
-                _ => None,
+    crate::derived::origins(f, &["df.typed_data", CORE_STORAGE])
+        .into_iter()
+        .map(|(v, o)| {
+            let origin = Origin {
+                list: o.owner,
+                root: o.root,
+                core: o.source == CORE_STORAGE,
             };
-            if let Some(o) = o {
-                der.insert(*v, o);
-            }
-        }
-        if der.len() == before {
-            return der;
-        }
-    }
+            (v, origin)
+        })
+        .collect()
 }
 
 /// The values that are addresses derived from lists.

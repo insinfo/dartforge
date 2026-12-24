@@ -235,6 +235,10 @@ pub struct LlvmEmitter<'a> {
     /// inline (the values of their `dartforge_arc_frame_open_v1`; their slots'
     /// address is `%fs{v}`, null under the audit).
     frame_slots: std::collections::HashSet<u32>,
+    /// The reads of a typed list whose number the function uses after the list
+    /// may be gone (`crate::derived::outlasting_reads`): they call the helper
+    /// that LLVM may not move ([`ir_typed::FIXED`]).
+    outlasting_reads: std::collections::HashSet<ValueId>,
     elided_drops: std::collections::HashSet<u32>,
     /// The LLVM label of the stretch being emitted (that of the block, or the last one that a
     /// split instruction opened): the predecessor of an inner `phi`.
@@ -514,6 +518,7 @@ impl<'a> LlvmEmitter<'a> {
             exit_labels: std::collections::HashMap::new(),
             moved_writes: std::collections::HashSet::new(),
             frame_slots: std::collections::HashSet::new(),
+            outlasting_reads: std::collections::HashSet::new(),
             elided_drops: std::collections::HashSet::new(),
             current_label: String::new(),
 
@@ -1290,11 +1295,8 @@ impl<'a> LlvmEmitter<'a> {
             self.module.arc_memory,
             self.module.arc_nursery_writes,
         ));
-        self.out.push_str(if crate::target::is_wasm() {
-            ir_typed::HELPERS_WASM
-        } else {
-            ir_typed::HELPERS
-        });
+        self.out
+            .push_str(ir_typed::helpers(crate::target::is_wasm()));
         let value_class = value_class(&self.module.runtime_cids);
         self.out.push_str(&value_class);
         self.out
@@ -1605,6 +1607,10 @@ impl<'a> LlvmEmitter<'a> {
         }
         self.slots = std::mem::take(&mut analysis.slots);
         self.function_roots = analysis;
+        self.outlasting_reads =
+            crate::derived::outlasting_reads(func, &|inst| self.may_collect(inst), &|b| {
+                converting_blocks.contains(&b.0)
+            });
         // Roots by maps: every function is `gc` — the
         // `rewrite-statepoints-for-gc` turns its calls that may
         // collect into statepoints (`crates/llvm`, `generate`), each one with the
@@ -3310,7 +3316,13 @@ impl<'a> LlvmEmitter<'a> {
                         if *ret_ty == Type::Void {
                             writeln!(self.out, "  call {r} @{name}({joined})").unwrap();
                         } else {
-                            writeln!(self.out, "  %v{v} = call {r} @{name}({joined})").unwrap();
+                            let fixed = if self.outlasting_reads.contains(vid) {
+                                ir_typed::FIXED
+                            } else {
+                                ""
+                            };
+                            writeln!(self.out, "  %v{v} = call {r} @{name}{fixed}({joined})")
+                                .unwrap();
                         }
                         if marks != 0 {
                             writeln!(self.out, "  call void @dartforge_effects_after()").unwrap();
