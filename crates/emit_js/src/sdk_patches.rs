@@ -1412,6 +1412,21 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
         "  bool get isEmpty => length == 0;\n\n  @notNull\n  bool get isNotEmpty => !isEmpty;",
         "  bool get isEmpty => JS<bool>('!', '#.length === 0', this);\n\n  @notNull\n  bool get isNotEmpty => JS<bool>('!', '#.length !== 0', this);",
     ),
+    // A constant holding `-0.0` is not the one holding `0.0`
+    // (`docs/PENDENCIAS.md`, JS45). `dart.const`, `dart.constList`,
+    // `dart.constMap` and `dart.constSet` canonicalize through a tree of
+    // JavaScript `Map`s whose keys are the field values or elements, and a
+    // `Map` key does not separate `-0` from `0` (`SameValueZero`): the
+    // second constant became the first, so `1 / const C(-0.0).d` was
+    // `Infinity` when `const C(0.0)` came first. A `-0` key goes in as
+    // `constants`, the table of the objects, which is never the value of a
+    // constant. `NaN` stays one key, as `identical` says of it on the VM.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "Object _lookupNonTerminal(Object map, Object? key) {\n  var result = JS('', '#.get(#)', map, key);",
+        "Object _lookupNonTerminal(Object map, Object? key) {\n  if (JS<bool>('!', '# === 0 && 1 / # < 0', key, key)) key = constants;\n  var result = JS('', '#.get(#)', map, key);",
+    ),
     // The production file in parts (`emit_js_production::parts`): the
     // emitter's `dart.loadLibrary(library, prefix, "")` receives, after the
     // assembly, the parts of the import in the third argument (`"3,1"`), and

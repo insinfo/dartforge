@@ -1377,6 +1377,11 @@ pub fn write_with_options(
 ///   before 14.1), as in dart2js: the reference keeps its target, which is
 ///   legal because collection is never guaranteed, and the finalizer never
 ///   calls back (the production profile patches `core_patch.dart`).
+/// * a constant holding `-0.0` is not the one holding `0.0`: the key `-0`
+///   of the canonicalization tables (`_lookupNonTerminal`) goes in as
+///   `dart.constants`, since a `Map` does not separate it from `0`
+///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
+///   `operations.dart`, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1407,6 +1412,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "this[_registry] = new FinalizationRegistry(",
             r#"this[_registry] = typeof FinalizationRegistry != "function" ? {register() {}, unregister() {}} : new FinalizationRegistry("#,
+        ),
+        (
+            "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
+            "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);
