@@ -236,7 +236,14 @@ impl Verifier<'_> {
                 condition(0)?;
                 1
             }
-            Op::IsNull | Op::Is(_) | Op::Known(_) | Op::NullCheck => 1,
+            Op::MoveNext | Op::Current => {
+                let of = node.inputs.first().map(|&i| g.op(i));
+                if !matches!(of, Some(Op::Iterate(_))) {
+                    return Err("of something that is not an iteration".into());
+                }
+                1
+            }
+            Op::Iterate(_) | Op::IsNull | Op::Is(_) | Op::Known(_) | Op::NullCheck => 1,
             Op::Block(_) | Op::Try { .. } | Op::Caught(_) => 0,
             Op::Loop(body) => {
                 let count = node.inputs.len();
@@ -255,6 +262,22 @@ impl Verifier<'_> {
                     return Err(format!("{of:?} is not around"));
                 }
                 node.inputs.len()
+            }
+            Op::Rethrow(of) => {
+                let catch = match g.op(of) {
+                    Op::Try { catch, .. } => catch,
+                    _ => None,
+                };
+                let mut r = Some(node.region);
+                while r.is_some() && r != catch {
+                    r = r
+                        .and_then(|r| g.owners[r.index()])
+                        .map(|o| g.node(o).region);
+                }
+                if r.is_none() {
+                    return Err(format!("outside the `catch` of {of:?}"));
+                }
+                0
             }
             Op::Return => node.inputs.len().min(1),
             Op::Throw => 1,

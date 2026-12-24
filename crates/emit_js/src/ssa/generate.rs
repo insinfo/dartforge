@@ -14,17 +14,19 @@ use super::host::ContextHost;
 use crate::body::FnEmitter;
 use crate::ctx::{Ctx, MemberKind};
 use crate::js::{
-    self, Js, P_ADD, P_AND, P_ASSIGN, P_COND, P_EQ, P_OR, P_PRIMARY, P_SHIFT, P_UNARY,
+    self, Js, P_ADD, P_AND, P_ASSIGN, P_COND, P_EQ, P_MUL, P_OR, P_PRIMARY, P_REL, P_SHIFT, P_UNARY,
 };
 use crate::ty::Ty;
 use dartforge_elements::model::{ClassKind, Element, FunctionElementId, FunctionKind};
 use dartforge_frontend::ast::{self, BinaryOp, ExprKind};
 use dartforge_js_ir::assemble::{can_throw, effects};
 use dartforge_js_ir::graph::*;
-use dartforge_js_ir::kernel::{ConstValue, Constant};
+use dartforge_js_ir::kernel::{ConstId, ConstValue, Constant};
+use dartforge_js_ir::kinds::number_kinds;
 use dartforge_js_ir::lower::Refusal;
 use dartforge_js_ir::value::kind;
 use dartforge_types::resolved::Resolved;
+use dartforge_types::table::TypeId;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 type Written<T> = Result<T, Refusal>;
@@ -53,6 +55,24 @@ pub(super) struct Generator<'e, 'm, 'a> {
     written: Vec<NodeId>,
     names: FxHashMap<NodeId, String>,
     labels: FxHashMap<NodeId, String>,
+    walks: FxHashMap<NodeId, Walk>,
+    /// [`number_kinds`], once an operator asks.
+    kinds: Option<Vec<u32>>,
+}
+
+/// How a `for`-`in` is written: the choices of `open_array_walk` of the direct
+/// emitter, with the same effects.
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    /// A JavaScript array whose length may change: by index, the length compared
+    /// with the first one at every step.
+    Array,
+    /// An array of a length that nothing changes: by index.
+    Fixed,
+    /// A `List` that is an array or not: asked once, before the first step.
+    Either,
+    /// The Dart iterator, which compares.
+    Iterator,
 }
 
 pub(super) fn generate<'m, 'a>(
@@ -91,6 +111,8 @@ pub(super) fn generate<'m, 'a>(
         written: Vec::new(),
         names: FxHashMap::default(),
         labels: FxHashMap::default(),
+        walks: FxHashMap::default(),
+        kinds: None,
         g,
     };
     w.plan(ENTRY);
@@ -98,9 +120,13 @@ pub(super) fn generate<'m, 'a>(
     if !w.keeps_order() {
         return refuse("ssa: order");
     }
-    // A temporary of the direct emitter would need a place to be declared.
-    if !w.e.temps.is_empty() || !w.e.w.out.is_empty() {
-        return refuse("ssa: temporary of the emitter");
+    if !w.e.w.out.is_empty() {
+        return refuse("ssa: statement of the emitter");
+    }
+    // Each is set and read inside the text of one operation.
+    let temps = &w.e.temps;
+    if !temps.is_empty() {
+        return Ok(format!("let {};\n{text}", temps.join(", ")));
     }
     Ok(text)
 }
@@ -184,6 +210,73 @@ impl Generator<'_, '_, '_> {
         }
     }
 
+    /// Whether input `k` of `n` has to be a name, or what costs as little: the
+    /// direct emitter has a better text for `n` then.
+    fn needs_name(&self, n: NodeId, k: usize) -> bool {
+        let ctx = self.host.ctx;
+        let node = self.g.node(n);
+        let ty = |k: usize, at: TypeId| self.ty(node.inputs[k], Some(TypeOf(at)));
+        match node.op {
+            Op::Call(c) => {
+                let call = &self.g.calls[c.index()];
+                let Callee::Instance(f) = call.callee else {
+                    return false;
+                };
+                if self.name_of(f) != "[]" {
+                    return k == 0
+                        && node.inputs.len() == 1
+                        && crate::accessor_inline::needs_name(ctx, f);
+                }
+                // `emit_index_get`: `r[i] ?? r[$_get](i)`.
+                let array =
+                    (self.array(node.inputs[0])).unwrap_or_else(|| ty(0, call.input_types[0]));
+                self.e.checks.index_bounds
+                    && self.e.indexable_receiver(&array).is_some()
+                    && !self.is_pure(node.inputs[k])
+            }
+            Op::Getter(c) => match self.g.calls[c.index()].callee {
+                Callee::Instance(f) => crate::accessor_inline::needs_name(ctx, f),
+                _ => false,
+            },
+            // `emit_equals`: `a === b || a == null && b == null`.
+            Op::Equals(_) => {
+                let of = |k: usize| self.ty(node.inputs[k], None);
+                let (l, r) = (of(0), of(1));
+                let kind = |t: &Ty| crate::expr::js_equality_kind(ctx, t);
+                ctx.is_potentially_nullable(&l)
+                    && ctx.is_potentially_nullable(&r)
+                    && kind(&l).is_some()
+                    && kind(&l) != kind(&r)
+            }
+            _ => false,
+        }
+    }
+
+    /// The text of `n` has no effect and no call (`is_pure_operand`).
+    fn is_pure(&self, n: NodeId) -> bool {
+        let node = self.g.node(n);
+        if node.op.is_free() || self.uses[n.index()] != 1 {
+            return !matches!(node.op, Op::Constant(_)) || node.value.only(kind::NUM);
+        }
+        match node.op {
+            Op::LoopParam { .. } | Op::Caught(_) | Op::StaticGet(_) => true,
+            Op::FieldGet(_) => self.is_pure(node.inputs[0]),
+            Op::Call(c) => {
+                use BinaryOp::*;
+                let op = self.g.calls[c.index()].operator;
+                matches!(op, Some(Add | Sub | Mul | BitAnd | BitOr | BitXor))
+                    && node.value.only(kind::NUM)
+                    && (node.inputs.iter())
+                        .all(|&i| self.g.value(i).only(kind::NUM) && self.is_pure(i))
+            }
+            _ => false,
+        }
+    }
+
+    fn name_of(&self, f: FunctionElementId) -> &str {
+        self.host.ctx.name(self.host.ctx.program.function(f).name)
+    }
+
     fn plan(&mut self, r: RegionId) {
         let nodes = self.g.region(r);
         for &n in nodes {
@@ -248,7 +341,11 @@ impl Generator<'_, '_, '_> {
             if k == 0 && receiver.is_some() {
                 self.receivers.pop();
             }
-            if self.g.op(i).is_free() || self.uses[i.index()] != 1 || self.inline[i.index()] {
+            if self.g.op(i).is_free()
+                || self.uses[i.index()] != 1
+                || self.inline[i.index()]
+                || self.needs_name(n, k)
+            {
                 continue;
             }
             while *at > 0 && self.is_silent(nodes[*at - 1]) {
@@ -291,6 +388,7 @@ impl Generator<'_, '_, '_> {
                 && self.g.node(i).region == self.g.node(n).region
                 && !self.g.op(i).is_free()
                 && self.is_movable(i)
+                && !self.needs_name(n, k)
             {
                 self.inline[i.index()] = true;
                 self.float(i);
@@ -369,7 +467,7 @@ impl Generator<'_, '_, '_> {
                         out += &format!("continue {};\n", self.label(of));
                     }
                 }
-                Op::EndFinally => {}
+                Op::EndFinally | Op::Unreachable => {}
                 Op::Return => match self.g.node(n).inputs.first() {
                     Some(&v) => {
                         let v = self.value(v)?;
@@ -417,20 +515,30 @@ impl Generator<'_, '_, '_> {
                 }
                 Op::Try {
                     body,
-                    catch: None,
-                    finally: Some(finally),
+                    catch,
+                    finally,
                 } => {
                     self.declare_phis(n, &mut out);
                     let inner = falls.of(n, at + 1 == nodes.len());
                     let a = self.region(body, &inner)?;
-                    // The end of a `finally` goes on with what it interrupted.
-                    let b = self.region(finally, &Falls::default())?;
+                    let mut text = format!("try {{\n{a}}}");
+                    if let Some(r) = catch {
+                        let b = self.region(r, &inner)?;
+                        text += &format!(" catch ({}) {{\n{b}}}", thrown(n));
+                    }
+                    if let Some(r) = finally {
+                        // Its end goes on with what it interrupted.
+                        let b = self.region(r, &Falls::default())?;
+                        text += &format!(" finally {{\n{b}}}");
+                    }
                     if let Some(l) = self.labels.get(&n) {
                         out += &format!("{l}: ");
                     }
-                    out += &format!("try {{\n{a}}} finally {{\n{b}}}\n");
+                    out += &text;
+                    out += "\n";
                 }
-                Op::Try { .. } => return refuse("ssa: catch"),
+                Op::Iterate(of) => out += &self.walk(n, of)?,
+                Op::Rethrow(of) => out += &format!("throw {};\n", thrown(of)),
                 Op::Throw => {
                     let v = self.value(self.g.node(n).inputs[0])?;
                     out += &format!("dart.throw({});\n", v.code);
@@ -499,6 +607,82 @@ impl Generator<'_, '_, '_> {
         }
         out += &format!("while ({condition}) {{\n{text}}}\n");
         Ok(out)
+    }
+
+    /// What a `for`-`in` declares before its loop.
+    fn walk(&mut self, n: NodeId, of: TypeId) -> Written<String> {
+        let input = self.g.node(n).inputs[0];
+        let source = self.g.unchecked(input);
+        let value = self.value(input)?;
+        self.written.push(n);
+        let ctx = self.host.ctx;
+        let ty = ctx.ty_of(of);
+        let iterable = ctx
+            .iterable_
+            .and_then(|c| ctx.as_super(&ty, c))
+            .ok_or(Refusal("ssa: for-in of another type"))?;
+        let walk = match self.g.op(source) {
+            Op::Constant(c) if self.constant_list(source, c) => Walk::Fixed,
+            _ => match self.e.indexable_receiver(&ty) {
+                Some(c) if ctx.filter.is_some_and(|f| f.typed_array_class(c)) => Walk::Fixed,
+                Some(_) => Walk::Array,
+                _ if self.array(source).is_some() => Walk::Array,
+                _ if ctx.list_.is_some_and(|l| ctx.as_super(&ty, l).is_some()) => Walk::Either,
+                _ => Walk::Iterator,
+            },
+        };
+        let name = self.name(n);
+        let key = self.e.member_key_string(&iterable, "iterator");
+        let get = match key.strip_prefix('"').and_then(|k| k.strip_suffix('"')) {
+            Some(k) if js::is_js_ident(k) => format!(".{k}"),
+            _ => format!("[{key}]"),
+        };
+        let text = match walk {
+            Walk::Iterator => format!("let {name} = {}{get};\n", object(&value)),
+            Walk::Fixed => format!("let {name} = {}, {name}$i = -1;\n", value.at(P_ASSIGN)),
+            Walk::Array => format!(
+                "let {name} = {}, {name}$n = {name}.length, {name}$i = -1;\n",
+                value.at(P_ASSIGN)
+            ),
+            Walk::Either => format!(
+                "let {name} = {}, {name}$a = Array.isArray({name}), {name}$n = {name}$a ? {name}.length : ({name} = {name}{get}, 0), {name}$i = -1;\n",
+                value.at(P_ASSIGN)
+            ),
+        };
+        self.walks.insert(n, walk);
+        Ok(text)
+    }
+
+    /// The constant `c` of the node `n` is a list, not another iterable.
+    fn constant_list(&self, n: NodeId, c: ConstId) -> bool {
+        let constant = self.g.sources[self.g.node(n).source.index()]
+            .body
+            .constant(c);
+        (constant.source).is_some_and(|(unit, e)| unit == self.e.unit && self.e.fixed_list(e))
+    }
+
+    /// `moveNext()` or `current` of the `for`-`in` `of`.
+    fn step(&mut self, op: Op, of: NodeId) -> Written<Js> {
+        let walk = *self.walks.get(&of).ok_or(Refusal("ssa: for-in"))?;
+        let x = self.name(of);
+        Ok(match (walk, op == Op::MoveNext) {
+            // The first step compares the length with itself.
+            (Walk::Array | Walk::Either, true) => {
+                self.e.m.use_sdk("_js_helper");
+                let step = format!(
+                    "({x}.length === {x}$n || _js_helper.throwConcurrentModificationError({x}), ++{x}$i < {x}$n)"
+                );
+                match walk {
+                    Walk::Array => Js::prim(step),
+                    _ => Js::prim(format!("({x}$a ? {step} : {x}.moveNext())")),
+                }
+            }
+            (Walk::Either, false) => Js::prim(format!("({x}$a ? {x}[{x}$i] : {x}.current)")),
+            (Walk::Fixed, true) => Js::new(format!("++{x}$i < {x}.length"), P_REL),
+            (Walk::Array | Walk::Fixed, false) => Js::prim(format!("{x}[{x}$i]")),
+            (Walk::Iterator, true) => Js::prim(format!("{x}.moveNext()")),
+            (Walk::Iterator, false) => Js::prim(format!("{x}.current")),
+        })
     }
 
     fn params(&self, of: NodeId, body: RegionId) -> Vec<NodeId> {
@@ -713,7 +897,8 @@ impl Generator<'_, '_, '_> {
                 };
                 let literal = matches!(constant.value, ConstValue::Int(_) | ConstValue::Double(_));
                 let named = is_name(&program.unit(unit).ast, e);
-                if unit != self.e.unit || !(literal || named) || named && self.is_local(e) {
+                let list = is_plain_list(&program.unit(unit).ast, e);
+                if unit != self.e.unit || !(literal || named || list) || named && self.is_local(e) {
                     return refuse("ssa: constant");
                 }
                 let ty = ctx.ty_of(node.ty);
@@ -721,16 +906,12 @@ impl Generator<'_, '_, '_> {
             }
             Op::FieldGet(f) => {
                 let access = self.field(f)?;
-                Js::prim(format!("{}{access}", texts[0].at(P_PRIMARY)))
+                Js::prim(format!("{}{access}", object(&texts[0])))
             }
             Op::FieldSet(f) => {
                 let access = self.field(f)?;
                 Js::new(
-                    format!(
-                        "{}{access} = {}",
-                        texts[0].at(P_PRIMARY),
-                        texts[1].at(P_ASSIGN)
-                    ),
+                    format!("{}{access} = {}", object(&texts[0]), texts[1].at(P_ASSIGN)),
                     P_ASSIGN,
                 )
             }
@@ -765,9 +946,7 @@ impl Generator<'_, '_, '_> {
                 let mut ty = self.ty(input(0), Some(TypeOf(call.input_types[0])));
                 // A list that can only be an array (`crate::proven_array`).
                 if matches!(name, "length" | "isEmpty" | "isNotEmpty")
-                    && let Op::FieldGet(v) | Op::StaticGet(v) =
-                        self.g.op(self.g.unchecked(input(0)))
-                    && let Some(array) = self.e.proven_array_variable(v, true)
+                    && let Some(array) = self.array(input(0))
                 {
                     ty = array;
                 }
@@ -781,13 +960,13 @@ impl Generator<'_, '_, '_> {
                     {
                         return refuse("ssa: setter");
                     }
+                    let to = ty.non_null();
+                    if let Some(js) = self.e.inline_setter(&texts[0], &to, name, &texts[1]) {
+                        return Ok(js);
+                    }
                     let access = self.e.member_access(&ty.non_null(), name, true);
                     Js::new(
-                        format!(
-                            "{}{access} = {}",
-                            texts[0].at(P_PRIMARY),
-                            texts[1].at(P_ASSIGN)
-                        ),
+                        format!("{}{access} = {}", object(&texts[0]), texts[1].at(P_ASSIGN)),
                         P_ASSIGN,
                     )
                 }
@@ -848,7 +1027,14 @@ impl Generator<'_, '_, '_> {
                 format!("{} = {}", self.cell(c), texts[0].at(P_ASSIGN)),
                 P_ASSIGN,
             ),
-            Op::CellNew(_) | Op::Caught(_) => return refuse("ssa: operation"),
+            Op::MoveNext | Op::Current => return self.step(node.op, node.inputs[0]),
+            // `emit_try` of the direct emitter.
+            Op::Caught(i) => {
+                let of = self.g.owners[node.region.index()].ok_or(Refusal("ssa: catch"))?;
+                let f = if i == 0 { "getThrown" } else { "stackTrace" };
+                Js::prim(format!("dart.{f}({})", thrown(of)))
+            }
+            Op::CellNew(_) => return refuse("ssa: operation"),
             Op::Phi { .. }
             | Op::LoopParam { .. }
             | Op::If { .. }
@@ -856,10 +1042,12 @@ impl Generator<'_, '_, '_> {
             | Op::Loop(_)
             | Op::Try { .. }
             | Op::EndFinally
+            | Op::Iterate(_)
             | Op::Break(_)
             | Op::Continue(_)
             | Op::Return
             | Op::Throw
+            | Op::Rethrow(_)
             | Op::Unreachable
             | Op::Known(_) => return refuse("ssa: operation"),
         })
@@ -895,6 +1083,28 @@ impl Generator<'_, '_, '_> {
             self.e
                 .member_access(&Ty::iface(c), self.e.name(v.name), false)
         })
+    }
+
+    /// The type of `n` as an array, when it reads a variable that only ever has
+    /// one (`crate::proven_array`). A lazy variable is read through its getter.
+    fn array(&self, n: NodeId) -> Option<Ty> {
+        let v = match self.g.op(self.g.unchecked(n)) {
+            Op::FieldGet(v) | Op::StaticGet(v) => v,
+            Op::Getter(c) => {
+                let call = &self.g.calls[c.index()];
+                match call.callee {
+                    Callee::Static(f) => self.host.ctx.program.function(f).variable?,
+                    Callee::Instance(f) => {
+                        let r = self.g.unchecked(self.g.node(self.g.unchecked(n)).inputs[0]);
+                        let recv = self.host.ctx.ty_of(call.input_types[0]);
+                        return (self.e).proven_array_getter(f, &recv, self.g.op(r) == Op::This);
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        self.e.proven_array_variable(v, true)
     }
 
     fn static_(&mut self, f: dartforge_elements::model::VariableId) -> Written<String> {
@@ -947,7 +1157,7 @@ impl Generator<'_, '_, '_> {
             let class = element.class.ok_or(Refusal("ssa: constructor"))?;
             let created = ctx.ty_of(node.ty);
             if element.factory
-                || !super::host::ordinary(ctx, f)
+                || !super::host::written_in_dart(ctx, f)
                 || created.class() != Some(class)
                 || created.is_nullable()
                 || ctx.program.class(class).kind != ClassKind::Class
@@ -1002,6 +1212,9 @@ impl Generator<'_, '_, '_> {
                 return refuse("ssa: operator of an object");
             }
             let [l, r]: [Js; 2] = texts.try_into().map_err(|_| Refusal("ssa: operator"))?;
+            if let Some(js) = self.never_negative(op, node.inputs[0], [&l, &r], [&lt, &rt]) {
+                return Ok(js);
+            }
             return Ok(self.e.emit_binop_values(op, l, &lt, r, &rt, None).0);
         }
         let is_static = matches!(call.callee, Callee::Static(_));
@@ -1036,10 +1249,7 @@ impl Generator<'_, '_, '_> {
             return Ok(js.0);
         }
         if !is_static && ctx.program.library(element.library).is_sdk {
-            let array = match self.g.op(self.g.unchecked(node.inputs[0])) {
-                Op::FieldGet(v) | Op::StaticGet(v) => self.e.proven_array_variable(v, true),
-                _ => None,
-            };
+            let array = self.array(node.inputs[0]);
             let argument = (texts.len() == 2 && call.named.is_empty()).then(|| ty(self, 1));
             let lt = ty(self, 0);
             return self.sdk_call(call, name, f, texts, lt, array, argument);
@@ -1079,10 +1289,60 @@ impl Generator<'_, '_, '_> {
                 return refuse("ssa: receiver");
             }
             let access = self.e.member_access(&lt, name, false);
-            format!("{}{access}", receiver.at(P_PRIMARY))
+            format!("{}{access}", object(&receiver))
         };
         let args = self.arguments(call, texts);
         Ok(Js::prim(format!("{callee}({args})")))
+    }
+
+    /// `x >> k` and `x % y` of an `x` that is never negative, which are the
+    /// operators of JavaScript (`crate::nonnegative`). There the names of the
+    /// source are followed; here the values are, through the loops too.
+    fn never_negative(
+        &mut self,
+        op: BinaryOp,
+        x: NodeId,
+        [l, r]: [&Js; 2],
+        [lt, rt]: [&Ty; 2],
+    ) -> Option<Js> {
+        let ctx = self.host.ctx;
+        let int = |t: &Ty| ctx.is_int(t) && !t.is_nullable();
+        if !matches!(op, BinaryOp::Shr | BinaryOp::Rem)
+            || !int(lt)
+            || !int(rt)
+            || !crate::nonnegative::enabled()
+        {
+            return None;
+        }
+        let g = self.g;
+        let kinds = self.kinds.get_or_insert_with(|| number_kinds(g))[x.index()];
+        // `NaN` and the infinities give the same with both texts.
+        if kinds == 0 || kinds & !kind::INT != 0 || kinds & kind::NEGATIVE != 0 {
+            return None;
+        }
+        match op {
+            BinaryOp::Shr => {
+                let k = crate::expr::literal_shift(&r.code).filter(|&k| k <= 31)?;
+                Some(Js::new(format!("{} >>> {k}", l.at(P_SHIFT)), P_SHIFT))
+            }
+            // `-0.0 % 5` is `-0` in JavaScript and `0` in Dart.
+            _ if kinds & kind::MINUS_ZERO != 0 || !crate::own_sdk::certified_number_modulo(ctx) => {
+                None
+            }
+            _ => {
+                // A literal that is not positive keeps the call.
+                let literal = r.code.trim_start_matches(['(', '-', ' ']);
+                if literal.starts_with(|c: char| c.is_ascii_digit())
+                    && crate::expr::literal_modulus(&r.code).is_none()
+                {
+                    return None;
+                }
+                Some(Js::new(
+                    format!("{} % {}", l.at(P_MUL), r.at(P_MUL + 1)),
+                    P_MUL,
+                ))
+            }
+        }
     }
 
     /// The type arguments and the arguments of a call.
@@ -1148,33 +1408,21 @@ impl Generator<'_, '_, '_> {
             ("[]", [i]) => return Ok(self.e.emit_index_get(recv, &view, i, None).0),
             ("[]=", [i, v]) => return Ok(self.e.emit_index_set_with(recv, &view, i, v, true)),
             ("add", [v]) if is_array => {
-                let (recv, v) = (recv.at(P_PRIMARY), v.at(P_ASSIGN));
+                let (recv, v) = (object(recv), v.at(P_ASSIGN));
                 return Ok(Js::prim(format!("(void {recv}.push({v}))")));
             }
             ("startsWith" | "endsWith" | "contains" | "indexOf" | "lastIndexOf", [v])
                 if ctx.is_string(&lt) && argument.as_ref().is_some_and(|t| ctx.is_string(t)) =>
             {
                 let method = if name == "contains" { "includes" } else { name };
-                return Ok(Js::prim(format!(
-                    "{}.{method}({})",
-                    recv.at(P_PRIMARY),
-                    v.code
-                )));
+                return Ok(Js::prim(format!("{}.{method}({})", object(recv), v.code)));
             }
             ("codeUnitAt", [i]) if ctx.is_string(&lt) && !self.e.checks.index_bounds => {
-                return Ok(Js::prim(format!(
-                    "{}.charCodeAt({})",
-                    recv.at(P_PRIMARY),
-                    i.code
-                )));
+                return Ok(Js::prim(format!("{}.charCodeAt({})", object(recv), i.code)));
             }
             _ => {}
         }
-        let callee = format!(
-            "{}{}",
-            recv.at(P_PRIMARY),
-            self.e.member_access(&lt, name, false)
-        );
+        let callee = format!("{}{}", object(recv), self.e.member_access(&lt, name, false));
         let args = self.arguments(
             call,
             texts.into_iter().skip(1).collect::<Vec<_>>().into_iter(),
@@ -1207,13 +1455,27 @@ impl Falls {
     }
 }
 
+/// The text of `x` before `.` or `[`: a number needs parentheses (`7.k` is not
+/// JavaScript).
+fn object(x: &Js) -> std::borrow::Cow<'_, str> {
+    if x.code.starts_with(|c: char| c.is_ascii_digit()) {
+        return format!("({})", x.code).into();
+    }
+    x.at(P_PRIMARY)
+}
+
 fn negation(c: &Js) -> Js {
     Js::new(format!("!{}", c.at(P_UNARY)), P_UNARY)
 }
 
 /// The static type where a value is used.
 #[derive(Clone, Copy)]
-struct TypeOf(dartforge_types::table::TypeId);
+struct TypeOf(TypeId);
+
+/// The variable of the `catch` of `n`: what JavaScript threw.
+fn thrown(n: NodeId) -> String {
+    format!("t$c{}", n.index())
+}
 
 /// Whether [`Generator::write`] has a text for the constant, wherever it is: a
 /// string, a number or the name of a constant. An object is only written as its
@@ -1228,7 +1490,10 @@ pub(super) fn writes(ctx: &Ctx, c: &Constant) -> bool {
             | ConstValue::Double(_),
             _,
         ) => true,
-        (_, Some((unit, e))) => is_name(&ctx.program.unit(unit).ast, e),
+        (_, Some((unit, e))) => {
+            let ast = &ctx.program.unit(unit).ast;
+            is_name(ast, e) || is_plain_list(ast, e)
+        }
         (_, None) => false,
     }
 }
@@ -1238,4 +1503,28 @@ fn is_name(ast: &ast::Ast, e: ast::ExprId) -> bool {
         ast.expr(e).kind,
         ExprKind::Identifier(_) | ExprKind::Property { .. }
     )
+}
+
+/// `const [...]` of literals: its text is the constant of the direct emitter and
+/// names nothing of the function. Without the `const` of its own it would be a
+/// new list outside the constant that it was in.
+fn is_plain_list(ast: &ast::Ast, e: ast::ExprId) -> bool {
+    let ExprKind::List {
+        const_: true,
+        elements,
+        ..
+    } = &ast.expr(e).kind
+    else {
+        return false;
+    };
+    elements.iter().all(|x| {
+        let ast::CollectionElement::Expression(x) = x else {
+            return false;
+        };
+        match &ast.expr(*x).kind {
+            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) | ExprKind::Null => true,
+            ExprKind::String(s) => (s.parts.iter()).all(|p| matches!(p, ast::StringPart::Text(_))),
+            _ => false,
+        }
+    })
 }

@@ -7,7 +7,7 @@ mod host;
 
 use crate::body::FnEmitter;
 use crate::ctx::Ctx;
-use dartforge_elements::model::{ClassId, FunctionElementId, FunctionKind, UnitId};
+use dartforge_elements::model::{ClassId, FunctionElementId, FunctionKind, FunctionRef, UnitId};
 use dartforge_frontend::ast;
 use dartforge_js_ir::build;
 use dartforge_js_ir::kernel::{Body, Expr};
@@ -123,7 +123,10 @@ pub(crate) fn body_text(e: &mut FnEmitter<'_, '_>, f: FunctionElementId) -> Opti
         return None;
     }
     let (temps, out) = (e.temps.len(), e.w.out.len());
-    let result = optimized(e, f);
+    // The accessors that the direct emitter writes read the fields of `this`.
+    e.start_this_fields();
+    let result = optimized(e, f).map(|body| e.finish_this_fields(body));
+    e.this_fields = None;
     e.temps.truncate(temps);
     e.w.out.truncate(out);
     if let Some(file) = report() {
@@ -158,10 +161,17 @@ fn optimized(e: &mut FnEmitter<'_, '_>, f: FunctionElementId) -> Result<String, 
         program,
         checks: e.checks,
     };
+    // The direct emitter writes the reads of a typed list for the arrays of
+    // JavaScript in a loop of its own; here they would be calls.
+    if let FunctionRef::Function { function, .. } = ctx.program.function(f).node
+        && e.may_version_a_loop(e.ast().function(function).span)
+    {
+        return Err(Refusal("ssa: loop over a typed list"));
+    }
     let body = lower(ctx, f)?;
     if body.vars.iter().any(|v| {
         v.name
-            .is_some_and(|n| ctx.name(n).contains("$s") || ctx.name(n).contains("$v"))
+            .is_some_and(|n| ["$s", "$v", "$c"].iter().any(|s| ctx.name(n).contains(s)))
     }) {
         return Err(Refusal("ssa: name like the ones it makes"));
     }

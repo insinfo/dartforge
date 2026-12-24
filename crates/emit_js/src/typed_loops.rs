@@ -6,6 +6,7 @@
 
 use crate::body::FnEmitter;
 use crate::ty::Ty;
+use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, ExprId, ExprKind, StmtId, StmtKind, UnaryOp,
 };
@@ -30,7 +31,11 @@ impl FnEmitter<'_, '_> {
         if local.lazy_init.is_some() || local.late_check || local.late_final {
             return None;
         }
-        let ty = &local.ty;
+        self.typed_array(&local.ty)
+    }
+
+    /// The JavaScript class of a list of `dart:typed_data`, and its elements.
+    fn typed_array(&self, ty: &Ty) -> Option<(&'static str, Ty)> {
         let Ty::Iface {
             class,
             nullable: false,
@@ -63,6 +68,56 @@ impl FnEmitter<'_, '_> {
                 self.ctx.t_int()
             },
         ))
+    }
+
+    /// Whether the body inside `span` has a loop like the ones that
+    /// [`Self::typed_read_loop`] versions: over the length of a typed list, with
+    /// nothing but expressions in it. What they do is not looked at.
+    pub(crate) fn may_version_a_loop(&self, span: Span) -> bool {
+        if !self.ctx.production()
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_TYPED_LOOPS")
+                .is_some_and(|v| v == "0")
+        {
+            return false;
+        }
+        let ast = self.ast();
+        let only_expressions = |s: StmtId| match &ast.stmt(s).kind {
+            StmtKind::Block(l) => (l.iter()).all(|&s| {
+                matches!(
+                    ast.stmt(s).kind,
+                    StmtKind::Expression(_) | StmtKind::Block(_)
+                )
+            }),
+            kind => matches!(kind, StmtKind::Expression(_)),
+        };
+        (ast.stmts.iter())
+            .filter(|s| s.span.start >= span.start && s.span.end <= span.end)
+            .any(|s| {
+                let StmtKind::For {
+                    condition: Some(condition),
+                    body,
+                    ..
+                } = &s.kind
+                else {
+                    return false;
+                };
+                let ExprKind::Binary {
+                    op: BinaryOp::Lt,
+                    right,
+                    ..
+                } = self.expr(*condition).kind
+                else {
+                    return false;
+                };
+                let ExprKind::Property { target, name, .. } = self.expr(right).kind else {
+                    return false;
+                };
+                self.name(name.sym) == "length"
+                    && matches!(self.expr(target).kind, ExprKind::Identifier(_))
+                    && (self.common_type(target))
+                        .is_some_and(|t| self.typed_array(&t.non_null()).is_some())
+                    && only_expressions(*body)
+            })
     }
 
     fn numeric_loop_value(

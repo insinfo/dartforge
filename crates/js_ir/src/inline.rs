@@ -12,6 +12,43 @@ pub struct Inline {
     pub always: bool,
     /// [`nodes`].
     pub nodes: usize,
+    /// [`always_throws`].
+    pub throws: bool,
+    /// [`mentions_parameters`].
+    pub open: bool,
+}
+
+/// Whether a type of the body, other than that of `this`, has a type parameter:
+/// one of the class, as only a function that is not generic is written in place.
+pub fn mentions_parameters(body: &Body, table: &TypeTable) -> bool {
+    let open = |t: TypeId| table.has_parameters(t);
+    body.vars.iter().any(|v| open(v.ty))
+        || body
+            .functions
+            .iter()
+            .any(|f| open(f.return_type) || open(f.emitted_type))
+        || body.pools.types.iter().any(|&t| open(t))
+        || (body.exprs.iter().zip(&body.types)).any(|(e, &t)| match *e {
+            Expr::This => false,
+            Expr::Is { ty, .. } | Expr::As { ty, .. } => open(ty) || open(t),
+            _ => open(t),
+        })
+}
+
+/// Whether a call of it certainly does not return (`throwsAlways`). It is then
+/// never written in place: it runs once at most, and what is around it is not.
+pub fn always_throws(body: &Body) -> bool {
+    let Some(root) = body.function(FuncId(0)).body else {
+        return false;
+    };
+    let returns = |s: &Stmt| match *s {
+        Stmt::Return(Some(e)) => !matches!(body.expr(e), Expr::Throw(_)),
+        Stmt::Return(None) => true,
+        _ => false,
+    };
+    body.functions.len() == 1
+        && !body.stmts.iter().any(returns)
+        && !crate::build::completes(body, root)
 }
 
 /// `regularNodeCount` of the member itself. The names of the members, the

@@ -307,6 +307,15 @@ fn identity_guard(ctx: &Ctx, fid: FunctionElementId) -> Option<(u32, u32, bool)>
     ))
 }
 
+/// [`identity_guard`] of a function whose calls [`FnEmitter::identity_guarded_call`]
+/// would write with it.
+pub(crate) fn guard_of(ctx: &Ctx, fid: FunctionElementId) -> Option<(usize, usize, bool)> {
+    if !guard_on(ctx) || crate::own_sdk::no_reify_generic_fn(ctx, fid) {
+        return None;
+    }
+    identity_guard(ctx, fid).map(|(p, q, lit)| (p as usize, q as usize, lit))
+}
+
 /// The arguments of an inlined or guarded call: the assignments that
 /// evaluate them in order, and each one's name (or literal) and type.
 type Evaluated = (Vec<String>, Vec<(String, Ty)>);

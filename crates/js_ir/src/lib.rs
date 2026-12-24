@@ -16,6 +16,7 @@ pub mod global;
 pub mod graph;
 pub mod inline;
 pub mod kernel;
+pub mod kinds;
 pub mod lower;
 pub mod numbers;
 pub mod opt;

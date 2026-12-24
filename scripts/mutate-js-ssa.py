@@ -3,7 +3,9 @@
 
 Copies the sources to DIR/tree, puts in the defects below, each behind
 `MUTANT=n`, builds, and runs COUNT random programs with each one. Every defect
-must fail at least one program, and none (0) must not. A defect whose text is no
+must fail at least one program, and none (0) must not. A defect that few random
+programs show also has a program of the corpus (`FIXED`), which must show it
+whatever the seed. A defect whose text is no
 longer in the source stops here: write it again for the new text, or it no longer
 measures anything.
 
@@ -41,6 +43,19 @@ DEFECTS = {
     17: "a read does not depend on the test of its receiver",
     18: "a value that is not computed stays in the memory",
     19: "a text that starts with a quote taken for a string",
+    23: "an exception that no clause takes does not go on",
+    24: "`rethrow` throws what the outermost `catch` received",
+    25: "a `for`-`in` does not compare the length of the list",
+    26: "a `for`-`in` compares the length only while there are elements",
+    27: "a creation writes nothing",
+    28: "a number below zero taken for one that never is",
+    29: "a variable of a loop has the kinds of its first value",
+    30: "an identity guard with the other answer",
+    32: "a class with objects taken for one without",
+    33: "a function that may return taken for one that always throws",
+    34: "a type variable of the class ignored in what is written in place",
+    35: "a private name of another library taken for the one of this",
+    36: "a class that implements another taken for one that has its members",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -73,7 +88,7 @@ pub mod assemble;''')
     for t,n in (('            // A `finally` runs on the way.\n            ',5),('        // What the iterations before this one wrote.\n        ',2),('        // The body may have stopped anywhere.\n        ',11)):
         sub(b,t+'self.a.clobber(EVERYTHING);',f'if !crate::mutant({n}) {{ self.a.clobber(EVERYTHING); }}')
     sub(a,'} else if !v(0).nullable() || !v(1).nullable() {','} else if crate::mutant(8) || !v(0).nullable() || !v(1).nullable() {')
-    sub(a,'    world.effects(call.callee)','    if crate::mutant(7) { return SideEffects::reads(INSTANCE); }\n    world.effects(call.callee)')
+    sub(a,'    world.effects(call.callee)','    if crate::mutant(7) || crate::mutant(27) && matches!(call.callee, Callee::Constructor(_)) { return SideEffects::reads(INSTANCE); }\n    world.effects(call.callee)')
     sub(f,'c == to || !classes.disjoint(classes.instances(c), classes.instances(to))','c == to || if dartforge_js_ir::mutant(12) { classes.is_subtype(c, to) } else { !classes.disjoint(classes.instances(c), classes.instances(to)) }')
     sub(f,'            None => Value::NULL,','            None => if dartforge_js_ir::mutant(13) { Value::EMPTY } else { Value::NULL },')
     sub('js_ir/src/value.rs','        let class = p.class(c);\n        class.supertype_class.or(match','        let class = p.class(c);\n        if crate::mutant(14) { return class.supertype_class; }\n        class.supertype_class.or(match')
@@ -89,7 +104,39 @@ pub mod assemble;''')
 ''')
     sub(g,'if !starts_as_string {','if if dartforge_js_ir::mutant(19) { !parts[0].starts_with(\'"\') } else { !starts_as_string } {')
     sub(e,'if starts_as_string == Some(false) {','if if dartforge_js_ir::mutant(19) { !parts[0].starts_with(\'"\') } else { starts_as_string == Some(false) } {')
+    sub(b,'            let of = *self.catching.last().expect("in a `catch`");','            if crate::mutant(23) { return Ok(()); }\n            let of = *self.catching.last().expect("in a `catch`");')
+    sub(b,'let of = self.catching.last().ok_or(Refusal("ssa: rethrow"))?;','let of = if crate::mutant(24) { self.catching.first() } else { self.catching.last() }.ok_or(Refusal("ssa: rethrow"))?;')
+    sub(g,'                match walk {\n                    Walk::Array => Js::prim(step),','                let step = if dartforge_js_ir::mutant(25) { format!("(++{x}$i < {x}.length)") } else if dartforge_js_ir::mutant(26) { format!("(++{x}$i < {x}.length && ({x}.length === {x}$n || _js_helper.throwConcurrentModificationError({x})))") } else { step };\n                match walk {\n                    Walk::Array => Js::prim(step),')
     sub(g,'op if op.is_check() && self.receivers','op if !dartforge_js_ir::mutant(15) && op.is_check() && self.receivers')
+    sub(g,'|| kinds & kind::NEGATIVE != 0','|| !dartforge_js_ir::mutant(28) && kinds & kind::NEGATIVE != 0')
+    sub('js_ir/src/kinds.rs','| given(&kinds, Op::Continue(of), index)','| if crate::mutant(29) { 0 } else { given(&kinds, Op::Continue(of), index) }')
+    sub(b,'|x| Ok(x.a.bool(b, bool_)),','|x| Ok(x.a.bool(b != crate::mutant(30), bool_)),')
+    sub('emit_js/src/ctx.rs','library.is_none_or(|l| self.lib_of_class(*class) == l)','(dartforge_js_ir::mutant(35) || library.is_none_or(|l| self.lib_of_class(*class) == l))')
+    sub('emit_js/src/accessor_inline.rs','        == Some(owner)\n','        .or(dartforge_js_ir::mutant(36).then_some(owner))\n        == Some(owner)\n')
+    sub(b,'&& (open ||','&& (!crate::mutant(34) && open ||')
+    sub('js_ir/src/inline.rs','&& !body.stmts.iter().any(returns)','&& (crate::mutant(33) || !body.stmts.iter().any(returns))')
+    sub(a,'if self.world.is_uninhabited(t) {','if self.world.is_uninhabited(t) || crate::mutant(32) {')
+
+
+# A program of the corpus that shows the defect every time.
+FIXED = {
+    36: "413_nomes_privados_sem_implementacao/main.dart",
+}
+
+
+def differs(program, target, out, n, verify):
+    """Whether the program does not do what it does in the VM, with the defect `n`."""
+    source, js = os.path.join(ROOT, "corpus/js", program), os.path.join(out, "fixed.js")
+    if os.path.exists(js):
+        os.remove(js)
+    dart = os.path.join(os.environ["DART_SDK"], "bin", "dart")
+    env = {**os.environ, "MUTANT": str(n), "DARTFORGE_JSPROD_SSA": "1", "DARTFORGE_JSPROD_SSA_VERIFY": str(int(verify))}
+    vm = subprocess.run([dart, "run", source], capture_output=True, encoding="utf-8", errors="replace", check=True)
+    subprocess.run([os.path.join(target, "release/dartforge-jsprod"), source, "-O2", "-o", js], env=env, capture_output=True)
+    if not os.path.exists(js):
+        return True
+    run = subprocess.run(["node", js], capture_output=True, encoding="utf-8", errors="replace")
+    return run.returncode != 0 or run.stdout != vm.stdout
 
 
 def main():
@@ -126,8 +173,10 @@ def main():
             env={**os.environ, "MUTANT": str(n)}, capture_output=True, encoding="utf-8", errors="replace")
         seen = [l for l in run.stdout.splitlines() if l.startswith("seed") and not re.search("vm-|invalid", l)]
         ran = f"{a.count} programs" in run.stdout
-        print(f"defect {n:2}: {len(seen):3} of {a.count} programs  {DEFECTS[n]}", flush=True)
-        if not ran or bool(seen) != (n != 0):
+        fixed = [f for k, f in FIXED.items() if n in (0, k)]
+        shown = [f for f in fixed if differs(f, target, out, n, not a.no_verify)]
+        print(f"defect {n:2}: {len(seen):3} of {a.count} programs  {DEFECTS[n]}" + f", {len(shown)} of {len(fixed)} of the corpus" * bool(fixed), flush=True)
+        if not ran or bool(seen or shown) != (n != 0) or n and len(shown) < len(fixed):
             missed.append(n)
     if missed:
         print("WRONG:", missed)

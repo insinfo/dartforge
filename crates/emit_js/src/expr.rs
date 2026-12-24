@@ -8659,7 +8659,7 @@ pub fn is_simple(code: &str) -> bool {
 
 /// Values that JavaScript's `==` compares without converting one of them.
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum JsEqualityKind {
+pub(crate) enum JsEqualityKind {
     Number,
     String,
     Bool,
@@ -8667,7 +8667,7 @@ enum JsEqualityKind {
     Enum,
 }
 
-fn js_equality_kind(ctx: &crate::ctx::Ctx, t: &Ty) -> Option<JsEqualityKind> {
+pub(crate) fn js_equality_kind(ctx: &crate::ctx::Ctx, t: &Ty) -> Option<JsEqualityKind> {
     let class = ctx.resolve_param_bound(t).class();
     Some(match class? {
         c if [ctx.int_, ctx.double_, ctx.num_].contains(&Some(c)) => JsEqualityKind::Number,

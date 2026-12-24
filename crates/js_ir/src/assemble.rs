@@ -44,6 +44,10 @@ pub trait World {
     fn has_field(&self, f: VariableId, v: Value) -> bool;
     /// What the call may write and read.
     fn effects(&self, callee: Callee) -> SideEffects;
+    /// No object of the type exists in the program.
+    fn is_uninhabited(&self, _: TypeId) -> bool {
+        false
+    }
 }
 
 /// A place in memory, by the value that holds the object.
@@ -535,6 +539,8 @@ impl<'w> Assembler<'w> {
         let declared = || self.world.declared(ty).value;
         match op {
             Op::Null => Value::NULL,
+            // JavaScript throws anything, `null` too.
+            Op::Caught(0) => self.world.classes().any(),
             Op::Bool(true) => Value::of(kind::TRUE),
             Op::Bool(false) => Value::of(kind::FALSE),
             Op::Identical | Op::Same | Op::IsNull | Op::Not | Op::Is(_) => Value::BOOL,
@@ -596,7 +602,9 @@ impl<'w> Assembler<'w> {
         let known = match op {
             Op::Is(t) => {
                 let (x, d) = (v(0), self.world.declared(t));
-                if d.precise && self.world.classes().is_in(x, d.value) {
+                if self.world.is_uninhabited(t) {
+                    Some(false)
+                } else if d.precise && self.world.classes().is_in(x, d.value) {
                     Some(true)
                 } else if self.world.classes().disjoint(x, d.value) {
                     Some(false)
@@ -722,6 +730,8 @@ pub fn effects(
                 SideEffects::ALL
             }
         }
+        // Calls, whatever the generator writes for them.
+        Op::Iterate(_) | Op::MoveNext | Op::Current => SideEffects::ALL,
         // What runs inside is counted node by node.
         _ => SideEffects::EMPTY,
     }
@@ -766,6 +776,7 @@ pub fn can_throw(
             !(total && inputs.iter().all(|&i| value(i).only(kind::NUM)))
         }
         Op::Getter(_) | Op::Setter(_) | Op::As(..) | Op::NullCheck => true,
+        Op::Iterate(_) | Op::MoveNext | Op::Current => true,
         Op::Equals(_) | Op::Concat(_) => !inputs
             .iter()
             .all(|&i| value(i).only(kind::PRIMITIVE | kind::NULL)),

@@ -471,7 +471,7 @@ impl<'a> Lower<'a> {
         for c in catches {
             let guard = match c.on_type {
                 Some(t) => self.annotation(t)?,
-                None => self.input.core.object,
+                None => self.input.core.dynamic_,
             };
             self.catches += 1;
             let clause = self.scoped(|l| {

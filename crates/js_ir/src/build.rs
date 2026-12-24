@@ -12,12 +12,12 @@ use crate::effects::{INDEX, INSTANCE, STATIC};
 use crate::graph::*;
 use crate::inline::Inline;
 use crate::kernel::{
-    ArgsId, AsFlags, Body, ConstValue, Expr, ExprId, FuncId, Function, LabelId, Member, Owner,
-    Stmt, StmtId, Try, VarFlags, VarId,
+    ArgsId, AsFlags, Body, Catch, ConstValue, Expr, ExprId, FuncId, Function, LabelId, Member,
+    Owner, Stmt, StmtId, Try, VarFlags, VarId,
 };
 use crate::lower::Refusal;
-use crate::value::{Value, kind};
-use dartforge_elements::model::{FunctionElementId, FunctionKind, Program, VariableId};
+use crate::value::{ConeKind, Value, kind};
+use dartforge_elements::model::{ClassId, FunctionElementId, FunctionKind, Program, VariableId};
 use dartforge_frontend::ast::{AsyncModifier, BinaryOp};
 use dartforge_intern::{Interner, SymbolId};
 use dartforge_types::table::{CoreTypes, TypeId};
@@ -32,8 +32,16 @@ fn refuse<T>(reason: &'static str) -> Built<T> {
 /// What the builder asks of the program and of the emitter.
 pub trait Host: World {
     /// Every value of the static type `receiver` but `null` has the field, as a
-    /// property of the object: no accessor overrides or implements it.
-    fn is_plain(&self, v: VariableId, receiver: TypeId) -> bool;
+    /// property of the object: no accessor overrides or implements it. `this`:
+    /// only the values that extend the class of the function do.
+    fn is_plain(&self, v: VariableId, receiver: TypeId, this: bool) -> bool;
+    /// What the members of `t` are looked up in: `B`, of a type variable `X`
+    /// promoted to `X & B`.
+    fn promoted(&self, t: TypeId) -> TypeId;
+    /// The type of an object of a class, never `null`.
+    fn is_object(&self, t: TypeId) -> bool;
+    /// `this` in a member of `c` is always of a class that extends it.
+    fn extends_only(&self, c: ClassId) -> bool;
     /// Reading the static may run its initializer.
     fn is_lazy(&self, v: VariableId) -> bool;
     /// The body of a function that may be written where it is called.
@@ -44,6 +52,11 @@ pub trait Host: World {
     fn is_identical(&self, f: FunctionElementId) -> bool;
     /// `num.isNaN`.
     fn is_nan(&self, f: FunctionElementId) -> bool;
+    /// A static function that only returns its argument, unchecked.
+    fn is_identity(&self, f: FunctionElementId) -> bool;
+    /// `f` starts with `if (identical(p, q)) return b;`: the positions of the two
+    /// parameters, and `b`.
+    fn identity_guard(&self, f: FunctionElementId) -> Option<(usize, usize, bool)>;
     /// Implicit casts and conditions are not checked (`--omit-implicit-checks`).
     fn trusts_casts(&self) -> bool;
     /// `dart2js:as:trust`.
@@ -74,6 +87,7 @@ pub fn build(cx: &Context<'_>, body: Arc<Body>) -> Built<Graph> {
         loops: 0,
         thrown: false,
         tries: 0,
+        catching: Vec::new(),
     };
     b.a.graph.sources.push(Source {
         unit: body.unit,
@@ -86,7 +100,17 @@ pub fn build(cx: &Context<'_>, body: Arc<Body>) -> Built<Graph> {
     if body.this_class.is_some() {
         let i = body.exprs.iter().position(|e| matches!(e, Expr::This));
         let ty = i.map_or(cx.core.dynamic_, |i| body.types[i]);
-        b.frame.this = Some(b.a.add_raw(Op::This, Vec::new(), ty));
+        let this = b.a.add_raw(Op::This, Vec::new(), ty);
+        if let Some(c) = body.this_class
+            && i.is_some()
+            && cx.host.extends_only(c)
+        {
+            let classes = cx.world.classes();
+            let own = classes.objects(c, ConeKind::Subclass);
+            let node = &mut b.a.graph.nodes[this.index()];
+            node.value = classes.intersection(own, node.value);
+        }
+        b.frame.this = Some(this);
     }
     let positional = body.list(function.positional).iter();
     for &v in positional.chain(body.list(function.named)) {
@@ -110,13 +134,9 @@ pub fn covers(body: &Body) -> Built<()> {
     if !body.switches.is_empty() {
         return refuse("ssa: switch");
     }
-    if !body.pools.catches.is_empty() {
-        return refuse("ssa: catch");
-    }
     for s in &body.stmts {
         match s {
             Stmt::Assert { .. } => return refuse("ssa: assert"),
-            Stmt::ForIn { .. } => return refuse("ssa: for-in"),
             Stmt::Yield { .. } => return refuse("ssa: yield"),
             _ => {}
         }
@@ -127,7 +147,6 @@ pub fn covers(body: &Body) -> Built<()> {
 /// The expressions that have no node yet.
 fn supported(e: Expr) -> Built<()> {
     match e {
-        Expr::Rethrow => refuse("ssa: rethrow"),
         Expr::LocalFunctionInvocation { .. } | Expr::Function(_) => refuse("ssa: closure"),
         Expr::DynamicGet { .. } | Expr::DynamicSet { .. } | Expr::DynamicInvocation { .. } => {
             refuse("ssa: dynamic access")
@@ -170,6 +189,8 @@ struct Frame {
     body: Arc<Body>,
     vars: Vec<Slot>,
     this: Option<NodeId>,
+    /// The static type of what is `this` in an inner frame.
+    this_ty: Option<TypeId>,
     /// What `break`, or `return` in an inner frame, leaves.
     joins: Vec<Join>,
     /// `return` leaves the first join.
@@ -182,6 +203,7 @@ impl Frame {
             vars: vec![Slot::None; body.vars.len()],
             body,
             this: None,
+            this_ty: None,
             joins: Vec::new(),
             inner: false,
         }
@@ -226,6 +248,8 @@ struct Builder<'c, 'a> {
     /// Inside the value of a `throw`.
     thrown: bool,
     tries: u32,
+    /// The `try` of each `catch` around here.
+    catching: Vec<NodeId>,
 }
 
 /// The nodes that a body written in place may have, and those for each of its
@@ -620,7 +644,13 @@ impl Builder<'_, '_> {
                         self.a_loop(s, condition, inner, body.list(updates), false)?;
                     }
                 }
-                Stmt::ForIn { .. } => return refuse("ssa: for-in"),
+                Stmt::ForIn {
+                    var,
+                    iterable,
+                    body,
+                    is_async: false,
+                } => self.for_in(s, var, iterable, body)?,
+                Stmt::ForIn { .. } => return refuse("ssa: await for"),
                 Stmt::Switch(_) | Stmt::ContinueSwitch { .. } => return refuse("ssa: switch"),
                 Stmt::Try(t) => self.a_try(body.tries[t.index()])?,
                 Stmt::Yield { .. } => return refuse("ssa: yield"),
@@ -718,24 +748,7 @@ impl Builder<'_, '_> {
         if self.frame.inner {
             return refuse("ssa: loop written in place");
         }
-        let vars = self.assigned(s);
-        let before = (vars.iter())
-            .map(|&v| self.read(v))
-            .collect::<Built<Vec<_>>>()?;
-        let region = self.a.graph.add_region();
-        let join = self.open(Op::Loop(region), before);
-        // What the iterations before this one wrote.
-        self.a.clobber(EVERYTHING);
-        self.loops += 1;
-        let of = self.frame.joins[join].of;
-        let r = self.inside(region, |b| {
-            for (i, &v) in vars.iter().enumerate() {
-                let var = *b.frame.body.var(v);
-                let index = i as u32;
-                let n = b.a.add_raw(Op::LoopParam { of, index }, Vec::new(), var.ty);
-                b.name(n, var.name);
-                b.frame.vars[v.index()] = Slot::Value(n);
-            }
+        self.repeat(s, |b, join, again| {
             let rest = |b: &mut Self| {
                 b.stmts(&[body])?;
                 for &e in updates {
@@ -743,15 +756,6 @@ impl Builder<'_, '_> {
                         b.expr(e)?;
                     }
                 }
-                Ok(())
-            };
-            let again = |b: &mut Self| {
-                if !b.a.reached() {
-                    return Ok(());
-                }
-                let next = vars.iter().map(|&v| b.read(v)).collect::<Built<_>>()?;
-                let void_ = b.cx.core.void_;
-                b.a.add_raw(Op::Continue(of), next, void_);
                 Ok(())
             };
             let leave = |b: &mut Self| {
@@ -771,6 +775,78 @@ impl Builder<'_, '_> {
                 };
                 b.test(condition, next, leave)
             }
+        })
+    }
+
+    /// `for (var in iterable)`, as the language defines it: `moveNext()` and
+    /// `current` of the iterator. The generator writes it without one when what
+    /// is walked is a JavaScript array.
+    fn for_in(&mut self, s: StmtId, var: VarId, iterable: ExprId, body: StmtId) -> Built<()> {
+        if self.frame.inner {
+            return refuse("ssa: loop written in place");
+        }
+        let of = self.static_ty(iterable);
+        let x = self.expr(iterable)?;
+        if !self.a.reached() {
+            return Ok(());
+        }
+        let (object, bool_) = (self.cx.core.object, self.cx.core.bool_);
+        let walk = self.a.add_raw(Op::Iterate(of), vec![x], object);
+        self.repeat(s, |b, join, again| {
+            let more = b.a.add_raw(Op::MoveNext, vec![walk], bool_);
+            let (_, r1, r2) = b.open_if(more);
+            b.branch(r1, more, true, |b| {
+                let ty = b.frame.body.var(var).ty;
+                let x = b.a.add_raw(Op::Current, vec![walk], ty);
+                b.declare(var, x)?;
+                b.stmts(&[body])?;
+                again(b)
+            })?;
+            b.branch(r2, more, false, |b| {
+                b.leave(join, Vec::new());
+                Ok(())
+            })?;
+            // Every exit goes further out.
+            b.close(&[]);
+            Ok(())
+        })
+    }
+
+    /// The loop `s`: `f` writes an iteration, given the join of the loop and what
+    /// goes on to the next one.
+    fn repeat(
+        &mut self,
+        s: StmtId,
+        f: impl FnOnce(&mut Self, usize, &dyn Fn(&mut Self) -> Built<()>) -> Built<()>,
+    ) -> Built<()> {
+        let vars = self.assigned(s);
+        let before = (vars.iter())
+            .map(|&v| self.read(v))
+            .collect::<Built<Vec<_>>>()?;
+        let region = self.a.graph.add_region();
+        let join = self.open(Op::Loop(region), before);
+        // What the iterations before this one wrote.
+        self.a.clobber(EVERYTHING);
+        self.loops += 1;
+        let of = self.frame.joins[join].of;
+        let r = self.inside(region, |b| {
+            for (i, &v) in vars.iter().enumerate() {
+                let var = *b.frame.body.var(v);
+                let index = i as u32;
+                let n = b.a.add_raw(Op::LoopParam { of, index }, Vec::new(), var.ty);
+                b.name(n, var.name);
+                b.frame.vars[v.index()] = Slot::Value(n);
+            }
+            let again = |b: &mut Self| {
+                if !b.a.reached() {
+                    return Ok(());
+                }
+                let next = vars.iter().map(|&v| b.read(v)).collect::<Built<_>>()?;
+                let void_ = b.cx.core.void_;
+                b.a.add_raw(Op::Continue(of), next, void_);
+                Ok(())
+            };
+            f(b, join, &again)
         });
         self.loops -= 1;
         r?;
@@ -805,28 +881,30 @@ impl Builder<'_, '_> {
         Ok(())
     }
 
-    /// `try`-`finally`: what the variables are does not depend on where the body
-    /// stopped (`declare` refuses the ones assigned in it).
+    /// What the variables are does not depend on where the body stopped: the ones
+    /// assigned in a `try` are cells (`declare`). Of the memory nothing is known
+    /// where the body may have stopped, nor after the structure.
     fn a_try(&mut self, t: Try) -> Built<()> {
         if self.frame.inner {
             return refuse("ssa: try written in place");
         }
         let source = self.frame.body.clone();
-        if !source.list(t.catches).is_empty() {
-            return refuse("ssa: catch");
-        }
-        let Some(last) = t.finally else {
+        let clauses = source.list(t.catches);
+        if clauses.is_empty() && t.finally.is_none() {
             return self.stmts(&[t.body]);
-        };
-        let (body, finally) = (self.a.graph.add_region(), self.a.graph.add_region());
+        }
+        let body = self.a.graph.add_region();
+        let catch = (!clauses.is_empty()).then(|| self.a.graph.add_region());
+        let finally = t.finally.map(|s| (self.a.graph.add_region(), s));
         let join = self.open(
             Op::Try {
                 body,
-                catch: None,
-                finally: Some(finally),
+                catch,
+                finally: finally.map(|(r, _)| r),
             },
             Vec::new(),
         );
+        let of = self.frame.joins[join].of;
         self.tries += 1;
         let r = self.inside(body, |b| {
             b.stmts(&[t.body])?;
@@ -835,25 +913,90 @@ impl Builder<'_, '_> {
         });
         self.tries -= 1;
         r?;
+        if let Some(catch) = catch {
+            self.stopped(join);
+            self.tries += 1;
+            self.catching.push(of);
+            let r = self.inside(catch, |b| {
+                let object = b.cx.core.object;
+                let e = b.a.add_raw(Op::Caught(0), Vec::new(), object);
+                let trace = (clauses.iter().any(|c| c.stack_trace.is_some()))
+                    .then(|| b.a.add_raw(Op::Caught(1), Vec::new(), object));
+                b.clauses(clauses, e, trace)?;
+                b.leave(join, Vec::new());
+                Ok(())
+            });
+            self.catching.pop();
+            self.tries -= 1;
+            r?;
+        }
+        if let Some((region, last)) = finally {
+            self.stopped(join);
+            let completes = self.inside(region, |b| {
+                b.stmts(&[last])?;
+                let completes = b.a.reached();
+                if completes {
+                    let void_ = b.cx.core.void_;
+                    b.a.add_raw(Op::EndFinally, Vec::new(), void_);
+                }
+                Ok(completes)
+            })?;
+            if !completes {
+                self.frame.joins[join].exits.clear();
+            }
+        }
+        self.close(&[]);
+        self.a.clobber(EVERYTHING);
+        Ok(())
+    }
+
+    /// What is known where a part of the `try` `join` may have stopped.
+    fn stopped(&mut self, join: usize) {
         // The body may have stopped anywhere.
         self.a.clobber(EVERYTHING);
         self.frame.vars = self.frame.joins[join].vars.clone();
         let region = self.frame.joins[join].region;
         self.a.keep_visible(region);
-        let completes = self.inside(finally, |b| {
-            b.stmts(&[last])?;
-            let completes = b.a.reached();
-            if completes {
-                let void_ = b.cx.core.void_;
-                b.a.add_raw(Op::EndFinally, Vec::new(), void_);
+    }
+
+    /// The first of the clauses whose type the exception has, or throws it again.
+    fn clauses(&mut self, clauses: &[Catch], e: NodeId, trace: Option<NodeId>) -> Built<()> {
+        let Some((c, rest)) = clauses.split_first() else {
+            let of = *self.catching.last().expect("in a `catch`");
+            self.a
+                .add_raw(Op::Rethrow(of), Vec::new(), self.cx.core.never);
+            return Ok(());
+        };
+        let clause = |b: &mut Self| {
+            if let Some(v) = c.exception {
+                b.declare(v, e)?;
             }
-            Ok(completes)
-        })?;
-        if !completes {
-            self.frame.joins[join].exits.clear();
+            if let Some(v) = c.stack_trace {
+                b.declare(v, trace.expect("a clause has it"))?;
+            }
+            b.stmts(&[c.body])
+        };
+        if c.guard == self.cx.core.dynamic_ {
+            return clause(self);
         }
+        let test = self.a.add(Op::Is(c.guard), &[e], self.cx.core.bool_);
+        match self.a.decided(test) {
+            Some(true) => return clause(self),
+            Some(false) => return self.clauses(rest, e, trace),
+            None => {}
+        }
+        let (join, r1, r2) = self.open_if(test);
+        self.branch(r1, test, true, |b| {
+            clause(b)?;
+            b.leave(join, Vec::new());
+            Ok(())
+        })?;
+        self.branch(r2, test, false, |b| {
+            b.clauses(rest, e, trace)?;
+            b.leave(join, Vec::new());
+            Ok(())
+        })?;
         self.close(&[]);
-        self.a.clobber(EVERYTHING);
         Ok(())
     }
 
@@ -912,7 +1055,7 @@ impl Builder<'_, '_> {
                 receiver, target, ..
             } => {
                 let r = self.expr(receiver)?;
-                self.instance_get(r, body.ty(receiver), target, ty)?
+                self.instance_get(r, self.static_ty(receiver), target, ty)?
             }
             Expr::InstanceSet {
                 receiver,
@@ -923,7 +1066,13 @@ impl Builder<'_, '_> {
                 let v = self.expr(value)?;
                 let void_ = self.cx.core.void_;
                 match target {
-                    Member::Field(f) if self.cx.host.is_plain(f, body.ty(receiver)) => {
+                    Member::Field(f)
+                        if (self.cx.host).is_plain(
+                            f,
+                            self.static_ty(receiver),
+                            self.is_this(r),
+                        ) =>
+                    {
                         self.a.add(Op::FieldSet(f), &[r, v], void_);
                     }
                     _ => {
@@ -932,13 +1081,13 @@ impl Builder<'_, '_> {
                             Member::Field(f) => (self.cx.program.variable(f).setter)
                                 .ok_or(Refusal("ssa: field without a setter"))?,
                         };
-                        let single = self.cx.host.single_target(f, body.ty(receiver));
-                        if let Some(f) = single
-                            && self.try_inline(f, true, &[r, v], void_)?.is_some()
+                        let of = self.static_ty(receiver);
+                        if let Some(f) = self.cx.host.single_target(f, of)
+                            && self.try_inline(f, Some(of), &[r, v], void_)?.is_some()
                         {
                             return Ok(v);
                         }
-                        let types = vec![body.ty(receiver), body.ty(value)];
+                        let types = vec![of, self.static_ty(value)];
                         let c = self.call(Callee::Instance(f), &[], Vec::new(), types);
                         self.a.add(Op::Setter(c), &[r, v], void_);
                     }
@@ -962,8 +1111,32 @@ impl Builder<'_, '_> {
                 if self.cx.host.is_identical(target) && inputs.len() == 2 {
                     return Ok(self.a.add(Op::Identical, &inputs, bool_));
                 }
+                if self.cx.host.is_identity(target) && inputs.len() == 1 && named.is_empty() {
+                    return Ok(inputs[0]);
+                }
                 let callee = Callee::Static(target);
-                self.invoke(callee, target, args, inputs, types, named, ty)?
+                if named.is_empty() {
+                    if let Some(v) = self.try_inline(target, None, &inputs, ty)? {
+                        return Ok(v);
+                    }
+                    if let Some((p, q, b)) = self.cx.host.identity_guard(target)
+                        && p.max(q) < inputs.len()
+                        && self.a.reached()
+                    {
+                        // `===`, not `identical`: what it leaves out is asked
+                        // again by the function.
+                        let same = self.a.add(Op::Same, &[inputs[p], inputs[q]], bool_);
+                        return self.choose(
+                            same,
+                            ty,
+                            |x| Ok(x.a.bool(b, bool_)),
+                            |x| Ok(x.plain_call(callee, args, inputs, types, named, ty)),
+                        );
+                    }
+                }
+                let call = self.plain_call(callee, args, inputs, types, named, ty);
+                self.after_call(target);
+                call
             }
             Expr::InstanceInvocation {
                 receiver,
@@ -972,9 +1145,10 @@ impl Builder<'_, '_> {
                 ..
             } => {
                 let r = self.expr(receiver)?;
-                let (inputs, types, named) = self.args(Some((r, body.ty(receiver))), args)?;
+                let (inputs, types, named) =
+                    self.args(Some((r, self.static_ty(receiver))), args)?;
                 let callee = Callee::Instance(target);
-                let single = self.cx.host.single_target(target, body.ty(receiver));
+                let single = self.cx.host.single_target(target, types[0]);
                 match single {
                     Some(f) => self.invoke(callee, f, args, inputs, types, named, ty)?,
                     None => self.plain_call(callee, args, inputs, types, named, ty),
@@ -1036,7 +1210,7 @@ impl Builder<'_, '_> {
                 } else if self.cx.host.trusts_explicit_casts() {
                     v
                 } else {
-                    let types = vec![body.ty(value)];
+                    let types = vec![self.static_ty(value)];
                     let c = self.call(Callee::Concat, &[], Vec::new(), types);
                     self.a.add(Op::As(t, c), &[v], t)
                 }
@@ -1052,12 +1226,15 @@ impl Builder<'_, '_> {
                 let x = x?;
                 self.a.add_raw(Op::Throw, vec![x], ty)
             }
-            Expr::Rethrow => return refuse("ssa: rethrow"),
+            Expr::Rethrow => {
+                let of = self.catching.last().ok_or(Refusal("ssa: rethrow"))?;
+                self.a.add_raw(Op::Rethrow(*of), Vec::new(), ty)
+            }
             Expr::StringConcatenation(parts) => {
                 let (mut inputs, mut types) = (Vec::new(), Vec::new());
                 for &x in body.list(parts) {
                     inputs.push(self.expr(x)?);
-                    types.push(body.ty(x));
+                    types.push(self.static_ty(x));
                 }
                 let c = self.call(Callee::Concat, &[], Vec::new(), types);
                 self.a.add(Op::Concat(c), &inputs, ty)
@@ -1068,7 +1245,8 @@ impl Builder<'_, '_> {
             }
             Expr::FunctionInvocation { function, args, .. } => {
                 let f = self.expr(function)?;
-                let (inputs, types, named) = self.args(Some((f, body.ty(function))), args)?;
+                let (inputs, types, named) =
+                    self.args(Some((f, self.static_ty(function))), args)?;
                 self.plain_call(Callee::Value, args, inputs, types, named, ty)
             }
             // The ones that `supported` refuses, by name: a new kind of
@@ -1104,6 +1282,23 @@ impl Builder<'_, '_> {
         })
     }
 
+    /// The static type that a member of `e`, an expression of the current body,
+    /// is looked up in: of the `this` of an inner frame, that of the receiver.
+    fn static_ty(&self, e: ExprId) -> TypeId {
+        let body = &self.frame.body;
+        match self.frame.this_ty {
+            Some(t) if matches!(body.expr(e), Expr::This) => t,
+            _ => self.cx.host.promoted(body.ty(e)),
+        }
+    }
+
+    /// `r` is the `this` of the function, of a class that extends its own.
+    fn is_this(&self, r: NodeId) -> bool {
+        self.a.graph.op(self.a.graph.unchecked(r)) == Op::This
+            && (self.a.graph.sources[0].body.this_class)
+                .is_some_and(|c| self.cx.host.extends_only(c))
+    }
+
     fn instance_get(
         &mut self,
         r: NodeId,
@@ -1112,7 +1307,7 @@ impl Builder<'_, '_> {
         ty: TypeId,
     ) -> Built<NodeId> {
         let f = match target {
-            Member::Field(f) if self.cx.host.is_plain(f, receiver) => {
+            Member::Field(f) if self.cx.host.is_plain(f, receiver, self.is_this(r)) => {
                 return Ok(self.a.field_get(f, r, receiver, ty));
             }
             Member::Field(f) => (self.cx.program.variable(f).getter)
@@ -1126,7 +1321,7 @@ impl Builder<'_, '_> {
             return Ok(self.a.add(Op::Not, &[same], bool_));
         }
         if let Some(f) = self.cx.host.single_target(f, receiver)
-            && let Some(v) = self.try_inline(f, true, &[r], ty)?
+            && let Some(v) = self.try_inline(f, Some(receiver), &[r], ty)?
         {
             return Ok(v);
         }
@@ -1142,7 +1337,7 @@ impl Builder<'_, '_> {
             Member::Field(f) => (self.cx.program.variable(f).getter)
                 .ok_or(Refusal("ssa: field without a getter"))?,
             Member::Function(f) => {
-                if let Some(v) = self.try_inline(f, false, &[], ty)? {
+                if let Some(v) = self.try_inline(f, None, &[], ty)? {
                     return Ok(v);
                 }
                 f
@@ -1163,12 +1358,12 @@ impl Builder<'_, '_> {
         let (mut inputs, mut types): (Vec<_>, Vec<_>) = receiver.into_iter().unzip();
         for &x in body.list(args.positional) {
             inputs.push(self.expr(x)?);
-            types.push(body.ty(x));
+            types.push(self.static_ty(x));
         }
         let mut named = Vec::new();
         for &(n, x) in body.list(args.named) {
             inputs.push(self.expr(x)?);
-            types.push(body.ty(x));
+            types.push(self.static_ty(x));
             named.push(n);
         }
         Ok((inputs, types, named))
@@ -1200,12 +1395,22 @@ impl Builder<'_, '_> {
         named: Vec<SymbolId>,
         ty: TypeId,
     ) -> Built<NodeId> {
+        let receiver = callee.has_receiver().then(|| types[0]);
         if named.is_empty()
-            && let Some(v) = self.try_inline(target, callee.has_receiver(), &inputs, ty)?
+            && let Some(v) = self.try_inline(target, receiver, &inputs, ty)?
         {
             return Ok(v);
         }
-        Ok(self.plain_call(callee, args, inputs, types, named, ty))
+        let call = self.plain_call(callee, args, inputs, types, named, ty);
+        self.after_call(target);
+        Ok(call)
+    }
+
+    /// Nothing runs after a call of a function that always throws.
+    fn after_call(&mut self, target: FunctionElementId) {
+        if self.a.reached() && self.cx.host.inline(target).is_some_and(|i| i.throws) {
+            (self.a).add_raw(Op::Unreachable, Vec::new(), self.cx.core.never);
+        }
     }
 
     // --- Inlining -------------------------------------------------------------
@@ -1215,10 +1420,11 @@ impl Builder<'_, '_> {
     fn try_inline(
         &mut self,
         f: FunctionElementId,
-        has_receiver: bool,
+        receiver: Option<TypeId>,
         inputs: &[NodeId],
         ty: TypeId,
     ) -> Built<Option<NodeId>> {
+        let has_receiver = receiver.is_some();
         if !self.a.reached() || self.stack.contains(&f) || self.stack.len() > MAX_DEPTH {
             return Ok(None);
         }
@@ -1230,6 +1436,8 @@ impl Builder<'_, '_> {
             body,
             always,
             nodes,
+            throws: false,
+            open,
         }) = self.cx.host.inline(f)
         else {
             return Ok(None);
@@ -1247,8 +1455,11 @@ impl Builder<'_, '_> {
         {
             return Ok(None);
         }
-        // A type parameter of the class in the body has no value here.
-        if (body.this_class).is_some_and(|c| !self.cx.program.class(c).type_params.is_empty()) {
+        // A type parameter of the class in the body has no value here. `this`
+        // has the type of the receiver, which has none of them.
+        if (body.this_class).is_some_and(|c| !self.cx.program.class(c).type_params.is_empty())
+            && (open || !receiver.is_some_and(|t| self.cx.host.is_object(t)))
+        {
             return Ok(None);
         }
         let (any, each) = if self.loops > 0 {
@@ -1273,6 +1484,7 @@ impl Builder<'_, '_> {
         let mut frame = Frame::new(body.clone());
         frame.inner = true;
         frame.this = has_receiver.then(|| inputs[0]);
+        frame.this_ty = receiver;
         let outer = std::mem::replace(&mut self.frame, frame);
         self.stack.push(f);
         let result = self.inner_body(&function, &inputs[usize::from(has_receiver)..], ty);
@@ -1347,7 +1559,7 @@ impl Builder<'_, '_> {
 }
 
 /// Whether what follows `s` may run (`false`: it surely does not).
-fn completes(body: &Body, s: StmtId) -> bool {
+pub(crate) fn completes(body: &Body, s: StmtId) -> bool {
     match body.stmt(s) {
         Stmt::Return(_) | Stmt::Break(_) | Stmt::ContinueSwitch { .. } => false,
         Stmt::Expression(e) => !matches!(body.expr(e), Expr::Throw(_) | Expr::Rethrow),

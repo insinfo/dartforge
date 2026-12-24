@@ -657,7 +657,7 @@ pub struct Try {
 /// `Catch`.
 #[derive(Debug, Clone, Copy)]
 pub struct Catch {
-    /// `Object` when not written.
+    /// `dynamic` when not written: everything that is thrown.
     pub guard: TypeId,
     pub exception: Option<VarId>,
     pub stack_trace: Option<VarId>,

@@ -193,6 +193,14 @@ pub enum Op {
     /// A string from its parts, with their static types.
     Concat(CallId),
 
+    // --- Iteration ----------------------------------------------------------
+    /// `e.iterator` of a `for`-`in`, with the static type of `e`.
+    Iterate(TypeId),
+    /// `moveNext()` of an [`Op::Iterate`].
+    MoveNext,
+    /// `current` of an [`Op::Iterate`], once after each [`Op::MoveNext`].
+    Current,
+
     // --- Structures ---------------------------------------------------------
     If {
         then: RegionId,
@@ -217,6 +225,8 @@ pub enum Op {
     Continue(NodeId),
     Return,
     Throw,
+    /// Throws again what the `catch` region of the structure received.
+    Rethrow(NodeId),
     /// Not reached: the node before it does not complete.
     Unreachable,
 }
@@ -229,6 +239,7 @@ impl Op {
                 | Op::Continue(_)
                 | Op::Return
                 | Op::Throw
+                | Op::Rethrow(_)
                 | Op::Unreachable
                 | Op::EndFinally
         )

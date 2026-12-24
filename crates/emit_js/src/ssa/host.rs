@@ -3,6 +3,7 @@
 use crate::checks::{Checks, Pragma};
 use crate::ctx::Ctx;
 use crate::module::FieldForm;
+use crate::ty::Ty;
 use dartforge_elements::model::{
     ClassId, ClassKind, FunctionElementId, FunctionKind, FunctionRef, VariableId, VariableRef,
 };
@@ -13,8 +14,9 @@ use dartforge_js_ir::declared::{Declared, DeclaredTypes};
 use dartforge_js_ir::effects::SideEffects;
 use dartforge_js_ir::graph::Callee;
 use dartforge_js_ir::inline::Inline;
+use dartforge_js_ir::kernel::{Body, Expr};
 use dartforge_js_ir::value::{Classes, RuntimeClasses, Value, kind};
-use dartforge_types::table::TypeId;
+use dartforge_types::table::{Type, TypeId};
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, Mutex};
 
@@ -76,9 +78,14 @@ pub(crate) struct ContextHost<'c, 'a> {
 /// program, not of the SDK, nor of JavaScript, nor of an extension (whose
 /// members have names and receivers of their own).
 pub(crate) fn ordinary(ctx: &Ctx, f: FunctionElementId) -> bool {
+    !ctx.program.library(ctx.program.function(f).library).is_sdk && written_in_dart(ctx, f)
+}
+
+/// Also of the SDK: a generative constructor of a class is called there as in
+/// the program (`finish_ctor_call`).
+pub(crate) fn written_in_dart(ctx: &Ctx, f: FunctionElementId) -> bool {
     let e = ctx.program.function(f);
-    !ctx.program.library(e.library).is_sdk
-        && e.extension.is_none()
+    e.extension.is_none()
         && e.class
             .is_none_or(|c| ctx.program.class(c).kind != ClassKind::ExtensionType)
         && !e.external
@@ -130,10 +137,18 @@ impl World for ContextHost<'_, '_> {
     fn effects(&self, _: Callee) -> SideEffects {
         SideEffects::ALL
     }
+    /// The answer of the direct emitter for `x is C`.
+    fn is_uninhabited(&self, t: TypeId) -> bool {
+        let ctx = self.ctx;
+        matches!(ctx.ty_of(t), Ty::Iface { class, nullable: false, .. }
+            if ctx.filter.is_some_and(|f| f.folds_conditions() && f.never_instantiated(class))
+                && !ctx.is_js_class(class)
+                && !ctx.interop_ext_types.contains(&class))
+    }
 }
 
 impl Host for ContextHost<'_, '_> {
-    fn is_plain(&self, v: VariableId, receiver: TypeId) -> bool {
+    fn is_plain(&self, v: VariableId, receiver: TypeId, this: bool) -> bool {
         let e = self.ctx.program.variable(v);
         let Some(c) = e.class else { return false };
         !e.static_
@@ -143,12 +158,34 @@ impl Host for ContextHost<'_, '_> {
             && !self.ctx.is_js_class(c)
             && !self.ctx.is_mixed_in(c)
             && crate::module::field_form(self.ctx, c, v) == FieldForm::Plain
-            && crate::accessor_inline::single_target(
-                self.ctx,
-                &self.ctx.ty_of(receiver).non_null(),
-                c,
-                &[e.name],
-            )
+            && if this {
+                // Nothing that extends the class overrides it
+                // (`FieldForm::Plain`), nor checks what is written to it.
+                self.ctx.setter_stubs().classes_with(e.name).is_empty()
+            } else {
+                let receiver = self.ctx.ty_of(receiver).non_null();
+                crate::accessor_inline::single_target(self.ctx, &receiver, c, &[e.name])
+            }
+    }
+    fn promoted(&self, t: TypeId) -> TypeId {
+        match self.ctx.table.get(t) {
+            Type::Intersection { bound, .. } => self.promoted(*bound),
+            _ => t,
+        }
+    }
+    fn is_object(&self, t: TypeId) -> bool {
+        matches!(
+            self.ctx.table.get(t),
+            Type::Interface {
+                nullable: false,
+                ..
+            }
+        )
+    }
+    fn extends_only(&self, c: ClassId) -> bool {
+        self.ctx.program.class(c).kind == ClassKind::Class
+            && !self.ctx.is_js_class(c)
+            && !self.ctx.is_mixed_in(c)
     }
     fn is_lazy(&self, v: VariableId) -> bool {
         let e = self.ctx.program.variable(v);
@@ -195,10 +232,10 @@ impl Host for ContextHost<'_, '_> {
             })
     }
     fn inline(&self, f: FunctionElementId) -> Inlined {
-        // What it writes in place gets the checks of the function.
-        if self.checks != Checks::level_default(self.ctx) {
-            return None;
-        }
+        // What it writes in place gets the checks of the function: with others
+        // than those of the level, only what has none.
+        let any = self.checks == Checks::level_default(self.ctx);
+        let allowed = |x: Inlined| x.filter(|x| any || is_unchecked(&x.body));
         let lock = || {
             self.program
                 .bodies
@@ -206,11 +243,11 @@ impl Host for ContextHost<'_, '_> {
                 .unwrap_or_else(|e| e.into_inner())
         };
         if let Some(known) = lock().get(&f) {
-            return known.clone();
+            return allowed(known.clone());
         }
         let body = self.inlinable(f);
         lock().insert(f, body.clone());
-        body
+        allowed(body)
     }
     fn single_target(&self, f: FunctionElementId, receiver: TypeId) -> Option<FunctionElementId> {
         let e = self.ctx.program.function(f);
@@ -219,11 +256,21 @@ impl Host for ContextHost<'_, '_> {
         }
         let receiver = self.ctx.ty_of(receiver);
         // The names that the direct emitter asks for: they share the answers.
+        let class = e.class?;
         let mut names = vec![e.name];
         if e.kind == FunctionKind::Setter {
-            names.push(self.ctx.sym(self.ctx.name(e.name).strip_suffix("_=")?)?);
+            // The element has the name of the source; the members of a class
+            // are found by the one with `_=`.
+            let name = self.ctx.name(e.name);
+            let name = name.strip_suffix("_=").unwrap_or(name);
+            let read = self.ctx.sym(name)?;
+            names = vec![self.ctx.sym(&format!("{name}_="))?, read];
+            // One that checks its value is called.
+            if crate::own_sdk::setter_param_checked(self.ctx, class, f, read) {
+                return None;
+            }
         }
-        crate::accessor_inline::single_target(self.ctx, &receiver, e.class?, &names).then_some(f)
+        crate::accessor_inline::single_target(self.ctx, &receiver, class, &names).then_some(f)
     }
     fn is_identical(&self, f: FunctionElementId) -> bool {
         self.program.identical.contains(&f)
@@ -231,12 +278,24 @@ impl Host for ContextHost<'_, '_> {
     fn is_nan(&self, f: FunctionElementId) -> bool {
         self.program.is_nan.contains(&f)
     }
+    fn is_identity(&self, f: FunctionElementId) -> bool {
+        ordinary(self.ctx, f) && crate::checks::trusted_identity(self.ctx, f)
+    }
+    fn identity_guard(&self, f: FunctionElementId) -> Option<(usize, usize, bool)> {
+        crate::call_inline::guard_of(self.ctx, f).filter(|_| ordinary(self.ctx, f))
+    }
     fn trusts_casts(&self) -> bool {
         !self.checks.downcasts
     }
     fn trusts_explicit_casts(&self) -> bool {
         !self.checks.explicit_casts
     }
+}
+
+/// The text of the body is the same with any checks: it has no cast, no index
+/// and no method of the SDK, whose calls are what [`Checks`] changes.
+fn is_unchecked(body: &Body) -> bool {
+    !(body.exprs.iter()).any(|e| matches!(e, Expr::As { .. } | Expr::InstanceInvocation { .. }))
 }
 
 impl ContextHost<'_, '_> {
@@ -274,6 +333,8 @@ impl ContextHost<'_, '_> {
         }
         Some(Inline {
             nodes: dartforge_js_ir::inline::nodes(&body, ctx.table)?,
+            throws: dartforge_js_ir::inline::always_throws(&body),
+            open: dartforge_js_ir::inline::mentions_parameters(&body, ctx.table),
             body: Arc::new(body),
             always: pragmas.contains(&Pragma::PreferInline),
         })

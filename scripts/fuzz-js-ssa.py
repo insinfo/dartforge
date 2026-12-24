@@ -31,6 +31,8 @@ import sys
 import time
 
 PRELUDE = r"""
+import 'dart:collection';
+import 'dart:typed_data';
 // The hole of a grown list is `undefined` in JavaScript: `null` for Dart.
 Object? undef() => (<Object?>[]..length = 1)[0];
 int? undefInt() => (<int?>[]..length = 1)[0];
@@ -74,6 +76,61 @@ int inc(int x) => x + 1;
 final List<Object?> kinds = [E.x, H(), <int>[1], (1, 'r'), inc, E.y, <String, int>{'a': 1}, H().compareTo, const <String>[]];
 Object? kind(int i) => kinds[i % kinds.length];
 E en(int i) => E.values[i % 3];
+// What a `for`-`in` walks: arrays, other lists, other iterables.
+final List<int> array = [4, 1, 3];
+class Steps implements Iterator<int> {
+  Steps(this.left);
+  int left;
+  @override
+  int get current { put('cur$left'); return left; }
+  @override
+  bool moveNext() { put('next'); return --left > 0; }
+}
+class Counted extends Iterable<int> {
+  Counted(this.n);
+  final int n;
+  @override
+  Iterator<int> get iterator { put('it$n'); return Steps(n); }
+}
+class Own extends ListBase<int> {
+  Own(this.inner);
+  final List<int> inner;
+  @override
+  int get length { put('len'); return inner.length; }
+  @override
+  set length(int v) => inner.length = v;
+  @override
+  int operator [](int i) { put('at$i'); return inner[i]; }
+  @override
+  void operator []=(int i, int v) => inner[i] = v;
+}
+List<int> list(int k, int a) => switch (k % 5) {
+      0 => [a, 2, a], 1 => Own([a, 1]), 2 => List.unmodifiable([a, 5]), 3 => Uint8List.fromList([a & 255, 7]), _ => const [] };
+Iterable<int> walked(int k, int a) => switch (k % 5) {
+      0 => {a, 2}, 1 => Counted(a % 4), 2 => [1, a].map((x) => li(x % 100)), 3 => {'a': a, 'b': 3}.values, _ => list(k + a, a) };
+// A list that a loop over it changes.
+final List<int> grown = [1, 2, 3];
+class Bag { final List<int> items = [1, 2, 3]; }
+final Bag bag = Bag();
+int refill(List<int> l, int n) { l.clear(); for (int i = 0; i < n; i++) { l.add(i + 1); } return n; }
+int alter(List<int> l, int k) { if (k % 4 == 0) { if (l.length < 7) l.add(k); } else if (k % 4 == 1 && l.isNotEmpty) { l.removeLast(); } else if (k % 4 == 2 && l.isNotEmpty) { l[0] = k; } return l.length; }
+// Small enough to be written in place, and they throw.
+int risky(A q, int k) { if (q.f > k) throw 'risky'; return q.f; }
+int riskySet(A q, int k) { q.f = k; if (k > 2) throw q; q.f = k + 1; return k; }
+// Every step of a creation leaves a trace, and may throw.
+int step(String n, int x) { put('$n$x'); if (x > 90) throw 'step$n'; return x; }
+class Base { Base(int x) : b = step('b', x) { put('Base$b$c'); step('B', x + b); } int c = step('c', 1); final int b; int get sum => b * 10 + c; }
+class Derived extends Base {
+  Derived(int x, {int y = 3}) : d = step('d', y), super(step('s', x)) { e = e + step('e', d); }
+  Derived.of(int x) : this(step('t', x), y: x + 1);
+  int e = step('i', 2); final int d; int? g;
+  @override
+  int get sum => super.sum * 100 + d * 10 + e;
+}
+class Plain { Plain(this.x, [this.y = 7]); final int x; int y; int z = 4; }
+// Its body writes what the caller may have read before.
+class Stored { Stored(A o, this.x) { o.f = x; G += x; if (x > 90) throw 'stored'; } final int x; }
+class Passed extends Plain { Passed(super.x, int k) : w = k + 1; int w; }
 const Object unset = Unset();
 class Unset { const Unset(); }
 @pragma('dart2js:prefer-inline')
@@ -84,6 +141,52 @@ bool same(Object? a, Object? b) {
   if (a is Function || a is Stream || a is Record) return a == b;
   return false;
 }
+// The forms that the direct emitter writes in place of a call: an identity guard,
+// a cast that nobody checks, a class without objects, the accessors of a generic
+// class.
+bool alike(Object? a, Object? b, int k) {
+  if (identical(a, b)) return true;
+  put('alike$k');
+  for (int i = 0; i < 2; i++) { if (a is num && b is num && a + i == b) return k > 3; }
+  return a is String && b is String && a.length == b.length;
+}
+bool unlike(int k, Object? a, Object? b) {
+  if (identical(b, a)) return false;
+  put('unlike$k');
+  for (int i = 0; i < 2; i++) { if (a is num && b is num && a + i == b) return k > 3; }
+  return k.isEven;
+}
+/// What JavaScript and the VM agree on: `1` and `1.0` are identical in one alone.
+Object? plain(Object? o) => o is num ? (o < 0 ? 'less' : 'num') : o is String ? 'text' : o;
+Never broken(int k) { put('broken$k'); throw StateError('b$k'); }
+Never brokenIf(int k) { if (k > 0) { put('up'); throw StateError('u'); } else { broken(k); } }
+int maybe(int k) { if (k > 2) return k; put('maybe$k'); throw StateError('m$k'); }
+@pragma('dart2js:as:trust')
+T trusted<T>(Object? o) => o as T;
+class Gone { int get gone => 1; }
+class Kept<T> {
+  Kept(this.a, this.t);
+  final A a;
+  T t;
+  final List<int> _marks = [];
+  List<int> get marks => _marks;
+  int get kf => a.f;
+  set kf(int v) => a.f = v;
+  bool get even => a.f == a.k;
+  void nothing() {}
+  int raise(int by) { if (by > 3) return a.f; a.f += by; return a.f * 2; }
+  T swap(T other) { final T was = t; t = other; return was; }
+  Kept<T> get me => this;
+  bool has(Object? o) => o is T;
+  int get deep => me.a.f + kf;
+}
+/// A type variable promoted to the class that has the member.
+int fOf<X extends Object>(X x) { if (x is A) { x.f = x.f + 1; return x.f + x.k; } return 0; }
+Kept<String> keep(A a, int k) { put('keep$k'); return Kept(a, 'k$k'); }
+/// A subtype of `A` that inherits nothing from it, and has no objects.
+mixin Watched on A { int watched = 0; int watch() => watched += f + k; }
+class W extends C with Watched {}
+int watching(int k) { final w = W(); w.f += k; return w.watch() + fOf(w); }
 class A {
   A(this.f, this.g, this.s, {this.next, this.n, this.k = 3}) { put('A$f'); }
   A.quiet(this.f) : g = 0.5, s = 'q', k = f + 1;
@@ -261,6 +364,8 @@ def line(s):
 
 
 class Gen:
+    libs = None
+
     def __init__(self, rng, index, wide):
         self.r, self.index, self.wide = rng, index, wide
         self.scopes = [{}]
@@ -497,6 +602,50 @@ class Gen:
             return Block([f"final {t} {n} = {v};", f"if (!same({r}.{field}, {n})) {{", [line(f"put('w{field}');"), line(f"{r}.{field} = {n};")], "}"])
         return line(f"{r}.{field} {self.r.choice(['=', '=', '??='])} {v};")
 
+    def s_counted(self):
+        """A number that is negative or not by what each iteration gives it."""
+        r, z, i = self.r, self.fresh("z"), self.fresh("i")
+        first = self.pick((3, lambda: str(r.choice([0, 1, 5, 40]))), (1, lambda: f"({self.small(1)})"), (1, lambda: f"({self.small(1)}).abs()"))
+        step = self.pick((2, lambda: f"{z} + {i} * 3"), (2, lambda: f"{z} * 3 + 1"), (1, lambda: f"{z} ~/ 2"), (2, lambda: f"{z} - {r.choice([1, 9, 30])}"), (1.5, lambda: f"-{z}"),
+                         (1, lambda: f"({z} ^ 5) & 0xFF"), (1, lambda: f"{z} % 9 + {i}"), (1, lambda: f"{self.bool(0)} ? {z} : {z} - 2"), (1, lambda: f"({z} & 0xFFFF) >> 1"))
+        reads = [f"d({z} % {r.choice([2, 7, 10])})", f"d({z} % ({self.small(0)}.abs() + 1))", f"({z} >> {r.choice([2, 3, 5])}) & 0x7FFFFFFF", f"{i} % 3", f"({z} * 2 + 1) % 5", f"d(({z} * 0) % 7)"]
+        r.shuffle(reads)
+        return Block([f"int {z} = {first};", f"for (int {i} = {r.choice(['0', '0', '-2'])}; {i} < {r.choice([2, 3])}; {i}++) {{",
+                      [line("put('c" + "".join(f"${{{x}}}," for x in reads[:3]) + "');"), line(f"{z} = {step};")], "}"])
+
+    def s_private(self):
+        """The private members of this library in an object whose class, or whose
+        static type, is of the other one."""
+        r, v, k = self.r, self.fresh("p"), self.fresh("k")
+        libs = self.libs
+        t, mk = r.choice([("PA", "mkA"), ("PA", "mkAny"), ("PA", "mkAny"), (libs.pb, "mkB"), (libs.pb, "mkB"), (libs.pb, "mkC"), ("PC", "mkC"), ("dynamic", "mkAny")])
+        names = None
+        if libs.implemented and r.random() < 0.45:
+            # An object without the private members of its interface.
+            t, mk, names = "PA", "mkD", [n for n in libs.NAMES if libs.b[n] == "absent"] or None
+        body = []
+        for _ in range(r.randrange(3, 8)):
+            body.append(libs.use(libs.a, v, r, names=names))
+            if r.random() < 0.35:
+                body.append(line(r.choice([f"{v}.workA();", f"put('${{fT{'<Object>' if t == 'dynamic' else ''}({v}, 1)}}');"] + ([f"{v}.workB();", f"touch({v});"] if t not in ("PA", "dynamic") else [f"if ({v} is {libs.pb}) touch({v});"]))))
+        first = f"final {k} = ({self.small(1)}).abs() % 8;"
+        return Block(["{", [line(first), Block(["try {", [line(f"final {t} {v} = {mk}({k});")] + body, "} on NoSuchMethodError {", [line("put('nsm');")], "}"])], "}"])
+
+    def s_kept(self):
+        """Through what the direct emitter writes in place of a call."""
+        r, k = self.r, self.fresh("k")
+        args = self.pick((2, lambda: f"plain({self.obj(1)}), plain({self.obj(1)})"), (1, lambda: f"{self.small(1)}, {self.small(1)}"))
+        same = self.var("Object?")
+        fails = f"{r.choice(['broken', 'brokenIf', 'maybe'])}({self.small(0)});"
+        return self.pick(
+            (2, lambda: Block(["try {", [line(f"if ({self.bool(1)}) {fails}")], [line("put('k');")], "} on StateError catch (e) {", [line("put(e.message);")], "}"])),
+            (2, lambda: line(f"put('${{alike({args}, {self.small(0)})}}${{unlike({self.small(1)}, plain({same}), {self.pick((1, lambda: f"plain({same})"), (1, lambda: f"plain({self.obj(1)})"))})}}');")),
+            (1, lambda: line(f"put(d(trusted<int>({self.small(1)}) + 1) + show(trusted<A?>({self.an(1)})));")),
+            (1, lambda: line(f"put('${{watching({self.small(1)})}}');")),
+            (1, lambda: line(f"put({self.obj(1)} is {r.choice(['', '!'])}Gone ? 'gone' : 'here');".replace("is !", "is! "))),
+            (2, lambda: Block([f"final Kept<String> {k} = keep({self.recv(1)}, 1);", f"{k}.kf {r.choice(['=', '+='])} {self.small(1)};", f"if ({k}.marks.isEmpty) {k}.marks.add({k}.kf % 5);",
+                               f"keep({self.recv(1)}, 2).nothing();", f"put('${{{k}.raise({self.small(0)})}}${{{k}.swap('z')}}${{{k}.t}}${{{k}.deep}}${{{k}.has('x')}}${{{k}.has({self.obj(1)})}}${{fOf({k}.a)}}${{fOf({k})}}');", f"put('${{{k}.marks.length}}${{{k}.marks[0]}}${{keep({k}.a, 3).even}}${{{k}.even}}');"])))
+
     def s_related(self):
         """A write through a class that is no supertype of the one of the field,
         and what the field is seen to hold."""
@@ -670,15 +819,17 @@ class Gen:
         nest = self.depth < 5
         loop = nest and self.loops < 3
         ws = [
-            (1.5, self.s_slot), (0.5, self.s_related), (0.7, self.s_checked), (0.7, self.s_ordered), (0.8, self.s_tested), (0.5, self.s_unreached), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
-            (6 if nest else 0, self.s_if), (4.5 if loop else 0, self.s_loop), (2 if nest else 0, self.s_try),
+            (1.5, self.s_slot), (0.5, self.s_related), (0.8, self.s_counted), (0.8, self.s_kept), (0.7, self.s_checked), (0.7, self.s_ordered), (0.8, self.s_tested), (0.5, self.s_unreached), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
+            (6 if nest else 0, self.s_if), (4.5 if loop else 0, self.s_loop), (1.5 if loop else 0, self.s_forin), (0.8 if loop else 0, self.s_changed), (0.8 if loop else 0, self.s_unwound), (0.8, self.s_created), (2 if nest else 0, self.s_try),
             ((1.2 if self.wide else 0.06) if nest else 0, self.s_switch), (0.7 if nest else 0, self.s_block),
             (0.6 if self.depth > 1 else 0, lambda: line(f"return {self.int(self.dep())[0]};")),
             (0.4 if self.depth > 1 else 0, self.s_throw),
             (3 if self.labels else 0, self.s_jump),
         ]
+        if self.libs:
+            ws += [(6, self.s_private)]
         if self.wide:
-            ws += [(1, self.s_closure), (1 if loop else 0, self.s_forin), (0.7, self.s_list)]
+            ws += [(1, self.s_closure), (0.7, self.s_list)]
         return self.pick(*ws)
 
     def s_decl(self):
@@ -780,28 +931,40 @@ class Gen:
         return not self.labels or self.labels[-1][1] or True
 
     def s_try(self):
-        k = self.r.random() if self.wide or self.r.random() < 0.1 else 1
+        k = self.r.random()
         saved = self.labels
         parts = ["try {", self.body(3)]
         if k < 0.75:
-            if self.r.random() < 0.3:
-                parts += [f"}} on {self.r.choice(['TypeError', 'String', 'RangeError'])} {{", self.body(2)]
-            n = self.fresh("e")
-            self.in_catch += 1
-            parts += [f"}} catch ({n}) {{", [line(f"put('catch${{show({n})}}');")] + self.body(2)]
-            if self.r.random() < 0.15:
-                parts[-1].append(line("rethrow;"))
-                last = parts[-1][-2].parts[0].split()[0].rstrip(";")
-                if last in ("return", "break", "continue", "throw"):
-                    parts[-1].pop()
-            self.in_catch -= 1
+            parts += self.clauses(lambda: self.body(2))
         if k >= 0.5:
             parts += ["} finally {", self.body(2)]
         self.labels = saved
         return Block(parts + ["}"])
 
+    def clauses(self, body):
+        """The `catch` clauses of a `try`, from the `}` of its body."""
+        parts = []
+        self.in_catch += 1
+        for t in self.r.sample(["TypeError", "String", "RangeError", "A", "Object"], self.r.choice([0, 0, 1, 1, 2])):
+            n, st = self.fresh("e"), self.fresh("st")
+            use = {"String": f"put({n} + 'c');", "A": f"put('${{{n}.f}}');"}.get(t, f"put(show({n}));")
+            head, first = self.r.choice([(f"}} on {t} {{", []), (f"}} on {t} catch ({n}) {{", [line(use)]), (f"}} on {t} catch ({n}, {st}) {{", [line(use), line(f"put('${{{st} is StackTrace}}');")])])
+            parts += [head, self.thrown_again(first + body())]
+        if not parts or self.r.random() < 0.6:
+            n = self.fresh("e")
+            parts += [f"}} catch ({n}) {{", self.thrown_again([line(f"put('catch${{show({n})}}');")] + body())]
+        self.in_catch -= 1
+        return parts
+
+    def thrown_again(self, b):
+        last = b[-1].parts[0].split()[0].rstrip(";") if b else ""
+        if last in ("return", "break", "continue", "throw", "rethrow"):
+            return b
+        k = self.r.random()
+        return b + ([line("rethrow;")] if k < 0.12 else [line(f"if ({self.bool(1)}) rethrow;")] if k < 0.25 else [])
+
     def s_throw(self):
-        return line(self.r.choice([f"throw {self.string(1)};", "throw 'x';" if self.r.random() < 0.8 else "throw StateError('x');", f"if ({self.bool(1)}) throw 'if';"]))
+        return line(self.r.choice([f"throw {self.string(1)};", "throw 'x';" if self.r.random() < 0.8 else "throw StateError('x');", f"if ({self.bool(1)}) throw 'if';", f"throw {self.var('A')};", f"if ({self.bool(1)}) throw {self.var('A')};"]))
 
     def s_switch(self):
         saved, self.labels = self.labels, [l for l in self.labels if l[0]]
@@ -843,16 +1006,79 @@ class Gen:
 
     def s_forin(self):
         n = self.fresh("w")
-        items = f"[{self.small(1)}, {self.small(1)}]"
+        self.fixed.add(n)
+        items = self.pick((1, lambda: f"[{self.small(1)}, {self.small(1)}]" if self.wide else "array"), (1, lambda: "array"),
+                          (2, lambda: f"list({self.r.randrange(5)}, {self.small(1)})"), (2, lambda: f"walked({self.r.randrange(5)}, {self.small(1)})"),
+                          (0.3, lambda: f"(({self.var('bool')} ? list(1, a) : null) as Iterable<int>)"))
+        lab = self.fresh("L") if self.r.random() < 0.4 else None
         self.scopes.append({})
         self.declare("int", n)
-        self.labels.append((None, True))
+        self.labels.append((lab, True))
         self.loops += 1
-        s = Block([f"for (int {n} in {items}) {{", self.body(2), "}"])
+        s = Block([f"{lab + ': ' if lab else ''}for ({self.r.choice(['int', 'final int'])} {n} in {items}) {{", self.body(2), "}"])
         self.loops -= 1
         self.labels.pop()
         self.scopes.pop()
         return s
+
+    def s_changed(self):
+        """A loop over a list that its body may change, by itself or in a call."""
+        l = self.r.choice(["grown", "bag.items", "bag.items"])
+        n, i, lab = self.fresh("w"), self.fresh("i"), self.fresh("L")
+        change = lambda: line(self.r.choice([f"alter({l}, {self.small(1)});", f"if ({l}.length < 7) {l}.add({n});", f"if ({i} == {self.r.randrange(4)}) alter({l}, {self.r.randrange(4)});"]))
+        self.fixed.add(n); self.fixed.add(i)
+        self.scopes.append({}); self.declare("int", n)
+        self.labels.append((lab, True)); self.loops += 1
+        b = [line(f"{i}++;"), line(f"put('${{{n}}}');")] + ([change()] if self.r.random() < 0.8 else [])
+        if self.r.random() < 0.5:
+            b.append(line(f"if ({self.bool(1)}) {self.r.choice(['break', 'continue', 'break ' + lab, 'continue ' + lab])};"))
+        b += self.body(2)
+        last = b[-1].parts[0].split()[0].rstrip(";") if isinstance(b[-1].parts[0], str) else ""
+        if self.r.random() < 0.5 and last not in ("return", "break", "continue", "throw", "rethrow"):
+            b.append(change())
+        self.loops -= 1; self.labels.pop(); self.scopes.pop()
+        return Block([f"int {i} = 0; refill({l}, {self.r.randrange(5)}); try {{ {lab}: for (final int {n} in {l}) {{", b,
+                      f"}} }} on ConcurrentModificationError catch (e) {{ put('cme${{identical(e.modifiedObject, {l})}}'); }}", [line(f"put('${{{l}.length}}');")]])
+
+    def s_unwound(self):
+        """A variable written in a `try` and read wherever the `try` may leave to."""
+        v, n, lab = self.fresh("u"), self.fresh("i"), self.fresh("L")
+        o = self.r.choice(self.objects) if getattr(self, "objects", None) else self.var("A")
+        r = self.r
+        fall = lambda: r.choice([f"risky({o}, {r.randrange(5)})", f"riskySet({o}, {r.randrange(5)})", f"step('u', {n} * {r.choice([1, 40, 91])})", self.small(1)])
+        leave = lambda: line(r.choice(["", "", f"continue {lab};", f"break {lab};", f"return {v};", "rethrow;", f"if ({n} == 1) continue;", f"if ({n} == 2) break;",
+                                       # The inner exception is the one that goes on.
+                                       f"try {{ {v} = step('v', {v} + {r.choice([0, 95])}); }} catch (_) {{ {v}++; rethrow; }}",
+                                       f"try {{ throw 'inner${n}'; }} on String {{ {v}++; rethrow; }}"]))
+        read = lambda k: line(f"put('{k}${{{v}}} ${{{o}.f}}');")
+        clauses = r.choice([["} on String catch (e, s) {"], ["} on A catch (e) {", "} on String {"], ["} on A {", "} catch (e, s) {"], ["} catch (e) {"], []])
+        t = Block(["try {", [line(f"{v} = {fall()};"), line(f"{v} = {v} + {fall()};"), line(f"{o}.f = {self.small(1)};"), line(f"{v} = {fall()};")]])
+        parts = t.parts[:]
+        for c in clauses:
+            parts += [c, [read("c"), line(f"{v} = {v} + 1;"), leave()]]
+        if not clauses or r.random() < 0.6:
+            jump = r.choice(["", "", "", f"if ({n} == 1) continue {lab};", f"if ({n} == 2) break {lab};", f"if ({n} == 2) return {v};"])
+            parts += ["} finally {", [read("f"), line(f"{v} = {v} + 1;"), line(jump)]]
+        t = Block(parts + ["}"])
+        return Block([f"int {v} = {self.small(1)}; try {{ {lab}: for (int {n} = 0; {n} < 4; {n}++) {{", [t, read("n")], "} } catch (e) { put('out${show(e)}'); }", [read("o")]])
+
+    def s_created(self):
+        """The order of the steps of a creation, any of which may throw."""
+        r = self.r
+        arg = lambda: r.choice([self.small(1), f"step('a', {r.choice([1, 2, 45, 91])})", str(r.choice([1, 45, 90, 91])), f"li({self.small(1)})"])
+        new = r.choice([f"Derived({arg()})", f"Derived({arg()}, y: {arg()})", f"Derived.of({arg()})", f"Base({arg()})"])
+        plain = r.choice([f"Plain({arg()})", f"Plain({arg()}, {arg()})", f"Passed({arg()}, {arg()})"])
+        n = self.fresh("q")
+        if r.random() < 0.35:
+            o = r.choice(self.objects) if getattr(self, "objects", None) else self.var("A")
+            m = self.fresh("m")
+            made = r.choice([f"Stored({o}, {arg()});", f"final {n} = Stored({o}, {arg()});", f"final {n} = Stored({o}, {o}.f + 1);"])
+            # Read again before the `try` ends, where all is forgotten anyway.
+            read = line(f"put('${{{m}}} ${{{o}.f}} $G');")
+            return Block(["try {", [line(f"final {m} = {o}.f + G;"), line(made), read], "} on String { G++; }"])
+        if r.random() < 0.4:
+            return Block(["try {", [line(f"final {n} = {plain};"), line(f"{n}.y = {n}.y + 1;"), line(f"put('${{{n}.x}} ${{{n}.y}} ${{{n}.z}}');")], "} catch (e) { put('no${show(e)}'); }"])
+        return Block(["try {", [line(f"put('${{{new}.sum}}');")], "} catch (e) { put('no${show(e)}'); }"])
 
     def s_list(self):
         n = self.fresh("l")
@@ -942,9 +1168,9 @@ class Memory(Gen):
             (0.8, lambda: line(f"{self.recv(0)}.{r.choice(['bump()', 'm(' + self.small(0) + ')'])};")),
             (0.5, lambda: line(f"put(show({self.obj(0)}));")),
             (0.4 if self.depth > 1 else 0, lambda: line(f"return {self.int(1)[0]};")),
-            (0.6 if self.depth > 1 else 0, lambda: line(f"if ({self.bool(1)}) throw 'm';")),
+            (0.8 if self.depth > 1 else 0, lambda: line(f"if ({self.bool(1)}) throw {r.choice(['p', chr(39) + 'm' + chr(39)])};")),
             (1.5 if nest else 0, self.s_left),
-            (4 if nest else 0, self.s_if), (3.5 if nest and self.loops < 3 else 0, self.s_loop), (3 if nest else 0, self.s_try),
+            (4 if nest else 0, self.s_if), (3.5 if nest and self.loops < 3 else 0, self.s_loop), (1 if nest and self.loops < 3 else 0, self.s_forin), (0.8 if nest and self.loops < 3 else 0, self.s_changed), (1.2 if nest and self.loops < 3 else 0, self.s_unwound), (0.5, self.s_created), (3 if nest else 0, self.s_try),
             (1.5 if nest else 0, self.s_block), (3 if self.labels else 0, self.s_jump))
 
     def s_store(self):
@@ -999,7 +1225,7 @@ class Memory(Gen):
         return line(self.r.choice([f"{self.place('Object?', 0)} = undef();", f"{self.place('int?', 0)} = undefInt();"]))
 
     def s_try(self):
-        """`try`-`finally`, the body often left only by a jump."""
+        """The body often left only by a jump."""
         b, f = self.body(3), self.body(2)
         named = [l for l in self.labels if l[0]]
         last = b[-1].parts[0].split()[0].rstrip(";")
@@ -1009,11 +1235,99 @@ class Memory(Gen):
                 b.append(line(f"{self.r.choice(['break', 'continue']) if loop else 'break'} {lab};"))
             elif self.r.random() < 0.3:
                 b.append(line("return p.f;"))
-        return Block(["try {", b, "} finally {", f, "}"])
+        k = self.r.randrange(4)
+        return Block(["try {", b] + (self.clauses(lambda: self.body(2)) if k > 1 else []) + (["} finally {", f] if k < 3 else []) + ["}"])
+
+
+OTHER = "\n//--- the other library\n"
+
+
+class Libraries:
+    """Two libraries that import each other and use the same private names, each
+    for members of its own: `PA` and `PC` here, `PB` (between the two) and `PD`
+    (which implements `PA`) in the other. A search for a member by its name alone
+    finds the one of the other library."""
+
+    NAMES = ["_p0", "_p1", "_p2", "_p3", "_p4", "_p5", "_p6", "_p7"]
+    FORMS = ["field", "field", "final", "pair", "pair", "same", "late", "method", "none", "list", "lists", "test"]
+
+    def __init__(self, rng):
+        self.r = rng
+        self.a = {n: rng.choice(self.FORMS) for n in self.NAMES}
+        self.b = {n: rng.choice(self.FORMS + ["text", "text"] + ["absent"] * 6) for n in self.NAMES}
+        self.generic = rng.random() < 0.4
+        self.implemented = rng.random() < 0.5
+        # It never sees a private name of the other library: those throw.
+        self.answers = rng.random() < 0.3
+        self.pb = "PB<String>" if self.generic else "PB"
+
+    def member(self, n, form):
+        k = self.r.choice([1, 2, 5, 9])
+        return {
+            "field": f"int {n} = {k};", "final": f"final int {n} = {k};", "late": f"late int {n} = own + {k};",
+            "pair": f"int get {n} => _pd.n; set {n}(int v) => _pd.n = v;", "same": f"int get {n} => own + {k}; set {n}(int v) => own = v;",
+            "method": f"int {n}(int x) => x + own + {k};", "none": f"int {n}() => own * {k};", "test": f"bool get {n} => own > {k};",
+            "list": f"final List<int> {n} = [{k}];", "lists": f"List<int> get {n} => _pl;", "text": f"String {n} = 't{k}';", "absent": "",
+        }[form]
+
+    def use(self, forms, v, rng, nest=True, names=None):
+        n = rng.choice(names or self.NAMES)
+        form, x = forms[n], f"{v}.{n}"
+        k = rng.randrange(1, 9)
+        if form == "absent":
+            return line(f"put('${{{v}.own}}');")
+        if form in ("method", "none"):
+            return line(f"put('${{{x}({k if form == 'method' else ''})}}');")
+        read = line(f"put('${{{x}}}');")
+        if form in ("final", "test"):
+            return read
+        if form in ("list", "lists"):
+            return rng.choice([line(f"{x}.add({k});"), line(f"put('${{{x}.length}}${{{x}.isEmpty}}${{{x}[0 + 0]}}');") if form == "list" else read, read])
+        if form == "text":
+            return rng.choice([read, line(f"{x} = 'u{k}';"), line(f"{x} += '{k}';")])
+        i = f"i{rng.randrange(1000)}"
+        if nest and rng.random() < 0.17:
+            return Block([f"for (int {i} = 0; {i} < 2; {i}++) {{", [line(f"{x} += {i};"), self.use(forms, v, rng, False), read], "}"])
+        return rng.choice([read, read, line(f"{x} = {k};"), line(f"{x} += {k};"), line(f"{x}++;")])
+
+    def work(self, forms):
+        return "\n".join(self.use(forms, "this" if self.r.random() < 0.8 else "me", self.r).text(2) for _ in range(5))
+
+    def here(self):
+        over = []
+        for n in self.NAMES:
+            if self.r.random() < 0.4:
+                t = {"method": f"int {n}(int x) => super.{n}(x) * 2;", "none": f"int {n}() => super.{n}() + 1;", "test": f"bool get {n} => !super.{n};"}.get(self.a[n])
+                over += [f"  @override\n  {t}"] if t else []
+        members = "\n".join("  " + self.member(n, f) for n, f in self.a.items())
+        makers = [("PA", "mkA", "k.isEven ? PA(k) : PA._(k)"), (self.pb, "mkB", f"{self.pb}(k)"), ("PC", "mkC", "PC(k)"), ("PA", "mkD", "PD(k)" if self.implemented else "PA(k)"),
+                  ("PA", "mkAny", "k % 4 == 0 ? mkA(k) : k % 4 == 1 ? mkB(k) : k % 4 == 2 ? mkC(k) : " + ("PD(k)" if self.implemented else "mkA(k)"))]
+        return ("class PData { int n = 0; }\nclass PA {\n  PA(this.own);\n  PA._(int k) : this(k + 100);\n  int own;\n  final PData _pd = PData();\n  final List<int> _pl = [];\n  PA get me => this;\n"
+                f"{members}\n  void workA() {{\n{self.work(self.a)}\n  }}\n}}\n"
+                f"class PC extends {self.pb} {{\n  PC(super.k);\n" + "\n".join(over) + "\n}\n"
+                + "\n".join(f"{t} {n}(int k) => {e};" for t, n, e in makers)
+                + "\nint fT<X extends Object>(X x, int k) { if (x is " + self.pb + ") { x.workB(); return x.own; } return k; }\n")
+
+    def there(self, main):
+        members = "\n".join("  " + self.member(n, f) for n, f in self.b.items())
+        t = "<T>" if self.generic else ""
+        text = (f"import '{main}';\nclass PB{t} extends PA {{\n  PB(super.k);\n  PB._(int k) : this(k + 50);\n  final PData _pd = PData();\n  final List<int> _pl = [7];\n  @override\n  PB{t} get me => this;\n"
+                f"{members}\n  void workB() {{\n{self.work(self.b)}\n  }}\n}}\n"
+                f"void touch({self.pb} b) {{\n" + "\n".join(self.use(self.b, "b", self.r).text() for _ in range(4)) + f"\n  put('${{{self.pb}._(1).own}}');\n}}\n")
+        if self.implemented:
+            text += ("class PD implements PA {\n  PD(this.own);\n  @override\n  int own;\n  final PData _pd = PData();\n  final List<int> _pl = [3];\n  @override\n  PA get me => this;\n"
+                     f"{members}\n  @override\n  void workA() {{\n" + "\n".join(self.use(self.b, "this", self.r).text(2) for _ in range(3)) + "\n  }\n"
+                     + ("  @override\n  dynamic noSuchMethod(Invocation i) { put('answered'); return null; }\n" if self.answers else "") + "}\n")
+        return text
+
+
+def libraries(seed):
+    return Libraries(random.Random(f"{seed}/libraries")) if seed % 3 == 0 else None
 
 
 def program(seed, count):
     out = []
+    libs = libraries(seed)
     for i in range(count):
         rng = random.Random(f"{seed}/{i}")
         if rng.random() < 0.35:
@@ -1021,13 +1335,15 @@ def program(seed, count):
             out.append(g.start() + g.body(7) + g.finish())
             continue
         g = Gen(rng, i, rng.random() < 0.1)
+        g.libs = libs
         out.append(g.body(6))
     return out
 
 
 def render(functions, seed, only=None):
     head = ", ".join(f"{t} {n}" for t, n in PARAMS)
-    out = [PRELUDE + (IMPLEMENTS if seed % 4 == 0 else EXTENDS)]
+    libs = libraries(seed)
+    out = [("import 'OTHER.dart';\n" + PRELUDE + libs.here() if libs else PRELUDE) + (IMPLEMENTS if seed % 4 == 0 else EXTENDS)]
     for i, b in enumerate(functions):
         if b is None:
             out.append(f"int f{i}({head}) => 0;")
@@ -1048,7 +1364,7 @@ def render(functions, seed, only=None):
             call = ", ".join(parts[:6] + ["p", "p" if alias else "q"] + [x.lstrip("=") for x in parts[8:]])
             out.append(f"  run('f{i}.{v}', (p, q) => f{i}({call}), {parts[6]}, {'null' if alias else parts[7]});")
     out.append("}")
-    return "\n".join(out) + "\n"
+    return "\n".join(out) + "\n" + (OTHER + libs.there("MAIN.dart") if libs else "")
 
 
 def split_args(text):
@@ -1082,8 +1398,11 @@ class Runner:
     def run(self, name, text, off=True):
         """(status, details): `ok`, `invalid` (the VM refuses) or the failure."""
         src = os.path.join(self.out, name + ".dart")
-        with open(src, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+        main, _, other = text.partition(OTHER)
+        for path, t in ((src, main.replace("OTHER.dart", name + "_other.dart", 1)), (src[:-5] + "_other.dart", other.replace("MAIN.dart", name + ".dart", 1))):
+            if t:
+                with open(path, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(t)
         code, vm, err = self.sh([self.dart, "run", src])
         if code != 0:
             return "invalid", err[:1500]
@@ -1260,7 +1579,7 @@ def main():
                 why[reason] = why.get(reason, 0) + n
             if status == "ok":
                 if not a.keep:
-                    for ext in (".dart", ".ssa.js", ".off.js", ".rep"):
+                    for ext in (".dart", "_other.dart", ".ssa.js", ".off.js", ".rep"):
                         f = os.path.join(runner.out, f"s{seed}{ext}")
                         if os.path.exists(f):
                             os.remove(f)

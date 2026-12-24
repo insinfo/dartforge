@@ -48,7 +48,8 @@ use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{Js, P_ASSIGN, P_PRIMARY};
 use crate::ty::Ty;
 use dartforge_elements::model::{
-    ClassId, ClassKind, FunctionElementId, FunctionRef, UnitId, VariableId, VariableRef,
+    ClassId, ClassKind, FunctionElementId, FunctionKind, FunctionRef, UnitId, VariableId,
+    VariableRef,
 };
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind};
 use dartforge_intern::SymbolId;
@@ -441,9 +442,40 @@ fn setter(ctx: &Ctx, fid: FunctionElementId) -> Option<Setter> {
     found
 }
 
+/// What the direct emitter writes in place of a read through `fid`, or of a call
+/// of it without arguments, has the receiver more or less than once: it does so
+/// only for a plain name ([`pure_receiver`]).
+pub(crate) fn needs_name(ctx: &Ctx, fid: FunctionElementId) -> bool {
+    let f = ctx.program.function(fid);
+    match f.variable {
+        Some(v) => ctx.program.variable(v).late && late_read_on(ctx),
+        None if f.kind == FunctionKind::Getter => {
+            accessors_on(ctx) && getter(ctx, fid).is_some_and(|g| !g.chain || g.this_uses != 1)
+        }
+        None => accessors_on(ctx) && has_empty_body(ctx, fid),
+    }
+}
+
 /// A receiver the inlined body may evaluate in any order, or more than once.
 fn pure_receiver(recv: &Js) -> bool {
     crate::expr::is_simple(&recv.code)
+}
+
+/// A method of an instance that does nothing.
+fn has_empty_body(ctx: &Ctx, fid: FunctionElementId) -> bool {
+    let f = ctx.program.function(fid);
+    if f.static_ || f.abstract_ || f.external || f.patched_by.is_some() {
+        return false;
+    }
+    let FunctionRef::Function { unit, function } = f.node else {
+        return false;
+    };
+    let ast = &ctx.program.unit(unit).ast;
+    let af = ast.function(function);
+    af.modifier == dartforge_frontend::ast::AsyncModifier::None
+        && matches!(af.body, FunctionBody::Block(s)
+            if matches!(&ast.stmt(s).kind, StmtKind::Block(stmts) if stmts.is_empty()))
+        && !never_inline(ctx, fid)
 }
 
 /// The same declaration as the analysis resolved (an implicit accessor is
@@ -732,22 +764,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !accessors_on(self.ctx) || !pure_receiver(recv) || self.ctx.is_js_member_kind(&m.kind) {
             return None;
         }
-        let f = self.ctx.program.function(fid);
-        if f.static_ || f.abstract_ || f.external || f.patched_by.is_some() {
+        if !has_empty_body(self.ctx, fid) {
             return None;
         }
-        let FunctionRef::Function { unit, function } = f.node else {
-            return None;
-        };
-        let ast = &self.ctx.program.unit(unit).ast;
-        let af = ast.function(function);
-        let empty = af.modifier == dartforge_frontend::ast::AsyncModifier::None
-            && matches!(af.body, FunctionBody::Block(s)
-                if matches!(&ast.stmt(s).kind, StmtKind::Block(stmts) if stmts.is_empty()));
-        if !empty || never_inline(self.ctx, fid) {
-            return None;
-        }
-        single_target(self.ctx, recv_ty, m.class, &[f.name]).then(|| Js::prim("void 0"))
+        let name = self.ctx.program.function(fid).name;
+        single_target(self.ctx, recv_ty, m.class, &[name]).then(|| Js::prim("void 0"))
     }
 
     /// Runs `f` with the body of a member of `class` in `unit` as the source of

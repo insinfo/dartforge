@@ -169,6 +169,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         })
     }
 
+    /// The same for a read through the getter `f` of a receiver of static type
+    /// `recv` (`this`: of the `this` of the function, whose class extends the one
+    /// of the field).
+    pub(crate) fn proven_array_getter(
+        &self,
+        f: FunctionElementId,
+        recv: &Ty,
+        this: bool,
+    ) -> Option<Ty> {
+        let Some(v) = self.ctx.program.function(f).variable else {
+            return self.array_type(|s| s.forwarding_getter_array(f, recv));
+        };
+        let var = self.ctx.program.variable(v);
+        if var.static_ || var.class.is_none() {
+            return self.proven_array_variable(v, false);
+        }
+        self.array_type(|s| {
+            (this || crate::accessor_inline::single_target(s.ctx, recv, var.class?, &[var.name]))
+                .then(|| s.this_field_array(MemberKind::Field(v)))?
+        })
+    }
+
     fn array_type(&self, element: impl FnOnce(&Self) -> Option<Ty>) -> Option<Ty> {
         // The experimental append of fresh lists (`fresh_list_append.rs`)
         // reproduces the original `add`, and so it keeps the whole path.
