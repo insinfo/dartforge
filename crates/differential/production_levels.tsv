@@ -61,3 +61,4 @@
 3	429_dynamic_operands_of_operators	implicit downcast	a `dynamic` operand of the wrong type reaches the operator, and a `dynamic` result the target, instead of throwing `TypeError`
 3	428_index_of_a_compound_assignment	implicit downcast	a `dynamic` index of the wrong type reaches `[]` and `[]=` instead of throwing `TypeError` (dart2js -O3 still refuses a fractional index in the `[]=` of a list; ours does nothing there)
 3	432_elements_under_a_pattern_context	implicit downcast	the `dynamic` elements that a pattern's context converts are no longer checked: the wrong ones reach the pattern, which does not match (`StateError`), and a record field or a value of the wrong type is accepted
+3	449_order_of_a_discarded_increment	implicit downcast	a `dynamic` index of the wrong type reaches `[]=` instead of throwing `TypeError`

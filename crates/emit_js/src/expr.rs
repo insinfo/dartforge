@@ -5374,12 +5374,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.discarded_index_target = saved;
             return js;
         }
+        // `++a[i]` is not one of them: the CFE takes its value as used
+        // (`handleUnaryPrefixAssignmentOperator` passes no `voidContext`).
         let saved = self.discarded_index_target;
-        if let ExprKind::Assign { target, .. }
-        | ExprKind::Unary {
-            op: UnaryOp::PrefixInc | UnaryOp::PrefixDec,
-            operand: target,
-        } = &self.expr(e).kind
+        if let ExprKind::Assign { target, .. } = &self.expr(e).kind
             && matches!(self.expr(*target).kind, ExprKind::Index { .. })
         {
             self.discarded_index_target = Some(*target);

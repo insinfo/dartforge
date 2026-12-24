@@ -623,6 +623,20 @@ impl<'a> Lower<'a> {
         used: Use,
     ) -> Lowered<ExprId> {
         let mut place = self.place(target, true)?;
+        // The CFE takes the value of `++a[i]` as used wherever it stands
+        // (`handleUnaryPrefixAssignmentOperator` passes no `voidContext`), so
+        // `a[i]` is read before the index is converted for `[]=`.
+        let prefix = matches!(
+            &self.ast.expr(e).kind,
+            ExprKind::Unary {
+                op: UnaryOp::PrefixInc | UnaryOp::PrefixDec,
+                ..
+            }
+        );
+        let used = match place {
+            Place::Index { takes: Some(_), .. } if prefix => Use::New,
+            _ => used,
+        };
         let lets = self.pin_place(&mut place);
         let read = self.read_place(&place, target, e)?;
         let result = match (op, operand) {

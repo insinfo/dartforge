@@ -114,6 +114,7 @@ Object creates() { Square(); Plain(); Point3.at(next()); Pair(1, 'a'); return Po
 class Wide { int operator [](num i) => 1; void operator []=(int i, int v) {} }
 class Blank { int? operator [](Object? i) => null; void operator []=(int i, int? v) {} }
 void wide(Wide w, dynamic d) { w[d] += next(); w[d.x]++; }
+void widePrefix(Wide w, dynamic d) { ++w[d.x]; for (w[d] += 1; ; --w[d]) {} }
 int wideValue(Wide w, dynamic d) => w[d.x] += next();
 int wideOld(Wide w, dynamic d) => w[d.x]++;
 void wideNull(Blank w, dynamic d) { w[d.x] ??= next(); }

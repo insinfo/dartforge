@@ -1997,7 +1997,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                         format!("let {}", parts.join(", "))
                     }
-                    Some(ast::ForInit::Expression(e)) => self.emit_expr(*e, None).0.code,
+                    Some(ast::ForInit::Expression(e)) => self.emit_discarded(*e).code,
                     // The pattern declaration comes out before the loop, in its
                     // scope: the `for` has no initializer.
                     Some(ast::ForInit::Pattern { pattern, value, .. }) => {
