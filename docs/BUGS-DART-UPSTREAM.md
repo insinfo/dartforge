@@ -50,6 +50,10 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP18 | dartdevc | diferença a confirmar | mudar a lista durante o `for`-`in` não lança erro | continua no 3.14.5 | — |
 | UP19 | Compilador comum (CFE) | parada do compilador | estoura a pilha ao compilar uma condicional com `X extends FutureOr<X>` | continua no 3.14.5 | relacionada: [#46524](https://github.com/dart-lang/sdk/issues/46524), aberta |
 | UP20 | Analisador | parada do analisador | estoura a pilha com `X extends FutureOr<X>` | corrigido até o 3.14.5 | — |
+| UP21 | VM | resultado errado sem aviso | a interpolação avalia todas as partes antes de chamar o primeiro `toString` | continua no 3.14.5 | já relatado: [#34223](https://github.com/dart-lang/sdk/issues/34223) e [#53981](https://github.com/dart-lang/sdk/issues/53981), abertas |
+| UP22 | VM | resultado errado sem aviso | `FutureOr<FutureOr<int>?>?` não é normalizado | continua no 3.14.5 | — |
+| UP23 | VM, dart2js e dartdevc | resultado errado sem aviso | fábrica que redireciona para biblioteca adiada funciona antes do `loadLibrary()` | continua no 3.14.5 | relacionada: [#30273](https://github.com/dart-lang/sdk/issues/30273), aberta |
+| UP24 | Compilador comum (CFE) | programa válido recusado | recusa `FutureOr<Object?>` onde se espera `FutureOr<Object>?` | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -491,7 +495,7 @@ void main() => f<Object>(1, true);
 ```
 
 - **Expected:** Compiles: `dart analyze` 3.14.5 finds no error.
-- **Actual:** `dart compile kernel` 3.6.2 and 3.14.5: `Crash when compiling ... Stack Overflow`, in `Types.performSubtypeCheck` (`pkg/kernel/lib/src/types.dart`). In 3.6.2 the line of `check` is not needed.
+- **Actual:** `dart compile kernel` 3.6.2 and 3.14.5: `Crash when compiling ... Stack Overflow`, in `Types.performSubtypeCheck` (`pkg/kernel/lib/src/types.dart`). In 3.6.2 the line of `check` is not needed. In 3.6.2 an assignment is enough: `void f<X extends FutureOr<X>>(X x) { FutureOr<Object> z = x; }`; 3.14.5 refuses that program with an ordinary error.
 - **Notes:** The test of the SDK for this rule, `tests/language/least_upper_bound/least_upper_bound_greatest_closure_2_test.dart`, crashes both versions in the same way. #46524 (open since 2021) reports a stack overflow of the analyzer with that test.
 - *Origem:* suíte oficial de linguagem, 24/12/2026.
 
@@ -514,6 +518,82 @@ void main() => f<Object>(1, 2, false);
 - **Actual:** `dart analyze` 3.6.2: `Internal error: Stack Overflow`, in `TypeSystemImpl.isNonNullable`.
 - **Notes:** Fixed in 3.14.5: no issue to open. Kept for the record.
 - *Origem:* a mesma família do UP01.
+
+### UP21
+
+**VM: string interpolation evaluates all expressions before the first `toString`**
+
+```dart
+class T { String toString() => throw 'first'; }
+void main() {
+  try { print('${T()}${throw 'second'}'); } catch (e) { print(e); }
+}
+```
+
+- **Expected:** Prints `first`: the value of each expression becomes a string before the next expression is evaluated. dart2js and dartdevc 3.6.2 and 3.14.5 do.
+- **Actual:** `dart run` and `dart compile exe` 3.6.2 and 3.14.5 print `second`.
+- **Notes:** Already reported: #34223 (open) has the cause, #53981 (open) the failure of `tests/language/string/interpolation_and_buffer_test.dart`. Nothing to open.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP22
+
+**VM: `FutureOr<FutureOr<int>?>?` is not normalized**
+
+```dart
+import 'dart:async';
+typedef N<T> = T?;
+Type t<T>() => T;
+void main() {
+  print(t<N<FutureOr<FutureOr<int>?>>>());
+  print(t<N<FutureOr<FutureOr<int>?>>>() == t<FutureOr<FutureOr<int>?>>());
+}
+```
+
+- **Expected:** Prints `FutureOr<FutureOr<int>?>` and `true`: `T?` is `T` when `T` is `FutureOr<S>` with a nullable `S`. dart2js and dartdevc 3.6.2 and 3.14.5 do.
+- **Actual:** `dart run` and `dart compile exe` 3.6.2 and 3.14.5 print `FutureOr<FutureOr<int>?>?` and `false`.
+- **Notes:** Cause: `AbstractType::NormalizeFutureOrType` (`runtime/vm/object.cc`) asks whether the result of `UnwrapFutureOr()` is nullable, and that function goes through every nested `FutureOr`, so it returns `int` and the `?` of the inner `FutureOr` is lost. `FutureOr<int?>?` is normalized. The test of the SDK is `tests/language/type_object/futureor_tostring_test.dart`.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP23
+
+**A factory that redirects to a deferred library works before `loadLibrary()`**
+
+`main.dart`:
+
+```dart
+import 'lib.dart' deferred as lib;
+class C { C(); factory C.a() = lib.D; }
+void main() {
+  try { print(C.a()); } catch (e) { print('not loaded'); }
+}
+```
+
+`lib.dart`:
+
+```dart
+import 'main.dart';
+class D extends C { String toString() => 'D'; }
+```
+
+- **Expected:** Prints `not loaded`: `tests/language/deferred/redirecting_factory_test.dart` expects an error before the library is loaded.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `D`.
+- **Notes:** All of them fail in the same way, so the cause may be in the front end, which would redirect without the check; we did not confirm it. The status file of the SDK lists that test as a crash and points to #23408 (closed, about another failure) and #30273 (open, the deferred loading of the front end). Read #30273 first.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP24
+
+**CFE: `FutureOr<Object?>` is refused where `FutureOr<Object>?` is expected**
+
+```dart
+import 'dart:async';
+FutureOr<Object>? f(FutureOr<Object?> b) => b;
+void main() => print(f(null));
+```
+
+- **Expected:** Compiles and prints `null`. `FutureOr<Object?>` is a subtype of `FutureOr<Object>?` when `Future<Object?>` and `Object?` are, and both are. `dart analyze` 3.6.2 and 3.14.5 finds no error.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `A value of type 'FutureOr<Object?>' can't be returned from a function with return type 'FutureOr<Object>?'`.
+- **Notes:** At run time the VM and dart2js agree with the analyzer: `<FutureOr<Object?>>[] is List<FutureOr<Object>?>` is `true`, and so is the opposite.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
 
 ## Como repetir
 
