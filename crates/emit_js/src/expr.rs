@@ -487,6 +487,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.common_ty_in_scope(*unit.parameter_types.get(&operand)?)
     }
 
+    /// Emits the element, key or value `e` of a literal whose type argument is
+    /// `ty`. The type recorded for `e` is the one that the context of a pattern
+    /// gives in part, and then `ty` is `dynamic`.
+    fn emit_literal_item(&mut self, e: ExprId, ty: Option<&Ty>) -> Js {
+        let recorded = self.common_operand_type(e);
+        self.emit_expr(e, recorded.as_ref().or(ty)).0
+    }
+
     /// Converts `value`, what the operator of the compound assignment, `++` or
     /// `--` `node` gives, to the type written, when it is `dynamic`.
     fn coerce_operator_result(&self, node: ExprId, value: Js) -> Js {
@@ -1924,7 +1932,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .iter()
                 .map(|e| match e {
                     CollectionElement::Expression(x) => {
-                        self.emit_expr(*x, Some(&elem_ty)).0.into_at(P_ASSIGN)
+                        self.emit_literal_item(*x, Some(&elem_ty)).into_at(P_ASSIGN)
                     }
                     _ => unreachable!(),
                 })
@@ -2124,13 +2132,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) {
         match el {
             CollectionElement::Expression(e) => {
-                let (v, _) = self.emit_expr(*e, Some(elem_ty));
+                let v = self.emit_literal_item(*e, Some(elem_ty));
                 add(self, v.code);
             }
             CollectionElement::NullAwareExpression(e) => {
                 // Nullable context for the operand (spec 3.8): the `null` is
                 // discarded here, it does not reach the literal.
-                let (v, _) = self.emit_expr(*e, Some(&elem_ty.with_nullable(true)));
+                let v = self.emit_literal_item(*e, Some(&elem_ty.with_nullable(true)));
                 let t = self.temp();
                 crate::emit_line!(self.w, "{t} = {};", v.code);
                 crate::open_block!(self.w, "if ({t} != null) {{");
@@ -2143,8 +2151,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware_key: false,
                 null_aware_value: false,
             } => {
-                let (k, _) = self.emit_expr(*key, Some(elem_ty));
-                let (v, _) = self.emit_expr(*value, value_ty);
+                let k = self.emit_literal_item(*key, Some(elem_ty));
+                let v = self.emit_literal_item(*value, value_ty);
                 add(self, format!("{}\u{0}{}", k.code, v.code));
             }
             CollectionElement::MapEntry {
@@ -2160,7 +2168,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     elem_ty.clone()
                 };
-                let (k, _) = self.emit_expr(*key, Some(&kctx));
+                let k = self.emit_literal_item(*key, Some(&kctx));
                 let tk = self.temp();
                 crate::emit_line!(self.w, "{tk} = {};", k.code);
                 if *null_aware_key {
@@ -2173,7 +2181,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         t.clone()
                     }
                 });
-                let (v, _) = self.emit_expr(*value, vctx.as_ref());
+                let v = self.emit_literal_item(*value, vctx.as_ref());
                 let tv = self.temp();
                 crate::emit_line!(self.w, "{tv} = {};", v.code);
                 if *null_aware_value {
@@ -2538,8 +2546,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let mut items = Vec::new();
                 for e in elements {
                     if let CollectionElement::MapEntry { key, value, .. } = e {
-                        items.push(self.emit_expr(*key, Some(&kt)).0.into_at(P_ASSIGN));
-                        items.push(self.emit_expr(*value, Some(&vt)).0.into_at(P_ASSIGN));
+                        items.push(self.emit_literal_item(*key, Some(&kt)).into_at(P_ASSIGN));
+                        items.push(self.emit_literal_item(*value, Some(&vt)).into_at(P_ASSIGN));
                     }
                 }
                 if const_ {
@@ -2621,7 +2629,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .iter()
                 .map(|e| match e {
                     CollectionElement::Expression(x) => {
-                        self.emit_expr(*x, Some(&et)).0.into_at(P_ASSIGN)
+                        self.emit_literal_item(*x, Some(&et)).into_at(P_ASSIGN)
                     }
                     _ => unreachable!(),
                 })

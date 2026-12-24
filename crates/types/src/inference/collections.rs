@@ -938,6 +938,24 @@ fn restrict(inf: &mut BodyInferrer<'_>, gi: &mut Inferrer<'_>, t: TypeId, i: usi
     }
 }
 
+/// Records the type a `dynamic` element `e` is converted to when the pattern
+/// that gives the context `c` leaves part of it open (`[d]` matched by
+/// `[(int a, _)]`): the literal is a `List<dynamic>`, but the CFE converts the
+/// element to the greatest closure of the context. With a complete context the
+/// type argument of the literal already says it.
+fn record_partial_cast(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, t: TypeId, c: TypeId) {
+    let to = (inf.is_dynamic(t) && !inf.the_is_unknown(c))
+        .then(|| inf.greatest_closure_of(c))
+        .filter(|&closure| closure != c);
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
+    if let Some(to) = to {
+        recorded.insert(e, to);
+    } else if !recorded.is_empty() {
+        // A closure body may be inferred more than once.
+        recorded.remove(&e);
+    }
+}
+
 /// Visits an element, generating constraints. `ctxs = [E, K, V]`.
 fn visit(
     inf: &mut BodyInferrer<'_>,
@@ -952,6 +970,7 @@ fn visit(
         CollectionElement::Expression(x) => {
             let c = if shape == Shape::Map { u } else { ctxs[0] };
             let t = infer(inf, cx, *x, c);
+            record_partial_cast(inf, cx, *x, t, c);
             // With written type arguments (no inference) and a non-`void`
             // element: a `void` value is `use_of_void_result`
             // (`LiteralElementVerifier._verifyElement`, only in lists and sets;
@@ -971,6 +990,7 @@ fn visit(
                 inf.nullable(ctxs[0])
             };
             let t = infer(inf, cx, *x, c);
+            record_partial_cast(inf, cx, *x, t, c);
             // The value's `void` before promotion (`:107-112`).
             if gi.is_none() && shape != Shape::Map && !matches!(inf.table.get(ctxs[0]), Type::Void)
             {
@@ -1018,6 +1038,8 @@ fn visit(
                 around
             });
             let tv = infer(inf, cx, *value, cv);
+            record_partial_cast(inf, cx, *key, tk, ck);
+            record_partial_cast(inf, cx, *value, tv, cv);
             if let Some(around) = around {
                 let after = cx.flow.clone();
                 cx.flow = inf.join(cx, &after, &around);

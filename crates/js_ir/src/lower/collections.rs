@@ -28,6 +28,14 @@ impl<'a> Lower<'a> {
         }
     }
 
+    /// An element, key or value of a literal whose type argument is `ty`: the
+    /// type recorded for it is the one that the context of a pattern gives in
+    /// part, and then `ty` is `dynamic`.
+    fn item(&mut self, e: ast::ExprId, ty: TypeId) -> Lowered<ExprId> {
+        let to = self.types.parameter_types.get(&e).copied().unwrap_or(ty);
+        self.coerced(e, to)
+    }
+
     /// A list, or a set.
     pub(super) fn collection(
         &mut self,
@@ -40,7 +48,7 @@ impl<'a> Lower<'a> {
         let mut items = Vec::with_capacity(elements.len());
         let mut rest = elements;
         while let Some((CollectionElement::Expression(x), tail)) = rest.split_first() {
-            items.push(self.coerced(*x, element)?);
+            items.push(self.item(*x, element)?);
             rest = tail;
         }
         let items = self.body.add_list(&items);
@@ -74,8 +82,8 @@ impl<'a> Lower<'a> {
             else {
                 return refuse("map element");
             };
-            let k = self.coerced(*k, key)?;
-            entries.push((k, self.coerced(*v, value)?));
+            let k = self.item(*k, key)?;
+            entries.push((k, self.item(*v, value)?));
         }
         let entries = self.body.add_list(&entries);
         let literal = Expr::MapLiteral {
@@ -122,7 +130,7 @@ impl<'a> Lower<'a> {
         offset: u32,
     ) -> Lowered<StmtId> {
         let (method, value) = match x {
-            CollectionElement::Expression(x) => ("add", self.coerced(*x, element)?),
+            CollectionElement::Expression(x) => ("add", self.item(*x, element)?),
             CollectionElement::Spread { value, null_aware } => {
                 let value = self.expr(*value)?;
                 match self.element_type(self.body.ty(value)) {

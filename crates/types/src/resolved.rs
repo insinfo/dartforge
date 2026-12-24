@@ -171,7 +171,10 @@ pub struct UnitBodyTypes {
     /// operator (`a + b`, `a += b`, `a[b]`, `a[b] = c`), only the operand of
     /// type `dynamic`, which a backend converts to it. The index of a compound
     /// assignment has the parameter of `[]`. The same for the `a` of an explicit
-    /// `Ext(a)`, with the type the extension is on.
+    /// `Ext(a)`, with the type the extension is on. And the element, key or
+    /// value of type `dynamic` of a literal whose context a pattern gives in
+    /// part (`var [(int a, _)] = [d]`): the type of the literal is of `dynamic`,
+    /// but the element is converted to the type in this table.
     pub parameter_types: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The `writeType` of each assignment (simple and compound), by the
     /// assignment expression; of `++` and `--`, only when the operator gives
