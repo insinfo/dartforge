@@ -788,6 +788,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         target: ExprId,
         expr_id: ExprId,
     ) -> Option<dartforge_elements::model::FunctionElementId> {
+        let (c, name) = self.called_application(ast, target, expr_id)?;
+        self.constructor_of(c, name)
+    }
+
+    /// The named mixin application that the call `expr_id` of `target` creates
+    /// and the name of the constructor.
+    fn called_application(
+        &self,
+        ast: &ast::Ast,
+        target: ExprId,
+        expr_id: ExprId,
+    ) -> Option<(
+        dartforge_elements::model::ClassId,
+        dartforge_intern::SymbolId,
+    )> {
         use dartforge_elements::model::ClassKind;
         let t = self.ctx.get_type_raw(self.unit_id, expr_id)?;
         let dartforge_types::table::Type::Interface { class: c, .. } = self.ctx.table.get(t) else {
@@ -810,7 +825,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 _ => return None,
             }
         };
-        self.constructor_of(c, name)
+        Some((c, name))
+    }
+
+    /// The constructor that the creation `e` of a named mixin application, with
+    /// `const` or `new` written or without them, forwards to.
+    pub(super) fn forwarded_creation(
+        &self,
+        ast: &ast::Ast,
+        e: ExprId,
+    ) -> Option<dartforge_elements::model::FunctionElementId> {
+        let (c, name) = match &ast.expr(e).kind {
+            ExprKind::Call { target, .. } => self.called_application(ast, *target, e)?,
+            ExprKind::InstanceCreation {
+                ty, constructor, ..
+            } => {
+                let t = self.ctx.get_type_raw(self.unit_id, e)?;
+                let dartforge_types::table::Type::Interface { class, .. } = self.ctx.table.get(t)
+                else {
+                    return None;
+                };
+                (
+                    *class,
+                    self.written_constructor_name(ast, *ty, *constructor)?,
+                )
+            }
+            _ => return None,
+        };
+        let (f, application) = self.forwarded_constructor(c, name)?;
+        application.map(|_| f)
     }
 
     /// The class that `C`, `p.C`, `C<T…>` or an alias of a class names in the
@@ -876,6 +919,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         constructor: Option<ast::Name>,
         arguments: &ast::Arguments,
     ) -> Option<Option<dartforge_elements::model::FunctionElementId>> {
+        let name = self.written_constructor_name(ast, ty, constructor)?;
+        if let Some(f) = self.constructor_of(c, name) {
+            return Some(Some(f));
+        }
+        (self.ctx.symbol_name(name).is_empty()
+            && arguments.args.is_empty()
+            && self.without_declared_constructors(c))
+        .then_some(None)
+    }
+
+    /// The name of the constructor in `new A(…)`/`new A.name(…)`, with `ty` and
+    /// `constructor` as the parser gives them.
+    fn written_constructor_name(
+        &self,
+        ast: &ast::Ast,
+        ty: ast::TypeId,
+        constructor: Option<ast::Name>,
+    ) -> Option<dartforge_intern::SymbolId> {
         // `new A.name(…)` without type arguments comes as the two-part type
         // `A.name`, which is also how `p.A` is written.
         let written = constructor.or_else(|| match &ast.ty(ty).kind {
@@ -891,17 +952,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => None,
         });
-        let name = match written {
-            Some(n) => self.constructor_key(n.sym),
-            None => self.ctx.interner.lookup("")?,
-        };
-        if let Some(f) = self.constructor_of(c, name) {
-            return Some(Some(f));
+        match written {
+            Some(n) => Some(self.constructor_key(n.sym)),
+            None => self.ctx.interner.lookup(""),
         }
-        (self.ctx.symbol_name(name).is_empty()
-            && arguments.args.is_empty()
-            && self.without_declared_constructors(c))
-        .then_some(None)
     }
 
     /// The named mixin application `c` can be created, and neither it nor the

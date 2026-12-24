@@ -231,17 +231,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if !in_const {
                     return None;
                 }
-                let Some(Resolved::Constructor(f)) = self.ctx.get_resolved(self.unit_id, e) else {
-                    return None;
-                };
-                self.creation_key(ast, e, f.0 as usize, arguments)
+                self.creation_key(ast, e, arguments)
             }
-            ExprKind::Call { arguments, .. } if in_const => {
-                let Some(Resolved::Constructor(f)) = self.ctx.get_resolved(self.unit_id, e) else {
-                    return None;
-                };
-                self.creation_key(ast, e, f.0 as usize, arguments)
-            }
+            ExprKind::Call { arguments, .. } if in_const => self.creation_key(ast, e, arguments),
             ExprKind::List {
                 const_, elements, ..
             } => {
@@ -527,7 +519,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The key of `const C<…>(…)`: the constructor, the arguments and — in a
-    /// generic class — the creation type: `const Link<Token>()` and `const
+    /// generic class or a mixin application — the creation type: `const Link<Token>()` and `const
     /// Link<BeginToken>()` are distinct objects (the type arguments are
     /// part of the identity of the constant), otherwise the second would be the first,
     /// with the wrong reified type (the `groupingStack` of the analyzer's scanner).
@@ -535,9 +527,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &self,
         ast: &ast::Ast,
         e: ExprId,
-        fid: usize,
         arguments: &ast::Arguments,
     ) -> Option<String> {
+        let (fid, forwarded) = match self.ctx.get_resolved(self.unit_id, e) {
+            Some(Resolved::Constructor(f)) => (f.0 as usize, false),
+            // `class E = C with M;`: `E(1)` runs the constructor of `C`.
+            _ => (self.forwarded_creation(ast, e)?.0 as usize, true),
+        };
         if let Some((kind, has)) =
             self.environment_factory(dartforge_elements::model::FunctionElementId(fid as u32))
         {
@@ -597,7 +593,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .class
             .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
             .is_some_and(|d| !d.type_params.is_empty());
-        let ty = if generic {
+        let ty = if generic || forwarded {
             self.type_in_key(e)?
         } else {
             String::new()
@@ -655,7 +651,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if matches!(
                     self.ctx.get_resolved(self.unit_id, e),
                     Some(Resolved::Constructor(_))
-                ) => {}
+                ) || self.forwarded_creation(ast, e).is_some() => {}
             _ => return None,
         }
         let saved = self.constant_in_progress.replace(e);

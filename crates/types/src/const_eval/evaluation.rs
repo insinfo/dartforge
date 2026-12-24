@@ -822,6 +822,15 @@ impl<'a> Engine<'a> {
                     return self.format_constructor_error(u, e, r);
                 }
                 let tgt = *target;
+                // `const a = E.k(1);` through the forwarded constructor of a
+                // mixin application.
+                if in_const && let Some((f, typ)) = self.forwarded_call(u, e, tgt) {
+                    if !self.forwards_const(typ) {
+                        return self.inv(u, e, c::CONST_WITH_NON_CONST);
+                    }
+                    let r = self.call_constructor(cx, e, f, arguments, None, Some(typ));
+                    return self.format_constructor_error(u, e, r);
+                }
                 // The primary constructor of an extension type (`A(true)`,
                 // `A.n(1)`), which the model does not keep as a function: the creation
                 // is worth the representation (`_fieldMap[representation]`, 3.6.2
@@ -3566,8 +3575,6 @@ impl<'a> Engine<'a> {
         })
     }
 
-    /// `_InstanceCreationEvaluator.evaluate` for a written creation (`e` is the
-    /// error node; `the_keyword`, the written `new`/`const`).
     /// The forwarded constructor of `class B = A with M` (without an element in
     /// the model): the one with the same name in the first superclass that is
     /// not a mixin application, with the creation's type (`B`). Evaluating the
@@ -3597,8 +3604,10 @@ impl<'a> Engine<'a> {
             let k = current?;
             let cls = self.program.class(k);
             if cls.kind != ClassKind::MixinApplication {
+                // Factories are not forwarded.
                 return the_key
                     .and_then(|k| cls.constructors.get(&k).copied())
+                    .filter(|&f| !self.program.function(f).factory)
                     .map(|f| (f, typ));
             }
             current = cls.supertype_class;
@@ -3606,6 +3615,63 @@ impl<'a> Engine<'a> {
         None
     }
 
+    /// [`Self::forwarded_constructor`] of a creation written without a keyword:
+    /// the call `e` of `tgt`, which names a class (`E`, `p.E`, `E<int>`) or its
+    /// constructor (`E.name`).
+    pub(super) fn forwarded_call(
+        &self,
+        u: UnitId,
+        e: ExprId,
+        tgt: ExprId,
+    ) -> Option<(FunctionElementId, TypeId)> {
+        let ast = self.ast(u);
+        let class = |mut e: ExprId| {
+            if let ExprKind::TypeArguments { target, .. } = &ast.expr(e).kind {
+                e = *target;
+            }
+            matches!(
+                self.resolved(u, e),
+                Some(Resolved::Element(Element::Class(_) | Element::Typedef(_)))
+            )
+        };
+        let the_name = match &ast.expr(tgt).kind {
+            _ if class(tgt) => None,
+            ExprKind::Property { target, name, .. } if class(*target) => Some(name.sym),
+            _ => return None,
+        };
+        self.forwarded_constructor(u, e, the_name)
+    }
+
+    /// Whether a field of the mixin `m` makes the constructors that its
+    /// applications forward not `const`: an instance field in the compilers
+    /// (CFE), any field in the analyzer (`ConstructorElementImpl.isConst`).
+    pub(super) fn field_forbids_const(&self, m: ClassId) -> bool {
+        let fields = &self.program.class(m).fields;
+        fields
+            .iter()
+            .any(|&f| !self.table.for_compile || !self.program.variable(f).static_)
+    }
+
+    /// Whether the mixin application `typ` forwards a `const` constructor as
+    /// `const`: no mixin up to the class that declares it has a field.
+    fn forwards_const(&self, typ: TypeId) -> bool {
+        let Type::Interface { class, .. } = self.table.get(typ) else {
+            return false;
+        };
+        let mut current = Some(*class);
+        while let Some(k) = current.map(|c| self.program.class(c))
+            && k.kind == ClassKind::MixinApplication
+        {
+            if k.mixin_classes.iter().any(|&m| self.field_forbids_const(m)) {
+                return false;
+            }
+            current = k.supertype_class;
+        }
+        true
+    }
+
+    /// `_InstanceCreationEvaluator.evaluate` for a written creation (`e` is the
+    /// error node; `the_keyword`, the written `new`/`const`).
     fn call_constructor(
         &mut self,
         cx: &Ctx,

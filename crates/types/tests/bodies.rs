@@ -3104,6 +3104,46 @@ fn constant_modern_null_aware_entries_keep_other_operand_checks() {
 }
 
 #[test]
+fn constant_creation_through_a_mixin_application() {
+    let classes = "
+        class C {
+          final int n;
+          const C(this.n);
+          const C.optional([this.n = 1]);
+          C.plain(this.n);
+          const factory C.made(int n) = C;
+        }
+        mixin M { int get twice => 2; }
+        mixin Field { final int field = 1; }
+        class E = C with M;
+        class F = C with Field;
+        class G = F with M;
+        int runtimeValue() => 1;
+        void main() { print(value); }";
+    for (creation, expected) in [
+        ("E(1)", None),
+        ("E.new(1)", None),
+        ("E.optional()", None),
+        ("E.optional(2)", None),
+        ("const E(1)", None),
+        ("E.plain(1)", Some("const_with_non_const")),
+        ("F(1)", Some("const_with_non_const")),
+        ("G(1)", Some("const_with_non_const")),
+        ("E(runtimeValue())", Some("const_eval_method_invocation")),
+        ("E.made(1)", Some("undefined_method")),
+    ] {
+        let source = format!("const value = {creation};{classes}");
+        let Some(diags) = constant_diagnostics_of(&source) else {
+            return;
+        };
+        match expected {
+            None => assert!(diags.is_empty(), "{creation}: {diags:?}"),
+            Some(code) => assert!(code_names(&diags).contains(&code), "{creation}: {diags:?}"),
+        }
+    }
+}
+
+#[test]
 fn constant_modern_explicit_shorthand_constructor_defaults() {
     let source = "// @dart=3.13\n
         enum Choice { first, second }

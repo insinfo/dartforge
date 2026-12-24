@@ -476,7 +476,7 @@ impl Verifier<'_, '_> {
         let mixin_with_field = k
             .mixin_classes
             .iter()
-            .any(|&m| !program.class(m).fields.is_empty());
+            .any(|&m| self.m.field_forbids_const(m));
         Some(from_super && !mixin_with_field)
     }
 
@@ -1774,7 +1774,9 @@ impl Verifier<'_, '_> {
                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
                 }
                 if const_ {
-                    self.constant_creation(a, e, arguments);
+                    if matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_))) {
+                        self.constant_creation(a, e, arguments);
+                    }
                 } else {
                     for x in arguments.args.iter() {
                         self.expr(a, x.value, in_const);
@@ -1782,7 +1784,10 @@ impl Verifier<'_, '_> {
                 }
             }
             ExprKind::Call { target, arguments } => {
-                if in_const && matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_))) {
+                if in_const
+                    && (matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
+                        || self.m.forwarded_call(u, e, *target).is_some())
+                {
                     // The `NamedType` of the creation without `new`: the call's type
                     // arguments or those of the `C<T>` before `.the_name`.
                     let mut written_ones: Vec<ast::TypeId> = arguments.type_args.to_vec();
@@ -2236,12 +2241,6 @@ impl Verifier<'_, '_> {
     /// reports (with the real reporter: unresolved arguments too); with a value,
     /// continues into the arguments.
     fn constant_creation(&mut self, a: &ast::Ast, e: ExprId, arguments: &ast::Arguments) {
-        if !matches!(
-            self.m.resolved(self.unit, e),
-            Some(Resolved::Constructor(_))
-        ) {
-            return;
-        }
         let cx = Ctx {
             report: true,
             ..self.cx()
