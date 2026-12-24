@@ -49,6 +49,9 @@ enum Place {
         receiver: ExprId,
         index: ExprId,
         write: Operator,
+        /// Of a compound assignment whose index is `dynamic`: the types of the
+        /// index that `[]` and `[]=` take. Each use converts it.
+        takes: Option<[TypeId; 2]>,
     },
     Dynamic {
         receiver: ExprId,
@@ -143,21 +146,27 @@ impl<'a> Lower<'a> {
     /// The operand of an operator.
     pub(super) fn operand(&mut self, e: ast::ExprId, operator: Operator) -> Lowered<ExprId> {
         let value = self.expr(e)?;
-        let f = match operator {
-            Operator::Member(f) | Operator::Super(f) | Operator::Extension(f, _) => f,
-            Operator::Dynamic(_) => return Ok(value),
-        };
         if !self.is_dynamic(self.body.ty(value)) {
             return Ok(value);
         }
-        if let Some(&to) = self.types.parameter_types.get(&e) {
-            return Ok(self.coerce(value, to));
-        }
+        let to = match self.types.parameter_types.get(&e) {
+            Some(&to) if !matches!(operator, Operator::Dynamic(_)) => to,
+            _ => self.operand_type(operator)?,
+        };
+        Ok(self.coerce(value, to))
+    }
+
+    /// The type of the first parameter of an operator.
+    fn operand_type(&self, operator: Operator) -> Lowered<TypeId> {
+        let f = match operator {
+            Operator::Member(f) | Operator::Super(f) | Operator::Extension(f, _) => f,
+            Operator::Dynamic(_) => return Ok(self.input.core.dynamic_),
+        };
         match self.input.outline.functions[f.0 as usize]
             .parameters
             .first()
         {
-            Some(p) if !self.input.table.has_parameters(p.ty) => Ok(self.coerce(value, p.ty)),
+            Some(p) if !self.input.table.has_parameters(p.ty) => Ok(p.ty),
             _ => refuse("argument without parameter type"),
         }
     }
@@ -211,11 +220,31 @@ impl<'a> Lower<'a> {
                     }
                     _ => return refuse("compound assignment of an element"),
                 };
-                let index = self.operand(*index, recorded)?;
+                if !reads {
+                    let index = self.operand(*index, recorded)?;
+                    return Ok(Place::Index {
+                        receiver,
+                        index,
+                        write,
+                        takes: None,
+                    });
+                }
+                // `writeIndex` and `readIndex` of `visitCompoundIndexSet`.
+                let value = self.expr(*index)?;
+                let takes = if self.is_dynamic(self.body.ty(value)) {
+                    let read = match self.types.parameter_types.get(index) {
+                        Some(&t) if !matches!(recorded, Operator::Dynamic(_)) => t,
+                        _ => self.operand_type(recorded)?,
+                    };
+                    Some([read, self.operand_type(write)?])
+                } else {
+                    None
+                };
                 return Ok(Place::Index {
                     receiver,
-                    index,
+                    index: value,
                     write,
+                    takes,
                 });
             }
             ExprKind::Identifier(name) => {
@@ -396,8 +425,13 @@ impl<'a> Lower<'a> {
                 receiver,
                 index,
                 write,
+                takes,
             } => {
                 let void = self.input.core.void_;
+                let index = match takes {
+                    Some([_, to]) => self.coerce(index, to),
+                    None => index,
+                };
                 return self.apply(write, receiver, &[index, value], void, offset);
             }
         };
@@ -532,10 +566,17 @@ impl<'a> Lower<'a> {
                 self.covariance_check(value, getter, on_this)
             }
             Place::Index {
-                receiver, index, ..
+                receiver,
+                index,
+                takes,
+                ..
             } => {
                 let operator = self.operator(target, self.body.ty(receiver), "[]")?;
                 let (receiver, index) = (self.again(receiver), self.again(index));
+                let index = match takes {
+                    Some([to, _]) => self.coerce(index, to),
+                    None => index,
+                };
                 self.apply(operator, receiver, &[index], recorded, offset)
             }
             Place::Dynamic { receiver, name } => {

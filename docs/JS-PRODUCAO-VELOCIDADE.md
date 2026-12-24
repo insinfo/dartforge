@@ -4873,6 +4873,12 @@ código do valor era `null`. Agora só pula se o tipo de destino aceita `null`.
 **3. O índice de `a[i]`** em leitura, escrita e atribuição composta é um
 argumento do operador, e é convertido como qualquer outro. Antes, um operador
 do usuário recebia o valor errado, e uma `List` dava `RangeError`.
+Em `a[i] op= v`, `a[i]++` e `a[i] ??= v`, um índice `dynamic` é convertido
+duas vezes, como no CFE (`visitCompoundIndexSet`): ao tipo que `[]` pede e ao
+que `[]=` pede. A segunda conversão é a de um argumento, antes da leitura; se o
+valor da atribuição é usado, ela vem depois do lado direito. O *lowering* para o
+Kernel (`js_ir/src/lower/place.rs`), que o SSA e a inferência leem, faz o mesmo.
+Caso: `corpus/js/428`.
 
 **4. A escrita de um campo estático** (`C.x = d`): `setter_parameter_ty` não
 conhecia o *setter* implícito de um campo.

@@ -180,7 +180,8 @@ pub struct FnEmitter<'m, 'a> {
     pub speculating: u32,
     /// The `x[i]` target of an `x[i] = v` whose value is discarded (an
     /// expression statement): [`FnEmitter::emit_index_set`] then needs no
-    /// temporary for the value.
+    /// temporary for the value. Also that of an `x[i] op= v`, whose write then
+    /// converts the index before the read.
     pub discarded_index_target: Option<ExprId>,
     /// Type parameters of local generic functions in scope, from the `TypeTable`
     /// (the ones the shared inference uses) to the `Ty::Param` with its own id

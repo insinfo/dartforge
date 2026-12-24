@@ -59,3 +59,4 @@
 3	424_private_setter_covariance_from_a_subclass	parameter check	the private setters that the subclasses check accept a `String` where a `num` is required
 3	412_covariancia_de_nomes_privados	parameter check	catches the `TypeError` of a covariant private parameter that receives a value of another type
 3	429_dynamic_operands_of_operators	implicit downcast	a `dynamic` operand of the wrong type reaches the operator, and a `dynamic` result the target, instead of throwing `TypeError`
+3	428_index_of_a_compound_assignment	implicit downcast	a `dynamic` index of the wrong type reaches `[]` and `[]=` instead of throwing `TypeError` (dart2js -O3 still refuses a fractional index in the `[]=` of a list; ours does nothing there)

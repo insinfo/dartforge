@@ -1626,7 +1626,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.cascade.push((t.clone(), recv_ty));
                 let mut parts = Vec::new();
                 for s in sections.iter() {
+                    let saved = self.discarded_index_target;
+                    if let ExprKind::Assign {
+                        op: AssignOp::Compound(_),
+                        target,
+                        ..
+                    } = &self.expr(*s).kind
+                    {
+                        self.discarded_index_target = Some(*target);
+                    }
                     let (sjs, _) = self.emit_expr(*s, None);
+                    self.discarded_index_target = saved;
                     parts.push(sjs.into_at(P_ASSIGN));
                 }
                 self.cascade.pop();
@@ -5184,22 +5194,40 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// parameter of the operator `name` (`[]` or `[]=`) like any argument. The
     /// explicit extension of the receiver is not that of the index.
     fn emit_index_operand(&mut self, index: ExprId, recv_ty: &Ty, name: &str) -> Js {
+        let expected = self.index_operand_ty(recv_ty, name);
+        let forced = self.forced_ext.take();
+        let (js, _) = self.emit_expr(index, expected.as_ref());
+        self.forced_ext = forced;
+        js
+    }
+
+    /// The type of the index that the operator `name` of `recv_ty` takes.
+    fn index_operand_ty(&self, recv_ty: &Ty, name: &str) -> Option<Ty> {
         let member = match self.forced_ext {
-            None if recv_ty.is_dynamic() => return self.emit_expr(index, None).0,
+            None if recv_ty.is_dynamic() => return None,
             None => self
                 .ctx
                 .lookup_member(&recv_ty.non_null(), name, false, self.lib),
             Some(_) => None,
         };
-        let expected = match member.map(|m| self.ctx.member_ty(&m)) {
+        match member.map(|m| self.ctx.member_ty(&m)) {
             Some(Ty::Fn { pos, .. }) => pos.into_iter().next(),
             Some(_) => None,
             None => self.extension_parameter_ty(recv_ty, name, false, 0),
-        };
-        let forced = self.forced_ext.take();
-        let (js, _) = self.emit_expr(index, expected.as_ref());
-        self.forced_ext = forced;
-        js
+        }
+    }
+
+    /// The type that the write of `recv[index] op= v` converts the index to
+    /// again: a `dynamic` index was only converted to what `[]` takes, `read`.
+    /// `write` is what `[]=` takes.
+    fn index_write_cast(&self, index: ExprId, read: Option<Ty>, write: Option<Ty>) -> Option<Ty> {
+        if !self.checks.downcasts || !self.common_type(index)?.is_dynamic() {
+            return None;
+        }
+        // `is_subtype` says yes of `dynamic`.
+        let fits =
+            |write: &Ty| read.is_some_and(|r| !r.is_dynamic() && self.ctx.is_subtype(&r, write));
+        write.filter(|w| !fits(w))
     }
 
     /// `recv[i]`; `node` is the index expression in the source, when there is
@@ -5333,13 +5361,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             } else {
                 UnaryOp::PrefixDec
             };
-            return self.emit_unary(prefix, operand, e).0;
+            let saved = self.discarded_index_target.replace(operand);
+            let js = self.emit_unary(prefix, operand, e).0;
+            self.discarded_index_target = saved;
+            return js;
         }
         let saved = self.discarded_index_target;
-        if let ExprKind::Assign {
-            op: AssignOp::Assign,
-            target,
-            ..
+        if let ExprKind::Assign { target, .. }
+        | ExprKind::Unary {
+            op: UnaryOp::PrefixInc | UnaryOp::PrefixDec,
+            operand: target,
         } = &self.expr(e).kind
             && matches!(self.expr(*target).kind, ExprKind::Index { .. })
         {
@@ -7246,6 +7277,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let write_op = self.ext_type_operator_fn(owner, "[]=");
                 let ctx_i = read_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
                 let (ijs, _) = self.emit_expr(*index, ctx_i.as_ref());
+                let written = write_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
+                let cast = self.index_write_cast(*index, ctx_i, written);
+                let discarded = self.discarded_index_target == Some(target);
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
                 let (r, rt) = match read_op {
@@ -7265,14 +7299,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         Some(f) => {
                             let t = s.temp();
                             let assign = Js::new(format!("{t} = {}", v.at(P_ASSIGN)), P_ASSIGN);
+                            let mut idx = Js::prim(idx_js.clone());
+                            // As for the other receivers, below.
+                            let mut first = None;
+                            let mut value = assign;
+                            if let Some(to) = &cast {
+                                idx = s.as_cast(&idx, to);
+                                if !discarded {
+                                    first =
+                                        Some(std::mem::replace(&mut value, Js::prim(t.clone())));
+                                }
+                            }
                             let (call, _) = s.ext_type_operator(
                                 &Js::prim(recv_js.clone()),
                                 Some(recv_e),
                                 owner,
                                 f,
-                                &[Js::prim(idx_js.clone()), assign],
+                                &[idx, value],
                             );
-                            Js::new(format!("({}, {t})", call.code), P_PRIMARY)
+                            let first = first.map_or(String::new(), |a| format!("{}, ", a.code));
+                            Js::new(format!("({first}{}, {t})", call.code), P_PRIMARY)
                         }
                         None => v.clone(),
                     }),
@@ -7432,6 +7478,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let forced = self.forced_ext;
+                let cast = self.index_write_cast(
+                    *index,
+                    self.index_operand_ty(&rty, "[]"),
+                    self.index_operand_ty(&rty, "[]="),
+                );
                 let ijs = self.emit_index_operand(*index, &rty, "[]");
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
@@ -7442,17 +7493,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Some(target),
                 );
                 let rty2 = rty.clone();
+                let discarded = self.discarded_index_target == Some(target);
                 (
                     r,
                     rt,
                     Box::new(move |s: &mut Self, v: &Js| {
                         s.forced_ext = forced;
-                        s.emit_index_set(
-                            &Js::prim(recv_js.clone()),
-                            &rty2,
-                            &Js::prim(idx_js.clone()),
-                            v,
-                        )
+                        let recv = Js::prim(recv_js.clone());
+                        let idx = Js::prim(idx_js.clone());
+                        let Some(to) = &cast else {
+                            return s.emit_index_set(&recv, &rty2, &idx, v);
+                        };
+                        // An argument of the call, and so before the value; a
+                        // value that is used was computed before the call.
+                        let idx = s.as_cast(&idx, to);
+                        if discarded {
+                            return s.emit_index_set(&recv, &rty2, &idx, v);
+                        }
+                        let t = s.temp();
+                        let kept = Js::prim(t.clone());
+                        let set = s.emit_index_set_with(&recv, &rty2, &idx, &kept, true);
+                        let code = format!("{t} = {}, {}, {t}", v.at(P_ASSIGN), set.code);
+                        Js::new(code, P_COMMA).paren()
                     }),
                 )
             }

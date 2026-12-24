@@ -111,4 +111,12 @@ class Pair<A, B> { A a; B b; Pair(this.a, this.b); factory Pair.of(A a, B b) => 
 class OtherPair<C, D> extends Pair<C, D> { OtherPair(super.a, super.b); }
 Object creates() { Square(); Plain(); Point3.at(next()); Pair(1, 'a'); return Point.sub(2); }
 
+class Wide { int operator [](num i) => 1; void operator []=(int i, int v) {} }
+class Blank { int? operator [](Object? i) => null; void operator []=(int i, int? v) {} }
+void wide(Wide w, dynamic d) { w[d] += next(); w[d.x]++; }
+int wideValue(Wide w, dynamic d) => w[d.x] += next();
+int wideOld(Wide w, dynamic d) => w[d.x]++;
+void wideNull(Blank w, dynamic d) { w[d.x] ??= next(); }
+int? wideNullValue(Blank w, dynamic d) => w[d.x] ??= next();
+
 void main() {}
