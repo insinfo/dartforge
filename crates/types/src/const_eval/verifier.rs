@@ -1316,7 +1316,7 @@ impl Verifier<'_, '_> {
                             if let Constant::Value(v) =
                                 self.evaluate_and_report(e, true, c::NON_CONSTANT_CASE_EXPRESSION)
                                 && !v.actually_unknown()
-                                && !self.m.primitive_equality(&v, self.lib)
+                                && !self.m.key_primitive_equality(&v, self.lib)
                             {
                                 let sp = self.m.span(self.unit, e);
                                 let typ = self.m.format(v.ty);
@@ -1840,7 +1840,7 @@ impl Verifier<'_, '_> {
                     let mut lv = Literal {
                         ty: LiteralType::List(element),
                         the_unique: Vec::new(),
-                        unique_index: Default::default(),
+                        unique_index: super::evaluation::KeyIndex::for_constants(self.m),
                         duplicates: Vec::new(),
                     };
                     for el in elements.iter() {
@@ -1888,7 +1888,7 @@ impl Verifier<'_, '_> {
                         let mut lv = Literal {
                             ty: tl,
                             the_unique: Vec::new(),
-                            unique_index: Default::default(),
+                            unique_index: super::evaluation::KeyIndex::for_constants(self.m),
                             duplicates: Vec::new(),
                         };
                         for el in elements.iter() {
@@ -2314,7 +2314,7 @@ impl Verifier<'_, '_> {
                             self.report(c::SET_ELEMENT_TYPE_NOT_ASSIGNABLE, span, args);
                             return false;
                         }
-                        if !self.m.primitive_equality(&v, self.lib) {
+                        if !self.m.key_primitive_equality(&v, self.lib) {
                             let args = vec![self.m.format(v.ty)];
                             self.report(c::CONST_SET_ELEMENT_NOT_PRIMITIVE_EQUALITY, span, args);
                             return false;
@@ -2393,7 +2393,7 @@ impl Verifier<'_, '_> {
                         let args = vec![self.m.format(k.ty), self.m.format(tk)];
                         self.report(c::MAP_KEY_TYPE_NOT_ASSIGNABLE, span, args);
                     }
-                    if !omitted_value && !self.m.primitive_equality(&k, self.lib) {
+                    if !omitted_value && !self.m.key_primitive_equality(&k, self.lib) {
                         let args = vec![self.m.format(k.ty)];
                         self.report(c::CONST_MAP_KEY_NOT_PRIMITIVE_EQUALITY, span, args);
                     }
@@ -2431,7 +2431,9 @@ impl Verifier<'_, '_> {
                             return true;
                         }
                         if list.is_some()
-                            && !items.iter().all(|x| self.m.primitive_equality(x, self.lib))
+                            && !items
+                                .iter()
+                                .all(|x| self.m.key_primitive_equality(x, self.lib))
                         {
                             let s = self.m.element_span(u, el);
                             let args = vec![self.m.format(v.ty)];

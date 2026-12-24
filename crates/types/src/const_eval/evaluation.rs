@@ -34,30 +34,52 @@ pub(super) struct KeyIndex {
     primitive: HashMap<(TypeId, PrimitiveKey), usize>,
     /// The keys that are not primitive (nor unknown, which equal nothing).
     other: Vec<usize>,
+    /// `double`, when the keys are those of a constant set or map on the web
+    /// ([`KeyIndex::for_constants`]).
+    web_double: Option<TypeId>,
 }
 
 impl KeyIndex {
-    /// The position of the value equal to `k` ([`Engine::equal`]) among those
-    /// indexed, `at(p)` being the value at `p`: a primitive by hash, any other
-    /// by comparison with the other non-primitive values only (a primitive is
-    /// never equal to them).
+    /// The index of the elements of a constant set or the keys of a constant
+    /// map. On the web (`TypeTable::web_target`) a number is a JavaScript
+    /// number, as in the CFE there (`JsConstantIntFolder`: `0` is the
+    /// constant `0.0`): `1` and `1.0` are the same key, and so are `(1,)` and
+    /// `(1.0,)`, while `-0.0` is not `0` (the CFE compares two doubles with
+    /// `identical`). `dart2js` and `dartdevc` 3.6.2 refuse `const {1, 1.0}` as
+    /// a duplicate and take `const {-0.0: 1, 0: 2}`.
+    pub(super) fn for_constants(engine: &Engine<'_>) -> Self {
+        KeyIndex {
+            web_double: engine.table.web_target.then_some(engine.core.double),
+            ..KeyIndex::default()
+        }
+    }
+
+    /// The position of the value equal to `k` ([`Engine::equal`], or on the
+    /// web the [`Engine::equal_in`] of [`KeyIndex::for_constants`]) among
+    /// those indexed, `at(p)` being the value at `p`: a primitive by hash, any
+    /// other by comparison with the other non-primitive values only (a
+    /// primitive is never equal to them).
     pub(super) fn find<'v>(
         &self,
         engine: &mut Engine<'_>,
         k: &Value,
         at: impl Fn(usize) -> &'v Value,
     ) -> Option<usize> {
-        if let Some(key) = primitive_key(k) {
+        if let Some(key) = primitive_key(k, self.web_double) {
             return self.primitive.get(&key).copied();
         }
         if k.state.unknown() {
             return None;
         }
-        self.other.iter().copied().find(|&p| engine.equal(at(p), k))
+        let web = self.web_double.is_some();
+        self.other
+            .iter()
+            .copied()
+            .find(|&p| engine.equal_in(at(p), k, web))
     }
 
     pub(super) fn add(&mut self, k: &Value, position: usize) {
-        match primitive_key(k) {
+        match primitive_key(k, self.web_double) {
             Some(key) => {
                 self.primitive.insert(key, position);
             }
@@ -77,7 +99,20 @@ enum PrimitiveKey {
     Null,
 }
 
-fn primitive_key(v: &Value) -> Option<(TypeId, PrimitiveKey)> {
+/// With `web_double`, an `int` is the `double` of the same value (see
+/// [`KeyIndex::for_constants`]).
+fn primitive_key(v: &Value, web_double: Option<TypeId>) -> Option<(TypeId, PrimitiveKey)> {
+    if let Some(double) = web_double {
+        match v.state {
+            InstanceState::Int(Some(i)) => {
+                return Some((double, PrimitiveKey::Double((i as f64).to_bits())));
+            }
+            InstanceState::Double(Some(d)) => {
+                return Some((double, PrimitiveKey::Double(d.to_bits())));
+            }
+            _ => {}
+        }
+    }
     let key = match &v.state {
         InstanceState::Bool(Some(b)) => PrimitiveKey::Bool(*b),
         InstanceState::Int(Some(i)) => PrimitiveKey::Int(*i),
@@ -688,7 +723,12 @@ impl<'a> Engine<'a> {
                     };
                     let map_type = self.interface(self.core.map_class, vec![k, v]);
                     let mut map = Vec::new();
-                    return match self.build_map(cx, &mut map, &mut KeyIndex::default(), elements) {
+                    return match self.build_map(
+                        cx,
+                        &mut map,
+                        &mut KeyIndex::for_constants(self),
+                        elements,
+                    ) {
                         Some(Ok(())) => Constant::Value(self.unknown(map_type)),
                         Some(Err(mut i)) => {
                             if !is_map {
@@ -711,7 +751,7 @@ impl<'a> Engine<'a> {
                 let el = args.first().copied().unwrap_or(self.core.dynamic_);
                 let set_type = self.interface(self.core.set_class, vec![el]);
                 let mut set = Vec::new();
-                match self.build_set(cx, &mut set, &mut KeyIndex::default(), elements) {
+                match self.build_set(cx, &mut set, &mut KeyIndex::for_constants(self), elements) {
                     Some(Ok(())) => Constant::Value(self.unknown(set_type)),
                     Some(Err(i)) => Constant::Invalid(i),
                     None => Constant::Value(self.value(
@@ -1978,23 +2018,36 @@ impl<'a> Engine<'a> {
                 None
             }
             (InstanceState::Record { .. }, _) => {
-                if !self.equal_states(l, r) {
+                if !self.equal_states(l, r, false) {
                     Some(false)
                 } else {
                     None
                 }
             }
-            _ => Some(self.equal_states(l, r)),
+            _ => Some(self.equal_states(l, r, false)),
         }
     }
 
     /// `DartObjectImpl`'s `==` (the structural equality of map keys and set
     /// elements).
     pub fn equal(&mut self, a: &Value, b: &Value) -> bool {
-        a.ty == b.ty && self.equal_states(&a.state, &b.state)
+        self.equal_in(a, b, false)
     }
 
-    fn equal_states(&mut self, a: &InstanceState, b: &InstanceState) -> bool {
+    /// [`Engine::equal`], or with `web` the equality of two keys of a constant
+    /// set or map on the web ([`KeyIndex::for_constants`]): a number equals
+    /// the other kind of number with the same JavaScript value, and two
+    /// records with equal fields are equal whatever their field types (`(1,)`
+    /// and `(1.0,)`).
+    pub(super) fn equal_in(&mut self, a: &Value, b: &Value, web: bool) -> bool {
+        let numbers =
+            |v: &Value| matches!(v.state, InstanceState::Int(_) | InstanceState::Double(_));
+        let records = |v: &Value| matches!(v.state, InstanceState::Record { .. });
+        (a.ty == b.ty || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b)))))
+            && self.equal_states(&a.state, &b.state, web)
+    }
+
+    fn equal_states(&mut self, a: &InstanceState, b: &InstanceState, web: bool) -> bool {
         // A value that is not known (an opaque constant from another library) is
         // not provably equal to anything: two `CompileTimeErrorCode.X` coming
         // from outside are not the same set element.
@@ -2006,6 +2059,12 @@ impl<'a> Engine<'a> {
             (InstanceState::Int(x), InstanceState::Int(y)) => x == y,
             (InstanceState::Double(x), InstanceState::Double(y)) => {
                 x.map(f64::to_bits) == y.map(f64::to_bits)
+            }
+            (InstanceState::Int(Some(i)), InstanceState::Double(Some(d)))
+            | (InstanceState::Double(Some(d)), InstanceState::Int(Some(i)))
+                if web =>
+            {
+                (*i as f64).to_bits() == d.to_bits()
             }
             (InstanceState::Str(x), InstanceState::Str(y)) => x == y,
             (InstanceState::Null { .. }, InstanceState::Null { .. }) => true,
@@ -2023,13 +2082,16 @@ impl<'a> Engine<'a> {
             ) => x == y && p == q,
             (InstanceState::List { elements: x, .. }, InstanceState::List { elements: y, .. })
             | (InstanceState::Set { elements: x, .. }, InstanceState::Set { elements: y, .. }) => {
-                x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.equal(p, q))
+                x.len() == y.len()
+                    && x.iter()
+                        .zip(y.iter())
+                        .all(|(p, q)| self.equal_in(p, q, web))
             }
             (InstanceState::Map { entries: x, .. }, InstanceState::Map { entries: y, .. }) => {
                 x.len() == y.len()
                     && x.iter().all(|(k, v)| {
                         y.iter()
-                            .any(|(k2, v2)| self.equal(k, k2) && self.equal(v, v2))
+                            .any(|(k2, v2)| self.equal_in(k, k2, web) && self.equal_in(v, v2, web))
                     })
             }
             (
@@ -2044,18 +2106,23 @@ impl<'a> Engine<'a> {
             ) => {
                 p1.len() == p2.len()
                     && n1.len() == n2.len()
-                    && p1.iter().zip(p2.iter()).all(|(a, b)| self.equal(a, b))
+                    && p1
+                        .iter()
+                        .zip(p2.iter())
+                        .all(|(a, b)| self.equal_in(a, b, web))
                     && n1
                         .iter()
-                        .all(|(n, v)| n2.iter().any(|(m, w)| m == n && self.equal(v, w)))
+                        .all(|(n, v)| n2.iter().any(|(m, w)| m == n && self.equal_in(v, w, web)))
             }
             (
                 InstanceState::Generic { fields: x, .. },
                 InstanceState::Generic { fields: y, .. },
             ) => {
                 x.len() == y.len()
-                    && x.iter()
-                        .all(|(k, v)| y.iter().any(|(k2, v2)| k == k2 && self.equal(v, v2)))
+                    && x.iter().all(|(k, v)| {
+                        y.iter()
+                            .any(|(k2, v2)| k == k2 && self.equal_in(v, v2, web))
+                    })
             }
             _ => false,
         }
@@ -2063,14 +2130,33 @@ impl<'a> Engine<'a> {
 
     /// `hasPrimitiveEquality`.
     pub fn primitive_equality(&mut self, v: &Value, lib: LibraryId) -> bool {
+        self.primitive_equality_in(v, lib, false)
+    }
+
+    /// Whether `v` can be an element of a constant set, a key of a constant
+    /// map or the value of a `case` of a switch without patterns: the
+    /// [`Engine::primitive_equality`] of the analyzer (the VM's), but on the
+    /// web (`TypeTable::web_target`) a finite integral double has it too, as
+    /// in the CFE there (`hasPrimitiveEqual` asks `JsConstantIntFolder.isInt`,
+    /// which takes every finite double with no fraction, `-0.0` and `1e300`
+    /// included). `dart2js` and `dartdevc` 3.6.2 take `const {0.0: 1}`,
+    /// `const {1.0}` and, in a library at 2.19, `case 1.0:`; they refuse
+    /// `0.5`, `NaN` and the infinities there, as the VM refuses every double.
+    pub fn key_primitive_equality(&mut self, v: &Value, lib: LibraryId) -> bool {
+        let web = self.table.web_target;
+        self.primitive_equality_in(v, lib, web)
+    }
+
+    fn primitive_equality_in(&mut self, v: &Value, lib: LibraryId, web: bool) -> bool {
         match &v.state {
             InstanceState::Record {
                 positional: positional_args,
                 named: named_args,
             } => {
                 let (p, n) = (positional_args.clone(), named_args.clone());
-                p.iter().all(|x| self.primitive_equality(x, lib))
-                    && n.iter().all(|(_, x)| self.primitive_equality(x, lib))
+                p.iter().all(|x| self.primitive_equality_in(x, lib, web))
+                    && n.iter()
+                        .all(|(_, x)| self.primitive_equality_in(x, lib, web))
             }
             InstanceState::Generic { .. } => {
                 let Type::Interface { class, .. } = self.table.get(v.ty).clone() else {
@@ -2088,7 +2174,10 @@ impl<'a> Engine<'a> {
                 };
                 of_object(self, eq) && (!patterns || of_object(self, hash))
             }
-            InstanceState::Double(_) => false,
+            // On the web only a known integral double: one of unknown value (a
+            // constant of a library that was not inferred, `double.nan` of the
+            // SDK) stays refused, as every double is off the web.
+            InstanceState::Double(d) => web && d.is_some_and(|d| d.is_finite() && d.fract() == 0.0),
             _ => true,
         }
     }

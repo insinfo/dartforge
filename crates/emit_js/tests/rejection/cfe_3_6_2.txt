@@ -2939,3 +2939,35 @@ void main() {}
 class W { final Object o; W([this.o = 'txt']); }
 class X extends W { X([int super.o]); }
 void main() {}
+=== accepted
+const a = {0.0: 1}; const b = {-0.0: 1}; const c = {1.0}; const d = {1e300: 1}; void main() {}
+=== accepted
+const a = {(0.0, 1): 2}; const b = {...[1.0]}; const c = {-0.0: 1, 0: 2}; const d = {0.0: 1, -0.0: 2}; void main() {}
+=== refused 1
+const a = {0.5: 1}; void main() {}
+=== refused 1
+const a = {0.5}; void main() {}
+=== refused 1
+const a = {double.nan: 1}; void main() {}
+=== refused 1
+const a = {double.infinity}; void main() {}
+=== refused 1
+const a = {(1, 0.5)}; void main() {}
+=== refused 1
+const a = {0.0: 1, 0: 2}; void main() {}
+=== refused 1
+const a = {1.0, 1}; void main() {}
+=== refused 1
+const a = {(1.0,), (1,)}; void main() {}
+=== refused 1
+class C { final num n; const C(this.n); } const a = {C(1), C(1.0)}; void main() {}
+=== refused 1
+const a = {...[0.5]}; void main() {}
+=== refused 1
+const a = {[1]: 0, [1.0]: 0}; void main() {}
+=== accepted
+// @dart = 2.19
+void main() { switch (1.0) { case 1.0: break; } }
+=== refused 2
+// @dart = 2.19
+void main() { switch (0.5) { case 0.5: break; } }
