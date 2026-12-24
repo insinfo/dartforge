@@ -1621,7 +1621,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// extension tear-off, a branch of `?:`): a closure whose context is the
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
-    /// library). Its runtime type is the instantiated function type `typ`.
+    /// library). Its runtime type is that of the value with the type arguments, or
+    /// `typ`, the static one.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
@@ -1686,14 +1687,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void
-        // Function(String) f = c.foo;` with `foo<S extends T>`).
-        self.emit_call_with_check(
+        // Function(String) f = c.foo;` with `foo<S extends T>`), and that type
+        // with them.
+        let typ = self.type_rti(typ.unwrap_or(self.ctx.core.dynamic_));
+        let typ = self.emit_call_with_check(
             Instruction::CallRuntime {
-                name: "dartforge_rti_instantiation_bounds".to_string(),
-                args: vec![(value.clone(), Type::Ref), (tuple.clone(), Type::I64)],
-                ret_ty: Type::Void,
+                name: "dartforge_rti_instantiated_type".to_string(),
+                args: vec![
+                    (value.clone(), Type::Ref),
+                    (tuple.clone(), Type::I64),
+                    (typ, Type::I64),
+                ],
+                ret_ty: Type::I64,
             },
-            Type::Void,
+            Type::I64,
         );
         if self.is_terminated() {
             return Operand::Constant(Constant::Null);
@@ -1711,10 +1718,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Ref,
         );
-        if let Some(t) = typ {
-            let rti = self.type_rti(t);
-            self.define_rti(c.clone(), rti);
-        }
+        self.define_rti(c.clone(), typ);
         c
     }
 

@@ -1743,7 +1743,7 @@ pub const EXTERNS: &[Extern] = &[
         effects: CONSERVATIVE,
     },
     Extern {
-        decl: "declare void @dartforge_rti_instantiation_bounds(i64, i64)",
+        decl: "declare i64 @dartforge_rti_instantiated_type(i64, i64, i64)",
         effects: CONSERVATIVE,
     },
     Extern {

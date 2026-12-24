@@ -2254,25 +2254,36 @@ impl Universe {
     }
 }
 
-/// `f<T…>` on a generic function value `closure` with the type argument tuple
-/// `tuple`: each argument against the bound of its type parameter in the
-/// closure's runtime type, as the VM's eager instantiation check (a
-/// `C<Object>` holding a `C<int>` whose `foo<S extends T>` is instantiated
-/// with `String`). Pending `TypeError` on a failure.
+/// The type of `f<T…>`, with `closure` the generic function value and `tuple`
+/// the type arguments: that of the value with the arguments in the place of its
+/// type parameters, which may accept more than the static type `ty` (a
+/// covariant parameter is `Object?`); `ty` when the value has no such type.
+///
+/// Each argument is checked against the bound of its type parameter, as the VM's
+/// eager instantiation check (a `C<Object>` holding a `C<int>` whose
+/// `foo<S extends T>` is instantiated with `String`). Pending `TypeError` on a
+/// failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_rti_instantiation_bounds(closure: i64, tuple: i64) {
+pub extern "C" fn dartforge_rti_instantiated_type(closure: i64, tuple: i64, ty: i64) -> i64 {
+    let mut instantiated = ty;
     let failure = RTI.with(|u| {
         let mut u = u.borrow_mut();
         let f = ref_type(&mut u, closure);
-        let Type::Function { generics, bounds, .. } = u.ty(f).clone() else {
+        let mut function = u.ty(f).clone();
+        let Type::Function {
+            generics, bounds, ..
+        } = &mut function
+        else {
             return None;
         };
         let Some(Type::Tuple(args)) = u.get_value(tuple).cloned() else {
             return None;
         };
-        if args.len() != generics {
+        if args.len() != *generics {
             return None;
         }
+        *generics = 0;
+        let bounds = std::mem::take(bounds);
         for (i, &b) in bounds.iter().enumerate() {
             if u.is_top(b) {
                 continue;
@@ -2282,6 +2293,8 @@ pub extern "C" fn dartforge_rti_instantiation_bounds(closure: i64, tuple: i64) {
                 return Some((u.text(args[i]), u.text(bound), i));
             }
         }
+        let function = function.with_children(|x| u.instantiate_bound_variables(x, &args));
+        instantiated = u.intern(function);
         None
     });
     if let Some((s, t, i)) = failure {
@@ -2290,6 +2303,7 @@ pub extern "C" fn dartforge_rti_instantiation_bounds(closure: i64, tuple: i64) {
         let e = with_roots(&[m], || dartforge_type_error_with_message(m));
         with_roots(&[e], || dartforge_exception_throw(e, 3));
     }
+    instantiated
 }
 
 /// `v as T`: pending `TypeError` if `v` is not a `T` (the VM message:
