@@ -312,6 +312,7 @@ fn overrides_covariant_setter(ctx: &Ctx, c: ClassId, name: dartforge_intern::Sym
     let Some(key) = ctx.sym(&format!("{}_=", ctx.interner.resolve(name))) else {
         return false;
     };
+    let library = ctx.lib_of_class(c);
     let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
@@ -326,7 +327,7 @@ fn overrides_covariant_setter(ctx: &Ctx, c: ClassId, name: dartforge_intern::Sym
                 .iter()
                 .filter_map(|s| s.class()),
         );
-        let Some(&g) = ctx.program.class(k).instance_members.get(&key) else {
+        let Some(g) = ctx.declared_for(k, key, library) else {
             continue;
         };
         if let Some(v) = ctx.program.function(g).variable
@@ -1188,7 +1189,7 @@ fn overrides_class_bounded(
         if Some(k) == ctx.object || !seen.insert(k) {
             continue;
         }
-        if let Some(&g) = ctx.program.class(k).instance_members.get(&f.name) {
+        if let Some(g) = ctx.declared_for(k, f.name, f.library) {
             let ids: HashSet<u32> = ctx.covariant_param_ids(k);
             if ctx.outline.functions[g.0 as usize]
                 .type_params
@@ -1225,6 +1226,8 @@ pub enum StubParam {
 /// the name, the implementation, the signature in `c` and the checks.
 pub struct CovarianceStub {
     pub name: String,
+    /// The library of the declaration, for a private name.
+    pub library: LibraryId,
     pub implementation: FunctionElementId,
     pub signature: Ty,
     pub checks: Vec<(StubParam, Ty)>,
@@ -1312,35 +1315,34 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                 .filter_map(|s| s.class()),
         );
     }
-    let mut names: Vec<dartforge_intern::SymbolId> = Vec::new();
+    // A private name is a member of each library that declares it.
+    let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
     for &k in &closure {
         for (&sym, &g) in &ctx.program.class(k).instance_members {
             let f = ctx.program.function(g);
-            if matches!(f.kind, FunctionKind::Function | FunctionKind::Operator)
-                && !f.static_
-                && !names.contains(&sym)
-            {
-                names.push(sym);
+            if matches!(f.kind, FunctionKind::Function | FunctionKind::Operator) && !f.static_ {
+                let private = ctx.name(sym).starts_with('_');
+                let member = (sym, ctx.lib_of_class(if private { k } else { c }));
+                if !names.contains(&member) {
+                    names.push(member);
+                }
             }
         }
     }
-    names.sort_by_key(|s| s.as_u32());
+    names.sort_by_key(|(s, library)| (s.as_u32(), library.0));
     let mut out = Vec::new();
-    for sym in names {
+    for (sym, library) in names {
         let name = ctx.interner.resolve(sym).to_string();
         if ctx
-            .program
-            .class(c)
-            .instance_members
-            .get(&sym)
-            .is_some_and(|&g| !ctx.program.function(g).abstract_)
+            .declared_for(c, sym, library)
+            .is_some_and(|g| !ctx.program.function(g).abstract_)
         {
             continue;
         }
         // The implementation: from the last applied mixin that declares it
         // concretely, otherwise from the superclass.
         let from_mixin = class.mixin_classes.iter().rev().find_map(|&mx| {
-            let g = *ctx.program.class(mx).instance_members.get(&sym)?;
+            let g = ctx.declared_for(mx, sym, library)?;
             if ctx.program.function(g).abstract_ {
                 return None;
             }
@@ -1363,7 +1365,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
             let sc_ty = ctx
                 .as_super(&ctx.this_ty(c), sc)
                 .unwrap_or_else(|| ctx.this_ty(sc));
-            ctx.lookup_member(&sc_ty, &name, false)
+            ctx.lookup_member(&sc_ty, &name, false, library)
         };
         let Some(imp) = from_mixin.or_else(from_superclass) else {
             continue;
@@ -1382,18 +1384,13 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         // `c`'s member signature: its own (abstract) declaration, or the
         // combined signature of the direct supertypes' members (the one that
         // is a subtype of all the others).
-        let own = ctx
-            .program
-            .class(c)
-            .instance_members
-            .get(&sym)
-            .map(|&g| ctx.fn_ty(g));
+        let own = ctx.declared_for(c, sym, library).map(|g| ctx.fn_ty(g));
         let signature = match own {
             Some(t) => t,
             None => {
                 let sigs: Vec<Ty> = ctx.class_supers[c.0 as usize]
                     .iter()
-                    .filter_map(|st| ctx.lookup_member(st, &name, false))
+                    .filter_map(|st| ctx.lookup_member(st, &name, false, library))
                     .map(|m| ctx.member_ty(&m))
                     .collect();
                 sigs.iter()
@@ -1423,14 +1420,10 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                 continue;
             }
             let needed = closure.iter().any(|&k| {
-                ctx.program
-                    .class(k)
-                    .instance_members
-                    .get(&sym)
-                    .is_some_and(|&g| {
-                        let gp = &ctx.outline.functions[g.0 as usize].parameters;
-                        matching_param(gp, p, i).is_some_and(|j| param_covariant_in(ctx, k, g, j))
-                    })
+                ctx.declared_for(k, sym, library).is_some_and(|g| {
+                    let gp = &ctx.outline.functions[g.0 as usize].parameters;
+                    matching_param(gp, p, i).is_some_and(|j| param_covariant_in(ctx, k, g, j))
+                })
             });
             if !needed {
                 continue;
@@ -1458,6 +1451,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         if !checks.is_empty() {
             out.push(CovarianceStub {
                 name,
+                library,
                 implementation: imp_fid,
                 signature,
                 checks,
@@ -1610,7 +1604,7 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
                 continue;
             }
             let getter = ctx
-                .lookup_member(&ctx.this_ty(c), text, false)
+                .lookup_member(&ctx.this_ty(c), text, false, library)
                 .is_some_and(|m| match m.kind {
                     crate::ctx::MemberKind::Getter(f) => !ctx.program.function(f).abstract_,
                     _ => true,
@@ -1741,6 +1735,7 @@ fn overrides_covariant(
         false => Some(function.name),
     };
     let Some(name) = name else { return false };
+    let library = function.library;
     let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
@@ -1755,7 +1750,7 @@ fn overrides_covariant(
                 .iter()
                 .filter_map(|s| s.class()),
         );
-        let Some(&g) = ctx.program.class(k).instance_members.get(&name) else {
+        let Some(g) = ctx.declared_for(k, name, library) else {
             continue;
         };
         // The setter of a field.

@@ -652,7 +652,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // SDK mode: a member with `@JSExportName('Symbol.iterator')` is accessed
         // by the exported name, as it is declared.
         if self.ctx.sdk.is_some() {
-            if let Some(m) = self.ctx.lookup_member(recv_ty, name, setter) {
+            if let Some(m) = self.ctx.lookup_member(recv_ty, name, setter, self.lib) {
                 if let MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) =
                     m.kind
                 {
@@ -677,7 +677,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // An `external` member of an interop extension type has the JS name of
         // its `@JS('x')`, when there is one.
         if !self.ctx.js_classes.is_empty()
-            && let Some(m) = self.ctx.lookup_member(recv_ty, name, setter)
+            && let Some(m) = self.ctx.lookup_member(recv_ty, name, setter, self.lib)
             && self.ctx.is_js_class(m.class)
             && self.ctx.program.class(m.class).kind
                 == dartforge_elements::model::ClassKind::ExtensionType
@@ -1488,10 +1488,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if p.this_ {
                 // `this.x`: the field's type.
                 if let Some(c) = self.class {
-                    if let Some(m) =
-                        self.ctx
-                            .lookup_member(&self.ctx.this_ty(c), self.name(name.sym), false)
-                    {
+                    if let Some(m) = self.ctx.lookup_member(
+                        &self.ctx.this_ty(c),
+                        self.name(name.sym),
+                        false,
+                        self.lib,
+                    ) {
                         if p.ty.is_none() {
                             ty = self.ctx.member_ty(&m);
                         }
@@ -3232,7 +3234,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     /// True if the body contains `await`/`yield` (to decide on a generator).
     pub fn member_lookup_this(&self, name: &str, setter: bool) -> Option<Member> {
         let c = self.class?;
-        self.ctx.lookup_member(&self.ctx.this_ty(c), name, setter)
+        self.ctx
+            .lookup_member(&self.ctx.this_ty(c), name, setter, self.lib)
     }
 
     pub fn member_of(&self, m: &Member) -> (String, Ty) {

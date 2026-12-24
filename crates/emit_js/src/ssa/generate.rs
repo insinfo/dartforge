@@ -774,7 +774,7 @@ impl Generator<'_, '_, '_> {
                 if matches!(node.op, Op::Getter(_)) {
                     self.e.emit_member_get(&texts[0], &ty, name, None).0
                 } else {
-                    let member = ctx.lookup_member(&ty.non_null(), name, true);
+                    let member = ctx.lookup_member(&ty.non_null(), name, true, self.e.lib);
                     if !super::host::ordinary(ctx, f) && element.variable.is_none()
                         || member.is_none_or(|m| ctx.is_js_member_kind(&m.kind))
                         || program.library(element.library).is_sdk
@@ -1074,7 +1074,7 @@ impl Generator<'_, '_, '_> {
                     nullable: false,
                     ..
                 }
-            ) || ctx.lookup_member(&lt, name, false).is_none()
+            ) || ctx.lookup_member(&lt, name, false, self.e.lib).is_none()
             {
                 return refuse("ssa: receiver");
             }
@@ -1125,7 +1125,7 @@ impl Generator<'_, '_, '_> {
     ) -> Written<Js> {
         let ctx = self.host.ctx;
         let recv = &texts[0];
-        let member = ctx.lookup_member(&lt, name, false);
+        let member = ctx.lookup_member(&lt, name, false, self.e.lib);
         if !matches!(
             lt,
             Ty::Iface {

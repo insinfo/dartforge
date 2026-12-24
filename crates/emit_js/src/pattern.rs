@@ -196,7 +196,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // (a generic function constant is instantiated for it).
                     let param = self
                         .ctx
-                        .lookup_member(&vty.non_null(), crate::expr::binop_name(*op), false)
+                        .lookup_member(
+                            &vty.non_null(),
+                            crate::expr::binop_name(*op),
+                            false,
+                            self.lib,
+                        )
                         .and_then(|m| match self.ctx.member_ty(&m) {
                             Ty::Fn { pos, .. } => pos.first().cloned(),
                             _ => None,

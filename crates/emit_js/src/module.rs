@@ -2326,10 +2326,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     .is_some_and(|v| v == "0")
                 || class
                     .supertype_class
-                    .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), &f.name, true))
+                    .and_then(|sc| {
+                        ctx.lookup_member(&ctx.this_ty(sc), &f.name, true, class.library)
+                    })
                     .is_some()
                 || ctx.mixins_of(c).iter().any(|mx| {
-                    ctx.lookup_member(&ctx.this_ty(*mx), &f.name, true)
+                    ctx.lookup_member(&ctx.this_ty(*mx), &f.name, true, class.library)
                         .is_some()
                 });
             let key = if f.name.starts_with('_') {
@@ -2978,8 +2980,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     }
                 }
             }
-            let jsname = js_member_name(&stub.name);
-            let access = se.member_access(&this_ty, &stub.name, false);
+            let foreign = stub.name.starts_with('_') && stub.library != class.library;
+            let (jsname, access) = if foreign {
+                let key = format!("[{}]", se.private_sym(stub.library, &stub.name));
+                let name = &stub.name;
+                (format!("{RAW_SIG_KEY}{name}{RAW_SIG_KEY}{key}"), key)
+            } else {
+                let access = se.member_access(&this_ty, &stub.name, false);
+                (js_member_name(&stub.name), access)
+            };
             cw.line(&format!(
                 "{}(...args) {{ {checks}return super{access}(...args); }}",
                 if access.starts_with('[') {
@@ -3103,12 +3112,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 continue;
             }
             let has_super_setter = superclass
-                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, true))
+                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, true, class.library))
                 .is_some()
-                || ctx
-                    .mixins_of(c)
-                    .iter()
-                    .any(|mx| ctx.lookup_member(&ctx.this_ty(*mx), n, true).is_some());
+                || ctx.mixins_of(c).iter().any(|mx| {
+                    ctx.lookup_member(&ctx.this_ty(*mx), n, true, class.library)
+                        .is_some()
+                });
             if has_super_setter {
                 let key = if n.starts_with('_') {
                     format!("[{}]", m.private_sym(ctx, class.library, n))
@@ -3128,12 +3137,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 continue;
             }
             let has_super_getter = superclass
-                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, false))
+                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, false, class.library))
                 .is_some()
-                || ctx
-                    .mixins_of(c)
-                    .iter()
-                    .any(|mx| ctx.lookup_member(&ctx.this_ty(*mx), n, false).is_some());
+                || ctx.mixins_of(c).iter().any(|mx| {
+                    ctx.lookup_member(&ctx.this_ty(*mx), n, false, class.library)
+                        .is_some()
+                });
             if has_super_getter {
                 let key = if n.starts_with('_') {
                     format!("[{}]", m.private_sym(ctx, class.library, n))

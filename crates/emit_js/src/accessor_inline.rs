@@ -634,7 +634,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if self.inline_depth >= MAX_DEPTH || !accessors_on(self.ctx) {
             return None;
         }
-        let Some(m) = self.ctx.lookup_member(recv_ty, name, true) else {
+        let Some(m) = self.ctx.lookup_member(recv_ty, name, true, self.lib) else {
             return why("no setter", name);
         };
         let MemberKind::Setter(fid) = m.kind else {
@@ -689,7 +689,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             else {
                 return None;
             };
-            let Some(target) = e.ctx.lookup_member(&chain_ty, &field, true) else {
+            let Some(target) = e.ctx.lookup_member(&chain_ty, &field, true, e.lib) else {
                 return why("no written member", name);
             };
             if target.class != *owner || e.ctx.is_js_member_kind(&target.kind) {
@@ -790,7 +790,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         else {
             return None;
         };
-        let m = self.ctx.lookup_member(&base_ty, &name, false)?;
+        let m = self.ctx.lookup_member(&base_ty, &name, false, self.lib)?;
         if m.class != *owner
             || !same_declaration(self.ctx, m.kind, *member)
             || !stable_field(self.ctx, &m)
@@ -869,7 +869,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if base_ty.is_nullable() || base_ty.is_dynamic() {
             return None;
         }
-        let m = self.ctx.lookup_member(&base_ty, name, false)?;
+        let m = self.ctx.lookup_member(&base_ty, name, false, self.lib)?;
         if m.class != owner
             || !same_declaration(self.ctx, m.kind, member)
             || !matches!(m.kind, MemberKind::Field(_) | MemberKind::Getter(_))

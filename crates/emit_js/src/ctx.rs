@@ -46,7 +46,8 @@ pub enum MemberKind {
     Field(VariableId),
 }
 
-type MemberLookup = (ClassId, SymbolId, bool);
+/// The library is that of a private name.
+type MemberLookup = (ClassId, SymbolId, bool, Option<LibraryId>);
 type MemberResolution = Option<(ClassId, MemberKind)>;
 /// The abstract members of a class without an implementation.
 type Unimplemented = Box<[(String, MemberKind)]>;
@@ -2222,6 +2223,19 @@ impl<'a> Ctx<'a> {
         self.program.class(c).supertype_class
     }
 
+    /// The instance member `key` that `k` declares, as `library` names it: a
+    /// private name of another library is another member.
+    pub fn declared_for(
+        &self,
+        k: ClassId,
+        key: SymbolId,
+        library: LibraryId,
+    ) -> Option<FunctionElementId> {
+        let class = self.program.class(k);
+        let member = class.instance_members.get(&key).copied()?;
+        (class.library == library || !self.name(key).starts_with('_')).then_some(member)
+    }
+
     /// Looks up an instance member declared in the class (not inherited).
     pub fn declared_member(&self, c: ClassId, name: &str, setter: bool) -> Option<MemberKind> {
         let class = self.program.class(c);
@@ -2298,7 +2312,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// Looks up an instance member in `ty` and its supertypes (BFS), with substitution.
-    pub fn lookup_member(&self, ty: &Ty, name: &str, setter: bool) -> Option<Member> {
+    ///
+    /// A private `name` is the one of `library`, where the access is written: a
+    /// class of another library that declares it declares another member.
+    pub fn lookup_member(
+        &self,
+        ty: &Ty,
+        name: &str,
+        setter: bool,
+        library: LibraryId,
+    ) -> Option<Member> {
+        let library = name.starts_with('_').then_some(library);
         // `resolve_param_bound` clones; only a `Ty::Param` needs it.
         let resolved;
         let ty: &Ty = if matches!(ty, Ty::Param { .. }) {
@@ -2327,7 +2351,7 @@ impl<'a> Ctx<'a> {
         let memo_key = self
             .interner
             .lookup(name)
-            .map(|sym| (initial_class, sym, setter));
+            .map(|sym| (initial_class, sym, setter, library));
         if let Some(k) = memo_key {
             if let Some(found) = self.member_memo.borrow().get(&k) {
                 match found {
@@ -2362,7 +2386,9 @@ impl<'a> Ctx<'a> {
             if !seen.insert(*class) {
                 continue;
             }
-            if let Some(kind) = self.declared_member(*class, name, setter) {
+            if library.is_none_or(|l| self.lib_of_class(*class) == l)
+                && let Some(kind) = self.declared_member(*class, name, setter)
+            {
                 let params = &self.class_params[class.0 as usize];
                 let mut subst = HashMap::default();
                 for (p, a) in params.iter().zip(args.iter()) {
@@ -3341,7 +3367,7 @@ impl<'a> Ctx<'a> {
                 None => true,
             };
         }
-        match self.lookup_member(&t, name, setter) {
+        match self.lookup_member(&t, name, setter, self.lib_of_class(class)) {
             Some(m) => self.ext_set.contains(&m.class),
             None => self.ext_set.contains(&class),
         }

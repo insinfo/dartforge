@@ -124,10 +124,12 @@ impl World for ContextHost<'_, '_> {
         };
         let classes = &self.program.classes;
         // No mixin declares the name (`accessor_inline::single_target`): an
-        // object gets it from the first class of its chain that does.
+        // object gets it from the first class of its chain that does. The same
+        // private name in another library is another member.
+        let library = self.ctx.lib_of_class(owner);
         let other = |k: ClassId| {
-            let member = program.class(k).instance_members.get(&field.name);
-            k != owner && member.is_some_and(|&m| !program.function(m).abstract_)
+            let member = self.ctx.declared_for(k, field.name, library);
+            k != owner && member.is_some_and(|m| !program.function(m).abstract_)
         };
         v.kinds & !kind::SPECIAL == 0
             && classes.classes_of(&v).all(|k| {

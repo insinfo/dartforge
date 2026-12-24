@@ -90,7 +90,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     return IdentTarget::ExtField(ext);
                 }
             }
-            if let Some(m) = self.ctx.lookup_member(&t, n, false) {
+            if let Some(m) = self.ctx.lookup_member(&t, n, false, self.lib) {
                 return IdentTarget::ExtThisMember(m);
             }
             if let Ty::Record { pos, named, .. } = &t {
@@ -128,7 +128,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         if let Some(c) = self.class {
             if !self.is_static {
-                if let Some(m) = self.ctx.lookup_member(&self.ctx.this_ty(c), n, false) {
+                if let Some(m) = self
+                    .ctx
+                    .lookup_member(&self.ctx.this_ty(c), n, false, self.lib)
+                {
                     return IdentTarget::ThisMember(m);
                 }
             }
@@ -229,52 +232,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         common.or_else(own)
     }
 
-    /// [`crate::ctx::Ctx::lookup_member`] seen from the current library: a private name
-    /// is only that library's (`c._f` does not find another library's `_f`
-    /// declared in a subclass).
+    /// [`crate::ctx::Ctx::lookup_member`] seen from the current library.
     pub fn lookup_member_here(&self, recv_ty: &Ty, name: &str, setter: bool) -> Option<Member> {
-        let found = self.ctx.lookup_member(recv_ty, name, setter);
-        if !name.starts_with('_') {
-            return found;
-        }
-        if found
-            .as_ref()
-            .is_none_or(|m| self.ctx.lib_of_class(m.class) == self.lib)
-        {
-            return found;
-        }
-        let start = match recv_ty.non_null() {
-            Ty::Iface { class, .. } => class,
-            Ty::Param { .. } => self.ctx.resolve_param_bound(recv_ty).class()?,
-            _ => return found,
-        };
-        let key = self.ctx.sym(&if setter {
-            format!("{name}_=")
-        } else {
-            name.to_string()
-        })?;
-        let plain = self.ctx.sym(name);
-        let mut seen = rustc_hash::FxHashSet::default();
-        let mut queue = std::collections::VecDeque::from([start]);
-        while let Some(k) = queue.pop_front() {
-            if !seen.insert(k) {
-                continue;
-            }
-            let class = self.ctx.program.class(k);
-            if class.library == self.lib
-                && (class.instance_members.contains_key(&key)
-                    || plain.is_some_and(|p| class.instance_members.contains_key(&p)))
-            {
-                let sup = self.ctx.as_super(&recv_ty.non_null(), k)?;
-                return self.ctx.lookup_member(&sup, name, setter);
-            }
-            queue.extend(
-                self.ctx.class_supers[k.0 as usize]
-                    .iter()
-                    .filter_map(|s| s.class()),
-            );
-        }
-        found
+        self.ctx.lookup_member(recv_ty, name, setter, self.lib)
     }
 
     fn member_from_resolution(
@@ -411,8 +371,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // records).
                     let m = self
                         .ctx
-                        .lookup_member(t, n, false)
-                        .or_else(|| self.ctx.lookup_member(t, n, true))?;
+                        .lookup_member(t, n, false, self.lib)
+                        .or_else(|| self.ctx.lookup_member(t, n, true, self.lib))?;
                     return Some(IdentTarget::ExtThisMember(m));
                 }
                 if self.is_static {
@@ -958,7 +918,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ..
             } = &ty
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false)
+            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
@@ -977,7 +937,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ..
         } = &ty
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false)
+            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
@@ -3522,7 +3482,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if let Some(r) = self.native_length_get(recv, recv_ty, name) {
             return r;
         }
-        let member = member.or_else(|| self.ctx.lookup_member(recv_ty, name, false));
+        let member = member.or_else(|| self.ctx.lookup_member(recv_ty, name, false, self.lib));
         // Object members with helpers.
         let recv_nn = recv_ty.non_null();
         // A nullable receiver may be `null`: the helpers handle it.
@@ -4173,7 +4133,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 if let ExprKind::Super = self.expr(*target).kind {
                     let sup_ty = self.super_ty_for(&n, false);
-                    let m = self.ctx.lookup_member(&sup_ty, &n, false);
+                    let m = self.ctx.lookup_member(&sup_ty, &n, false, self.lib);
                     let ty = m
                         .as_ref()
                         .map(|m| self.ctx.member_ty(m))
@@ -4354,7 +4314,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// member fell into `dart.dsend(super, …)`, which is not even valid JS.
     pub fn super_ty_for(&self, name: &str, setter: bool) -> Ty {
         let base = self.super_ty();
-        if self.ctx.lookup_member(&base, name, setter).is_some() {
+        if self
+            .ctx
+            .lookup_member(&base, name, setter, self.lib)
+            .is_some()
+        {
             return base;
         }
         let Some(c) = self.class else { return base };
@@ -4362,7 +4326,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let supers = self.ctx.direct_supers(&self.ctx.this_ty(c));
         for t in supers.iter().rev() {
             if t.class().is_some_and(|k| mixins.contains(&k))
-                && self.ctx.lookup_member(t, name, setter).is_some()
+                && self.ctx.lookup_member(t, name, setter, self.lib).is_some()
             {
                 return t.clone();
             }
@@ -4381,7 +4345,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// public one nobody overrides in the production profile
     /// (`own_sdk::non_virtual_field`). Then `super.name` is `this.name`.
     pub fn super_field_storage(&self, sup_ty: &Ty, name: &str, setter: bool) -> bool {
-        let Some(m) = self.ctx.lookup_member(sup_ty, name, setter) else {
+        let Some(m) = self.ctx.lookup_member(sup_ty, name, setter, self.lib) else {
             return false;
         };
         let MemberKind::Field(vid) = m.kind else {
@@ -4418,7 +4382,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        let m = self.ctx.lookup_member(recv_ty, name, true)?;
+        let m = self.ctx.lookup_member(recv_ty, name, true, self.lib)?;
         // The field itself, or its implicit setter.
         let vid = match m.kind {
             MemberKind::Field(vid) => vid,
@@ -4483,7 +4447,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return js;
         }
-        let Some(m) = self.ctx.lookup_member(recv_ty, name, false) else {
+        let Some(m) = self.ctx.lookup_member(recv_ty, name, false, self.lib) else {
             return js;
         };
         if self.ctx.libs[self.ctx.lib_of_class(m.class).0 as usize].is_sdk {
@@ -5174,7 +5138,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     fn emit_index_operand(&mut self, index: ExprId, recv_ty: &Ty, name: &str) -> Js {
         let member = match self.forced_ext {
             None if recv_ty.is_dynamic() => return self.emit_expr(index, None).0,
-            None => self.ctx.lookup_member(&recv_ty.non_null(), name, false),
+            None => self
+                .ctx
+                .lookup_member(&recv_ty.non_null(), name, false, self.lib),
             Some(_) => None,
         };
         let expected = match member.map(|m| self.ctx.member_ty(&m)) {
@@ -6074,7 +6040,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.ctx.t_bool()
             } else {
                 self.ctx
-                    .lookup_member(&sup_ty, mname, false)
+                    .lookup_member(&sup_ty, mname, false, self.lib)
                     .map(|m| match self.ctx.member_ty(&m) {
                         Ty::Fn { ret, .. } => (*ret).clone(),
                         _ => Ty::Dynamic,
@@ -6203,7 +6169,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let name = self.name(n.sym).to_string();
                     let m2 = self
                         .ctx
-                        .lookup_member(&self.ctx.this_ty(m.class), &name, true)
+                        .lookup_member(&self.ctx.this_ty(m.class), &name, true, self.lib)
                         .unwrap_or(m);
                     Some(self.ctx.member_ty(&m2))
                 }
@@ -6258,7 +6224,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ExprKind::Index { target: recv, .. } => {
                 let rty = self.type_of(*recv);
                 let rty = self.receiver_ty(*recv, rty);
-                match self.ctx.lookup_member(&rty.non_null(), "[]=", false) {
+                match self
+                    .ctx
+                    .lookup_member(&rty.non_null(), "[]=", false, self.lib)
+                {
                     Some(m) => match self.ctx.member_ty(&m) {
                         Ty::Fn { pos, .. } => pos.get(1).cloned(),
                         _ => None,
@@ -6360,7 +6329,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     IdentTarget::ThisMember(m) => {
                         let this_ty = self.ctx.this_ty(m.class);
-                        let m2 = self.ctx.lookup_member(&this_ty, &name, true).unwrap_or(m);
+                        let m2 = self
+                            .ctx
+                            .lookup_member(&this_ty, &name, true, self.lib)
+                            .unwrap_or(m);
                         if let Some(js) = self.inline_setter(&Js::prim("this"), &this_ty, &name, v)
                         {
                             return (js, self.ctx.member_ty(&m2));
@@ -6452,7 +6424,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // A setter of the `on` type wins over another
                         // extension's.
                         let own = matches!(tgt, IdentTarget::ExtThisMember(_))
-                            && self.ctx.lookup_member(&t, &name, true).is_some();
+                            && self.ctx.lookup_member(&t, &name, true, self.lib).is_some();
                         if !own
                             && let Some((ext, fid, subst)) =
                                 self.find_extension_member(&t, &name, true)
@@ -6966,7 +6938,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     recv.at(P_ASSIGN)
                 )
             } else if self.forced_ext.is_none()
-                && self.ctx.lookup_member(recv_ty, "[]=", false).is_some()
+                && self
+                    .ctx
+                    .lookup_member(recv_ty, "[]=", false, self.lib)
+                    .is_some()
             {
                 let access = self.member_access(recv_ty, "[]=", false);
                 format!("{recv_js}{access}({index}, {value})")
@@ -7013,7 +6988,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let call = if recv_ty.is_dynamic() {
             format!("dart.dsend({recv_js}, '_set', [{index}, {value}])")
         } else if self.forced_ext.is_none()
-            && self.ctx.lookup_member(recv_ty, "[]=", false).is_some()
+            && self
+                .ctx
+                .lookup_member(recv_ty, "[]=", false, self.lib)
+                .is_some()
         {
             let access = self.member_access(recv_ty, "[]=", false);
             format!("{recv_js}{access}({index}, {value})")
@@ -7274,7 +7252,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     )
                 } else if let ExprKind::Super = self.expr(*recv).kind {
                     let sup_ty = self.super_ty_for(&n, false);
-                    let m = self.ctx.lookup_member(&sup_ty, &n, false);
+                    let m = self.ctx.lookup_member(&sup_ty, &n, false, self.lib);
                     let rt = m.map(|m| self.ctx.member_ty(&m)).unwrap_or(Ty::Dynamic);
                     let get = self.member_access(&sup_ty, &n, false);
                     let set = self.member_access(&sup_ty, &n, true);

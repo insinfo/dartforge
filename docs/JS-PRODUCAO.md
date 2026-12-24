@@ -577,6 +577,34 @@ tamanho, e sim sobre o que o V8 faz com o que emitimos:
   (`frequency_namer.dart:72-86`), que descarta os nomes de refcount zero
   **antes** de alocar; a pesquisa confirma a regra por outro caminho.
 
+### 3.4.1 Um nome privado é de uma biblioteca
+
+`_x` da biblioteca A e `_x` da biblioteca B são membros diferentes, mesmo quando
+uma classe de B estende uma de A. Toda busca de membro que passa por mais de uma
+classe recebe a biblioteca de onde o nome é escrito:
+
+- `Ctx::lookup_member(tipo, nome, setter, biblioteca)` procura um membro, nos
+  dois modos;
+- `Ctx::declared_for(classe, nome, biblioteca)` diz o que uma classe declara. A
+  covariância de parâmetros a usa (`own_sdk.rs`), e a classe ganha um *stub* para
+  cada biblioteca que precisa de um.
+
+A busca só pelo nome gerava código errado sem aviso:
+
+| Caso | Modo | Resultado errado |
+|---|---|---|
+| acessor pequeno escrito no lugar da chamada | produção | o corpo do acessor da outra biblioteca |
+| `super._x`, com um campo `_x` na classe da outra biblioteca | os dois | recursão sem fim |
+| `_m(T x)` coberto por um `_m` da outra biblioteca | os dois | `TypeError` a mais, ou a menos |
+
+Uma busca só pelo nome continua certa onde achar demais só faz recusar uma
+otimização, como em `accessor_inline::single_target`.
+
+Um setter privado herdado de outra biblioteca que precisaria de um *stub* continua
+sem ele no modo dev, como no DDC. O perfil de produção o cria, como a VM.
+
+Casos: `corpus/js/411` e `412`.
+
 ## 3.5 Deduplicação de funções
 
 Fica para depois da minificação, e **não se faz sobre o texto JavaScript**.

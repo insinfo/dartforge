@@ -299,7 +299,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             } if Some(*class) != self.ctx.function_
                 && self
                     .ctx
-                    .lookup_member(fty, "call", false)
+                    .lookup_member(fty, "call", false, self.lib)
                     .is_some_and(|m| matches!(m.kind, MemberKind::Method(_))) =>
             {
                 self.emit_method_call(f, fty, "call", arguments, expected, false, None)
