@@ -930,10 +930,12 @@ pub(crate) fn type_check(
             // The join variable (the right operand's, which the scope sees) has, on
             // the left's branch, the state of the left's copy (`logicalOrPattern_end`
             // joins the variables by name): with the right one dead, the left's one
-            // remains, assigned.
+            // remains, assigned. In `(x || y) || z`, the left's copy is that of `y`, the
+            // last one: it already joins `x`'s.
             for d in start_y..cx.locals.len() {
                 let the_name = cx.locals[d].name;
                 if let Some(e) = (start_x..start_y)
+                    .rev()
                     .find(|&e| cx.locals[e].name == the_name && cx.locals[e].offset != 0)
                     && let Some(m) = matched_left.model(LocalId(e as u32)).cloned()
                 {
