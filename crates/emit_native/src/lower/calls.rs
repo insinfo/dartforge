@@ -83,17 +83,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 == "call"
         {
             let recv = self.lower_expr(ast, *target);
-            let recv = self.coerce(recv, Type::Ref);
-            let evaluated = self.evaluate_args(ast, &arguments.args);
-            let receiver = self.ctx.get_type_raw(self.unit_id, *target);
-            return self.call_extension(
-                recv,
-                member.0 as usize,
-                &evaluated,
-                receiver,
-                Some((expr_id, arguments)),
-                expr.span,
-            );
+            return self
+                .call_extension_member(ast, recv, member, expr_id, *target, expr_id, arguments);
         }
 
         // `value(args)` with `value` of an extension type that has a `call`:
@@ -618,29 +609,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(Resolved::ExtensionMember { member, .. }) = resolved_target
                 && crate::lower::user_function(self.ctx, member.0 as usize)
             {
-                let receiver = self.ctx.get_type_raw(self.unit_id, *inner_target);
-                // An extension getter is read before the arguments are
-                // evaluated (an instance getter of a class is read after them).
-                let f = &self.ctx.program.functions[member.0 as usize];
-                if f.kind == dartforge_elements::model::FunctionKind::Getter && !f.static_ {
-                    self.extension_access = Some(*target);
-                    let v = self.read_extension(recv_op, member.0 as usize, receiver, expr.span);
-                    self.extension_access = None;
-                    let evaluated = self.evaluate_args(ast, &arguments.args);
-                    return self.call_function_value(v, &evaluated);
-                }
-                let evaluated = self.evaluate_args(ast, &arguments.args);
-                self.extension_access = Some(*target);
-                let r = self.call_extension(
+                return self.call_extension_member(
+                    ast,
                     recv_op,
-                    member.0 as usize,
-                    &evaluated,
-                    receiver,
-                    Some((expr_id, arguments)),
-                    expr.span,
+                    member,
+                    *target,
+                    *inner_target,
+                    expr_id,
+                    arguments,
                 );
-                self.extension_access = None;
-                return r;
             }
 
             // Extension type member: static, through the non-erased type
@@ -992,6 +969,41 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => "call of a function value".to_string(),
         };
         self.unsupported(&what, expr.span)
+    }
+
+    /// The call `expr_id` of `member`, a member of an extension, with the
+    /// arguments still to evaluate: `r.m(…)`, or `r(…)` for a `call`. `access` is
+    /// the expression that inference resolved to the member, and `r` the receiver.
+    #[allow(clippy::too_many_arguments)]
+    fn call_extension_member(
+        &mut self,
+        ast: &ast::Ast,
+        recv: Operand,
+        member: dartforge_elements::model::FunctionElementId,
+        access: ExprId,
+        r: ExprId,
+        expr_id: ExprId,
+        arguments: &ast::Arguments,
+    ) -> Operand {
+        let receiver = self.ctx.get_type_raw(self.unit_id, r);
+        let span = ast.expr(expr_id).span;
+        let fid = member.0 as usize;
+        // An extension getter is read before the arguments are evaluated (an
+        // instance getter of a class is read after them).
+        let f = &self.ctx.program.functions[fid];
+        if f.kind == dartforge_elements::model::FunctionKind::Getter && !f.static_ {
+            self.extension_access = Some(access);
+            let v = self.read_extension(recv, fid, receiver, span);
+            self.extension_access = None;
+            let evaluated = self.evaluate_args(ast, &arguments.args);
+            return self.call_function_value(v, &evaluated);
+        }
+        let evaluated = self.evaluate_args(ast, &arguments.args);
+        self.extension_access = Some(access);
+        let call = Some((expr_id, arguments));
+        let r = self.call_extension(recv, fid, &evaluated, receiver, call, span);
+        self.extension_access = None;
+        r
     }
 
     /// The receiver `x` of `E(x)`: a `dynamic` one gets the implicit cast to the

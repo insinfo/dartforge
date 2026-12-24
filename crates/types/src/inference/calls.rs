@@ -2687,6 +2687,7 @@ pub(crate) fn the_call(
             if let Some((x, ext_args)) = cx.overlays.get(&target).cloned() {
                 if let Some(call) = inf.sym.call {
                     if let Some(m) = inf.explicit_extension_member(x, &ext_args, call, false) {
+                        expr::resolver(inf, cx, e, m.resolved.clone());
                         define_target(inf, None, span);
                         let (r, _) = invoke(inf, cx, m.ty, args, ctx, explicit);
                         return (r, false);
