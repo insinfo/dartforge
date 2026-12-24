@@ -19,6 +19,8 @@ resto está em português, como os outros documentos.
   mensagens, ordem de `hashCode`.
 - Antes de abrir a *issue*: repetir o programa na versão estável do dia, procurar
   de novo por uma já aberta e preencher a coluna "Issue".
+- Defeito que pode ser de segurança não é descrito aqui, porque o repositório é
+  público: o Dart pede que ele vá por <https://g.co/vulnz>. O número fica reservado.
 - Quando uma versão nova corrigir o defeito, anotar a versão em "Situação". O
   caso do corpus perde a marca `// vm-wrong:` ou `// ddc-wrong:` quando o
   projeto passar a usar essa versão.
@@ -58,6 +60,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP26 | dart2js | resultado errado sem aviso | com otimização, chamada dinâmica não confere a quantidade de argumentos de tipo | continua no 3.14.5 | — |
 | UP27 | dartdevc | parada de programa válido | construtor `name` com um estático `name` na superclasse para o programa ao carregar | continua no 3.14.5 | — |
 | UP28 | Analisador | programa inválido aceito | aceita função genérica onde se espera `FutureOr` de um tipo de função | continua no 3.14.5 | — |
+| UP29 | VM, dart2js e dartdevc | parada de programa válido | chamada dinâmica de método de `extension` usa o limite, não o tipo do objeto | continua no 3.14.5 | — |
 | UP30 | Compilador comum (CFE) | resultado errado sem aviso | fábrica que redireciona para um alias perde os argumentos de tipo do alias | continua no 3.14.5 | — |
 | UP31 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias genérico exige os argumentos da classe | continua no 3.14.5 | — |
 
@@ -676,6 +679,26 @@ void main() {
 - **Actual:** `dart analyze` 3.6.2 and 3.14.5: `No issues found!`. The program does not compile.
 - **Notes:** Cause: `insertGenericFunctionInstantiation` (`pkg/analyzer/lib/src/generated/resolver.dart`) calls `typeSystem.flatten(contextType)` before it asks whether the context is a function type. It may be better to accept it in the front end too: ask in the issue.
 - *Origem:* investigação do JS74, 24/12/2026.
+
+### UP29
+
+**A dynamic call of an extension method uses the bound of the extension, not the type argument of the receiver**
+
+```dart
+extension E<S extends num> on List<S> {
+  Type kind<R extends S>() => R;
+}
+
+void main() {
+  dynamic kind = <int>[1].kind;
+  print(kind());
+}
+```
+
+- **Expected:** Prints `int`: `S` is `int` for this receiver, so the missing `R` is `int`. The same method declared in a class does.
+- **Actual:** `dart run`, `dart compile exe`, dart2js and dartdevc 3.6.2 and 3.14.5 throw a `TypeError`: in the VM, `type 'num' is not a subtype of type 'int' of 'R'`.
+- **Notes:** All the tools fail in the same way, so the cause may be the default type argument that the front end writes in the tear-off of the extension method: `num`, the bound of `S`. We did not confirm it.
+- *Origem:* investigação do N47, 24/12/2026.
 
 ### UP30
 
