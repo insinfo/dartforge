@@ -56,6 +56,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP24 | Compilador comum (CFE) | programa válido recusado | recusa `FutureOr<Object?>` onde se espera `FutureOr<Object>?` | continua no 3.14.5 | — |
 | UP25 | Compilador comum (CFE) | programa válido recusado | variável com função genérica, passada como argumento, vira função de `Never` | continua no 3.14.5 | — |
 | UP26 | dart2js | resultado errado sem aviso | com otimização, chamada dinâmica não confere a quantidade de argumentos de tipo | continua no 3.14.5 | — |
+| UP28 | Analisador | programa inválido aceito | aceita função genérica onde se espera `FutureOr` de um tipo de função | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -632,6 +633,24 @@ void main() {
 - **Actual:** dart2js 3.6.2 and 3.14.5, from -O1 to -O4, print `1`.
 - **Notes:** The same happens to closures, to generic functions with too many type arguments, to methods and to `list.add<int>(1)`. With 3.14.5, `-O1 --disable-rti-optimization` checks again, so the cause is in the optimizations of run-time types. We do not know whether it is an intended trade, but the help of `dart compile js` says that the optimizations of -O2 "respect the language semantics and are safe for all programs".
 - *Origem:* suíte oficial de linguagem (`vm/regress_39283_test`), 24/12/2026.
+
+### UP28
+
+**analyzer: a generic function is accepted where `FutureOr` of a function type is expected**
+
+```dart
+import 'dart:async';
+T id<T>(T v) => v;
+void main() {
+  FutureOr<int Function(int)> f = id;
+  print(f is int Function(int));
+}
+```
+
+- **Expected:** An error at `= id`, as the VM, dart2js and dartdevc 3.6.2 and 3.14.5 give. The specification, in "Generic Function Instantiation" (`dartLangSpec.tex`), instantiates when "the context type is a non-generic function type F", and `FutureOr<F>` is not one.
+- **Actual:** `dart analyze` 3.6.2 and 3.14.5: `No issues found!`. The program does not compile.
+- **Notes:** Cause: `insertGenericFunctionInstantiation` (`pkg/analyzer/lib/src/generated/resolver.dart`) calls `typeSystem.flatten(contextType)` before it asks whether the context is a function type. It may be better to accept it in the front end too: ask in the issue.
+- *Origem:* investigação do JS74, 24/12/2026.
 
 ## Como repetir
 
