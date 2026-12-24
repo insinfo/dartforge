@@ -205,20 +205,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             })
         };
         let getter = if func.kind == FunctionKind::Setter {
-            binding.and_then(|b| b.getter).and_then(|el| match el {
-                Element::Function(g) => Some(g),
-                _ => None,
-            })
+            binding.and_then(|b| b.getter)
         } else {
-            Some(f)
+            Some(Element::Function(f))
         };
         let Some(setter) = setter.filter(|s| super::user_function(self.ctx, s.0 as usize)) else {
             let n = self.ctx.symbol_name(sym).to_string();
             return self.unsupported(&format!("assignment to `{n}` without a setter"), span);
         };
         let cur = match (matches!(op, ast::AssignOp::Compound(_)), getter) {
-            (true, Some(g)) => Some(self.call_direct(g.0 as usize, None, Vec::new())),
-            (true, None) => {
+            // A `final` variable of another library.
+            (true, Some(Element::Variable(v))) => Some(self.read_global(v, span)),
+            (true, Some(Element::Function(g))) => {
+                Some(match self.ctx.program.functions[g.0 as usize].variable {
+                    Some(v) => self.read_global(v, span),
+                    None => self.call_direct(g.0 as usize, None, Vec::new()),
+                })
+            }
+            (true, _) => {
                 let n = self.ctx.symbol_name(sym).to_string();
                 return self.unsupported(&format!("read of `{n}` without a getter"), span);
             }
@@ -638,6 +642,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.handled_null_aware = None;
                 // `prefix.x = v`: a top-level variable imported with a prefix.
                 if let Some(el) = self.prefixed_element(ast, *recv, name.sym) {
+                    let scope = match &ast.expr(*recv).kind {
+                        ast::ExprKind::Identifier(p) => {
+                            self.ctx
+                                .program
+                                .lookup_prefixed_in_unit(self.unit_id, p.sym, name.sym)
+                        }
+                        _ => None,
+                    };
+                    // The setter may come from another library than the
+                    // variable that the name reads.
+                    let el = match scope.and_then(|b| b.setter) {
+                        Some(Element::Function(s))
+                            if self.ctx.program.functions[s.0 as usize].variable.is_none() =>
+                        {
+                            Element::Function(s)
+                        }
+                        _ => el,
+                    };
                     let vid = match el {
                         Element::Variable(v) => Some(v),
                         Element::Function(f) => self.ctx.program.functions[f.0 as usize].variable,
@@ -655,13 +677,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // Explicit top-level getter/setter of the library of the
                     // prefix (`intl.defaultLocale = l`).
                     if let Element::Function(f) = el {
-                        let scope = match &ast.expr(*recv).kind {
-                            ast::ExprKind::Identifier(p) => self
-                                .ctx
-                                .program
-                                .lookup_prefixed_in_unit(self.unit_id, p.sym, name.sym),
-                            _ => None,
-                        };
                         return self
                             .assign_top_level_accessor(f, name.sym, ast, op, value, span, scope);
                     }
