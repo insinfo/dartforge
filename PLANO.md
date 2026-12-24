@@ -954,6 +954,22 @@ DartForge substitui. Os 773 `*.template.dart` do ngdart ainda vêm do
 `build_runner` (uma vez, enquanto a Fase 5 não existir); os 192 `.css`
 do `sass_builder` idem. Ver [BUILD-RUST.md](docs/BUILD-RUST.md).
 
+## Desempenho além do SSA — o roteiro (2026-12-24)
+
+Decisão do proprietário: primeiro o compilador fica sem defeitos conhecidos, com o SSA e o
+verificador provados; logo depois começam as técnicas mais avançadas, com prioridade para o
+código nativo. As etapas, as condições e o que foi descartado estão em
+[docs/ROTEIRO-OTIMIZACAO-AVANCADA.md](docs/ROTEIRO-OTIMIZACAO-AVANCADA.md):
+
+0. zerar os defeitos (nativo em `corpus/js`, SSA etapa 2, pendências JS);
+1. verificador da HIR inteira depois de cada passe, e medição nova do nativo;
+2. chamadas: alvo único, resumo de efeitos, inlining por custo;
+3. números sem caixa e genéricos especializados;
+4. análise de escape parcial, alocação do runtime e `async`;
+5. coleções e laços sem iterador nem closure, depois SIMD;
+6. otimização guiada por perfil (PGO);
+7. experimentos: e-graphs, Alive2, busca de sequências SIMD, layout de objetos.
+
 ## Regra governante — compatibilidade obrigatória com o ecossistema Dart
 
 **Registrada em 2026-09-22 por instrução do proprietário.** O compilador,

@@ -11,6 +11,8 @@ não foram medidos de novo: a data ao lado de cada um diz quanto confiar nele.
 
 - O que falta, item por item: [docs/PENDENCIAS.md](docs/PENDENCIAS.md).
 - Decisões e plano: [PLANO.md](PLANO.md).
+- Próximas otimizações, com prioridade para o nativo:
+  [docs/ROTEIRO-OTIMIZACAO-AVANCADA.md](docs/ROTEIRO-OTIMIZACAO-AVANCADA.md).
 - O diário de trabalho até 10/11/2026, com todas as rodadas de validação:
   [docs/historico/ESTADO-ATE-2026-11-10.md](docs/historico/ESTADO-ATE-2026-11-10.md).
   As citações "`ESTADO.md` §n" em outros documentos e no código se referem a ele.
