@@ -1933,9 +1933,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if given.len() != data.type_params.len() {
                     return self.unsupported("type alias with unresolved type arguments", expr.span);
                 }
-                let subst: std::collections::HashMap<_, _> =
-                    data.type_params.iter().copied().zip(given).collect();
-                let r = self.substituted_type_recipe(data.target_type, Some(&subst));
+                let subst = self.replacements(&data.type_params, &given);
+                let r = self.substituted_type_recipe(data.target_type, &subst);
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {

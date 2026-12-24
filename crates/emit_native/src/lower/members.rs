@@ -1240,24 +1240,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(data) = self.ctx.outline.typedefs.get(tid.0 as usize) else {
                     return self.unsupported("type alias without its type", span);
                 };
-                let subst: std::collections::HashMap<_, _> = data
-                    .type_params
-                    .iter()
-                    .map(|&p| {
-                        let d = self.ctx.table.param(p);
-                        let bound = if d.explicit {
-                            d.bound
-                        } else {
-                            self.ctx.core.dynamic_
-                        };
-                        (p, bound)
-                    })
-                    .collect();
-                let r = self.substituted_type_recipe(data.target_type, Some(&subst));
-                if r.variables {
-                    return self
-                        .unsupported("type alias whose bounds mention its parameters", span);
-                }
+                // A bound that mentions the alias's own parameters takes
+                // `dynamic` for them (`B` is `List<List<dynamic>>` for
+                // `typedef B<T extends List<T>> = List<T>`).
+                let bounds = self.bounds_instantiation(&data.type_params);
+                let subst = data.type_params.iter().copied().zip(bounds).collect();
+                let r = self.substituted_type_recipe(data.target_type, &subst);
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {

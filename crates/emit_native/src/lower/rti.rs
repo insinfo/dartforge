@@ -216,28 +216,41 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         r
     }
 
-    /// The recipe of `t` with the type parameters of `subst` replaced by the
-    /// given types (the parameter of a generic class seen by the creation
-    /// `C<int>(…)`, `typed_entry.rs`).
+    /// The recipe of `t` with the type parameters of `subst` replaced, all at
+    /// once, by the given recipes: a replacement that mentions one of them
+    /// (`o.f` with `o` a `C<List<T>>`, inside `C<T>`) is not replaced again.
     pub(super) fn substituted_type_recipe(
         &self,
         t: TypeId,
-        subst: Option<&HashMap<TypeParamId, TypeId>>,
+        subst: &HashMap<TypeParamId, Recipe>,
     ) -> Recipe {
-        let empty = HashMap::new();
         let mut r = Recipe {
             text: String::new(),
             variables: false,
         };
-        self.write_type(t, &mut Vec::new(), subst.unwrap_or(&empty), &mut r);
+        self.write_type(t, &mut Vec::new(), subst, &mut r);
         r
+    }
+
+    /// The recipes of `args`, each the replacement of the parameter of
+    /// `params` in its position.
+    pub(super) fn replacements(
+        &self,
+        params: &[TypeParamId],
+        args: &[TypeId],
+    ) -> HashMap<TypeParamId, Recipe> {
+        params
+            .iter()
+            .zip(args)
+            .map(|(&p, &a)| (p, self.type_recipe(a)))
+            .collect()
     }
 
     fn write_type(
         &self,
         t: TypeId,
         linked_set: &mut Vec<TypeParamId>,
-        subst: &HashMap<TypeParamId, TypeId>,
+        subst: &HashMap<TypeParamId, Recipe>,
         r: &mut Recipe,
     ) {
         // An extension type is, at runtime, that of the representation.
@@ -280,8 +293,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // analysis; reified, it is `X` itself (as in dart2js and in the
             // NORM of the inference specification).
             T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-                if let Some(&s) = subst.get(param) {
-                    self.write_type(s, linked_set, subst, r);
+                if let Some(s) = subst.get(param) {
+                    // Under generic function binders (`TTT extends TT`), the
+                    // replacement's bound variables move down as many levels.
+                    r.text
+                        .push_str(&shift_bound_levels(&s.text, linked_set.len()));
+                    r.variables |= s.variables;
                 } else if let Some(i) = linked_set.iter().rposition(|x| x == param) {
                     r.text.push_str(&format!("B{i}"));
                 } else if let Some((letter, i)) = self.variable_of(*param) {
@@ -734,152 +751,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         params: &[TypeParamId],
         args: &[String],
     ) -> Recipe {
-        // Writes with markers and replaces: the typedef parameters are neither of a
-        // class nor of a function, so `write_type` would write them as `D`.
-        let mut r = Recipe {
-            text: String::new(),
-            variables: false,
-        };
-        self.write_typedef_type(t, params, args, &mut Vec::new(), &mut r);
-        r
-    }
-
-    fn write_typedef_type(
-        &self,
-        t: TypeId,
-        params: &[TypeParamId],
-        args: &[String],
-        linked_set: &mut Vec<TypeParamId>,
-        r: &mut Recipe,
-    ) {
-        if let T::TypeParameter { param, nullable } = self.ctx.table.get(t)
-            && let Some(i) = params.iter().position(|p| p == param)
-        {
-            // An argument under the typedef's own generic function binders
-            // (`TTT extends TT`): its bound variables move down as many levels.
-            let arg = args.get(i).map_or("D", String::as_str);
-            r.text.push_str(&shift_bound_levels(arg, linked_set.len()));
-            if *nullable {
-                r.text.push('?');
-            }
-            return;
-        }
-        // The other cases: the normal recipe, descending through the arguments with the
-        // same replacement (the compound types are rewritten piece by piece).
-        match self.ctx.table.get(t) {
-            T::Interface {
-                class,
-                args: a,
-                nullable,
-            } => {
-                r.text.push_str(&format!("C{}", self.ctx.id_rti(*class)));
-                if !a.is_empty() {
-                    r.text.push('<');
-                    for (i, x) in a.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        self.write_typedef_type(*x, params, args, linked_set, r);
-                    }
-                    r.text.push('>');
-                }
-                if *nullable {
-                    r.text.push('?');
-                }
-            }
-            T::Function {
-                type_params,
-                ret,
-                positional,
-                optional,
-                named,
-                nullable,
-            } => {
-                let n = linked_set.len();
-                linked_set.extend(type_params.iter().copied());
-                r.text.push_str(&format!("F<{}", type_params.len()));
-                // As `write_bounds`: an implicit bound is `Object?`, and a
-                // written `dynamic` or `void` one is kept.
-                let object_nullable = self.ctx.core.object_nullable;
-                let bounds: Vec<TypeId> = type_params
-                    .iter()
-                    .map(|&p| {
-                        let d = self.ctx.table.param(p);
-                        if d.explicit { d.bound } else { object_nullable }
-                    })
-                    .collect();
-                if !bounds.iter().all(|&b| b == object_nullable) {
-                    r.text.push(':');
-                    for (i, &b) in bounds.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        self.write_typedef_type(b, params, args, linked_set, r);
-                    }
-                }
-                r.text.push(';');
-                self.write_typedef_type(*ret, params, args, linked_set, r);
-                r.text.push_str(&format!(";{};", positional.len()));
-                for (i, p) in positional.iter().chain(optional.iter()).enumerate() {
-                    if i > 0 {
-                        r.text.push(',');
-                    }
-                    self.write_typedef_type(*p, params, args, linked_set, r);
-                }
-                r.text.push(';');
-                for (i, (name_str, p, req)) in named.iter().enumerate() {
-                    if i > 0 {
-                        r.text.push(',');
-                    }
-                    r.text.push_str(self.ctx.symbol_name(*name_str));
-                    r.text.push(':');
-                    self.write_typedef_type(*p, params, args, linked_set, r);
-                    if *req {
-                        r.text.push('!');
-                    }
-                }
-                r.text.push('>');
-                linked_set.truncate(n);
-                if *nullable {
-                    r.text.push('?');
-                }
-            }
-            T::FutureOr { arg, nullable } => {
-                r.text.push_str("O<");
-                self.write_typedef_type(*arg, params, args, linked_set, r);
-                r.text.push('>');
-                if *nullable {
-                    r.text.push('?');
-                }
-            }
-            T::Record {
-                positional,
-                named,
-                nullable,
-            } => {
-                r.text.push_str("R<");
-                for (i, p) in positional.iter().enumerate() {
-                    if i > 0 {
-                        r.text.push(',');
-                    }
-                    self.write_typedef_type(*p, params, args, linked_set, r);
-                }
-                r.text.push(';');
-                for (i, (name_str, p)) in named.iter().enumerate() {
-                    if i > 0 {
-                        r.text.push(',');
-                    }
-                    r.text.push_str(self.ctx.symbol_name(*name_str));
-                    r.text.push(':');
-                    self.write_typedef_type(*p, params, args, linked_set, r);
-                }
-                r.text.push('>');
-                if *nullable {
-                    r.text.push('?');
-                }
-            }
-            _ => self.write_type(t, linked_set, &HashMap::new(), r),
-        }
+        // Without its argument, a parameter is `dynamic`: a typedef's is
+        // neither of a class nor of a function.
+        let subst = params
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let text = args.get(i).map_or("D", String::as_str).to_string();
+                let variables = false;
+                (p, Recipe { text, variables })
+            })
+            .collect();
+        self.substituted_type_recipe(t, &subst)
     }
 
     /// The type of the recipe, as `I64`, in the current environment.
@@ -2373,12 +2256,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// order; those left in a bound cycle (`T extends Comparable<T>`) have the
     /// cycle's parameters replaced by `dynamic`.
     pub(super) fn bounds_instantiation(&self, params: &[TypeParamId]) -> Vec<Recipe> {
-        let dynamic = self.ctx.core.dynamic_;
-        let mut map: HashMap<TypeParamId, TypeId> = HashMap::new();
+        let dynamic = self.type_recipe(self.ctx.core.dynamic_);
+        let mut map: HashMap<TypeParamId, Recipe> = HashMap::new();
         for &p in params {
             let d = self.ctx.table.param(p);
             if !d.explicit || matches!(self.ctx.table.get(d.bound), T::Dynamic) {
-                map.insert(p, dynamic);
+                map.insert(p, dynamic.clone());
             }
         }
         loop {
@@ -2387,37 +2270,47 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .copied()
                 .filter(|p| !map.contains_key(p))
                 .collect();
-            let ready: Vec<TypeParamId> = pending
+            let ready: Vec<(TypeParamId, Recipe)> = pending
                 .iter()
-                .copied()
-                .filter(|&p| !self.mentions_params(self.ctx.table.param(p).bound, &pending))
+                .map(|&p| (p, self.ctx.table.param(p).bound))
+                .filter(|&(_, bound)| !self.mentions_params(bound, &pending))
+                .map(|(p, bound)| (p, self.substituted_type_recipe(bound, &map)))
                 .collect();
-            if ready.is_empty() {
+            if !ready.is_empty() {
+                map.extend(ready);
+                continue;
+            }
+            // Only parameters in a cycle, or that depend on one: a cycle whose
+            // bounds mention no other pending parameter goes first.
+            let reaches = |p: TypeParamId| {
+                let mut reached = vec![p];
+                let mut i = 0;
+                while let Some(&q) = reached.get(i) {
+                    let bound = self.ctx.table.param(q).bound;
+                    for &x in &pending {
+                        if !reached.contains(&x) && self.mentions_params(bound, &[x]) {
+                            reached.push(x);
+                        }
+                    }
+                    i += 1;
+                }
+                reached
+            };
+            let Some(cycle) = pending
+                .iter()
+                .map(|&p| reaches(p))
+                .min_by_key(std::vec::Vec::len)
+            else {
                 break;
-            }
-            for p in ready {
-                map.insert(p, self.ctx.table.param(p).bound);
+            };
+            let mut open = map.clone();
+            open.extend(cycle.iter().map(|&p| (p, dynamic.clone())));
+            for p in cycle {
+                let bound = self.ctx.table.param(p).bound;
+                map.insert(p, self.substituted_type_recipe(bound, &open));
             }
         }
-        let cycle: Vec<TypeParamId> = params
-            .iter()
-            .copied()
-            .filter(|p| !map.contains_key(p))
-            .collect();
-        for &p in &cycle {
-            map.insert(p, dynamic);
-        }
-        params
-            .iter()
-            .map(|p| {
-                let t = if cycle.contains(p) {
-                    self.ctx.table.param(*p).bound
-                } else {
-                    map[p]
-                };
-                self.substituted_type_recipe(t, Some(&map))
-            })
-            .collect()
+        params.iter().map(|p| map[p].clone()).collect()
     }
 
     /// The bounds of the type parameters of a generic function type, after
@@ -2431,7 +2324,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &self,
         type_params: &[TypeParamId],
         linked_set: &mut Vec<TypeParamId>,
-        subst: &HashMap<TypeParamId, TypeId>,
+        subst: &HashMap<TypeParamId, Recipe>,
         r: &mut Recipe,
     ) {
         let object_nullable = self.ctx.core.object_nullable;

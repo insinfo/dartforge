@@ -42,7 +42,6 @@ use dartforge_intern::SymbolId;
 use dartforge_types::TypeId;
 use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type as T, TypeParamId, TypeParamOwner};
-use std::collections::HashMap;
 
 /// `t` does not mention a type parameter (neither of the class, nor of the function, nor the
 /// bound ones of a generic function type): the recipe is constant, so a value
@@ -777,8 +776,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The type of the generic method tear-off `e` (`o.m`) as the static type
-    /// of `o` sees it, when inference instantiates it implicitly.
+    /// The generic function type of `e` (`o.m`: a method tear-off, a getter or a
+    /// field) as the static type of `o` sees it, when inference instantiates it
+    /// implicitly.
     fn uninstantiated_tearoff_recipe(
         &self,
         ast: &ast::Ast,
@@ -788,16 +788,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let ast::ExprKind::Property { target, .. } = &ast.expr(e).kind else {
             return None;
         };
-        let Some(Resolved::Member {
-            member: MemberRef::Function(f),
-            ..
-        }) = self.ctx.get_resolved(self.unit_id, e)
-        else {
+        let Some(Resolved::Member { member, .. }) = self.ctx.get_resolved(self.unit_id, e) else {
             return None;
         };
-        let fid = f.0 as usize;
-        let class = self.ctx.program.functions[fid].class?;
-        let sig = self.ctx.outline.functions.get(fid)?.signature;
+        // The type of a method; of a getter or a field, that of the value.
+        let (class, sig) = match *member {
+            MemberRef::Function(f) => {
+                let func = &self.ctx.program.functions[f.0 as usize];
+                let o = self.ctx.outline.functions.get(f.0 as usize)?;
+                let method = func.kind == dartforge_elements::model::FunctionKind::Function;
+                (
+                    func.class?,
+                    if method { o.signature } else { o.return_type },
+                )
+            }
+            MemberRef::Variable(v) => (
+                self.ctx.program.variables[v.0 as usize].class?,
+                super::members::variable_type(self.ctx, v),
+            ),
+        };
         let params = self
             .ctx
             .outline
@@ -812,40 +821,36 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         else {
             return None;
         };
-        let args: Vec<TypeId> = if *rc == class {
-            args.to_vec()
-        } else {
-            let sup = *self
-                .ctx
-                .outline
-                .hierarchy
-                .get(*rc)?
-                .supertypes
-                .get(&class)?;
-            let T::Interface { args: sargs, .. } = self.ctx.table.get(sup) else {
-                return None;
-            };
-            let rparams = self
-                .ctx
-                .outline
-                .classes
-                .get(rc.0 as usize)?
-                .type_params
-                .clone();
-            if rparams.len() != args.len() || sargs.len() != params.len() {
+        if *rc == class {
+            if args.len() != params.len() {
                 return None;
             }
-            // The map is applied again by `write_type` (`C.T` → `R.U` → arg).
-            let mut subst: HashMap<TypeParamId, TypeId> =
-                params.iter().copied().zip(sargs.iter().copied()).collect();
-            subst.extend(rparams.iter().copied().zip(args.iter().copied()));
-            return Some(self.substituted_type_recipe(sig, Some(&subst)));
+            let subst = self.replacements(&params, args);
+            return Some(self.substituted_type_recipe(sig, &subst));
+        }
+        // `C.T` is the argument of `C` in `R`'s supertype, where `R.U` is the
+        // receiver's argument.
+        let sup = *self
+            .ctx
+            .outline
+            .hierarchy
+            .get(*rc)?
+            .supertypes
+            .get(&class)?;
+        let T::Interface { args: sargs, .. } = self.ctx.table.get(sup) else {
+            return None;
         };
-        if args.len() != params.len() {
+        let rparams = &self.ctx.outline.classes.get(rc.0 as usize)?.type_params;
+        if rparams.len() != args.len() || sargs.len() != params.len() {
             return None;
         }
-        let subst: HashMap<TypeParamId, TypeId> = params.iter().copied().zip(args).collect();
-        Some(self.substituted_type_recipe(sig, Some(&subst)))
+        let outer = self.replacements(rparams, args);
+        let subst = params
+            .iter()
+            .zip(sargs.iter())
+            .map(|(&p, &a)| (p, self.substituted_type_recipe(a, &outer)))
+            .collect();
+        Some(self.substituted_type_recipe(sig, &subst))
     }
 
     /// The static type of `e` is `dynamic`.
