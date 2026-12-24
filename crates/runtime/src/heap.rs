@@ -2528,8 +2528,9 @@ impl Heap {
     /// creation built: the first one with the same class, type arguments and
     /// contents, as the VM canonicalizes constants (`const C(1)` and
     /// `const C.named(1, 2)` that store the same field values are identical,
-    /// and so are two `const` lists with the same elements). The string fields
-    /// of an instance become the canonical literals first. Anything else comes
+    /// and so are two `const` lists with the same elements). The string and
+    /// list fields of an instance become the canonical ones first: a constant
+    /// map or set is an instance with the list of its entries. Anything else comes
     /// back as it is.
     pub fn canonical_instance(&mut self, h: i64) -> i64 {
         use crate::layout::cid;
@@ -2571,6 +2572,10 @@ impl Heap {
                 if self.is_string(bits) && !is_static(bits) {
                     let t = self.text(bits).expect("checked").to_string_fn();
                     bits = self.string_literal(t.view());
+                    self.set_field(h, i, bits, true);
+                } else if is_object(bits) && self.class(bits) == cid::IMMUTABLE_LIST {
+                    // The data of a `_ConstMap` or `_ConstSet`, built with it.
+                    bits = self.canonical_instance(bits);
                     self.set_field(h, i, bits, true);
                 }
                 self.push_value_key(&mut key, Value::Ref(bits));

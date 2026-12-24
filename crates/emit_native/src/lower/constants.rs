@@ -640,13 +640,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ))
     }
 
-    /// A `const` creation or record whose key is not known here (an argument
-    /// the key does not cover): built at each evaluation and replaced by the
-    /// canonical object with the same contents (`dartforge_canonical_constant`),
-    /// so its identity is still the VM's.
+    /// A `const` creation, record or collection whose key is not known here (an
+    /// argument or a condition that the key does not cover): built at each
+    /// evaluation and replaced by the canonical object with the same contents
+    /// (`dartforge_canonical_constant`), so its identity is still the VM's.
     fn canonical_without_key(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
         match &ast.expr(e).kind {
-            ExprKind::InstanceCreation { .. } | ExprKind::Record { .. } => {}
+            ExprKind::InstanceCreation { .. }
+            | ExprKind::Record { .. }
+            | ExprKind::List { .. }
+            | ExprKind::SetOrMap { .. } => {}
             ExprKind::Call { .. }
                 if matches!(
                     self.ctx.get_resolved(self.unit_id, e),
@@ -656,13 +659,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let saved = self.constant_in_progress.replace(e);
         let saved_context = std::mem::replace(&mut self.in_const_context, true);
-        let v = self.lower_expr(ast, e);
+        let v = match &ast.expr(e).kind {
+            ExprKind::SetOrMap { elements, .. } => {
+                let set = self.literal_is_set(e, elements);
+                self.lower_constant_set_or_map(ast, e, set)
+            }
+            _ => self.lower_expr(ast, e),
+        };
         self.constant_in_progress = saved;
         self.in_const_context = saved_context;
         if self.is_terminated() {
             return Some(v);
         }
-        let v = self.coerce(v, Type::Ref);
+        let mut v = self.coerce(v, Type::Ref);
+        if matches!(ast.expr(e).kind, ExprKind::List { .. }) {
+            v = self.emit(
+                Instruction::CallRuntime {
+                    name: "dartforge_collection_mark_unmodifiable".to_string(),
+                    args: vec![(v, Type::Ref)],
+                    ret_ty: Type::Ref,
+                },
+                Type::Ref,
+            );
+        }
         Some(self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_canonical_constant".to_string(),
@@ -716,24 +735,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Body of the getter of a canonical constant.
     fn lower_constant_getter(&mut self, ast: &ast::Ast, e: ExprId, value: &str, root: u32) {
-        // `const {…}` is a `_ConstMap`/`_ConstSet` (immutable, as in the VM),
-        // built from the `_Map`/`_Set` of the literal.
         if let ExprKind::SetOrMap { elements, .. } = &ast.expr(e).kind {
             let set = self.literal_is_set(e, elements);
-            let ty = self.ctx.get_type(self.unit_id, e);
             self.lower_canonical_getter(value, root, false, |b| {
-                b.const_source_span = Some(ast.expr(e).span);
-                let source = b.lower_expr(ast, e);
-                b.const_source_span = None;
-                b.source_constant_collection(source, ty, set, ast.expr(e).span)
+                b.lower_constant_set_or_map(ast, e, set)
             });
             return;
         }
-        let collection = matches!(
-            ast.expr(e).kind,
-            ExprKind::List { .. } | ExprKind::SetOrMap { .. }
-        );
+        let collection = matches!(ast.expr(e).kind, ExprKind::List { .. });
         self.lower_canonical_getter(value, root, collection, |b| b.lower_expr(ast, e));
+    }
+
+    /// `const {…}`: a `_ConstMap`/`_ConstSet` (immutable, as in the VM), built
+    /// from the `_Map`/`_Set` of the literal.
+    fn lower_constant_set_or_map(&mut self, ast: &ast::Ast, e: ExprId, set: bool) -> Operand {
+        let ty = self.ctx.get_type(self.unit_id, e);
+        let span = ast.expr(e).span;
+        let outer = self.const_source_span.replace(span);
+        let source = self.lower_expr(ast, e);
+        self.const_source_span = outer;
+        if self.is_terminated() {
+            return source;
+        }
+        self.source_constant_collection(source, ty, set, span)
     }
 
     /// The `_ConstMap<K, V>`/`_ConstSet<E>` that adopts the content of `source`
