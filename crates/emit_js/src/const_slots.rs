@@ -149,10 +149,12 @@ fn slot_name(module: u32, code: &str) -> String {
 }
 
 /// A free name the module scope gives the same meaning everywhere: a
-/// library namespace, the runtime, `t$R`, a prelude alias (`dartx` member or
-/// private name) or another slot of this module.
+/// library namespace, the runtime, `t$R`, the canonicalization of constant
+/// records ([`crate::module::RECORD_CONSTANT_NAME`]), a prelude alias
+/// (`dartx` member or private name) or another slot of this module.
 fn known_name(ctx: &Ctx, m: &ModState, name: &str) -> bool {
     matches!(name, "dart" | "dartx" | "t$R")
+        || name == crate::module::RECORD_CONSTANT_NAME
         || m.dartx_used.borrow().contains_key(name)
         || m.private_syms.borrow().contains_key(name)
         || m.const_slots.borrow().contains_key(name)

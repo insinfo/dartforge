@@ -2887,36 +2887,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         String::new()
     }
 
-    // A textual key cannot represent a lexical value: separate functions can
-    // have the same emitted binding name with different constant values.
-    // Records do not require persistent identity, so leave other constants
-    // uncached while retaining their constant context for nested collections.
-    fn literal_record_cache_value(&self, value: ExprId) -> bool {
-        match &self.expr(value).kind {
-            ExprKind::Int(_)
-            | ExprKind::Double(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Null
-            | ExprKind::Symbol(_) => true,
-            ExprKind::String(literal) => literal
-                .parts
-                .iter()
-                .all(|part| matches!(part, ast::StringPart::Text(_))),
-            ExprKind::Parenthesized(inner) => self.literal_record_cache_value(*inner),
-            ExprKind::Record {
-                positional, named, ..
-            } => {
-                positional
-                    .iter()
-                    .all(|value| self.literal_record_cache_value(*value))
-                    && named
-                        .iter()
-                        .all(|(_, value)| self.literal_record_cache_value(*value))
-            }
-            _ => false,
-        }
-    }
-
     fn emit_record(
         &mut self,
         record: ExprId,
@@ -2989,37 +2959,41 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let _ = &mut seen_named;
         }
         let mut prefix = String::new();
-        let sorted_vals: Vec<String> = if (in_order && !interleaved) || (named_items.is_empty()) {
-            sorted.iter().map(|x| x.1.clone()).collect()
-        } else {
-            // Evaluate everything in source order into temps.
-            let mut temps: HashMap<String, String> = HashMap::default();
-            let mut order: Vec<(usize, Option<String>, String)> = Vec::new();
-            for (i, e) in positional.iter().enumerate() {
-                order.push((self.expr(*e).span.start, None, pos_js[i].clone()));
-            }
-            for ((n, e), (_, v, _)) in named.iter().zip(named_items.iter()) {
-                order.push((
-                    self.expr(*e).span.start,
-                    Some(self.name(n.sym).to_string()),
-                    v.clone(),
-                ));
-            }
-            order.sort_by_key(|x| x.0);
-            let mut new_pos: Vec<String> = Vec::new();
-            for (_, name, v) in order {
-                let t = self.temp();
-                prefix.push_str(&format!("{t} = {v}, "));
-                match name {
-                    Some(n) => {
-                        temps.insert(n, t);
-                    }
-                    None => new_pos.push(t),
+        // A constant has no effect, so the order of its fields is not
+        // observable: no temps (in a default value they would also be read
+        // before their declaration).
+        let sorted_vals: Vec<String> =
+            if (in_order && !interleaved) || named_items.is_empty() || self.in_const {
+                sorted.iter().map(|x| x.1.clone()).collect()
+            } else {
+                // Evaluate everything in source order into temps.
+                let mut temps: HashMap<String, String> = HashMap::default();
+                let mut order: Vec<(usize, Option<String>, String)> = Vec::new();
+                for (i, e) in positional.iter().enumerate() {
+                    order.push((self.expr(*e).span.start, None, pos_js[i].clone()));
                 }
-            }
-            pos_js = new_pos;
-            sorted.iter().map(|x| temps[&x.0].clone()).collect()
-        };
+                for ((n, e), (_, v, _)) in named.iter().zip(named_items.iter()) {
+                    order.push((
+                        self.expr(*e).span.start,
+                        Some(self.name(n.sym).to_string()),
+                        v.clone(),
+                    ));
+                }
+                order.sort_by_key(|x| x.0);
+                let mut new_pos: Vec<String> = Vec::new();
+                for (_, name, v) in order {
+                    let t = self.temp();
+                    prefix.push_str(&format!("{t} = {v}, "));
+                    match name {
+                        Some(n) => {
+                            temps.insert(n, t);
+                        }
+                        None => new_pos.push(t),
+                    }
+                }
+                pos_js = new_pos;
+                sorted.iter().map(|x| temps[&x.0].clone()).collect()
+            };
         let names: Vec<String> = sorted.iter().map(|x| x.0.clone()).collect();
         let shape = format!("{};{}", pos_js.len() + names.len(), names.join(","));
         let named_js = if names.is_empty() {
@@ -3042,21 +3016,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             pos_js.len(),
             values.join(", ")
         );
-        if self.in_const
-            && prefix.is_empty()
-            && positional
-                .iter()
-                .all(|value| self.literal_record_cache_value(*value))
-            && named
-                .iter()
-                .all(|(_, value)| self.literal_record_cache_value(*value))
-        {
-            self.m.note_const_record(self.lib);
-            let lv = self.lib_var(self.lib);
-            code = self.const_slot(format!(
-                "{lv}.$C({}, () => {code})",
-                js::string_literal(&code)
-            ));
+        // A constant record is canonical by value
+        // ([`crate::module::RECORD_CONSTANT_HELPER`]), like the constant
+        // objects and lists its fields hold; a cache keyed by the text of one
+        // library separated equal constants written in different ways or in
+        // other libraries (`docs/PENDENCIAS.md`, JS43).
+        if self.in_const {
+            self.m.note_record_constant(self.lib);
+            let helper = crate::module::RECORD_CONSTANT_NAME;
+            code = self.const_slot(format!("{helper}({code})"));
         }
         let ty = Ty::Record {
             pos: pos_ty,

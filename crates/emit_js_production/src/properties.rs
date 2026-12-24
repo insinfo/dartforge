@@ -400,10 +400,16 @@ pub fn compute(
             _ => {}
         }
     }
-    // The helpers that the *bootstrap* and the emitter hang on `dart` and on
-    // each library: names of the generated JS, called only by the text
-    // itself.
-    for x in ["privateName", "lateFields", "$constCache", "$C"] {
+    // The helpers that the *bootstrap* and the emitter hang on `dart`, on
+    // each library and on the record shapes (`$constRecords`): names of the
+    // generated JS, used only by the text itself.
+    for x in [
+        "privateName",
+        "lateFields",
+        "$constCache",
+        "$C",
+        "$constRecords",
+    ] {
         n.renamable.insert(x.to_string());
     }
     // `new` in the *templates* (`#.new = function`,
@@ -509,7 +515,14 @@ fn cohabitation(a: &dartforge_emit_js::Analysis<'_>, n: &mut Names) {
             n.solitary.insert(y);
         });
     }
-    for x in ["privateName", "lateFields", "$constCache", "$C", "new"] {
+    for x in [
+        "privateName",
+        "lateFields",
+        "$constCache",
+        "$C",
+        "$constRecords",
+        "new",
+    ] {
         n.solitary.insert(x.to_string());
     }
     // Only the classes without subtypes: the names of a class are a subset of

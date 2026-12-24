@@ -26,8 +26,11 @@ pub struct ModState {
     pub dartx_used: RefCell<BTreeMap<String, String>>,
     pub private_syms: RefCell<BTreeMap<String, (u32, String)>>,
     pub noted_classes: RefCell<BTreeSet<u32>>,
-    /// Libraries whose emitted constant records call their canonical cache.
+    /// Libraries whose emitted constants call their canonical cache (`$C`).
     pub const_record_libraries: RefCell<BTreeSet<u32>>,
+    /// Libraries whose emitted constant records call the canonicalization by
+    /// value ([`RECORD_CONSTANT_HELPER`]).
+    pub record_constant_libraries: RefCell<BTreeSet<u32>>,
     /// Production slots of closed constants (`const_slots`) and their uses in
     /// the text; those still used are declared in the prelude.
     pub const_slots: RefCell<BTreeMap<String, u32>>,
@@ -46,6 +49,7 @@ impl ModState {
             private_syms: RefCell::new(BTreeMap::new()),
             noted_classes: RefCell::new(BTreeSet::new()),
             const_record_libraries: RefCell::new(BTreeSet::new()),
+            record_constant_libraries: RefCell::new(BTreeSet::new()),
             const_slots: RefCell::new(BTreeMap::new()),
             typed_read_guard_libraries: RefCell::new(BTreeSet::new()),
         }
@@ -88,6 +92,9 @@ impl ModState {
     }
     pub(crate) fn note_const_record(&self, lib: LibraryId) {
         self.const_record_libraries.borrow_mut().insert(lib.0);
+    }
+    pub(crate) fn note_record_constant(&self, lib: LibraryId) {
+        self.record_constant_libraries.borrow_mut().insert(lib.0);
     }
     pub(crate) fn note_const_slot(&self, slot: &str) {
         *self
@@ -150,6 +157,9 @@ impl ModState {
         self.const_record_libraries
             .borrow_mut()
             .extend(other.const_record_libraries.borrow().iter().copied());
+        self.record_constant_libraries
+            .borrow_mut()
+            .extend(other.record_constant_libraries.borrow().iter().copied());
         merge_counts(&self.const_slots, &other.const_slots.borrow());
         self.typed_read_guard_libraries
             .borrow_mut()
@@ -168,6 +178,7 @@ pub struct Fragment {
     pub private_syms: BTreeMap<String, (u32, String)>,
     pub noted_classes: BTreeSet<u32>,
     pub const_record_libraries: BTreeSet<u32>,
+    pub record_constant_libraries: BTreeSet<u32>,
     pub const_slots: BTreeMap<String, u32>,
     pub typed_read_guard_libraries: BTreeSet<u32>,
 }
@@ -182,6 +193,7 @@ impl Fragment {
             private_syms: m.private_syms.into_inner(),
             noted_classes: m.noted_classes.into_inner(),
             const_record_libraries: m.const_record_libraries.into_inner(),
+            record_constant_libraries: m.record_constant_libraries.into_inner(),
             const_slots: m.const_slots.into_inner(),
             typed_read_guard_libraries: m.typed_read_guard_libraries.into_inner(),
         }
@@ -207,6 +219,9 @@ impl Fragment {
         m.const_record_libraries
             .borrow_mut()
             .extend(self.const_record_libraries.iter().copied());
+        m.record_constant_libraries
+            .borrow_mut()
+            .extend(self.record_constant_libraries.iter().copied());
         merge_counts(&m.const_slots, &self.const_slots);
         m.typed_read_guard_libraries
             .borrow_mut()
@@ -885,10 +900,13 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
     out
 }
 
-/// Keep the development prelude stable; production caches only serve emitted
-/// constant records. In particular, an unused cache must not allocate a Map in
-/// every imported library. Uses accumulated by cached fragments are included.
-/// The production constant slots ([`crate::const_slots`]) are declared here too.
+/// Keep the development prelude stable; production caches only serve the
+/// emitted constants that call them. In particular, an unused cache must not
+/// allocate a Map in every imported library. The canonicalization of constant
+/// records ([`RECORD_CONSTANT_HELPER`]) is declared, in both profiles, only
+/// when a constant record of `libraries` calls it. Uses accumulated by cached
+/// fragments are included. The production constant slots
+/// ([`crate::const_slots`]) are declared here too.
 pub(crate) fn emit_const_caches(
     ctx: &Ctx,
     m: &ModState,
@@ -903,15 +921,50 @@ pub(crate) fn emit_const_caches(
         let names: Vec<&str> = slots.keys().map(String::as_str).collect();
         out.push_str(&format!("var {};\n", names.join(", ")));
     }
+    let records = m.record_constant_libraries.borrow();
+    if libraries.iter().any(|l| records.contains(&l.0)) {
+        out.push_str(&format!(
+            "var {RECORD_CONSTANT_NAME} = {RECORD_CONSTANT_HELPER};\n"
+        ));
+    }
     let used = m.const_record_libraries.borrow();
     for &lib in libraries {
+        let lvar = &ctx.libs[lib.0 as usize].js_var;
         if prune && !used.contains(&lib.0) {
             continue;
         }
-        let lvar = &ctx.libs[lib.0 as usize].js_var;
         out.push_str(&format!("{lvar}.$constCache = new Map();\n{lvar}.$C = function(k, f) {{ let v = {lvar}.$constCache.get(k); if (v === void 0) {{ v = f(); {lvar}.$constCache.set(k, v); }} return v; }};\n"));
     }
 }
+
+/// The canonical constant record equal to `r`, a record just built by
+/// `dart.recordLiteral` from canonical field values (`docs/PENDENCIAS.md`,
+/// JS43). Like `dart.const` and `dart.constList`, it canonicalizes by value
+/// at run time: the shape (one object per shape for the whole program, which
+/// `dart.recordLiteral` already looks up) keeps a tree of `Map`s, one level
+/// per field, whose leaf holds the first record built with those values.
+/// Equal constants written in different ways (`C.k(1)` and `C(10)`, `1 + 1`
+/// and `2`, named fields in another order), in other libraries or in a
+/// deferred part are then the same object, as in the VM. `Map` compares keys
+/// with `SameValueZero`, which separates no `-0.0` from `0.0` (the VM and
+/// `dart2js` keep both constants): a `-0.0` field gets the shape itself as
+/// its key, an object that is never the value of a field. Every path of one
+/// shape has the same length, so the shape key of the leaf, which holds the
+/// record, never meets that of a field. `NaN` is one key, as `identical`
+/// says of the constant in the VM; an `int` and the `double` of the same
+/// value are one JavaScript number, so they are one constant, as in
+/// `dart2js`.
+///
+/// It is a variable of the module ([`RECORD_CONSTANT_NAME`]), not a property
+/// of the library: a top-level member named like the property would replace
+/// it.
+pub(crate) const RECORD_CONSTANT_HELPER: &str = "function(r) { let t = r[dart.shapeProperty], v = r[dart.valuesProperty], m = t.$constRecords || (t.$constRecords = new Map()); for (let i = 0; i < v.length; i++) { let k = v[i] === 0 && 1 / v[i] < 0 ? t : v[i], n = m.get(k); if (n === void 0) m.set(k, n = new Map()); m = n; } let c = m.get(t); if (c === void 0) m.set(t, c = r); return c; }";
+
+/// The module variable that holds [`RECORD_CONSTANT_HELPER`]. `t$` is a prefix
+/// reserved by the emitter: a Dart local starting with it is renamed
+/// ([`crate::js::ident`]), so no local hides it, and it is not a property of a
+/// library, so no top-level member replaces it.
+pub(crate) const RECORD_CONSTANT_NAME: &str = "t$constRecord";
 
 /// Defines `halves`, accessors, on the library object.
 fn push_properties(body: &mut Writer, lvar: &str, halves: &[&str]) {
@@ -6292,8 +6345,13 @@ mod const_record_cache_tests {
         let fragment_state = module.derived();
         assert!(fragment_state.const_record_libraries.borrow().is_empty());
         fragment_state.note_const_record(LibraryId(2));
+        fragment_state.note_record_constant(LibraryId(1));
         module.merge(&fragment_state);
         assert_eq!(*module.const_record_libraries.borrow(), BTreeSet::from([2]));
+        assert_eq!(
+            *module.record_constant_libraries.borrow(),
+            BTreeSet::from([1])
+        );
         let fragment = Fragment::new("cached record body".into(), fragment_state);
         let fresh_module = module.derived();
         fragment.apply_to(&fresh_module);
@@ -6301,6 +6359,10 @@ mod const_record_cache_tests {
         assert_eq!(
             *fresh_module.const_record_libraries.borrow(),
             BTreeSet::from([2])
+        );
+        assert_eq!(
+            *fresh_module.record_constant_libraries.borrow(),
+            BTreeSet::from([1])
         );
         let second = fresh_module.derived();
         second.note_const_record(LibraryId(1));

@@ -1,4 +1,5 @@
-//! Production keeps only caches used by live constant-record literals.
+//! Production declares only the constant caches that live constants use, and
+//! constant records stay canonical by value.
 
 use std::io::Write;
 use std::path::Path;
@@ -85,31 +86,17 @@ fn live_records_keep_canonical_identity_without_unused_library_caches() {
         )
         .expect("production compilation");
         if !minify {
-            assert_eq!(
-                production.js.matches(".$constCache = new Map();").count(),
-                3
+            // The records are canonical by value (`t$constRecord`): no
+            // library calls its cache by text any more, so production
+            // declares none.
+            assert!(
+                production.js.contains("var t$constRecord = "),
+                "canonicalization of constant records omitted"
             );
-            for library in [
-                "L$const_record_cache",
-                "L$const_record_cache__records",
-                "L$const_record_cache__cycle_a",
-            ] {
-                assert!(
-                    production
-                        .js
-                        .contains(&format!("{library}.$constCache = new Map();")),
-                    "used cache omitted: {library}"
-                );
-            }
-            for library in [
-                "L$const_record_cache__plain",
-                "L$const_record_cache__cycle_b",
-            ] {
-                assert!(
-                    !production.js.contains(&format!("{library}.$constCache")),
-                    "unused cache emitted: {library}"
-                );
-            }
+            assert!(
+                !production.js.contains(".$constCache"),
+                "unused cache emitted"
+            );
         }
         assert_eq!(node_output(&production.js), expected, "minify={minify}");
     }
