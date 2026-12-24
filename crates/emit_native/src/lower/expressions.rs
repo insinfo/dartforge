@@ -338,6 +338,31 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         .then_some(call)
     }
 
+    /// `e` tears off a constructor: `C.new`, `C.name`, also of an alias. The
+    /// primary constructor of an extension type and the ones a named mixin
+    /// application forwards have no function to resolve to.
+    fn names_constructor(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        if matches!(
+            self.ctx.get_resolved(self.unit_id, e),
+            Some(Resolved::Constructor(_))
+        ) {
+            return true;
+        }
+        let ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
+            return false;
+        };
+        let key = match self.ctx.symbol_name(name.sym) {
+            "new" => self.ctx.interner.lookup(""),
+            _ => Some(name.sym),
+        };
+        let class =
+            (self.named_extension_type(ast, *target)).or_else(|| self.static_target_class(*target));
+        class.zip(key).is_some_and(|(c, k)| {
+            super::extension_types::primary_name(self.ctx, c) == Some(k)
+                || self.forwarded_constructor(c, k).is_some()
+        })
+    }
+
     fn lower_expr_with_in_place(
         &mut self,
         ast: &ast::Ast,
@@ -394,11 +419,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // Any other value the inference instantiates implicitly (a method
         // tear-off `int Function() f = o.m;`, a local generic function): the
         // value, then its instantiation as a closure value.
+        // Not a constructor tear-off: its own lowering reads the instantiated
+        // type, and a second instantiation around it would pass type arguments
+        // to a closure that takes none.
         if self.instantiating != Some(expr_id)
-            && !matches!(
-                self.ctx.get_resolved(self.unit_id, expr_id),
-                Some(Resolved::Constructor(_))
-            )
+            && !self.names_constructor(ast, expr_id)
             && let Some(args) = self.ctx.bodies.units[self.unit_id.0 as usize]
                 .tearoff_instantiation(expr_id)
                 .map(<[_]>::to_vec)

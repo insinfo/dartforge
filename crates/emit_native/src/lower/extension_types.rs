@@ -18,8 +18,9 @@
 //!   representation, called like a factory (the creation tuple at the end);
 //! * statics → like those of a class.
 
-use super::closures::{DefaultValue, EntryParam};
+use super::closures::{DefaultValue, EntryParam, hash_name};
 use super::fn_builder::FnBuilder;
+use super::rti::Recipe;
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
@@ -27,7 +28,7 @@ use dartforge_elements::model::{ClassId, Element, FunctionRef};
 use dartforge_frontend::ast::{self, DeclKind, ExprId, ExprKind, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
-use dartforge_types::table::TypeId;
+use dartforge_types::table::{Type as T, TypeId};
 
 /// The extension type that declares `fid`, when it is a written instance
 /// member (method, getter, setter, operator, or an accessor of an `external`
@@ -272,6 +273,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.instantiate(ast, f, args, span)
     }
 
+    /// The tuple of the type arguments `args`, in the current environment.
+    fn fixed_type_arguments(&mut self, args: &[TypeId]) -> Operand {
+        let recipes: Vec<Recipe> = (args.iter())
+            .map(|&a| self.type_recipe(self.ctx.erase(a)))
+            .collect();
+        let texts: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
+        self.recipe_rti(&Recipe {
+            text: format!("L<{}>", texts.join(",")),
+            variables: recipes.iter().any(|r| r.variables),
+        })
+    }
+
     /// Tear-off of an extension type constructor (`E.new`, `E.name`): the
     /// primary one returns the argument; the others are those of an ordinary constructor.
     pub fn constructor_tearoff_te(
@@ -281,6 +294,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         name_str: SymbolId,
         span: Span,
     ) -> Operand {
+        // `E<A…> Function<P…>(R)`: `A…` in terms of the `P…` a call passes in the
+        // hidden slot, or — without `P…` — fixed, carried by the closure.
+        let sig = self.ctx.get_type_raw(self.unit_id, expr);
+        let (own, args) = match sig.map(|t| self.ctx.table.get(t)) {
+            Some(T::Function {
+                type_params, ret, ..
+            }) => match self.ctx.table.get(*ret) {
+                T::ExtensionType { args, .. } => (type_params.to_vec(), args.to_vec()),
+                _ => (type_params.to_vec(), Vec::new()),
+            },
+            _ => (Vec::new(), Vec::new()),
+        };
+        let params = self.ctx.outline.classes[c.0 as usize].type_params.clone();
+        let vars: Vec<String> = (0..params.len().max(own.len()))
+            .map(|i| format!("M{i}"))
+            .collect();
+        let fixed = own.is_empty() && !args.is_empty();
+        let class_args: Vec<String> = if fixed {
+            vars.clone()
+        } else {
+            args.iter()
+                .map(|&a| self.type_recipe_with(self.ctx.erase(a), &own, &vars).text)
+                .collect()
+        };
         if primary_name(self.ctx, c) != Some(name_str) {
             let Some(&f) = self.ctx.program.classes[c.0 as usize]
                 .constructors
@@ -288,20 +325,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else {
                 return self.unsupported("extension type constructor not found", span);
             };
-            return self.constructor_tearoff(f.0 as usize, None, span);
+            let f = f.0 as usize;
+            let in_order = class_args.iter().enumerate().all(|(i, a)| *a == vars[i]);
+            return if fixed {
+                // It is called as a factory: only the tuple counts.
+                let tuple = self.fixed_type_arguments(&args);
+                self.instantiated_constructor_tearoff(f, None, tuple.clone(), tuple, sig, span)
+            } else if let Some(sig) = sig.filter(|_| !in_order) {
+                self.generic_constructor_tearoff(f, c, &own, &args, sig, span)
+            } else {
+                self.constructor_tearoff(f, None, span)
+            };
         }
         let class = &self.ctx.program.classes[c.0 as usize];
-        let symbol_ent = format!(
+        let mut symbol_ent = format!(
             "df.{}.{}.$primary$tear",
             crate::context::escape_str(&self.ctx.library_name(class.library)),
             crate::context::escape_str(self.ctx.symbol_name(class.name))
         );
+        if fixed {
+            symbol_ent.push('i');
+        } else if !args.is_empty() {
+            // An alias (`typedef A<T> = E<List<T>>`) has an entry of its own.
+            let text = class_args.join(",");
+            symbol_ent.push_str(&format!("a{:08x}", hash_name(&text) as u64 as u32));
+        }
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
-            let rep_name = class.representation.map(|v| {
-                self.ctx
-                    .symbol_name(self.ctx.program.variables[v.0 as usize].name)
-                    .to_string()
+            let rep = class
+                .representation
+                .map(|v| &self.ctx.program.variables[v.0 as usize]);
+            let rep_name = rep.map(|v| self.ctx.symbol_name(v.name).to_string());
+            let rep_type = class.representation.and_then(|v| {
+                let data = &self.ctx.outline.variables[v.0 as usize];
+                data.declared_type.or(data.inferred)
             });
             let mut e = FnBuilder::new(
                 self.ctx,
@@ -310,36 +367,79 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 "new".to_string(),
                 Type::Ref,
             );
-            e.add_param("closure".to_string(), Type::Ref);
-            let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
+            let closure = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
+            let values = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
+            if fixed {
+                let env = e.closure_context(closure);
+                e.type_tuple = Some(e.emit(Instruction::EnvGet { env, index: 0 }, Type::I64));
+                e.reject_type_arguments(&values, &desc);
+            }
             let infos = [EntryParam {
-                name: rep_name,
+                name: rep_name.clone(),
                 kind: ParameterKind::Required,
                 required: true,
                 pattern: DefaultValue::Absent,
             }];
-            if let Some(vals) = e.unpack(&infos, args, desc) {
+            if let Some(vals) = e.unpack(&infos, values.clone(), desc.clone()) {
+                if !fixed && !args.is_empty() {
+                    e.type_tuple = Some(e.slot_tuple(&values, &desc));
+                }
+                if let Some(t) = rep_type {
+                    let recipe = e.argument_recipe(t, &params, &class_args);
+                    e.check_argument(recipe, rep_name.unwrap_or_default(), &vals[0]);
+                }
                 let v = e.coerce(vals[0].clone(), Type::Ref);
                 e.terminate(Terminator::Return(Some(v)));
             }
             self.absorb(e);
         }
-        let t = self.emit(
-            Instruction::TearOff {
-                code_symbol: symbol_ent,
+        // The signature is the static type of the tear-off (`E Function(R)`),
+        // erased.
+        let signature = sig.map(|sig| {
+            let r = self.type_recipe(sig);
+            self.recipe_rti(&r)
+        });
+        if !fixed {
+            let t = self.emit(
+                Instruction::TearOff {
+                    code_symbol: symbol_ent,
+                },
+                Type::Ref,
+            );
+            if let Some(ty) = signature {
+                self.define_rti(t.clone(), ty);
+            }
+            return t;
+        }
+        // One closure per constructor and type arguments, as in the VM.
+        let tuple = self.fixed_type_arguments(&args);
+        let tuple = self.coerce(tuple, Type::I64);
+        let env = self.emit(
+            Instruction::AllocEnv {
+                values: vec![tuple],
             },
             Type::Ref,
         );
-        // The signature is the static type of the tear-off (`E Function(R)`),
-        // erased.
-        if let Some(sig) = self.ctx.get_type_raw(self.unit_id, expr) {
-            let r = self.type_recipe(sig);
-            let ty = self.recipe_rti(&r);
+        let t = self.emit(
+            Instruction::AllocClosure {
+                code_symbol: symbol_ent,
+                env,
+            },
+            Type::Ref,
+        );
+        if let Some(ty) = signature {
             self.define_rti(t.clone(), ty);
         }
-        t
+        self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_canonical_tearoff".to_string(),
+                args: vec![(t, Type::Ref)],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        )
     }
 }
 

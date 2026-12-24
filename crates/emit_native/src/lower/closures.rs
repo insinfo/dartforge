@@ -2201,7 +2201,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::I64,
             );
             let t = e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64);
+            e.reject_type_arguments(&args, &desc);
             if let Some(vals) = e.unpack(&infos, args, desc) {
+                let class = concrete.or(self.ctx.program.functions[fid].class);
+                let saved = e.type_tuple.replace(t.clone());
+                let class_args = class_tuple_args(self.ctx, class);
+                e.check_constructor_arguments(fid, concrete, &class_args, &vals);
+                e.type_tuple = saved;
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()
@@ -2387,6 +2393,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let d = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             if let Some(vals) = e.unpack(&infos, a.clone(), d.clone()) {
+                let slot = e.slot_tuple(&a, &d);
+                e.type_tuple = Some(slot);
+                e.check_constructor_arguments(fid, concrete, &strings, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()
@@ -2402,8 +2411,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     })
                     .collect();
-                let slot = e.slot_tuple(&a, &d);
-                e.type_tuple = Some(slot);
                 let object = e.recipe_rti(&super::rti::Recipe {
                     text: string_object.clone(),
                     variables: true,
@@ -2519,6 +2526,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone()) {
+                // Constructor of a generic class: the tear-off is a generic
+                // function in the class parameters (`C<T> Function<T>()`),
+                // and the type arguments of the call come in the hidden slot
+                // (none: `dynamic`).
+                let class = concrete.or(self.ctx.program.functions[fid].class);
+                let vars = class_tuple_args(self.ctx, class);
+                let tuple = (!vars.is_empty()).then(|| e.slot_tuple(&args, &desc));
+                e.type_tuple = tuple.clone();
+                e.check_constructor_arguments(fid, concrete, &vars, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()
@@ -2534,20 +2550,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     })
                     .collect();
-                // Constructor of a generic class: the tear-off is a generic
-                // function in the class parameters (`C<T> Function<T>()`),
-                // and the type arguments of the call come in the hidden slot
-                // (none: `dynamic`).
-                let class = concrete.or(self.ctx.program.functions[fid].class);
                 e.concrete_class = concrete;
-                let n = class
-                    .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
-                    .map_or(0, |d| d.type_params.len());
-                let r = match class.filter(|_| n > 0) {
-                    Some(c) => {
-                        let tuple = e.slot_tuple(&args, &desc);
-                        e.type_tuple = Some(tuple.clone());
-                        let vars: Vec<String> = (0..n).map(|i| format!("M{i}")).collect();
+                let r = match class.zip(tuple) {
+                    Some((c, tuple)) => {
                         let object = e.recipe_rti(&super::rti::Recipe {
                             text: format!("C{}<{}>", self.ctx.id_rti(c), vars.join(",")),
                             variables: true,
@@ -2583,6 +2588,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.define_tearoff_rti(t.clone(), fid, None);
         t
     }
+}
+
+/// The type parameters of `class` read from the current tuple, in order.
+fn class_tuple_args(
+    ctx: &crate::context::Context,
+    class: Option<dartforge_elements::model::ClassId>,
+) -> Vec<String> {
+    let n = class
+        .and_then(|c| ctx.outline.classes.get(c.0 as usize))
+        .map_or(0, |d| d.type_params.len());
+    (0..n).map(|i| format!("M{i}")).collect()
 }
 
 /// The constant `sym` of the `enum` `c`, if `c` is an enum and declares it.

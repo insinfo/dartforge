@@ -98,6 +98,19 @@ pub struct Recipe {
     pub variables: bool,
 }
 
+impl Recipe {
+    /// The recipe of `T?` for that of `T`.
+    fn or_null(mut self) -> Recipe {
+        match self.text.as_bytes().last() {
+            // `Never?` is `Null`.
+            Some(b'N') => self.text = "U".to_string(),
+            Some(b'D' | b'V' | b'U' | b'?') => {}
+            _ => self.text.push('?'),
+        }
+        self
+    }
+}
+
 impl Context<'_> {
     /// The RTI id of a class: the heap class id for those of the program
     /// (and those from source); for those of the SDK, the range `0x2000_0000 +` the order of the
@@ -1202,6 +1215,84 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.type_rti(p.ty);
             self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name_str));
         }
+    }
+
+    /// In the entry of a tear-off of the constructor `fid`: checks each argument
+    /// against the type of its parameter, as the VM does in a dynamic call. The
+    /// class created (`concrete`, a mixin application, or the constructor's own)
+    /// has the type arguments `class_args`, recipes over the current tuple.
+    pub(super) fn check_constructor_arguments(
+        &mut self,
+        fid: usize,
+        concrete: Option<ClassId>,
+        class_args: &[String],
+        vals: &[Operand],
+    ) {
+        let Some(owner) = self.ctx.program.functions[fid].class else {
+            return;
+        };
+        // The parameters are written in the constructor's class: its type
+        // arguments, seen from the mixin application that forwards it.
+        let mut args = class_args.to_vec();
+        let mut c = concrete.unwrap_or(owner);
+        while c != owner {
+            let data = &self.ctx.outline.classes[c.0 as usize];
+            let Some(T::Interface {
+                class, args: up, ..
+            }) = data.supertype.map(|t| self.ctx.table.get(t))
+            else {
+                return;
+            };
+            args = up
+                .iter()
+                .map(|&a| self.type_recipe_with(a, &data.type_params, &args).text)
+                .collect();
+            c = *class;
+        }
+        // The omitted optional parameter of a redirecting factory takes the
+        // default of the target, which may be `null` whatever its own type
+        // (`factory P.r({int z}) = P;` with `P({z})`).
+        let redirects = self.redirected_target(fid).is_some();
+        let class_params = &self.ctx.outline.classes[owner.0 as usize].type_params;
+        let checks: Vec<(Recipe, String)> = self.ctx.outline.functions[fid]
+            .parameters
+            .iter()
+            .map(|p| {
+                let name = p.name.map(|n| self.ctx.symbol_name(n).to_string());
+                let mut recipe = self.argument_recipe(p.ty, class_params, &args);
+                if redirects && !p.required && p.kind != ast::ParameterKind::Required {
+                    recipe = recipe.or_null();
+                }
+                (recipe, name.unwrap_or_default())
+            })
+            .collect();
+        for ((recipe, name), v) in checks.into_iter().zip(vals) {
+            self.check_argument(recipe, name, v);
+        }
+    }
+
+    /// The recipe of the parameter type `t` with `params` replaced by `args`,
+    /// recipes over the current tuple.
+    pub(super) fn argument_recipe(
+        &self,
+        t: TypeId,
+        params: &[TypeParamId],
+        args: &[String],
+    ) -> Recipe {
+        let t = self.ctx.erase(t);
+        let mut r = self.type_recipe_with(t, params, args);
+        r.variables |= self.type_recipe_with(t, params, &[]).text != r.text;
+        r
+    }
+
+    /// The argument `v` of the parameter `name` against its type `recipe`.
+    pub(super) fn check_argument(&mut self, recipe: Recipe, name: String, v: &Operand) {
+        let top = self.type_recipe(self.ctx.core.object_nullable).text;
+        if matches!(recipe.text.as_str(), "D" | "V") || recipe.text == top {
+            return;
+        }
+        let ty = self.recipe_rti(&recipe);
+        self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name));
     }
 
     /// In the uniform entry of the generic method `fid`, with the call's type

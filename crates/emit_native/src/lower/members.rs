@@ -1671,7 +1671,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The constructor to which the factory `fid` redirects
     /// (`factory C(…) = D.name;`), resolved in the unit that declares it.
-    fn redirected_target(&mut self, fid: usize) -> Option<usize> {
+    pub(super) fn redirected_target(&mut self, fid: usize) -> Option<usize> {
         let FunctionRef::Constructor { unit, member } = self.ctx.program.functions.get(fid)?.node
         else {
             return None;
