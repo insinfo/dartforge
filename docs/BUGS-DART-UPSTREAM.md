@@ -54,6 +54,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP22 | VM | resultado errado sem aviso | `FutureOr<FutureOr<int>?>?` não é normalizado | continua no 3.14.5 | — |
 | UP23 | VM, dart2js e dartdevc | resultado errado sem aviso | fábrica que redireciona para biblioteca adiada funciona antes do `loadLibrary()` | continua no 3.14.5 | relacionada: [#30273](https://github.com/dart-lang/sdk/issues/30273), aberta |
 | UP24 | Compilador comum (CFE) | programa válido recusado | recusa `FutureOr<Object?>` onde se espera `FutureOr<Object>?` | continua no 3.14.5 | — |
+| UP25 | Compilador comum (CFE) | programa válido recusado | variável com função genérica, passada como argumento, vira função de `Never` | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -594,6 +595,25 @@ void main() => print(f(null));
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `A value of type 'FutureOr<Object?>' can't be returned from a function with return type 'FutureOr<Object>?'`.
 - **Notes:** At run time the VM and dart2js agree with the analyzer: `<FutureOr<Object?>>[] is List<FutureOr<Object>?>` is `true`, and so is the opposite.
 - *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP25
+
+**CFE: a variable with a generic function is instantiated to `Never` as an argument of a generic call**
+
+```dart
+T id<T>(T v) => v;
+void apply<A>(A Function(A) f, A value) => print(f(value));
+void main() {
+  final f = id;
+  apply(id, 1);
+  apply(f, 1);
+}
+```
+
+- **Expected:** Prints `1` twice: `f` has the same type as `id`. `dart analyze` 3.6.2 and 3.14.5 finds no error.
+- **Actual:** `dart run` and dartdevc 3.6.2 and 3.14.5 refuse the last call: `The argument type 'Never Function(Never)' can't be assigned to the parameter type 'int Function(int)'`. `apply(id, 1)` compiles.
+- **Notes:** In the source of 3.14.5, a tear-off is instantiated in the context that still has unknown parts (`instantiateTearOff`), and a variable goes through `ensureAssignableResult`, which first closes the context with `computeGreatestClosure`, so the parameter becomes `Never`. We have not checked which of the two the specification asks for: if it is the front end, the defect is in the analyzer. Quote it before opening the issue.
+- *Origem:* investigação do JS74, 24/12/2026.
 
 ## Como repetir
 
