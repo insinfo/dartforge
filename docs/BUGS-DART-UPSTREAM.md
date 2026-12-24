@@ -57,6 +57,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP25 | Compilador comum (CFE) | programa válido recusado | variável com função genérica, passada como argumento, vira função de `Never` | continua no 3.14.5 | — |
 | UP26 | dart2js | resultado errado sem aviso | com otimização, chamada dinâmica não confere a quantidade de argumentos de tipo | continua no 3.14.5 | — |
 | UP28 | Analisador | programa inválido aceito | aceita função genérica onde se espera `FutureOr` de um tipo de função | continua no 3.14.5 | — |
+| UP30 | Compilador comum (CFE) | resultado errado sem aviso | fábrica que redireciona para um alias perde os argumentos de tipo do alias | continua no 3.14.5 | — |
+| UP31 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias genérico exige os argumentos da classe | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -651,6 +653,41 @@ void main() {
 - **Actual:** `dart analyze` 3.6.2 and 3.14.5: `No issues found!`. The program does not compile.
 - **Notes:** Cause: `insertGenericFunctionInstantiation` (`pkg/analyzer/lib/src/generated/resolver.dart`) calls `typeSystem.flatten(contextType)` before it asks whether the context is a function type. It may be better to accept it in the front end too: ask in the issue.
 - *Origem:* investigação do JS74, 24/12/2026.
+
+### UP30
+
+**CFE: a factory that redirects to a type alias loses the type arguments of the alias**
+
+```dart
+class N<T extends num> implements Base { N(); }
+typedef Alias = N<double>;
+abstract class Base { factory Base() = Alias; }
+void main() {
+  print(Base().runtimeType);
+  print(Alias().runtimeType);
+}
+```
+
+- **Expected:** Prints `N<double>` twice: `Alias` is `N<double>`.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `N<num>` and then `N<double>`.
+- **Notes:** The class is instantiated to its bound, as if the alias were the class itself. `dart analyze` finds no error.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP31
+
+**CFE: a factory that redirects to a generic type alias expects the type arguments of the class**
+
+```dart
+class S<T> { S(); factory S.a() = Alias<int>; }
+class R<A, B> implements S<B> { R(); }
+typedef Alias<X> = R<List<X>, Never>;
+void main() { print(S<int>.a().runtimeType); }
+```
+
+- **Expected:** Compiles and prints `R<List<int>, Never>`: `Alias` has one type parameter. `dart analyze` 3.6.2 and 3.14.5 finds no error.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `Expected 2 type arguments.`
+- **Notes:** Probably the same cause as UP30: the redirection looks at the class behind the alias. We did not confirm it in the source.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
 
 ## Como repetir
 
