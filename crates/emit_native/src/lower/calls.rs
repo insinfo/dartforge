@@ -590,7 +590,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         s.ctx.program.functions[f].kind
                             == dartforge_elements::model::FunctionKind::Getter
                     }
-                    SuperMember::Field(_) => true,
+                    SuperMember::Field(_) | SuperMember::FieldOfApplication(..) => true,
                     _ => false,
                 };
                 let value_member = match self.super_member(method_name.sym, false) {

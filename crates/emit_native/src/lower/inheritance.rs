@@ -29,6 +29,9 @@ pub enum SuperMember {
     /// `.0` (`members::applications_of`): the member of that application.
     Application(usize, usize),
     Field(VariableId),
+    /// Field `.0` of a mixin that some chain applies more than once, in its
+    /// `.1`-th application (counted from the base): each one has its slot.
+    FieldOfApplication(VariableId, usize),
     /// The lookup reached the SDK.
     Sdk,
     /// `super.toString()` or `super.index` that reaches the SDK from an enum
@@ -75,11 +78,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         name: SymbolId,
         key: Option<SymbolId>,
     ) -> SuperMember {
+        let field = |p: usize, v: VariableId| {
+            if super::members::repeated_mixins(self.ctx).contains_key(&lin[p]) {
+                SuperMember::FieldOfApplication(v, super::members::application_at(lin, p))
+            } else {
+                SuperMember::Field(v)
+            }
+        };
+        let setter = key != Some(name);
         for (p, &c) in lin.iter().enumerate().skip(pos + 1) {
             if let Some(f) = key.and_then(|k| self.ctx.declared_for(c, k, self.library())) {
                 let f = f.0 as usize;
                 if let Some(v) = self.ctx.program.functions[f].variable {
-                    return SuperMember::Field(v);
+                    if self.ctx.program.functions[f].abstract_ {
+                        continue;
+                    }
+                    return field(p, v);
                 }
                 if has_body(self.ctx, f) {
                     let application = super::members::application_found(self.ctx, f, lin, p);
@@ -90,8 +104,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     };
                 }
             }
-            if let Some(v) = self.ctx.field_for(c, name, self.library()) {
-                return SuperMember::Field(v);
+            // A field without a setter (`final`) does not stop the lookup of
+            // one: `super.x = v` reaches the setter above it.
+            if let Some(v) = self.ctx.field_for(c, name, self.library())
+                && !(setter && self.ctx.program.variables[v.0 as usize].setter.is_none())
+            {
+                return field(p, v);
             }
         }
         if key == Some(name)
@@ -177,6 +195,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let saved = s.application_of.replace((f, application));
                 let r = use_site(s, SuperMember::Function(f), this);
                 s.application_of = saved;
+                r
+            }
+            SuperMember::FieldOfApplication(v, application) => {
+                let mixin = s.ctx.program.variables[v.0 as usize].class;
+                let saved = s.field_application;
+                s.field_application = mixin.map(|m| (m, application));
+                let r = use_site(s, SuperMember::Field(v), this);
+                s.field_application = saved;
                 r
             }
             target => use_site(s, target, this),
@@ -274,7 +300,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let x = s.read_field_with_late_direct(this, v, span);
                     s.call_function_value(x, evaluated)
                 }
-                SuperMember::OfMixin | SuperMember::Application(..) => {
+                SuperMember::OfMixin
+                | SuperMember::Application(..)
+                | SuperMember::FieldOfApplication(..) => {
                     s.unsupported("`super` inside a mixin", span)
                 }
                 SuperMember::Enum(c) if s.ctx.symbol_name(name) == "toString" => {
@@ -316,7 +344,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 SuperMember::Field(v) => s.read_field_with_late_direct(this, v, span),
-                SuperMember::OfMixin | SuperMember::Application(..) => {
+                SuperMember::OfMixin
+                | SuperMember::Application(..)
+                | SuperMember::FieldOfApplication(..) => {
                     s.unsupported("`super` inside a mixin", span)
                 }
                 SuperMember::Enum(c) if s.ctx.symbol_name(name) == "index" => {
@@ -351,7 +381,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     s.store_field(this, v, v2.clone(), span);
                     v2.clone()
                 }
-                SuperMember::OfMixin | SuperMember::Application(..) => {
+                SuperMember::OfMixin
+                | SuperMember::Application(..)
+                | SuperMember::FieldOfApplication(..) => {
                     s.unsupported("`super` inside a mixin", span)
                 }
                 SuperMember::Sdk | SuperMember::Enum(_) => {
