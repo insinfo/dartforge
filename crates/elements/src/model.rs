@@ -787,6 +787,29 @@ pub struct VariableElement {
 }
 
 impl Program {
+    /// The constructor `name` (`""` for the unnamed one) of `class`, with the
+    /// class that declares it. A mixin application (`class E = A with M;`) has
+    /// none of its own: it forwards the generative ones of its superclass, with
+    /// the same parameters and defaults.
+    pub fn constructor_or_forwarded(
+        &self,
+        class: ClassId,
+        name: SymbolId,
+    ) -> Option<(FunctionElementId, ClassId)> {
+        let mut c = class;
+        for _ in 0..64 {
+            let k = self.class(c);
+            if let Some(&f) = k.constructors.get(&name) {
+                return (c == class || !self.function(f).factory).then_some((f, c));
+            }
+            if k.kind != ClassKind::MixinApplication || !k.constructors.is_empty() {
+                return None;
+            }
+            c = k.supertype_class?;
+        }
+        None
+    }
+
     pub fn unit(&self, id: UnitId) -> &Unit {
         &self.units[id.0 as usize]
     }

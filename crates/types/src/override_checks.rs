@@ -22,6 +22,7 @@ use crate::dump::display_string;
 use crate::ops::substitute;
 use crate::resolve::OutlineTypes;
 use crate::subtyping::{SubtypeEnv, is_subtype};
+use crate::super_parameters::{inherited_default, super_parameter};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
@@ -1885,124 +1886,6 @@ pub fn default_values(
     default_values_with(program, interner, table, None, outline, None, lib)
 }
 
-/// The `super.x` parameter (at index `i` in `f`) and the superclass
-/// constructor parameter it forwards to (`superConstructorParameter`, 3.6.2
-/// `element.dart:9291-9310`): by name, if named; otherwise by position among
-/// the constructor's `super.x` parameters, in the positionals of the
-/// superclass constructor (that of `super.the_name(…)`, or the unnamed one).
-fn super_parameter(
-    program: &Program,
-    interner: &Interner,
-    f: FunctionElementId,
-    i: usize,
-) -> Option<(FunctionElementId, usize)> {
-    let FunctionRef::Constructor { unit, member } = program.function(f).node else {
-        return None;
-    };
-    let MemberKind::Constructor(k) = &program.unit(unit).ast.member(member).kind else {
-        return None;
-    };
-    let p = k.parameters.get(i)?;
-    let c = program.function(f).class?;
-    let s = program.class(c).supertype_class?;
-    let super_name_of = k.initializers.iter().find_map(|x| match x {
-        ast::Initializer::Super { constructor, .. } => Some(*constructor),
-        _ => None,
-    });
-    let key = match super_name_of {
-        Some(Some(n)) if interner.resolve(n.sym) != "new" => Some(n.sym),
-        _ => interner.lookup(""),
-    }?;
-    let fs = *program.class(s).constructors.get(&key)?;
-    let FunctionRef::Constructor {
-        unit: su,
-        member: sm,
-    } = program.function(fs).node
-    else {
-        return None;
-    };
-    let MemberKind::Constructor(sk) = &program.unit(su).ast.member(sm).kind else {
-        return None;
-    };
-    if p.kind == ast::ParameterKind::Named {
-        let the_name = p.external_name()?.sym;
-        let j = sk.parameters.iter().position(|q| {
-            q.kind == ast::ParameterKind::Named
-                && q.external_name().is_some_and(|n| n.sym == the_name)
-        })?;
-        return Some((fs, j));
-    }
-    let the_index = k.parameters[..i].iter().filter(|q| q.super_).count();
-    let positional_args: Vec<usize> = sk
-        .parameters
-        .iter()
-        .enumerate()
-        .filter(|(_, q)| q.kind != ast::ParameterKind::Named)
-        .map(|(j, _)| j)
-        .collect();
-    positional_args.get(the_index).map(|&j| (fs, j))
-}
-
-/// The type of the default value of parameter `i` of `f` (its
-/// `computeConstantValue`: the written value, or the one forwarded through
-/// the `super.x` chain), if any; `None` without a value. The value's type is
-/// the static type of the written default (from the bodies), or the
-/// parameter's without them.
-fn parameter_default_value(
-    program: &Program,
-    interner: &Interner,
-    table: &mut TypeTable,
-    core: Option<&CoreTypes>,
-    outline: &OutlineTypes,
-    bodies: Option<&crate::resolved::BodyTypes>,
-    (f, i, prof): (FunctionElementId, usize, u32),
-) -> Option<TypeId> {
-    if prof > 32 {
-        return None;
-    }
-    let FunctionRef::Constructor { unit, member } = program.function(f).node else {
-        return None;
-    };
-    let MemberKind::Constructor(k) = &program.unit(unit).ast.member(member).kind else {
-        return None;
-    };
-    let p = k.parameters.get(i)?;
-    let type_p = outline.functions.get(f.0 as usize)?.parameters.get(i)?.ty;
-    if let Some(d) = p.default_value {
-        return Some(
-            bodies
-                .and_then(|c| c.units.get(unit.0 as usize))
-                .and_then(|u| u.get_type(d))
-                .unwrap_or(type_p),
-        );
-    }
-    if !p.super_ {
-        return None;
-    }
-    // `_superConstructorParameterDefaultValue`: the value of the superclass
-    // parameter, if its type fits this one's.
-    let (fs, j) = super_parameter(program, interner, f, i)?;
-    let v = parameter_default_value(
-        program,
-        interner,
-        table,
-        core,
-        outline,
-        bodies,
-        (fs, j, prof + 1),
-    )?;
-    let core = core?;
-    // The value's type is not known here (the superclass's library without
-    // inferred bodies, as when analyzing a single file in the LSP): the value
-    // exists, and the check is left to whoever knows it (no false
-    // `missing_default_value_for_parameter`).
-    if v == core.dynamic_ {
-        return Some(type_p);
-    }
-    let mut env = SubtypeEnv::new(table, &outline.hierarchy, core);
-    is_subtype(v, type_p, &mut env).then_some(v)
-}
-
 /// `defaultValueCode != null` of parameter `i` of `f` (the
 /// `hasDefaultValue`): the written default; for an optional `super.x`
 /// without a default, the superclass parameter's, if the forwarded value
@@ -2038,17 +1921,7 @@ fn has_default(
     if !p.super_ || p.required || p.kind == ast::ParameterKind::Required {
         return false;
     }
-    if parameter_default_value(
-        program,
-        interner,
-        table,
-        core,
-        outline,
-        bodies,
-        (f, i, prof),
-    )
-    .is_none()
-    {
+    if inherited_default(program, interner, table, core, outline, bodies, f, i).is_none() {
         return false;
     }
     match super_parameter(program, interner, f, i) {

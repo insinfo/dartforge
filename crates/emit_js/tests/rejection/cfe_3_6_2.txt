@@ -2906,3 +2906,36 @@ import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
 import 'dart:js_util';
 void main() {}
+=== accepted
+class A { final int a; const A([this.a = 1]); }
+mixin Mx {}
+mixin Mz { static int count = 0; }
+class E = A with Mx;
+class E2 = E with Mz;
+class F extends E { final int z; const F([super.a]) : z = 2; }
+class F2 extends E2 { const F2(int super.a); }
+class O = Object with Mx;
+class P extends O { const P(); }
+void main() { const f = F(); print(f.a); print(const P()); print(const F2(3).a); }
+=== refused 4
+class A { final int a; const A([this.a = 1]); }
+mixin Mx { final int y = 1; }
+class E = A with Mx;
+class F extends E { const F([super.a]); }
+void main() {}
+=== refused 4
+class A { final int a; A([this.a = 1]); }
+mixin Mx {}
+class E = A with Mx;
+class F extends E { const F([super.a]); }
+void main() {}
+=== refused 4
+class A {}
+mixin Mx {}
+class E = A with Mx;
+class F extends E { const F(); }
+void main() {}
+=== refused 2
+class W { final Object o; W([this.o = 'txt']); }
+class X extends W { X([int super.o]); }
+void main() {}

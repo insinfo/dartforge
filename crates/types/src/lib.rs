@@ -60,6 +60,7 @@ pub mod scope;
 /// The `typedef` that reaches itself (`TypeAliasSelfReferenceFinder`).
 pub mod self_reference;
 pub mod subtyping;
+pub mod super_parameters;
 pub mod table;
 pub mod typed_lints;
 pub mod typed_lints2;

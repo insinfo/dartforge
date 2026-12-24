@@ -891,8 +891,13 @@ impl Verifier<'_, '_> {
                 let super_name = written.and_then(|(_, n)| n);
                 let the_key = super_name.or_else(|| interner.lookup(""));
                 let tgt = the_key.and_then(|ch| program.class(sup).constructors.get(&ch).copied());
+                let forwarded = (program.class(sup).kind == ClassKind::MixinApplication)
+                    .then(|| self.const_forwarded_constructor(sup, the_key?, 0))
+                    .flatten();
                 let non_const = match tgt {
                     Some(g) => !program.function(program.public(g)).const_,
+                    // `class E = A with M;` has the constructors of `A`.
+                    None if forwarded.is_some() => forwarded == Some(false),
                     // A superclass without a declared constructor: the implicit
                     // default one, which is not `const`.
                     None => program.class(sup).constructors.is_empty() && super_name.is_none(),

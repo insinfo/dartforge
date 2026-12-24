@@ -3028,14 +3028,15 @@ impl<'a> OutlineResolver<'a> {
         depth: u32,
         hierarchy: &ClassHierarchy,
     ) -> Option<TypeId> {
-        let t = self.super_param_type_raw(func, ctor, p, depth, hierarchy)?;
-        let sup = self.program.class(func.class?).supertype_class?;
+        let (t, owner) = self.super_param_type_raw(func, ctor, p, depth, hierarchy)?;
         Some(
-            self.instantiate_from_super(func, sup, t, hierarchy)
+            self.instantiate_from_super(func, owner, t, hierarchy)
                 .unwrap_or(t),
         )
     }
 
+    /// The type of the parameter the `super.x` `p` forwards to, in terms of the
+    /// class that declares its constructor, and that class.
     fn super_param_type_raw(
         &mut self,
         func: &FunctionElement,
@@ -3043,7 +3044,7 @@ impl<'a> OutlineResolver<'a> {
         p: &ast::Parameter,
         depth: u32,
         hierarchy: &ClassHierarchy,
-    ) -> Option<TypeId> {
+    ) -> Option<(TypeId, ClassId)> {
         if depth > 8 {
             return None;
         }
@@ -3057,7 +3058,7 @@ impl<'a> OutlineResolver<'a> {
             Some(Some(n)) => n,
             _ => self.interner.lookup("")?,
         };
-        let sfid = *self.program.class(sup).constructors.get(&key)?;
+        let (sfid, sup) = self.program.constructor_or_forwarded(sup, key)?;
         let sfunc = self.program.function(sfid);
         let FunctionRef::Constructor { unit, member } = sfunc.node else {
             return None;
@@ -3097,14 +3098,20 @@ impl<'a> OutlineResolver<'a> {
         };
         let scope = self.get_enclosing_type_param_scope(Some(sup), None);
         if let Some(t) = sp.ty {
-            return Some(self.resolve_annotation(unit, t, sfunc.library, &scope));
+            return Some((self.resolve_annotation(unit, t, sfunc.library, &scope), sup));
         }
         if sp.this_ {
-            return self.field_type_for_this_param(sfunc, sp.name.map(|n| n.sym));
+            return Some((
+                self.field_type_for_this_param(sfunc, sp.name.map(|n| n.sym))?,
+                sup,
+            ));
         }
         if sp.super_ {
             let sfunc2 = self.program.function(sfid);
-            return self.super_param_type(sfunc2, sctor, sp, depth + 1, hierarchy);
+            return Some((
+                self.super_param_type(sfunc2, sctor, sp, depth + 1, hierarchy)?,
+                sup,
+            ));
         }
         None
     }

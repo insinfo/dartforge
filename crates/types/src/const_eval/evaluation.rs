@@ -4313,22 +4313,10 @@ impl<'a> Engine<'a> {
             if the_value.is_none() && p.kind != ast::ParameterKind::Required && !p.required {
                 the_value = match p.default_value {
                     // `super.x` without a default: that of the super constructor's parameter.
-                    None if p.super_ => {
-                        let idx = ctor.parameters[..i]
-                            .iter()
-                            .filter(|q| q.super_ && q.kind != ast::ParameterKind::Named)
-                            .count();
-                        Some(
-                            self.inherited_default(
-                                f,
-                                the_name.sym,
-                                p.kind == ast::ParameterKind::Named,
-                                idx,
-                                0,
-                            )
+                    None if p.super_ => Some(
+                        self.inherited_default(f, i)
                             .unwrap_or_else(|| Value::null(self.core)),
-                        )
-                    }
+                    ),
                     None => Some(Value::null(self.core)),
                     Some(d) => match self.default_value(cu, lib, d) {
                         Constant::Value(v) => Some(v),
@@ -4423,81 +4411,37 @@ impl<'a> Engine<'a> {
         self.finish_generator(g)
     }
 
-    /// `SuperFormalParameterElementImpl.evaluationResult` (3.6.2
-    /// `element.dart:1750-1761`, used by `_checkParameters`,
-    /// `evaluation.dart:2889-2900`): a `super.x` without its own default takes
-    /// the default of the corresponding parameter of the super constructor (a
-    /// named one by name, a positional one by position among the positional
-    /// `super.` parameters), without checking the type; in a chain, if that one
-    /// is also a `super.` without a default. `None`: no corresponding parameter
-    /// (the value becomes `null`).
-    fn inherited_default(
-        &mut self,
-        f: FunctionElementId,
-        the_name: SymbolId,
-        named_one: bool,
-        idx: usize,
-        prof: u32,
-    ) -> Option<Value> {
-        if prof > 16 {
-            return None;
-        }
-        let FunctionRef::Constructor { unit, member } = self.program.function(f).node else {
-            return None;
-        };
-        let k = self.program.function(f).class?;
-        let sup = self.program.class(k).supertype_class?;
-        let ast::MemberKind::Constructor(ctor) = &self.ast(unit).member(member).kind else {
-            return None;
-        };
-        let super_name = ctor.initializers.iter().find_map(|i| match i {
-            ast::Initializer::Super { constructor, .. } => Some(constructor.map(|n| n.sym)),
-            _ => None,
-        });
-        let the_key = super_name.flatten().or_else(|| self.interner.lookup(""))?;
-        let g = *self.program.class(sup).constructors.get(&the_key)?;
-        let g = self.program.public(g);
-        let FunctionRef::Constructor {
-            unit: gu,
-            member: gm,
-        } = self.program.function(g).node
-        else {
-            return None;
-        };
-        let ast::MemberKind::Constructor(gc) = &self.ast(gu).member(gm).kind else {
-            return None;
-        };
-        let tgt = if named_one {
-            gc.parameters.iter().position(|q| {
-                q.kind == ast::ParameterKind::Named && q.name.is_some_and(|n| n.sym == the_name)
-            })
+    /// The value of the parameter `i` of the constructor `f`, a `super.x` without
+    /// a default of its own ([`crate::super_parameters`]); `None` is `null`. The
+    /// analyzer takes the default of the superclass without looking at its type
+    /// (`SuperFormalParameterElementImpl.evaluationResult`, 3.6.2
+    /// `element.dart:1750-1761`), and then reports a mismatch; the CFE does not
+    /// take one that does not fit.
+    fn inherited_default(&mut self, f: FunctionElementId, i: usize) -> Option<Value> {
+        let (owner, index) = if self.table.for_compile {
+            crate::super_parameters::inherited_default(
+                self.program,
+                self.interner,
+                self.table,
+                Some(self.core),
+                self.outline,
+                Some(self.body),
+                f,
+                i,
+            )?
         } else {
-            gc.parameters
-                .iter()
-                .enumerate()
-                .filter(|(_, q)| q.kind != ast::ParameterKind::Named)
-                .nth(idx)
-                .map(|(j, _)| j)
-        }?;
-        let q = &gc.parameters[tgt];
-        match q.default_value {
-            Some(d) => {
-                let glib = self.program.unit(gu).library;
-                match self.default_value(gu, glib, d) {
-                    Constant::Value(v) => Some(v),
-                    Constant::Invalid(_) => None,
-                }
-            }
-            None if q.super_ => {
-                let qname = q.name?.sym;
-                let qnamed = q.kind == ast::ParameterKind::Named;
-                let qindex = gc.parameters[..tgt]
-                    .iter()
-                    .filter(|r| r.super_ && r.kind != ast::ParameterKind::Named)
-                    .count();
-                self.inherited_default(g, qname, qnamed, qindex, prof + 1)
-            }
-            None => Some(Value::null(self.core)),
+            crate::super_parameters::written_default(self.program, self.interner, f, i)?
+        };
+        let FunctionRef::Constructor { unit, member } = self.program.function(owner).node else {
+            return None;
+        };
+        let ast::MemberKind::Constructor(k) = &self.ast(unit).member(member).kind else {
+            return None;
+        };
+        let library = self.program.unit(unit).library;
+        match self.default_value(unit, library, k.parameters.get(index)?.default_value?) {
+            Constant::Value(v) => Some(v),
+            Constant::Invalid(_) => None,
         }
     }
 
@@ -4713,16 +4657,21 @@ impl<'a> Engine<'a> {
             && Some(sup) != self.core.object_class
         {
             let the_key = super_name.or_else(|| self.interner.lookup(""));
-            let tgt = the_key.and_then(|c| self.program.class(sup).constructors.get(&c).copied());
-            if let Some(g) = tgt
+            // Through a mixin application (`class E = A with M;`), the constructor
+            // of `A` it forwards.
+            let tgt = the_key.and_then(|c| self.program.constructor_or_forwarded(sup, c));
+            if let Some((g, owner)) = tgt
                 && self.program.function(self.program.public(g)).const_
             {
-                let super_type = self
-                    .outline
-                    .classes
-                    .get(k.0 as usize)
-                    .and_then(|d| d.supertype)
-                    .unwrap_or(self.core.dynamic_);
+                let written = self.outline.classes.get(k.0 as usize);
+                let mut super_type =
+                    (written.and_then(|d| d.supertype)).unwrap_or(self.core.dynamic_);
+                if owner != sup {
+                    let hierarchy = &self.outline.hierarchy;
+                    super_type = hierarchy
+                        .supertype_of(super_type, owner, self.table, self.core)
+                        .unwrap_or(super_type);
+                }
                 let super_type = match cxi.types.as_ref() {
                     Some(m) if !m.is_empty() => crate::ops::substitute(super_type, m, self.table),
                     _ => super_type,
