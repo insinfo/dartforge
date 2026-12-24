@@ -184,7 +184,19 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
         return None;
     }
     let mut chunks: std::collections::BTreeMap<u32, String> = Default::default();
-    let mut current = 0u32;
+    let unit_of = |node: &str| {
+        let id = node
+            .get(1..)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(u32::MAX);
+        match node.as_bytes().first() {
+            Some(b'c') => units.class(ClassId(id)),
+            Some(b'f') => units.function(FunctionElementId(id)),
+            Some(b'v') => units.variable(VariableId(id)),
+            _ => 0,
+        }
+    };
+    let mut current = vec![0u32];
     let mut from = 0;
     let mut search = 0;
     while let Some(i) = text[search..].find(MARKER).map(|i| search + i) {
@@ -194,20 +206,30 @@ fn regroup(text: &str, units: &dartforge_world::Units) -> Option<(String, Vec<u3
             continue;
         }
         if from < i {
-            chunks.entry(current).or_default().push_str(&text[from..i]);
+            for &u in &current {
+                chunks.entry(u).or_default().push_str(&text[from..i]);
+            }
         }
         from = line_end;
         let marker = text[i + MARKER.len()..line_end].trim_end();
-        let id = |s: &str| s[1..].parse::<u32>().unwrap_or(u32::MAX);
-        current = match marker.as_bytes().first() {
-            Some(b'c') => units.class(ClassId(id(marker))),
-            Some(b'f') => units.function(FunctionElementId(id(marker))),
-            Some(b'v') => units.variable(VariableId(id(marker))),
-            _ => 0,
+        // `o`, one half of a getter and setter pair, and `b`, both
+        // (`push_accessor_pair`, `emit_js/src/module.rs`).
+        let pair = marker
+            .get(1..)
+            .and_then(|s| s.split_once(','))
+            .map(|(a, b)| (unit_of(a), unit_of(b)));
+        current = match (marker.as_bytes().first(), pair) {
+            (Some(b'o'), Some((a, b))) if a == 0 && b != 0 => vec![0],
+            (Some(b'o'), Some(_)) => Vec::new(),
+            (Some(b'b'), Some((a, b))) if a == b => vec![a],
+            (Some(b'b'), Some((a, b))) => [a, b].into_iter().filter(|&u| u != 0).collect(),
+            _ => vec![unit_of(marker)],
         };
     }
     if from < text.len() {
-        chunks.entry(current).or_default().push_str(&text[from..]);
+        for &u in &current {
+            chunks.entry(u).or_default().push_str(&text[from..]);
+        }
     }
     let mut out = chunks.remove(&0).unwrap_or_default();
     let mut used = Vec::new();
@@ -2386,5 +2408,42 @@ mod front_coding_tests {
             names.iter().map(|s| s.to_string()).collect::<Vec<_>>()
         );
         assert!(enc.contains(" p1 "), "{enc}");
+    }
+}
+
+#[cfg(test)]
+mod regroup_tests {
+    use super::*;
+
+    /// The text that [`regroup`] gives to each unit, for the getter `f0` and the
+    /// setter `f1` of one name in the units `get` and `set`, and the variable
+    /// `v0`, their state, in the unit of both.
+    fn units_of_a_pair(get: u32, set: u32, state: u32) -> Vec<String> {
+        let units = dartforge_world::Units {
+            of_function: vec![get, set],
+            of_variable: vec![state],
+            ..Default::default()
+        };
+        // As `push_accessor_pair` writes it.
+        let text = "//@dartforge:f0\n//@dartforge:f1\n\
+            //@dartforge:of0,f1\nG\n//@dartforge:of1,f0\nS\n//@dartforge:bf0,f1\nGS\n\
+            //@dartforge:v0\nV\n//@dartforge:r\n";
+        let (out, used) = regroup(text, &units).expect("markers");
+        let parts: Vec<String> = (out.split("//@dartforge:unit "))
+            .map(|p| p.replace('\n', " ").trim().to_string())
+            .collect();
+        assert_eq!(parts.len(), used.len() + 1, "{out}");
+        parts
+    }
+
+    /// A definition of one half takes the other away, so each part that has a
+    /// use defines both; the state is defined once.
+    #[test]
+    fn an_accessor_pair_is_defined_whole_in_each_part() {
+        assert_eq!(units_of_a_pair(0, 0, 0), ["GS V"]);
+        assert_eq!(units_of_a_pair(0, 2, 0), ["G V", "2 GS"]);
+        assert_eq!(units_of_a_pair(2, 0, 0), ["S V", "2 GS"]);
+        assert_eq!(units_of_a_pair(3, 3, 3), ["", "3 GS V"]);
+        assert_eq!(units_of_a_pair(1, 3, 2), ["", "1 GS", "2 V", "3 GS"]);
     }
 }

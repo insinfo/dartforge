@@ -913,6 +913,33 @@ pub(crate) fn emit_const_caches(
     }
 }
 
+/// Defines `halves`, accessors, on the library object.
+fn push_properties(body: &mut Writer, lvar: &str, halves: &[&str]) {
+    crate::emit_line!(body, "dart.copyProperties({lvar}, {{");
+    let texts: Vec<String> = halves.iter().map(|t| indent(t)).collect();
+    body.push_raw(&texts.join(",\n"));
+    body.push_raw("\n});\n");
+}
+
+/// The getter and the setter of one name, each a marker node and its text, when
+/// the program has deferred imports: the two may go to different units, and a
+/// definition of one half takes the other half away. A part therefore defines
+/// both. The initial file defines only the half that it uses when the other goes
+/// to a part (`o`); the pair comes last, for a text that nobody groups.
+pub(crate) fn push_accessor_pair(
+    body: &mut Writer,
+    lvar: &str,
+    one: (&str, &str),
+    other: (&str, &str),
+) {
+    for (a, b) in [(one, other), (other, one)] {
+        body.push_raw(&format!("//@dartforge:o{},{}\n", a.0, b.0));
+        push_properties(body, lvar, &[a.1]);
+    }
+    body.push_raw(&format!("//@dartforge:b{},{}\n", one.0, other.0));
+    push_properties(body, lvar, &[one.1, other.1]);
+}
+
 /// Top-level functions and variables and extension statics of a library.
 /// The filter asks for the markers of the units of the file in parts
 /// ([`crate::filter::Liveness::unit_markers`]).
@@ -966,18 +993,50 @@ pub(crate) fn emit_library_rest_parts(
     // The SDK always stays in the initial file.
     let markers = unit_markers(ctx) && !ctx.libs[lib.0 as usize].is_sdk;
     if with_functions && markers {
+        let functions_live: HashSet<FunctionElementId> = functions.iter().copied().collect();
         // One statement per element, after its marker: the accessors of two
         // units are not grouped.
+        let mut halves: HashMap<dartforge_intern::SymbolId, (FunctionElementId, String)> =
+            HashMap::default();
         for fid in functions {
-            body.push_raw(&format!("//@dartforge:f{}\n", fid.0));
+            let node = format!("f{}", fid.0);
+            body.push_raw(&format!("//@dartforge:{node}\n"));
             let mut own: Vec<(String, String)> = Vec::new();
             emit_top_function(ctx, m, fid, body, &mut own);
-            if !own.is_empty() {
-                crate::emit_line!(body, "dart.copyProperties({lvar}, {{");
-                let texts: Vec<String> = own.iter().map(|(_, t)| indent(t)).collect();
-                body.push_raw(&texts.join(",\n"));
-                body.push_raw("\n});\n");
+            let Some((_, half)) = own.pop() else {
+                continue;
+            };
+            // Of a getter and a setter of the same name, the second one waits
+            // for the first: they share a property.
+            let f = ctx.program.function(fid);
+            let is_paired = (ctx.program.library(lib).declared.get(&f.name))
+                .and_then(|b| b.getter.zip(b.setter))
+                .is_some_and(|(get, set)| {
+                    [(get, set), (set, get)].iter().any(|&(one, other)| {
+                        one == Element::Function(fid)
+                            && matches!(other, Element::Function(o) if functions_live.contains(&o))
+                    })
+                });
+            if !is_paired {
+                push_properties(body, &lvar, &[&half]);
+                continue;
             }
+            match halves.remove(&f.name) {
+                None => {
+                    halves.insert(f.name, (fid, half));
+                }
+                Some((other, other_half)) => {
+                    let other = format!("f{}", other.0);
+                    push_accessor_pair(body, &lvar, (&other, &other_half), (&node, &half));
+                }
+            }
+        }
+        // The other one had no text.
+        let mut alone: Vec<(FunctionElementId, String)> = halves.into_values().collect();
+        alone.sort_unstable_by_key(|(fid, _)| *fid);
+        for (fid, half) in alone {
+            body.push_raw(&format!("//@dartforge:f{}\n", fid.0));
+            push_properties(body, &lvar, &[&half]);
         }
         body.push_raw("//@dartforge:r\n");
     } else if with_functions {
