@@ -66,8 +66,24 @@ pub struct Hierarchy {
 }
 
 impl Hierarchy {
-    pub fn new(p: &Program) -> Hierarchy {
+    pub fn new(p: &Program, interner: &Interner) -> Hierarchy {
         let n = p.classes.len();
+        let core_class = |name: &str| {
+            let name = interner.lookup(name)?;
+            match p.library(p.core?).declared.get(&name)?.getter? {
+                Element::Class(c) => Some(c),
+                _ => None,
+            }
+        };
+        // The element model gives no superclass to an enum, which in JavaScript
+        // extends `_Enum` (it implements `Enum`), nor to a mixin.
+        let enum_super = core_class("_Enum").or_else(|| core_class("Enum"));
+        let object = core_class("Object");
+        let implied = |kind: ClassKind| match kind {
+            ClassKind::Enum => enum_super,
+            ClassKind::Mixin => object,
+            _ => None,
+        };
         let words = n.div_ceil(64).max(1);
         let mut h = Hierarchy {
             words,
@@ -94,6 +110,8 @@ impl Hierarchy {
                         .chain(k.mixin_classes.iter())
                         .chain(k.interface_classes.iter())
                         .chain(k.on_classes.iter())
+                        .copied()
+                        .chain(implied(k.kind))
                         .map(|x| x.0 as usize)
                         .collect();
                     for q in parents {
@@ -120,6 +138,8 @@ impl Hierarchy {
                     .chain(k.mixin_classes.iter())
                     .chain(k.interface_classes.iter())
                     .chain(k.on_classes.iter())
+                    .copied()
+                    .chain(implied(k.kind))
                 {
                     let q = q.0 as usize;
                     if q < n && state[q] == 0 {
@@ -1639,7 +1659,7 @@ impl<'a> Engine<'a> {
         e: WorldInput<'a>,
         weak: dartforge_types::static_weak_references::WeakReferences,
     ) -> Engine<'a> {
-        let hierarchy = Arc::new(Hierarchy::new(e.program));
+        let hierarchy = Arc::new(Hierarchy::new(e.program, e.interner));
         Self::with_hierarchy(e, weak, hierarchy)
     }
 

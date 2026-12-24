@@ -17,3 +17,4 @@ rustc-hash = "2"
 
 [dev-dependencies]
 dartforge-emit-js = { path = "../emit_js" }
+serde_json = "1"

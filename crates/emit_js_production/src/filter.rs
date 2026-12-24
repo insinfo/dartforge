@@ -158,10 +158,21 @@ impl Adapter<'_> {
     }
 
     /// Every class instantiated below `c` passes `test` or has no instances
-    /// of its own, and there is at least one.
+    /// of its own, and at least one passes. Closures, records and JavaScript's
+    /// own objects have no class in the world's list, so nothing is proved
+    /// about `Object`, `Function` and `Record`.
     fn instances_all(&self, c: ClassId, test: impl Fn(ClassId) -> bool) -> bool {
+        let class = self.program.class(c);
+        if Some(class.library) == self.program.core
+            && matches!(
+                self.interner.resolve(class.name),
+                "Object" | "Function" | "Record"
+            )
+        {
+            return false;
+        }
         let subs = self.world.instantiated_subtypes(c);
-        !subs.is_empty()
+        subs.iter().any(|&k| test(k))
             && subs
                 .iter()
                 .all(|&k| test(k) || self.without_own_instances(k))

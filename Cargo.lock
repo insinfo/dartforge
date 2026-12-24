@@ -889,6 +889,7 @@ dependencies = [
  "dartforge-intern",
  "dartforge-types",
  "rustc-hash",
+ "serde_json",
 ]
 
 [[package]]

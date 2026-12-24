@@ -514,7 +514,7 @@ fn cohabitation(a: &dartforge_emit_js::Analysis<'_>, n: &mut Names) {
     }
     // Only the classes without subtypes: the names of a class are a subset of
     // those of each of its subtypes.
-    let h = dartforge_world::Hierarchy::new(p);
+    let h = dartforge_world::Hierarchy::new(p, i);
     let mut leaf = vec![true; classes];
     for c in 0..classes {
         for s in h.supertypes(ClassId(c as u32)) {

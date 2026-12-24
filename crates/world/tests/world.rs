@@ -1,9 +1,14 @@
 //! The closed world over a real program (`tests/programs/cases.dart`), with
 //! assertions by element name. Compiles against the SDK: `--ignored`.
 
-use dartforge_elements::model::{ClassId, Element, FunctionElementId, Program, VariableId};
+use dartforge_elements::model::{
+    ClassId, ClassKind, Element, FunctionElementId, Program, VariableId,
+};
 use dartforge_intern::Interner;
-use dartforge_world::{ClassLevel, Roots, World, WorldInput, check_consistency, compute};
+use dartforge_world::{
+    ClassLevel, Hierarchy, Roots, World, WorldInput, check_consistency, compute,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 struct Case<'a> {
@@ -367,4 +372,100 @@ fn always_null_parameters() {
     )
     .expect("compilation");
     assert!(r.is_empty(), "failures:\n{}", r.join("\n"));
+}
+
+/// `library|Class` → the supertypes the runtime's rules give it, in the same
+/// form. The DDC writes them into `dart_sdk.js` as
+/// `addRules(dart.typeUniverse, JSON.parse('{"core|int":{"core|num":[],…},…}'))`,
+/// without `Object` and without the class itself.
+fn runtime_rules(js: &str) -> BTreeMap<String, BTreeSet<String>> {
+    let mut rules = BTreeMap::new();
+    for part in js.split("addRules(dart.typeUniverse, JSON.parse('").skip(1) {
+        let mut text = String::new();
+        let mut chars = part.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\'' => break,
+                '\\' => text.extend(chars.next()),
+                c => text.push(c),
+            }
+        }
+        let parsed: serde_json::Value = serde_json::from_str(&text).expect("rules");
+        for (class, supertypes) in parsed.as_object().expect("an object of rules") {
+            // A string is a forwarding rule (`"int": "core|int"`), and a key
+            // without `|` binds a type parameter (`"List.E"`).
+            let Some(supertypes) = supertypes.as_object() else {
+                continue;
+            };
+            let names = supertypes.keys().filter(|k| k.contains('|')).cloned();
+            rules
+                .entry(class.clone())
+                .or_insert_with(BTreeSet::new)
+                .extend(names);
+        }
+    }
+    rules
+}
+
+/// The closed world's hierarchy against the runtime's, for every class of the
+/// SDK: a class in the wrong place makes every proof about "all the instances
+/// of this type" wrong (JS39).
+#[test]
+#[ignore = "compiles against the SDK; run with --ignored"]
+fn hierarchy_matches_the_runtime() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let file = root.join("tests/programs/sdk_libraries.dart");
+    let js = std::fs::read_to_string(root.join("../../runtime/ddc/dart_sdk.js")).expect("runtime");
+    let rules = runtime_rules(&js);
+    assert!(rules.len() > 1000, "only {} rules", rules.len());
+    let ((compared, wrong), _) =
+        dartforge_emit_js::compile_with(&file, None, None, &Default::default(), |a| {
+            let p = a.program;
+            let hierarchy = Hierarchy::new(p, a.interner);
+            let name = |c: ClassId| {
+                let class = p.class(c);
+                let library = p.library(class.library).uri.trim_start_matches("dart:");
+                format!("{library}|{}", a.interner.resolve(class.name))
+            };
+            let object = p.core.and_then(|core| {
+                let name = a.interner.lookup("Object")?;
+                match p.library(core).declared.get(&name)?.getter? {
+                    Element::Class(c) => Some(c),
+                    _ => None,
+                }
+            });
+            let object = object.expect("Object");
+            let mut wrong = Vec::new();
+            let mut compared = 0;
+            for i in 0..p.classes.len() {
+                let c = ClassId(i as u32);
+                let class = p.class(c);
+                if class.kind == ClassKind::ExtensionType {
+                    continue;
+                }
+                if !hierarchy.is_subtype(c, object) {
+                    wrong.push(format!("{} is not below Object", name(c)));
+                }
+                if !p.library(class.library).is_sdk {
+                    continue;
+                }
+                let ours: BTreeSet<String> = (hierarchy.supertypes(c).iter())
+                    .filter(|&&s| s != c && s != object)
+                    .map(|&s| name(s))
+                    .collect();
+                let none = BTreeSet::new();
+                let theirs = rules.get(&name(c));
+                compared += usize::from(theirs.is_some());
+                let theirs = theirs.unwrap_or(&none);
+                let less: Vec<_> = theirs.difference(&ours).collect();
+                let more: Vec<_> = ours.difference(theirs).collect();
+                if !less.is_empty() || !more.is_empty() {
+                    wrong.push(format!("{}: missing {less:?}, extra {more:?}", name(c)));
+                }
+            }
+            Ok((compared, wrong))
+        })
+        .expect("compilation");
+    eprintln!("{compared} classes compared");
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
 }
