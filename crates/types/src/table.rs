@@ -161,18 +161,17 @@ pub struct TypeTable {
     /// its errors, and not for `analyze` or the language server: where the
     /// analyzer and the CFE disagree, the verdict is the CFE's (a `void`
     /// scrutinee, a constant `a!`…), so that no program the official compilers
-    /// accept is refused.
+    /// accept is refused. It also types patterns with the full pattern flow
+    /// (`inference/patterns/matching.rs`): what a `case` that did not match says
+    /// of the scrutinee reaches the next cases (after `case null`, the value is
+    /// not null). `analyze` has that flow through
+    /// [`TypeTable::preserve_decoration`].
     pub for_compile: bool,
     /// The program is for the web, set by the JS compilers together with
     /// [`TypeTable::for_compile`]: where `dart2js` and the VM disagree, the
     /// verdict is `dart2js`'s. An integral constant is both an `int` and a
     /// `double` (`const double d = 1.0 as int`), and an enum's constructor can be
-    /// torn off. It also types patterns with the full pattern flow
-    /// (`inference/patterns/matching.rs`): what a `case` that did not match says
-    /// of the scrutinee reaches the next cases (after `case null`, the value is
-    /// not null). `analyze` has that flow through
-    /// [`TypeTable::preserve_decoration`]; the native back end still reads the
-    /// promotions of the simpler one.
+    /// torn off.
     pub web_target: bool,
     /// With [`TypeTable::for_compile`], the bounds written through an alias with
     /// arguments (`X extends Finv<Y>`), decorated with it: the default types of

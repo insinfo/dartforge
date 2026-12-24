@@ -69,11 +69,11 @@ pub(crate) struct Matching {
 }
 
 /// The pattern flow the analyzer and the CFE share applies to the analysis and
-/// to the JS compilers ([`crate::TypeTable::web_target`]): it changes the
-/// promoted type seen by every body with a `switch` or `if-case`, and the
-/// emitters consume the promotions (T6.7). The native one has not moved to it.
+/// to the compilers ([`crate::TypeTable::for_compile`]): it changes the promoted
+/// type seen by every body with a `switch` or `if-case`, and the emitters consume
+/// the promotions (T6.7).
 pub(crate) fn enabled(inf: &BodyInferrer<'_>) -> bool {
-    inf.table.preserve_decoration || inf.table.web_target
+    inf.table.preserve_decoration || inf.table.for_compile
 }
 
 fn language_patterns(inf: &BodyInferrer<'_>, cx: &Body) -> bool {
