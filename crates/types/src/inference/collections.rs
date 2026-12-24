@@ -1002,7 +1002,9 @@ fn visit(
             // value only runs with a key that is not null, which promotes it;
             // the path around the value does not exist when the key's type is
             // not nullable.
+            let split = cx.flow.split;
             let around = null_aware_key.then(|| {
+                cx.flow.split();
                 let mut around = cx.flow.clone();
                 if inf.is_non_nullable(tk) {
                     around = around.unreachable();
@@ -1018,6 +1020,7 @@ fn visit(
             if let Some(around) = around {
                 let after = cx.flow.clone();
                 cx.flow = inf.join(cx, &after, &around);
+                cx.flow.unsplit(split);
             }
             // `_verifyMapLiteralEntry` (`literal_element_verifier.dart:130-141`):
             // a `void` key ends the entry, without looking at the value.
@@ -1115,6 +1118,7 @@ fn visit(
             then,
             else_,
         } => {
+            let around = cx.flow.split();
             let before = cx.flow.clone();
             let (vf, ff) = match case_pattern {
                 Some(p) => {
@@ -1145,6 +1149,7 @@ fn visit(
             }
             let after_else = std::mem::replace(&mut cx.flow, before);
             cx.flow = inf.join(cx, &after_then, &after_else);
+            cx.flow.unsplit(around);
         }
         CollectionElement::For {
             init,
@@ -1186,6 +1191,7 @@ fn visit(
                 parts.push(super::statements::Part::Expr(*u2));
             }
             let (writes, captured) = super::statements::writes_in(inf, cx, &parts);
+            let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
             let before = cx.flow.clone();
             if let Some(c) = condition {
@@ -1203,6 +1209,7 @@ fn visit(
             } else {
                 before
             };
+            cx.flow.unsplit(around);
             if dead_at_start {
                 cx.dead_code = if condition.is_some() && updates.is_empty() {
                     Some(0)
@@ -1225,6 +1232,7 @@ fn visit(
             // into `forEach_end`, joined with that of the end of the body.
             let (writes, captured) =
                 super::statements::writes_in(inf, cx, &[super::statements::Part::Element(body)]);
+            let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
             let before = cx.flow.clone();
             if let Some(x) = write {
@@ -1234,6 +1242,7 @@ fn visit(
             let after = std::mem::replace(&mut cx.flow, before);
             let before = cx.flow.clone();
             cx.flow = inf.join(cx, &after, &before);
+            cx.flow.unsplit(around);
             cx.pop_scope();
         }
     }

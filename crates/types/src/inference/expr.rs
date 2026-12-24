@@ -165,10 +165,16 @@ fn record_implicit_call(
 /// first `?.`) with having gone through the chain.
 fn close_chain(inf: &mut BodyInferrer<'_>, cx: &mut Body, mark: usize) {
     if cx.chains.len() > mark {
-        let before = cx.chains[mark].clone();
+        // Each `?.` splits, and the first is the one whose paths are joined.
+        let around = cx.chains[mark].split;
+        let first = cx.chains.get(mark + 1).map_or(cx.flow.split, |f| f.split);
+        let mut before = cx.chains[mark].clone();
+        before.unsplit(first);
         cx.chains.truncate(mark);
-        let after = cx.flow.clone();
+        let mut after = cx.flow.clone();
+        after.unsplit(first);
         cx.flow = inf.join(cx, &before, &after);
+        cx.flow.unsplit(around);
     }
 }
 
@@ -2516,6 +2522,7 @@ pub(crate) fn infer_at(
             else_,
         } => {
             let (then, else_) = (*then, *else_);
+            let around = cx.flow.split();
             let (vf, ff) = checked_condition(inf, cx, *condition);
             let before = cx.flow.clone();
             cx.flow = vf;
@@ -2528,6 +2535,7 @@ pub(crate) fn infer_at(
             });
             let after2 = std::mem::replace(&mut cx.flow, before);
             cx.flow = inf.join(cx, &after1, &after2);
+            cx.flow.unsplit(around);
             upper_bound_in_context(inf, cx, t1, t2, ctx)
         }
         ExprKind::Is { value, ty, negated } => {
@@ -2674,7 +2682,11 @@ pub(crate) fn infer_at(
             // and the sections become unreachable (the first is the dead node).
             // `nullAwareAccess_end`: the join with the path that skips the
             // sections, which knows nothing of what they promote or assign.
-            let skipped = null_aware.then(|| cx.flow.clone());
+            let around = cx.flow.split;
+            let skipped = null_aware.then(|| {
+                cx.flow.split();
+                cx.flow.clone()
+            });
             if let Some(s) = &skipped
                 && matches!(inf.table.get(r), Type::Never)
             {
@@ -2714,6 +2726,7 @@ pub(crate) fn infer_at(
             if let Some(s) = skipped {
                 let after = cx.flow.clone();
                 cx.flow = inf.join(cx, &s, &after);
+                cx.flow.unsplit(around);
             }
             cx.cascade_bases.pop();
             cx.cascade_targets.pop();
@@ -3436,6 +3449,7 @@ pub(crate) fn the_receiver(
         // Promotes the receiver inside the chain; `close_chain` undoes it at
         // the end.
         cx.chains.push(cx.flow.clone());
+        cx.flow.split();
         if let Some(id) = promotion_target(inf, cx, r) {
             let mut f = std::mem::replace(&mut cx.flow, Flow::reachable());
             mark_non_null(inf, cx, &mut f, id);
@@ -5141,6 +5155,7 @@ fn binary(
             // Branch where `e1` is not null: `e1` promotes to non-null; in the
             // other nothing is promoted. The join of both applies afterwards, so
             // `y ?? (throw 0)` leaves `y` promoted.
+            let around = cx.flow.split();
             let mut before = cx.flow.clone();
             if let Some(id) = promotion_target(inf, cx, left) {
                 mark_non_null(inf, cx, &mut before, id);
@@ -5148,6 +5163,7 @@ fn binary(
             let t2 = infer_without_implicit_call(inf, cx, right, j);
             let after = cx.flow.clone();
             cx.flow = inf.join(cx, &before, &after);
+            cx.flow.unsplit(around);
             let nn = inf.non_null(t1);
             upper_bound_in_context(inf, cx, nn, t2, ctx)
         }
@@ -6325,6 +6341,7 @@ fn assignment(
                 // The right side only runs if the target is null: what it promotes or
                 // assigns does not hold afterwards (`origin ??= element!.library;`
                 // does not promote `element`).
+                let around = cx.flow.split();
                 let before = cx.flow.clone();
                 // An index without a resolved `[]` (`Never` receiver) has an invalid
                 // `readType` (3.6.2 `resolver.dart:1665-1672`): `isStrictlyNonNullable`
@@ -6413,6 +6430,7 @@ fn assignment(
                     mark_non_null(inf, cx, &mut before, id);
                 }
                 cx.flow = inf.join(cx, &before, &after);
+                cx.flow.unsplit(around);
                 return t;
             }
             let sym = operator_symbol(inf, bop);
@@ -7008,6 +7026,7 @@ pub(crate) fn the_condition(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId
             else_,
         } if is_condition_form(inf, cx, e) => {
             let (condition, then, else_) = (*condition, *then, *else_);
+            let around = cx.flow.split();
             let (vf, ff) = checked_condition(inf, cx, condition);
             let before = cx.flow.clone();
             cx.flow = vf;
@@ -7019,13 +7038,18 @@ pub(crate) fn the_condition(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId
             });
             let after2 = std::mem::replace(&mut cx.flow, before);
             cx.flow = inf.join(cx, &after1, &after2);
+            cx.flow.unsplit(around);
             let bool_ = inf.core.bool_;
             let types = &inf.body_types.units[cx.unit.0 as usize];
             let t1 = types.get_type(then).unwrap_or(bool_);
             let t2 = types.get_type(else_).unwrap_or(bool_);
             let t = upper_bound_in_context(inf, cx, t1, t2, bool_);
             record_type(inf, cx, e, t);
-            (inf.join(cx, &yes1, &yes2), inf.join(cx, &not1, &not2))
+            let mut yes = inf.join(cx, &yes1, &yes2);
+            let mut not_ = inf.join(cx, &not1, &not2);
+            yes.unsplit(around);
+            not_.unsplit(around);
+            (yes, not_)
         }
         ExprKind::Parenthesized(i) => {
             let i = *i;
@@ -7543,6 +7567,7 @@ fn binary_condition(
     match op {
         BinaryOp::And | BinaryOp::Or => {
             let before = cx.flow.clone();
+            cx.flow.split();
             let symbol = if op == BinaryOp::And { "&&" } else { "||" };
             let (lv, lf) = the_condition(inf, cx, left);
             verify_bool(inf, cx, left, BoolUse::Operand(symbol));
@@ -7568,13 +7593,16 @@ fn binary_condition(
             });
             verify_bool(inf, cx, right, BoolUse::Operand(symbol));
             cx.flow = before;
-            if op == BinaryOp::And {
+            let (mut true_, mut false_) = if op == BinaryOp::And {
                 let false_ = inf.join(cx, &lf, &rf);
                 (rv, false_)
             } else {
                 let true_ = inf.join(cx, &lv, &rv);
                 (true_, rf)
-            }
+            };
+            true_.unsplit(cx.flow.split);
+            false_.unsplit(cx.flow.split);
+            (true_, false_)
         }
         _ => {
             // `==` / `!=`

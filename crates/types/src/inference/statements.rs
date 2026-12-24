@@ -70,6 +70,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             then,
             else_,
         } => {
+            let around = cx.flow.split();
             let before = cx.flow.clone();
             let (vf, ff) = match case_pattern {
                 Some(p) => {
@@ -94,17 +95,20 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             }
             let after_else = std::mem::replace(&mut cx.flow, before);
             cx.flow = inf.join(cx, &after_then, &after_else);
+            cx.flow.unsplit(around);
         }
         StmtKind::While { condition, body } => {
             let the_labels = pending_labels(cx);
             let (writes, captured) =
                 writes_in(inf, cx, &[Part::Expr(*condition), Part::Stmt(*body)]);
+            let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
             let (vf, ff) = expr::checked_condition(inf, cx, *condition);
             cx.jumps.push(JumpTarget {
                 labels: the_labels,
                 the_loop: true,
                 is_switch: false,
+                split: cx.flow.split,
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
@@ -115,16 +119,19 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             exits.extend(tgt.breaks);
             let base = cx.flow.clone();
             cx.flow = inf.join_all(cx, &base, &exits);
+            cx.flow.unsplit(around);
         }
         StmtKind::DoWhile { body, condition } => {
             let the_labels = pending_labels(cx);
             let (writes, captured) =
                 writes_in(inf, cx, &[Part::Expr(*condition), Part::Stmt(*body)]);
+            let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
             cx.jumps.push(JumpTarget {
                 labels: the_labels,
                 the_loop: true,
                 is_switch: false,
+                split: cx.flow.split,
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
@@ -188,6 +195,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             let mut exits = vec![ff];
             exits.extend(tgt.breaks);
             cx.flow = inf.join_all(cx, &base, &exits);
+            cx.flow.unsplit(around);
         }
         StmtKind::For {
             init,
@@ -227,6 +235,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 parts.push(Part::Expr(*u));
             }
             let (writes, captured) = writes_in(inf, cx, &parts);
+            let around = cx.flow.split();
             cx.flow.conservative_join(&writes, &captured);
             let (vf, ff) = match condition {
                 Some(c) => expr::checked_condition(inf, cx, *c),
@@ -240,6 +249,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 labels: the_labels,
                 the_loop: true,
                 is_switch: false,
+                split: cx.flow.split,
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
@@ -284,6 +294,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             let mut exits = vec![ff];
             exits.extend(tgt.breaks);
             cx.flow = inf.join_all(cx, &base, &exits);
+            cx.flow.unsplit(around);
             // Without updates, the analyzer's `updaters.last` throws and the dead code
             // verifier does not go on into the body: the fragment stays open to its
             // end.
@@ -305,7 +316,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
         } => {
             let the_labels = pending_labels(cx);
             cx.push_scope();
-            let before_body = {
+            let (around, before_body) = {
                 let reachable_before = cx.flow.reachable;
                 let write = for_in_header(inf, cx, target, *iterable, *await_);
                 // An iterable that does not complete (`Never`): the first dead node is
@@ -333,17 +344,19 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                     cx.dead_code = Some(cx.flow_ends.len());
                 }
                 let (writes, captured) = writes_in(inf, cx, &[Part::Stmt(*body)]);
+                let around = cx.flow.split();
                 cx.flow.conservative_join(&writes, &captured);
                 let before = cx.flow.clone();
                 if let Some(x) = write {
                     x.apply(inf, cx);
                 }
-                before
+                (around, before)
             };
             cx.jumps.push(JumpTarget {
                 labels: the_labels,
                 the_loop: true,
                 is_switch: false,
+                split: cx.flow.split,
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
@@ -354,6 +367,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             exits.extend(tgt.breaks);
             let base = cx.flow.clone();
             cx.flow = inf.join_all(cx, &base, &exits);
+            cx.flow.unsplit(around);
             cx.pop_scope();
         }
         StmtKind::Switch { value, cases } => {
@@ -363,6 +377,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             if !inf.table.for_compile {
                 expr::void_use(inf, cx, *value, t);
             }
+            let around = cx.flow.split();
             let after_value = cx.flow.clone();
             let mut not_matched = after_value.clone();
             // All cases match the same reference to the value (T6).
@@ -371,6 +386,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 labels: the_labels,
                 the_loop: false,
                 is_switch: true,
+                split: cx.flow.split,
                 breaks: Vec::new(),
                 continues: Vec::new(),
             });
@@ -500,6 +516,8 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                     members.push(Vec::new());
                 }
                 group_joins(inf, cx, &members, with_label || with_default);
+                // Whether the end of the body is reachable from its start.
+                let around_body = cx.flow.split();
                 let the_body: Vec<StmtId> = cases[j].body.to_vec();
                 // The group's body is a basic block (`resolver.dart:1126`): the dead
                 // fragment goes from the first unreachable statement to the end of the
@@ -539,14 +557,16 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 // `shared_type_analyzer.dart:232-239`): with cases sharing the body
                 // earlier, the report lands on an earlier member.
                 let version = inf.program.library(cx.lib).features.version();
-                if cx.flow.reachable
+                let completes = cx.flow.locally_reachable();
+                cx.flow.unsplit(around_body);
+                if completes
                     && j + 1 < n
                     && version < dartforge_frontend::features::LanguageVersion::new(3, 0)
                 {
                     let keyword = case_keyword(inf, cx, &cases[group]);
                     inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::SWITCH_CASE_COMPLETES_NORMALLY, keyword, &[]);
                 }
-                if cx.flow.reachable {
+                if completes {
                     exits.push(cx.flow.clone());
                 }
                 cx.pop_scope();
@@ -560,17 +580,20 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 exits.push(not_matched);
             }
             cx.flow = inf.join_all(cx, &after_value, &exits);
+            cx.flow.unsplit(around);
         }
         StmtKind::Break(label) => {
-            let f = cx.flow.clone();
+            let mut f = cx.flow.clone();
             if let Some(tgt) = jump_target(cx, label.map(|n| n.sym), false) {
+                f.unsplit(tgt.split);
                 tgt.breaks.push(f);
             }
             cx.flow.set_unreachable();
         }
         StmtKind::Continue(label) => {
-            let f = cx.flow.clone();
+            let mut f = cx.flow.clone();
             if let Some(tgt) = jump_target(cx, label.map(|n| n.sym), true) {
+                f.unsplit(tgt.split);
                 tgt.continues.push(f);
             }
             cx.flow.set_unreachable();
@@ -632,7 +655,12 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             catches,
             finally_,
         } => {
-            let before = cx.flow.clone();
+            // `tryCatchStatement_bodyBegin`; a `finally` alone does not split.
+            let around = match catches.is_empty() {
+                true => cx.flow.split,
+                false => cx.flow.split(),
+            };
+            let mut before = cx.flow.clone();
             let (writes, captured) = writes_in(inf, cx, &[Part::Stmt(*body)]);
             flow_branch(inf, cx, *body);
             let after_try = cx.flow.clone();
@@ -738,7 +766,9 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 cx.pop_scope();
                 exits.push(cx.flow.clone());
             }
-            let after_catches = inf.join_all(cx, &before, &exits);
+            let mut after_catches = inf.join_all(cx, &before, &exits);
+            after_catches.unsplit(around);
+            before.unsplit(around);
             if let Some(fin) = finally_ {
                 let mut f = inf.join(cx, &after_catches, &before);
                 f.conservative_join(&writes, &captured);
@@ -768,10 +798,12 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 cx.pending_labels.extend(ls);
                 infer_statement(inf, cx, *body);
             } else {
+                let around = cx.flow.split();
                 cx.jumps.push(JumpTarget {
                     labels: ls,
                     the_loop: false,
                     is_switch: false,
+                    split: cx.flow.split,
                     breaks: Vec::new(),
                     continues: Vec::new(),
                 });
@@ -781,16 +813,18 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
                 exits.extend(tgt.breaks);
                 let base = cx.flow.clone();
                 cx.flow = inf.join_all(cx, &base, &exits);
+                cx.flow.unsplit(around);
             }
         }
         StmtKind::Assert { condition, message } => {
+            let around = cx.flow.split();
             let before = cx.flow.clone();
             // `assert_afterCondition`: the message runs where the condition is
             // false (`assert(x == null || …, '$x.y')` sees `x` non-null). The
             // analyzer does not report dead code there (`assert(true, 'm')`).
             let (if_true, if_false) = expr::assert_condition(inf, cx, *condition);
             if let Some(m) = message {
-                if if_false.reachable {
+                if if_false.locally_reachable() {
                     cx.flow = if_false;
                 }
                 infer_free(inf, cx, *m);
@@ -801,6 +835,7 @@ pub(crate) fn infer_statement(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
             // of the variable (`bool enabled = false; …; if (!enabled) return;`
             // is not dead code after it).
             cx.flow = inf.join(cx, &before, &if_true);
+            cx.flow.unsplit(around);
         }
         StmtKind::Empty => {}
     }

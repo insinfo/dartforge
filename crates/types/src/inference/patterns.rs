@@ -1074,6 +1074,7 @@ pub(crate) fn switch_expression(
     if !inf.table.for_compile {
         expr::void_use(inf, cx, the_value, t);
     }
+    let around = cx.flow.split();
     let before = cx.flow.clone();
     let mut not_matched = before.clone();
     let mut types: Vec<TypeId> = Vec::new();
@@ -1117,6 +1118,7 @@ pub(crate) fn switch_expression(
     }
     cx.switch_scrutinee = outer_scrutinee;
     cx.flow = inf.join_all(cx, &before, &exits);
+    cx.flow.unsplit(around);
     if types.is_empty() {
         return inf.core.never;
     }

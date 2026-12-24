@@ -75,21 +75,14 @@ pub(crate) struct VarModel {
 /// unreachable.
 static NEXT_TICK: AtomicU64 = AtomicU64::new(1);
 
-/// A split point (`FlowModel.split`): the tick that the deaths after it exceed.
-pub(crate) fn split_tick() -> u64 {
-    NEXT_TICK.fetch_add(1, Ordering::Relaxed)
-}
-
 /// Flow state at a point (`FlowModel`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Flow {
     pub reachable: bool,
     /// When the flow became unreachable (0 while it is reachable).
     pub dead_at: u64,
-    /// The innermost split point that is tracked (0: none), for the
-    /// `Reachability` relative to it (`locallyReachable`): a flow that was
-    /// already unreachable there is still locally reachable. Only the top-level
-    /// pattern of a `case` sets one (the split point of a pattern's joins).
+    /// The innermost split point where the flow was already unreachable (0:
+    /// none), which the deaths after it exceed ([`Flow::split`]).
     pub split: u64,
     pub vars: Vec<Option<VarModel>>,
 }
@@ -102,6 +95,24 @@ impl Flow {
             split: 0,
             vars: Vec::new(),
         }
+    }
+
+    /// `FlowModel.split`: the paths from here on are compared with this point,
+    /// where dead code is still locally reachable. Gives the split around, for
+    /// [`Flow::unsplit`]. A flow that is reachable here only dies after it, and
+    /// so after the split around: it needs no mark.
+    pub fn split(&mut self) -> u64 {
+        let around = self.split;
+        if !self.reachable {
+            self.split = NEXT_TICK.fetch_add(1, Ordering::Relaxed);
+        }
+        around
+    }
+
+    /// `FlowModel.unsplit`, or `unsplitTo` for a jump: `around` is what
+    /// [`Flow::split`] gave. A death since then is one of the split around too.
+    pub fn unsplit(&mut self, around: u64) {
+        self.split = around;
     }
 
     /// `locallyReachable`: reachable, or unreachable since before the split.
@@ -224,6 +235,7 @@ impl<'a> BodyInferrer<'a> {
     /// ones, and the result is unreachable (`FlowModel.join`: neither is
     /// favored).
     pub(crate) fn join(&mut self, cx: &mut Body, a: &Flow, b: &Flow) -> Flow {
+        debug_assert_eq!(a.split, b.split, "paths of different splits");
         match (a.locally_reachable(), b.locally_reachable()) {
             (false, true) => return b.clone(),
             (true, false) => return a.clone(),
@@ -304,7 +316,7 @@ impl<'a> BodyInferrer<'a> {
             return after_finally.clone();
         }
         let mut result = after_try.clone();
-        if result.reachable && !after_finally.reachable {
+        if result.locally_reachable() && !after_finally.locally_reachable() {
             result.reachable = false;
             result.dead_at = after_finally.dead_at;
         }
@@ -614,7 +626,8 @@ impl<'a> BodyInferrer<'a> {
     /// apply again over the current state, for the variables that were not
     /// written since then (same version).
     pub(crate) fn reapply(&mut self, current: &Flow, stored: &Flow) -> Flow {
-        if !stored.reachable {
+        // Of two paths of the same dead code, the stored one is not an exit.
+        if !stored.reachable && (current.reachable || stored.dead_at != current.dead_at) {
             return current.unreachable();
         }
         let mut r = current.clone();

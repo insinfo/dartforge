@@ -532,18 +532,20 @@ fn initializer(
         ast::Initializer::Assert {
             condition, message, ..
         } => {
+            let around = cx.flow.split();
             let before = cx.flow.clone();
             let (if_true, if_false) = expr::assert_condition(inf, cx, *condition);
             if let Some(m) = message {
                 // The message runs where the condition is false (without
                 // dead code when it cannot be).
-                if if_false.reachable {
+                if if_false.locally_reachable() {
                     cx.flow = if_false;
                 }
                 infer_free(inf, cx, *m);
             }
             // `assert_end`: the state before joined with the true branch.
             cx.flow = inf.join(cx, &before, &if_true);
+            cx.flow.unsplit(around);
         }
     }
 }

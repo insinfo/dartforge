@@ -277,6 +277,8 @@ pub(crate) struct JumpTarget {
     /// It is a loop or a `switch` (target of an unlabeled `break`/`continue`).
     pub the_loop: bool,
     pub is_switch: bool,
+    /// The split that the states of the jumps are joined in (`_checkpoint`).
+    pub split: u64,
     pub breaks: Vec<Flow>,
     pub continues: Vec<Flow>,
 }

@@ -1374,8 +1374,7 @@ pub(crate) fn the_case(
     // pattern: a path already unreachable there is still locally reachable
     // (`if (f(throw '') case int() when i == null)` keeps the guard's
     // promotion in the `else`).
-    let outer_split = cx.flow.split;
-    cx.flow.split = super::super::flow::split_tick();
+    let around = cx.flow.split();
     let mut not_ = match_(inf, cx, r, |inf, cx| {
         type_check(inf, cx, p, false, false, false)
     });
@@ -1393,8 +1392,8 @@ pub(crate) fn the_case(
         cx.flow = gv;
         not_ = inf.join(cx, &not_, &gf);
     }
-    cx.flow.split = outer_split;
-    not_.split = outer_split;
+    cx.flow.unsplit(around);
+    not_.unsplit(around);
     (cx.flow.clone(), not_)
 }
 
