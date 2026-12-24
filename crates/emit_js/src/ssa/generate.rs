@@ -1223,16 +1223,20 @@ impl Generator<'_, '_, '_> {
             let lt = ty(self, 0);
             if element.kind != FunctionKind::Function {
                 if !lt.is_nullable() && ctx.is_num_like(&lt) {
-                    let x = texts[0].at(P_UNARY);
-                    // `- -x`: a sign next to another is a decrement.
-                    let x = if x.starts_with('-') {
-                        format!("({x})").into()
-                    } else {
-                        x
-                    };
                     match name {
-                        "unary-" => return Ok(Js::new(format!("-{x}"), P_UNARY)),
-                        "~" => return Ok(Js::new(format!("~{x} >>> 0"), P_SHIFT)),
+                        "unary-" => {
+                            return Ok(Js::new(crate::expr::negation(&texts[0]), P_UNARY));
+                        }
+                        "~" => {
+                            // `~(-x)`, as it was always written.
+                            let x = texts[0].at(P_UNARY);
+                            let x = if x.starts_with('-') {
+                                format!("({x})").into()
+                            } else {
+                                x
+                            };
+                            return Ok(Js::new(format!("~{x} >>> 0"), P_SHIFT));
+                        }
                         _ => {}
                     }
                 }

@@ -1560,6 +1560,54 @@ mod tests {
         assert_eq!(compact("a / /re/.source.length"), "a/ /re/.source.length");
     }
 
+    /// The negations and the decrements of `js`, as the parser reads them.
+    fn signs(js: &str) -> (usize, usize) {
+        use oxc_ast_visit::Visit;
+        #[derive(Default)]
+        struct Count(usize, usize);
+        impl<'a> Visit<'a> for Count {
+            fn visit_unary_expression(&mut self, it: &oxc_ast::ast::UnaryExpression<'a>) {
+                if it.operator == oxc_syntax::operator::UnaryOperator::UnaryNegation {
+                    self.0 += 1;
+                }
+                oxc_ast_visit::walk::walk_unary_expression(self, it);
+            }
+            fn visit_update_expression(&mut self, it: &oxc_ast::ast::UpdateExpression<'a>) {
+                self.1 += 1;
+                oxc_ast_visit::walk::walk_update_expression(self, it);
+            }
+        }
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, js, oxc_span::SourceType::cjs()).parse();
+        assert!(parsed.diagnostics.is_empty(), "{js}");
+        let mut count = Count::default();
+        count.visit_program(&parsed.program);
+        (count.0, count.1)
+    }
+
+    #[test]
+    fn signs_next_to_signs_stay_apart() {
+        // `-` next to `-` or to `--`: written together, a negation becomes a
+        // decrement (`- -a` is not `--a`) or does not parse (`---a`). The
+        // compaction and the renaming of the names keep them apart.
+        for (js, compacted) in [
+            ("x = a - -b;", "x=a- -b;"),
+            ("x = a - --b;", "x=a- --b;"),
+            ("x = a-- - b;", "x=a-- -b;"),
+            ("x = - -a;", "x=- -a;"),
+            ("x = - --a;", "x=- --a;"),
+            ("x = -(-a);", "x=-(-a);"),
+            ("x = -(--a);", "x=-(--a);"),
+            ("x = a - -1;", "x=a- -1;"),
+        ] {
+            assert_eq!(compact(js), compacted);
+            assert_eq!(signs(&compact(js)), signs(js), "{js}");
+            let program = format!("var a = 1, b = 2, x; {js} f(x, a, b);");
+            let renamed = minify_names(&program).unwrap();
+            assert_eq!(signs(&renamed), signs(&program), "{js}: {renamed}");
+        }
+    }
+
     #[test]
     fn literals_are_copied_as_they_are() {
         assert_eq!(compact("s = 'a  // b'  ;"), "s='a  // b';");

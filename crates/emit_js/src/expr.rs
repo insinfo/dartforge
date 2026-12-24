@@ -5408,10 +5408,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.forced_ext = self.operator_extension(e);
                 if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
-                    return (
-                        Js::new(format!("-{}", v.at(P_UNARY)), P_UNARY),
-                        vty.non_null(),
-                    );
+                    return (Js::new(negation(&v), P_UNARY), vty.non_null());
                 }
                 if vty.is_dynamic() {
                     return (
@@ -8728,4 +8725,15 @@ pub(crate) fn literal_shift(code: &str) -> Option<u32> {
         return None;
     }
     code.parse::<u32>().ok().filter(|k| *k <= 0x7fff_ffff)
+}
+
+/// `-v`, with parentheses when the text of `v` starts with a minus: `- -x`
+/// written `--x` is a decrement, and `--1` does not parse.
+pub(crate) fn negation(v: &Js) -> String {
+    let x = v.at(P_UNARY);
+    if x.starts_with('-') {
+        format!("-({x})")
+    } else {
+        format!("-{x}")
+    }
 }
