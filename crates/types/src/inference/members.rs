@@ -1324,7 +1324,12 @@ impl<'a> BodyInferrer<'a> {
         if let Some(c) = cls {
             let ce = self.program.class(c);
             for key in [Some(name), the_setter_key].into_iter().flatten() {
-                if let Some(&f) = ce.instance_members.get(&key) {
+                // The `index` and `name` of an enum come from `Enum` and `dart:core`'s
+                // extension, not from the body: an outer declaration hides them.
+                if let Some(&f) = ce.instance_members.get(&key).filter(|&&f| {
+                    let f = self.program.function(f);
+                    f.node != dartforge_elements::model::FunctionRef::None || f.variable.is_some()
+                }) {
                     return Some((f, false));
                 }
                 if let Some(&f) = ce.static_members.get(&key) {
