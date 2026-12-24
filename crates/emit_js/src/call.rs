@@ -2255,7 +2255,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         for p in params {
             let Some(n) = p.name else { continue };
             let t = self
-                .lookup_local(n.sym)
+                .param_local(n)
                 .map(|l| l.ty.clone())
                 .unwrap_or(Ty::Dynamic);
             match p.kind {

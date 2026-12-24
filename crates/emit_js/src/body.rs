@@ -165,10 +165,11 @@ pub struct FnEmitter<'m, 'a> {
     /// The `_` symbol when the library has wildcards (Dart 3.7): a local,
     /// parameter or type parameter with that name does not bind a name.
     pub wildcard: Option<SymbolId>,
-    /// JS name of the wildcard `this._`/`super._` parameters, keyed by the start
-    /// of the name in the source: the constructor still uses them to initialize
-    /// the field and to forward to the super constructor.
-    pub wildcard_params: HashMap<usize, String>,
+    /// The parameters named with a wildcard, keyed by the start of the name in
+    /// the source: no scope has them, but the type of the function, the check
+    /// of a covariant parameter and the constructor (`this._`, `super._`)
+    /// still need them. Read through [`FnEmitter::param_local`].
+    pub wildcard_params: HashMap<usize, Local>,
     /// The library has dot shorthands (Dart 3.10).
     pub shorthands: bool,
     /// Context (*shorthand context*) of each dot shorthand at the root of a
@@ -418,12 +419,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// JS name of the already declared parameter `n` (`this.x`, `super.x`): the
     /// one in scope, or the one kept for a wildcard.
     pub fn param_js_name(&self, n: ast::Name) -> String {
-        if let Some(j) = self.wildcard_params.get(&n.span.start) {
-            return j.clone();
-        }
-        self.lookup_local(n.sym)
+        self.param_local(n)
             .map(|l| l.js.clone())
             .unwrap_or_else(|| js::ident(self.name(n.sym)))
+    }
+
+    /// The already declared parameter `n`. A wildcard is found by its position:
+    /// its name is not in scope, and looking it up would find nothing or
+    /// whatever `_` is outside the function.
+    pub fn param_local(&self, n: ast::Name) -> Option<&Local> {
+        if self.wildcard == Some(n.sym) {
+            return self.wildcard_params.get(&n.span.start);
+        }
+        self.lookup_local(n.sym)
     }
 
     pub fn declare_js(&mut self, sym: SymbolId, js: String, ty: Ty) {
@@ -1506,10 +1514,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // where the Dart name is out of scope (the body of a constructor
             // with `this.y`): a local `y` there gets another JS name.
             self.param_names.push(jsn.clone());
-            if self.wildcard == Some(name.sym) && (p.this_ || p.super_) {
-                // Wildcard `this._`/`super._`: binds no name, but the constructor
-                // still initializes the field/forwards with the value.
-                self.wildcard_params.insert(name.span.start, jsn.clone());
+            if self.wildcard == Some(name.sym) {
+                self.wildcard_params.insert(
+                    name.span.start,
+                    Local {
+                        js: jsn.clone(),
+                        ty: ty.clone(),
+                        lazy_init: None,
+                        late_check: false,
+                        late_final: false,
+                        array: false,
+                        exact: false,
+                    },
+                );
             }
             match p.kind {
                 ast::ParameterKind::Required => {

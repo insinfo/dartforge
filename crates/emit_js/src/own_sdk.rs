@@ -788,7 +788,7 @@ pub fn null_checks(e: &FnEmitter, params: &[ast::Parameter]) -> String {
         {
             continue;
         }
-        if let Some(l) = e.lookup_local(n.sym) {
+        if let Some(l) = e.param_local(n) {
             out.push_str(&format!(
                 "if ({0} == null) dart.argumentError({0});\n",
                 l.js
@@ -1074,7 +1074,7 @@ pub fn covariance_checks(
     let mut out = String::new();
     for (i, p) in params.iter().enumerate() {
         let Some(n) = p.name else { continue };
-        let Some(l) = e.lookup_local(n.sym) else {
+        let Some(l) = e.param_local(n) else {
             continue;
         };
         if is_top(e.ctx, &l.ty) {
@@ -1152,7 +1152,7 @@ pub fn user_covariance_checks(
     }
     for (i, p) in params.iter().enumerate() {
         let Some(n) = p.name else { continue };
-        let Some(l) = e.lookup_local(n.sym) else {
+        let Some(l) = e.param_local(n) else {
             continue;
         };
         if is_top(ctx, &l.ty) {
@@ -1852,7 +1852,7 @@ pub fn with_rest(e: &FnEmitter, params: &[ast::Parameter], js: String) -> String
         return js;
     }
     let Some(n) = last.name else { return js };
-    let Some(l) = e.lookup_local(n.sym) else {
+    let Some(l) = e.param_local(n) else {
         return js;
     };
     let name = l.js.clone();
@@ -2943,7 +2943,7 @@ pub(crate) fn modulo_number_comparison(
     };
     let other = param.name?;
     if param.kind != ast::ParameterKind::Required
-        || !e.ctx.is_num_like(&e.lookup_local(other.sym)?.ty)
+        || !e.ctx.is_num_like(&e.param_local(other)?.ty)
         || !sdk
             .null_checked_params
             .contains(&(unit.0, other.span.start as u32))

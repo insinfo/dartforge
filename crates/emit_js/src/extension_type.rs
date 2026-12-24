@@ -1279,7 +1279,7 @@ pub(crate) fn constructor_text(
         .map(|v| ctx.program.variable(v).name);
     for p in ctor.parameters.iter() {
         if p.this_ && p.name.map(|n| n.sym) == rep_name {
-            if let Some(l) = p.name.and_then(|n| e.lookup_local(n.sym)) {
+            if let Some(l) = p.name.and_then(|n| e.param_local(n)) {
                 crate::emit_line!(body, "$this = {};", l.js);
             }
         }
