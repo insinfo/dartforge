@@ -630,7 +630,7 @@ void main() {
 
 - **Expected:** Prints `NoSuchMethodError`, as the VM, dartdevc and dart2js -O0 3.6.2 and 3.14.5 do.
 - **Actual:** dart2js 3.6.2 and 3.14.5, from -O1 to -O4, print `1`.
-- **Notes:** The same happens to closures, to generic functions with too many type arguments, to methods and to `list.add<int>(1)`. We did not find the cause. We do not know whether it is an intended trade, but the help of `dart compile js` says that the optimizations of -O2 "respect the language semantics and are safe for all programs".
+- **Notes:** The same happens to closures, to generic functions with too many type arguments, to methods and to `list.add<int>(1)`. With 3.14.5, `-O1 --disable-rti-optimization` checks again, so the cause is in the optimizations of run-time types. We do not know whether it is an intended trade, but the help of `dart compile js` says that the optimizations of -O2 "respect the language semantics and are safe for all programs".
 - *Origem:* suíte oficial de linguagem (`vm/regress_39283_test`), 24/12/2026.
 
 ## Como repetir
