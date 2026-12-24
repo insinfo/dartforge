@@ -13,10 +13,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `f(args)`, `a.m(args)`, `C.named(args)`, `p.f(args)`…
     pub fn emit_call(
         &mut self,
+        node: ExprId,
         target: ExprId,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> (Js, Ty, Vec<Guard>) {
+        if let Some(extension) = self.implicit_call_extension(node, target) {
+            let (value, ty, guards) = self.emit_target(target);
+            self.forced_ext = Some(extension);
+            let (js, ty) =
+                self.emit_method_call(&value, &ty, "call", arguments, expected, false, None);
+            return (js, ty, guards);
+        }
         if let Some((owner, member)) = self.ext_type_implicit_call(target) {
             let (value, _, guards) = self.emit_target(target);
             let (js, ty) =
@@ -900,6 +908,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             _ => {}
         }
+        if !is_super {
+            self.choose_extension(node, recv_ty, name);
+        }
         if self.forced_ext.is_some() {
             if let Some(r) = self.try_extension_call(recv, &recv_nn, name, arguments, expected) {
                 return r;
@@ -1370,6 +1381,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ))
             }
             FunctionKind::Getter => {
+                // The getter of the same extension, which may be a written one.
+                self.forced_ext = Some(ext);
                 let (g, gty) = self.try_extension_get(recv, recv_ty, name)?;
                 Some(self.emit_fn_value_call(&g, &gty, arguments, expected))
             }

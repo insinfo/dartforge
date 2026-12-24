@@ -204,6 +204,60 @@ impl Ty {
         }
     }
 
+    /// The type with `top` in place of each `dynamic` and `void`. The emitter's
+    /// subtyping accepts a `dynamic` as any type; with `Object?` as `top` the
+    /// answer is that of the language.
+    pub fn with_tops(&self, top: &Ty) -> Ty {
+        let all = |ts: &[Ty]| ts.iter().map(|t| t.with_tops(top)).collect::<Vec<_>>();
+        match self {
+            Ty::Dynamic | Ty::Void => top.clone(),
+            Ty::Never | Ty::Null | Ty::Param { .. } => self.clone(),
+            Ty::Iface {
+                class,
+                args,
+                nullable,
+            } => Ty::Iface {
+                class: *class,
+                args: all(args),
+                nullable: *nullable,
+            },
+            Ty::Fn {
+                type_params,
+                ret,
+                pos,
+                opt,
+                named,
+                nullable,
+            } => Ty::Fn {
+                type_params: type_params.clone(),
+                ret: Box::new(ret.with_tops(top)),
+                pos: all(pos),
+                opt: all(opt),
+                named: named
+                    .iter()
+                    .map(|(n, t, required)| (n.clone(), t.with_tops(top), *required))
+                    .collect(),
+                nullable: *nullable,
+            },
+            Ty::Record {
+                pos,
+                named,
+                nullable,
+            } => Ty::Record {
+                pos: all(pos),
+                named: named
+                    .iter()
+                    .map(|(n, t)| (n.clone(), t.with_tops(top)))
+                    .collect(),
+                nullable: *nullable,
+            },
+            Ty::FutureOr { arg, nullable } => Ty::FutureOr {
+                arg: Box::new(arg.with_tops(top)),
+                nullable: *nullable,
+            },
+        }
+    }
+
     /// Collects the ids of the type parameters used.
     pub fn collect_params(&self, out: &mut Vec<u32>) {
         match self {

@@ -178,14 +178,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The static type (shared inference) of `e` when it is an extension type,
     /// as an instance of its declaration, without erasing it.
     fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
-        let t = self
+        let mut t = self
             .ctx
             .bodies
             .units
             .get(self.unit.0 as usize)?
             .get_type(e)?;
-        let Type::ExtensionType { decl, args, .. } = self.ctx.table.get(t) else {
-            return None;
+        // A type parameter has the members of its bound.
+        let (decl, args) = loop {
+            match self.ctx.table.get(t) {
+                Type::ExtensionType { decl, args, .. } => break (decl, args),
+                Type::TypeParameter { param, .. } => t = self.ctx.table.param(*param).bound,
+                Type::Intersection { bound, .. } => t = *bound,
+                _ => return None,
+            }
         };
         Some(Ty::Iface {
             class: *decl,
@@ -246,6 +252,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             FunctionKind::Function | FunctionKind::Getter
         ) && !self.ctx.is_js_member(f))
         .then_some((class, MemberRef::Function(f)))
+    }
+
+    /// The extension whose `call` the invocation `node` of `value` runs, when the
+    /// type that the emitter has for `value` does not say it: that of `Ext(x)(…)`,
+    /// or the one that the common resolution found for an extension type
+    /// without a `call`, which [`Ty`] erases.
+    pub fn implicit_call_extension(
+        &self,
+        node: ExprId,
+        value: ExprId,
+    ) -> Option<dartforge_elements::model::ExtensionId> {
+        if let Some((extension, _)) = self.explicit_extension(value) {
+            return Some(extension);
+        }
+        self.ext_type_of_expr(value)?;
+        match self.common_resolution(node)? {
+            Resolved::ExtensionMember { extension, member }
+                if Some(self.ctx.program.function(*member).name) == self.ctx.sym("call") =>
+            {
+                Some(*extension)
+            }
+            _ => None,
+        }
     }
 
     /// Type arguments of `owner` as seen on the receiver: from the static type

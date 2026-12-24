@@ -1115,6 +1115,49 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         ))
     }
 
+    /// The member `name` that the access `node` reads or calls is the one of the
+    /// extension that the common resolution found, unless the source names
+    /// another extension. (A type variable promoted to an intersection,
+    /// `S & int`, is a type that the emitter does not model, and an extension
+    /// type is erased.) A write asks with the setter's key, `name_=`, or with
+    /// `[]=`; the resolution of the target of a compound write is the write's.
+    pub(crate) fn choose_extension(&mut self, node: Option<ExprId>, recv_ty: &Ty, name: &str) {
+        if self.forced_ext.is_some() || recv_ty.is_dynamic() {
+            return;
+        }
+        let has = |e: &dartforge_elements::model::ExtensionId| {
+            let members = &self.ctx.program.extension(*e).instance_members;
+            self.ctx.sym(name).is_some_and(|s| members.contains_key(&s))
+        };
+        self.forced_ext = node.and_then(|n| self.operator_extension(n)).filter(has);
+    }
+
+    /// The extension that the read of a compound write to `target` goes through,
+    /// given the `explicit` one and the one `written`. The common resolution has
+    /// only the write's: an extension on an extension type, which the emitter's
+    /// own lookup cannot find, is taken for both when it has the member `name`.
+    fn compound_read_extension(
+        &self,
+        explicit: Option<dartforge_elements::model::ExtensionId>,
+        written: Option<dartforge_elements::model::ExtensionId>,
+        name: &str,
+    ) -> Option<dartforge_elements::model::ExtensionId> {
+        explicit.or_else(|| {
+            let members = &self.ctx.program.extension(written?).instance_members;
+            let has = (self.ctx.sym(name)).is_some_and(|s| members.contains_key(&s));
+            written.filter(|&e| has && self.extends_extension_type(e))
+        })
+    }
+
+    /// Whether `ext` is on an extension type, which [`Ty`] erases.
+    fn extends_extension_type(&self, ext: dartforge_elements::model::ExtensionId) -> bool {
+        let on = self.ctx.outline.extensions[ext.0 as usize].on;
+        matches!(
+            self.ctx.table.get(on),
+            dartforge_types::table::Type::ExtensionType { .. }
+        )
+    }
+
     /// The extension whose operator the common resolution found at `node`: of
     /// `Ext(a) + b`, whose receiver may have an operator of its own, or one
     /// on a nullable type, such as `int?`.
@@ -3982,24 +4025,42 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // Specificity (`_isMoreSpecific`,
             // `extension_member_resolver.dart:382-418`): when exactly one of
             // the two is from a platform library, the other wins; then the
-            // more specific `on`; on a tie → the current library.
+            // more specific `on`, instantiated for the receiver and, on a tie,
+            // to the bounds; then the current library.
             let score = if e.library == self.lib { 1 } else { 0 };
             let sdk = |x: dartforge_elements::model::ExtensionId| {
                 self.ctx.libs[self.ctx.program.extension(x).library.0 as usize].is_sdk
             };
             let better = match &best {
                 None => true,
+                // The receiver is not known to be of the extension type.
+                Some((bext, _, _, _))
+                    if self.extends_extension_type(ext) != self.extends_extension_type(*bext) =>
+                {
+                    !self.extends_extension_type(ext)
+                }
                 Some((bext, _, _, _)) if sdk(ext) != sdk(*bext) => !sdk(ext),
                 Some((bext, _, bsubst, bscore)) => {
+                    let top = self.ctx.t_object_q();
                     let bon = self
                         .ctx
                         .ty_of(self.ctx.outline.extensions[bext.0 as usize].on)
-                        .subst(bsubst);
-                    let a_more =
-                        self.ctx.is_subtype(&on_s, &bon) && !self.ctx.is_subtype(&bon, &on_s);
-                    let b_more =
-                        self.ctx.is_subtype(&bon, &on_s) && !self.ctx.is_subtype(&on_s, &bon);
-                    a_more || (!b_more && score > *bscore)
+                        .subst(bsubst)
+                        .with_tops(&top);
+                    let on_s = on_s.with_tops(&top);
+                    let order = |a: &Ty, b: &Ty| {
+                        let (ab, ba) = (self.ctx.is_subtype(a, b), self.ctx.is_subtype(b, a));
+                        ab.cmp(&ba)
+                    };
+                    order(&on_s, &bon)
+                        .then_with(|| {
+                            order(
+                                &self.extended_at_bounds(ext),
+                                &self.extended_at_bounds(*bext),
+                            )
+                        })
+                        .then_with(|| score.cmp(bscore))
+                        .is_gt()
                 }
             };
             if better {
@@ -4007,6 +4068,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         best.map(|(a, b, c, _)| (a, b, c))
+    }
+
+    /// The type that `ext` extends, instantiated to the bounds of its type
+    /// parameters, with `Object?` for `dynamic`.
+    fn extended_at_bounds(&self, ext: dartforge_elements::model::ExtensionId) -> Ty {
+        let data = &self.ctx.outline.extensions[ext.0 as usize];
+        let top = self.ctx.t_object_q();
+        let params: Vec<_> = data
+            .type_params
+            .iter()
+            .map(|&p| self.ctx.ty_param_of(p))
+            .collect();
+        let mut subst: HashMap<u32, Ty> = params.iter().map(|p| (p.id, top.clone())).collect();
+        // A bound may mention the other parameters.
+        for _ in &params {
+            subst = params
+                .iter()
+                .map(|p| (p.id, p.bound.subst(&subst).with_tops(&top)))
+                .collect();
+        }
+        self.ctx.ty_of(data.on).subst(&subst).with_tops(&top)
     }
 
     /// Matches `pattern` (with free parameters `params`) against `actual`, filling `subst`.
@@ -4249,16 +4331,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (tjs, tty)
                 };
-                // A type variable promoted to an intersection (`S & int`,
-                // which the emitter does not model): the extension the common
-                // resolution found.
-                if self.forced_ext.is_none()
-                    && matches!(recv_ty, Ty::Param { .. })
-                    && let Some(Resolved::ExtensionMember { extension, .. }) =
-                        self.common_resolution(e)
-                {
-                    self.forced_ext = Some(*extension);
-                }
+                self.choose_extension(Some(e), &recv_ty, &n);
                 // A proven array (`crate::proven_array`): the native length.
                 if matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
                     && self.forced_ext.is_none()
@@ -4309,6 +4382,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     return (js, ty, guards);
                 }
+                self.choose_extension(Some(e), &recv_ty, "[]");
                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]");
                 // A proven array (`crate::proven_array`): the native element
                 // read, with the same bounds rules.
@@ -4366,7 +4440,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     return (js, ty, vec![]);
                 }
-                self.emit_call(*target, arguments, expected)
+                self.emit_call(e, *target, arguments, expected)
             }
             _ => {
                 let (js, ty) = self.emit_expr(e, expected);
@@ -4578,7 +4652,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The extension and the `x` of an explicit application `Ext(x)` or
     /// `prefix.Ext(x)` (the ngdart template writes
     /// `import18.FunctionToJSExportedDartFunction(h).toJS`).
-    fn explicit_extension(
+    pub(crate) fn explicit_extension(
         &self,
         e: ExprId,
     ) -> Option<(dartforge_elements::model::ExtensionId, ExprId)> {
@@ -6728,6 +6802,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (rjs, rty)
                 };
+                self.choose_extension(Some(target), &recv_ty, &format!("{n}_="));
                 // `Ext(x).b = v`: the explicit extension's setter.
                 if self.forced_ext.is_some() {
                     let found = self.find_extension_member(&recv_ty, &n, true);
@@ -6797,6 +6872,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (rjs, rty)
                 };
+                self.choose_extension(Some(target), &recv_ty, "[]=");
                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
                 let discarded = self.discarded_index_target == Some(target);
                 let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
@@ -7476,7 +7552,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let recv_js = self.compound_receiver(rjs, *null_aware);
                     // `Ext(x).b op= v`: the read and the write go through the
                     // explicit extension.
+                    let explicit = self.forced_ext;
+                    self.choose_extension(Some(target), &rty, &format!("{n}_="));
                     let forced = self.forced_ext;
+                    self.forced_ext = self.compound_read_extension(explicit, forced, &n);
                     // The common resolution of the target of `a.b op= v` is the
                     // setter's (one per node): the read finds the getter through
                     // the emitter's own lookup, on the same receiver type.
@@ -7556,12 +7635,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
+                let explicit = self.forced_ext;
+                self.choose_extension(Some(target), &rty, "[]=");
                 let forced = self.forced_ext;
-                let cast = self.index_write_cast(
-                    *index,
-                    self.index_operand_ty(&rty, "[]"),
-                    self.index_operand_ty(&rty, "[]="),
-                );
+                let written = self.index_operand_ty(&rty, "[]=");
+                self.forced_ext = self.compound_read_extension(explicit, forced, "[]");
+                let read = self.index_operand_ty(&rty, "[]");
+                let cast = self.index_write_cast(*index, read, written);
                 let ijs = self.emit_index_operand(*index, &rty, "[]");
                 let idx_js = self.temp();
                 self.pending_prefix.push(format!("{idx_js} = {}", ijs.code));
