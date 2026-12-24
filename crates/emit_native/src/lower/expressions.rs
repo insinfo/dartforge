@@ -219,7 +219,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// boxed at the end (a SIMD `acc = acc + v` or an `i++` do not allocate the
     /// box nobody reads). The other coercions stay, since they may fail.
     pub fn lower_expr_discarded(&mut self, ast: &ast::Ast, expr_id: ExprId) {
+        self.discard_value(ast, expr_id);
         self.lower_expr_with(ast, expr_id, true);
+    }
+
+    /// Nobody reads the value of `expr_id`: see `discarded_target`.
+    /// To the CFE, someone reads that of a prefix `++`.
+    pub(super) fn discard_value(&mut self, ast: &ast::Ast, expr_id: ExprId) {
+        match &ast.expr(expr_id).kind {
+            ExprKind::Assign { target, .. }
+            | ExprKind::Unary {
+                op: UnaryOp::PostfixInc | UnaryOp::PostfixDec,
+                operand: target,
+            } => self.discarded_target = Some((self.unit_id, *target)),
+            _ => {}
+        }
     }
 
     /// J05 and the symbolic stack trace (§13.14): the instructions of the expression carry the

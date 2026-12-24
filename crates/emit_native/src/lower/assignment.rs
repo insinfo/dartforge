@@ -84,6 +84,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(b_new);
                 let ty = self.operand_type(&cur);
                 self.if_null_joins.push((origin, cur, b_end, ty));
+                if let Some((index, i)) = self.index_before_value.take() {
+                    self.implicit_index_write_cast(index, &i);
+                }
                 let v = self.lower_rhs(ast, value, ty);
                 self.downcast_written(op, value, &v);
                 self.coerce(v, ty)
@@ -828,10 +831,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                 }
                 self.handled_null_aware = None;
+                // `writeIndex` of `visitCompoundIndexSet` (CFE): an argument of
+                // `[]=`, converted before the value, which reads `[]`; when the
+                // value of the assignment is used, it is computed before.
+                let discarded = self.discarded_target == Some((self.unit_id, target));
+                let late = composite && !discarded;
+                let if_null = op == ast::AssignOp::Compound(ast::BinaryOp::IfNull);
                 // `super[i] op= v`: the `[]`/`[]=` operators of the superclass.
                 if matches!(ast.expr(*t).kind, ast::ExprKind::Super) {
                     let i_op = self.lower_expr(ast, *index);
-                    self.implicit_argument_cast(*index, &i_op);
+                    self.compound_index_casts(*index, &i_op, composite && discarded, if_null);
                     let (Some(get), Some(set)) = (
                         self.ctx.interner.lookup("[]"),
                         self.ctx.interner.lookup("[]="),
@@ -841,12 +850,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let cur = composite
                         .then(|| self.call_super_method(get, &[(None, i_op.clone())], span));
                     let v = self.combine(ast, op, cur, value);
+                    if late {
+                        self.implicit_index_write_cast(*index, &i_op);
+                    }
                     self.call_super_method(set, &[(None, i_op), (None, v.clone())], span);
                     return v;
                 }
                 let t_op = self.lower_expr(ast, *t);
                 let i_op = self.lower_expr(ast, *index);
-                self.implicit_argument_cast(*index, &i_op);
+                self.compound_index_casts(*index, &i_op, composite && discarded, if_null);
                 // Extension `[]=` (inference resolves the index to the
                 // `[]` of the extension; the `[]=` is that of the same extension).
                 if let Some(get) = self.extension_operator(target) {
@@ -870,6 +882,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     });
                     let v = self.combine(ast, op, cur, value);
+                    if late {
+                        self.implicit_index_write_cast(*index, &i_op);
+                    }
                     self.call_extension(
                         t_op,
                         set.0 as usize,
@@ -953,8 +968,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         None
                     };
                     let v = self.combine(ast, op, cur, value);
-                    if composite && self.dynamic_expression(*index) {
-                        self.check_index_write(set, &t_op, &i_op);
+                    if late {
+                        self.implicit_index_write_cast(*index, &i_op);
                     }
                     self.call_member(t_op, set, &[(None, i_op), (None, v.clone())], span);
                     return v;
@@ -971,6 +986,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     )
                 });
                 let v = self.combine(ast, op, cur, value);
+                if late {
+                    self.implicit_index_write_cast(*index, &i_op);
+                }
                 if !composite && let Rhs::Expr(e) = value {
                     self.mark_if_typed(e, &v);
                 }

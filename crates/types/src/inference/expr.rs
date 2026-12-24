@@ -5030,6 +5030,26 @@ pub(crate) fn record_operand(
     }
 }
 
+/// Records the type `takes` that `[]=` takes for the `index` of a compound
+/// assignment, when it is `dynamic` and `[]` takes another (`writeIndex` of
+/// `visitCompoundIndexSet`, 3.14.5 `inference_visitor.dart`).
+fn record_index_write(inf: &mut BodyInferrer<'_>, cx: &Body, index: ExprId, takes: Option<TypeId>) {
+    let unit = &inf.body_types.units[cx.unit.0 as usize];
+    let read = unit.parameter_types.get(&index).copied();
+    let dynamic = unit.get_type(index).is_some_and(|t| inf.is_dynamic(t));
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].index_write_types;
+    match takes {
+        Some(t) if dynamic && read != Some(t) => {
+            recorded.insert(index, t);
+        }
+        // A closure body may be inferred more than once.
+        _ if !recorded.is_empty() => {
+            recorded.remove(&index);
+        }
+        _ => {}
+    }
+}
+
 fn is_refinable_numeric(inf: &BodyInferrer<'_>, m: &InterfaceMember, op: SymbolId) -> bool {
     if m.of_extension {
         return false;
@@ -5789,11 +5809,15 @@ fn read_for_write(
             // The write type (`setWriteElement` with `IndexExpression`, 3.6.2
             // `resolver.dart:1722-1728`): the 2nd parameter of `[]=`; without it,
             // `InvalidType` (`dynamic` on a `dynamic` target).
-            let second = |inf: &BodyInferrer<'_>, f: TypeId| match inf.table.get(f) {
-                Type::Function { positional, .. } if positional.len() == 2 => Some(positional[1]),
+            let parameters = |inf: &BodyInferrer<'_>, f: TypeId| match inf.table.get(f) {
+                Type::Function { positional, .. } if positional.len() == 2 => {
+                    Some((positional[0], positional[1]))
+                }
                 _ => None,
             };
             let mut write = inf.table.invalid(inf.core.dynamic_);
+            // The type of the index that `[]=` takes.
+            let mut takes = None;
             if let Some((x, args)) = cx.overlays.get(&target).cloned() {
                 match inf
                     .sym
@@ -5801,7 +5825,8 @@ fn read_for_write(
                     .and_then(|s| inf.explicit_extension_member(x, &args, s, false))
                 {
                     Some(m) => {
-                        if let Some(p1) = second(inf, m.ty) {
+                        if let Some((p0, p1)) = parameters(inf, m.ty) {
+                            takes = Some(p0);
                             write = p1;
                         }
                     }
@@ -5822,7 +5847,8 @@ fn read_for_write(
                         inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::UNDEFINED_SUPER_OPERATOR, span, &["[]=", &typ]);
                     }
                     Search::Finding(m) => {
-                        if let Some(p1) = second(inf, m.ty) {
+                        if let Some((p0, p1)) = parameters(inf, m.ty) {
+                            takes = Some(p0);
                             write = p1;
                         }
                     }
@@ -5843,8 +5869,9 @@ fn read_for_write(
                 }
                 if !invalid
                     && let Search::Finding(m) = inf.lookup_member(cx.lib, r, op, false)
-                    && let Some(p1) = second(inf, m.ty)
+                    && let Some((p0, p1)) = parameters(inf, m.ty)
                 {
+                    takes = Some(p0);
                     write = p1;
                 }
                 if !invalid && !inf.requires_null_check(cx.lib, r, op, false) {
@@ -5876,6 +5903,7 @@ fn read_for_write(
                     }
                 }
             }
+            record_index_write(inf, cx, index, takes);
             record_type(inf, cx, tgt, t);
             (t, write, None)
         }

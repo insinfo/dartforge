@@ -471,6 +471,45 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The conversion of the `dynamic` index of a compound assignment to the
+    /// type that `[]=` takes, after that of `[]` or before it.
+    pub(super) fn implicit_index_write_cast(&mut self, index: ast::ExprId, value: &Operand) {
+        if let Some(t) = self.index_write_type(index) {
+            self.implicit_downcast(index, value, t);
+        }
+    }
+
+    /// The type of `UnitBodyTypes::index_write_types`.
+    fn index_write_type(&self, index: ast::ExprId) -> Option<TypeId> {
+        let unit = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
+        unit.index_write_types.get(&index).copied()
+    }
+
+    /// The conversions of the `dynamic` index `value` of `a[index] op= v`, or of
+    /// `a[index] = v`, that come before the read. With `early` the value of a
+    /// compound assignment is discarded, and that of `[]=` comes first; with
+    /// `if_null` too, it waits for the null test (`combine`).
+    pub(super) fn compound_index_casts(
+        &mut self,
+        index: ast::ExprId,
+        value: &Operand,
+        early: bool,
+        if_null: bool,
+    ) {
+        if early && !if_null {
+            self.implicit_index_write_cast(index, value);
+        }
+        self.implicit_argument_cast(index, value);
+        self.index_before_value = (early && if_null).then(|| (index, value.clone()));
+        if let Operand::Val(id) = value
+            && let Some(t) = self.index_write_type(index)
+            && !closed(self.ctx, t)
+        {
+            // The mark is of the type that `[]` takes.
+            self.checked_args.remove(id);
+        }
+    }
+
     /// The type of `value` is guaranteed by the static type (see `checked_args`).
     pub(super) fn mark_checked(&mut self, value: &Operand) {
         if let Operand::Val(id) = value {
@@ -515,25 +554,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         recv: &Operand,
         evaluated: &[Evaluated],
     ) {
-        self.check_target_parameters(target, recv, evaluated, true);
-    }
-
-    /// The `dynamic` index `index` of `recv[index] op= v` against the parameter
-    /// of the `operator []=` `target`, which may declare another type than the
-    /// one of `operator []`.
-    pub(super) fn check_index_write(&mut self, target: usize, recv: &Operand, index: &Operand) {
-        self.check_target_parameters(target, recv, &[(None, index.clone())], false);
-    }
-
-    /// See [`Self::check_target_covariants`]; with `only_covariant` false,
-    /// every parameter whose type is not a top type.
-    fn check_target_parameters(
-        &mut self,
-        target: usize,
-        recv: &Operand,
-        evaluated: &[Evaluated],
-        only_covariant: bool,
-    ) {
         if !super::user_function(self.ctx, target) {
             return;
         }
@@ -559,7 +579,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let Some(v) = v else { continue };
             if top(self.ctx, p.ty)
-                || (only_covariant && !covariant_parameter(self.ctx, target, i))
+                || !covariant_parameter(self.ctx, target, i)
                 || self.is_terminated()
             {
                 continue;

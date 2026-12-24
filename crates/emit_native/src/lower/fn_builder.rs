@@ -304,6 +304,12 @@ pub struct FnBuilder<'a, 'c> {
     /// the one being lowered (`lower_assignment`).
     pub(crate) pending_compound: Option<ExprId>,
     pub(crate) active_compound: Option<ExprId>,
+    /// The target of the last assignment whose value nobody reads: an
+    /// expression statement, an update of a `for`, a section of a cascade.
+    pub(crate) discarded_target: Option<(dartforge_elements::model::UnitId, ExprId)>,
+    /// The `dynamic` index of `a[i] ??= v` that `[]=` converts before `v`
+    /// (`combine`).
+    pub(crate) index_before_value: Option<(ExprId, Operand)>,
     /// The expressions inside a deferred access already checked by the outer
     /// one (`lower/deferred.rs`).
     pub(crate) deferred_checked: std::collections::HashSet<ExprId>,
@@ -529,6 +535,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             nsm_on_mismatch: None,
             return_context: None,
             pending_compound: None,
+            discarded_target: None,
+            index_before_value: None,
             active_compound: None,
             deferred_checked: std::collections::HashSet::new(),
             call_types: None,

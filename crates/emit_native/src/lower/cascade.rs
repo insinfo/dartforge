@@ -61,6 +61,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         );
                     }
                     None => {
+                        self.discard_value(ast, s);
                         self.lower_expr(ast, s);
                     }
                 }
@@ -87,12 +88,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             });
             self.set_block(b_sections);
             for &s in sections {
+                self.discard_value(ast, s);
                 self.lower_expr(ast, s);
             }
             self.terminate(Terminator::Branch(end));
             self.set_block(end);
         } else {
             for &s in sections {
+                self.discard_value(ast, s);
                 self.lower_expr(ast, s);
             }
         }
