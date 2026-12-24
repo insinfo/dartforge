@@ -167,3 +167,35 @@ fn private_dynamic_names() {
 fn function_type_names() {
     check("function_type_names");
 }
+
+/// `WeakReference` and `Finalizer` with the `WeakRef` and `FinalizationRegistry`
+/// of JavaScript and without them (Firefox 78, Safari 11), deleted before any
+/// module is loaded: dart2js answers the same in both.
+#[test]
+fn weak_references_without_javascript_support() {
+    check("weak_references");
+    let out_dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/emit_js_tests/weak_references");
+    // Node's own `fetch` builds a `FinalizationRegistry` when first used.
+    let preload = out_dir.join("without_weak_references.cjs");
+    std::fs::write(
+        &preload,
+        "void globalThis.Response;\ndelete globalThis.WeakRef;\ndelete globalThis.FinalizationRegistry;\n",
+    )
+    .unwrap();
+    let out = Command::new("node")
+        .arg("--require")
+        .arg(&preload)
+        .arg(out_dir.join("main.mjs"))
+        .output()
+        .expect("node on PATH");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+        dart_run(&programs_dir().join("weak_references.dart"))
+    );
+}

@@ -83,6 +83,28 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "            !JS<bool>('!', '#.hasOwnProperty(#)', namedActuals, name));",
         "            !JS<bool>('!', 'Object.prototype.hasOwnProperty.call(#, #)',\n                namedActuals, name));",
     ),
+    // `WeakReference` and `Finalizer` where JavaScript has no `WeakRef` or no
+    // `FinalizationRegistry`, which the DDC's patch uses without asking: what
+    // the `core_patch.dart` of dart2js does (3.6.2 and 3.14.5). The reference keeps its
+    // target, legal because collection is never guaranteed, and the finalizer
+    // never calls back. The development profile has the same correction
+    // (`patch_dart_sdk`).
+    (
+        None,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "JS('!', 'new WeakRef(#)', object)",
+        r#"JS<bool>('!', 'typeof WeakRef == "function"')
+            ? JS('!', 'new WeakRef(#)', object)
+            : JS('!', '({deref: () => #})', object)"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "_registry = JS(",
+        r#"_registry = JS<bool>('!', 'typeof FinalizationRegistry != "function"')
+            ? JS('!', '({register() {}, unregister() {}})')
+            : JS("#,
+    ),
     (
         None,
         "_internal/js_dev_runtime/private/js_helper.dart",

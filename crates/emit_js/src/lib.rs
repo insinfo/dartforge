@@ -1370,7 +1370,12 @@ pub fn write_with_options(
 /// * the named parameters of a dynamic call are checked against objects
 ///   without a prototype, so that a parameter named after a member of
 ///   `Object.prototype` (`toString`, `hasOwnProperty`…) is found as itself
-///   (the production profile patches `rti.dart` and `operations.dart`).
+///   (the production profile patches `rti.dart` and `operations.dart`);
+/// * `WeakReference` and `Finalizer` work where JavaScript has no `WeakRef` or
+///   no `FinalizationRegistry` (Chrome before 84, Firefox before 79, Safari
+///   before 14.1), as in dart2js: the reference keeps its target, which is
+///   legal because collection is never guaranteed, and the finalizer never
+///   calls back (the production profile patches `core_patch.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1393,6 +1398,14 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "requiredNames[$where](name => !namedActuals.hasOwnProperty(name))",
             "requiredNames[$where](name => !Object.prototype.hasOwnProperty.call(namedActuals, name))",
+        ),
+        (
+            "this[_weakRef] = new WeakRef(object);",
+            r#"this[_weakRef] = typeof WeakRef == "function" ? new WeakRef(object) : {deref: () => object};"#,
+        ),
+        (
+            "this[_registry] = new FinalizationRegistry(",
+            r#"this[_registry] = typeof FinalizationRegistry != "function" ? {register() {}, unregister() {}} : new FinalizationRegistry("#,
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);
