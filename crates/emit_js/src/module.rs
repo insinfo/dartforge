@@ -8,8 +8,8 @@ use crate::js::{self, Js, P_ASSIGN, Writer};
 use crate::ty::Ty;
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, UnitId,
-    VariableId, VariableRef,
+    ClassId, ClassKind, Element, ExtensionId, FunctionElementId, FunctionKind, FunctionRef,
+    LibraryId, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, FunctionBody, MemberKind};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -973,6 +973,7 @@ pub(crate) fn emit_library_rest_parts(
         if f.class.is_none()
             && f.kind != FunctionKind::ImplicitAccessor
             && ctx.fn_state(id) != crate::filter::State::Dead
+            && !defined_with_variable(ctx, id)
         {
             functions.push(id);
         }
@@ -1895,6 +1896,50 @@ fn function_text_ext(
     )
 }
 
+/// The setter that the library declares with the name of its final (or const)
+/// top-level variable `vid`. The two share a property, defined with the variable
+/// ([`emit_top_variables`]), when the variable is emitted.
+fn top_setter_beside(ctx: &Ctx, vid: VariableId) -> Option<FunctionElementId> {
+    let v = ctx.program.variable(vid);
+    if !(v.final_ || v.const_) || ctx.is_js_var(vid) {
+        return None;
+    }
+    let names = &ctx.program.library(v.library).declared;
+    match names.get(&v.name)?.setter? {
+        Element::Function(f) if ctx.program.function(f).variable.is_none() => Some(f),
+        _ => None,
+    }
+}
+
+/// The static setter `name` that the extension itself declares, not that of a
+/// field.
+pub(crate) fn extension_setter(
+    ctx: &Ctx,
+    ext: ExtensionId,
+    name: &str,
+) -> Option<FunctionElementId> {
+    let key = ctx.sym(&format!("{name}_="))?;
+    let &setter = ctx.program.extension(ext).static_members.get(&key)?;
+    let declared = ctx.program.function(setter).variable.is_none();
+    declared.then_some(setter)
+}
+
+/// Whether [`emit_top_variables`] defines the top-level setter `fid`.
+fn defined_with_variable(ctx: &Ctx, fid: FunctionElementId) -> bool {
+    let f = ctx.program.function(fid);
+    if f.kind != FunctionKind::Setter {
+        return false;
+    }
+    let names = &ctx.program.library(f.library).declared;
+    let variable = names.get(&f.name).and_then(|b| b.getter);
+    matches!(variable, Some(Element::Variable(v))
+    if top_setter_beside(ctx, v) == Some(fid)
+        && !matches!(
+            ctx.var_state(v),
+            crate::filter::State::Dead | crate::filter::State::Stub
+        ))
+}
+
 pub(crate) fn emit_top_variables(
     ctx: &Ctx,
     m: &ModState,
@@ -1906,8 +1951,10 @@ pub(crate) fn emit_top_variables(
         return;
     }
     let lvar = &ctx.libs[lib.0 as usize].js_var;
+    let markers = unit_markers(ctx) && !ctx.libs[lib.0 as usize].is_sdk;
     let mut lazy: Vec<String> = Vec::new();
     let mut props: Vec<String> = Vec::new();
+    let mut declared: Vec<(String, String)> = Vec::new();
     let mut eager: Vec<String> = Vec::new();
     for &vid in vars {
         let v = ctx.program.variable(vid);
@@ -1932,6 +1979,7 @@ pub(crate) fn emit_top_variables(
         };
         let var = &list.variables[index];
         let ty = ctx.var_ty(vid);
+        let setter = top_setter_beside(ctx, vid);
         let mut e = FnEmitter::new(ctx, m, unit, None, true);
         e.in_const = v.const_;
         e.evaluated_once = true;
@@ -1946,7 +1994,7 @@ pub(crate) fn emit_top_variables(
             }
             None => "return null;".to_string(),
         };
-        if v.late {
+        if v.late || setter.is_some() {
             m.use_sdk("_internal");
             let store = format!("{lvar}[{}]", js::string_literal(&format!("_#{name}")));
             let is_set = ctx
@@ -1965,11 +2013,24 @@ pub(crate) fn emit_top_variables(
                 js::prop_key(name),
                 indent(&get)
             ));
-            props.push(format!(
-                "set {}(v) {{\n{}\n}}",
-                js::prop_key(name),
-                indent(&set)
-            ));
+            match setter {
+                // Here and not with the functions: one object defines the pair.
+                Some(setter) => {
+                    if ctx.fn_state(setter) != crate::filter::State::Dead {
+                        emit_top_function(ctx, m, setter, w, &mut declared);
+                    }
+                    if markers && let Some((_, set)) = declared.pop() {
+                        let get = props.pop().expect("the getter of the variable");
+                        let nodes = (format!("v{}", vid.0), format!("f{}", setter.0));
+                        push_accessor_pair(w, lvar, (&nodes.0, &get), (&nodes.1, &set));
+                    }
+                }
+                None => props.push(format!(
+                    "set {}(v) {{\n{}\n}}",
+                    js::prop_key(name),
+                    indent(&set)
+                )),
+            }
         } else if let Some(lit) = eager_literal(ctx, &init, name) {
             eager.push(format!("{lvar}{} = {lit};", js::prop_access(name)));
         } else {
@@ -1983,6 +2044,7 @@ pub(crate) fn emit_top_variables(
     for l in &eager {
         w.line(l);
     }
+    props.extend(declared.into_iter().map(|(_, text)| text));
     if !props.is_empty() {
         crate::emit_line!(w, "dart.copyProperties({lvar}, {{");
         w.push_raw(&indent(&props.join(",\n")));
@@ -2380,19 +2442,22 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // keeps an inherited setter reachable. In production it is only
             // written when a superclass or a mixin declares that setter
             // (`DARTFORGE_JSPROD_FINAL_SETTERS=0` writes it always).
-            let forward_setter = !ctx.production()
-                || dartforge_elements::env_switch!("DARTFORGE_JSPROD_FINAL_SETTERS")
-                    .is_some_and(|v| v == "0")
-                || class
-                    .supertype_class
-                    .and_then(|sc| {
-                        ctx.lookup_member(&ctx.this_ty(sc), &f.name, true, class.library)
-                    })
-                    .is_some()
-                || ctx.mixins_of(c).iter().any(|mx| {
-                    ctx.lookup_member(&ctx.this_ty(*mx), &f.name, true, class.library)
+            // None beside a setter that the class itself declares.
+            let forward_setter = !setter_beside_final_field(ctx, c, &f.name)
+                .is_some_and(|s| !ctx.program.function(s).abstract_)
+                && (!ctx.production()
+                    || dartforge_elements::env_switch!("DARTFORGE_JSPROD_FINAL_SETTERS")
+                        .is_some_and(|v| v == "0")
+                    || class
+                        .supertype_class
+                        .and_then(|sc| {
+                            ctx.lookup_member(&ctx.this_ty(sc), &f.name, true, class.library)
+                        })
                         .is_some()
-                });
+                    || ctx.mixins_of(c).iter().any(|mx| {
+                        ctx.lookup_member(&ctx.this_ty(*mx), &f.name, true, class.library)
+                            .is_some()
+                    }));
             let key = if f.name.starts_with('_') {
                 format!("[{}]", m.private_sym(ctx, class.library, &f.name))
             } else {
@@ -4053,7 +4118,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // Static fields and enum constants (lazy).
     let mut lazy: Vec<String> = Vec::new();
     let mut eager: Vec<String> = Vec::new();
-    let mut clashes: Vec<String> = Vec::new();
+    // The getters that share their property with a declared setter.
+    let mut accessors: Vec<String> = Vec::new();
     if is_enum {
         let mut e = FnEmitter::new(ctx, m, unit, Some(c), true);
         e.in_const = true;
@@ -4207,6 +4273,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         };
         let var = &list.variables[index];
         let ty = ctx.var_ty(vid);
+        let beside_setter = static_setter_beside(ctx, c, vid);
         let mut e = FnEmitter::new(ctx, m, fu, Some(c), true);
         e.in_const = v.const_;
         e.evaluated_once = true;
@@ -4222,7 +4289,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             }
             None => "return null;".to_string(),
         };
-        if v.late {
+        if beside_setter {
+            accessors.push(getter_beside_setter(&cref, &name, &init));
+        } else if v.late {
             m.use_sdk("_internal");
             let store = format!("{cref}[{}]", js::string_literal(&format!("_#{name}")));
             let is_set = ctx
@@ -4249,29 +4318,18 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     indent(&set)
                 ))
             ));
-        } else if let Some(lit) = eager_literal(ctx, &init, &name)
-            .filter(|_| !static_setter_clash(ctx, c, &name, v.final_ || v.const_))
-        {
+        } else if let Some(lit) = eager_literal(ctx, &init, &name) {
             w.line(&format!("{cref}{} = {lit};", js::prop_access(&name)));
         } else {
             let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(&name), indent(&init));
             if !v.final_ && !v.const_ {
                 entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(&name)));
-            } else if static_setter_clash(ctx, c, &name, true) {
-                clashes.push(name.clone());
             }
             lazy.push(entry);
         }
     }
-    // A final static field with a same-named static setter
-    // (`static const f = 0; static set f(v)`): the lazy getter and the
-    // declared setter share the property.
-    for name in &clashes {
-        let key = js::string_literal(name);
-        crate::emit_line!(
-            w,
-            "const {cname}$set${name} = Object.getOwnPropertyDescriptor({cref}, {key}).set;"
-        );
+    for line in &accessors {
+        w.line(line);
     }
     for line in &eager {
         w.line(line);
@@ -4281,22 +4339,29 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         w.push_raw(&indent(&lazy.join(",\n")));
         w.push_raw("\n});\n");
     }
-    for name in &clashes {
-        let key = js::string_literal(name);
-        crate::emit_line!(
-            w,
-            "Object.defineProperty({cref}, {key}, {{get: Object.getOwnPropertyDescriptor({cref}, {key}).get, set: {cname}$set${name}, configurable: true}});"
-        );
-    }
 }
 
-/// Whether the final (or const) static field `name` of `c` shares its name
-/// with a static setter of `c`.
-fn static_setter_clash(ctx: &Ctx, c: ClassId, name: &str, final_: bool) -> bool {
-    final_
+/// Whether `c` declares a static setter with the name of its final (or const)
+/// static field `vid` (`static const f = 0; static set f(v) {…}`).
+pub(crate) fn static_setter_beside(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
+    let v = ctx.program.variable(vid);
+    (v.final_ || v.const_)
         && ctx
-            .sym(&format!("{name}_="))
-            .is_some_and(|s| ctx.program.class(c).static_members.contains_key(&s))
+            .sym(&format!("{}_=", ctx.name(v.name)))
+            .and_then(|s| ctx.program.class(c).static_members.get(&s))
+            // The implicit setter of the field has a variable.
+            .is_some_and(|&s| ctx.program.function(s).variable.is_none())
+}
+
+/// Defines the lazy getter of the static `name` of `cref` whose property also
+/// has a setter that the program declares. A redefinition without `set` keeps
+/// it; `init` is the body of the initializer.
+pub(crate) fn getter_beside_setter(cref: &str, name: &str, init: &str) -> String {
+    let key = js::string_literal(name);
+    let init = indent(init);
+    format!(
+        "Object.defineProperty({cref}, {key}, {{get: Object.getOwnPropertyDescriptor(dart.defineLazyField({{}}, {key}, {{get() {{\n{init}\n}}}}), {key}).get, configurable: true}});"
+    )
 }
 
 /// `@JS` class (`_emitJSInteropClassNonExternalMembers`): only the non-`external`
@@ -4852,10 +4917,27 @@ pub(crate) fn checked_setter_key(
         .then(|| m.private_sym(ctx, class.library, &key_name))
 }
 
+/// The setter that `c` itself declares with the name of its final field `name`
+/// (`final int x; set x(int v) {…}`). The field needs a storage of its own: the
+/// property of that name is the pair of the field's getter and this setter.
+pub(crate) fn setter_beside_final_field(
+    ctx: &Ctx,
+    c: ClassId,
+    name: &str,
+) -> Option<FunctionElementId> {
+    let key = ctx.sym(&format!("{name}_="))?;
+    let &setter = ctx.program.class(c).instance_members.get(&key)?;
+    // The implicit setter of the field has a variable.
+    let declared = ctx.program.function(setter).variable.is_none();
+    declared.then_some(setter)
+}
+
 /// Whether the private field `name` of `c` is an accessor pair over its own
-/// storage: it overrides an inherited member, or a subtype overrides it.
+/// storage: it overrides an inherited member, a subtype overrides it, or the
+/// class has a setter of that name.
 pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> bool {
-    overrides_supertype_member(ctx, c, name)
+    setter_beside_final_field(ctx, c, name).is_some()
+        || overrides_supertype_member(ctx, c, name)
         || overridden_in_library(ctx, c, name)
         || checked_field_of_implemented_class(ctx, c, name)
         || overrides_at_mixin_application(ctx, c, name)
@@ -4870,8 +4952,12 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
 /// name (or its setter) above it in the prototype chain: in a mixin applied
 /// to the enum (or above that mixin), in `_Enum`, or as one of the enum's
 /// `noSuchMethod` forwarders. A plain property written by the constructor
-/// would then go through that accessor.
+/// would then go through that accessor. The same for a setter of the enum
+/// itself.
 fn enum_field_shadowed(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    if setter_beside_final_field(ctx, c, name).is_some() {
+        return true;
+    }
     let keys: Vec<_> = [ctx.sym(name), ctx.sym(&format!("{name}_="))]
         .into_iter()
         .flatten()

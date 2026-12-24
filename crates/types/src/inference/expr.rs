@@ -263,6 +263,15 @@ pub(crate) fn resolve_name(
         } else {
             vec![Some(the_name), setter_key]
         };
+        // A static field of an extension has no accessor among the members, and a
+        // read finds it before a declared setter of the same name.
+        let field = cx.extension.and_then(|x| {
+            let fields = &inf.program.extension(x).fields;
+            (fields.iter().copied()).find(|&v| inf.program.variable(v).name == the_name)
+        });
+        if let Some(v) = field.filter(|&v| !setter && inf.program.variable(v).static_) {
+            return NameRef::Element(Element::Variable(v));
+        }
         for the_key in order.into_iter().flatten() {
             if let Some((f, static_)) =
                 inf.lexical_declared_member(cx.class, cx.extension, the_key, None)
@@ -280,14 +289,7 @@ pub(crate) fn resolve_name(
         {
             return NameRef::ConstantEnum(v);
         }
-        if let Some(x) = cx.extension
-            && let Some(&v) = inf
-                .program
-                .extension(x)
-                .fields
-                .iter()
-                .find(|&&v| inf.program.variable(v).name == the_name)
-        {
+        if let Some(v) = field {
             return NameRef::Element(Element::Variable(v));
         }
     }

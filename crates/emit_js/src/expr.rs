@@ -6468,6 +6468,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let e = self.ctx.program.extension(ext);
                         let lib_var = self.lib_var(e.library);
                         let ext_name = self.extension_js_name(ext);
+                        if crate::module::extension_setter(self.ctx, ext, &name).is_some() {
+                            let result = self.temp();
+                            return (
+                                Js::prim(format!(
+                                    "({lib_var}[{}]({result} = {}), {result})",
+                                    js::string_literal(&format!("{ext_name}|set#{name}")),
+                                    v.at(P_ASSIGN)
+                                )),
+                                vty.clone(),
+                            );
+                        }
                         (
                             Js::new(
                                 format!(
@@ -6637,10 +6648,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let e = self.ctx.program.extension(ext);
                     let lib_var = self.lib_var(e.library);
                     let ext_name = self.extension_js_name(ext);
+                    let setter = crate::module::extension_setter(self.ctx, ext, &n);
                     if let Some(&vid) = e
                         .fields
                         .iter()
                         .find(|v| self.ctx.program.variable(**v).name == name.sym)
+                        .filter(|_| setter.is_none())
                     {
                         return (
                             Js::new(

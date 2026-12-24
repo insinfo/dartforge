@@ -239,6 +239,9 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
         return false;
     }
     let text = ctx.interner.resolve(name);
+    if crate::module::setter_beside_final_field(ctx, c, text).is_some() {
+        return false;
+    }
     let setter = ctx.interner.lookup(&format!("{text}_="));
     let has = |k: ClassId| {
         let m = &p.class(k).instance_members;

@@ -1104,6 +1104,11 @@ pub(crate) fn emit_static_fields(
             }
             None => "return null;".to_string(),
         };
+        if crate::module::static_setter_beside(ctx, c, vid) {
+            let getter = crate::module::getter_beside_setter(cref, &name, &init);
+            w.line(&getter);
+            continue;
+        }
         if !v.late {
             if let Some(lit) = crate::module::eager_literal(ctx, &init, &name) {
                 w.line(&format!("{cref}{} = {lit};", js::prop_access(&name)));
