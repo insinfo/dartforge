@@ -1,0 +1,552 @@
+# Defeitos do Dart oficial (upstream)
+
+Defeitos da VM, do dart2js, do dartdevc (DDC), do compilador comum (CFE) e do
+analisador que achamos ao comparar o dartforge com eles. O arquivo existe para
+abrir *issues* em <https://github.com/dart-lang/sdk/issues> no futuro. **Nenhuma
+foi aberta por nós até agora.**
+
+O título e o texto de cada defeito estão em inglês, prontos para copiar. O
+resto está em português, como os outros documentos.
+
+## Regras
+
+- Entra aqui todo defeito do Dart oficial, na hora em que for achado, com um
+  número `UP` novo. O número não muda nem é reusado.
+- Só entra na lista o que foi **reproduzido** com um programa mínimo na versão
+  do projeto (3.6.2) e na mais nova que temos (hoje, 3.14.5). O que ainda não
+  foi reproduzido fica em "A confirmar".
+- Diferença que a linguagem permite não é defeito: números da web, texto de
+  mensagens, ordem de `hashCode`.
+- Antes de abrir a *issue*: repetir o programa na versão estável do dia, procurar
+  de novo por uma já aberta e preencher a coluna "Issue".
+- Quando uma versão nova corrigir o defeito, anotar a versão em "Situação". O
+  caso do corpus perde a marca `// vm-wrong:` ou `// ddc-wrong:` quando o
+  projeto passar a usar essa versão.
+
+## Lista
+
+Medido em 24/12/2026 no macOS arm64, com Dart 3.6.2 e 3.14.5 e Node 24. Nas
+buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abrir.
+
+| Nº | Onde | Gravidade | Defeito | Situação | Issue |
+|---|---|---|---|---|---|
+| UP01 | VM (JIT) | esgota a memória da máquina | a VM consome toda a memória ao rodar um programa com `X extends FutureOr<X>` | continua no 3.14.5 | — |
+| UP02 | VM | resultado errado sem aviso | o `return` abandonado por um `finally` interno substitui o que estava pendente | continua no 3.14.5 | — |
+| UP03 | VM e dartdevc | resultado errado sem aviso | campo `late final` genérico aceita valor do tipo errado | continua no 3.14.5 | — |
+| UP04 | Compilador comum (CFE) | resultado errado sem aviso | símbolo privado herdado por `super.x` passa a ser o da biblioteca da subclasse | continua no 3.14.5 | — |
+| UP05 | dartdevc | resultado errado sem aviso | em função `async`, a função criada no início de um `for` vê a variável da última volta | continua no 3.14.5 | — |
+| UP06 | dartdevc | resultado errado sem aviso | a constante `-0.0` perde o sinal | continua no 3.14.5 | talvez relacionada: [#65054](https://github.com/dart-lang/sdk/issues/65054), aberta |
+| UP07 | dartdevc | resultado errado sem aviso | ignora o *getter* reescrito na subclasse | continua no 3.14.5 | — |
+| UP08 | dartdevc | resultado errado sem aviso | muda o campo final de uma `mixin class` | continua no 3.14.5 | — |
+| UP09 | dartdevc | resultado errado sem aviso | muda o campo final de um `enum`, em vez de chamar `noSuchMethod` | continua no 3.14.5 | — |
+| UP10 | dartdevc | resultado errado sem aviso | campo privado de *mixin* genérico aceita valor do tipo errado | continua no 3.14.5 | — |
+| UP11 | dartdevc | resultado errado sem aviso | campo privado `covariant` estreitado na subclasse aceita valor do tipo errado | continua no 3.14.5 | — |
+| UP12 | dartdevc | resultado errado sem aviso | argumento nomeado de método privado herdado não é conferido | continua no 3.14.5 | — |
+| UP13 | dartdevc | parada de programa válido | iniciar um campo final privado chama o *setter* de mesmo nome | continua no 3.14.5 | — |
+| UP14 | dartdevc | parada de programa válido | escrita dinâmica em campo final herdado dá `NoSuchMethodError` | continua no 3.14.5 | — |
+| UP15 | dartdevc | parada de programa válido | chamada dinâmica com argumento nomeado `hasOwnProperty` para o programa | continua no 3.14.5 | — |
+| UP16 | dartdevc | parada de programa válido | membro chamado `$ti` quebra os testes de tipo | continua no 3.14.5 | — |
+| UP17 | dartdevc | parada em navegador antigo | `WeakReference` e `Finalizer` não têm alternativa em navegador antigo | continua no 3.14.5 | — |
+| UP18 | dartdevc | diferença a confirmar | mudar a lista durante o `for`-`in` não lança erro | continua no 3.14.5 | — |
+| UP19 | Compilador comum (CFE) | parada do compilador | estoura a pilha ao compilar uma condicional com `X extends FutureOr<X>` | continua no 3.14.5 | relacionada: [#46524](https://github.com/dart-lang/sdk/issues/46524), aberta |
+| UP20 | Analisador | parada do analisador | estoura a pilha com `X extends FutureOr<X>` | corrigido até o 3.14.5 | — |
+
+## Texto para as issues
+
+### UP01
+
+**VM: the JIT uses all memory on a value of type `X extends FutureOr<X>`**
+
+```dart
+import 'dart:async';
+
+void f<X extends FutureOr<X>>(X x, FutureOr<Object> y, bool b) {
+  final z = b ? x : y;
+  print([z].runtimeType);
+}
+
+void main() => f<Object>(1, 2, false);
+```
+
+- **Expected:** Prints `List<Object?>`, as the executable of `dart compile exe` does in both versions.
+- **Actual:** `dart run` 3.6.2 and 3.14.5 never print. Memory grows by about 2 GB per second; both passed 38 GB on a 16 GB machine before they were killed. The program compiles to kernel without a problem (`dart compile kernel`), and running that file fails the same way, so it is not the front end. With `f<int?>(null, 2, true)` as the call, the same.
+- **Notes:** Declaring and calling a function with that bound is not enough, nor is creating a class with it: the conditional expression or the list is needed.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP02
+
+**VM: a pending `return` is replaced by one that an inner `finally` abandons with `break`**
+
+```dart
+int f() {
+  try {
+    return 1;
+  } finally {
+    a:
+    {
+      try {
+        return 2;
+      } finally {
+        break a;
+      }
+    }
+  }
+}
+
+void main() => print(f()); // Expected: 1
+```
+
+- **Expected:** Prints `1`. dart2js and dartdevc 3.6.2 and 3.14.5 do.
+- **Actual:** The VM 3.6.2 and 3.14.5 print `2`.
+- **Notes:** The same happens when the inner `finally` throws and the exception is caught outside. Read #25847 (closed) first, about what the language says of `finally`.
+- *Origem:* programas aleatórios do SSA (`docs/JS-IR-E-INFERENCIA.md`).
+
+### UP03
+
+**VM and DDC: the setter of a covariant `late final` field does not check its argument**
+
+```dart
+class A<T> {
+  late final T x;
+}
+
+void main() {
+  final a = A<int>();
+  final A<Object> b = a;
+  b.x = 'text'; // Expected: TypeError
+  final int i = a.x;
+  print(i);
+}
+```
+
+- **Expected:** `TypeError` at `b.x = 'text'`. dart2js -O2 throws. A field that is `late T x` or `T? x` is checked in the VM too.
+- **Actual:** The VM and dartdevc, 3.6.2 and 3.14.5, store the string and then read it as an `int`: the program prints `text`. The type system is unsound here.
+- *Origem:* `corpus/js/374_late_final_covariante`.
+
+### UP04
+
+**CFE: a private symbol as the default value inherited by `super.x` becomes the one of the subclass library**
+
+`base.dart`:
+
+```dart
+class Base {
+  final Symbol symbol;
+  Base([this.symbol = #_own]);
+  bool get isOwn => symbol == #_own;
+}
+```
+
+`main.dart`:
+
+```dart
+import 'base.dart';
+
+class Outside extends Base {
+  Outside([super.symbol]);
+}
+
+void main() {
+  print(Base().isOwn); // true
+  print(Outside().isOwn); // Expected: true
+}
+```
+
+- **Expected:** Prints `true` twice: the default value is the constant of the parameter above.
+- **Actual:** VM and dartdevc 3.6.2, and VM, dartdevc and dart2js 3.14.5, print `true` and `false`. dart2js 3.6.2 prints `true` twice.
+- **Notes:** The front end copies the expression and evaluates it again in the library of the subclass, where `#_own` is another symbol.
+- *Origem:* `corpus/js/491_private_symbol_as_an_inherited_default`.
+
+### UP05
+
+**DDC: in an `async` function, a closure in a `for` initializer captures the variable of the last iteration**
+
+```dart
+Future<void> main() async {
+  final fs = <int Function()>[];
+  for (var i = 0, first = () => i; i < 3; i++) {
+    fs.add(first);
+    fs.add(() => i);
+  }
+  print(fs.map((f) => f()).toList()); // Expected: [0, 0, 0, 1, 0, 2]
+}
+```
+
+- **Expected:** `[0, 0, 0, 1, 0, 2]`, as the VM and dart2js print, and as dartdevc prints when `main` is not `async`.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `[3, 3, 3, 3, 3, 3]`: the closures of the body share one variable too.
+- *Origem:* `corpus/js/274_captura_do_for_e_inferencias_de_retorno.dart`.
+
+### UP06
+
+**DDC: the constant `-0.0` loses its sign**
+
+```dart
+const negZero = -0.0;
+
+void main() {
+  print(1 / negZero); // Expected: -Infinity
+  print(1 / -negZero); // Expected: Infinity
+}
+```
+
+- **Expected:** `-Infinity` and `Infinity`, as the VM and dart2js print.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `Infinity` and `-Infinity`.
+- **Notes:** The value put in place of the name is written `0`. #65054 (open) is about `-0.0` as an element of a `Set` or a key of a `Map`; it may have another cause.
+- *Origem:* `corpus/js/470_signs_next_to_signs.dart`.
+
+### UP07
+
+**DDC: an overriding getter is ignored when the class also brings a covariant setter from an interface**
+
+```dart
+abstract class G<T> {
+  T get g;
+  set g(T v);
+}
+
+class P {
+  num g = 4;
+}
+
+class C extends P implements G<num> {
+  @override
+  num get g => super.g * 2;
+}
+
+void main() => print(C().g); // Expected: 8
+```
+
+- **Expected:** Prints `8`, as the VM and dart2js.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `4`: the getter written in `C` is not called.
+- *Origem:* `corpus/js/422_setter_covariance_from_a_subclass.dart`.
+
+### UP08
+
+**DDC: a final field of a `mixin class` is overwritten through the setter of the superclass**
+
+```dart
+class A {
+  int a = 1;
+  int get read => a;
+}
+
+mixin class M {
+  final int a = 7;
+}
+
+class Z extends A with M {}
+
+void main() {
+  final Z z = Z();
+  final A up = z;
+  up.a = 5; // Calls the setter of A; the field of M is final.
+  print(z.a); // Expected: 7
+}
+```
+
+- **Expected:** Prints `7`, as the VM and dart2js: the write goes to the field of `A`.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `5`.
+- *Origem:* `corpus/js/373_campo_sob_acessor_herdado.dart`.
+
+### UP09
+
+**DDC: the `noSuchMethod` setter of an interface changes the final field of an enum**
+
+```dart
+abstract class I {
+  int _x = 0;
+}
+
+enum E implements I {
+  a;
+
+  @override
+  final int _x = 1;
+  @override
+  dynamic noSuchMethod(Invocation i) => 'ignored';
+}
+
+void main() {
+  final I e = E.a;
+  e._x = 5; // noSuchMethod
+  print(E.a._x); // Expected: 1
+}
+```
+
+- **Expected:** Prints `1`, as the VM and dart2js: the write calls `noSuchMethod`.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `5`.
+- *Origem:* `corpus/js/373_campo_sob_acessor_herdado.dart`.
+
+### UP10
+
+**DDC: writes to a private covariant field of a mixin are not checked**
+
+```dart
+mixin M<T> {
+  T? _x;
+}
+
+class C<T> with M<T> {}
+
+void main() {
+  final c = C<int>();
+  final C<Object> o = c;
+  o._x = 'text'; // Expected: TypeError
+  print(c._x);
+}
+```
+
+- **Expected:** `TypeError`, as the VM and dart2js -O2. dartdevc throws too if the field is public.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `text`: an `int?` field holds a string.
+- *Origem:* `corpus/js/416_covariant_fields_dartdevc_does_not_check.dart`.
+
+### UP11
+
+**DDC: writes to a private `covariant` field that a subclass narrows are not checked**
+
+```dart
+class A {}
+
+class B extends A {}
+
+class Base {
+  covariant A _x = A();
+}
+
+class Narrow extends Base {
+  @override
+  B _x = B();
+}
+
+void main() {
+  final n = Narrow();
+  final Base b = n;
+  b._x = A(); // Expected: TypeError
+  final B y = n._x;
+  print(y);
+}
+```
+
+- **Expected:** `TypeError`, as the VM and dart2js -O2. dartdevc throws too if the field is public.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `Instance of 'A'`: a variable of type `B` holds an `A`.
+- *Origem:* `corpus/js/371_campo_privado_covariante`, `416`.
+
+### UP12
+
+**DDC: the named argument of an inherited private method that an interface makes covariant is not checked**
+
+```dart
+abstract class Taker<T> {
+  String _m(T x, {T? y});
+}
+
+class Plain {
+  String _m(num x, {num? y}) => '$x $y';
+}
+
+class C extends Plain implements Taker<num> {}
+
+void main() {
+  final Taker<Object> t = C();
+  print(t._m(1, y: 'text')); // Expected: TypeError
+}
+```
+
+- **Expected:** `TypeError`, as the VM and dart2js -O2. dartdevc throws too if the method is public.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `1 text`.
+- *Origem:* `corpus/js/412_covariancia_de_nomes_privados`.
+
+### UP13
+
+**DDC: initializing a private final field calls the setter with the same name**
+
+```dart
+class P {
+  final String _n;
+  P(this._n);
+  set _n(String v) => print('setter called with $v');
+}
+
+void main() => print(P('a')._n); // Expected: only "a"
+```
+
+- **Expected:** Prints `a`, as the VM and dart2js.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `setter called with a` and `null`: the field is never set. A public field works.
+- *Origem:* `corpus/js/437_setters_beside_final_variables`.
+
+### UP14
+
+**DDC: dynamic write to a final field that overrides an assignable one throws `NoSuchMethodError`**
+
+```dart
+class A {
+  int x = 1;
+}
+
+class B extends A {
+  @override
+  final int x = 2;
+}
+
+void main() {
+  final dynamic b = B();
+  b.x = 5; // Calls the setter inherited from A.
+  print(b.x); // Expected: 2
+}
+```
+
+- **Expected:** Prints `2`, as the VM and dart2js: the inherited setter is called.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 throw `NoSuchMethodError: 'x='`.
+- *Origem:* `corpus/js/370`, `375`, `376`.
+
+### UP15
+
+**DDC: dynamic call with a named argument called `hasOwnProperty` fails**
+
+```dart
+void f({int? toString, int? hasOwnProperty}) => print('$toString $hasOwnProperty');
+
+void main() {
+  final dynamic g = f;
+  g(toString: 1, hasOwnProperty: 2); // Expected: 1 2
+}
+```
+
+- **Expected:** Prints `1 2`, as the VM and dart2js.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 throw `TypeError: optionalNamed.hasOwnProperty is not a function`.
+- **Notes:** The names are looked up in plain `{}` objects. `Object.create(null)` and `in` avoid it.
+- *Origem:* `corpus/js/355_auditoria_b25_named_prologue.dart`.
+
+### UP16
+
+**DDC: a class with a member called `$ti` breaks type tests**
+
+```dart
+class C {
+  int $ti = 1;
+}
+
+void main() {
+  final Object c = C();
+  print(c is List<int>); // Expected: false
+  print((c as C).$ti); // Expected: 1
+  print(c.runtimeType); // Expected: C
+}
+```
+
+- **Expected:** Prints `false`, `1` and `C`, as the VM.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 throw `TypeError: Cannot create property 'Symbol(_isSubtypeCache)' on number '1'`.
+- **Notes:** The runtime reads the type of the object from the property `$ti`, which the field of the program takes.
+- *Origem:* `corpus/js/443_names_with_dollar.dart`.
+
+### UP17
+
+**DDC: `WeakReference` and `Finalizer` have no fallback, unlike dart2js**
+
+```dart
+void main() => print(WeakReference(Object()).target != null);
+```
+
+- **Expected:** Prints `true` also where JavaScript has no `WeakRef` (Firefox before 79, Safari before 14.1, Chrome before 84), as dart2js does.
+- **Actual:** dartdevc 3.6.2 and 3.14.5: `ReferenceError: WeakRef is not defined`. To see it in a new browser, `delete globalThis.WeakRef` before loading the program.
+- **Notes:** `js_runtime/lib/core_patch.dart` looks for the constructor (`_findWeakRefConstructor`); `js_dev_runtime/patch/core_patch.dart` writes `new WeakRef(#)`.
+- *Origem:* JS59, Firefox 78 e Safari 11.1.2 reais.
+
+### UP18
+
+**DDC: changing a list during `for`-`in` does not throw `ConcurrentModificationError`**
+
+```dart
+void main() {
+  final l = [1, 2, 3];
+  for (final x in l) {
+    print(x);
+    if (x == 1) l.add(4);
+  } // Expected: ConcurrentModificationError after 1
+}
+```
+
+- **Expected:** Prints `1` and throws, as the VM and dart2js.
+- **Actual:** dartdevc 3.6.2 and 3.14.5 print `1`, `2`, `3` and `4`.
+- **Notes:** The loop is written as the `for`-`of` of JavaScript. It may be intended; ask before calling it a defect.
+- *Origem:* `corpus/js/408_lista_alterada_durante_o_laco.dart`.
+
+### UP19
+
+**CFE: stack overflow with `X extends FutureOr<X>` in a conditional expression**
+
+```dart
+import 'dart:async';
+
+extension S<T> on T {
+  T check<R extends T Function(T)>() => this;
+}
+
+void f<X extends FutureOr<X>>(X x, bool b) {
+  final z = b ? x : ((throw 0) as FutureOr<X>);
+  z.check<FutureOr<X> Function(FutureOr<X>)>();
+}
+
+void main() => f<Object>(1, true);
+```
+
+- **Expected:** Compiles: `dart analyze` 3.14.5 finds no error.
+- **Actual:** `dart compile kernel` 3.6.2 and 3.14.5: `Crash when compiling ... Stack Overflow`, in `Types.performSubtypeCheck` (`pkg/kernel/lib/src/types.dart`). In 3.6.2 the line of `check` is not needed.
+- **Notes:** The test of the SDK for this rule, `tests/language/least_upper_bound/least_upper_bound_greatest_closure_2_test.dart`, crashes both versions in the same way. #46524 (open since 2021) reports a stack overflow of the analyzer with that test.
+- *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP20
+
+**analyzer: stack overflow in `isNonNullable` with `X extends FutureOr<X>`**
+
+```dart
+import 'dart:async';
+
+void f<X extends FutureOr<X>>(X x, FutureOr<Object> y, bool b) {
+  final z = b ? x : y;
+  print([z].runtimeType);
+}
+
+void main() => f<Object>(1, 2, false);
+```
+
+- **Expected:** No issue, as 3.14.5 answers.
+- **Actual:** `dart analyze` 3.6.2: `Internal error: Stack Overflow`, in `TypeSystemImpl.isNonNullable`.
+- **Notes:** Fixed in 3.14.5: no issue to open. Kept for the record.
+- *Origem:* a mesma família do UP01.
+
+## Como repetir
+
+- **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
+  sem isso ele esgota a memória da máquina.
+- **dart2js:** `dart compile js -O2 -o main.js main.dart` e o Node, com
+  `globalThis.self = globalThis` antes de carregar o arquivo.
+- **dartdevc:** o `dart_sdk.js` de cada versão sai do `ddc_platform.dill` dela
+  (`scripts/generate-dart-sdk.ps1`). O programa é compilado com
+  `dart <sdk>/bin/snapshots/dartdevc.dart.snapshot --modules=es6 -o main.mjs main.dart`.
+
+## A confirmar
+
+Vistos, mas sem programa mínimo repetido nas duas versões. Não abrir *issue*
+antes disso.
+
+- **CFE 3.13.4, recurso experimental `augment`:** quebra com
+  `LateInitializationError` em `augmentation` de campo, e com
+  `SimpleIdentifier is not NominalParameters?` em `augment extension` sem o `on`
+  (`docs/AUGMENTATIONS.md`).
+- **CFE 3.6.2, `class_augmentation_test.dart`:** o compilador quebra (código 252)
+  num arquivo da suíte oficial que usa macros. As macros foram abandonadas, então
+  talvez não interesse.
+- **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
+  UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
+
+## Já relatados por outros
+
+- **dart2js 3.6.2:** `List.unmodifiable(...)` inlinado num método `async` gera uma
+  atribuição a uma variável nunca definida
+  ([#63337](https://github.com/dart-lang/sdk/issues/63337), corrigido por
+  [#59790](https://github.com/dart-lang/sdk/issues/59790)). Caso:
+  `corpus/js/203_antigo_unmodifiable_async`.
+- **SIMD na VM mais lento que o código escalar:**
+  [#62618](https://github.com/dart-lang/sdk/issues/62618) e
+  [#61087](https://github.com/dart-lang/sdk/issues/61087).

@@ -10,6 +10,7 @@ e de que data, e onde ele perde das ferramentas oficiais. Os números antigos
 não foram medidos de novo: a data ao lado de cada um diz quanto confiar nele.
 
 - O que falta, item por item: [docs/PENDENCIAS.md](docs/PENDENCIAS.md).
+- Defeitos do Dart oficial que achamos, com o texto pronto para abrir *issues*: [docs/BUGS-DART-UPSTREAM.md](docs/BUGS-DART-UPSTREAM.md).
 - Decisões e plano: [PLANO.md](PLANO.md).
 - Próximas otimizações, com prioridade para o nativo:
   [docs/ROTEIRO-OTIMIZACAO-AVANCADA.md](docs/ROTEIRO-OTIMIZACAO-AVANCADA.md).
