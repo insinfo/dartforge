@@ -46,7 +46,75 @@ pelas correções da segunda quinzena de outubro
 - O File Explorer do dart_ui tinha 28,3 MB contra 11,7 MB em 18/10: o código por operação é
   muito maior que o da VM. Tamanho e velocidade aqui são o mesmo problema.
 
-## 3. As etapas
+## 3. O princípio: só o comportamento observável obriga
+
+> O DartForge preserva o comportamento observável do programa Dart e elimina toda
+> abstração que não seja necessária para produzi-lo, até chegar ao código que um
+> especialista escreveria à mão para o alvo.
+
+Decisão do proprietário em 24/12/2026. É a regra "como se" (*as-if*): o programa compilado
+se comporta **como se** tivesse executado o original. Classes, construtores, getters,
+operadores, closures, iteradores, genéricos e a máquina de estados do `async` podem sumir
+inteiros. O que não pode mudar:
+
+- a ordem dos efeitos: E/S, DOM, FFI e escritas que outro código lê;
+- qual exceção sai, e em que ponto (`RangeError`, `TypeError`, covariância). Em `-O3` e
+  `-O4` o JS dispensa parte das checagens, como o dart2js, e só nesses níveis;
+- `identical`, `hashCode`, `runtimeType` e `toString()`, quando o programa os consulta;
+- a aritmética do alvo: `int` de 64 bits com volta no nativo, número do JavaScript na web;
+  `NaN`, `-0.0` e a ordem das somas de `double`. Trocar um laço de soma por `n(n-1)/2` vale
+  no nativo e **não** vale no JS quando o total passa de 2^53.
+
+**A ordem é provar primeiro e esquecer depois.** Os fatos que permitem apagar uma abstração
+vêm da linguagem (`final`, `sealed`, tipos, mundo fechado). Por isso ela só sai da HIR, ou do
+SSA do JS, depois de o fato ter sido usado; baixar cedo demais para o LLVM perde o fato. E o
+compilador só usa o que consegue provar para **todas** as entradas: a equivalência de dois
+programas quaisquer é indecidível, então o alvo é sempre um trecho delimitado.
+
+### 3.1 Programas-espelho: onde estamos
+
+A medida deste princípio é escrever a mesma conta de duas formas, com as abstrações e à mão, e
+comparar o código gerado. O primeiro conjunto está em
+[`bench/mirror/abstractions.dart`](../bench/mirror/abstractions.dart). Examinado em 24/12 (o
+código gerado, não o tempo; JS em `-O4`, nativo arm64 com `--optimize`):
+
+| Programa | dart2js 3.14.5 | JS do DartForge | Nativo do DartForge |
+|---|---|---|---|
+| `viaPoints`: três `Point`, um operador e um getter | `a + 10 + (b + 20)` | **três objetos, uma chamada e um getter** | sete instruções, sem objeto |
+| `sumLoop`: soma de `0..n-1` | laço | laço | fórmula fechada, sem laço |
+| `partial`: `Point` que só escapa num ramo | aloca só no ramo | **aloca sempre** | **aloca sempre**; 96 instruções |
+| `pipeline`: `where`/`map`/`fold` | iteradores e closures | iteradores e closures | iteradores, closures e três chamadas por seletor; 371 instruções |
+| `manual`: o mesmo à mão | laço simples | laço simples | laço; 428 instruções, com os caminhos genéricos |
+
+- A saída do nativo é igual à da VM; a do JS do DartForge, com e sem o SSA, é igual à do
+  dart2js (`6` onde a VM escreve `6.0`, a regra de números da web).
+- As instruções do nativo foram contadas compilando o LLVM IR com `clang -O2`, sem a
+  otimização na ligação que o `--optimize` faz depois.
+- No JS, com o SSA ligado (etapa 2, ainda em prova), `viaPoints` fica fora do grafo
+  pela recusa `operator of an object`, `pipeline` por `closure or constructor`, e em `partial`
+  o grafo não usa os valores que o construtor acabou de gravar.
+
+### 3.2 As tarefas que saem daqui
+
+Na ordem, depois da etapa 0:
+
+| # | Tarefa | Etapa | Fecha quando |
+|---|---|---|---|
+| 1 | Verificador de espelhos: um script que compila os pares e confere no código gerado o número de objetos, closures, chamadas por seletor e caixas | 1 | roda em cerca de um minuto e falha se um espelho piorar |
+| 2 | Mais espelhos: closure capturada, `for`-`in`, record, enum, extension type, `String` montada por partes, `async` que não suspende. Cada um com o par que **não** pode ser simplificado (exceção, efeito na chamada, `identical`) | 1 | os pares proibidos dão a saída da VM |
+| 3 | JS: operador de objeto no SSA, construtor pequeno embutido e leitura de campo trocada pelo valor recém-gravado, como o dart2js | 2 | `viaPoints` sem objeto; `partial` aloca só no ramo |
+| 4 | Nativo: análise de escape parcial | 4 | `partial` aloca só no ramo, sob `--gc-stress` |
+| 5 | Nativo: o acesso a campo de um objeto recém-criado não testa se ele é referência válida | 3 | some o `select` por acesso em `partial` |
+| 6 | Nativo: `manual` com um caminho só quando a classe da lista é conhecida | 2 | sem chamada por seletor nesse caso |
+| 7 | JS e nativo: `pipeline` vira o laço de `manual` | 5 | mesmas alocações e chamadas que o par escrito à mão |
+| 8 | Avaliação parcial: função pura chamada só com constantes é executada na compilação, com limite de passos | 2 | tabela ou configuração constante vira literal |
+
+A tarefa 3 é a única em que o dart2js já faz e nós não. Mas ela não pesa no ngx_next: nas
+2.232 funções da página de medição, nenhuma é recusada por `operator of an object`, e no
+código quente os dois compiladores criam praticamente os mesmos objetos. Lá o que mais pesa é
+o `updateView` (cerca de 682 ms por carga contra 515 do dart2js), que vem antes no JS.
+
+## 4. As etapas
 
 ### Etapa 0: zerar os defeitos (em andamento; condição para todas as outras)
 
@@ -156,7 +224,7 @@ Só começam quando as anteriores estiverem medidas, e fora do caminho normal de
   gravado como regra depois de verificado;
 - **layout de objetos guiado por perfil**.
 
-## 4. O que foi avaliado e fica de fora
+## 5. O que foi avaliado e fica de fora
 
 | Ideia | Por quê |
 |---|---|
@@ -167,7 +235,7 @@ Só começam quando as anteriores estiverem medidas, e fora do caminho normal de
 | Heurísticas aprendidas (MLGO) | Precisa antes de heurística própria boa e de uma base grande de medições. |
 | BOLT no executável gerado | A documentação que lemos cobre só ELF ([PESQUISA-OTIMIZACAO.md](PESQUISA-OTIMIZACAO.md) §15): não serve ao macOS nem ao Windows. A ordem do código vem do PGO da etapa 6. |
 
-## 5. Leituras, por etapa
+## 6. Leituras, por etapa
 
 | Etapa | Trabalhos |
 |---|---|

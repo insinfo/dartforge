@@ -961,6 +961,10 @@ verificador provados; logo depois começam as técnicas mais avançadas, com pri
 código nativo. As etapas, as condições e o que foi descartado estão em
 [docs/ROTEIRO-OTIMIZACAO-AVANCADA.md](docs/ROTEIRO-OTIMIZACAO-AVANCADA.md):
 
+O princípio que governa todas: só o comportamento observável do programa obriga; toda
+abstração da linguagem que não seja necessária para produzi-lo deve sumir do código gerado.
+A medida são os programas-espelho (`bench/mirror/`), a mesma conta com abstrações e à mão.
+
 0. zerar os defeitos (nativo em `corpus/js`, SSA etapa 2, pendências JS);
 1. verificador da HIR inteira depois de cada passe, e medição nova do nativo;
 2. chamadas: alvo único, resumo de efeitos, inlining por custo;
