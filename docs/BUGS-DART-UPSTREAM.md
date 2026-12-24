@@ -56,6 +56,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP24 | Compilador comum (CFE) | programa válido recusado | recusa `FutureOr<Object?>` onde se espera `FutureOr<Object>?` | continua no 3.14.5 | — |
 | UP25 | Compilador comum (CFE) | programa válido recusado | variável com função genérica, passada como argumento, vira função de `Never` | continua no 3.14.5 | — |
 | UP26 | dart2js | resultado errado sem aviso | com otimização, chamada dinâmica não confere a quantidade de argumentos de tipo | continua no 3.14.5 | — |
+| UP27 | dartdevc | parada de programa válido | construtor `name` com um estático `name` na superclasse para o programa ao carregar | continua no 3.14.5 | — |
 | UP28 | Analisador | programa inválido aceito | aceita função genérica onde se espera `FutureOr` de um tipo de função | continua no 3.14.5 | — |
 | UP30 | Compilador comum (CFE) | resultado errado sem aviso | fábrica que redireciona para um alias perde os argumentos de tipo do alias | continua no 3.14.5 | — |
 | UP31 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias genérico exige os argumentos da classe | continua no 3.14.5 | — |
@@ -635,6 +636,28 @@ void main() {
 - **Actual:** dart2js 3.6.2 and 3.14.5, from -O1 to -O4, print `1`.
 - **Notes:** The same happens to closures, to generic functions with too many type arguments, to methods and to `list.add<int>(1)`. With 3.14.5, `-O1 --disable-rti-optimization` checks again, so the cause is in the optimizations of run-time types. We do not know whether it is an intended trade, but the help of `dart compile js` says that the optimizations of -O2 "respect the language semantics and are safe for all programs".
 - *Origem:* suíte oficial de linguagem (`vm/regress_39283_test`), 24/12/2026.
+
+### UP27
+
+**DDC: a named constructor `name` under a static getter `name` of the superclass stops the program when it loads**
+
+```dart
+class S {
+  static String get name => 'S';
+}
+
+class C extends S {
+  final int n;
+  C.name(this.n);
+}
+
+void main() => print(C.name(2).n);
+```
+
+- **Expected:** Prints `2`. The VM and dart2js 3.6.2 and 3.14.5 do.
+- **Actual:** dartdevc 3.6.2 and 3.14.5: `TypeError: Cannot set property name_ of class S extends core.Object { ... } which has only a getter`, when the module loads.
+- **Notes:** Cause (`pkg/dev_compiler/lib/src/kernel/compiler.dart`, and `compiler_new.dart` in 3.14.5): the static member and the constructor are both emitted as `name_`. `_defineValueOnClass` should use `dart.defineValue` here, but it receives the JavaScript name, `name_`, and `_superclassHasStatic` looks for it among the Dart names of the members, where it is `name`. The plain assignment then finds the inherited accessor, which has no setter.
+- *Origem:* caso 475 do corpus, 24/12/2026.
 
 ### UP28
 
