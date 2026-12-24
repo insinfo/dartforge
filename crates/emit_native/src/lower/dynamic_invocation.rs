@@ -104,8 +104,9 @@ pub fn guarded_helper(ctx: &Context, name: &str) -> Option<&'static [&'static st
 /// * a concrete class whose supertype from another library declares private
 ///   instance members the class cannot have: an interface it implements, or
 ///   an abstract private member of a class it extends. The other library's
-///   statically checked call of that member misses
-///   (`private_name_implementation`).
+///   statically checked call of that member misses, or reaches the stub that
+///   throws `NoSuchMethodError` (`private_name_implementation`,
+///   `sdk_source::generate_nsm_forwarder`).
 ///
 /// Conservative: a supertype with private members only implemented counts,
 /// whether or not some call of them exists.

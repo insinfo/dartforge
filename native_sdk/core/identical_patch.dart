@@ -68,7 +68,9 @@ Object _dartforgeCallError(String name) =>
 
 /// The selector the receiver's class does not have (`type`: 0 method, 1
 /// getter, 2 setter): as on the VM, the receiver's `noSuchMethod` gets the
-/// `Invocation`; its result is the call's.
+/// `Invocation`; its result is the call's. With 4 added to `type`, the member is
+/// a private one that the receiver's class cannot implement: that throws without
+/// calling `noSuchMethod`.
 @pragma("vm:entry-point")
 Object? _dartforgeNoSuchMethod(
     Object? receiver,
@@ -82,10 +84,11 @@ Object? _dartforgeNoSuchMethod(
   // `NoSuchMethodError.toString` gives its detailed text ("Class 'C' has no
   // instance getter 'x'. Receiver: ... Tried calling: x").
   final Invocation invocation;
-  if (type == 1) {
+  final kind = type & 3;
+  if (kind == 1) {
     invocation = new _InvocationMirror._withType(
         new Symbol(name), _InvocationMirror._GETTER, null, null, null);
-  } else if (type == 2) {
+  } else if (kind == 2) {
     invocation = new _InvocationMirror._withType(
         new Symbol("$name="),
         _InvocationMirror._SETTER,
@@ -110,6 +113,9 @@ Object? _dartforgeNoSuchMethod(
         named.isEmpty
             ? const <Symbol, Object?>{}
             : new Map<Symbol, Object?>.unmodifiable(named));
+  }
+  if (type != kind) {
+    throw new NoSuchMethodError.withInvocation(receiver, invocation);
   }
   return receiver.noSuchMethod(invocation);
 }

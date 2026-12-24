@@ -2144,44 +2144,29 @@ fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool 
     })
 }
 
-/// The entry of an inaccessible private member of a class with its own
-/// `noSuchMethod` (`private_member_inaccessible`): it throws
-/// `NoSuchMethodError`.
-fn generate_throwing_stub(
-    ctx: &Context,
-    module: &mut Module,
-    unit: UnitId,
-    symbol: &str,
-    fid: usize,
-    owner: ClassId,
-) {
-    let name_str = ctx.symbol_name(ctx.program.functions[fid].name).to_string();
-    let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
-    // This error belongs to the generated forwarder in the implementing
-    // class, rather than to the private interface member in another library.
-    let class = ctx.program.class(owner);
-    if let Some(declaration) = class.decl {
-        let ast = &ctx.program.unit(unit).ast;
-        b.mark_position(ast, ast.decl(declaration.decl).span.start);
-    }
-    b.add_param("this".to_string(), Type::Ref);
-    b.add_param_vector(DartEntryVector::Arguments);
-    b.add_param_vector(DartEntryVector::Descriptor);
-    b.declare_arc_uniform_return();
-    b.throw_nsm(&name_str);
-    if let Some(info) = b.func.debug_info.as_mut() {
-        info.user_name = Some(format!("{}.{}", ctx.symbol_name(class.name), name_str));
-    }
-    if !b.is_terminated() {
-        b.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
-    }
-    b.finish(module);
+/// Whether an interface of `cid` has such a member
+/// ([`private_member_inaccessible`]): those get their stub in any class.
+fn has_inaccessible_members(ctx: &Context, cid: ClassId) -> bool {
+    let library = ctx.program.classes[cid.0 as usize].library;
+    let Some(supertypes) = ctx.outline.hierarchy.get(cid).map(|d| &d.supertypes) else {
+        return false;
+    };
+    supertypes.keys().any(|k| {
+        let class = &ctx.program.classes[k.0 as usize];
+        class.library != library
+            && (class.instance_members.values())
+                .any(|f| private_member_inaccessible(ctx, cid, f.0 as usize))
+    })
 }
 
 /// The `noSuchMethod` forwarder of the member `fid` (uniform entry):
 /// unpacks the arguments as the member declares them (the defaults of the
 /// omitted optional ones), and the runtime builds the `Invocation` in declaration
 /// order and calls the `noSuchMethod` of the receiver.
+///
+/// With `thrower`, the class where `fid` is an inaccessible private member
+/// (`private_member_inaccessible`), it throws `NoSuchMethodError` instead, after
+/// the same checks of the arguments.
 fn generate_nsm_forwarder(
     ctx: &Context,
     module: &mut Module,
@@ -2189,10 +2174,21 @@ fn generate_nsm_forwarder(
     symbol: &str,
     fid: usize,
     ty: AccessKind,
+    thrower: Option<ClassId>,
 ) {
     let f = &ctx.program.functions[fid];
     let name_str = ctx.symbol_name(f.name).to_string();
     let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
+    // The error belongs to the generated forwarder in the implementing class,
+    // rather than to the private interface member in another library.
+    let frame_name = thrower.map(|c| {
+        let class = ctx.program.class(c);
+        if let Some(declaration) = class.decl {
+            let ast = &ctx.program.unit(unit).ast;
+            b.mark_position(ast, ast.decl(declaration.decl).span.start);
+        }
+        format!("{}.{}", ctx.symbol_name(class.name), name_str)
+    });
     let this = Operand::Val(b.add_param("this".to_string(), Type::Ref));
     let args = Operand::Val(b.add_param_vector(DartEntryVector::Arguments));
     let desc = Operand::Val(b.add_param_vector(DartEntryVector::Descriptor));
@@ -2280,24 +2276,30 @@ fn generate_nsm_forwarder(
                 },
                 Type::Ref,
             );
-            // The value of the setter: the type of the field or parameter.
+            // The value of the setter: the type and the name of the parameter
+            // (`value` in the one of a field).
+            let parameter = ctx.outline.functions[fid].parameters.first();
             let value_type = match f.variable {
                 Some(var) => Some(super::members::variable_type(ctx, var)),
-                None => ctx.outline.functions[fid].parameters.first().map(|p| p.ty),
+                None => parameter.map(|p| p.ty),
             };
+            let value_name = (parameter.and_then(|p| p.name)).filter(|_| f.variable.is_none());
+            let value_name = value_name.map_or("value", |n| ctx.symbol_name(n));
             if let Some(t) = value_type.filter(|t| !super::typed_entry::is_top(ctx, *t)) {
                 b.with_member_type_context(fid, Some(this.clone()), None, |b| {
                     let rti = b.type_rti(t);
                     b.cast_rti_in(
                         v.clone(),
                         rti,
-                        super::rti::CastContext::Parameter(name_str.clone()),
+                        super::rti::CastContext::Parameter(value_name.to_string()),
                     );
                 });
             }
             (2, vec![v], Vec::new(), Operand::Constant(Constant::Int(0)))
         }
     };
+    // `_dartforgeNoSuchMethod`: 4 throws without calling `noSuchMethod`.
+    let code = if thrower.is_some() { code | 4 } else { code };
     let npos = values.len() - names.len();
     let n_named = names.len();
     // `dartforge_forward_nsm` reads all the captures as `Ref`: the values
@@ -2344,6 +2346,9 @@ fn generate_nsm_forwarder(
     }
     if !b.is_terminated() {
         b.terminate(Terminator::Return(Some(r)));
+    }
+    if let Some(info) = b.func.debug_info.as_mut() {
+        info.user_name = frame_name;
     }
     b.finish(module);
 }
@@ -3195,22 +3200,24 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
             }
             // `noSuchMethod` forwarders: the class with its own `noSuchMethod`
             // answers every member of its interfaces that it does not
-            // implement (the VM generates the forwarder in the kernel).
+            // implement (the VM generates the forwarder in the kernel). Without
+            // one, only those that it cannot implement.
+            let forwards = has_own_no_such_method(ctx, cid);
             if let Some(decl) = class.decl
-                && has_own_no_such_method(ctx, cid)
+                && (forwards || has_inaccessible_members(ctx, cid))
             {
                 for (selector, ty, fid) in members_to_forward(ctx, cid, &table) {
+                    let thrower = private_member_inaccessible(ctx, cid, fid).then_some(cid);
+                    if !forwards && thrower.is_none() {
+                        continue;
+                    }
                     let symbol = format!(
                         "df.{}.{}.$nsm.{}",
                         crate::context::escape_str(&ctx.library_name(class.library)),
                         crate::context::escape_str(ctx.symbol_name(class.name)),
                         crate::context::escape_str(&selector)
                     );
-                    if private_member_inaccessible(ctx, cid, fid) {
-                        generate_throwing_stub(ctx, module, decl.unit, &symbol, fid, cid);
-                    } else {
-                        generate_nsm_forwarder(ctx, module, decl.unit, &symbol, fid, ty);
-                    }
+                    generate_nsm_forwarder(ctx, module, decl.unit, &symbol, fid, ty, thrower);
                     table.push((selector, symbol));
                 }
             }

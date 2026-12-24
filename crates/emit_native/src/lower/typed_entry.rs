@@ -605,12 +605,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.class_by_tuple,
                 self.type_tuple,
             ) = saved;
-            let name = p
-                .name
-                .map(|n| self.ctx.symbol_name(n).to_string())
-                .unwrap_or_default();
+            // The setter of a field has no written parameter: it is `value`.
+            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
+            let context = super::rti::CastContext::Parameter(name.to_string());
             let v = self.coerce(v, Type::Ref);
-            self.cast_rti_in(v, typ, super::rti::CastContext::Parameter(name));
+            self.cast_rti_in(v, typ, context);
         }
     }
 
