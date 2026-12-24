@@ -373,13 +373,13 @@ impl Verifier<'_, '_> {
     /// forwarded constructor is `const` only if the superclass's is and no
     /// mixin declares a field (`ConstructorElementImpl.isConst` of forwarded
     /// constructors, `analyzer/lib/src/dart/element/element.dart:612-614`);
-    /// otherwise, `CONST_WITH_NON_CONST` at the `const` keyword.
+    /// otherwise, `CONST_WITH_NON_CONST` at the `const` keyword, and true.
     fn non_const_forwarded(
         &mut self,
         ty: ast::TypeId,
         mut the_constructor: Option<ast::Name>,
         span: Span,
-    ) {
+    ) -> bool {
         let program = self.m.program;
         let u = self.unit;
         let class = match self
@@ -390,7 +390,7 @@ impl Verifier<'_, '_> {
             _ => {
                 // The creation's type is not recorded: the written name.
                 let ast::TypeKind::Named { name, .. } = &program.unit(u).ast.ty(ty).kind else {
-                    return;
+                    return false;
                 };
                 // `C.the_name` comes out of the parser as a two-part name (`p.C` or
                 // `C.the_name`): the first part as a class is `C`, with the constructor.
@@ -421,22 +421,22 @@ impl Verifier<'_, '_> {
                 the_constructor = ctor;
                 match el {
                     Some(dartforge_elements::model::Element::Class(c)) => c,
-                    _ => return,
+                    _ => return false,
                 }
             }
         };
         let class = &class;
         if program.class(*class).kind != dartforge_elements::model::ClassKind::MixinApplication {
-            return;
+            return false;
         }
         let interner = self.m.interner;
         let the_key = match the_constructor {
             Some(n) if interner.resolve(n.sym) != "new" => Some(n.sym),
             _ => interner.lookup(""),
         };
-        let Some(the_key) = the_key else { return };
+        let Some(the_key) = the_key else { return false };
         let Some(is_const) = self.const_forwarded_constructor(*class, the_key, 0) else {
-            return;
+            return false;
         };
         if !is_const {
             self.report(
@@ -448,6 +448,7 @@ impl Verifier<'_, '_> {
                 Vec::new(),
             );
         }
+        !is_const
     }
 
     /// `isConst` of constructor `the_key` as seen by class `c` (forwarded in mixin
@@ -1765,16 +1766,20 @@ impl Verifier<'_, '_> {
                 let const_ = matches!(keyword, Some(ast::CreationKeyword::Const));
                 // `_checkForConstWithNonConst` with the forwarded constructor of a
                 // mixin application (inference does not resolve it).
-                if const_ && !matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_))) {
-                    self.non_const_forwarded(*ty, *constructor, a.expr(e).span);
-                }
+                let name = self.m.program.written_constructor(u, *ty, *constructor);
+                let creates = matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_)))
+                    || const_
+                        && !self.non_const_forwarded(*ty, *constructor, a.expr(e).span)
+                        && (self.m)
+                            .forwarded_constructor(u, e, name.map(|n| n.sym))
+                            .is_some();
                 // `visitInstanceCreationExpression` (`isConst`: `const`, or
                 // without a keyword in a constant context).
                 if const_ || (keyword.is_none() && in_const) {
                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
                 }
                 if const_ {
-                    if matches!(self.m.resolved(u, e), Some(Resolved::Constructor(_))) {
+                    if creates {
                         self.constant_creation(a, e, arguments);
                     }
                 } else {

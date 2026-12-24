@@ -1758,7 +1758,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         && self.ctx.program.classes[c.0 as usize].kind
                             == dartforge_elements::model::ClassKind::MixinApplication
                         && let Some(created) =
-                            self.new_mixin_application(ast, c, *ty, *constructor, arguments) =>
+                            self.new_mixin_application(c, *ty, *constructor, arguments) =>
                     {
                         self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
                         match created {

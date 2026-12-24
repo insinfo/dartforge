@@ -763,7 +763,7 @@ impl<'a> Engine<'a> {
                 keyword,
                 arguments,
                 constructor,
-                ..
+                ty,
             } => {
                 if !matches!(keyword, Some(ast::CreationKeyword::Const))
                     && !(keyword.is_none() && in_const)
@@ -772,9 +772,8 @@ impl<'a> Engine<'a> {
                 }
                 let Some(Resolved::Constructor(f)) = self.resolved(u, e) else {
                     // The forwarded constructor of a mixin application.
-                    if let Some((f, typ)) =
-                        self.forwarded_constructor(u, e, constructor.map(|n| n.sym))
-                    {
+                    let name = self.program.written_constructor(u, *ty, *constructor);
+                    if let Some((f, typ)) = self.forwarded_constructor(u, e, name.map(|n| n.sym)) {
                         let kw = self.creation_keyword(u, e, keyword.is_some());
                         let r = self.call_constructor(cx, e, f, arguments, kw, Some(typ));
                         return self.format_constructor_error(u, e, r);
@@ -3580,7 +3579,7 @@ impl<'a> Engine<'a> {
     /// not a mixin application, with the creation's type (`B`). Evaluating the
     /// forwarder is evaluating the superclass constructor with the same
     /// arguments.
-    fn forwarded_constructor(
+    pub(super) fn forwarded_constructor(
         &self,
         u: UnitId,
         e: ExprId,
@@ -3682,6 +3681,7 @@ impl<'a> Engine<'a> {
         typ: Option<TypeId>,
     ) -> R {
         let u = cx.unit;
+        let forwarded = typ.is_some();
         let typ = match typ {
             Some(t) => t,
             None => self.creation_type(u, e, f),
@@ -3695,14 +3695,31 @@ impl<'a> Engine<'a> {
                 self.creation_args.insert((u, arg.value));
             }
         }
-        self.evaluate_call(
+        let r = self.evaluate_call(
             cx,
             error,
             (f, typ),
             &CallArguments::Ast(args),
             the_keyword,
             true,
-        )
+        );
+        // To the analyzer the forwarded constructor calls `super(x, …)` with its
+        // parameters, and one without a value is not a constant.
+        if forwarded && !self.table.for_compile && matches!(r, Constant::Value(_)) {
+            let given = args.args.iter().filter(|a| a.name.is_none()).count();
+            let parameters =
+                (self.outline.functions.get(f.0 as usize)).map_or(&[][..], |d| &d.parameters[..]);
+            let named = |p: Option<SymbolId>| args.args.iter().any(|a| a.name.map(|n| n.sym) == p);
+            let missing = parameters.iter().enumerate().any(|(i, p)| match p.kind {
+                ast::ParameterKind::Required => i >= given,
+                ast::ParameterKind::Optional => false,
+                ast::ParameterKind::Named => p.required && !named(p.external_name.or(p.name)),
+            });
+            if missing {
+                return self.inv(u, e, c::INVALID_CONSTANT);
+            }
+        }
+        r
     }
 
     /// Evaluates the call of constructor `f` with the arguments (`cx`'s

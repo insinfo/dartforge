@@ -845,10 +845,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 else {
                     return None;
                 };
-                (
-                    *class,
-                    self.written_constructor_name(ast, *ty, *constructor)?,
-                )
+                (*class, self.written_constructor_name(*ty, *constructor)?)
             }
             _ => return None,
         };
@@ -913,13 +910,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// constructor it forwards, or `None` inside for the implicit default ones.
     pub(super) fn new_mixin_application(
         &mut self,
-        ast: &ast::Ast,
         c: dartforge_elements::model::ClassId,
         ty: ast::TypeId,
         constructor: Option<ast::Name>,
         arguments: &ast::Arguments,
     ) -> Option<Option<dartforge_elements::model::FunctionElementId>> {
-        let name = self.written_constructor_name(ast, ty, constructor)?;
+        let name = self.written_constructor_name(ty, constructor)?;
         if let Some(f) = self.constructor_of(c, name) {
             return Some(Some(f));
         }
@@ -933,26 +929,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `constructor` as the parser gives them.
     fn written_constructor_name(
         &self,
-        ast: &ast::Ast,
         ty: ast::TypeId,
         constructor: Option<ast::Name>,
     ) -> Option<dartforge_intern::SymbolId> {
-        // `new A.name(…)` without type arguments comes as the two-part type
-        // `A.name`, which is also how `p.A` is written.
-        let written = constructor.or_else(|| match &ast.ty(ty).kind {
-            ast::TypeKind::Named { name, .. }
-                if name.len() == 2
-                    && self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit_id, name[0].sym, name[1].sym)
-                        .is_none() =>
-            {
-                Some(name[1])
-            }
-            _ => None,
-        });
-        match written {
+        match (self.ctx.program).written_constructor(self.unit_id, ty, constructor) {
             Some(n) => Some(self.constructor_key(n.sym)),
             None => self.ctx.interner.lookup(""),
         }

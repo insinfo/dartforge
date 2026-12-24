@@ -3143,6 +3143,41 @@ fn constant_creation_through_a_mixin_application() {
     }
 }
 
+/// The analyzer reports the missing argument in the constant too, only for a
+/// forwarded constructor; the compilers do not (`TypeTable::for_compile`).
+#[test]
+fn missing_argument_of_a_forwarded_constant_constructor() {
+    let classes = "
+        class C {
+          final int n;
+          const C(this.n);
+          const C.named(int a, {required int b, int c = 1}) : n = a;
+          const C.optional([this.n = 3]);
+        }
+        mixin M {}
+        class E = C with M;
+        void main() { print(value); }";
+    for (creation, invalid) in [
+        ("E()", true),
+        ("const E()", true),
+        ("E.named(1)", true),
+        ("E.named(b: 2)", true),
+        ("const E.named(1)", true),
+        ("E.named(1, b: 2)", false),
+        ("const E.named(1, b: 2)", false),
+        ("const E.optional()", false),
+        ("E.optional()", false),
+        ("C()", false),
+    ] {
+        let source = format!("const value = {creation};{classes}");
+        let Some(diags) = constant_diagnostics_of(&source) else {
+            return;
+        };
+        let reported = code_names(&diags).contains(&"invalid_constant");
+        assert_eq!(reported, invalid, "{creation}: {diags:?}");
+    }
+}
+
 #[test]
 fn constant_modern_explicit_shorthand_constructor_defaults() {
     let source = "// @dart=3.13\n

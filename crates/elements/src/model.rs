@@ -1105,6 +1105,27 @@ impl Program {
             .and_then(|ns| ns.get(&name).copied())
     }
 
+    /// The constructor name written in a creation of `ty`, with `constructor`
+    /// as the parser gives it: `const A.name(…)` without type arguments comes
+    /// as the type `A.name`, which is also how `prefix.A` is written.
+    pub fn written_constructor(
+        &self,
+        unit: UnitId,
+        ty: ast::TypeId,
+        constructor: Option<ast::Name>,
+    ) -> Option<ast::Name> {
+        let ast::TypeKind::Named { name, .. } = &self.unit(unit).ast.ty(ty).kind else {
+            return constructor;
+        };
+        constructor.or(match name[..] {
+            [a, b] => (self.lookup_prefixed_in_unit(unit, a.sym, b.sym))
+                .is_none()
+                .then_some(b),
+            [_, _, name] => Some(name),
+            _ => None,
+        })
+    }
+
     /// The import prefixes visible in a unit.
     pub fn prefixes_in_unit(&self, unit: UnitId) -> &HashMap<SymbolId, Namespace> {
         let lib = self.library(self.unit(unit).library);
