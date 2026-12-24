@@ -905,12 +905,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         let cid = self.user_class_of(recv)?;
+        let from = self.library();
         for c in crate::lower::members::linearization(self.ctx, cid) {
             let class_ref = &self.ctx.program.classes[c.0 as usize];
             if !self.ctx.compiled_library(class_ref.library) {
                 return None;
             }
-            if let Some(&f) = class_ref.instance_members.get(&name_str) {
+            if let Some(f) = self.ctx.declared_for(c, name_str, from) {
                 let func = &self.ctx.program.functions[f.0 as usize];
                 if !setter && func.kind != FunctionKind::Setter {
                     return Some((c, MemberRef::Function(f)));
@@ -919,15 +920,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if setter {
                 let setter_name = format!("{}_=", self.ctx.symbol_name(name_str));
                 if let Some(s) = self.ctx.interner.lookup(&setter_name)
-                    && let Some(&f) = class_ref.instance_members.get(&s)
+                    && let Some(f) = self.ctx.declared_for(c, s, from)
                 {
                     return Some((c, MemberRef::Function(f)));
                 }
             }
-            if let Some(&v) = class_ref.fields.iter().find(|&&v| {
-                let var = &self.ctx.program.variables[v.0 as usize];
-                !var.static_ && var.name == name_str
-            }) {
+            if let Some(v) = self.ctx.field_for(c, name_str, from) {
                 return Some((c, MemberRef::Variable(v)));
             }
         }
@@ -1000,21 +998,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return None;
         }
-        let fid = self.member_in_class(cid, name_str)?;
+        let fid = self.member_in_class(cid, name_str, self.library())?;
         let f = &self.ctx.program.functions[fid];
         (crate::lower::user_function(self.ctx, fid) && !self.ctx.program.library(f.library).is_sdk)
             .then_some(fid)
     }
 
-    pub fn member_in_class(&self, cid: ClassId, name_str: &str) -> Option<usize> {
+    /// The member `name_str`, written in library `from`, that the superclass
+    /// chain of `cid` (with the mixins) declares first.
+    pub fn member_in_class(
+        &self,
+        cid: ClassId,
+        name_str: &str,
+        from: dartforge_elements::model::LibraryId,
+    ) -> Option<usize> {
         let sym = self.ctx.interner.lookup(name_str)?;
-        for c in crate::lower::members::linearization(self.ctx, cid) {
-            let class_ref = &self.ctx.program.classes[c.0 as usize];
-            if let Some(&f) = class_ref.instance_members.get(&sym) {
-                return Some(f.0 as usize);
-            }
-        }
-        None
+        crate::lower::members::linearization(self.ctx, cid)
+            .into_iter()
+            .find_map(|c| self.ctx.declared_for(c, sym, from))
+            .map(|f| f.0 as usize)
+    }
+
+    /// The library of the code being lowered: that of the private names in it.
+    pub(super) fn library(&self) -> dartforge_elements::model::LibraryId {
+        self.ctx.program.unit(self.unit_id).library
     }
 
     // ------------------------------------------------------------------
@@ -1922,9 +1929,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             decl.name
         };
-        // A library-private name: a homonym declared in another library does
-        // not override it.
-        let private = ctx.symbol_name(decl.name).starts_with('_');
         let mut exit = Vec::new();
         let mut open = false;
         for &kid in ctx.subtypes(cdecl).iter() {
@@ -1938,12 +1942,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let mut found = false;
             let lin = full_linearization(self.ctx, kid);
             for (pos, &c) in lin.iter().enumerate() {
-                let cl = &ctx.program.classes[c.0 as usize];
-                if let Some(&f) = cl.instance_members.get(&name_str) {
+                if let Some(f) = ctx.declared_for(c, name_str, decl.library) {
                     let f = f.0 as usize;
-                    if private && ctx.program.functions[f].library != decl.library {
-                        continue;
-                    }
                     if super::user_function(ctx, f) && has_body(ctx, f) {
                         // A copy of a mixin member is reached through the table.
                         open |= application_found(ctx, f, &lin, pos) > 1;

@@ -310,15 +310,12 @@ fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
     // `c` itself counts with a declaration of its own other than `fid` (an
     // abstract redeclaration over an inherited implementation).
     data.supertypes.keys().chain(std::iter::once(&c)).any(|&s| {
-        ctx.program.classes[s.0 as usize]
-            .instance_members
-            .get(&key)
-            .is_some_and(|g| {
-                let g = g.0 as usize;
-                g != fid
-                    && (s != c || ctx.program.functions[g].abstract_)
-                    && corresponding(ctx, fid, i, g).is_some_and(|j| covariant_in(ctx, g, j))
-            })
+        ctx.declared_for(s, key, f.library).is_some_and(|g| {
+            let g = g.0 as usize;
+            g != fid
+                && (s != c || ctx.program.functions[g].abstract_)
+                && corresponding(ctx, fid, i, g).is_some_and(|j| covariant_in(ctx, g, j))
+        })
     })
 }
 
@@ -433,7 +430,6 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
     {
         return Vec::new();
     }
-    let private = ctx.symbol_name(f.name).starts_with('_');
     let mut exit = Vec::new();
     for &kid in ctx.subtypes(cdecl).iter() {
         let class_ref = &ctx.program.classes[kid.0 as usize];
@@ -449,13 +445,8 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
         let implementation = super::members::linearization(ctx, kid)
             .into_iter()
             .find_map(|c| {
-                let g = ctx.program.classes[c.0 as usize]
-                    .instance_members
-                    .get(&f.name)?
-                    .0 as usize;
-                let ok = !(private && ctx.program.functions[g].library != f.library)
-                    && super::user_function(ctx, g)
-                    && super::members::has_body(ctx, g);
+                let g = ctx.declared_for(c, f.name, f.library)?.0 as usize;
+                let ok = super::user_function(ctx, g) && super::members::has_body(ctx, g);
                 ok.then_some(g)
             });
         let Some(g) = implementation else { continue };
@@ -1117,10 +1108,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// supertype).
     pub(super) fn interface_member(&self, c: ClassId, name: &str) -> Option<usize> {
         let sym = self.ctx.interner.lookup(name)?;
-        if let Some(f) = self.ctx.program.classes[c.0 as usize]
-            .instance_members
-            .get(&sym)
-        {
+        if let Some(f) = self.ctx.declared_for(c, sym, self.library()) {
             return Some(f.0 as usize);
         }
         let data = self.ctx.outline.hierarchy.get(c)?;
@@ -1132,9 +1120,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .collect();
         supers.sort_by_key(|s| s.0);
         supers.into_iter().find_map(|s| {
-            self.ctx.program.classes[s.0 as usize]
-                .instance_members
-                .get(&sym)
+            self.ctx
+                .declared_for(s, sym, self.library())
                 .map(|f| f.0 as usize)
         })
     }

@@ -1985,6 +1985,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if !self.ctx.compiled_library(class.library) {
                 break;
             }
+            // A private name of another library is not in this scope.
+            if !self.ctx.names_member_of(sym, self.library(), class.library) {
+                continue;
+            }
             if let Some(&f) = class
                 .instance_members
                 .get(&sym)

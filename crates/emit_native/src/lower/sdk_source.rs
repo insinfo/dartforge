@@ -805,7 +805,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         };
         let nullable = *nullable;
-        let fid = self.member_in_class(*class, "==")?;
+        let fid = self.member_in_class(*class, "==", self.library())?;
         let owner = self.ctx.program.functions[fid].class?;
         if !self
             .ctx

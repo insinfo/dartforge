@@ -1002,7 +1002,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let function = &self.ctx.program.functions[f.0 as usize];
                 let setter = (function.kind == FunctionKind::Getter && !function.static_)
                     .then(|| format!("{}_=", self.ctx.symbol_name(function.name)))
-                    .and_then(|key| self.member_in_class(receiver_class?, &key))
+                    .and_then(|key| self.member_in_class(receiver_class?, &key, function.library))
                     .map(|s| dartforge_elements::model::FunctionElementId(s as u32));
                 MemberRef::Function(setter.unwrap_or(f))
             }
@@ -1089,9 +1089,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // with the setter in `A` and the getter in `B`): then it
                     // starts at the class of the receiver.
                     let of = |c| {
-                        self.member_in_class(c, &name)
+                        self.member_in_class(c, &name, func.library)
                             .map(|fid| dartforge_elements::model::FunctionElementId(fid as u32))
-                            .or_else(|| interface_getter(self.ctx, c, &name))
+                            .or_else(|| interface_getter(self.ctx, c, &name, func.library))
                     };
                     of(cid).or_else(|| of(receiver_class?))
                 }
@@ -1208,6 +1208,7 @@ fn interface_getter(
     ctx: &crate::context::Context,
     cid: dartforge_elements::model::ClassId,
     name: &str,
+    from: dartforge_elements::model::LibraryId,
 ) -> Option<dartforge_elements::model::FunctionElementId> {
     let sym = ctx.interner.lookup(name)?;
     let mut queue = std::collections::VecDeque::from([cid]);
@@ -1217,7 +1218,7 @@ fn interface_getter(
             continue;
         }
         let class = &ctx.program.classes[c.0 as usize];
-        if let Some(&f) = class.instance_members.get(&sym)
+        if let Some(f) = ctx.declared_for(c, sym, from)
             && ctx.program.functions[f.0 as usize].kind != FunctionKind::Setter
         {
             return Some(f);

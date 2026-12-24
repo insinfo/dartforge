@@ -24,7 +24,7 @@ use super::rti::Recipe;
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
-use dartforge_elements::model::{ClassId, Element, FunctionRef};
+use dartforge_elements::model::{ClassId, Element, FunctionRef, LibraryId};
 use dartforge_frontend::ast::{self, DeclKind, ExprId, ExprKind, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -614,7 +614,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         };
         let call = self.ctx.interner.lookup("call")?;
-        let member = self.member_te_in_class(class, call)?;
+        let member = self.member_te_in_class(class, call, self.library())?;
         Some((self.resolved_member_te(Some(&member))?, Some(ty)))
     }
 
@@ -624,12 +624,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// representation it implements keep the ordinary resolution).
     pub fn member_te_by_name(&self, sym: SymbolId) -> Option<Resolved> {
         let (c0, _) = self.this_ext_type?;
-        self.member_te_in_class(c0, sym)
+        self.member_te_in_class(c0, sym, self.library())
     }
 
     /// Member `sym` of extension type `c0` (or of an extension type
-    /// it implements), as inference would resolve it.
-    pub fn member_te_in_class(&self, c0: ClassId, sym: SymbolId) -> Option<Resolved> {
+    /// it implements), written in library `from`, as inference would resolve it.
+    pub fn member_te_in_class(
+        &self,
+        c0: ClassId,
+        sym: SymbolId,
+        from: LibraryId,
+    ) -> Option<Resolved> {
         let mut queue = std::collections::VecDeque::from([c0]);
         let mut seen_set = std::collections::HashSet::new();
         while let Some(c) = queue.pop_front() {
@@ -637,10 +642,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let class = &self.ctx.program.classes[c.0 as usize];
+            let named = self.ctx.names_member_of(sym, from, class.library);
             if let Some(&f) = class
                 .instance_members
                 .get(&sym)
                 .or_else(|| class.static_members.get(&sym))
+                .filter(|_| named)
             {
                 return Some(Resolved::Member {
                     class: c,
@@ -652,6 +659,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .fields
                 .iter()
                 .find(|&&v| self.ctx.program.variables[v.0 as usize].name == sym)
+                .filter(|_| named)
             {
                 return Some(Resolved::Member {
                     class: c,
@@ -695,7 +703,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let class = &self.ctx.program.classes[c.0 as usize];
-            if let Some(&g) = class.instance_members.get(&sym) {
+            if let Some(g) = self.ctx.declared_for(c, sym, f.library) {
                 return Some(g);
             }
             queue.extend(

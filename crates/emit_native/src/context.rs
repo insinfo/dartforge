@@ -629,6 +629,40 @@ impl<'a> Context<'a> {
         self.in_module[lib.0 as usize]
     }
 
+    /// Whether `name`, written in library `from`, names a member that library
+    /// `owner` declares: a private name belongs to one library, and another
+    /// library's `_x` is a different member.
+    pub fn names_member_of(&self, name: SymbolId, from: LibraryId, owner: LibraryId) -> bool {
+        from == owner || !self.symbol_name(name).starts_with('_')
+    }
+
+    /// The instance member `name` that class `c` declares, for a name written
+    /// in library `from` ([`Self::names_member_of`]).
+    pub fn declared_for(
+        &self,
+        c: dartforge_elements::model::ClassId,
+        name: SymbolId,
+        from: LibraryId,
+    ) -> Option<dartforge_elements::model::FunctionElementId> {
+        let f = *self.program.class(c).instance_members.get(&name)?;
+        self.names_member_of(name, from, self.program.functions[f.0 as usize].library)
+            .then_some(f)
+    }
+
+    /// The instance field `name` that class `c` declares, for a name written in
+    /// library `from`.
+    pub fn field_for(
+        &self,
+        c: dartforge_elements::model::ClassId,
+        name: SymbolId,
+        from: LibraryId,
+    ) -> Option<dartforge_elements::model::VariableId> {
+        self.program.class(c).fields.iter().copied().find(|&v| {
+            let var = self.program.variable(v);
+            !var.static_ && var.name == name && self.names_member_of(name, from, var.library)
+        })
+    }
+
     /// Class `name` of `dart:<lib>` (source SDK), if loaded.
     pub fn sdk_class(&self, lib: &str, name: &str) -> Option<dartforge_elements::model::ClassId> {
         let uri = format!("dart:{lib}");

@@ -76,8 +76,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         key: Option<SymbolId>,
     ) -> SuperMember {
         for (p, &c) in lin.iter().enumerate().skip(pos + 1) {
-            let cl = &self.ctx.program.classes[c.0 as usize];
-            if let Some(&f) = key.and_then(|k| cl.instance_members.get(&k)) {
+            if let Some(f) = key.and_then(|k| self.ctx.declared_for(c, k, self.library())) {
                 let f = f.0 as usize;
                 if let Some(v) = self.ctx.program.functions[f].variable {
                     return SuperMember::Field(v);
@@ -91,10 +90,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     };
                 }
             }
-            if let Some(&v) = cl.fields.iter().find(|&&v| {
-                let var = &self.ctx.program.variables[v.0 as usize];
-                !var.static_ && var.name == name
-            }) {
+            if let Some(v) = self.ctx.field_for(c, name, self.library()) {
                 return SuperMember::Field(v);
             }
         }
@@ -470,9 +466,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let class = &self.ctx.program.classes[c.0 as usize];
             let mixins: Vec<_> = class.mixin_classes.iter().rev().copied().collect();
             for k in std::iter::once(c).chain(mixins) {
-                if let Some(&f) = self.ctx.program.classes[k.0 as usize]
-                    .instance_members
-                    .get(&key)
+                if let Some(f) = self.ctx.declared_for(k, key, self.library())
                     && super::sdk_source::implemented(self.ctx, f.0 as usize)
                 {
                     return Some(f.0 as usize);

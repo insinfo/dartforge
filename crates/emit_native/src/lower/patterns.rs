@@ -139,7 +139,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // Extension type: its member, statically (`extension_types.rs`);
         // what it does not declare is the representation's, through dispatch.
         if let Some(c) = class.filter(|&c| self.ctx.is_extension_type(c))
-            && let Some(r) = self.member_te_in_class(c, name_str)
+            && let Some(r) = self.member_te_in_class(c, name_str, self.library())
             && let Some(m) = self.resolved_member_te(Some(&r))
         {
             // The getter of a generic type receives the tuple of the annotation.
@@ -172,7 +172,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if !self.ctx.compiled_library(cl.library) {
                     break;
                 }
-                if let Some(&f) = cl.instance_members.get(&name_str) {
+                if let Some(f) = self.ctx.declared_for(k, name_str, self.library()) {
                     let fid = f.0 as usize;
                     if let Some(vid) = self.ctx.program.functions[fid].variable {
                         return self.read_field_with_late(val_ref, vid, span);
@@ -182,10 +182,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     return self.method_tearoff(val_ref, fid, span);
                 }
-                if let Some(&v) = cl.fields.iter().find(|&&v| {
-                    let var = &self.ctx.program.variables[v.0 as usize];
-                    !var.static_ && var.name == name_str
-                }) {
+                if let Some(v) = self.ctx.field_for(k, name_str, self.library()) {
                     return self.read_field_with_late(val_ref, v, span);
                 }
             }

@@ -791,9 +791,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // resolves it as a parameter, but the initializing parameter is not
                 // in the scope of the body — there `x` is the field.
                 if let (Some(this), Some(cid)) = (self.this_param.clone(), self.enclosing_class) {
-                    let field = super::members::layout(self.ctx, cid)
-                        .into_iter()
-                        .find(|v| self.ctx.program.variables[v.0 as usize].name == sym);
+                    // The last one declared: that of the class itself.
+                    let field = super::members::layout(self.ctx, cid).into_iter().rev().find(|v| {
+                        let var = &self.ctx.program.variables[v.0 as usize];
+                        var.name == sym && self.ctx.names_member_of(sym, self.library(), var.library)
+                    });
                     if let Some(vid) = field {
                         return self.read_field_with_late(this, vid, span);
                     }
@@ -1634,7 +1636,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         .program
                         .library(self.ctx.program.classes[cid.0 as usize].library)
                         .is_sdk
-                    && let Some(fid) = self.member_in_class(cid, "[]")
+                    && let Some(fid) = self.member_in_class(cid, "[]", self.library())
                     && let Some(r) =
                         self.call_source_member(target_op.clone(), fid, &[(None, idx_op.clone())])
                 {
