@@ -7210,6 +7210,64 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         (self.wrap_guards(js, guards), ty.with_nullable(true))
     }
 
+    /// The read of a compound assignment to `target`, when it writes through a
+    /// top-level setter or a static one of the extension around it. The common
+    /// resolution of the target is the setter's (JS40).
+    fn compound_getter(&mut self, target: ExprId) -> Option<(Js, Ty)> {
+        if let ExprKind::Identifier(name) = &self.expr(target).kind
+            && let IdentTarget::ExtStatic(extension, written) = self.ident_target(name.sym, target)
+        {
+            if self.ctx.program.function(written).kind != FunctionKind::Setter {
+                return None;
+            }
+            let name = self.name(name.sym).to_string();
+            return self.extension_static_get(extension, &name);
+        }
+        let (getter, name) = self.top_level_getter(target)?;
+        Some(self.emit_element_get(getter, &name))
+    }
+
+    /// The getter, or variable, that a compound assignment to the top-level name
+    /// `target` (`x` or `prefix.x`) reads when it writes through a setter: it
+    /// may be another library's.
+    fn top_level_getter(&self, target: ExprId) -> Option<(Element, String)> {
+        let program = self.ctx.program;
+        let (sym, binding) = match &self.expr(target).kind {
+            ExprKind::Identifier(name) => {
+                let IdentTarget::Element(written) = self.ident_target(name.sym, target) else {
+                    return None;
+                };
+                let binding = program.lookup_in_unit(self.unit, name.sym)?;
+                if binding.setter != Some(written) {
+                    return None;
+                }
+                (name.sym, binding)
+            }
+            ExprKind::Property {
+                target: prefix,
+                name,
+                ..
+            } => {
+                let ExprKind::Identifier(id) = &self.expr(*prefix).kind else {
+                    return None;
+                };
+                let IdentTarget::Prefix(prefix) = self.ident_target(id.sym, *prefix) else {
+                    return None;
+                };
+                let binding = program.lookup_prefixed_in_unit(self.unit, prefix, name.sym)?;
+                (name.sym, binding)
+            }
+            _ => return None,
+        };
+        let Some(Element::Function(setter)) = binding.setter else {
+            return None;
+        };
+        if program.function(setter).kind != FunctionKind::Setter {
+            return None;
+        }
+        Some((binding.getter?, self.name(sym).to_string()))
+    }
+
     fn emit_compound_inner(
         &mut self,
         target: ExprId,
@@ -7223,7 +7281,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let t = self.expr(target);
         let (read, read_ty, write): (Js, Ty, AssignmentWriter<'m, 'a>) = match &t.kind {
             ExprKind::Identifier(_) | ExprKind::Parenthesized(_) => {
-                let (r, rt) = self.emit_expr(target, None);
+                let (r, rt) = match self.compound_getter(target) {
+                    Some(read) => read,
+                    None => self.emit_expr(target, None),
+                };
                 let rt = self.receiver_ty(target, rt);
                 let tgt = target;
                 (
@@ -7351,13 +7412,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }),
                     )
                 } else if let Some((sjs, _)) = self.try_static_lvalue(*recv, &n) {
-                    let rt = self.type_of(target);
-                    let sjs2 = sjs.clone();
+                    let (read, rt) = match self.compound_getter(target) {
+                        Some(read) => read,
+                        None => (Js::prim(sjs.clone()), self.type_of(target)),
+                    };
                     (
-                        Js::prim(sjs),
+                        read,
                         rt,
                         Box::new(move |_s: &mut Self, v: &Js| {
-                            Js::new(format!("{sjs2} = {}", v.at(P_ASSIGN)), P_ASSIGN)
+                            Js::new(format!("{sjs} = {}", v.at(P_ASSIGN)), P_ASSIGN)
                         }),
                     )
                 } else if let ExprKind::Super = self.expr(*recv).kind {
