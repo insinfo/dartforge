@@ -2075,6 +2075,31 @@ pub(crate) fn the_call(
                 finals
             }
         };
+        // An override that is the target of `?.`/`?[`/`?..` (`isNullAware`):
+        // the checked argument type is the non-nullable one.
+        let null_aware = match inf.parent_of(cx.unit, e) {
+            dartforge_frontend::parents::Parent::Expr(parent) => {
+                match &inf.program.unit(cx.unit).ast.expr(parent).kind {
+                    ExprKind::Property {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    }
+                    | ExprKind::Index {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    }
+                    | ExprKind::Cascade {
+                        target: tgt,
+                        null_aware: true,
+                        ..
+                    } => *tgt == e,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
         // `EXTENSION_OVERRIDE_ARGUMENT_NOT_ASSIGNABLE` at the argument
         // (an611:src/dart/resolver/extension_member_resolver.dart:227-243);
         // `void` is `USE_OF_VOID_RESULT`. Only without type parameters or with
@@ -2094,31 +2119,6 @@ pub(crate) fn the_call(
             } else {
                 let map = inf.map(&data.type_params, &ext_args);
                 let on = inf.subst(data.on, &map);
-                // An override that is the target of `?.`/`?[`/`?..` (`isNullAware`):
-                // the checked argument type is the non-nullable one.
-                let null_aware = match inf.parent_of(cx.unit, e) {
-                    dartforge_frontend::parents::Parent::Expr(parent) => {
-                        match &inf.program.unit(cx.unit).ast.expr(parent).kind {
-                            ExprKind::Property {
-                                target: tgt,
-                                null_aware: true,
-                                ..
-                            }
-                            | ExprKind::Index {
-                                target: tgt,
-                                null_aware: true,
-                                ..
-                            }
-                            | ExprKind::Cascade {
-                                target: tgt,
-                                null_aware: true,
-                                ..
-                            } => *tgt == e,
-                            _ => false,
-                        }
-                    }
-                    _ => false,
-                };
                 let t = if null_aware { inf.non_null(t) } else { t };
                 if !inf.assignable(t, on) {
                     let sp = inf.span_expr(cx.unit, arg);
@@ -2132,6 +2132,12 @@ pub(crate) fn the_call(
                 }
             }
         }
+        let map = inf.map(&data.type_params, &ext_args);
+        let mut on = inf.subst(data.on, &map);
+        if null_aware {
+            on = inf.nullable(on);
+        }
+        expr::record_operand(inf, cx, args.args[0].value, t, on);
         cx.overlays.insert(e, (x, ext_args));
         return (t, false);
     }

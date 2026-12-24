@@ -614,6 +614,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
         let params = self.ctx.class_params[c.0 as usize].clone();
+        // `E<int>(x)` as a call has its type arguments, written or inferred, in
+        // the instantiation the common inference recorded.
+        let common = if explicit_args || params.is_empty() {
+            None
+        } else {
+            self.common_instantiation(arguments, params.len())
+        };
+        let explicit_args = explicit_args || common.is_some();
+        let class_args = common.unwrap_or(class_args);
         let explicit: HashMap<u32, Ty> = if explicit_args {
             params
                 .iter()

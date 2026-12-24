@@ -5611,8 +5611,7 @@ fn emit_constructor(
             .map(|n| static_member_name(ctx.name(n.sym)))
             .unwrap_or("new".into());
         let tsym = ctx.constructor_symbol(*target);
-        let tfid = tsym.and_then(|s| class.constructors.get(&s).copied());
-        let tsig = tfid.map(|f| ctx.fn_ty(f)).unwrap_or(Ty::Dynamic);
+        let tsig = e.initializer_signature(c, c, tsym);
         let (arg_js, _, _) = e.emit_args_for(&tsig, args, None);
         let mut all: Vec<String> = vec!["this".into()];
         if is_enum {
@@ -5734,9 +5733,7 @@ fn emit_constructor(
                             .map(|n| static_member_name(ctx.name(n.sym)))
                             .unwrap_or("new".into());
                         let ssym = ctx.constructor_symbol(*constructor);
-                        let sfid =
-                            ssym.and_then(|x| ctx.program.class(s).constructors.get(&x).copied());
-                        let ssig = sfid.map(|f| ctx.fn_ty(f)).unwrap_or(Ty::Dynamic);
+                        let ssig = e.initializer_signature(c, s, ssym);
                         let (arg_js, _, _) = e.emit_args_for(&ssig, arguments, None);
                         flush_stmts(&mut e, &mut body);
                         let sref = e.class_ref(s);

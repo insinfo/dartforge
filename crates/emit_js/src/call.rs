@@ -1385,6 +1385,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
     ) -> Option<(Js, Ty)> {
+        match self.type_name(recv) {
+            Some(Element::Class(c)) => {
+                return self.static_call_on_class(c, name, arguments, expected);
+            }
+            Some(Element::Extension(ext)) => {
+                return self.static_extension_call(ext, name, arguments, expected);
+            }
+            Some(Element::Typedef(td)) => {
+                let (class, args, explicit) = self.alias_creation(td)?;
+                return self
+                    .static_call_on_class_with(class, name, arguments, expected, args, explicit);
+            }
+            _ => {}
+        }
         let t = self.expr(recv);
         match &t.kind {
             ExprKind::Identifier(id) => match self.ident_target(id.sym, recv) {
@@ -1400,80 +1414,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let el = b.getter?;
                     Some(self.emit_element_call(el, arguments, expected))
                 }
-                IdentTarget::Element(Element::Class(c)) => {
-                    self.static_call_on_class(c, name, arguments, expected)
-                }
-                IdentTarget::Element(Element::Extension(ext)) => {
-                    self.static_extension_call(ext, name, arguments, expected)
-                }
-                IdentTarget::Element(Element::Typedef(td)) => {
-                    let (class, args, explicit) = self.alias_creation(td)?;
-                    self.static_call_on_class_with(class, name, arguments, expected, args, explicit)
-                }
                 _ => None,
             },
-            ExprKind::Property {
-                target: t2,
-                name: n2,
-                ..
-            } => {
-                if let ExprKind::Identifier(id) = &self.expr(*t2).kind {
-                    if let IdentTarget::Prefix(p) = self.ident_target(id.sym, *t2) {
-                        let sym = self.ctx.sym(self.name(n2.sym))?;
-                        let b = self
-                            .ctx
-                            .program
-                            .lookup_prefixed_in_unit(self.unit, p, sym)?;
-                        if let Some(Element::Class(c)) = b.getter {
-                            return self.static_call_on_class(c, name, arguments, expected);
-                        }
-                    }
-                }
-                None
-            }
-            ExprKind::TypeArguments {
-                target: t2,
-                type_args,
-            } if matches!(&self.expr(*t2).kind, ExprKind::Property { .. }) => {
-                // `p.C<int>.named(args)`
-                if let ExprKind::Property {
-                    target: t3,
-                    name: n3,
-                    ..
-                } = &self.expr(*t2).kind
-                {
-                    if let ExprKind::Identifier(id) = &self.expr(*t3).kind {
-                        if let IdentTarget::Prefix(p) = self.ident_target(id.sym, *t3) {
-                            let sym = self.ctx.sym(self.name(n3.sym))?;
-                            let b = self
-                                .ctx
-                                .program
-                                .lookup_prefixed_in_unit(self.unit, p, sym)?;
-                            if let Some(Element::Class(c)) = b.getter {
-                                let targs: Vec<Ty> =
-                                    type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                                let cname = if name == "new" { "" } else { name };
-                                let is_const = self.in_const;
-                                return Some(self.emit_constructor_call(
-                                    c, targs, true, cname, arguments, expected, is_const,
-                                ));
-                            }
-                        }
-                    }
-                }
-                None
-            }
             ExprKind::TypeArguments {
                 target: t2,
                 type_args,
             } => {
                 // `C<int>.named(args)`, `Alias<int>.named(args)`
-                if let ExprKind::Identifier(id) = &self.expr(*t2).kind {
-                    if let IdentTarget::Element(Element::Typedef(td)) =
-                        self.ident_target(id.sym, *t2)
-                    {
-                        let targs: Vec<Ty> =
-                            type_args.iter().map(|t| self.resolve_type(*t)).collect();
+                let element = self.type_name(*t2)?;
+                let targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
+                let (class, args) = match element {
+                    Element::Class(c) => (c, targs),
+                    Element::Typedef(td) => {
                         if let Some((class, args, explicit)) = self.alias_extension_type(td, &targs)
                         {
                             return self.static_call_on_class_with(
@@ -1483,28 +1435,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let data = &self.ctx.outline.typedefs[td.0 as usize];
                         let map: HashMap<u32, Ty> =
                             data.type_params.iter().map(|p| p.0).zip(targs).collect();
-                        if let Ty::Iface { class, args, .. } =
+                        let Ty::Iface { class, args, .. } =
                             self.ctx.ty_of(data.target_type).subst(&map)
-                        {
-                            let cname = if name == "new" { "" } else { name };
-                            let is_const = self.in_const;
-                            return Some(self.emit_constructor_call(
-                                class, args, true, cname, arguments, expected, is_const,
-                            ));
-                        }
+                        else {
+                            return None;
+                        };
+                        (class, args)
                     }
-                    if let IdentTarget::Element(Element::Class(c)) = self.ident_target(id.sym, *t2)
-                    {
-                        let targs: Vec<Ty> =
-                            type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                        let cname = if name == "new" { "" } else { name };
-                        let is_const = self.in_const;
-                        return Some(self.emit_constructor_call(
-                            c, targs, true, cname, arguments, expected, is_const,
-                        ));
-                    }
-                }
-                None
+                    _ => return None,
+                };
+                let cname = if name == "new" { "" } else { name };
+                let is_const = self.in_const;
+                Some(
+                    self.emit_constructor_call(
+                        class, args, true, cname, arguments, expected, is_const,
+                    ),
+                )
             }
             _ => None,
         }
@@ -1945,8 +1891,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // `Ext(x)` — a value for explicit access to the extension's members.
                 let _ = ext;
                 if let Some(a) = arguments.args.first() {
-                    let (js, ty) = self.emit_expr(a.value, None);
-                    return (js, ty);
+                    return self.emit_extension_receiver(a.value);
                 }
                 (Js::prim("null"), Ty::Dynamic)
             }

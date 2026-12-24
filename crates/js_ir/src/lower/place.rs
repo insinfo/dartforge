@@ -561,28 +561,14 @@ impl<'a> Lower<'a> {
         }
     }
 
-    /// The type a value has to have to be written, when it is `dynamic`.
-    fn write_type(&self, e: ast::ExprId, place: &Place) -> Lowered<TypeId> {
-        if let Some(&t) = self.types.write_types.get(&e) {
-            return Ok(t);
-        }
-        // `++` and `--` have no entry.
-        match *place {
-            Place::Local(var) => Ok(self.body.var(var).ty),
-            Place::Dynamic { .. } => Ok(self.input.core.dynamic_),
-            Place::Static(Member::Field(v))
-            | Place::Instance {
-                target: Member::Field(v),
-                ..
-            } => {
-                let ty = self.variable_type(v)?;
-                if self.input.table.has_parameters(ty) {
-                    return refuse("increment of a dynamic value");
-                }
-                Ok(ty)
-            }
-            _ => refuse("increment of a dynamic value"),
-        }
+    /// The type a value has to have to be written, when it is `dynamic`. The
+    /// inference records it for `++` and `--` only then.
+    fn write_type(&self, e: ast::ExprId) -> Lowered<TypeId> {
+        self.types
+            .write_types
+            .get(&e)
+            .copied()
+            .ok_or(Refusal("assignment without type"))
     }
 
     /// `target op= operand`, `target++` and the like. The target is evaluated
@@ -655,7 +641,7 @@ impl<'a> Lower<'a> {
         };
         let result = self.apply(operator, left, &[right], ty, offset)?;
         let result = if self.is_dynamic(ty) {
-            let to = self.write_type(e, place)?;
+            let to = self.write_type(e)?;
             self.coerce(result, to)
         } else {
             result
@@ -703,7 +689,7 @@ impl<'a> Lower<'a> {
     ) -> Lowered<ExprId> {
         let (ty, offset) = (self.type_of(e)?, self.at(e));
         let bool_ = self.input.core.bool_;
-        let to = self.write_type(e, place)?;
+        let to = self.write_type(e)?;
         let from = self.body.ty(read);
         let mut lets = Vec::new();
         let mut kept = read;

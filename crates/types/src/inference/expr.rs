@@ -5002,10 +5002,32 @@ fn binary_operator_with_target_member(
     };
     let ta = infer(inf, cx, arg, ctx_arg);
     if let Some(p) = param {
+        record_operand(inf, cx, arg, ta, p);
         verify_assignable_expr(inf, cx, arg, ta, p, ARGUMENT_TYPE_NOT_ASSIGNABLE.template);
     }
     let t = refine_numeric(inf, recv, &m, op, &[ta], ret);
     (t, Some(m))
+}
+
+/// Records the parameter `p` that receives `arg`, the operand of an operator,
+/// when its type `t` is `dynamic`: a backend converts it to `p`
+/// (`ensureAssignableResult(rightType, …)` in `_computeBinaryExpression`,
+/// 3.14.5 `inference_visitor.dart:7665`).
+pub(crate) fn record_operand(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    arg: ExprId,
+    t: TypeId,
+    p: TypeId,
+) {
+    let dynamic = inf.is_dynamic(t);
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].parameter_types;
+    if dynamic {
+        recorded.insert(arg, p);
+    } else if !recorded.is_empty() {
+        // A closure body may be inferred more than once.
+        recorded.remove(&arg);
+    }
 }
 
 fn is_refinable_numeric(inf: &BodyInferrer<'_>, m: &InterfaceMember, op: SymbolId) -> bool {
@@ -5549,7 +5571,13 @@ fn unary(
                 inf.assign_flow(&mut f, id, decl, res, Some(reason));
                 cx.flow = f;
             }
-            let _ = write;
+            let dynamic = inf.is_dynamic(res);
+            let recorded = &mut inf.body_types.units[cx.unit.0 as usize].write_types;
+            if dynamic {
+                recorded.insert(e, write);
+            } else if !recorded.is_empty() {
+                recorded.remove(&e);
+            }
             if prefix { res } else { read }
         }
     }
@@ -6954,6 +6982,7 @@ fn index_write(
             let u = inf.core.unknown;
             let ti = infer(inf, cx, index, pi.unwrap_or(u));
             if let Some(p) = pi {
+                record_operand(inf, cx, index, ti, p);
                 verify_assignable_expr(
                     inf,
                     cx,

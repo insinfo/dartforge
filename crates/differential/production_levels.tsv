@@ -58,3 +58,4 @@
 3	423_method_covariance_from_a_subclass	parameter check	the methods and operators that the subclasses check accept a `String` where a `num` is required (dart2js -O4 keeps the check of `Written.put`, whose type is narrower than that of the interface)
 3	424_private_setter_covariance_from_a_subclass	parameter check	the private setters that the subclasses check accept a `String` where a `num` is required
 3	412_covariancia_de_nomes_privados	parameter check	catches the `TypeError` of a covariant private parameter that receives a value of another type
+3	429_dynamic_operands_of_operators	implicit downcast	a `dynamic` operand of the wrong type reaches the operator, and a `dynamic` result the target, instead of throwing `TypeError`

@@ -2551,8 +2551,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 Some(_) => {
                     if let ast::ForInTarget::Expression(e) = target {
-                        let (ljs, _) =
-                            self.emit_assign_to(*e, &Js::prim(format!("{it}.current")), &elem_ty);
+                        let value =
+                            self.checked_target_value(*e, &format!("{it}.current"), &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
@@ -2584,7 +2585,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         None => crate::open_block!(self.w, "for (let {var_js} of {}) {{", ijs.code),
                     }
                     if let ast::ForInTarget::Expression(e) = target {
-                        let (ljs, _) = self.emit_assign_to(*e, &Js::prim(var_js.clone()), &elem_ty);
+                        let value = self.checked_target_value(*e, &var_js, &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }

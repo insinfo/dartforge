@@ -4887,8 +4887,48 @@ simples quando há um *stub* abaixo, e a escrita não é mais embutida ali.
 procurava o *setter* do supertipo pelo nome do *getter*, e nunca o achava:
 `class D implements G<num> { set g(num v) {…} }` aceitava qualquer valor.
 
+Quatro grupos da mesma família vieram depois.
+
+**7. Operadores** (`_computeBinaryExpression` do CFE). Um operando `dynamic` é
+convertido ao tipo do parâmetro do operador, e um resultado `dynamic` ao tipo
+escrito. Faltava em:
+- `x op= d`, em todo alvo (`s += d` com `String s` dava `v1`), menos quando o
+  valor lido era um número, que já convertia;
+- `super + d` e operador de extensão (`lista * d`);
+- `x op= v`, `x++` e `x--` quando o operador devolve `dynamic` e o alvo não é;
+- `x ??= d`, que convertia ao tipo **lido**, sem `null`: `String? s; s ??= d` com
+  `d` nulo lançava. Agora converte ao tipo escrito.
+
+Quem decide é a inferência comum, para o JS e o nativo:
+`parameter_types[operando]` e `write_types[atribuição]` (`resolved.rs`).
+
+**8. `Ext(a) * b`**, com o operador também no tipo de `a` (`OnInt(5) * 'b'`), e o
+unário (`-Ext(a)`) usavam o operador do tipo e ignoravam a extensão. Vale para
+qualquer argumento, não só `dynamic`, e em todos os níveis. O mesmo em
+`int? + s` com uma extensão em `int?`.
+
+**9. `super(d)` e `this(d)` em classe genérica.** O emissor inferia os argumentos
+de tipo do construtor a partir de `d`, e o parâmetro virava `dynamic`. Eles são os
+do supertipo da própria classe (`initializer_signature`, `expr.rs`). O mesmo em
+`E<String>(d)` com `E` um *extension type* genérico, que ignorava `<String>`.
+
+**10. Outras escritas e o receptor de uma extensão.** `Ext(d)` converte `d` ao
+tipo do `on`; o campo e o *setter* estáticos de uma extensão convertem o valor; e
+`for (x in e)` sobre uma variável que já existe converte o elemento ao tipo
+**declarado** dela, que a inferência grava em `write_types[alvo]`: o emissor só
+conhece o promovido.
+
+O caso 429 mostrou ainda dois defeitos sem relação com `dynamic`:
+- na poda, em `E(v).w += x`, com `w` de um *extension type*, só o *setter* ficava
+  vivo, e a leitura falhava em execução (`write_to_target`,
+  `crates/world/src/impact.rs`);
+- `Ext.campo += x` com um membro estático de uma extensão, e todo membro lido por
+  `prefixo.Ext` ou `prefixo.Alias`, liam o nome como se fosse uma variável
+  (`ReferenceError` ou `NoSuchMethodError`). `type_name` (`expr.rs`) agora resolve
+  o nome num só lugar, para a leitura, a chamada e as duas formas de escrita.
+
 **Níveis.** Tudo, menos o `as` por variável de 1, sai em `-O3` e `-O4`, como as
-outras checagens. Os cinco programas estão em `production_levels.tsv`.
+outras checagens. Os programas estão em `production_levels.tsv`.
 
 **Aplicações.** Em `-O2`, a única checagem nova no JS do diagnóstico e do
 router do ngx_next é o índice `tables[state]` de `_createTables` (`dart:core`,
@@ -4896,7 +4936,7 @@ router do ngx_next é o índice `tables[state]` de `_createTables` (`dart:core`,
 `Uri`. No showcase, no forms, no extras e no synth1000 não há nenhuma. Em
 `-O4` o JS dos seis sai igual.
 
-**Casos.** `corpus/js/420` a `424`.
+**Casos.** `corpus/js/420` a `424`, e `429` para 7 a 10.
 
 ### 16.32 Lista alterada durante o laço: a produção lança, como o dart2js
 

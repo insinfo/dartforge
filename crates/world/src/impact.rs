@@ -971,6 +971,22 @@ fn write_to_target(m: &mut Engine<'_>, ctx: &Context, lhs: ExprId) {
             m.use_function(f);
         }
     }
+    // An accessor of an extension type, likewise.
+    let of_extension_type = match &ast.expr(lhs).kind {
+        ExprKind::Property { target, name, .. } => {
+            extension_type_of(m, ctx, *target).map(|c| (c, name.sym))
+        }
+        ExprKind::Identifier(name) => ctx
+            .class
+            .filter(|&c| e.program.class(c).kind == ClassKind::ExtensionType)
+            .map(|c| (c, name.sym)),
+        _ => None,
+    };
+    if let Some((of, name)) = of_extension_type {
+        let text = e.interner.resolve(name);
+        use_extension_type_member(m, Some(of), text);
+        use_extension_type_member(m, Some(of), &format!("{text}_="));
+    }
     match &ast.expr(lhs).kind {
         ExprKind::Property { name, .. } => {
             let text = e.interner.resolve(name.sym);
@@ -991,7 +1007,8 @@ fn write_to_target(m: &mut Engine<'_>, ctx: &Context, lhs: ExprId) {
         // implements) is used here, or nothing keeps it but an unrelated
         // `[]=` selector somewhere in the program.
         ExprKind::Index { target, .. } if extension_type_of(m, ctx, *target).is_some() => {
-            if use_extension_type_member(m, ctx, *target, "[]=") && m.operators_by_selector() {
+            let of = extension_type_of(m, ctx, *target);
+            if use_extension_type_member(m, of, "[]=") && m.operators_by_selector() {
                 let receiver = receiver_class(m, ctx, *target);
                 m.new_selector_with_receiver("[]=", receiver);
             }
@@ -1015,21 +1032,16 @@ fn extension_type_of(m: &Engine<'_>, ctx: &Context, x: ExprId) -> Option<ClassId
     }
 }
 
-/// Uses the member `name` (an `instance_members` key) that an operation on
-/// `receiver` runs without naming it, when the static type of `receiver` is an
-/// extension type: the declaration's own, or the one of an extension type it
-/// implements. Returns whether the search reached an implemented class, whose
-/// member is dispatch by selector.
-fn use_extension_type_member(
-    m: &mut Engine<'_>,
-    ctx: &Context,
-    receiver: ExprId,
-    name: &str,
-) -> bool {
+/// Uses the member `name` (an `instance_members` key) that an operation on a
+/// receiver of the extension type `receiver` runs without naming it: the
+/// declaration's own, or the one of an extension type it implements. Returns
+/// whether the search reached an implemented class, whose member is dispatch by
+/// selector.
+fn use_extension_type_member(m: &mut Engine<'_>, receiver: Option<ClassId>, name: &str) -> bool {
     let e = m.e;
     let mut selector = false;
     let mut seen = Vec::new();
-    let mut pending: Vec<ClassId> = extension_type_of(m, ctx, receiver).into_iter().collect();
+    let mut pending: Vec<ClassId> = receiver.into_iter().collect();
     while let Some(c) = pending.pop() {
         if seen.contains(&c) {
             continue;
@@ -2519,7 +2531,8 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
             }
             // `value(..)` on an extension type runs its `call`, a static
             // function nothing else names. (`call` of a class is always live.)
-            use_extension_type_member(m, ctx, *target, "call");
+            let of = extension_type_of(m, ctx, *target);
+            use_extension_type_member(m, of, "call");
             // SDK: `JS_CLASS_REF(C)` hands the class to a JS *template*, which
             // extends or constructs it (`class _Record extends #`, `new #(…)`):
             // the class counts as instantiated.

@@ -480,6 +480,32 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.common_ty_in_scope(id)
     }
 
+    /// The type the common inference converts `operand` to: that of the
+    /// parameter of the operator, when the operand is `dynamic`.
+    fn common_operand_type(&self, operand: ExprId) -> Option<Ty> {
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        self.common_ty_in_scope(*unit.parameter_types.get(&operand)?)
+    }
+
+    /// Converts `value`, what the operator of the compound assignment, `++` or
+    /// `--` `node` gives, to the type written, when it is `dynamic`.
+    fn coerce_operator_result(&self, node: ExprId, value: Js) -> Js {
+        if !self.checks.downcasts {
+            return value;
+        }
+        // `++` and `--` have a write type only when the operator gives
+        // `dynamic`.
+        if matches!(self.expr(node).kind, ExprKind::Assign { .. })
+            && !self.common_type(node).is_some_and(|t| t.is_dynamic())
+        {
+            return value;
+        }
+        match self.common_write_type(node) {
+            Some(t) if !crate::own_sdk::is_top(self.ctx, &t) => self.as_cast(&value, &t),
+            _ => value,
+        }
+    }
+
     /// Converts `value`, the `dynamic` value of the declaration or assignment
     /// by the pattern `p`, to the type the pattern asks for. The value is still
     /// `dynamic` for the pattern, as in the CFE. The conversion is implicit
@@ -1054,6 +1080,41 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             )),
             ret,
         ))
+    }
+
+    /// `l op r` through an applicable (or the explicit) extension: `Ext|+`.
+    fn binary_extension_call(&mut self, l: &Js, lt: &Ty, op: &str, r: &Js) -> Option<(Js, Ty)> {
+        let found = self.find_extension_member(lt, op, false);
+        self.forced_ext = None;
+        let (ext, fid, subst) = found?;
+        let e = self.ctx.program.extension(ext);
+        let lib_var = self.lib_var(e.library);
+        let ext_name = self.extension_js_name(ext);
+        let ret = match self.ctx.fn_ty(fid).subst_prop(&subst) {
+            Ty::Fn { ret, .. } => (*ret).clone(),
+            _ => Ty::Dynamic,
+        };
+        let mut args = self.ext_type_args(ext, &subst);
+        args.push(l.code.clone());
+        args.push(r.code.clone());
+        Some((
+            Js::prim(format!(
+                "{lib_var}[{}]({})",
+                js::string_literal(&format!("{ext_name}|{op}")),
+                args.join(", ")
+            )),
+            ret,
+        ))
+    }
+
+    /// The extension whose operator the common resolution found at `node`: of
+    /// `Ext(a) + b`, whose receiver may have an operator of its own, or one
+    /// on a nullable type, such as `int?`.
+    fn operator_extension(&self, node: ExprId) -> Option<dartforge_elements::model::ExtensionId> {
+        match self.common_resolution(node) {
+            Some(Resolved::ExtensionMember { extension, .. }) => Some(*extension),
+            _ => None,
+        }
     }
 
     /// The instantiation `code` (a `dart.gbind`) of `f`: when `f` is a static
@@ -2326,7 +2387,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             self.emit_pattern_bind_stmt(*pattern, &t, &et);
                         }
                         ast::ForInTarget::Expression(e) => {
-                            let (ljs, _) = self.emit_assign_to(*e, &Js::prim(current), &et);
+                            let value = self.checked_target_value(*e, &current, &et);
+                            let (ljs, _) = self.emit_assign_to(*e, &value, &et);
                             crate::emit_line!(self.w, "{};", ljs.code);
                         }
                     }
@@ -2370,7 +2432,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
                             t
                         });
-                        let (ljs, _) = self.emit_assign_to(*e, &Js::prim(x), &et);
+                        let value = self.checked_target_value(*e, &x, &et);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &et);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
@@ -4494,47 +4557,73 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The extension and the `x` of an explicit application `Ext(x)` or
+    /// `prefix.Ext(x)` (the ngdart template writes
+    /// `import18.FunctionToJSExportedDartFunction(h).toJS`).
+    fn explicit_extension(
+        &self,
+        e: ExprId,
+    ) -> Option<(dartforge_elements::model::ExtensionId, ExprId)> {
+        let ExprKind::Call { target, arguments } = &self.expr(e).kind else {
+            return None;
+        };
+        let ext = self.extension_name(*target)?;
+        Some((ext, arguments.args.first()?.value))
+    }
+
+    /// The class, extension or alias that `e` names: `Name` or `prefix.Name`.
+    pub(crate) fn type_name(&self, e: ExprId) -> Option<Element> {
+        let element = match &self.expr(e).kind {
+            ExprKind::Identifier(id) => match self.ident_target(id.sym, e) {
+                IdentTarget::Element(element) => element,
+                _ => return None,
+            },
+            ExprKind::Property {
+                target: prefix,
+                name,
+                null_aware: false,
+            } => {
+                let ExprKind::Identifier(id) = &self.expr(*prefix).kind else {
+                    return None;
+                };
+                let IdentTarget::Prefix(p) = self.ident_target(id.sym, *prefix) else {
+                    return None;
+                };
+                let program = self.ctx.program;
+                program
+                    .lookup_prefixed_in_unit(self.unit, p, name.sym)?
+                    .getter?
+            }
+            _ => return None,
+        };
+        match element {
+            Element::Class(_) | Element::Extension(_) | Element::Typedef(_) => Some(element),
+            Element::Variable(_) | Element::Function(_) | Element::Prefix(..) => None,
+        }
+    }
+
+    fn extension_name(&self, e: ExprId) -> Option<dartforge_elements::model::ExtensionId> {
+        match self.type_name(e) {
+            Some(Element::Extension(ext)) => Some(ext),
+            _ => None,
+        }
+    }
+
+    /// The `x` of `Ext(x)`: a `dynamic` one is converted to the type the
+    /// extension is on.
+    pub(crate) fn emit_extension_receiver(&mut self, argument: ExprId) -> (Js, Ty) {
+        let on = self.common_operand_type(argument);
+        self.emit_expr(argument, on.as_ref())
+    }
+
     /// Target of a selector: if it is a selector too, propagates the guards.
     pub fn emit_target(&mut self, target: ExprId) -> (Js, Ty, Vec<Guard>) {
         let t = self.expr(target);
         // `Ext(x).member`: explicit extension application.
-        if let ExprKind::Call {
-            target: ct,
-            arguments,
-        } = &t.kind
-        {
-            // `Ext(x)` or `prefix.Ext(x)` (the ngdart template writes
-            // `import18.FunctionToJSExportedDartFunction(h).toJS`).
-            let ext = match &self.expr(*ct).kind {
-                ExprKind::Identifier(id) => match self.ident_target(id.sym, *ct) {
-                    IdentTarget::Element(Element::Extension(ext)) => Some(ext),
-                    _ => None,
-                },
-                ExprKind::Property {
-                    target: pt,
-                    name,
-                    null_aware: false,
-                } => match &self.expr(*pt).kind {
-                    ExprKind::Identifier(pid) => match self.ident_target(pid.sym, *pt) {
-                        IdentTarget::Prefix(p) => self
-                            .ctx
-                            .program
-                            .lookup_prefixed_in_unit(self.unit, p, name.sym)
-                            .and_then(|b| match b.getter {
-                                Some(Element::Extension(ext)) => Some(ext),
-                                _ => None,
-                            }),
-                        _ => None,
-                    },
-                    _ => None,
-                },
-                _ => None,
-            };
-            if let (Some(ext), Some(a)) = (ext, arguments.args.first()) {
-                let (js, ty) = self.emit_expr(a.value, None);
-                self.forced_ext = Some(ext);
-                return (js, ty, vec![]);
-            }
+        if let Some((ext, argument)) = self.explicit_extension(target) {
+            let (js, ty) = self.emit_extension_receiver(argument);
+            self.forced_ext = Some(ext);
+            return (js, ty, vec![]);
         }
         match &t.kind {
             ExprKind::Property { .. }
@@ -4556,8 +4645,71 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The static member `name` of the extension `ext`, read or torn off.
+    fn extension_static_get(
+        &mut self,
+        ext: dartforge_elements::model::ExtensionId,
+        name: &str,
+    ) -> Option<(Js, Ty)> {
+        let e = self.ctx.program.extension(ext);
+        let sym = self.ctx.sym(name)?;
+        let ext_name = self.extension_js_name(ext);
+        let lib_var = self.lib_var(e.library);
+        if let Some(&vid) = e
+            .fields
+            .iter()
+            .find(|v| self.ctx.program.variable(**v).name == sym)
+        {
+            return Some((
+                Js::prim(format!(
+                    "{lib_var}[{}]",
+                    js::string_literal(&format!("{ext_name}|{name}"))
+                )),
+                self.ctx.var_ty(vid),
+            ));
+        }
+        if let Some(&fid) = e.static_members.get(&sym) {
+            let f = self.ctx.program.function(fid);
+            let key = if f.kind == FunctionKind::Getter {
+                format!("{ext_name}|get#{name}")
+            } else {
+                format!("{ext_name}|{name}")
+            };
+            let js = format!("{lib_var}[{}]", js::string_literal(&key));
+            if f.kind == FunctionKind::Getter {
+                return Some((
+                    Js::prim(format!("{js}()")),
+                    self.ctx
+                        .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type),
+                ));
+            }
+            let ty = self.ctx.fn_ty(fid);
+            return Some((self.tearoff_static(&js, &ty), ty));
+        }
+        None
+    }
+
     /// `prefix.x`, `Class.static`, `Enum.value`, `prefix.Class.static`.
     pub fn try_static_property(&mut self, target: ExprId, name: &str) -> Option<(Js, Ty)> {
+        match self.type_name(target) {
+            Some(Element::Class(c)) => return self.static_member_get(c, name),
+            Some(Element::Extension(ext)) => return self.extension_static_get(ext, name),
+            // `Alias.x`: a static of the class the alias denotes, or the
+            // tear-off of one of its constructors through the alias.
+            Some(Element::Typedef(td)) => {
+                let (c, _, _) = self.alias_creation(td)?;
+                let key = if name == "new" {
+                    self.ctx.empty_sym
+                } else {
+                    self.ctx.sym(name)
+                };
+                if key.is_some_and(|k| self.ctx.program.class(c).constructors.contains_key(&k)) {
+                    return self.alias_ctor_tearoff(td, name, Vec::new());
+                }
+                return self.static_member_get(c, name);
+            }
+            _ => {}
+        }
         let t = self.expr(target);
         match &t.kind {
             ExprKind::Identifier(id) => match self.ident_target(id.sym, target) {
@@ -4590,125 +4742,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let el = b.getter.or(b.setter)?;
                     Some(self.emit_element_get(el, name))
                 }
-                IdentTarget::Element(Element::Class(c)) => self.static_member_get(c, name),
-                // `Alias.x`: a static of the class the alias denotes, or the
-                // tear-off of one of its constructors through the alias.
-                IdentTarget::Element(Element::Typedef(td)) => {
-                    let (c, _, _) = self.alias_creation(td)?;
-                    let key = if name == "new" {
-                        self.ctx.empty_sym
-                    } else {
-                        self.ctx.sym(name)
-                    };
-                    if key.is_some_and(|k| self.ctx.program.class(c).constructors.contains_key(&k))
-                    {
-                        return self.alias_ctor_tearoff(td, name, Vec::new());
-                    }
-                    self.static_member_get(c, name)
-                }
-                IdentTarget::Element(Element::Extension(ext)) => {
-                    let e = self.ctx.program.extension(ext);
-                    let sym = self.ctx.sym(name)?;
-                    let ext_name = self.extension_js_name(ext);
-                    let lib_var = self.lib_var(e.library);
-                    if let Some(&vid) = e
-                        .fields
-                        .iter()
-                        .find(|v| self.ctx.program.variable(**v).name == sym)
-                    {
-                        return Some((
-                            Js::prim(format!(
-                                "{lib_var}[{}]",
-                                js::string_literal(&format!("{ext_name}|{name}"))
-                            )),
-                            self.ctx.var_ty(vid),
-                        ));
-                    }
-                    if let Some(&fid) = e.static_members.get(&sym) {
-                        let f = self.ctx.program.function(fid);
-                        let key = if f.kind == FunctionKind::Getter {
-                            format!("{ext_name}|get#{name}")
-                        } else {
-                            format!("{ext_name}|{name}")
-                        };
-                        let js = format!("{lib_var}[{}]", js::string_literal(&key));
-                        if f.kind == FunctionKind::Getter {
-                            return Some((
-                                Js::prim(format!("{js}()")),
-                                self.ctx
-                                    .ty_of(self.ctx.outline.functions[fid.0 as usize].return_type),
-                            ));
-                        }
-                        let ty = self.ctx.fn_ty(fid);
-                        return Some((self.tearoff_static(&js, &ty), ty));
-                    }
-                    None
-                }
                 IdentTarget::TypeParam(_) => None,
                 _ => None,
             },
-            ExprKind::Property {
-                target: t2,
-                name: n2,
-                ..
-            } => {
-                // prefix.Class.member
-                if let ExprKind::Identifier(id) = &self.expr(*t2).kind {
-                    if let IdentTarget::Prefix(p) = self.ident_target(id.sym, *t2) {
-                        let sym = self.ctx.sym(self.name(n2.sym))?;
-                        let b = self
-                            .ctx
-                            .program
-                            .lookup_prefixed_in_unit(self.unit, p, sym)?;
-                        if let Some(Element::Class(c)) = b.getter {
-                            return self.static_member_get(c, name);
-                        }
-                    }
-                }
-                None
-            }
             ExprKind::TypeArguments {
                 target: t2,
                 type_args,
             } => {
                 // `C<T>.new` / `C<T>.named`: tearoff of an instantiated constructor.
-                // `prefix.C<T>.new`.
-                if let ExprKind::Property {
-                    target: pt,
-                    name: pn,
-                    ..
-                } = &self.expr(*t2).kind
-                    && let ExprKind::Identifier(pid) = &self.expr(*pt).kind
-                    && let IdentTarget::Prefix(p) = self.ident_target(pid.sym, *pt)
-                {
-                    let element = self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit, p, pn.sym)
-                        .and_then(|b| b.getter);
-                    let targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                    return match element {
-                        Some(Element::Class(c)) => self.ctor_tearoff(c, targs, name),
-                        Some(Element::Typedef(td)) => self.alias_ctor_tearoff(td, name, targs),
-                        _ => None,
-                    };
+                let element = self.type_name(*t2)?;
+                let targs: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
+                match element {
+                    Element::Class(c) => self.ctor_tearoff(c, targs, name),
+                    Element::Typedef(td) => self.alias_ctor_tearoff(td, name, targs),
+                    _ => None,
                 }
-                if let ExprKind::Identifier(id) = &self.expr(*t2).kind {
-                    match self.ident_target(id.sym, *t2) {
-                        IdentTarget::Element(Element::Class(c)) => {
-                            let targs: Vec<Ty> =
-                                type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                            return self.ctor_tearoff(c, targs, name);
-                        }
-                        IdentTarget::Element(Element::Typedef(td)) => {
-                            let targs: Vec<Ty> =
-                                type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                            return self.alias_ctor_tearoff(td, name, targs);
-                        }
-                        _ => {}
-                    }
-                }
-                None
             }
             _ => None,
         }
@@ -5320,7 +5368,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::Neg => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
-                if self.ctx.is_num_like_nullable(&vty) {
+                self.forced_ext = self.operator_extension(e);
+                if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
                     return (
                         Js::new(format!("-{}", v.at(P_UNARY)), P_UNARY),
@@ -5360,7 +5409,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             UnaryOp::BitNot => {
                 let (v, vty) = self.emit_expr(operand, None);
                 let vty = self.receiver_ty(operand, vty);
-                if self.ctx.is_num_like_nullable(&vty) {
+                self.forced_ext = self.operator_extension(e);
+                if self.forced_ext.is_none() && self.ctx.is_num_like_nullable(&vty) {
                     let v = self.not_null(&v, &vty);
                     return (
                         Js::new(format!("~{} >>> 0", v.at(P_UNARY)), P_SHIFT),
@@ -5441,6 +5491,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         node: Option<ExprId>,
     ) -> (Js, Ty) {
         let ctx = self.ctx;
+        if let Some(ext) = node.and_then(|n| self.operator_extension(n)) {
+            self.forced_ext = Some(ext);
+            if let Some(call) = self.binary_extension_call(&l, lt, binop_name(op), &r) {
+                return call;
+            }
+        }
         if node.is_some()
             && node == self.sdk_number_comparison
             && op == BinaryOp::Gt
@@ -5825,26 +5881,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         )
                     }
                     None => {
-                        if let Some((ext, fid, subst)) = self.find_extension_member(lt, name, false)
-                        {
-                            let e = ctx.program.extension(ext);
-                            let lib_var = self.lib_var(e.library);
-                            let ext_name = self.extension_js_name(ext);
-                            let ret = match ctx.fn_ty(fid).subst_prop(&subst) {
-                                Ty::Fn { ret, .. } => (*ret).clone(),
-                                _ => Ty::Dynamic,
-                            };
-                            let mut args = self.ext_type_args(ext, &subst);
-                            args.push(l.code.clone());
-                            args.push(r.code.clone());
-                            return (
-                                Js::prim(format!(
-                                    "{lib_var}[{}]({})",
-                                    js::string_literal(&format!("{ext_name}|{name}")),
-                                    args.join(", ")
-                                )),
-                                ret,
-                            );
+                        if let Some(call) = self.binary_extension_call(&l, lt, name, &r) {
+                            return call;
                         }
                         (
                             Js::prim(format!(
@@ -6029,7 +6067,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let name = binop_name(op);
             let is_eq = matches!(op, BinaryOp::Eq | BinaryOp::NotEq);
             let mname = if is_eq { "==" } else { name };
-            let (r, _) = self.emit_expr(right, None);
+            let to = self.common_operand_type(right);
+            let (r, _) = self.emit_expr(right, to.as_ref());
             let access = self.member_access(&sup_ty, mname, false);
             let call = if self.super_by_prototype() {
                 format!("{}{access}.call(this, {})", self.super_ref(), r.code)
@@ -6054,6 +6093,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let (l, lt) = self.emit_expr(left, None);
         let lt = self.receiver_ty(left, lt);
+        self.forced_ext = None;
         if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             if let (ExprKind::Identifier(n), ExprKind::Null) =
                 (&self.expr(left).kind, &self.expr(right).kind)
@@ -6063,16 +6103,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
-        let r_expected: Option<Ty> =
-            if self.ctx.is_num_like_nullable(&lt) || matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
-                None
-            } else {
-                self.access_member(Some(e), &lt.non_null(), binop_name(op), false)
-                    .and_then(|m| match self.ctx.member_ty(&m) {
-                        Ty::Fn { pos, .. } => pos.first().cloned(),
-                        _ => None,
-                    })
-            };
+        let r_expected: Option<Ty> = if self.operator_extension(e).is_some() {
+            self.common_operand_type(right)
+        } else if self.ctx.is_num_like_nullable(&lt) || matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+        {
+            None
+        } else {
+            self.access_member(Some(e), &lt.non_null(), binop_name(op), false)
+                .and_then(|m| match self.ctx.member_ty(&m) {
+                    Ty::Fn { pos, .. } => pos.first().cloned(),
+                    _ => None,
+                })
+        };
         // `e == .x` (3.10): the shorthand on the right uses the static type of the left.
         let (r, rt) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) {
             let left_ty = lt.clone();
@@ -6124,7 +6166,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 if promoted && matches!(self.expr(value).kind, ExprKind::FunctionExpression(_)) {
                     self.declared_context_closure = Some(value);
                 }
-                let tty = declared.or_else(|| self.target_ty(target));
+                let tty = declared
+                    .or_else(|| self.target_ty(target))
+                    .or_else(|| self.common_write_type(e));
                 let (v, vty) = self.emit_expr(value, tty.as_ref());
                 self.declared_context_closure = None;
                 // Update the type of an unannotated local with a known value type (promotion by assignment).
@@ -6264,6 +6308,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } else {
             value.to_string()
         }
+    }
+
+    /// [`Self::checked_loop_value`] of a loop that writes the existing
+    /// `target`. For a local, only by what the common inference recorded: its
+    /// type here may be the promoted one.
+    pub fn checked_target_value(&mut self, target: ExprId, value: &str, element: &Ty) -> Js {
+        let mut value = value.to_string();
+        if element.is_dynamic() {
+            let local = matches!(
+                self.common_resolution(target),
+                Some(Resolved::Local(_) | Resolved::Parameter { .. })
+            );
+            let written = match self.common_write_type(target) {
+                None if !local => self.target_ty(target),
+                recorded => recorded,
+            };
+            if let Some(t) = written {
+                value = self.checked_loop_value(&value, element, &t);
+            }
+        }
+        Js::prim(value)
     }
 
     /// The parameter type of the setter `f`.
@@ -6531,10 +6596,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             } => {
                 let n = self.name(name.sym).to_string();
                 // `Ext.x = v`: a static field or setter of the extension.
-                if let ExprKind::Identifier(id) = &self.expr(*recv).kind
-                    && let IdentTarget::Element(Element::Extension(ext)) =
-                        self.ident_target(id.sym, *recv)
-                {
+                if let Some(ext) = self.extension_name(*recv) {
                     let e = self.ctx.program.extension(ext);
                     let lib_var = self.lib_var(e.library);
                     let ext_name = self.extension_js_name(ext);
@@ -6777,6 +6839,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     fn try_static_lvalue(&mut self, recv: ExprId, name: &str) -> Option<(String, bool)> {
+        match self.type_name(recv) {
+            Some(Element::Class(c)) => return self.class_static_lvalue(c, name),
+            // `Alias.x = v`: the static of the class the alias denotes.
+            Some(Element::Typedef(td)) => {
+                let (c, _, _) = self.alias_creation(td)?;
+                return self.class_static_lvalue(c, name);
+            }
+            _ => {}
+        }
         let t = self.expr(recv);
         match &t.kind {
             ExprKind::Identifier(id) => match self.ident_target(id.sym, recv) {
@@ -6828,35 +6899,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         _ => None,
                     }
                 }
-                IdentTarget::Element(Element::Class(c)) => self.class_static_lvalue(c, name),
-                // `Alias.x = v`: the static of the class the alias denotes.
-                IdentTarget::Element(Element::Typedef(td)) => {
-                    let (c, _, _) = self.alias_creation(td)?;
-                    self.class_static_lvalue(c, name)
-                }
                 _ => None,
             },
-            // `p.C.x` with `p` an import prefix: the static member of `C`.
-            ExprKind::Property {
-                target: inner,
-                name: class_name,
-                ..
-            } => {
-                let ExprKind::Identifier(id) = &self.expr(*inner).kind else {
-                    return None;
-                };
-                let IdentTarget::Prefix(p) = self.ident_target(id.sym, *inner) else {
-                    return None;
-                };
-                let b = self
-                    .ctx
-                    .program
-                    .lookup_prefixed_in_unit(self.unit, p, class_name.sym)?;
-                match b.getter? {
-                    Element::Class(c) => self.class_static_lvalue(c, name),
-                    _ => None,
-                }
-            }
             _ => None,
         }
     }
@@ -7240,7 +7284,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let n = self.name(name.sym).to_string();
-                if let Some((sjs, _)) = self.try_static_lvalue(*recv, &n) {
+                if let Some(ext) = self.extension_name(*recv) {
+                    // `Ext.x op= v`: a static field or accessor of the extension.
+                    let (r, rt) = self
+                        .extension_static_get(ext, &n)
+                        .unwrap_or_else(|| (Js::prim("null"), Ty::Dynamic));
+                    (
+                        r,
+                        rt,
+                        Box::new(move |s: &mut Self, v: &Js| {
+                            s.emit_assign_to(target, v, &Ty::Dynamic).0
+                        }),
+                    )
+                } else if let Some((sjs, _)) = self.try_static_lvalue(*recv, &n) {
                     let rt = self.type_of(target);
                     let sjs2 = sjs.clone();
                     (
@@ -7408,7 +7464,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let prefix_parts: Vec<String> = std::mem::take(&mut self.pending_prefix);
         if bop == BinaryOp::IfNull {
             let (v, vty) = match value {
-                Some(e) => self.emit_expr(e, Some(&read_ty.non_null())),
+                // The context is the type written, which may be nullable.
+                Some(e) => {
+                    let to = self.common_write_type(node);
+                    self.emit_expr(e, Some(&to.unwrap_or_else(|| read_ty.non_null())))
+                }
                 None => (Js::prim("null"), Ty::Null),
             };
             let t = self.temp();
@@ -7420,12 +7480,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return (Js::new(parts.join(", "), P_COMMA).paren(), ty);
         }
         let (v, vty) = match (value, literal) {
-            (Some(e), _) => self.emit_expr(e, None),
+            (Some(e), _) => {
+                let to = self.common_operand_type(e);
+                self.emit_expr(e, to.as_ref())
+            }
             (None, Some(n)) => (Js::prim(n.to_string()), self.ctx.t_int()),
             _ => (Js::prim("1"), self.ctx.t_int()),
         };
         if prefix {
             let (res, rty) = self.emit_binop_values(bop, read, &read_ty, v, &vty, Some(node));
+            let res = self.coerce_operator_result(node, res);
             let assign = write(self, &res);
             let code = if prefix_parts.is_empty() {
                 assign.code
@@ -7439,6 +7503,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let old = self.temp();
             let (res, _) =
                 self.emit_binop_values(bop, Js::prim(old.clone()), &read_ty, v, &vty, Some(node));
+            let res = self.coerce_operator_result(node, res);
             let assign = write(self, &res);
             // Production: `x++` of a local number that the emitter reads and
             // writes as a plain JavaScript variable with the JavaScript
@@ -7701,6 +7766,55 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             current = self.ctx.as_super(&current, cls.supertype_class?)?;
         }
         None
+    }
+
+    /// The signature of the constructor `name` of `target` in an initializer
+    /// (`super(…)`, `this(…)`) of a constructor of `class`: the type arguments
+    /// are those of `class`'s own supertype `target`, not inferred.
+    pub fn initializer_signature(
+        &self,
+        class: ClassId,
+        target: ClassId,
+        name: Option<dartforge_intern::SymbolId>,
+    ) -> Ty {
+        let Some(name) = name else {
+            return Ty::Dynamic;
+        };
+        let own = self.ctx.program.class(target).constructors.get(&name);
+        let Some(signature) = own
+            .map(|&f| self.ctx.fn_ty(f))
+            .or_else(|| self.forwarded_constructor_ty(target, name))
+        else {
+            return Ty::Dynamic;
+        };
+        let Ty::Fn {
+            ret,
+            pos,
+            opt,
+            named,
+            nullable,
+            ..
+        } = signature
+        else {
+            return signature;
+        };
+        let map: HashMap<u32, Ty> = match self.ctx.as_super(&self.ctx.this_ty(class), target) {
+            Some(Ty::Iface { args, .. }) => self.ctx.class_params[target.0 as usize]
+                .iter()
+                .zip(args)
+                .map(|(p, a)| (p.id, a))
+                .collect(),
+            _ => HashMap::default(),
+        };
+        Ty::Fn {
+            type_params: vec![],
+            ret,
+            pos,
+            opt,
+            named,
+            nullable,
+        }
+        .subst(&map)
     }
 
     /// Constructor call `C<args>.name(...)`; infers type arguments when they are missing.

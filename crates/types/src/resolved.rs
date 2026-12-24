@@ -167,10 +167,16 @@ pub struct UnitBodyTypes {
     pub implicit_calls: std::collections::HashSet<ast::ExprId>,
     /// The type of the parameter that receives each argument (the
     /// `staticParameterElement.type`), by the argument expression (the value of
-    /// a named argument): that of the already instantiated invoked type.
+    /// a named argument): that of the already instantiated invoked type. Of an
+    /// operator (`a + b`, `a += b`, `a[b]`, `a[b] = c`), only the operand of
+    /// type `dynamic`, which a backend converts to it. The index of a compound
+    /// assignment has the parameter of `[]`. The same for the `a` of an explicit
+    /// `Ext(a)`, with the type the extension is on.
     pub parameter_types: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The `writeType` of each assignment (simple and compound), by the
-    /// assignment expression.
+    /// assignment expression; of `++` and `--`, only when the operator gives
+    /// `dynamic`. A `dynamic` value (of the right side of `=` and `??=`, or the
+    /// result of the operator) is converted to it before the write.
     pub write_types: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The assignments to a local whose right side was analyzed in the context
     /// of the promoted type instead of the `writeType` (the analyzer's rule;
