@@ -292,7 +292,7 @@ pub fn non_virtual_field(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId
 /// implicit setter checks the value, as the DDC's (`T.as(value)`).
 pub fn covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
     declares_covariant_field(ctx, c, vid)
-        || overrides_covariant_setter(ctx, c, ctx.program.variable(vid).name)
+        || overrides_covariant_setter(ctx, c, ctx.program.variable(vid).name, ctx.lib_of_class(c))
 }
 
 /// The declaration of the field `vid` of `c` alone makes it covariant.
@@ -310,12 +310,17 @@ fn declares_covariant_field(ctx: &Ctx, c: ClassId, vid: VariableId) -> bool {
 
 /// The setter `name=` of some supertype of `c` has a covariant parameter:
 /// that of a field written `covariant` or mentioning the class's type
-/// parameters covariantly, or a parameter written `covariant`.
-fn overrides_covariant_setter(ctx: &Ctx, c: ClassId, name: dartforge_intern::SymbolId) -> bool {
+/// parameters covariantly, or a parameter written `covariant`. `library` is that
+/// of a private name.
+pub(crate) fn overrides_covariant_setter(
+    ctx: &Ctx,
+    c: ClassId,
+    name: dartforge_intern::SymbolId,
+    library: LibraryId,
+) -> bool {
     let Some(key) = ctx.sym(&format!("{}_=", ctx.interner.resolve(name))) else {
         return false;
     };
-    let library = ctx.lib_of_class(c);
     let mut seen: HashSet<ClassId> = HashSet::default();
     let mut stack: Vec<ClassId> = ctx.class_supers[c.0 as usize]
         .iter()
@@ -1280,7 +1285,8 @@ pub(crate) fn setter_param_checked(
     fid: dartforge_elements::model::FunctionElementId,
     name: dartforge_intern::SymbolId,
 ) -> bool {
-    param_covariant_in(ctx, c, fid, 0) || overrides_covariant_setter(ctx, c, name)
+    param_covariant_in(ctx, c, fid, 0)
+        || overrides_covariant_setter(ctx, c, name, ctx.lib_of_class(c))
 }
 
 /// Parameter `j` of method `g` declared in `k` is covariant there.
@@ -1723,7 +1729,7 @@ pub(crate) fn is_top(ctx: &Ctx, t: &Ty) -> bool {
 /// Parameter `i` (`p`) of the method `fid` of class `c` overrides a covariant
 /// parameter of a same-named member of some supertype: written `covariant`
 /// there, or mentioning that class's type parameters covariantly.
-fn overrides_covariant(
+pub(crate) fn overrides_covariant(
     ctx: &Ctx,
     c: ClassId,
     fid: dartforge_elements::model::FunctionElementId,

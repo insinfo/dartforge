@@ -2929,33 +2929,40 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 match mk {
                     crate::ctx::MemberKind::Method(f) => {
                         cw.line(&format!(
-                            "{key}(...args) {{ {} }}",
+                            "{key}(...args) {{ {}{} }}",
+                            thrower_checks(&mut se, c, f),
                             throw(format!(
                                 "new core._Invocation.method({sym}, null, args, null)"
                             ))
                         ));
-                        method_sigs.push((raw, ctx.fn_ty(f)));
+                        method_sigs.push((raw, nsm_member_type(ctx, c, mk)));
                     }
-                    crate::ctx::MemberKind::Getter(f) => {
+                    crate::ctx::MemberKind::Getter(_) => {
                         cw.line(&format!(
                             "get {key}() {{ {} }}",
                             throw(format!("new core._Invocation.getter({sym})"))
                         ));
-                        let ret = ctx.ty_of(ctx.outline.functions[f.0 as usize].return_type);
-                        getter_sigs.push((raw, ret));
+                        getter_sigs.push((raw, nsm_member_type(ctx, c, mk)));
                     }
-                    crate::ctx::MemberKind::Setter(f) => {
+                    crate::ctx::MemberKind::Setter(_) => {
+                        let value = nsm_member_type(ctx, c, mk);
+                        let covariant = se.checks.parameters
+                            && !crate::own_sdk::is_top(ctx, &value)
+                            && ctx.sym(&name).is_some_and(|s| {
+                                crate::own_sdk::overrides_covariant_setter(ctx, c, s, lib)
+                            });
+                        let check = if covariant {
+                            format!("{}[_as](v); ", se.rti(&value))
+                        } else {
+                            String::new()
+                        };
                         cw.line(&format!(
-                            "set {key}(v) {{ {} }}",
+                            "set {key}(v) {{ {check}{} }}",
                             throw(format!(
                                 "new core._Invocation.setter(dart.const(new _internal.Symbol.new({})), v)",
                                 js::string_literal(&format!("{name}="))
                             ))
                         ));
-                        let value = ctx.outline.functions[f.0 as usize]
-                            .parameters
-                            .first()
-                            .map_or(Ty::Dynamic, |p| ctx.ty_of(p.ty));
                         setter_sigs.push((raw, value));
                     }
                     crate::ctx::MemberKind::Field(_) => {}
@@ -5634,7 +5641,15 @@ fn nsm_member_type(ctx: &Ctx, c: ClassId, kind: crate::ctx::MemberKind) -> Ty {
         ),
         MemberKind::Field(v) => (ctx.program.variable(v).class, ctx.var_ty(v)),
     };
-    let Some(owner) = owner else { return raw };
+    match owner {
+        Some(owner) => seen_from(ctx, c, owner, raw),
+        None => raw,
+    }
+}
+
+/// The type `raw` of a declaration of `owner`, a supertype of `c`, in the
+/// parameters of `c`.
+fn seen_from(ctx: &Ctx, c: ClassId, owner: ClassId, raw: Ty) -> Ty {
     let Some(Ty::Iface { args, .. }) = ctx.as_super(&ctx.this_ty(c), owner) else {
         return raw;
     };
@@ -5644,6 +5659,77 @@ fn nsm_member_type(ctx: &Ctx, c: ClassId, kind: crate::ctx::MemberKind) -> Ty {
         .zip(args.iter().cloned())
         .collect();
     raw.subst(&map)
+}
+
+/// The checks of the thrower that `c` has for `fid`, a private method of a
+/// supertype of another library: the CFE's forwarder checks the covariant
+/// parameters, and the bounds that mention the type parameters of the class,
+/// before it throws. The thrower receives every argument in `args`: the type
+/// arguments, the positional ones and the object of the named ones.
+fn thrower_checks(e: &mut FnEmitter, c: ClassId, fid: FunctionElementId) -> String {
+    use crate::own_sdk::{is_top, occurs_covariantly, overrides_covariant};
+    let ctx = e.ctx;
+    let Some(owner) = ctx.program.function(fid).class else {
+        return String::new();
+    };
+    if !e.checks.parameters {
+        return String::new();
+    }
+    let data = &ctx.outline.functions[fid.0 as usize];
+    let ids = ctx.covariant_param_ids(owner);
+    let outer = e.fn_type_params.len();
+    let mut out = String::new();
+    for (i, &p) in data.type_params.iter().enumerate() {
+        e.fn_type_params
+            .push((ctx.ty_param_of(p).id, format!("args[{i}]")));
+    }
+    for (i, &p) in data.type_params.iter().enumerate() {
+        let p = ctx.ty_param_of(p);
+        if !is_top(ctx, &p.bound)
+            && (occurs_covariantly(&p.bound, &ids, true)
+                || occurs_covariantly(&p.bound, &ids, false))
+        {
+            out.push_str(&format!(
+                "dart.checkTypeBound(args[{i}], {}, {}); ",
+                e.rti(&seen_from(ctx, c, owner, (*p.bound).clone())),
+                js::string_literal(&p.name)
+            ));
+        }
+    }
+    let first = data.type_params.len();
+    let parameters = crate::own_sdk::ast_params(ctx, fid);
+    let positional = parameters
+        .iter()
+        .filter(|p| p.kind != ast::ParameterKind::Named)
+        .count();
+    for (i, (p, declared)) in parameters.iter().zip(data.parameters.iter()).enumerate() {
+        let ty = seen_from(ctx, c, owner, ctx.ty_of(declared.ty));
+        if is_top(ctx, &ty) || !overrides_covariant(ctx, c, fid, i, p) {
+            continue;
+        }
+        let rti = e.rti(&ty);
+        let at = first + i;
+        out.push_str(&match p.kind {
+            ast::ParameterKind::Required => format!("{rti}[_as](args[{at}]); "),
+            ast::ParameterKind::Optional => {
+                format!("if (args.length > {at}) {rti}[_as](args[{at}]); ")
+            }
+            ast::ParameterKind::Named => {
+                let Some(name) = p.external_name().or(p.name) else {
+                    continue;
+                };
+                let key = ctx.named_key(ctx.name(name.sym));
+                let options = format!("args[{}]", first + positional);
+                format!(
+                    "if ({options} && {}) {rti}[_as]({options}{}); ",
+                    js::has_named(&options, &key),
+                    js::prop_access(&key)
+                )
+            }
+        });
+    }
+    e.fn_type_params.truncate(outer);
+    out
 }
 
 /// Production: `Object.prototype[dartx.toString]` calls `this.toString()`
