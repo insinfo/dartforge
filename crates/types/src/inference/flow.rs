@@ -473,6 +473,20 @@ impl<'a> BodyInferrer<'a> {
         t: TypeId,
         the_tested: TypeId,
     ) {
+        let s = flow.current_type(id, declared);
+        self.promote_tested_from(flow, id, s, t, the_tested);
+    }
+
+    /// [`Self::promote_tested`] of a reference whose type (`_Reference._type`)
+    /// is `s`, which is not always the variable's current one.
+    pub(crate) fn promote_tested_from(
+        &mut self,
+        flow: &mut Flow,
+        id: LocalId,
+        s: TypeId,
+        t: TypeId,
+        the_tested: TypeId,
+    ) {
         // Also in unreachable code: the model's `tryPromoteForTypeCheck` does
         // not look at reachability (`flow_analysis.dart`), and dead code stays
         // resolved with the promotions.
@@ -482,7 +496,6 @@ impl<'a> BodyInferrer<'a> {
         if m.captured {
             return;
         }
-        let s = m.chain.last().copied().unwrap_or(declared);
         // `tryPromoteForTypeCheck` (3.6.2 `flow_analysis.dart:2534-2542`):
         // `tryPromoteToType` gives `T` when `T <: S`, and only does not promote
         // when the result is the previous type itself. Mutual and different

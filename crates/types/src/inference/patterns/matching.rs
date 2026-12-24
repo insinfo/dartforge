@@ -170,27 +170,39 @@ fn classify(inf: &mut BodyInferrer<'_>, t: TypeId) -> Class {
     }
 }
 
-/// The true branch of `tryPromoteForTypeCheck`. Promoting never makes the
-/// flow unreachable, not even to `Never`.
-fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, declared: TypeId, k: TypeId) {
+/// The type of the reference `id` that denotes the scrutinee of `r`
+/// (`_correspondingScrutineeReference._type`): the one it had where the match
+/// began. What a previous case established does not change it: after `null =>`,
+/// a variable declared `Object?` reads as `Object` and is still promoted to an
+/// extension type that is no subtype of `Object`.
+fn scrutinee_type(cx: &Body, r: &MatchedRef, id: LocalId) -> TypeId {
+    if expr::reference_has_unpromoted_type(cx, id) {
+        cx.local(id).ty
+    } else {
+        r.ty
+    }
+}
+
+/// The true branch of `tryPromoteForTypeCheck` of a reference of type `s`.
+/// Promoting never makes the flow unreachable, not even to `Never`.
+fn promote_yes(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
     let reachable = (f.reachable, f.dead_at);
-    inf.promote_tested(f, id, declared, k, k);
+    inf.promote_tested_from(f, id, s, k, k);
     (f.reachable, f.dead_at) = reachable;
 }
 
 /// The false branch: promotes to `factor(current, K)`, except when the factor
 /// is `Never` or the current type itself (then only the type of interest
 /// stays).
-fn promote_not(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, declared: TypeId, k: TypeId) {
+fn promote_not(inf: &mut BodyInferrer<'_>, f: &mut Flow, id: LocalId, s: TypeId, k: TypeId) {
     let reachable = (f.reachable, f.dead_at);
-    let s = f.current_type(id, declared);
     let fat = expr::factor(inf, s, k);
     let target = if fat == s || matches!(inf.table.get(fat), Type::Never) {
         s
     } else {
         fat
     };
-    inf.promote_tested(f, id, declared, target, k);
+    inf.promote_tested_from(f, id, s, target, k);
     (f.reachable, f.dead_at) = reachable;
 }
 
@@ -225,12 +237,12 @@ fn promote_for_pattern(
     let covers = inf.sub(erased_t, erased_k);
     let mut yes = cx.flow.clone();
     let mut not_ = cx.flow.clone();
-    promote_yes(inf, &mut yes, r.key, r.ty, k);
-    promote_not(inf, &mut not_, r.key, r.ty, k);
+    promote_yes(inf, &mut yes, r.key, t, k);
+    promote_not(inf, &mut not_, r.key, t, k);
     if let Some(id) = valid_target(cx, &r) {
-        let d = cx.local(id).ty;
-        promote_yes(inf, &mut yes, id, d, k);
-        promote_not(inf, &mut not_, id, d, k);
+        let s = scrutinee_type(cx, &r, id);
+        promote_yes(inf, &mut yes, id, s, k);
+        promote_not(inf, &mut not_, id, s, k);
     }
     cx.flow = yes;
     // A wrong type fails the match; a match that may fail anyway (a list
@@ -257,16 +269,10 @@ fn check_null(inf: &mut BodyInferrer<'_>, cx: &mut Body) -> Option<Flow> {
     }
     let nn = inf.non_null_promotion(t);
     let mut yes = cx.flow.clone();
-    promote_yes(inf, &mut yes, r.key, r.ty, nn);
+    promote_yes(inf, &mut yes, r.key, t, nn);
     if let Some(id) = valid_target(cx, &r) {
-        let d = cx.local(id).ty;
-        if expr::reference_has_unpromoted_type(cx, id) {
-            inf.mark_non_nullable(&mut yes, id, d);
-        } else {
-            let current = yes.current_type(id, d);
-            let nn_target = inf.non_null_promotion(current);
-            promote_yes(inf, &mut yes, id, d, nn_target);
-        }
+        let s = scrutinee_type(cx, &r, id);
+        inf.mark_non_nullable(&mut yes, id, s);
     }
     if cls == Class::Null {
         yes.set_unreachable();
