@@ -1,13 +1,16 @@
 //! Which programs the compilers refuse, and how they say so.
 //!
-//! The CFE (what `dart2js`, DDC and `frontend_server` run) refuses a program on
+//! The CFE (what the VM, `dart compile`, `dart2js`, DDC and `frontend_server`
+//! run) refuses a program on
 //! any compile-time error and lists all of them as
 //! `path:line:column: Error: message`. The verifiers that find those errors are
 //! the ones `dartforge analyze` runs, which follow the analyzer; [`errors`] runs
 //! the ones whose diagnostics are errors of the language and keeps those the CFE
 //! gives too (`analyzer_only.rs` has the analyzer's own). `compile-js`,
-//! `dartforge-jsprod` and the resident session (`dartforge dev`, `serve`) all
-//! decide through this module, so a program is refused by all or by none.
+//! `dartforge-jsprod`, the resident session (`dartforge dev`, `serve`) and the
+//! native compiler (`compile-native`, `run`) all decide through this module, so a
+//! program is refused by all or by none — but for the numbers, which are of
+//! another kind on the web ([`TypeTable::web_target`]).
 //!
 //! The text of a message is the analyzer's and may differ from the CFE's for the
 //! same error; the position is the analyzer's range, which for a call or a
@@ -276,9 +279,11 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
         program, a.interner, a.table, a.core, a.outline, a.bodies, a.inferred, &libraries,
     ));
 
-    for lib in &libraries {
-        for &u in &program.library(*lib).units {
-            found.extend(inexact_integers(program, a, u).into_iter().map(|d| (u, d)));
+    if a.table.web_target {
+        for lib in &libraries {
+            for &u in &program.library(*lib).units {
+                found.extend(inexact_integers(program, a, u).into_iter().map(|d| (u, d)));
+            }
         }
     }
 

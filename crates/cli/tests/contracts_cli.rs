@@ -30,7 +30,7 @@ fn invalid_contract_modes_are_rejected_by_both_native_commands() {
                 diagnostic.contains("expected verify or ignore"),
                 "{diagnostic}"
             );
-            assert!(!diagnostic.contains("error loading"), "{diagnostic}");
+            assert!(!diagnostic.contains("loading the program"), "{diagnostic}");
         }
     }
 }

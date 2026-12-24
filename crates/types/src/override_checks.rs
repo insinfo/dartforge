@@ -363,6 +363,38 @@ impl Ctx<'_> {
         }
     }
 
+    /// The type of an overridden `operator ==(dynamic)` as the 3.6.2 CFE compares
+    /// it: with `Object` as the operand, which is what no other member has (not
+    /// even one that takes `dynamic`, nor `==(Object?)`). The analyzer refuses the
+    /// override. The VM's `DateTime.==` is one, by its patch.
+    fn dynamic_operand_as_object(&mut self, sig: TypeId) -> TypeId {
+        match self.table.get(sig).clone() {
+            Type::Function {
+                type_params,
+                ret,
+                mut positional,
+                optional,
+                named,
+                nullable,
+            } => {
+                for t in positional.iter_mut() {
+                    if matches!(self.table.get(*t), Type::Dynamic) {
+                        *t = self.core.object;
+                    }
+                }
+                self.table.intern(Type::Function {
+                    type_params,
+                    ret,
+                    positional,
+                    optional,
+                    named,
+                    nullable,
+                })
+            }
+            _ => sig,
+        }
+    }
+
     /// `_computeThisTypeForSubtype`: covariant parameters become `Object?`.
     fn for_subtype(&mut self, sig: TypeId, pos: &[usize], names: &[SymbolId]) -> TypeId {
         if pos.is_empty() && names.is_empty() {
@@ -440,9 +472,14 @@ impl Ctx<'_> {
             if self.kind(finding.function) != Some(the_kind) {
                 continue;
             }
+            let expected = if the_name == "==" && self.table.for_compile {
+                self.dynamic_operand_as_object(from_super)
+            } else {
+                from_super
+            };
             let ok = {
                 let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
-                is_subtype(to_sub, from_super, &mut env)
+                is_subtype(to_sub, expected, &mut env)
             };
             if !ok {
                 let code = if the_kind == Kind::Setter {

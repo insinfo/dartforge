@@ -39,6 +39,7 @@ pub mod wasm_frames;
 pub use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 
 use context::Context;
+use dartforge_analysis::rejection;
 use dartforge_elements::Program;
 use dartforge_elements::load::load_lenient;
 use dartforge_elements::sdk::SdkLayout;
@@ -350,6 +351,18 @@ fn compile_error(errors: &[String]) -> String {
     text
 }
 
+/// The text of a program refused with `errors`: each one in the CFE's format,
+/// the first diagnostic in the first line ([`emit_ir`]), and `summary` at the
+/// end.
+fn refusal(errors: &[rejection::CompileError], summary: &str) -> String {
+    let mut text = String::new();
+    for e in errors {
+        text.push_str(&e.to_string());
+        text.push('\n');
+    }
+    text + summary
+}
+
 /// The unsupported constructs of an error of [`emit_ir`]/[`compile`], or
 /// of a text that contains it (the stderr the harness builds with it): one per
 /// diagnostic, in order, without the position. Empty when the error is not about a
@@ -614,12 +627,10 @@ fn emit_ir_internal(
         }
         None => load_lenient(entry, &sdk, options.packages, &mut interner),
     };
-    if let Some((first_one, rest)) = elements_diags.split_first() {
-        let mut msg = format!("error loading the program: {first_one}");
-        for d in rest {
-            msg.push_str(&format!("\nerror: {d}"));
-        }
-        return Err(msg);
+    if !elements_diags.is_empty() {
+        let errors = rejection::load_errors(&program, &elements_diags);
+        let count = format!("{} error(s) loading the program", errors.len());
+        return Err(refusal(&errors, &count));
     }
     // A repeated `_` in a library without wildcard variables (before 3.7, or
     // without the experiment) is a duplicate definition, as in the CFE.
@@ -640,8 +651,8 @@ fn emit_ir_internal(
     let mut table = TypeTable::new();
     table.for_compile = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
-    let (mut outline, outline_diags) =
-        dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+    let (mut outline, outline_diags, outline_units) =
+        dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);
     // Local declaration bindings are also needed by constant evaluation (a
     // later const initializer may refer to an earlier local constant).
     let user_libraries: Vec<_> = program
@@ -651,56 +662,39 @@ fn emit_ir_internal(
         .filter(|(_, lib)| !lib.is_sdk)
         .map(|(i, _)| dartforge_elements::model::LibraryId(i as u32))
         .collect();
-    let (bodies, body_diags) = dartforge_types::infer_library_bodies_with_locals(
+    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
         &program,
         &interner,
         &mut table,
         &core,
         &mut outline,
         &user_libraries,
+        true,
     );
-    // Language errors of the 3.7–3.13 features (docs/VERSOES-LINGUAGEM.md §3) and
-    // reads of a local that is not definitely assigned abort
-    // (`codes::is_compile_error`); the rest of `types` is a warning and does not appear here.
-    let mut errors = outline_diags
-        .iter()
-        .chain(body_diags.iter())
-        .filter(|d| dartforge_types::codes::rejects_compilation(d));
-    if let Some(first_one) = errors.next() {
-        let mut msg = format!("error: {first_one}");
-        for d in errors {
-            msg.push_str(&format!("\nerror: {d}"));
-        }
-        return Err(msg);
-    }
-
-    // Constant legality is independent of reachability and lowering support:
-    // canonicalizing a non-const constructor would otherwise silently accept
-    // invalid Dart. Use the same verifier as the analyzer, with SDK bodies
-    // opaque but their public constructor declarations available.
+    // The compile-time errors refuse the program, as with the official
+    // compilers (`dartforge_analysis::rejection`, the same as the JS compilers');
+    // legality is independent of reachability and of what the lowering supports.
+    // SDK bodies stay opaque, with their public declarations available.
     let inferred = user_libraries.iter().copied().collect();
-    let constant_diags = dartforge_types::const_eval::verify(
-        &program,
-        &interner,
-        &mut table,
-        &core,
-        &outline,
-        &bodies,
-        &inferred,
-        &user_libraries,
+    let typed = (outline_units.iter().map(|u| Some(*u)).zip(outline_diags))
+        .chain(body_units.iter().copied().zip(body_diags))
+        .collect();
+    let errors = rejection::errors(
+        &mut rejection::Analyzed {
+            program: &program,
+            interner: &interner,
+            table: &mut table,
+            core: &core,
+            outline: &outline,
+            bodies: &bodies,
+            libraries: &user_libraries,
+            inferred: &inferred,
+            bounds: None,
+        },
+        typed,
     );
-    let mut constant_errors = constant_diags
-        .iter()
-        .filter(|(_, d)| d.severity == dartforge_diagnostics::Severity::Error);
-    if let Some((unit, first)) = constant_errors.next() {
-        let mut message = format!("error: {}: {first}", program.unit_path(*unit));
-        for (unit, diagnostic) in constant_errors {
-            message.push_str(&format!(
-                "\nerror: {}: {diagnostic}",
-                program.unit_path(*unit)
-            ));
-        }
-        return Err(message);
+    if !errors.is_empty() {
+        return Err(refusal(&errors, &rejection::summary(&errors)));
     }
 
     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
@@ -1432,7 +1426,14 @@ void main() {
         sdk_tests();
         let dir = tempfile::tempdir().unwrap();
         let entry = dir.path().join("main.dart");
-        std::fs::write(&entry, "void main() {\n  var a = {1: 2, 3};\n  var b = {4: 5, 6};\n  print(a.length + b.length);\n}\n").unwrap();
+        // Valid Dart, so that the refusal is the lowering's and not the CFE's.
+        std::fs::write(
+            &entry,
+            "@pragma('vm:external-name', 'NoSuch_a')\nexternal int a();\n\
+             @pragma('vm:external-name', 'NoSuch_b')\nexternal int b();\n\
+             void main() => print(a() + b());\n",
+        )
+        .unwrap();
         let options = CompileOptions {
             contracts: crate::contracts::ContractMode::Verify,
             sdk: Some(sdk_tests()),
@@ -1452,26 +1453,30 @@ void main() {
             .unwrap()
             .join()
             .unwrap()
-            .expect_err("an expression in a map literal is rejected in native");
+            .expect_err("a native the runtime does not have is rejected");
         let lines: Vec<&str> = error.lines().collect();
         assert_eq!(
             lines[0],
-            "compile error: not supported by the native backend: expression in a map literal",
+            "compile error: not supported by the native backend: unknown native `NoSuch_a` (a)",
             "{error}"
         );
+        // The call of an `external` has no position of its own (`call_external`).
         assert_eq!(
             lines[1],
-            "  not supported by the native backend: expression in a map literal (main.dart:2:11)",
+            "  not supported by the native backend: unknown native `NoSuch_a` (a) (main.dart:1:1)",
             "{error}"
         );
         assert_eq!(
             lines[2],
-            "  not supported by the native backend: expression in a map literal (main.dart:3:11)",
+            "  not supported by the native backend: unknown native `NoSuch_b` (b) (main.dart:1:1)",
             "{error}"
         );
         assert_eq!(
             error_constructs(&error),
-            ["expression in a map literal", "expression in a map literal"]
+            [
+                "unknown native `NoSuch_a` (a)",
+                "unknown native `NoSuch_b` (b)"
+            ]
         );
     }
 
