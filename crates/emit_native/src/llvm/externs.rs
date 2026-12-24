@@ -830,25 +830,10 @@ pub const EXTERNS: &[Extern] = &[
         decl: "declare i64 @dartforge_typed_new_t(i64, i64, i64, ptr)",
         effects: CONSERVATIVE,
     },
-    // The fast path of typed lists (`lower/typed_items.rs`): pure
-    // functions of the handle. The length, the address of the elements, the type and the
-    // immutability of a typed list do not change while it lives, and a
-    // handle is only reused after the object dies — when the code no longer
-    // uses it. So `memory(none)`: LLVM hoists them out of loops despite the
-    // calls of the root registration. `speculatable`: on any handle
-    // (even one that is not a typed list) they answer 0, without an effect.
     // The thread context (`runtime/src/heap.rs`, `Context`): the same
     // address while the thread lives — pure for the code of an activation.
     Extern {
         decl: "declare ptr @dartforge_context() memory(none) nounwind willreturn speculatable",
-        effects: Effects {
-            allocates: false,
-            throws: false,
-            calls_dart: false,
-        },
-    },
-    Extern {
-        decl: "declare i64 @dartforge_typed_len(i64, i64, i64) memory(none) nounwind willreturn speculatable",
         effects: Effects {
             allocates: false,
             throws: false,
@@ -1986,6 +1971,19 @@ mod tests {
             assert!(
                 !e.effects.calls_dart || t.calls_dart,
                 "{}: runs Dart in the declaration and not in the table",
+                e.name()
+            );
+        }
+    }
+
+    /// `memory(none)` lets LLVM move a call past any other, the collection that
+    /// frees its argument included: no function of an object may have it.
+    #[test]
+    fn only_the_context_is_pure() {
+        for e in EXTERNS {
+            assert!(
+                !e.decl.contains("memory(none)") || e.name() == "dartforge_context",
+                "{}",
                 e.name()
             );
         }

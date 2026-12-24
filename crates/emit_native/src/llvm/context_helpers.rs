@@ -22,10 +22,10 @@ const SUFFIX: &str = "$ctx";
 
 /// A `define … { … }` of the text: the line range, header included and the
 /// closing `}` excluded.
-struct Definition<'a> {
-    name: &'a str,
-    header: usize,
-    end: usize,
+pub(super) struct Definition<'a> {
+    pub(super) name: &'a str,
+    pub(super) header: usize,
+    pub(super) end: usize,
 }
 
 /// The name of the function a `define` line defines (unquoted names only).
@@ -42,7 +42,7 @@ fn defined_name(line: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-fn definitions<'a>(lines: &[&'a str]) -> Vec<Definition<'a>> {
+pub(super) fn definitions<'a>(lines: &[&'a str]) -> Vec<Definition<'a>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -65,7 +65,7 @@ fn definitions<'a>(lines: &[&'a str]) -> Vec<Definition<'a>> {
 }
 
 /// The helpers called on `line` (`@<name>(` of a call), in order.
-fn called<'a>(line: &'a str, helpers: &HashSet<&str>) -> Vec<&'a str> {
+pub(super) fn called<'a>(line: &'a str, helpers: &HashSet<&str>) -> Vec<&'a str> {
     let mut out = Vec::new();
     if !line.contains("call ") {
         return out;

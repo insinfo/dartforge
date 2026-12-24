@@ -6,9 +6,10 @@ pub mod c_abi;
 mod debug_info;
 pub mod externs;
 mod numeric_vectors;
-mod roots;
+pub(crate) mod roots;
 pub(crate) use numeric_vectors::numeric_vector_pooling_enabled;
 mod context_helpers;
+mod object_reads;
 mod simd;
 mod stack_trace;
 pub mod verify_maps;
@@ -66,6 +67,7 @@ mod selectors;
 #[cfg(test)]
 mod tests;
 
+use crate::derived::Pins;
 use crate::hir::*;
 use std::fmt::Write;
 
@@ -235,10 +237,15 @@ pub struct LlvmEmitter<'a> {
     /// inline (the values of their `dartforge_arc_frame_open_v1`; their slots'
     /// address is `%fs{v}`, null under the audit).
     frame_slots: std::collections::HashSet<u32>,
-    /// The reads of a typed list whose number the function uses after the list
-    /// may be gone (`crate::derived::outlasting_reads`): they call the helper
-    /// that LLVM may not move ([`ir_typed::FIXED`]).
-    outlasting_reads: std::collections::HashSet<ValueId>,
+    /// The helpers whose reads of objects LLVM may move (`object_reads.rs`).
+    object_reads: object_reads::ObjectReads,
+    /// The numbers read in a loop and pinned where it ends, by block.
+    pinned_at: std::collections::HashMap<BlockId, Vec<(u32, Type)>>,
+    /// How long the numbers of the current function are used, once asked.
+    lasting: Option<crate::derived::Lasting>,
+    /// The function returns what LLVM may compute from such a read: every `ret`
+    /// holds its value, for the callers that inline the function.
+    holds_returned: bool,
     elided_drops: std::collections::HashSet<u32>,
     /// The LLVM label of the stretch being emitted (that of the block, or the last one that a
     /// split instruction opened): the predecessor of an inner `phi`.
@@ -518,7 +525,10 @@ impl<'a> LlvmEmitter<'a> {
             exit_labels: std::collections::HashMap::new(),
             moved_writes: std::collections::HashSet::new(),
             frame_slots: std::collections::HashSet::new(),
-            outlasting_reads: std::collections::HashSet::new(),
+            object_reads: object_reads::ObjectReads::default(),
+            pinned_at: std::collections::HashMap::new(),
+            lasting: None,
+            holds_returned: false,
             elided_drops: std::collections::HashSet::new(),
             current_label: String::new(),
 
@@ -1295,8 +1305,11 @@ impl<'a> LlvmEmitter<'a> {
             self.module.arc_memory,
             self.module.arc_nursery_writes,
         ));
-        self.out
-            .push_str(ir_typed::helpers(crate::target::is_wasm()));
+        self.out.push_str(if crate::target::is_wasm() {
+            ir_typed::HELPERS_WASM
+        } else {
+            ir_typed::HELPERS
+        });
         let value_class = value_class(&self.module.runtime_cids);
         self.out.push_str(&value_class);
         self.out
@@ -1368,7 +1381,43 @@ impl<'a> LlvmEmitter<'a> {
             }
             self.out.push_str("declare i64 @dartforge_effects_level() nounwind \"gc-leaf-function\"\ndeclare void @dartforge_effects_restore(i64) nounwind \"gc-leaf-function\"\n");
         }
+        self.object_reads = object_reads::ObjectReads::new(&self.out[helpers_start..]);
         self.out.push('\n');
+    }
+
+    /// Keeps the read `v`, just emitted, before the collections that may free its
+    /// object, if its number may be used after them.
+    fn pin_read(
+        &mut self,
+        func: &Function,
+        block: usize,
+        v: ValueId,
+        ty: Type,
+        converting_blocks: &std::collections::HashSet<u32>,
+    ) {
+        // Under reference counting an object dies at any release, and the roots
+        // say nothing about it.
+        let counted = self.module.arc_memory;
+        let mut lasting = self.lasting.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            crate::derived::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0))
+        });
+        let roots = (!counted).then_some(&self.function_roots);
+        let (pins, returned) = lasting.pins(func, &self.types, roots, v);
+        self.holds_returned |= returned;
+        match pins {
+            Pins::None => {}
+            // The blocks after the loop, unless one was already emitted.
+            Pins::After(blocks) if blocks.iter().all(|b| *b > block) => {
+                for b in blocks {
+                    let pins = self.pinned_at.entry(func.blocks[b].id).or_default();
+                    pins.push((v.0, ty));
+                }
+            }
+            Pins::Here | Pins::After(_) => self.out.push_str(&object_reads::pin(v.0, ty)),
+        }
+        self.lasting = Some(lasting);
     }
 
     fn emit_string_constants(&mut self) {
@@ -1607,10 +1656,14 @@ impl<'a> LlvmEmitter<'a> {
         }
         self.slots = std::mem::take(&mut analysis.slots);
         self.function_roots = analysis;
-        self.outlasting_reads =
-            crate::derived::outlasting_reads(func, &|inst| self.may_collect(inst), &|b| {
-                converting_blocks.contains(&b.0)
-            });
+        self.lasting = None;
+        self.pinned_at.clear();
+        self.holds_returned = false;
+        if crate::derived::verifies()
+            && let Some(problem) = crate::derived::lost_address(func)
+        {
+            panic!("compiler bug: {problem}");
+        }
         // Roots by maps: every function is `gc` — the
         // `rewrite-statepoints-for-gc` turns its calls that may
         // collect into statepoints (`crates/llvm`, `generate`), each one with the
@@ -1781,9 +1834,11 @@ impl<'a> LlvmEmitter<'a> {
         // of the entry, or at the start of each block.
         let mut frame_push = String::new();
         let mut entry_push_at = 0;
+        // Where each `ret` begins and what holds its value ([`Self::pin_read`]).
+        let mut returns: Vec<(usize, String)> = Vec::new();
         let mut block_starts: Vec<usize> = Vec::with_capacity(func.blocks.len());
 
-        for block in &func.blocks {
+        for (block_index, block) in func.blocks.iter().enumerate() {
             writeln!(self.out, "b{}:", block.id.0).unwrap();
             let block_start = self.out.len();
             block_starts.push(block_start);
@@ -2049,8 +2104,16 @@ impl<'a> LlvmEmitter<'a> {
             self.fresh_maps.clear();
             self.fresh_written.clear();
 
+            // The numbers of a loop that ended here (`pin_read`), after the `phi`s.
+            let mut pins: String = (self.pinned_at.remove(&block.id).into_iter().flatten())
+                .map(|(v, ty)| object_reads::pin(v, ty))
+                .collect();
+
             for (instruction_index, (vid, inst, ty)) in block.instructions.iter().enumerate() {
                 let v = vid.0;
+                if !matches!(inst, Instruction::Phi { .. }) {
+                    self.out.push_str(&std::mem::take(&mut pins));
+                }
                 // J05: the position of the statement, when it changes (`llvm/debug_info.rs`);
                 // that of an instruction copied by HIR inlining, with its
                 // context, goes into a marker only for the stack trace (§13.14).
@@ -3316,13 +3379,7 @@ impl<'a> LlvmEmitter<'a> {
                         if *ret_ty == Type::Void {
                             writeln!(self.out, "  call {r} @{name}({joined})").unwrap();
                         } else {
-                            let fixed = if self.outlasting_reads.contains(vid) {
-                                ir_typed::FIXED
-                            } else {
-                                ""
-                            };
-                            writeln!(self.out, "  %v{v} = call {r} @{name}{fixed}({joined})")
-                                .unwrap();
+                            writeln!(self.out, "  %v{v} = call {r} @{name}({joined})").unwrap();
                         }
                         if marks != 0 {
                             writeln!(self.out, "  call void @dartforge_effects_after()").unwrap();
@@ -3601,6 +3658,15 @@ impl<'a> LlvmEmitter<'a> {
                         unreachable!("instruction without emission passed the verifier: {inst:?}");
                     }
                 }
+                // A number read from an object may be used after the collection
+                // that frees it: LLVM may not move the read past it
+                // (`object_reads.rs`). A reference has its root from here on, which
+                // is such a use.
+                if !matches!(ty, Type::Ref | Type::Void)
+                    && self.object_reads.in_text(&self.out[instruction_start..])
+                {
+                    self.pin_read(func, block_index, *vid, *ty, &converting_blocks);
+                }
                 // Exceptions by tables: the Dart call with a landing pad is an `invoke`
                 // (the root of the result, below, already comes out on the normal path).
                 if let Some(landing_pad) = tab.and_then(|t| t.invocations.get(vid)) {
@@ -3636,6 +3702,7 @@ impl<'a> LlvmEmitter<'a> {
             for (slot, pv) in std::mem::take(&mut phi_roots) {
                 self.phi_root(slot, pv);
             }
+            self.out.push_str(&pins);
 
             // The checking build: the collection point at the end of the block.
             if self.check.is_some() {
@@ -3727,6 +3794,13 @@ impl<'a> LlvmEmitter<'a> {
                     }
                     None => {}
                 }
+            }
+            if let Terminator::Return(Some(value)) = &block.terminator {
+                let hold = match value {
+                    Operand::Val(v) => object_reads::pin(v.0, self.type_of(value)),
+                    Operand::Constant(_) => object_reads::hold(),
+                };
+                returns.push((self.out.len(), hold));
             }
             if self.stack_trace.is_some() && matches!(block.terminator, Terminator::Return(_)) {
                 writeln!(self.out, "  call void @dartforge_call_trace_exit()").unwrap();
@@ -3881,6 +3955,20 @@ impl<'a> LlvmEmitter<'a> {
                     block_starts[k]
                 };
                 self.out.insert_str(at, &frame_push);
+                for (place, _) in &mut returns {
+                    if *place >= at {
+                        *place += frame_push.len();
+                    }
+                }
+            }
+        }
+        let inlines = !matches!(
+            self.module.inline_policies.get(&func.symbol),
+            Some(InlinePolicy::Never)
+        );
+        if self.holds_returned && inlines {
+            for (place, hold) in returns.iter().rev() {
+                self.out.insert_str(*place, hold);
             }
         }
         writeln!(self.out, "}}\n").unwrap();

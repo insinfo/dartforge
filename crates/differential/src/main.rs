@@ -224,6 +224,7 @@ fn investigate_divergence(env: &Environment, program: &Program, n: usize, limite
 }
 
 fn main() {
+    dartforge_emit_native::verify_addresses();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut env = Environment::detect();
     let mut corpus = env.root.join("corpus/js");

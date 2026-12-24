@@ -16,7 +16,7 @@
 //! `DARTFORGE_OPTIMIZE_HIR=0` turns everything off (for comparison).
 
 pub mod arc;
-mod cfg;
+pub(crate) mod cfg;
 pub(crate) use cfg::Cfg;
 mod direct_locals;
 mod effects;

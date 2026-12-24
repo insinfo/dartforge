@@ -11,7 +11,7 @@
 //!   address of the bytes at `h+22`, in all three formats; neither changes
 //!   while the list lives (a typed list does not change size and the collector does not
 //!   move), so the loads carry `!invariant.load` and LLVM hoists them out of loops
-//!   as it did with the former pure functions `dartforge_typed_len`/`_ptr`; the cid
+//!   (a number used after the list keeps the load before its end, `object_reads.rs`); the cid
 //!   (`h+2`) is invariant too (§2.1, principle 4);
 //! * core list (`_List`, `_ImmutableList`, `_GrowableList`): the length
 //!   at `h+14`, the storage of the growable one at `h+22`, the shape in the `flags` of the
@@ -210,36 +210,6 @@ define internal i64 @df.typed_len(i64 %t) alwaysinline {
     helpers_after_length!()
 );
 
-/// The suffix of the helper of [`crate::derived::INVARIANT_READS`] that does
-/// the same without `!invariant.load`.
-pub(super) const FIXED: &str = ".fixed";
-
-/// The helpers of the target ([`HELPERS`] or [`HELPERS_WASM`]) and the
-/// [`FIXED`] ones, made from the same text.
-pub(super) fn helpers(wasm: bool) -> &'static str {
-    static TEXTS: [std::sync::OnceLock<String>; 2] = [const { std::sync::OnceLock::new() }; 2];
-    TEXTS[usize::from(wasm)].get_or_init(|| {
-        let text = if wasm { HELPERS_WASM } else { HELPERS };
-        let mut out = text.to_string();
-        // `typed_cid`: called by the others.
-        let names = crate::derived::INVARIANT_READS
-            .iter()
-            .chain(&["df.typed_cid"]);
-        for name in names.clone() {
-            let start = text
-                .find(&format!("define internal i64 @{name}("))
-                .expect("a helper of the table");
-            let end = start + text[start..].find("\n}\n").expect("the end of the helper") + 3;
-            let mut fixed = text[start..end].replace(", !invariant.load !{}", "");
-            for called in names.clone() {
-                fixed = fixed.replace(&format!("@{called}("), &format!("@{called}{FIXED}("));
-            }
-            out.push_str(&fixed);
-        }
-        out
-    })
-}
-
 /// The effects of the helpers called by the lowering as `CallRuntime` (the name without
 /// `@`): `(name, allocates, throws)`. `externs::effects_of` (P0) consults them instead of
 /// treating them as unknown (conservative) externs. None calls Dart.
@@ -363,26 +333,6 @@ mod tests {
                 super::HELPERS.contains(&format!("@{name}(")),
                 "{name} without a definition"
             );
-        }
-    }
-
-    /// The fixed helpers are the others without the mark that lets LLVM move
-    /// their loads.
-    #[test]
-    fn fixed_helpers_have_no_invariant_load() {
-        for wasm in [false, true] {
-            let text = super::helpers(wasm);
-            for name in crate::derived::INVARIANT_READS {
-                let start = text
-                    .find(&format!("define internal i64 @{name}{}(", super::FIXED))
-                    .unwrap();
-                let body = &text[start..start + text[start..].find("\n}\n").unwrap()];
-                assert!(!body.contains("invariant.load"), "{body}");
-                for called in body.split("call i64 @").skip(1) {
-                    let called = called.split('(').next().unwrap();
-                    assert!(called.ends_with(super::FIXED), "{called}");
-                }
-            }
         }
     }
 }
