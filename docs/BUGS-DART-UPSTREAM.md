@@ -55,6 +55,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP23 | VM, dart2js e dartdevc | resultado errado sem aviso | fábrica que redireciona para biblioteca adiada funciona antes do `loadLibrary()` | continua no 3.14.5 | relacionada: [#30273](https://github.com/dart-lang/sdk/issues/30273), aberta |
 | UP24 | Compilador comum (CFE) | programa válido recusado | recusa `FutureOr<Object?>` onde se espera `FutureOr<Object>?` | continua no 3.14.5 | — |
 | UP25 | Compilador comum (CFE) | programa válido recusado | variável com função genérica, passada como argumento, vira função de `Never` | continua no 3.14.5 | — |
+| UP26 | dart2js | resultado errado sem aviso | com otimização, chamada dinâmica não confere a quantidade de argumentos de tipo | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -614,6 +615,23 @@ void main() {
 - **Actual:** `dart run` and dartdevc 3.6.2 and 3.14.5 refuse the last call: `The argument type 'Never Function(Never)' can't be assigned to the parameter type 'int Function(int)'`. `apply(id, 1)` compiles.
 - **Notes:** In the source of 3.14.5, a tear-off is instantiated in the context that still has unknown parts (`instantiateTearOff`), and a variable goes through `ensureAssignableResult`, which first closes the context with `computeGreatestClosure`, so the parameter becomes `Never`. The specification, in "Generic Function Instantiation" (`dartLangSpec.tex`), speaks of "an expression whose static type G is a generic function type" and does not separate a tear-off from a variable. It leaves the computation of the type arguments to a future version, and `inference.md` has a TODO for it.
 - *Origem:* investigação do JS74, 24/12/2026.
+
+### UP26
+
+**dart2js: with optimizations, a dynamic call does not check the number of type arguments**
+
+```dart
+int one() => 1;
+void main() {
+  dynamic o = one;
+  try { print(o<int>()); } on NoSuchMethodError { print('NoSuchMethodError'); }
+}
+```
+
+- **Expected:** Prints `NoSuchMethodError`, as the VM, dartdevc and dart2js -O0 3.6.2 and 3.14.5 do.
+- **Actual:** dart2js 3.6.2 and 3.14.5, from -O1 to -O4, print `1`.
+- **Notes:** The same happens to closures, to generic functions with too many type arguments, to methods and to `list.add<int>(1)`. We did not find the cause. We do not know whether it is an intended trade, but the help of `dart compile js` says that the optimizations of -O2 "respect the language semantics and are safe for all programs".
+- *Origem:* suíte oficial de linguagem (`vm/regress_39283_test`), 24/12/2026.
 
 ## Como repetir
 
