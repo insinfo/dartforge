@@ -903,7 +903,7 @@ fn constructor_type(inf: &mut BodyInferrer<'_>, tgt: ClassId, c: Constructor) ->
     let this = inf.class_this_type(tgt);
     let sig = match c {
         Constructor::Declared(f) if !matches!(inf.program.function(f).node, FunctionRef::None) => {
-            inf.outline.functions[f.0 as usize].signature
+            inf.constructor_signature(tgt, f)
         }
         Constructor::Implicit if inf.program.class(tgt).kind == ClassKind::ExtensionType => {
             inf.primary_signature(tgt)
@@ -1238,24 +1238,45 @@ fn redirecting_factory_target(
     // the type of the annotation itself (its reports already came out when
     // resolving the target).
     let target_params = inf.outline.classes[cls.0 as usize].type_params.clone();
+    // The alias, and whether it comes with the constructor in the same name
+    // (`Alias.the_name`, which is no annotation of a type).
     let written_via_alias = match &inf.program.unit(cx.unit).ast.ty(red.ty).kind {
         ast::TypeKind::Named { name, .. } => {
-            let binding = if name.len() == 2 {
-                inf.program
-                    .lookup_prefixed_in_unit(cx.unit, name[0].sym, name[1].sym)
-            } else {
-                name.first()
-                    .and_then(|n| inf.program.lookup_in_unit(cx.unit, n.sym))
+            let typedef = |b: Option<dartforge_elements::model::Binding>| match b?.getter {
+                Some(Element::Typedef(td)) => Some(td),
+                _ => None,
             };
-            matches!(binding.and_then(|b| b.getter), Some(Element::Typedef(_)))
+            let first = name
+                .first()
+                .and_then(|n| inf.program.lookup_in_unit(cx.unit, n.sym));
+            match &name[..] {
+                [p, n] => typedef(first).map(|td| (td, true)).or_else(|| {
+                    let b = inf.program.lookup_prefixed_in_unit(cx.unit, p.sym, n.sym);
+                    typedef(b).map(|td| (td, false))
+                }),
+                _ => typedef(first).map(|td| (td, false)),
+            }
         }
-        _ => false,
+        _ => None,
     };
-    let the_target_args: Vec<TypeId> = if written_via_alias && !target_params.is_empty() {
-        let (n_diag, n_units) = (inf.diagnostics.len(), inf.warning_units.len());
-        let t = inf.type_from_annotation(cx, red.ty);
-        inf.diagnostics.truncate(n_diag);
-        inf.warning_units.truncate(n_units);
+    let the_target_args: Vec<TypeId> = if inf.table.for_compile {
+        cfe_redirect_arguments(inf, owner, f_current, (cls, c), &written_args)
+    } else if let Some((td, with_constructor)) =
+        written_via_alias.filter(|_| !target_params.is_empty())
+    {
+        let t = if with_constructor {
+            let data = &inf.outline.typedefs[td.0 as usize];
+            let (params, target) = (data.type_params.clone(), data.target_type);
+            let bounds = inf.instantiate_to_bounds(&params);
+            let map = inf.map(&params, &bounds);
+            inf.subst(target, &map)
+        } else {
+            let (n_diag, n_units) = (inf.diagnostics.len(), inf.warning_units.len());
+            let t = inf.type_from_annotation(cx, red.ty);
+            inf.diagnostics.truncate(n_diag);
+            inf.warning_units.truncate(n_units);
+            t
+        };
         match inf.table.get(t).clone() {
             Type::Interface { class, args, .. }
             | Type::ExtensionType {
@@ -1290,6 +1311,16 @@ fn redirecting_factory_target(
         r
     };
     let target_map = inf.map(&target_params, &the_target_args);
+    if matches!(
+        inf.program.class(cls).kind,
+        ClassKind::Class | ClassKind::MixinApplication | ClassKind::ExtensionType
+    ) {
+        let this = inf.class_this_type(cls);
+        let target = inf.subst(this, &target_map);
+        inf.body_types.units[cx.unit.0 as usize]
+            .redirect_types
+            .insert(red.ty, target);
+    }
     let of = constructor_type(inf, cls, c);
     let of = inf.subst(of, &target_map);
     let for_ = constructor_type(inf, owner, Constructor::Declared(f_current));
@@ -1311,6 +1342,131 @@ fn redirecting_factory_target(
         );
         inf.warning_with_code(ce::REDIRECT_TO_INVALID_FUNCTION_TYPE, red.span, &[&a, &b]);
     }
+}
+
+/// The type arguments that the 3.6.2 CFE gives the target `(cls, c)` of the
+/// redirecting factory `f` of `owner`: those written, which it hands to the
+/// class even when they come after an alias (`= Swap<int, String>` with
+/// `typedef Swap<X, Y> = W<Y, X>` creates a `W<int, String>`); without them,
+/// those of the call `C(p…)` with the factory's own parameters in the context
+/// of its return type (`inferRedirectingFactoryTypeArguments`).
+fn cfe_redirect_arguments(
+    inf: &mut BodyInferrer<'_>,
+    owner: ClassId,
+    f: FunctionElementId,
+    (cls, c): (ClassId, Constructor),
+    written: &[TypeId],
+) -> Vec<TypeId> {
+    let params = inf.outline.classes[cls.0 as usize].type_params.clone();
+    if params.is_empty() {
+        return Vec::new();
+    }
+    if !written.is_empty() {
+        return if written.len() == params.len() {
+            written.to_vec()
+        } else {
+            vec![inf.core.dynamic_; params.len()]
+        };
+    }
+    let this_target = inf.class_this_type(cls);
+    if cls == owner {
+        let (Type::Interface { args, .. } | Type::ExtensionType { args, .. }) =
+            inf.table.get(this_target)
+        else {
+            return Vec::new();
+        };
+        return args.to_vec();
+    }
+    let owner_this = inf.class_this_type(owner);
+    let given = constructor_type(inf, owner, Constructor::Declared(f));
+    let taken = constructor_type(inf, cls, c);
+    let mut pairs = parameter_pairs(inf, given, taken);
+    if inf.program.class(cls).kind == ClassKind::MixinApplication
+        && let Constructor::Declared(g) = c
+    {
+        let typed = typed_when_forwarded(inf.program, g);
+        pairs.retain(|(place, ..)| typed.contains(place));
+    }
+    let mut gi = crate::constraints::GenericInferrer::new(&params);
+    let mut env = inf.env();
+    gi.constrain_return(this_target, owner_this, &mut env);
+    for (_, argument, parameter) in pairs {
+        gi.constrain_argument(argument, parameter, &mut env);
+    }
+    gi.choose_final(&mut env)
+}
+
+/// A parameter: its position, or its name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    Positional(usize),
+    Named(dartforge_intern::SymbolId),
+}
+
+/// The parameters of the constructor `f` that already have a type when the
+/// 3.6.2 CFE copies them into the constructor that a mixin application
+/// forwards (`_createForwardingConstructor`, `kernel_target.dart`): those
+/// before the first `this.x` or `super.x` without a written type, which is
+/// inferred later. Version 3.14.5 has the types of all of them there, whatever
+/// the language version: with `J(this.t)` and `class K<T> = J<T> with M
+/// implements Z`, `factory Z(int i) = K` creates a `K<int>` instead of a
+/// `K<dynamic>`.
+fn typed_when_forwarded(
+    program: &dartforge_elements::model::Program,
+    f: FunctionElementId,
+) -> Vec<Place> {
+    let FunctionRef::Constructor { unit, member } = program.function(f).node else {
+        return Vec::new();
+    };
+    let ast::MemberKind::Constructor(k) = &program.unit(unit).ast.member(member).kind else {
+        return Vec::new();
+    };
+    k.parameters
+        .iter()
+        .take_while(|p| p.ty.is_some() || p.function_parameters.is_some() || !(p.this_ || p.super_))
+        .enumerate()
+        .filter_map(|(i, p)| match p.kind {
+            ast::ParameterKind::Named => p.name.map(|n| Place::Named(n.sym)),
+            _ => Some(Place::Positional(i)),
+        })
+        .collect()
+}
+
+/// The parameters of the function type `given` that `taken` also has, with
+/// their types in each one: those that the first passes on.
+fn parameter_pairs(
+    inf: &BodyInferrer<'_>,
+    given: TypeId,
+    taken: TypeId,
+) -> Vec<(Place, TypeId, TypeId)> {
+    let (
+        Type::Function {
+            positional: p1,
+            optional: o1,
+            named: n1,
+            ..
+        },
+        Type::Function {
+            positional: p2,
+            optional: o2,
+            named: n2,
+            ..
+        },
+    ) = (inf.table.get(given), inf.table.get(taken))
+    else {
+        return Vec::new();
+    };
+    let positional = p1
+        .iter()
+        .chain(o1.iter())
+        .zip(p2.iter().chain(o2.iter()))
+        .enumerate()
+        .map(|(i, (&t, &u))| (Place::Positional(i), t, u));
+    let named = n1.iter().filter_map(|&(name, t, _)| {
+        let (_, u, _) = n2.iter().find(|(n, ..)| *n == name)?;
+        Some((Place::Named(name), t, *u))
+    });
+    positional.chain(named).collect()
 }
 
 /// The analyzer's `enclosingClass.supertype` for a class

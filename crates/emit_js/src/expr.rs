@@ -8413,33 +8413,39 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         };
         let redirect = ctor.redirect.as_ref()?;
-        // Resolve the target type in the context of the constructor's unit.
-        let sub = FnEmitter::new(self.ctx, self.m, unit, f.class, true);
-        let mut t = sub.resolve_type(redirect.ty);
-        let mut name = redirect
-            .constructor
-            .map(|n| self.name(n.sym).to_string())
-            .unwrap_or_default();
-        // `= Class.name` arrives as a type with two parts (`prefix.Type`): if
-        // the first part is a class, the second is the constructor name.
-        if !matches!(t, Ty::Iface { .. }) && redirect.constructor.is_none() {
-            if let ast::TypeKind::Named { name: parts, .. } = &sub.ast().ty(redirect.ty).kind {
-                if parts.len() == 2 {
-                    if let Some(b) = self.ctx.program.lookup_in_unit(sub.unit, parts[0].sym) {
-                        if let Some(Element::Class(c)) = b.getter {
-                            t = Ty::iface(c);
-                            name = self.name(parts[1].sym).to_string();
-                        }
-                    }
-                }
-            }
+        let (class, name) = dartforge_types::redirection::aliased_class_and_constructor(
+            self.ctx.program,
+            self.ctx.outline,
+            self.ctx.table,
+            unit,
+            redirect,
+        )?;
+        if self.ctx.program.class(class).kind == ClassKind::ExtensionType {
+            return None;
         }
-        let Ty::Iface {
-            class, ref args, ..
-        } = t
-        else {
+        // The type that inference gives the target, also without written type
+        // arguments (`factory A(T x) = B;` creates a `B<T>`).
+        let inferred = self
+            .ctx
+            .bodies
+            .units
+            .get(unit.0 as usize)
+            .and_then(|u| u.redirect_types.get(&redirect.ty));
+        let t = match inferred {
+            Some(&t) => self.ctx.ty_of(t),
+            // In the context of the constructor's unit.
+            None => FnEmitter::new(self.ctx, self.m, unit, f.class, true).resolve_type(redirect.ty),
+        };
+        let t = match t {
+            Ty::Iface { class: c, .. } if c == class => t,
+            _ => Ty::iface(class),
+        };
+        let Ty::Iface { ref args, .. } = t else {
             return None;
         };
+        let mut name = name
+            .map(|n| self.name(n.sym).to_string())
+            .unwrap_or_default();
         if name == "new" {
             name.clear();
         }

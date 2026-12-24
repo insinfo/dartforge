@@ -668,7 +668,13 @@ fn class_of_ast_type(m: &Engine<'_>, ctx: &Context, t: ast::TypeId) -> Option<Cl
         2 => p.lookup_prefixed(ctx.library, name[0].sym, name[1].sym)?,
         _ => return None,
     };
-    match b.getter? {
+    class_of_element(m, b.getter?)
+}
+
+/// The class that a type name denotes, directly or through an alias.
+fn class_of_element(m: &Engine<'_>, element: Element) -> Option<ClassId> {
+    let e = m.e;
+    match element {
         Element::Class(c) => Some(c),
         Element::Typedef(td) => {
             let tt = e.outline.typedefs.get(td.0 as usize)?.target_type;
@@ -693,11 +699,18 @@ fn class_and_constructor<'n>(
     let e = m.e;
     let p = e.program;
     let ctor_name = constructor.map(|n| e.interner.resolve(n.sym)).unwrap_or("");
-    if let TypeKind::Named { name, .. } = &p.unit(ctx.unit).ast.ty(t).kind
-        && name.len() == 2
-        && let Some(Element::Class(c)) = p.lookup(ctx.library, name[0].sym).and_then(|b| b.getter)
-    {
-        return Some((c, e.interner.resolve(name[1].sym)));
+    if let TypeKind::Named { name, .. } = &p.unit(ctx.unit).ast.ty(t).kind {
+        // `C.name` and `p.C.name`, with `C` a class or an alias of one.
+        let named = match &name[..] {
+            [c, n] => Some((p.lookup(ctx.library, c.sym), n)),
+            [q, c, n] => Some((p.lookup_prefixed(ctx.library, q.sym, c.sym), n)),
+            _ => None,
+        };
+        if let Some((b, n)) = named
+            && let Some(c) = b.and_then(|b| class_of_element(m, b.getter?))
+        {
+            return Some((c, e.interner.resolve(n.sym)));
+        }
     }
     class_of_ast_type(m, ctx, t).map(|c| (c, ctor_name))
 }

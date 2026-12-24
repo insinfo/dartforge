@@ -1669,7 +1669,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // has no default of its own and takes that of the corresponding parameter of the
         // target (specification, "Redirecting Factory Constructors"; the CFE
         // copies the defaults of the effective target).
-        if let Some(target) = self.redirected_target(fid) {
+        if let Some((target, _)) = self.redirected_target(fid) {
             let target_params = &self.ctx.outline.functions.get(target)?.parameters;
             let j = if p.kind == ParameterKind::Named {
                 target_params.iter().position(|sp| {
@@ -1710,7 +1710,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The constructor to which the factory `fid` redirects
     /// (`factory C(…) = D.name;`), resolved in the unit that declares it.
-    pub(super) fn redirected_target(&mut self, fid: usize) -> Option<usize> {
+    pub(super) fn redirected_target(&self, fid: usize) -> Option<(usize, Option<ClassId>)> {
         let FunctionRef::Constructor { unit, member } = self.ctx.program.functions.get(fid)?.node
         else {
             return None;
@@ -1719,13 +1719,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let MemberKind::Constructor(c) = &ast.member(member).kind else {
             return None;
         };
-        let r = c.redirect.as_ref()?;
-        let saved = self.unit_id;
-        self.unit_id = unit;
-        let name = unnamed_new(self.ctx, r.constructor.map(|n| n.sym));
-        let target = self.type_constructor(ast.ty(r.ty), name);
-        self.unit_id = saved;
-        target.map(|f| f.0 as usize).filter(|&a| a != fid)
+        let (target, concrete) = self.redirect_target(unit, c.redirect.as_ref()?)?;
+        let target = target.0 as usize;
+        (target != fid).then_some((target, concrete))
     }
 
     /// Superclass constructor called by a constructor (explicit in the
@@ -2407,12 +2403,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && explicit_rti.is_none()
             && explicit_tuple.is_none()
             && !self.generic_class(cid_ctor)
-            && let Some(target) = self.redirected_target(fid)
-            && let Some(target_class) = self.ctx.program.functions[target].class
+            && let Some((target, target_concrete)) = self.redirected_target(fid)
+            && let Some(target_class) = target_concrete.or(self.ctx.program.functions[target].class)
             && !self.generic_class(target_class)
             && !self.ctx.is_extension_type(target_class)
             && super::user_function(self.ctx, target)
         {
+            self.concrete_class = target_concrete;
             return self.instantiate_evaluated_with_rti(
                 FunctionElementId(target as u32),
                 evaluated,
@@ -3252,52 +3249,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         val
     }
 
-    /// The constructor `name` (or the unnamed one) of the program class named by
-    /// an annotated type.
-    pub fn type_constructor(
+    /// The constructor that the redirecting factory target `r`, written in
+    /// `unit`, names, and the class it creates when that is a mixin
+    /// application, which only forwards it ([`Self::forwarded_constructor`]).
+    pub fn redirect_target(
         &self,
-        ty: &dartforge_frontend::ast::TypeAnnotation,
-        name_str: Option<dartforge_intern::SymbolId>,
-    ) -> Option<FunctionElementId> {
-        let dartforge_frontend::ast::TypeKind::Named { name, .. } = &ty.kind else {
-            return None;
-        };
-        let lib = self.ctx.program.unit(self.unit_id).library;
-        let local_class = |s: dartforge_intern::SymbolId| match self
-            .ctx
-            .program
-            .lookup(lib, s)
-            .and_then(|b| b.getter)
-        {
-            Some(Element::Class(c)) => Some(c),
-            _ => None,
-        };
-        let prefixed_class =
-            |p: dartforge_intern::SymbolId, s: dartforge_intern::SymbolId| match self
-                .ctx
-                .program
-                .lookup_prefixed(lib, p, s)
-                .and_then(|b| b.getter)
-            {
-                Some(Element::Class(c)) => Some(c),
-                _ => None,
-            };
-        // `= Target`, `= Target.name`, `= p.Target` and `= p.Target.name` (the parser reads
-        // `Target.name` as a two-part type name, and `p.Target.name`
-        // as three; the `= t.Template.fromSource` of `mustache_template`).
-        let (c, name_str) = match (&name[..], name_str) {
-            ([c, n], None) if local_class(c.sym).is_some() => (local_class(c.sym)?, Some(n.sym)),
-            ([p, c], n) if prefixed_class(p.sym, c.sym).is_some() => {
-                (prefixed_class(p.sym, c.sym)?, n)
-            }
-            ([p, c, n], None) => (prefixed_class(p.sym, c.sym)?, Some(n.sym)),
-            (parts, n) => (local_class(parts.last()?.sym)?, n),
-        };
-        let key = unnamed_new(self.ctx, name_str).or_else(|| self.ctx.interner.lookup(""))?;
-        self.ctx.program.classes[c.0 as usize]
-            .constructors
-            .get(&key)
-            .copied()
+        unit: UnitId,
+        r: &ast::RedirectTarget,
+    ) -> Option<(FunctionElementId, Option<ClassId>)> {
+        let ctx = self.ctx;
+        let (class, name) = dartforge_types::redirection::aliased_class_and_constructor(
+            ctx.program,
+            ctx.outline,
+            ctx.table,
+            unit,
+            r,
+        )?;
+        let key = unnamed_new(ctx, name.map(|n| n.sym)).or_else(|| ctx.interner.lookup(""))?;
+        self.forwarded_constructor(class, key)
     }
 }
 

@@ -1075,10 +1075,8 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                         // as they are (positionals in order, named ones by
                         // name) to the target constructor.
                         let span = ast.member(member).span;
-                        let target =
-                            builder.type_constructor(ast.ty(r.ty), r.constructor.map(|n| n.sym));
-                        match target {
-                            Some(t) => {
+                        match builder.redirect_target(unit, r) {
+                            Some((t, concrete)) => {
                                 let mut evaluated = Vec::new();
                                 for (i, p) in
                                     ctx.outline.functions[f_idx].parameters.iter().enumerate()
@@ -1097,23 +1095,37 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                                 // Without that, `MapEntry<K,V>` is born as
                                 // `MapEntry<dynamic,dynamic>` even when the
                                 // factory received `L<K,V>` through the ABI.
-                                let target_class = ctx.program.functions[t.0 as usize].class;
-                                if target_class == Some(cid) {
+                                let target_class =
+                                    concrete.or(ctx.program.functions[t.0 as usize].class);
+                                let generic =
+                                    target_class.is_some_and(|c| builder.generic_class(c));
+                                // The type that inference gives the target,
+                                // also without written type arguments
+                                // (`factory A(T x) = B;` creates a `B<T>`).
+                                let inferred = ctx.bodies.units[unit.0 as usize]
+                                    .redirect_types
+                                    .get(&r.ty)
+                                    .copied();
+                                if inferred.is_some() {
+                                    builder.creation_type = inferred;
+                                } else if target_class == Some(cid) {
                                     builder.creation_type =
                                         Some(ctx.outline.functions[f_idx].return_type);
                                 }
-                                let (target_rti, target_tuple) = if target_class
-                                    .is_some_and(|target| builder.generic_class(target))
-                                {
+                                let (target_rti, target_tuple) = if !generic {
+                                    (None, None)
+                                } else if let Some(typ) = inferred {
+                                    let rti = builder.type_rti(typ);
+                                    (Some(rti), Some(builder.creation_tuple(Some(typ))))
+                                } else {
                                     let annotation = ast.ty(r.ty);
                                     let rti = builder
                                         .annotation_recipe(annotation)
                                         .map(|recipe| builder.recipe_rti(&recipe));
                                     let tuple = builder.annotation_tuple(annotation);
                                     (rti, tuple)
-                                } else {
-                                    (None, None)
                                 };
+                                builder.concrete_class = concrete;
                                 let r = builder.instantiate_evaluated_with_rti(
                                     t,
                                     &evaluated,

@@ -194,6 +194,11 @@ pub struct UnitBodyTypes {
     /// The `x++`/`--x` whose implicit `1` is a `double`: the CFE infers it as a
     /// literal in the context of the operator's parameter (`operator +(double)`).
     pub double_increments: std::collections::HashSet<ast::ExprId>,
+    /// The type that the target of a redirecting factory creates (`B<int>` for
+    /// `factory A(int x) = B;`), by the written type: the class with the
+    /// written type arguments or the inferred ones. For a backend, those that
+    /// the CFE gives.
+    pub redirect_types: std::collections::HashMap<ast::TypeId, TypeId>,
 }
 
 impl UnitBodyTypes {
@@ -228,6 +233,7 @@ impl UnitBodyTypes {
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
+            redirect_types: std::collections::HashMap::new(),
         }
     }
 
@@ -262,6 +268,7 @@ impl UnitBodyTypes {
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()
+            && self.redirect_types.is_empty()
     }
 
     /// Allocates the vectors of tables created lazily (see [`Self::new`]).
