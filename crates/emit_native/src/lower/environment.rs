@@ -123,8 +123,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // CFE hoists a named value preceding the positional name, but applies
         // its parameter cast at the call, after evaluating/checking that name.
-        let prior_types = self.arm_constructor_types(fid.0 as usize, None, args);
-        let types = self.arg_types.take().map(|(_, types)| types);
         let positional_index = args.iter().position(|argument| argument.name.is_none())?;
         let mut evaluated = Vec::new();
         let mut pending = Vec::new();
@@ -132,18 +130,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let value = self.lower_expr(ast, argument.value);
             let name = argument.name.map(|name| name.sym);
             if name.is_some() && index < positional_index {
-                pending.push((argument.value, name, value.clone()));
+                pending.push((argument.value, value.clone()));
             } else {
-                self.implicit_argument_cast(types.as_ref(), argument.value, name, 0, &value);
+                self.implicit_argument_cast(argument.value, &value);
                 if name.is_none() {
-                    for (expression, name, value) in pending.drain(..) {
-                        self.implicit_argument_cast(types.as_ref(), expression, name, 0, &value);
+                    for (expression, value) in pending.drain(..) {
+                        self.implicit_argument_cast(expression, &value);
                     }
                 }
             }
             evaluated.push((name, value));
         }
-        self.arg_types = prior_types;
         let ty = match kind {
             "bool" => Type::I1,
             "int" => Type::I64,

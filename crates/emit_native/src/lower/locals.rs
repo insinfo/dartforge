@@ -513,7 +513,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(g) = guard {
                     self.late_initializers_in_lowering.insert(g);
                 }
-                let value = self.lower_expr_of(unit, init);
+                let value = match local.static_type {
+                    Some(t) => self.lower_initializer_of(unit, init, t),
+                    None => self.lower_expr_of(unit, init),
+                };
                 if let Some(g) = guard {
                     self.late_initializers_in_lowering.remove(&g);
                 }

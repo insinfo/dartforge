@@ -488,6 +488,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Arg::Vector(k) => self.lower_simd(ast, e, k),
                 Arg::Scalar(t) => {
                     let v = self.lower_expr(ast, e);
+                    self.implicit_argument_cast(e, &v);
                     self.coerce(v, t)
                 }
             };
@@ -518,10 +519,34 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(self.emit_recipe(ast, r))
     }
 
+    /// The implicit cast of a `dynamic` value to the class of the vector `k`:
+    /// reading the lanes of anything else would be a wild read.
+    fn downcast_simd(&mut self, value: &Operand, k: Type) {
+        let name = match k {
+            Type::V4F32 => "Float32x4",
+            Type::V4I32 => "Int32x4",
+            _ => "Float64x2",
+        };
+        if let Some(c) = self.ctx.sdk_class("typed_data", name)
+            && !self.is_terminated()
+        {
+            let rti = self.recipe_rti(&super::rti::Recipe {
+                text: format!("C{}", self.ctx.id_rti(c)),
+                variables: false,
+            });
+            self.cast_rti_in(value.clone(), rti, super::rti::CastContext::Implicit);
+        }
+    }
+
     /// Expression `e`, of SIMD static type `k`, as an unboxed vector:
     /// through the recognized form, through the local that keeps the vector, through access to
     /// a SIMD list, or by unboxing the value from the general path.
     pub(super) fn lower_simd(&mut self, ast: &ast::Ast, e: ExprId, k: Type) -> Operand {
+        if self.dynamic_expression(e) {
+            let v = self.lower_expr(ast, e);
+            self.downcast_simd(&v, k);
+            return self.coerce(v, k);
+        }
         match &ast.expr(e).kind {
             ExprKind::Parenthesized(x) => return self.lower_simd(ast, *x, k),
             ExprKind::Identifier(_) => {
@@ -539,6 +564,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     let list = self.lower_expr(ast, *target);
                     let i = self.lower_expr(ast, *index);
+                    self.implicit_argument_cast(*index, &i);
                     // Coerced once: the slow path reuses the same value.
                     let i = if self.operand_type(&i) == Type::Ref {
                         self.coerce(i, Type::I64)

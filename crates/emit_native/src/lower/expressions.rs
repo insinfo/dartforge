@@ -869,6 +869,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // `super op e` (P4).
                 if matches!(ast.expr(*left).kind, ExprKind::Super) {
                     let rop = self.lower_expr(ast, *right);
+                    self.implicit_argument_cast(*right, &rop);
                     if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && !self.is_terminated() {
                         return self.super_equality(*op, rop, expr.span);
                     }
@@ -901,6 +902,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(fid) = self.extension_operator(expr_id) {
                     let lop = self.lower_expr(ast, *left);
                     let rop = self.lower_expr(ast, *right);
+                    self.implicit_argument_cast(*right, &rop);
                     let receiver = self.ctx.get_type_raw(self.unit_id, *left);
                     let r =
                         self.call_extension(lop, fid, &[(None, rop)], receiver, None, expr.span);
@@ -914,6 +916,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     let lop = self.lower_expr(ast, *left);
                     let rop = self.lower_expr(ast, *right);
+                    self.implicit_argument_cast(*right, &rop);
                     let r = self.call_member(lop, fid, &[(None, rop)], expr.span);
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
@@ -921,13 +924,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let lop = self.lower_expr(ast, *left);
                 let rop = self.lower_expr(ast, *right);
                 self.mark_if_typed(*left, &lop);
-                if let Some((name_str, _)) = super::dispatch::operator(*op)
-                    && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
-                {
-                    self.implicit_operator_cast(*right, &rop, *left, name_str, 0);
-                } else {
-                    self.mark_if_typed(*right, &rop);
-                }
+                self.implicit_argument_cast(*right, &rop);
                 let l_ty = self.ctx.get_type(self.unit_id, *left);
                 let r_ty = self.ctx.get_type(self.unit_id, *right);
                 let unknown = |t: Option<dartforge_types::table::TypeId>| {
@@ -1576,6 +1573,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if matches!(ast.expr(*target).kind, ExprKind::Super) =>
             {
                 let i = self.lower_expr(ast, *index);
+                self.implicit_argument_cast(*index, &i);
                 let Some(name_str) = self.ctx.interner.lookup("[]") else {
                     return self.unsupported("`super[]` without an operator", expr.span);
                 };
@@ -1593,7 +1591,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.branch_if_null(&target_op);
                 }
                 let idx_op = self.lower_expr(ast, *index);
-                self.implicit_operator_cast(*index, &idx_op, *target, "[]", 0);
+                self.implicit_argument_cast(*index, &idx_op);
                 if let Some(fid) = self.extension_operator(expr_id) {
                     let receiver = self.ctx.get_type_raw(self.unit_id, *target);
                     let r = self.call_extension(
@@ -1656,10 +1654,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             ExprKind::Record {
                 positional, named, ..
-            } if !named.is_empty() => self.lower_named_record(ast, positional, named, expr.span),
+            } if !named.is_empty() => {
+                self.lower_named_record(ast, expr_id, positional, named, expr.span)
+            },
             // The positional record (`_Record`, `REFS`): the fields boxed
             // in the HIR and the `AllocRecord` with only `Ref`s (`records.rs`).
-            ExprKind::Record { positional, .. } => self.lower_positional_record(ast, positional),
+            ExprKind::Record { positional, .. } => {
+                self.lower_positional_record(ast, expr_id, positional)
+            }
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
             }

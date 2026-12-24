@@ -122,6 +122,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         expected: Option<TypeId>,
     ) -> Operand {
         let value = self.lower_expr(ast, expr);
+        // In the context of a pattern (`record_partial_cast` of inference).
+        self.implicit_argument_cast(expr, &value);
+        self.cast_literal_element(expr, &value, expected);
+        value
+    }
+
+    /// The cast of `value`, that of the element, key or value `expr` when it
+    /// is `dynamic`, to the type `expected` of the literal.
+    fn cast_literal_element(&mut self, expr: ExprId, value: &Operand, expected: Option<TypeId>) {
         if !self.is_terminated()
             && self.ctx.get_type(self.unit_id, expr) == Some(self.ctx.core.dynamic_)
             && let Some(expected) = expected.filter(|t| *t != self.ctx.core.dynamic_)
@@ -129,7 +138,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.type_rti(expected);
             self.cast_rti_in(value.clone(), ty, super::rti::CastContext::Implicit);
         }
-        value
     }
 
     /// An empty collection of the requested type: the `_GrowableList` of the literal (`AllocList`
@@ -910,6 +918,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             CollectionElement::NullAwareExpression(e) => {
                 let v = self.lower_expr(ast, *e);
+                self.implicit_argument_cast(*e, &v);
                 self.if_non_null(v, |s, v| s.append(target.clone(), typ, v));
             }
             CollectionElement::MapEntry {
@@ -925,7 +934,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let value_then_entry = |s: &mut Self, k: Operand| {
                         if *null_aware_value {
                             let v = s.lower_expr(ast, *value);
-                            s.if_non_null(v, |s, v| s.append_entry(target.clone(), k, v));
+                            s.implicit_argument_cast(*value, &v);
+                            s.if_non_null(v, |s, v| {
+                                s.cast_literal_element(*value, &v, expected.get(1).copied());
+                                s.append_entry(target.clone(), k, v);
+                            });
                         } else {
                             let v = s.lower_literal_element(ast, *value, expected.get(1).copied());
                             s.append_entry(target.clone(), k, v);
@@ -933,7 +946,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     };
                     if *null_aware_key {
                         let k = self.lower_expr(ast, *key);
-                        self.if_non_null(k, value_then_entry);
+                        self.implicit_argument_cast(*key, &k);
+                        self.if_non_null(k, |s, k| {
+                            s.cast_literal_element(*key, &k, expected.first().copied());
+                            value_then_entry(s, k);
+                        });
                     } else {
                         let k = self.lower_literal_element(ast, *key, expected.first().copied());
                         value_then_entry(self, k);

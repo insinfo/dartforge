@@ -255,6 +255,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 return self.unsupported("primary constructor without an argument", span);
             };
             let v = self.lower_expr(ast, a.value);
+            self.implicit_argument_cast(a.value, &v);
+            if self.is_terminated() {
+                return v;
+            }
             return match self.ctx.get_type(self.unit_id, expr) {
                 Some(t) => {
                     let r = self.repr(t);

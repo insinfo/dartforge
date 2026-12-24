@@ -85,6 +85,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let ty = self.operand_type(&cur);
                 self.if_null_joins.push((origin, cur, b_end, ty));
                 let v = self.lower_rhs(ast, value, ty);
+                self.downcast_written(op, value, &v);
                 self.coerce(v, ty)
             }
             (ast::AssignOp::Compound(ast::BinaryOp::IfNull), Some(cur)) => {
@@ -100,6 +101,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(b_new);
                 let ty = self.operand_type(&cur);
                 let v = self.lower_rhs(ast, value, ty);
+                self.downcast_written(op, value, &v);
                 let v = self.coerce(v, ty);
                 let new_end = self.current_block;
                 self.terminate(Terminator::Branch(b_end));
@@ -120,15 +122,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // An extension operator (`a.field += b` with `+` of an
                 // extension on the read type).
                 let rhs = self.lower_rhs(ast, value, Type::Ref);
+                self.cast_operand(value, &rhs);
                 let cur = self.coerce(cur, Type::Ref);
-                self.call_extension(
+                // The type arguments of a generic extension: those inference
+                // solved, or matched with the type read from the target.
+                let read = self.active_compound.and_then(|e| match &ast.expr(e).kind {
+                    ast::ExprKind::Assign { target, .. } => Some(*target),
+                    ast::ExprKind::Unary { operand, .. } => Some(*operand),
+                    _ => None,
+                });
+                let receiver = read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t));
+                self.extension_access = self.active_compound;
+                let v = self.call_extension(
                     cur,
                     fid,
                     &[(None, rhs)],
-                    None,
+                    receiver,
                     None,
                     Span { start: 0, end: 0 },
-                )
+                );
+                self.extension_access = None;
+                self.downcast_written(op, value, &v);
+                v
             }
             (ast::AssignOp::Compound(b), Some(cur)) => {
                 let ty = self.operand_type(&cur);
@@ -139,9 +154,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Rhs::One | Rhs::Value(_) => true,
                 };
                 let rhs = self.lower_rhs(ast, value, ty);
-                self.lower_binary_op_helper(b, cur, rhs, admits_smi)
+                self.cast_operand(value, &rhs);
+                let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi);
+                self.downcast_written(op, value, &v);
+                v
             }
-            _ => self.lower_rhs(ast, value, Type::Ref),
+            _ => {
+                let v = self.lower_rhs(ast, value, Type::Ref);
+                self.downcast_written(op, value, &v);
+                v
+            }
+        }
+    }
+
+    /// The operand of `x op= e` against the parameter of the operator.
+    fn cast_operand(&mut self, value: Rhs, v: &Operand) {
+        if let Rhs::Expr(e) = value {
+            self.implicit_argument_cast(e, v);
         }
     }
 
@@ -193,14 +222,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => None,
         };
         let v = self.combine(ast, op, cur, value);
-        if let Some(e) = self.dynamic_rhs(op, value)
-            && let Some(t) = self.setter_parameter_type(setter.0 as usize)
-        {
-            self.implicit_downcast(e, &v, t);
-            if self.is_terminated() {
-                return v;
-            }
-        }
         let args = self.match_args(setter.0 as usize, &[(None, v.clone())]);
         self.call_direct(setter.0 as usize, None, args);
         v
@@ -224,7 +245,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(vid) = f.variable {
             let cur = composite.then(|| self.read_global(vid, span));
             let v = self.combine(ast, op, cur, value);
-            self.downcast_global(op, value, vid, &v);
             return self.store_global(vid, v, span);
         }
         let name = self.ctx.symbol_name(sym).to_string();
@@ -251,14 +271,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => None,
         };
         let v = self.combine(ast, op, cur, value);
-        if let Some(e) = self.dynamic_rhs(op, value)
-            && let Some(t) = self.setter_parameter_type(setter.0 as usize)
-        {
-            self.implicit_downcast(e, &v, t);
-            if self.is_terminated() {
-                return v;
-            }
-        }
         let args = self.match_args(setter.0 as usize, &[(None, v.clone())]);
         self.call_direct(setter.0 as usize, None, args);
         v
@@ -349,6 +361,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         self.receiver_ready = Some((recv, recv_op));
         self.handled_null_aware = Some(target);
+        self.pending_compound = self.active_compound;
         let mut v = self.lower_assignment(ast, op, target, value, span);
         self.receiver_ready = None;
         // The old value (`a?.x++`) also goes through the join: null when the
@@ -403,7 +416,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         let k = self.lookup_local(sym).map(|l| l.ty).expect("local SIMD");
         let v = match (op, value) {
-            (ast::AssignOp::Assign, Rhs::Expr(e)) => self.lower_simd(ast, e, k),
+            (ast::AssignOp::Assign, Rhs::Expr(e)) if !self.dynamic_expression(e) => {
+                self.lower_simd(ast, e, k)
+            }
             (ast::AssignOp::Compound(b), Rhs::Expr(e)) => {
                 let cur = self.read_local_by_name(sym).expect("local SIMD");
                 let simd_op = match (b, k) {
@@ -554,7 +569,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             None
                         };
                         let v = self.combine(ast, op, cur, value);
-                        self.downcast_global(op, value, vid, &v);
                         self.store_global(vid, v, span)
                     }
                     Some(Resolved::Element(Element::Function(f)))
@@ -569,7 +583,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             None
                         };
                         let v = self.combine(ast, op, cur, value);
-                        self.downcast_global(op, value, vid, &v);
                         self.store_global(vid, v, span)
                     }
                     // Explicit top-level getter/setter (`set exitCode(int)`):
@@ -594,14 +607,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 .unsupported("compound assignment to an unknown local", span);
                         }
                         let v = self.combine(ast, op, cur, value);
-                        if let Some(e) = self.dynamic_rhs(op, value)
-                            && let Some(t) = self.lookup_local(sym).and_then(|l| l.static_type)
-                        {
-                            self.implicit_downcast(e, &v, t);
-                            if self.is_terminated() {
-                                return v;
-                            }
-                        }
                         match self.store_local(sym, v) {
                             Some(v) => v,
                             None => self.unsupported("assignment to an unknown local", span),
@@ -826,6 +831,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // `super[i] op= v`: the `[]`/`[]=` operators of the superclass.
                 if matches!(ast.expr(*t).kind, ast::ExprKind::Super) {
                     let i_op = self.lower_expr(ast, *index);
+                    self.implicit_argument_cast(*index, &i_op);
                     let (Some(get), Some(set)) = (
                         self.ctx.interner.lookup("[]"),
                         self.ctx.interner.lookup("[]="),
@@ -840,7 +846,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 let t_op = self.lower_expr(ast, *t);
                 let i_op = self.lower_expr(ast, *index);
-                self.implicit_operator_cast(*index, &i_op, *t, "[]=", 0);
+                self.implicit_argument_cast(*index, &i_op);
                 // Extension `[]=` (inference resolves the index to the
                 // `[]` of the extension; the `[]=` is that of the same extension).
                 if let Some(get) = self.extension_operator(target) {
@@ -911,7 +917,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         && simd.is_none()
                         && let Rhs::Expr(e) = value
                     {
-                        self.implicit_operator_cast(e, &v, *t, "[]=", 1);
+                        self.mark_if_typed(e, &v);
                     }
                     self.access_fixed = fixed;
                     self.access_proven = proven;
@@ -947,6 +953,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         None
                     };
                     let v = self.combine(ast, op, cur, value);
+                    if composite && self.dynamic_expression(*index) {
+                        self.check_index_write(set, &t_op, &i_op);
+                    }
                     self.call_member(t_op, set, &[(None, i_op), (None, v.clone())], span);
                     return v;
                 }
@@ -963,7 +972,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 });
                 let v = self.combine(ast, op, cur, value);
                 if !composite && let Rhs::Expr(e) = value {
-                    self.implicit_operator_cast(e, &v, *t, "[]=", 1);
+                    self.mark_if_typed(e, &v);
                 }
                 self.call_by_name_typed(
                     t_op,
@@ -1020,7 +1029,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     None
                 };
                 let v = self.combine(ast, op, cur, value);
-                self.downcast_global(op, value, vid, &v);
                 return self.store_global(vid, v, span);
             }
             let explicit_receiver = recv.is_some();
@@ -1036,15 +1044,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // Through another receiver than `this`, the implicit setter of a
             // covariant field checks the value against the receiver's type
             // arguments (`Fields<Object> c = Fields<int>(); c.x = 's'`).
-            // A `dynamic` value: the implicit downcast to the type of the
-            // field (with the receiver's type arguments).
-            let dynamic = self.dynamic_rhs(op, value);
-            match self.implicit_setter(vid) {
-                Some(setter) if dynamic.is_some() => self.check_setter_value(setter, &obj, &v),
-                Some(setter) if explicit_receiver => {
-                    self.check_target_covariants(setter, &obj, &[(None, v.clone())])
-                }
-                _ => {}
+            if explicit_receiver && let Some(setter) = self.implicit_setter(vid) {
+                self.check_target_covariants(setter, &obj, &[(None, v.clone())]);
             }
             if self.is_terminated() {
                 return v;
@@ -1126,18 +1127,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             None
         };
         let v = self.combine(ast, op, cur, value);
-        if let Some(e) = self.dynamic_rhs(op, value) {
-            match &obj {
-                Some(o) if !static_ty => self.check_setter_value(fid, o, &v),
-                _ => {
-                    if let Some(t) = self.setter_parameter_type(fid) {
-                        self.implicit_downcast(e, &v, t);
-                    }
-                }
-            }
-            if self.is_terminated() {
-                return v;
-            }
+        if self.is_terminated() {
+            return v;
         }
         if static_ty {
             let args = self.match_args(fid, &[(None, v.clone())]);
@@ -1153,36 +1144,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 }
 
 impl FnBuilder<'_, '_> {
-    /// The expression whose `dynamic` value an assignment writes as it is
-    /// (`x = e`, `x ??= e`): the write needs the implicit downcast to the type
-    /// of the target.
-    fn dynamic_rhs(&self, op: ast::AssignOp, value: Rhs) -> Option<ExprId> {
-        match (op, value) {
+    /// The value `v` that the assignment in progress writes: when it is
+    /// `dynamic` — the value of `x = e` or `x ??= e`, the result of the
+    /// operator of `x op= e` or `x++` —, the implicit downcast to the type of
+    /// the target, which inference recorded (`UnitBodyTypes::write_types`).
+    fn downcast_written(&mut self, op: ast::AssignOp, value: Rhs, v: &Operand) {
+        let Some(assignment) = self.active_compound else {
+            return;
+        };
+        let dynamic = match (op, value) {
             (
                 ast::AssignOp::Assign | ast::AssignOp::Compound(ast::BinaryOp::IfNull),
                 Rhs::Expr(e),
-            ) if self.dynamic_expression(e) => Some(e),
-            _ => None,
-        }
-    }
-
-    /// The type of the parameter of the setter `fid`.
-    fn setter_parameter_type(&self, fid: usize) -> Option<dartforge_types::TypeId> {
-        Some(self.ctx.outline.functions.get(fid)?.parameters.first()?.ty)
-    }
-
-    /// The implicit downcast of a `dynamic` value written into the static or
-    /// top-level variable `vid`.
-    fn downcast_global(
-        &mut self,
-        op: ast::AssignOp,
-        value: Rhs,
-        vid: dartforge_elements::model::VariableId,
-        v: &Operand,
-    ) {
-        if let Some(e) = self.dynamic_rhs(op, value) {
-            let t = super::members::variable_type(self.ctx, vid);
-            self.implicit_downcast(e, v, t);
+            ) => self.dynamic_expression(e),
+            (ast::AssignOp::Compound(_), Rhs::Expr(_)) => self.dynamic_expression(assignment),
+            // `++` and `--` are only recorded with a `dynamic` result.
+            (_, Rhs::One) => true,
+            (_, Rhs::Value(_)) => false,
+        };
+        if dynamic
+            && let Some(&t) = self
+                .ctx
+                .bodies
+                .units
+                .get(self.unit_id.0 as usize)
+                .and_then(|u| u.write_types.get(&assignment))
+        {
+            self.downcast_dynamic(v, t);
         }
     }
 

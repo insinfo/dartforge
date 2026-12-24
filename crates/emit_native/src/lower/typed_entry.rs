@@ -25,9 +25,9 @@
 //! valid override accepts the arguments of the interface.
 //!
 //! The implicit cast of `dynamic` arguments (and the rule for when the call
-//! can be typed) is that of [`FnBuilder::evaluate_args`] with the types
-//! armed by `FnBuilder::arm_arg_types`: the type of the parameter in the
-//! invocation, without free type variables. Only a call whose arguments
+//! can be typed) is that of `FnBuilder::implicit_argument_cast`, with the
+//! type of the parameter in the invocation that inference recorded
+//! (`UnitBodyTypes::parameter_types`). Only a call whose arguments
 //! all have a guaranteed type (`checked_args`) uses the typed selector; the
 //! other goes back to the one that checks everything.
 
@@ -44,65 +44,16 @@ use dartforge_types::resolved::{MemberRef, Resolved};
 use dartforge_types::table::{Type as T, TypeParamId, TypeParamOwner};
 use std::collections::HashMap;
 
-/// The types of the parameters of an invocation, already with the type arguments
-/// of the receiver or of the creation substituted: positionals in order and named ones
-/// by their external name.
-#[derive(Clone, Debug, Default)]
-pub struct InvocationTypes {
-    positionals: Vec<ParameterType>,
-    named: Vec<(SymbolId, ParameterType)>,
-}
-
-/// The type of a parameter in the invocation and, when it mentions type
-/// parameters of the created class, the substitution that closes it.
-#[derive(Clone, Debug)]
-struct ParameterType {
-    ty: TypeId,
-    subst: Option<HashMap<TypeParamId, TypeId>>,
-    /// The type is written in the caller's scope (it comes from the static
-    /// type of the called expression, seen through the receiver): its free
-    /// type variables are the caller's, so the cast reads them at run time.
-    in_scope: bool,
-}
-
-impl InvocationTypes {
-    fn of_argument(&self, name: Option<SymbolId>, i_pos: usize) -> Option<&ParameterType> {
-        match name {
-            Some(n) => self.named.iter().find(|(m, _)| *m == n).map(|(_, t)| t),
-            None => self.positionals.get(i_pos),
-        }
-    }
-}
-
 /// `t` does not mention a type parameter (neither of the class, nor of the function, nor the
-/// bound ones of a generic function type): the recipe is constant and the cast
-/// can be done at the call site.
-fn closed(ctx: &Context, t: TypeId, subst: Option<&HashMap<TypeParamId, TypeId>>) -> bool {
-    closed_until(ctx, t, subst, 8)
-}
-
-fn closed_until(
-    ctx: &Context,
-    t: TypeId,
-    subst: Option<&HashMap<TypeParamId, TypeId>>,
-    prof: u32,
-) -> bool {
-    let closed = |ctx: &Context, t: TypeId, subst: Option<&HashMap<TypeParamId, TypeId>>| {
-        closed_until(ctx, t, subst, prof)
-    };
+/// bound ones of a generic function type): the recipe is constant, so a value
+/// cast to it has exactly the static type.
+fn closed(ctx: &Context, t: TypeId) -> bool {
     match ctx.table.get(t) {
-        // The substitution may lead to another parameter (that of the supertype to that of the class
-        // of the receiver), replaced by the same map.
-        T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-            prof > 0
-                && subst
-                    .and_then(|s| s.get(param))
-                    .is_some_and(|&x| closed_until(ctx, x, subst, prof - 1))
-        }
+        T::TypeParameter { .. } | T::Intersection { .. } => false,
         T::Interface { args, .. } | T::ExtensionType { args, .. } => {
-            args.iter().all(|a| closed(ctx, *a, subst))
+            args.iter().all(|a| closed(ctx, *a))
         }
-        T::FutureOr { arg, .. } => closed(ctx, *arg, subst),
+        T::FutureOr { arg, .. } => closed(ctx, *arg),
         T::Function {
             type_params,
             ret,
@@ -112,18 +63,17 @@ fn closed_until(
             ..
         } => {
             type_params.is_empty()
-                && closed(ctx, *ret, subst)
+                && closed(ctx, *ret)
                 && positional
                     .iter()
                     .chain(optional.iter())
-                    .all(|p| closed(ctx, *p, subst))
-                && named.iter().all(|(_, p, _)| closed(ctx, *p, subst))
+                    .all(|p| closed(ctx, *p))
+                && named.iter().all(|(_, p, _)| closed(ctx, *p))
         }
         T::Record {
             positional, named, ..
         } => {
-            positional.iter().all(|p| closed(ctx, *p, subst))
-                && named.iter().all(|(_, p)| closed(ctx, *p, subst))
+            positional.iter().all(|p| closed(ctx, *p)) && named.iter().all(|(_, p)| closed(ctx, *p))
         }
         T::Dynamic | T::Void | T::Never | T::Null => true,
     }
@@ -490,200 +440,13 @@ pub fn typed_selector(selector: &str) -> String {
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
-    /// Arms the types of the parameters of invocation `expr_id` (target `target`)
-    /// for the [`FnBuilder::evaluate_args`] of arguments `args`: the static type
-    /// of the target, if it is a function type (that of the member seen through the
-    /// receiver, or that of the function), otherwise that of the resolved constructor.
-    /// Returns what was armed, for the caller to restore.
-    pub(super) fn arm_arg_types(
-        &mut self,
-        target: ast::ExprId,
-        expr_id: ast::ExprId,
-        arguments: &ast::Arguments,
-    ) -> Option<(usize, InvocationTypes)> {
-        let types = self.target_types(target, expr_id, arguments.span.start);
-        let key = arguments.args.as_ptr() as usize;
-        std::mem::replace(&mut self.arg_types, types.map(|t| (key, t)))
-    }
-
-    /// Arms the types of the parameters of constructor `fid` of a creation whose
-    /// static type is `typ` (the type arguments of the class replace its
-    /// parameters).
-    pub(super) fn arm_constructor_types(
-        &mut self,
-        fid: usize,
-        typ: Option<TypeId>,
-        args: &[ast::Argument],
-    ) -> Option<(usize, InvocationTypes)> {
-        let types = self.function_types(fid, typ, None);
-        let key = args.as_ptr() as usize;
-        std::mem::replace(&mut self.arg_types, types.map(|t| (key, t)))
-    }
-
-    /// The type arguments inference gave the generic call whose argument list
-    /// starts at `offset` (written or inferred), as the substitution of
-    /// `params`; `None` when the call has none for exactly those parameters.
-    fn instantiation_subst(
-        &self,
-        params: &[TypeParamId],
-        offset: usize,
-    ) -> Option<HashMap<TypeParamId, TypeId>> {
-        let args = self.ctx.bodies.units[self.unit_id.0 as usize].instantiation(offset)?;
-        (args.len() == params.len())
-            .then(|| params.iter().copied().zip(args.iter().copied()).collect())
-    }
-
-    fn target_types(
-        &self,
-        target: ast::ExprId,
-        expr_id: ast::ExprId,
-        offset: usize,
-    ) -> Option<InvocationTypes> {
-        if let Some(t) = self.ctx.get_type(self.unit_id, target)
-            && let T::Function {
-                type_params,
-                positional,
-                optional,
-                named,
-                ..
-            } = self.ctx.table.get(t)
-        {
-            // A generic function's parameters are seen through the call's
-            // instantiation: `T context<T>(T x)` called as
-            // `context<void Function()>(d)` casts `d` to `void Function()`.
-            let subst = if type_params.is_empty() {
-                None
-            } else {
-                Some(self.instantiation_subst(type_params, offset)?)
-            };
-            let without = |ty: &TypeId| ParameterType {
-                ty: *ty,
-                subst: subst.clone(),
-                in_scope: true,
-            };
-            return Some(InvocationTypes {
-                positionals: positional
-                    .iter()
-                    .chain(optional.iter())
-                    .map(without)
-                    .collect(),
-                named: named.iter().map(|(n, ty, _)| (*n, without(ty))).collect(),
-            });
-        }
-        let resolved = self
-            .ctx
-            .get_resolved(self.unit_id, expr_id)
-            .or_else(|| self.ctx.get_resolved(self.unit_id, target))
-            .cloned();
-        let fid = match resolved {
-            Some(Resolved::Constructor(f)) => f.0 as usize,
-            Some(Resolved::Element(dartforge_elements::model::Element::Function(f))) => {
-                f.0 as usize
-            }
-            Some(Resolved::Member {
-                member: MemberRef::Function(f),
-                ..
-            }) => f.0 as usize,
-            _ => return None,
-        };
-        let typ = self.ctx.get_type(self.unit_id, expr_id);
-        self.function_types(fid, typ, Some(offset))
-    }
-
-    /// The types of the parameters of `fid`; in a constructor (or factory) of a
-    /// generic class, with the type arguments of `created`.
-    /// With the `offset` of the call's argument list, a generic function's own
-    /// type parameters take the call's instantiation.
-    fn function_types(
-        &self,
-        fid: usize,
-        created: Option<TypeId>,
-        offset: Option<usize>,
-    ) -> Option<InvocationTypes> {
-        let o = self.ctx.outline.functions.get(fid)?;
-        let mut subst = None;
-        if !o.type_params.is_empty() {
-            subst = Some(self.instantiation_subst(&o.type_params, offset?)?);
-        }
-        let f = &self.ctx.program.functions[fid];
-        if let Some(c) = f.class
-            && matches!(f.node, FunctionRef::Constructor { .. })
-            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
-            && !data.type_params.is_empty()
-            && let Some(t) = created
-            && let T::Interface { class, args, .. } = self.ctx.table.get(t)
-            && *class == c
-            && args.len() == data.type_params.len()
-        {
-            subst
-                .get_or_insert_with(HashMap::new)
-                .extend(data.type_params.iter().copied().zip(args.iter().copied()));
-        } else if let Some(c) = f.class
-            && matches!(f.node, FunctionRef::Constructor { .. })
-            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
-            && !data.type_params.is_empty()
-            && let Some(t) = created
-            && let T::Interface { class, args, .. } = self.ctx.table.get(t)
-            && let Some(created_data) = self.ctx.outline.classes.get(class.0 as usize)
-            && created_data.type_params.len() == args.len()
-            && let Some(&sup) = self
-                .ctx
-                .outline
-                .hierarchy
-                .get(*class)
-                .and_then(|h| h.supertypes.get(&c))
-            && let T::Interface { args: sup_args, .. } = self.ctx.table.get(sup)
-            && sup_args.len() == data.type_params.len()
-        {
-            // The constructor of a superclass that a named mixin application
-            // forwards to (`class C<T> = B<T> with M;`, `C<String>(…)`): its
-            // parameters seen through the created class (`B.T` → `C.T` →
-            // `String`, the map applied again).
-            let map = subst.get_or_insert_with(HashMap::new);
-            map.extend(
-                data.type_params
-                    .iter()
-                    .copied()
-                    .zip(sup_args.iter().copied()),
-            );
-            map.extend(
-                created_data
-                    .type_params
-                    .iter()
-                    .copied()
-                    .zip(args.iter().copied()),
-            );
-        }
-        let mut t = InvocationTypes::default();
-        for p in o.parameters.iter() {
-            let x = ParameterType {
-                ty: p.ty,
-                subst: subst.clone(),
-                in_scope: false,
-            };
-            if p.kind == ParameterKind::Named {
-                if let Some(n) = p.external_name {
-                    t.named.push((n, x));
-                }
-            } else {
-                t.positionals.push(x);
-            }
-        }
-        Some(t)
-    }
-
-    /// After evaluating argument `value` (expression `expr`, name
-    /// `name`, `i_pos`-th positional): if its static type is
-    /// `dynamic`, the implicit cast to the type of the parameter in the armed
-    /// invocation; and the checked mark when the type becomes guaranteed.
-    pub(super) fn implicit_argument_cast(
-        &mut self,
-        types: Option<&InvocationTypes>,
-        expr: ast::ExprId,
-        name: Option<SymbolId>,
-        i_pos: usize,
-        value: &Operand,
-    ) {
+    /// After evaluating the operand `value` (expression `expr`) that a parameter
+    /// receives — an argument of a call or of `super(…)`/`this(…)`, the operand
+    /// of an operator, an index —: if its static type is `dynamic`, the CFE's
+    /// implicit cast to the type of the parameter in the invocation, which
+    /// inference recorded (`UnitBodyTypes::parameter_types`) in the scope of
+    /// the caller; and the checked mark when the type becomes guaranteed.
+    pub(super) fn implicit_argument_cast(&mut self, expr: ast::ExprId, value: &Operand) {
         let Some(static_ty) = self.ctx.get_type(self.unit_id, expr) else {
             return;
         };
@@ -691,24 +454,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.mark_checked(value);
             return;
         }
-        let Some(p) = types.and_then(|t| t.of_argument(name, i_pos)).cloned() else {
+        let Some(&t) = self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit_id.0 as usize)
+            .and_then(|u| u.parameter_types.get(&expr))
+        else {
             return;
         };
-        if top(self.ctx, p.ty) {
+        self.implicit_downcast(expr, value, t);
+        // A variable out of reach is written `dynamic` in the recipe: the
+        // check only gets weaker, so the value is not marked.
+        if closed(self.ctx, t) {
             self.mark_checked(value);
-        } else if closed(self.ctx, p.ty, p.subst.as_ref()) {
-            let r = self.substituted_type_recipe(p.ty, p.subst.as_ref());
-            let t = self.recipe_rti(&r);
-            self.cast_rti_in(value.clone(), t, super::rti::CastContext::Implicit);
-            self.mark_checked(value);
-        } else if p.in_scope {
-            // `void test(Foo<T> f)` called as `test(d)` inside `C<T>`: the
-            // CFE's cast to `Foo<T>` with this activation's `T`.
-            // A variable out of reach is written `dynamic`: the check
-            // only gets weaker, never wrong.
-            let r = self.substituted_type_recipe(p.ty, p.subst.as_ref());
-            let t = self.recipe_rti(&r);
-            self.cast_rti_in(value.clone(), t, super::rti::CastContext::Implicit);
         }
     }
 
@@ -759,11 +518,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.check_target_parameters(target, recv, evaluated, true);
     }
 
-    /// The value of a `dynamic` expression written through the setter (or the
-    /// implicit setter of a field) `target` of `recv`: checked against the
-    /// declared type of the parameter, as the CFE's implicit downcast.
-    pub(super) fn check_setter_value(&mut self, target: usize, recv: &Operand, value: &Operand) {
-        self.check_target_parameters(target, recv, &[(None, value.clone())], false);
+    /// The `dynamic` index `index` of `recv[index] op= v` against the parameter
+    /// of the `operator []=` `target`, which may declare another type than the
+    /// one of `operator []`.
+    pub(super) fn check_index_write(&mut self, target: usize, recv: &Operand, index: &Operand) {
+        self.check_target_parameters(target, recv, &[(None, index.clone())], false);
     }
 
     /// See [`Self::check_target_covariants`]; with `only_covariant` false,
@@ -1124,81 +883,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .declared_for(s, sym, self.library())
                 .map(|f| f.0 as usize)
         })
-    }
-
-    /// Argument `value` (expression `arg`) of the `i`-th parameter of
-    /// operator `name` (`[]`, `[]=`, `+`…) on receiver `receiver`:
-    /// if it is `dynamic`, the implicit cast to the type of the parameter seen
-    /// through the static type of the receiver (its type arguments replaced
-    /// by the parameters of the class that declares the operator), like the CFE; and the
-    /// checked mark when the type becomes guaranteed.
-    pub(super) fn implicit_operator_cast(
-        &mut self,
-        arg: ast::ExprId,
-        value: &Operand,
-        receiver: ast::ExprId,
-        name: &str,
-        i: usize,
-    ) {
-        let Some(static_ty) = self.ctx.get_type(self.unit_id, arg) else {
-            return;
-        };
-        if static_ty != self.ctx.core.dynamic_ {
-            self.mark_checked(value);
-            return;
-        }
-        let Some(rt) = self.ctx.get_type(self.unit_id, receiver) else {
-            return;
-        };
-        let T::Interface {
-            class: rc,
-            args: rargs,
-            ..
-        } = self.ctx.table.get(rt).clone()
-        else {
-            return;
-        };
-        let Some(fid) = self.interface_member(rc, name) else {
-            return;
-        };
-        let Some(p) = self
-            .ctx
-            .outline
-            .functions
-            .get(fid)
-            .and_then(|o| o.parameters.get(i))
-            .cloned()
-        else {
-            return;
-        };
-        if top(self.ctx, p.ty) {
-            self.mark_checked(value);
-            return;
-        }
-        let mut subst: HashMap<TypeParamId, TypeId> = HashMap::new();
-        if let Some(data) = self.ctx.outline.classes.get(rc.0 as usize) {
-            subst.extend(data.type_params.iter().copied().zip(rargs.iter().copied()));
-        }
-        if let Some(dc) = self.ctx.program.functions[fid].class
-            && dc != rc
-            && let Some(data) = self.ctx.outline.classes.get(dc.0 as usize)
-            && let Some(&sup) = self
-                .ctx
-                .outline
-                .hierarchy
-                .get(rc)
-                .and_then(|h| h.supertypes.get(&dc))
-            && let T::Interface { args: sargs, .. } = self.ctx.table.get(sup)
-        {
-            subst.extend(data.type_params.iter().copied().zip(sargs.iter().copied()));
-        }
-        if !closed(self.ctx, p.ty, Some(&subst)) {
-            return;
-        }
-        let r = self.substituted_type_recipe(p.ty, Some(&subst));
-        let t = self.recipe_rti(&r);
-        self.cast_rti_in(value.clone(), t, super::rti::CastContext::Implicit);
-        self.mark_checked(value);
     }
 
     /// The single implementation of instance member `fid` of an SDK class

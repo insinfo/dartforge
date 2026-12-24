@@ -27,6 +27,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn lower_named_record(
         &mut self,
         ast: &ast::Ast,
+        record: ExprId,
         positional: &[ExprId],
         named: &[(ast::Name, ExprId)],
         span: Span,
@@ -56,6 +57,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let mut k_pos = 0usize;
         for (_, name, e) in items {
             let v = self.lower_expr(ast, e);
+            self.downcast_record_field(record, name.as_deref(), k_pos, e, &v);
             let v = self.coerce(v, Type::Ref);
             let idx = match name {
                 None => {
@@ -123,14 +125,56 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `(e1, …, ek)` positional only: a `_Record` (`AllocRecord`) with the
     /// fields boxed here, in HIR `Box` instructions (the emitter writes
     /// the words without allocating in between).
-    pub fn lower_positional_record(&mut self, ast: &ast::Ast, positional: &[ExprId]) -> Operand {
+    pub fn lower_positional_record(
+        &mut self,
+        ast: &ast::Ast,
+        record: ExprId,
+        positional: &[ExprId],
+    ) -> Operand {
         let mut ops = Vec::with_capacity(positional.len());
-        for &p in positional {
+        for (i, &p) in positional.iter().enumerate() {
             let v = self.lower_expr(ast, p);
+            self.downcast_record_field(record, None, i, p, &v);
             let v = self.coerce(v, Type::Ref);
             ops.push((v, 3));
         }
         self.emit(Instruction::AllocRecord { elements: ops }, Type::Ref)
+    }
+
+    /// The value `v` of the field of the literal `record` that `e` gives (named
+    /// `name`, or the `i`-th positional one): a `dynamic` value in a field
+    /// whose type the context gives (`(String, int) r = (d, 1)`) gets the
+    /// implicit downcast to it.
+    fn downcast_record_field(
+        &mut self,
+        record: ExprId,
+        name: Option<&str>,
+        i: usize,
+        e: ExprId,
+        v: &Operand,
+    ) {
+        if !self.dynamic_expression(e) {
+            return;
+        }
+        let Some(dartforge_types::table::Type::Record {
+            positional, named, ..
+        }) = self
+            .ctx
+            .get_type(self.unit_id, record)
+            .map(|t| self.ctx.table.get(t))
+        else {
+            return;
+        };
+        let field = match name {
+            None => positional.get(i).copied(),
+            Some(n) => named
+                .iter()
+                .find(|(s, _)| self.ctx.symbol_name(*s) == n)
+                .map(|(_, t)| *t),
+        };
+        if let Some(t) = field {
+            self.downcast_dynamic(v, t);
+        }
     }
 
     /// The shapes with field `name` (`$k` or named): (id, index).

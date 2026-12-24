@@ -32,9 +32,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let saved_call = self.current_call.replace(expr_id);
         let shape_proved = self.call_shape_proved(ast, *target, arguments);
         let saved_shape = std::mem::replace(&mut self.callee_shape_proved, shape_proved);
-        let armed = self.arm_arg_types(*target, expr_id, arguments);
         let r = self.lower_call_internal(ast, expr_id, expr, target, arguments);
-        self.arg_types = armed;
         self.armed_tuple = saved;
         self.callee_type = saved_type;
         self.current_call = saved_call;
@@ -137,7 +135,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(a) = arguments.args.first() else {
                     return self.unsupported("extension application without a receiver", expr.span);
                 };
-                return self.lower_expr(ast, a.value);
+                return self.lower_extension_receiver(ast, a.value);
             }
             // Extension type member with the implicit `this`.
             if let Some(m) = self.resolved_member_te(resolved.as_ref()) {
@@ -356,7 +354,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 expr.span,
                             );
                         };
-                        return self.lower_expr(ast, a.value);
+                        return self.lower_extension_receiver(ast, a.value);
                     }
                     other => {
                         let v = self.read_element(other, expr.span);
@@ -960,6 +958,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => "call of a function value".to_string(),
         };
         self.unsupported(&what, expr.span)
+    }
+
+    /// The receiver `x` of `E(x)`: a `dynamic` one gets the implicit cast to the
+    /// `on` type of the extension.
+    fn lower_extension_receiver(&mut self, ast: &ast::Ast, x: ExprId) -> Operand {
+        let v = self.lower_expr(ast, x);
+        self.implicit_argument_cast(x, &v);
+        v
     }
 
     /// An SDK method on a receiver that is not a user class (or without a

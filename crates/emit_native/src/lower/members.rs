@@ -1525,7 +1525,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(b_verify);
         let b_fail = self.new_block();
         self.exception_targets.push(b_fail);
-        let val_ref = self.lower_expr_of(unit, init);
+        let val_ref = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
         self.exception_targets.pop();
         let val_ref = self.coerce(val_ref, self.field_repr(vid));
         // A `late final` initialized while its initializer ran:
@@ -1570,27 +1570,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Evaluates the arguments in text order (Dart's evaluation order).
     ///
     /// Each `dynamic` argument gets, right after being evaluated, the implicit
-    /// cast to the type of the parameter in the invocation built for this
-    /// list (`arm_arg_types`, `typed_entry.rs`), like the CFE.
+    /// cast to the type of the parameter in the invocation
+    /// (`implicit_argument_cast`, `typed_entry.rs`), like the CFE.
     pub fn evaluate_args(&mut self, ast: &ast::Ast, args: &[ast::Argument]) -> Vec<Evaluated> {
-        let types = match &self.arg_types {
-            Some((key, _)) if *key == args.as_ptr() as usize && !args.is_empty() => {
-                self.arg_types.take().map(|(_, t)| t)
-            }
-            _ => None,
-        };
-        let mut i_pos = 0;
         args.iter()
             .map(|a| {
                 let v = self.lower_expr(ast, a.value);
-                let name_str = a.name.map(|n| n.sym);
                 if !self.is_terminated() {
-                    self.implicit_argument_cast(types.as_ref(), a.value, name_str, i_pos, &v);
+                    self.implicit_argument_cast(a.value, &v);
                 }
-                if name_str.is_none() {
-                    i_pos += 1;
-                }
-                (name_str, v)
+                (a.name.map(|n| n.sym), v)
             })
             .collect()
     }
@@ -1632,6 +1621,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.unit_id = unit;
         let ast = &self.ctx.program.unit(unit).ast;
         let v = self.lower_expr(ast, expr);
+        self.unit_id = saved;
+        v
+    }
+
+    /// The initializer `init` (of `unit`) of a variable of type `ty`, with the
+    /// implicit downcast of a `dynamic` one.
+    pub(super) fn lower_initializer_of(
+        &mut self,
+        unit: UnitId,
+        init: ExprId,
+        ty: dartforge_types::TypeId,
+    ) -> Operand {
+        let v = self.lower_expr_of(unit, init);
+        let saved = std::mem::replace(&mut self.unit_id, unit);
+        self.implicit_downcast(init, &v, ty);
         self.unit_id = saved;
         v
     }
@@ -2280,9 +2284,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // The concrete class (a mixin application) holds for this creation, not
         // for those that the evaluation of the arguments makes.
         let concrete = self.concrete_class.take();
-        let armed = self.arm_constructor_types(fid, ty, args);
         let evaluated = self.evaluate_args(ast, args);
-        self.arg_types = armed;
         self.creation_type = ty;
         self.concrete_class = concrete;
         self.instantiate_evaluated(ctor_fid, &evaluated, span)
@@ -2628,11 +2630,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let Some(init) = self.variable_initializer_in(vid) else {
                 continue;
             };
-            let v = self.lower_expr_of(unit, init);
-            // `T field = e` with a `dynamic` `e`: the implicit downcast.
-            let saved = std::mem::replace(&mut self.unit_id, unit);
-            self.implicit_downcast(init, &v, variable_type(self.ctx, vid));
-            self.unit_id = saved;
+            let v = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
             let span = self.ctx.program.unit(unit).ast.expr(init).span;
             self.store_field(this.clone(), vid, v, span);
         }
@@ -2955,7 +2953,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // pending.
         let b_fail = self.new_block();
         self.exception_targets.push(b_fail);
-        let v = self.lower_expr_of(unit, init);
+        let v = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
         self.exception_targets.pop();
         self.in_const_context = saved;
         let continues = self.current_block;

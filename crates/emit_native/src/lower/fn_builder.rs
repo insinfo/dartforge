@@ -227,11 +227,6 @@ pub struct FnBuilder<'a, 'c> {
     /// names have already been guaranteed by the static caller, and
     /// `unpack` does not check them again.
     pub guaranteed_arity: bool,
-    /// The parameter types of the invocation whose arguments are evaluated
-    /// next (the argument list by address): `evaluate_args`
-    /// checks each `dynamic` argument right after evaluating it, like the
-    /// implicit cast that the CFE puts around it (`typed_entry.rs`).
-    pub arg_types: Option<(usize, super::typed_entry::InvocationTypes)>,
     /// Argument values whose type the static caller guarantees (a known
     /// static type that is not `dynamic`, or checked by the implicit
     /// cast): only with all of them like this does the call use the typed entry; the
@@ -511,7 +506,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             cast_by_class_only: false,
             in_adapter: false,
             guaranteed_arity: false,
-            arg_types: None,
             checked_args: std::collections::HashSet::new(),
             allowed_directs: std::collections::HashSet::new(),
             assigned: std::collections::HashSet::new(),

@@ -297,6 +297,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let ok = self.test_type(ast.ty(*t), v);
                     self.require(ok, failure);
                 }
+                if linkage == Linkage::Assign {
+                    self.downcast_assigned(p, &val_ref);
+                }
                 self.link_default(*name, val_ref, linkage, linked, span);
             }
             PatternKind::Constant(e) => {
@@ -1018,6 +1021,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(end);
     }
 
+    /// The value that the variable `p` of an assignment pattern receives, when
+    /// what it matches is `dynamic`: the implicit downcast to the declared type
+    /// of the variable. (A declared variable with a written type tests it.)
+    fn downcast_assigned(&mut self, p: PatternId, value: &Operand) {
+        let Some(types) = self.ctx.bodies.units.get(self.unit_id.0 as usize) else {
+            return;
+        };
+        if types.matched_types.get(&p) == Some(&self.ctx.core.dynamic_)
+            && let Some(&t) = types.pattern_types.get(&p)
+        {
+            self.downcast_dynamic(value, t);
+        }
+    }
+
     /// An irrefutable pattern (declaration, assignment, `for-in`): failure is
     /// a run-time error (only `as` and `!` may fail, and those
     /// throw by themselves; a refutable pattern here is rejected by the front end).
@@ -1029,6 +1046,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         linkage: Linkage,
         origin: ExprId,
     ) {
+        // A `dynamic` initializer: converted to the type the pattern asks for
+        // before anything matches (`UnitBodyTypes::pattern_coercions`).
+        let coercion = self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit_id.0 as usize)
+            .and_then(|u| u.pattern_coercions.get(&p).copied());
+        if let Some(t) = coercion {
+            self.downcast_dynamic(&val_ref, t);
+        }
         let failure = self.new_block();
         let mut linked = HashSet::new();
         let saved = std::mem::replace(&mut self.refutable_pattern, false);
@@ -1037,9 +1065,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let follows = self.current_block;
         self.set_block(failure);
         let msg = self.emit(
-            Instruction::Const(Constant::String(
-                "irrefutable pattern did not match".to_string(),
-            )),
+            Instruction::Const(Constant::String("Pattern matching error".to_string())),
             Type::Ref,
         );
         let e = self.new_runtime_error("dartforge_state_error_new", vec![(msg, Type::Ref)]);
