@@ -383,6 +383,49 @@ fn constants_are_followed_across_libraries() {
     ]);
 }
 
+/// The default value that a `super.x` takes is in another library, and has a
+/// private name and a type that only the body of that one gives.
+#[test]
+fn defaults_of_super_parameters_are_followed_across_libraries() {
+    let a = |value: &str| {
+        format!(
+            "import 'c.dart';\n\
+             const _own = {value};\n\
+             class _Mark {{ const _Mark(); }}\n\
+             class Base {{ final Object? x; final Object? y; final Object? z;\n\
+             Base([this.x = _own, this.y = const _Mark(), this.z = shared]); }}\n"
+        )
+    };
+    let b =
+        "import 'a.dart';\nclass Middle extends Base { Middle([super.x, super.y, super.z]); }\n";
+    let c = "const shared = 7;\n";
+    let main = |v: &str| {
+        format!(
+            "import 'b.dart';\n\
+             class Low extends Middle {{ Low([int? super.x, super.y, int? super.z]); }}\n\
+             void main() {{ print(Low().x); print({v}); }}\n"
+        )
+    };
+    scenario(&[
+        (
+            &[
+                ("main.dart", &main("1")),
+                ("a.dart", &a("5")),
+                ("b.dart", b),
+                ("c.dart", c),
+            ],
+            Loaded,
+        ),
+        (&[("main.dart", &main("2"))], Kept),
+        // It is no longer an `int`.
+        (&[("a.dart", &a("'text'"))], Kept),
+        (&[("main.dart", &main("3"))], Kept),
+        (&[("c.dart", "const shared = true;\n")], Kept),
+        (&[("b.dart", &format!("{b}// Again.\n"))], Kept),
+        (&[("main.dart", &main("4")), ("a.dart", &a("6"))], Kept),
+    ]);
+}
+
 /// A revision with more expressions than the last one: the types of the last ones
 /// decide the code.
 #[test]

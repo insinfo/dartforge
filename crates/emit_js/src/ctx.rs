@@ -177,6 +177,8 @@ struct EmissionFacts {
     recipe_ids: std::sync::OnceLock<Vec<String>>,
     /// [`Ctx::positional_type_variables`], computed on first use.
     positional_type_variables: std::sync::OnceLock<bool>,
+    /// The types of [`crate::super_parameters`], copied on first use.
+    super_parameter_table: crate::super_parameters::OwnTable,
     /// Whether emitted bodies require lexical `super.toString` dispatch.
     live_super_to_string: std::sync::OnceLock<bool>,
     /// [`Ctx::member_declarers`], computed on first use.
@@ -1091,6 +1093,10 @@ impl<'a> Ctx<'a> {
             subs
         });
         &all[c.0 as usize]
+    }
+
+    pub(crate) fn super_parameter_table(&self) -> &crate::super_parameters::OwnTable {
+        &self.emission.super_parameter_table
     }
 
     /// Dynamic Object forwarding cannot implement a lexical super selection.

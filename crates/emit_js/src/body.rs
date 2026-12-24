@@ -4,7 +4,9 @@ use crate::ctx::{Ctx, Member, MemberKind};
 use crate::js::{self, Js, P_ASSIGN, P_COND, P_UNARY, Writer};
 use crate::module::ModState;
 use crate::ty::{ParameterTypes, Ty};
-use dartforge_elements::model::{ClassId, Element, FunctionKind, LibraryId, UnitId};
+use dartforge_elements::model::{
+    ClassId, Element, FunctionElementId, FunctionKind, LibraryId, UnitId,
+};
 use dartforge_frontend::ast::{self, Ast, ExprId, FunctionBody, StmtId, StmtKind};
 use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -93,6 +95,8 @@ pub struct FnEmitter<'m, 'a> {
     /// The out-of-scope type parameters whose bounds `Self::recipe` is
     /// expanding (an F-bound must not recurse forever).
     pub expanding_bounds: std::cell::RefCell<Vec<u32>>,
+    /// The constructor being written, for the default values that it inherits.
+    pub(crate) constructor: Option<FunctionElementId>,
     /// Generic constructor tear-offs made through a type alias, by their
     /// code: an implicit instantiation of one is the alias instantiated
     /// (`Bounded.new` in an `C<int> Function(int)` context is `C<int>.new`).
@@ -265,6 +269,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             uncoerced: rustc_hash::FxHashSet::default(),
             implicit_this_call: None,
             expanding_bounds: std::cell::RefCell::new(Vec::new()),
+            constructor: None,
             alias_tearoffs: rustc_hash::FxHashMap::default(),
             returns: Vec::new(),
             w: Writer::default(),
@@ -1474,7 +1479,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         let mut pi = 0;
         let mut oi = 0;
-        for p in params {
+        for (i, p) in params.iter().enumerate() {
             let Some(name) = p.name else { continue };
             // External name (the key in `opts`): the public one of a 3.12 private
             // named parameter; the local one stays `name`.
@@ -1542,25 +1547,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 ast::ParameterKind::Optional => {
                     oi += 1;
-                    let saved_const = self.in_const;
-                    self.in_const = true;
-                    let def = match p.default_value {
-                        Some(d) => self.emit_expr(d, Some(&ty)).0.into_at(P_ASSIGN + 1),
-                        None => "null".to_string(),
-                    };
-                    self.in_const = saved_const;
+                    let def = self.parameter_default(i, p, &ty, P_ASSIGN + 1);
+                    let def = def.as_deref().unwrap_or("null");
                     names.push((p.kind, self.name(name.sym).to_string(), jsn.clone()));
                     js_params.push(format!("{jsn} = {def}"));
                 }
                 ast::ParameterKind::Named => {
                     has_named = true;
-                    let saved_const = self.in_const;
-                    self.in_const = true;
-                    let def = match p.default_value {
-                        Some(d) => self.emit_expr(d, Some(&ty)).0.into_at(P_COND + 1),
-                        None => "null".to_string(),
-                    };
-                    self.in_const = saved_const;
+                    let def = self.parameter_default(i, p, &ty, P_COND + 1);
+                    let def = def.as_deref().unwrap_or("null");
                     // The `noSuchMethod` `Invocation` sees the external name.
                     let key = self.name(external.sym);
                     names.push((p.kind, key.to_string(), jsn.clone()));
@@ -1577,6 +1572,52 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             js_params.push("opts".to_string());
         }
         (js_params.join(", "), prologue, names)
+    }
+
+    /// The code of the default value of the optional parameter `p`, of index `i`
+    /// and type `ty`: its own, or the one that it inherits. `None` is `null`.
+    fn parameter_default(
+        &mut self,
+        i: usize,
+        p: &ast::Parameter,
+        ty: &Ty,
+        minimum: u8,
+    ) -> Option<String> {
+        match p.default_value {
+            Some(d) => self.default_code(minimum, |e| Some(e.emit_expr(d, Some(ty)).0)),
+            None => self.inherited_default(i, minimum),
+        }
+    }
+
+    /// The code of a default value, written by `value`, as one expression that
+    /// needs nothing else: the temporaries that the body of the function declares
+    /// are out of the scope of its parameters.
+    pub(crate) fn default_code(
+        &mut self,
+        minimum: u8,
+        value: impl FnOnce(&mut Self) -> Option<Js>,
+    ) -> Option<String> {
+        let saved_const = std::mem::replace(&mut self.in_const, true);
+        let kind = std::mem::replace(&mut self.async_kind, AsyncKind::None);
+        let (temps, out) = (
+            std::mem::take(&mut self.temps),
+            std::mem::take(&mut self.w.out),
+        );
+        let js = value(self);
+        let temps = std::mem::replace(&mut self.temps, temps);
+        let out = std::mem::replace(&mut self.w.out, out);
+        self.async_kind = kind;
+        self.in_const = saved_const;
+        let js = js?;
+        if temps.is_empty() && out.is_empty() {
+            return Some(js.into_at(minimum));
+        }
+        let mut code = String::from("(() => {\n");
+        if !temps.is_empty() {
+            code.push_str(&format!("let {};\n", temps.join(", ")));
+        }
+        code.push_str(&format!("{out}return {};\n}})()", js.into_at(P_ASSIGN)));
+        Some(code)
     }
 
     /// Emits a function body (block or expression) into the current writer.

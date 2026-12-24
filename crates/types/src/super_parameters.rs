@@ -22,7 +22,7 @@ use dartforge_frontend::ast::{self, ExprKind, MemberKind};
 use dartforge_intern::Interner;
 
 /// The constructor declaration of `f`.
-fn declaration(program: &Program, f: FunctionElementId) -> Option<&ast::Constructor> {
+pub(crate) fn declaration(program: &Program, f: FunctionElementId) -> Option<&ast::Constructor> {
     let FunctionRef::Constructor { unit, member } = program.function(f).node else {
         return None;
     };

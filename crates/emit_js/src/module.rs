@@ -5812,6 +5812,7 @@ fn emit_constructor(
         e.checks = crate::checks::Checks::of_function(ctx, f);
     }
     let sig = fid.map(|f| ctx.fn_ty(f));
+    e.constructor = fid;
     let (pjs, prologue) = e.declare_params(&ctor.parameters, sig.as_ref());
     let mut params: Vec<String> = Vec::new();
     if is_enum {
@@ -5994,6 +5995,13 @@ fn emit_constructor(
                                 pos_js.push(a);
                             }
                         }
+                        // With a positional `super.x` the call may have no positional
+                        // argument: what is there stands for those not given.
+                        if (ctor.parameters.iter())
+                            .any(|p| p.super_ && p.kind != ast::ParameterKind::Named)
+                        {
+                            pos_js.clear();
+                        }
                         for p in ctor.parameters.iter().filter(|p| p.super_) {
                             let Some(n) = p.name else { continue };
                             let jsn = e.param_js_name(n);
@@ -6060,14 +6068,7 @@ fn emit_constructor(
                     if p.kind == ast::ParameterKind::Named {
                         let named_key = ctx.named_key(ctx.name(n.sym));
                         let key = js::prop_key(&named_key);
-                        if p.default_value.is_none() && !p.required {
-                            super_named.push(format!(
-                                "...(opts && {} ? {{{key}: {jsn}}} : {{}})",
-                                js::has_named("opts", &named_key)
-                            ));
-                        } else {
-                            super_named.push(format!("{key}: {jsn}"));
-                        }
+                        super_named.push(format!("{key}: {jsn}"));
                     } else {
                         super_params.push(jsn);
                     }

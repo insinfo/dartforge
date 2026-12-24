@@ -8,14 +8,19 @@
 //! library cite constants that nobody evaluates here, and following them would
 //! reach most of a program (each component of an application cites its
 //! children's definitions, for instance).
+//!
+//! A constructor also has the default values that its `super.x` take from the
+//! constructors above ([`crate::super_parameters`]).
 
 use crate::resolved::{BodyTypes, MemberRef, Resolved};
+use crate::super_parameters::{declaration, written_default};
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionRef, LibraryId, Program, UnitId,
     VariableId, VariableRef,
 };
 use dartforge_frontend::ast;
+use dartforge_intern::Interner;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// What an expression cites whose value is in a declaration.
@@ -26,6 +31,8 @@ enum Cited {
     /// The `const` constructors of a class and its fields; of an enum, also its
     /// constants.
     Class(ClassId),
+    /// The default value of a parameter of a constructor, by its index.
+    Default(FunctionElementId, usize),
 }
 
 /// The walk over the constants that some libraries cite, across libraries.
@@ -41,7 +48,12 @@ pub struct Citations {
 impl Citations {
     /// The constants that the expressions of the libraries `of` cite. `bodies`
     /// has their bodies.
-    pub fn new(program: &Program, bodies: &BodyTypes, of: &[LibraryId]) -> Citations {
+    pub fn new(
+        program: &Program,
+        interner: &Interner,
+        bodies: &BodyTypes,
+        of: &[LibraryId],
+    ) -> Citations {
         let mut c = Citations {
             whole: of.iter().copied().collect(),
             ..Citations::default()
@@ -49,6 +61,11 @@ impl Citations {
         for (i, k) in program.classes.iter().enumerate() {
             if c.whole.contains(&k.library) && has_const_constructor(program, k) {
                 c.superclasses(program, ClassId(i as u32));
+            }
+            if c.whole.contains(&k.library) {
+                for (_, f) in k.constructors() {
+                    c.defaults(program, interner, f);
+                }
             }
         }
         for &lib in of {
@@ -88,6 +105,11 @@ impl Citations {
                     }
                 }
                 Cited::Class(k) => self.class(program, k, &mut spans),
+                Cited::Default(f, i) => {
+                    if let Some((u, span)) = default_span(program, f, i) {
+                        spans.entry(u.0).or_default().push(span);
+                    }
+                }
             }
         }
         for (u, mut of_unit) in spans {
@@ -202,6 +224,21 @@ impl Citations {
         }
     }
 
+    /// The default values that the parameters `super.x` of `f` take.
+    fn defaults(&mut self, program: &Program, interner: &Interner, f: FunctionElementId) {
+        let Some(k) = declaration(program, f) else {
+            return;
+        };
+        for (i, p) in k.parameters.iter().enumerate() {
+            if p.super_
+                && p.default_value.is_none()
+                && let Some((owner, j)) = written_default(program, interner, f, i)
+            {
+                self.cite(program, Cited::Default(owner, j));
+            }
+        }
+    }
+
     /// The target of `const factory C() = D.name;`, which is written as a type.
     fn redirect(&mut self, program: &Program, unit: UnitId, c: &ast::Constructor) {
         let Some(r) = c.redirect.as_ref().filter(|_| c.const_) else {
@@ -241,7 +278,17 @@ fn library_of(program: &Program, cited: Cited) -> LibraryId {
     match cited {
         Cited::Variable(v) => program.variable(v).library,
         Cited::Class(k) => program.class(k).library,
+        Cited::Default(f, _) => program.function(f).library,
     }
+}
+
+/// Where the default value of the parameter `i` of the constructor `f` is.
+fn default_span(program: &Program, f: FunctionElementId, i: usize) -> Option<(UnitId, Span)> {
+    let FunctionRef::Constructor { unit, .. } = program.function(f).node else {
+        return None;
+    };
+    let value = declaration(program, f)?.parameters.get(i)?.default_value?;
+    Some((unit, program.unit(unit).ast.expr(value).span))
 }
 
 /// Where the initializer of `v` is (of an enum constant, its arguments).

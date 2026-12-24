@@ -360,7 +360,7 @@ impl World {
     ) -> Vec<LibraryId> {
         let mut lent = Vec::new();
         let of: Vec<LibraryId> = inferred.iter().copied().collect();
-        let mut citations = Citations::new(&self.program, bodies, &of);
+        let mut citations = Citations::new(&self.program, interner, bodies, &of);
         loop {
             let cited = citations.libraries(&self.program);
             if cited.is_empty() {
