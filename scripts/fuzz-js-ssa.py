@@ -158,8 +158,6 @@ class X {
 Object odd(int i) => switch (i % 6) { 0 => N(3, 4), 1 => N2(5, 6), 2 => N3(), 3 => Q(8), 4 => X(), _ => 'odd' };
 N oddN(int i) => switch (i % 3) { 0 => N(3, 4), 1 => N2(5, 6), _ => N3() };
 int never() => throw 'never';
-// The variable is not promoted by a test of this.
-Object? kept(Object? x) => x;
 """
 
 # With accessors in the place of the fields of `A`: a read of a field through `A`
@@ -640,11 +638,8 @@ class Gen:
 
     def is_a(self, x):
         """`x is T`. A variable of type `A?` that is not an `A` has the type
-        `Null`, and the front end reads the members of that wrong (JS24 of
-        `docs/PENDENCIAS.md`): until then such a variable is not promoted."""
+        `Null`, and what `?.` reads from it the type `Never`."""
         t = self.r.choice(self.IS)
-        if t in ("A", "Object", "num", "Comparable", "String") and any(x in self.names(n) for n in ("A?", "int?", "String?")):
-            x = f"kept({x})"
         return f"({x} is{self.r.choice(['', '!'])} {t})"
 
     def other(self):

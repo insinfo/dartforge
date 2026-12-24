@@ -3723,12 +3723,17 @@ fn property(
         // (`PrefixedIdentifier`) the result is `Never`; in the others
         // (`PropertyAccess`, `failure().x`) only `Object`'s members apply, and a
         // name that is not `Object`'s gets the recovery type (`InvalidType`,
-        // which behaves like `dynamic`).
+        // which behaves like `dynamic`). The CFE gives `Never` to any member that
+        // is not a method of `Object` (`_NeverAccessTarget.getGetterType`,
+        // `object_access_target.dart`), and what it accepts has to compile.
         Search::NeverType => {
             let prefixed = !null_aware && matches!(a.expr(target).kind, ExprKind::Identifier(_));
             let o = inf.core.object;
             match inf.interface_member(o, name.sym, false) {
                 _ if prefixed => inf.core.never,
+                m if inf.table.for_compile && m.as_ref().is_none_or(|m| !m.method) => {
+                    inf.core.never
+                }
                 Some(m) => {
                     resolver(inf, cx, e, m.resolved.clone());
                     m.ty

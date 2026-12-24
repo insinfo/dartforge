@@ -770,7 +770,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 let Some((_, member)) = self.user_member(target, *recv, name.sym, true) else {
                     let n = self.ctx.symbol_name(name.sym).to_string();
-                    if self.dynamic_receiver(*recv) {
+                    if self.dynamic_receiver(*recv) || self.never_receiver(*recv) {
                         // Even a nonexistent setter goes through the selector: the
                         // runtime produces the `NoSuchMethodError`. The RHS is
                         // evaluated after the receiver, as in Dart.

@@ -92,4 +92,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             || t == self.ctx.core.object
             || t == self.ctx.core.object_nullable
     }
+
+    /// The receiver `e` has no value to access: of type `Never`, or `Null` under
+    /// a `?.` (a variable promoted to `Null`). The CFE accepts any member there
+    /// (`_NeverAccessTarget`, `object_access_target.dart`), and none is reached.
+    pub fn never_receiver(&self, e: dartforge_frontend::ast::ExprId) -> bool {
+        use dartforge_types::table::Type as T;
+        self.ctx
+            .get_type(self.unit_id, e)
+            .is_some_and(|t| matches!(self.ctx.table.get(t), T::Never | T::Null))
+    }
 }
