@@ -5161,10 +5161,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     pub fn static_member_get(&mut self, c: ClassId, name: &str) -> Option<(Js, Ty)> {
+        // Static members are not inherited: a constructor of `c`, its own or
+        // one that a named mixin application forwards, is read before a
+        // static of the same name in a superclass (`C.x` is the tear-off of
+        // `C.x`, not the static getter `S.x`).
+        let own_constructor = if name == "new" {
+            self.ctx.empty_sym
+        } else {
+            self.ctx.sym(name)
+        }
+        .is_some_and(|sym| self.ctx.has_constructor(c, sym));
         let mut cur = Some(c);
         while let Some(k) = cur {
             if let Some(mk) = self.ctx.declared_static(k, name, false) {
                 return Some(self.emit_static_get(k, name, mk));
+            }
+            if own_constructor {
+                break;
             }
             cur = self.ctx.superclass_of(k);
         }
