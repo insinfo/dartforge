@@ -23,6 +23,12 @@ bin=$target/release
 jobs=${JOBS:-4}
 status=0
 mkdir -p "$out"
+# Without the graph verifier this proves nothing: a graph that breaks a rule may
+# still print what the VM prints.
+if [ "${DARTFORGE_JSPROD_SSA_VERIFY-1}" != 1 ]; then
+  echo "prove-js-ssa.sh: DARTFORGE_JSPROD_SSA_VERIFY=$DARTFORGE_JSPROD_SSA_VERIFY turns the graph verifier off" >&2
+  exit 1
+fi
 export DARTFORGE_JSPROD_SSA_VERIFY=1
 packages=(-p dartforge-cli -p dartforge-emit-js-production -p dartforge-differential)
 

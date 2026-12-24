@@ -185,7 +185,7 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
         // declaring the name were rejected above, so the chain walks
         // superclasses only.
         let mut from = std::iter::once(&c).chain(ctx.class_subs(c));
-        if from.any(|&k| has_objects(ctx, k) && !inherits_from(ctx, k, owner, name)) {
+        if !from.all(|&k| inherits_from(ctx, k, owner, name)) {
             single = false;
             break 'names;
         }
@@ -200,14 +200,23 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
     single
 }
 
-/// Whether an object of class `k` gets the member `name` from the class
+/// Whether every object of class `k` gets the member `name` from the class
 /// `owner`: the superclass chain of `k` reaches it before any other concrete
 /// declaration of the name. Mixins are not looked at.
+///
+/// No object has an abstract class, a mixin (`mixin M on Owner` is a subtype
+/// whose chain does not reach `Owner`) or an extension type as its class.
 ///
 /// A chain that ends without either is that of a class that implements the
 /// interface of a class of another library with private members: nobody can
 /// declare them there, and an access throws `NoSuchMethodError`.
 pub(crate) fn inherits_from(ctx: &Ctx, k: ClassId, owner: ClassId, name: SymbolId) -> bool {
+    let class = ctx.program.class(k);
+    if class.modifiers.abstract_
+        || matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
+    {
+        return true;
+    }
     let library = ctx.lib_of_class(owner);
     // More steps than classes: a cyclic hierarchy, already an error.
     std::iter::successors(Some(k), |&x| ctx.superclass_of(x))
@@ -217,12 +226,6 @@ pub(crate) fn inherits_from(ctx: &Ctx, k: ClassId, owner: ClassId, name: SymbolI
             x == owner || member.is_some_and(|m| !ctx.program.function(m).abstract_)
         })
         == Some(owner)
-}
-
-/// `k` may be the class of an object.
-fn has_objects(ctx: &Ctx, k: ClassId) -> bool {
-    let class = ctx.program.class(k);
-    !class.modifiers.abstract_ && !matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
 }
 
 /// The `dart2js` pragmas that forbid inlining.

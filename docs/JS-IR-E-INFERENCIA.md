@@ -145,6 +145,8 @@ dele.
 - `scripts/prove-js-ssa.sh` faz a prova inteira com o SSA ligado: corpus em `-O2`,
   `-O3` e `-O4`, programas aleatórios, defeitos e, com `NGX_NEXT=dir`, os fluxos
   do ngx_next no navegador.
+  Ele liga o verificador do grafo e para com erro se `DARTFORGE_JSPROD_SSA_VERIFY`
+  pedir outra coisa: um grafo inválido pode imprimir o mesmo que a VM.
 - `cargo test -p dartforge-emit-js-production --test ssa -- --ignored` é a versão
   curta: os casos do SSA no corpus e 40 programas aleatórios.
 - `corpus/js/383` a `388`, `400` e `405` a `407`: casos do SSA.
