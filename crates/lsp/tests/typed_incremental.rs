@@ -9,7 +9,7 @@ mod common;
 use common::Project;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -440,19 +440,28 @@ fn a_wave_of_disk_changes_is_analyzed_once() {
     let mut outputs = p.server.pump();
     outputs.extend(p.server.await_diagnostics(LIMIT));
     let before = p.server.typed_analyses();
+    // On a loaded machine a pause of the wave may outlast the quiet time of the
+    // disk (`DISK_QUIET`, 20 ms), and an analysis then rightly starts.
+    let mut pauses = 0;
+    let mut last = Instant::now();
     for (i, g) in generated.iter().enumerate() {
         p.write(
             g,
             &format!("import 'model.dart';\nString gen{i}(Model m) => m.twice();\n"),
         );
+        let notified = Instant::now();
         p.server.receive(
             json!({"jsonrpc":"2.0","method":"workspace/didChangeWatchedFiles","params":{
                 "changes":[{"uri":p.uri(g),"type":2}]
             }}),
         );
         outputs.extend(p.server.pump());
+        if i > 0 && last.elapsed() >= Duration::from_millis(20) {
+            pauses += 1;
+        }
         // The editor reports a wave over some time, not at once (a few
         // milliseconds apart, within the disk's quiet time).
+        last = notified;
         std::thread::sleep(Duration::from_millis(5));
     }
     outputs.extend(p.server.await_diagnostics(LIMIT));
@@ -466,5 +475,8 @@ fn a_wave_of_disk_changes_is_analyzed_once() {
         );
     }
     // One analysis for the wave, not one per notification.
-    assert!(analyses <= 2, "{analyses} analyses for the wave");
+    assert!(
+        analyses <= 2 + pauses,
+        "{analyses} analyses for the wave, with {pauses} long pauses"
+    );
 }
