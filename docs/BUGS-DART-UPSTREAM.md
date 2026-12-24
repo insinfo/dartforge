@@ -72,6 +72,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP41 | Compilador comum (CFE) | resultado errado sem aviso | argumento nomeado antes de um posicional é lido tarde demais em método de `extension` | corrigido até o 3.14.5 | — |
 | UP42 | Compilador comum (CFE) | resultado errado sem aviso | `dynamic` como argumento de uma classe com limite vira o próprio limite | continua no 3.14.5 | — |
 | UP43 | Compilador comum (CFE) | programa válido recusado | argumento `Object` da superclasse não é inferido para o mixin | continua no 3.14.5 | — |
+| UP44 | Compilador comum (CFE) | quebra do compilador | quebra em padrão relacional com operador de `extension` genérica | corrigido até o 3.14.5 | — |
+| UP45 | Compilador comum (CFE) | programa válido recusado | padrão `||` recusado quando os tipos só são iguais depois de normalizados | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -931,6 +933,49 @@ void main() => print(B().t);
 - **Notes:** With `A<int>` or `A<Object?>` it compiles; `Object?` gives `dynamic`. The cause is probably in the inference of the mixin (`BuilderMixinInferrer`), which takes the bound `Object` for a missing one.
 - *Origem:* suíte de tipos (FE11 a FE25), 24/12/2026.
 
+### UP44
+
+**CFE: crash in a relational pattern with an operator of a generic extension**
+
+```dart
+class P<T> {
+  const P();
+}
+
+extension X<T> on P<T> {
+  bool operator <(T other) => true;
+}
+
+void main() {
+  if (P<int>() case < 1) print('matched');
+}
+```
+
+- **Expected:** Prints `matched`.
+- **Actual:** `dart run` and dartdevc 3.6.2 stop while compiling: `Invalid argument(s): Type parameter StructuralParameter(T) is not indexed`. dart2js 3.6.2 writes no output. All are right in 3.14.5.
+- **Notes:** Only when the type of the parameter mentions the type parameter of the extension. Nothing to open.
+- *Origem:* revisão das correções de `extension` (JS104), 24/12/2026.
+
+### UP45
+
+**CFE: `||` pattern refused when the types of a variable are only equal after normalization**
+
+```dart
+import 'dart:async';
+void f(Object? v) {
+  switch (v) {
+    case FutureOr<Object?> x || Object? x:
+      print(x);
+  }
+}
+void main() => f(1);
+```
+
+- **Expected:** Prints `1`. The feature specification of patterns, "Pattern variable sets", asks for types that are "structurally equivalent after `NORM()`", and `NORM(FutureOr<Object?>)` is `Object?`.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `Variable pattern 'x' doesn't have the same type or finality in all cases.`
+- **Notes:** `dart analyze` 3.6.2 and 3.14.5 finds no error, only dead code.
+- *Origem:* suíte de tipos (FE11 a FE25), 24/12/2026.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
@@ -953,9 +998,10 @@ antes disso.
 - **CFE 3.6.2, `class_augmentation_test.dart`:** o compilador quebra (código 252)
   num arquivo da suíte oficial que usa macros. As macros foram abandonadas, então
   talvez não interesse.
-- **CFE, padrão `FutureOr<Object?> x || Object? x`:** recusado no 3.6.2 e no 3.14.5
-  ("doesn't have the same type"), aceito pelo analisador. Os dois tipos são iguais
-  depois de normalizados; falta saber se a especificação compara antes ou depois.
+- **Analisador sintático, `is T?` e `as T?`:** `_ when n is int? => 1`,
+  `if (c) n as int? else 2` e `n as int? == 1` são recusados no 3.6.2 e no 3.14.5
+  pela VM e pelo `dart analyze`. A lista de símbolos de `computeTypeAfterIsOrAs`
+  (`parser_impl.dart`) não tem `=>`, `else` nem `==`. Falta conferir a gramática.
 - **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
   UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
 
