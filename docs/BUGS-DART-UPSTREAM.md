@@ -70,6 +70,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP39 | VM (RegExp) e V8 | resultado errado sem aviso | o `i` de `(?i:…)` vale também para o `\w` depois do grupo | continua no 3.14.5 | — |
 | UP40 | Compilador comum (CFE) | resultado errado sem aviso | argumento nomeado escrito antes de um posicional é avaliado antes da função | continua no 3.14.5 | — |
 | UP41 | Compilador comum (CFE) | resultado errado sem aviso | argumento nomeado antes de um posicional é lido tarde demais em método de `extension` | corrigido até o 3.14.5 | — |
+| UP42 | Compilador comum (CFE) | resultado errado sem aviso | `dynamic` como argumento de uma classe com limite vira o próprio limite | continua no 3.14.5 | — |
+| UP43 | Compilador comum (CFE) | programa válido recusado | argumento `Object` da superclasse não é inferido para o mixin | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -891,6 +893,44 @@ void main() { var x = 1; int ch() { x = 2; return 20; } print(5.ex(a: x, ch()));
 - **Notes:** Nothing to open.
 - *Origem:* ordem de avaliação no JavaScript (JS87), 24/12/2026.
 
+### UP42
+
+**`dynamic` as a type argument of a class with a bound becomes the bound**
+
+```dart
+class C<T extends num> {}
+void main() {
+  print(<C<dynamic>>[].runtimeType);
+  print(<C<Object?>>[].runtimeType);
+  print(<C<num>>[].runtimeType);
+  print(<C<dynamic>>[] is List<C<num>>);
+  print(<C<Object?>>[] is List<C<num>>);
+}
+```
+
+- **Expected:** Prints `List<C<dynamic>>` in the first line and `false` in the fourth: `C<dynamic>` is an allowed super-bounded type, like `C<Object?>`, which is kept.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `List<C<num>>` and `true`. dart2js shortens the names, and answers the same in the fourth line.
+- **Notes:** `dart analyze` finds no error. `C<Object?>` in the same place is not changed. All the tools agree, so it may be intended: ask before calling it a defect.
+- *Origem:* suíte de tipos (FE11 a FE25), 24/12/2026.
+
+### UP43
+
+**CFE: the type argument `Object` of the superclass is not inferred for a mixin**
+
+```dart
+class A<T> {}
+mixin M<T> on A<T> {
+  Type get t => T;
+}
+class B extends A<Object> with M {}
+void main() => print(B().t);
+```
+
+- **Expected:** Prints `Object`: `M` gets the type argument of `A<Object>`. `dart analyze` finds no error.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `can't implement both 'A<Object>' and 'A<dynamic>'`.
+- **Notes:** With `A<int>` or `A<Object?>` it compiles; `Object?` gives `dynamic`. The cause is probably in the inference of the mixin (`BuilderMixinInferrer`), which takes the bound `Object` for a missing one.
+- *Origem:* suíte de tipos (FE11 a FE25), 24/12/2026.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
@@ -913,6 +953,9 @@ antes disso.
 - **CFE 3.6.2, `class_augmentation_test.dart`:** o compilador quebra (código 252)
   num arquivo da suíte oficial que usa macros. As macros foram abandonadas, então
   talvez não interesse.
+- **CFE, padrão `FutureOr<Object?> x || Object? x`:** recusado no 3.6.2 e no 3.14.5
+  ("doesn't have the same type"), aceito pelo analisador. Os dois tipos são iguais
+  depois de normalizados; falta saber se a especificação compara antes ou depois.
 - **Parâmetros nomeados `toString` e `constructor` no dartdevc:** a mesma causa do
   UP15 pode atingir esses nomes; o programa mínimo só cobre `hasOwnProperty`.
 
