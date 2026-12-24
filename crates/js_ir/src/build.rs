@@ -42,6 +42,9 @@ pub trait Host: World {
     fn is_object(&self, t: TypeId) -> bool;
     /// `this` in a member of `c` is always of a class that extends it.
     fn extends_only(&self, c: ClassId) -> bool;
+    /// Writing the field checks the value: the type of the field in the object
+    /// may be narrower than in the static type of the receiver.
+    fn checks_write(&self, v: VariableId) -> bool;
     /// Reading the static may run its initializer.
     fn is_lazy(&self, v: VariableId) -> bool;
     /// The body of a function that may be written where it is called.
@@ -1071,7 +1074,7 @@ impl Builder<'_, '_> {
                             f,
                             self.static_ty(receiver),
                             self.is_this(r),
-                        ) =>
+                        ) && self.fits(r, receiver, f) =>
                     {
                         self.a.add(Op::FieldSet(f), &[r, v], void_);
                     }
@@ -1297,6 +1300,25 @@ impl Builder<'_, '_> {
         self.a.graph.op(self.a.graph.unchecked(r)) == Op::This
             && (self.a.graph.sources[0].body.this_class)
                 .is_some_and(|c| self.cx.host.extends_only(c))
+    }
+
+    /// What has the static type of the field `f` in `e`, whose value is `r`, may
+    /// be stored in it unchecked: the type of the object is the static one, as
+    /// far as its own members see it (`this`) or because it was made here. The
+    /// variable of another type that holds `this` is not `this`.
+    fn fits(&self, r: NodeId, e: ExprId, f: VariableId) -> bool {
+        let graph = &self.a.graph;
+        let made = |r: NodeId| match graph.op(r) {
+            Op::Call(c) => match graph.calls[c.index()].callee {
+                Callee::Constructor(f) => !self.cx.program.function(f).factory,
+                _ => false,
+            },
+            _ => false,
+        };
+        let r = graph.unchecked(r);
+        matches!(self.frame.body.expr(e), Expr::This)
+            || !self.cx.host.checks_write(f)
+            || made(r) && graph.node(r).ty == self.static_ty(e)
     }
 
     fn instance_get(

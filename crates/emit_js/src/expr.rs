@@ -4537,6 +4537,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
+        let key = self.checked_setter(recv_ty, name)?;
+        Some(Js::prim(format!(
+            "{}[{key}]({})",
+            recv.at(P_PRIMARY),
+            v.code
+        )))
+    }
+
+    /// The key of the checked setter of the field `name` of `recv_ty`, when it has
+    /// one ([`crate::module::checked_setter_key`]).
+    pub(crate) fn checked_setter(&self, recv_ty: &Ty, name: &str) -> Option<String> {
         let m = self.ctx.lookup_member(recv_ty, name, true, self.lib)?;
         // The field itself, or its implicit setter.
         let vid = match m.kind {
@@ -4544,12 +4555,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberKind::Setter(f) => self.ctx.program.function(f).variable?,
             _ => return None,
         };
-        let key = crate::module::checked_setter_key(self.ctx, self.m, m.class, vid)?;
-        Some(Js::prim(format!(
-            "{}[{key}]({})",
-            recv.at(P_PRIMARY),
-            v.code
-        )))
+        crate::module::checked_setter_key(self.ctx, self.m, m.class, vid)
     }
 
     /// `e` creates an object with a generative constructor (`C<T>(..)`,

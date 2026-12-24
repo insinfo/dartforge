@@ -20,6 +20,7 @@ use crate::ty::Ty;
 use dartforge_elements::model::{ClassKind, Element, FunctionElementId, FunctionKind};
 use dartforge_frontend::ast::{self, BinaryOp, ExprKind};
 use dartforge_js_ir::assemble::{can_throw, effects};
+use dartforge_js_ir::build::Host as _;
 use dartforge_js_ir::graph::*;
 use dartforge_js_ir::kernel::{ConstId, ConstValue, Constant};
 use dartforge_js_ir::kinds::number_kinds;
@@ -963,6 +964,20 @@ impl Generator<'_, '_, '_> {
                     let to = ty.non_null();
                     if let Some(js) = self.e.inline_setter(&texts[0], &to, name, &texts[1]) {
                         return Ok(js);
+                    }
+                    // What the accessor of the field does not check.
+                    let own = self.g.unchecked(input(0));
+                    let own =
+                        self.g.op(own) == Op::This && self.g.node(own).ty == call.input_types[0];
+                    if let Some(v) = element.variable
+                        && !own
+                        && self.host.checks_write(v)
+                        && !crate::module::checks_in_setter(ctx, v)
+                    {
+                        let key = self.e.checked_setter(&ty.non_null(), name);
+                        let key = key.ok_or(Refusal("ssa: checked field"))?;
+                        let receiver = object(&texts[0]);
+                        return Ok(Js::prim(format!("{receiver}[{key}]({})", texts[1].code)));
                     }
                     let access = self.e.member_access(&ty.non_null(), name, true);
                     Js::new(

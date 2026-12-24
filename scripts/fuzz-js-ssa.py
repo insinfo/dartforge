@@ -261,6 +261,37 @@ class X {
 Object odd(int i) => switch (i % 6) { 0 => N(3, 4), 1 => N2(5, 6), 2 => N3(), 3 => Q(8), 4 => X(), _ => 'odd' };
 N oddN(int i) => switch (i % 3) { 0 => N(3, 4), 1 => N2(5, 6), _ => N3() };
 int never() => throw 'never';
+// The type of a field in the object may be narrower than in the type of the
+// receiver: a write checks the value.
+mixin GM<T> { T? _gm; late T _gk; }
+class GB<T> {
+  GB(this._gw, this.gp);
+  T _gw;
+  T gp;
+  T? _gn;
+  T? gn;
+  late T _gl;
+  late T gl;
+  T get gv => _gw;
+  set gv(T v) { put('gv'); _gw = v; }
+  void take(T v) { _gw = v; }
+  void own(Object? v) { final GB<Object?> g = this; g._gw = v; }
+  void ownLate(Object? v) { final GB<Object?> g = this; g._gl = v; }
+  void ownCast(Object? v) { (this as GB<Object?>)._gn ??= v; }
+  String get all => '${show(_gw)},${show(gp)},${show(_gn)},${show(gn)}';
+}
+class GI extends GB<int> { GI(super.a, super.b); void mine(int v) { _gw = v; _gl = v; gp = _gl + 1; } }
+class GX<T> extends GB<T> with GM<T> { GX(super.a, super.b); }
+GB<Object> covO(int k) => switch (k % 4) { 0 => GB<Object>(1, 2), 1 => GB<int>(1, 2), 2 => GI(3, 4), _ => GX<int>(5, 6) };
+GB<Object?> covQ(int k) => switch (k % 4) { 0 => GB<Object?>(1, 2), 1 => GB<int>(1, 2), 2 => GB<int?>(3, 4), _ => GX<int>(5, 6) };
+GB<num> covN(int k) => switch (k % 4) { 0 => GB<num>(1, 2), 1 => GB<int>(1, 2), 2 => GI(3, 4), _ => GX<int>(5, 6) };
+GX<Object> covX(int k) => k.isEven ? GX<Object>(1, 2) : GX<int>(5, 6);
+T same1<T>(T g) { put('r'); return g; }
+void covT<X extends GB<Object>>(X g, Object v) { g._gw = v; g._gn ??= v; }
+class GH<X extends GB<Object>> { GH(this.x); X x; void set1(Object v) { x._gw = v; } void set2(Object v) { x._gl = v; } }
+class VA { covariant A _va = A.quiet(1); covariant A vp = A.quiet(2); }
+class VB extends VA { @override B _va = B(1, 0.5, 'v'); @override B vp = B(2, 0.5, 'v'); }
+VA covV(int k) => k.isEven ? VA() : VB();
 """
 
 # With accessors in the place of the fields of `A`: a read of a field through `A`
@@ -646,6 +677,39 @@ class Gen:
             (2, lambda: Block([f"final Kept<String> {k} = keep({self.recv(1)}, 1);", f"{k}.kf {r.choice(['=', '+='])} {self.small(1)};", f"if ({k}.marks.isEmpty) {k}.marks.add({k}.kf % 5);",
                                f"keep({self.recv(1)}, 2).nothing();", f"put('${{{k}.raise({self.small(0)})}}${{{k}.swap('z')}}${{{k}.t}}${{{k}.deep}}${{{k}.has('x')}}${{{k}.has({self.obj(1)})}}${{fOf({k}.a)}}${{fOf({k})}}');", f"put('${{{k}.marks.length}}${{{k}.marks[0]}}${{keep({k}.a, 3).even}}${{{k}.even}}');"])))
 
+    def s_covariant(self):
+        """Writes to the fields of an object whose type may be narrower than the
+        one its receiver has here: each may throw a `TypeError`."""
+        r, g = self.r, self.fresh("g")
+        if r.random() < 0.12:
+            f = r.choice(["_va", "vp"])
+            return Block(["try {", [line(f"final {g} = covV({self.small(1)});"), line(f"{g}.{f} = {r.choice([self.var('A'), self.a(1), self.a(1)])};"), line(f"put(tag({g}.{f}));")], "} on TypeError { put('cov'); }"])
+        k = r.choice("OOQNNX")
+        made = {"O": ["GB<Object>(1, 2)", "GB<int>(1, 2)"], "Q": ["GB<int?>(1, null)"], "N": ["GB<num>(1, 2)", "GB<int>(1, 2)"], "X": ["GX<int>(1, 2)"]}[k]
+        t = {"O": "GB<Object>", "Q": "GB<Object?>", "N": "GB<num>", "X": "GX<Object>"}[k]
+        head = line(f"final {r.choice([t, t, ''])} {g} = {r.choice(made)};" if r.random() < 0.2 else f"final {g} = cov{k}({self.small(1)});")
+        exact = head.parts[0].startswith("final  ")
+        values = lambda: self.small(1) if exact and "int" in head.parts[0] else r.choice({"N": ["0.5", self.small(1), "GD * 0 + 1.5"], "Q": ["null", "'t'", self.small(1)]}.get(k, ["'t'", "ls('t')", self.small(1)]))
+        def write():
+            fields = ["_gw", "_gw", "gp", "gv", "_gn", "gn", "_gl", "gl"] + (["_gm", "_gm", "_gk"] if k == "X" and not exact else [])
+            f, how = r.choice(fields), r.random()
+            to = r.choice([g, g, g, f"same1({g})"])
+            if how < 0.12 and k in "OX" and not exact:
+                return line(r.choice([f"covT({g}, {values()});", f"GH<GB<Object>>({g}).set1({values()});", f"GH<GB<Object>>({g}).set2({values()});"]))
+            if how < 0.24:
+                return line(f"{g}.{r.choice(['own', 'own', 'ownLate', 'ownCast', 'take'])}({values()});")
+            if k == "N" and not exact and f in ("_gw", "gp", "gv") and how < 0.7:
+                return line(f"{to}.{f}{r.choice([' += 0.5', ' += 1', ' -= 0.5', '++', '--'])};")
+            if f in ("_gn", "gn", "_gm") and how < 0.6:
+                return line(f"{to}.{f} ??= {values()};")
+            x = f"put(show({to}.{f} = {values()}));" if how > 0.9 else f"{to}.{f} = {values()};"
+            return Block([x, f"put(show({g}.{f}));"])
+        out = [head]
+        for _ in range(r.randint(1, 3)):
+            w = write()
+            out.append(w if r.random() < 0.12 else Block(["try {", [w], "} on TypeError { put('cov'); }"]))
+        return Block(["{", out + [line(f"put({g}.all);")], "}"])
+
     def s_related(self):
         """A write through a class that is no supertype of the one of the field,
         and what the field is seen to hold."""
@@ -819,7 +883,7 @@ class Gen:
         nest = self.depth < 5
         loop = nest and self.loops < 3
         ws = [
-            (1.5, self.s_slot), (0.5, self.s_related), (0.8, self.s_counted), (0.8, self.s_kept), (0.7, self.s_checked), (0.7, self.s_ordered), (0.8, self.s_tested), (0.5, self.s_unreached), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
+            (1.5, self.s_slot), (0.5, self.s_related), (0.8, self.s_covariant), (0.8, self.s_counted), (0.8, self.s_kept), (0.7, self.s_checked), (0.7, self.s_ordered), (0.8, self.s_tested), (0.5, self.s_unreached), (5, self.s_decl), (7, self.s_assign), (3, self.s_effect), (2, lambda: line(f"put(show({self.obj(self.dep())}));")),
             (6 if nest else 0, self.s_if), (4.5 if loop else 0, self.s_loop), (1.5 if loop else 0, self.s_forin), (0.8 if loop else 0, self.s_changed), (0.8 if loop else 0, self.s_unwound), (0.8, self.s_created), (2 if nest else 0, self.s_try),
             ((1.2 if self.wide else 0.06) if nest else 0, self.s_switch), (0.7 if nest else 0, self.s_block),
             (0.6 if self.depth > 1 else 0, lambda: line(f"return {self.int(self.dep())[0]};")),

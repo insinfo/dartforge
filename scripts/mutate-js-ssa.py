@@ -56,6 +56,8 @@ DEFECTS = {
     34: "a type variable of the class ignored in what is written in place",
     35: "a private name of another library taken for the one of this",
     36: "a class that implements another taken for one that has its members",
+    37: "a covariant field written without a check",
+    38: "the check of a covariant field that is not a plain property left out",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -113,6 +115,8 @@ pub mod assemble;''')
     sub(b,'|x| Ok(x.a.bool(b, bool_)),','|x| Ok(x.a.bool(b != crate::mutant(30), bool_)),')
     sub('emit_js/src/ctx.rs','library.is_none_or(|l| self.lib_of_class(*class) == l)','(dartforge_js_ir::mutant(35) || library.is_none_or(|l| self.lib_of_class(*class) == l))')
     sub('emit_js/src/accessor_inline.rs','        == Some(owner)\n','        .or(dartforge_js_ir::mutant(36).then_some(owner))\n        == Some(owner)\n')
+    sub('emit_js/src/ssa/host.rs','class.is_some_and(|c| crate::module::covariant_checked_field(self.ctx, c, v))','!dartforge_js_ir::mutant(37) && class.is_some_and(|c| crate::module::covariant_checked_field(self.ctx, c, v))')
+    sub(g,'                        && !own\n','                        && !(own || dartforge_js_ir::mutant(38))\n')
     sub(b,'&& (open ||','&& (!crate::mutant(34) && open ||')
     sub('js_ir/src/inline.rs','&& !body.stmts.iter().any(returns)','&& (crate::mutant(33) || !body.stmts.iter().any(returns))')
     sub(a,'if self.world.is_uninhabited(t) {','if self.world.is_uninhabited(t) || crate::mutant(32) {')
@@ -121,6 +125,8 @@ pub mod assemble;''')
 # A program of the corpus that shows the defect every time.
 FIXED = {
     36: "413_nomes_privados_sem_implementacao/main.dart",
+    37: "415_escrita_em_campo_covariante.dart",
+    38: "415_escrita_em_campo_covariante.dart",
 }
 
 

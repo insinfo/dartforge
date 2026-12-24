@@ -66,6 +66,14 @@ com rótulo e `try` são nós que possuem regiões (`graph.rs`).
   gerador e é a do emissor direto (`open_array_walk`): *array* por índice, com o
   tamanho comparado a cada passo, ou o iterador do Dart. Uma leitura não passa de
   uma volta para outra nem quando o laço é por índice.
+- **Escrita em campo.** Só vira `campo = valor` quando o valor cabe no campo. Num
+  campo covariante (o tipo declarado cita um parâmetro da classe) o objeto pode
+  ter um tipo mais estreito que o do receptor: `Box<num> b = Box<int>()` aceita
+  `b.v = 1.5` na análise e a escrita tem de lançar `TypeError`. A escrita sem
+  checagem fica para `this` e para o objeto criado ali mesmo; o `this` guardado
+  numa variável de tipo mais largo não conta como `this`. Nas outras, o texto é o
+  do emissor direto, com a checagem dele. Vale para `=`, `op=`, `++` e `??=`, e
+  para o campo `late`, o herdado e o que veio de um mixin.
 - **Criação de objeto.** É uma chamada ao construtor escrito pelo emissor
   direto, com o efeito de uma chamada qualquer. A ordem entre inicializadores,
   `super` e corpo é a dele. O grafo só cuida da ordem dos argumentos.
@@ -234,10 +242,12 @@ dele.
   nomes privados nas duas: campo, método, getter e setter, construtor, `super._x`
   e `noSuchMethod`. Um `_x` de cada biblioteca é um membro diferente, e toda busca
   de membro pelo nome recebe a biblioteca do acesso (`Ctx::lookup_member`).
+  Classes genéricas vistas por um tipo mais largo recebem escritas que cabem no
+  tipo estático e não cabem no objeto.
   Quando os dois JavaScripts concordam e a VM não, o `dart2js -O2` do mesmo SDK desempata,
   chamada por chamada. Igual a nós (`vm-differs`): só é relatado. Igual à VM
   (`both-wrong`), ou diferente dos dois (`three-differ`): reprova.
-- `scripts/mutate-js-ssa.py` põe 32 defeitos no SSA, um por vez. O gerador só
+- `scripts/mutate-js-ssa.py` põe 34 defeitos no SSA, um por vez. O gerador só
   serve de prova enquanto acusa todos. O 36 aparece em poucos programas: em 4 de
   30 com uma semente e em nenhum de 30 com outra. A taxa dele numa amostra maior
   não foi medida, porque há um caso fixo do corpus, o `413`, que o acusa com
@@ -252,7 +262,9 @@ dele.
 - `cargo test -p dartforge-emit-js-production --test ssa -- --ignored` é a versão
   curta: os casos do SSA no corpus e 40 programas aleatórios.
 - `corpus/js/383` a `388`, `400` a `402`, `405` a `407`, `409` e `410`: casos do SSA.
-  `411` a `413`: os mesmos nomes privados em duas bibliotecas.
+  `411` a `413`: os mesmos nomes privados em duas bibliotecas. `415`: a escrita em
+  campo covariante. `416`: a mesma, nos campos que o dartdevc 3.6.2 não
+  checa: o de um mixin e o `covariant` que uma subclasse declara de novo.
 
 ### Defeito conhecido da VM
 

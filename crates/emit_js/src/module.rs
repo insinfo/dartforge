@@ -4904,11 +4904,7 @@ pub(crate) fn checked_setter_key(
     if !(class.kind == ClassKind::Class || is_mixin) || !covariant_checked_field(ctx, c, vid) {
         return None;
     }
-    // A field with its own accessor pair already checks in its setter.
-    let stored_plain = matches!(
-        field_form(ctx, c, vid),
-        FieldForm::Plain | FieldForm::PlainLate { .. } | FieldForm::LateHelper
-    );
+    let stored_plain = !checks_in_setter(ctx, vid);
     // A key no member of the program can have (`_w#checkedSet` became
     // `_w$checkedSet`, a valid Dart name, and `0_w` the public `$0_w$1c`):
     // with the own SDK the private name is a property name, and `_w=`
@@ -4937,6 +4933,17 @@ pub(crate) fn setter_beside_final_field(
     // The implicit setter of the field has a variable.
     let declared = ctx.program.function(setter).variable.is_none();
     declared.then_some(setter)
+}
+
+/// A field with its own accessor pair already checks in its setter.
+pub(crate) fn checks_in_setter(ctx: &Ctx, vid: VariableId) -> bool {
+    let class = ctx.program.variable(vid).class;
+    class.is_some_and(|c| {
+        !matches!(
+            field_form(ctx, c, vid),
+            FieldForm::Plain | FieldForm::PlainLate { .. } | FieldForm::LateHelper
+        )
+    })
 }
 
 /// Whether the private field `name` of `c` is an accessor pair over its own

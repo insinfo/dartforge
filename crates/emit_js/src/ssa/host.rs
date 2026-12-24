@@ -187,6 +187,10 @@ impl Host for ContextHost<'_, '_> {
             && !self.ctx.is_js_class(c)
             && !self.ctx.is_mixed_in(c)
     }
+    fn checks_write(&self, v: VariableId) -> bool {
+        let class = self.ctx.program.variable(v).class;
+        class.is_some_and(|c| crate::module::covariant_checked_field(self.ctx, c, v))
+    }
     fn is_lazy(&self, v: VariableId) -> bool {
         let e = self.ctx.program.variable(v);
         if e.const_ {
