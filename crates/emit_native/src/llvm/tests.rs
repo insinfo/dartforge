@@ -90,13 +90,16 @@ fn foreign_sync_callback_uses_raw_bits_without_foreign_dart_state() {
                 .split("foreign_sync:\n")
                 .next()
                 .unwrap();
-            assert!(packed.contains("sext i8 %a0 to i64"));
-            assert!(packed.contains("zext i16 %a1 to i64"));
+            // Through `i32` (`widen_callback_argument`).
+            assert!(packed.contains("%ow0 = sext i8 %a0 to i32"));
+            assert!(packed.contains("sext i32 %ow0 to i64"));
+            assert!(packed.contains("%ow1 = zext i16 %a1 to i32"));
+            assert!(packed.contains("zext i32 %ow1 to i64"));
             assert!(packed.contains("fpext float %a2 to double"));
             assert!(packed.contains("bitcast double %of2 to i64"));
             assert!(packed.contains("bitcast double %a3 to i64"));
             assert!(packed.contains("ptrtoint ptr %a4 to i64"));
-            assert!(packed.contains("zext i1 %a5 to i64"));
+            assert!(packed.contains("zext i1 %a5 to i32"));
             assert!(packed.contains("icmp eq i64 %modo, 3"));
             let foreign = body
                 .split("foreign_sync:\n")

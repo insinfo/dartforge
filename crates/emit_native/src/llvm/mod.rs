@@ -5796,6 +5796,31 @@ impl<'a> LlvmEmitter<'a> {
         writeln!(self.out, "  call void @llvm.stackrestore.p0(ptr %pilha{v})").unwrap();
     }
 
+    /// The expression that widens the narrow argument `j` of a callback to
+    /// `i64`, in the register named after `prefix`.
+    ///
+    /// The two steps, through `i32`, are the contract of the attribute:
+    /// `signext` and `zeroext` promise the 32 bits of the register and nothing
+    /// above them. FastISel on AArch64 (the JIT, at `-O0`) takes the attribute
+    /// for the whole register and drops a direct extension to `i64`, so that
+    /// an `Int8` of -3 arrived as 4294967293. The optimizer joins the steps.
+    fn widen_callback_argument(&mut self, native: CType, j: usize, prefix: &str) -> String {
+        let extension = match native {
+            CType::I8 | CType::I16 | CType::I32 => "sext",
+            _ => "zext",
+        };
+        if matches!(native, CType::I32 | CType::U32) {
+            return format!("{extension} i32 %a{j} to i64");
+        }
+        writeln!(
+            self.out,
+            "  %{prefix}{j} = {extension} {} %a{j} to i32",
+            native.llvm()
+        )
+        .unwrap();
+        format!("{extension} i32 %{prefix}{j} to i64")
+    }
+
     /// The C entries of the `dart:ffi` callbacks (`ffi_callbacks.rs` of the
     /// runtime). Each entry has the C ABI of the signature and the context of the
     /// callback in the `nest` parameter (r10 on x86-64, x15 on AArch64), which the
@@ -6006,12 +6031,13 @@ impl<'a> LlvmEmitter<'a> {
                 let bits = match t {
                     NativeType::Composite(_) => format!("add i64 %end{j}, 0"),
                     NativeType::Prim(tc) => match tc {
-                        CType::I8 | CType::I16 | CType::I32 => {
-                            format!("sext {} %a{j} to i64", tc.llvm())
-                        }
-                        CType::U8 | CType::U16 | CType::U32 | CType::Bool => {
-                            format!("zext {} %a{j} to i64", tc.llvm())
-                        }
+                        CType::I8
+                        | CType::I16
+                        | CType::I32
+                        | CType::U8
+                        | CType::U16
+                        | CType::U32
+                        | CType::Bool => self.widen_callback_argument(*tc, j, "ow"),
                         CType::I64 | CType::U64 => format!("add i64 %a{j}, 0"),
                         CType::F32 => {
                             writeln!(self.out, "  %of{j} = fpext float %a{j} to double").unwrap();
@@ -6073,11 +6099,8 @@ impl<'a> LlvmEmitter<'a> {
                     NativeType::Prim(tc) => *tc,
                 };
                 let (conv_arg, ty) = match tc {
-                    CType::I8 | CType::I16 | CType::I32 => {
-                        (Some(format!("sext {} %a{j} to i64", tc.llvm())), "i64")
-                    }
-                    CType::U8 | CType::U16 | CType::U32 => {
-                        (Some(format!("zext {} %a{j} to i64", tc.llvm())), "i64")
+                    CType::I8 | CType::I16 | CType::I32 | CType::U8 | CType::U16 | CType::U32 => {
+                        (Some(self.widen_callback_argument(tc, j, "dw")), "i64")
                     }
                     CType::F32 => (Some(format!("fpext float %a{j} to double")), "double"),
                     CType::Ptr | CType::Handle => {
