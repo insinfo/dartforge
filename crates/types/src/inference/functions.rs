@@ -2028,6 +2028,36 @@ fn implicit_super(
     }
 }
 
+/// The class whose constructors `c<targs>` offers: `c` itself, or, for a named
+/// mixin application (`class C<T> = B<T> with M;`), the superclass it forwards
+/// to, with the type arguments seen from `targs`.
+fn forwarding_superclass(
+    inf: &mut BodyInferrer<'_>,
+    mut c: ClassId,
+    mut targs: Box<[TypeId]>,
+) -> (ClassId, Box<[TypeId]>) {
+    for _ in 0..16 {
+        let class = inf.program.class(c);
+        if class.kind != ClassKind::MixinApplication || !class.constructors.is_empty() {
+            break;
+        }
+        let data = &inf.outline.classes[c.0 as usize];
+        let Some(sup) = data.supertype else { break };
+        let params = data.type_params.clone();
+        let sup = if params.len() == targs.len() {
+            let map = inf.map(&params, &targs);
+            inf.subst(sup, &map)
+        } else {
+            sup
+        };
+        let Type::Interface { class, args, .. } = inf.table.get(sup).clone() else {
+            break;
+        };
+        (c, targs) = (class, args);
+    }
+    (c, targs)
+}
+
 /// `super(...)`/`this(...)`: invokes the constructor of the instantiated
 /// class. The current constructor's `super.x` parameters are implicit
 /// arguments (positional ones after the explicit ones; named ones by name).
@@ -2041,7 +2071,11 @@ fn call_constructor_of(
     span: dartforge_diagnostics::Span,
 ) {
     let u = inf.core.unknown;
-    let key = the_name.map(|n| n.sym).or(inf.sym.empty);
+    let key = the_name
+        .map(|n| n.sym)
+        .filter(|&n| Some(n) != inf.sym.new_)
+        .or(inf.sym.empty);
+    let tgt = tgt.map(|(c, targs)| forwarding_superclass(inf, c, targs));
     let f = tgt
         .as_ref()
         .and_then(|(c, _)| key.and_then(|k| inf.program.class(*c).constructors.get(&k).copied()));

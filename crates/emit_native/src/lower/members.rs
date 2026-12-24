@@ -2687,6 +2687,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return;
         };
         let s = name_str.unwrap_or(empty);
+        if sup_class.constructors.is_empty()
+            && sup_class.kind == dartforge_elements::model::ClassKind::MixinApplication
+        {
+            // A named mixin application (`class A = B with M;`) forwards each
+            // constructor of its superclass, with the same arguments.
+            self.call_super(sup, name_str, evaluated, span);
+            return;
+        }
         if name_str.is_none() && sup_class.constructors.is_empty() {
             // A superclass without a declared constructor and without the synthetic one (the
             // abstract class does not get it in the element): the implicit default
