@@ -597,13 +597,20 @@ A busca só pelo nome gerava código errado sem aviso:
 | `super._x`, com um campo `_x` na classe da outra biblioteca | os dois | recursão sem fim |
 | `_m(T x)` coberto por um `_m` da outra biblioteca | os dois | `TypeError` a mais, ou a menos |
 
+Uma classe com `implements` de uma classe de outra biblioteca não tem os membros
+privados dela: ninguém pode declará-los ali, e o acesso lança
+`NoSuchMethodError`. Por isso ser subtipo não basta para escrever um membro no
+lugar da chamada: a cadeia de superclasses de toda classe com objetos tem de
+chegar à classe que o declara (`accessor_inline::inherits_from`). Sem isso, a
+produção lia o corpo do getter num objeto que não o tem.
+
 Uma busca só pelo nome continua certa onde achar demais só faz recusar uma
 otimização, como em `accessor_inline::single_target`.
 
 Um setter privado herdado de outra biblioteca que precisaria de um *stub* continua
 sem ele no modo dev, como no DDC. O perfil de produção o cria, como a VM.
 
-Casos: `corpus/js/411` e `412`.
+Casos: `corpus/js/411` a `413`.
 
 ## 3.5 Deduplicação de funções
 

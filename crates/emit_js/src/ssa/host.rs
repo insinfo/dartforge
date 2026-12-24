@@ -117,28 +117,15 @@ impl World for ContextHost<'_, '_> {
         (v.final_ || v.const_) && !v.late && !v.external
     }
     fn has_field(&self, f: VariableId, v: Value) -> bool {
-        let program = self.ctx.program;
-        let field = program.variable(f);
+        let field = self.ctx.program.variable(f);
         let Some(owner) = field.class else {
             return false;
         };
         let classes = &self.program.classes;
-        // No mixin declares the name (`accessor_inline::single_target`): an
-        // object gets it from the first class of its chain that does. The same
-        // private name in another library is another member.
-        let library = self.ctx.lib_of_class(owner);
-        let other = |k: ClassId| {
-            let member = self.ctx.declared_for(k, field.name, library);
-            k != owner && member.is_some_and(|m| !program.function(m).abstract_)
-        };
+        // No mixin declares the name (`accessor_inline::single_target`).
         v.kinds & !kind::SPECIAL == 0
-            && classes.classes_of(&v).all(|k| {
-                classes.is_subtype(k, owner)
-                    && !std::iter::successors(Some(k), |&k| {
-                        (k != owner).then(|| self.ctx.superclass_of(k)).flatten()
-                    })
-                    .any(other)
-            })
+            && (classes.classes_of(&v))
+                .all(|k| crate::accessor_inline::inherits_from(self.ctx, k, owner, field.name))
     }
     fn effects(&self, _: Callee) -> SideEffects {
         SideEffects::ALL

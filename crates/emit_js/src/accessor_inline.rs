@@ -184,28 +184,8 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
         // `owner` before any other concrete declaration of the name. Mixins
         // declaring the name were rejected above, so the chain walks
         // superclasses only.
-        let inherits_other = |k: ClassId| {
-            let mut cur = Some(k);
-            let mut steps = 0usize;
-            while let Some(x) = cur {
-                if x == owner {
-                    return false;
-                }
-                if let Some(&fid) = ctx.program.class(x).instance_members.get(&name) {
-                    if !ctx.program.function(fid).abstract_ {
-                        return true;
-                    }
-                }
-                steps += 1;
-                if steps > ctx.program.classes.len() {
-                    return true;
-                }
-                cur = ctx.superclass_of(x);
-            }
-            false
-        };
         let mut from = std::iter::once(&c).chain(ctx.class_subs(c));
-        if from.any(|&k| inherits_other(k)) {
+        if from.any(|&k| has_objects(ctx, k) && !inherits_from(ctx, k, owner, name)) {
             single = false;
             break 'names;
         }
@@ -218,6 +198,31 @@ pub(crate) fn single_target(ctx: &Ctx, recv_ty: &Ty, owner: ClassId, names: &[Sy
         .unwrap_or_else(|e| e.into_inner())
         .insert(key, single);
     single
+}
+
+/// Whether an object of class `k` gets the member `name` from the class
+/// `owner`: the superclass chain of `k` reaches it before any other concrete
+/// declaration of the name. Mixins are not looked at.
+///
+/// A chain that ends without either is that of a class that implements the
+/// interface of a class of another library with private members: nobody can
+/// declare them there, and an access throws `NoSuchMethodError`.
+pub(crate) fn inherits_from(ctx: &Ctx, k: ClassId, owner: ClassId, name: SymbolId) -> bool {
+    let library = ctx.lib_of_class(owner);
+    // More steps than classes: a cyclic hierarchy, already an error.
+    std::iter::successors(Some(k), |&x| ctx.superclass_of(x))
+        .take(ctx.program.classes.len())
+        .find(|&x| {
+            let member = ctx.declared_for(x, name, library);
+            x == owner || member.is_some_and(|m| !ctx.program.function(m).abstract_)
+        })
+        == Some(owner)
+}
+
+/// `k` may be the class of an object.
+fn has_objects(ctx: &Ctx, k: ClassId) -> bool {
+    let class = ctx.program.class(k);
+    !class.modifiers.abstract_ && !matches!(class.kind, ClassKind::Mixin | ClassKind::ExtensionType)
 }
 
 /// The `dart2js` pragmas that forbid inlining.
