@@ -694,7 +694,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return js::prop_access(&self.ctx.js_interop_member_name(&m.kind, name));
         }
-        let js_name = js_member_name(name);
+        // A member of a JavaScript object has the name it has there.
+        let external = is_reserved_property(name)
+            && self
+                .ctx
+                .lookup_member(recv_ty, name, setter, self.lib)
+                .is_some_and(|m| self.ctx.is_js_member_kind(&m.kind));
+        let js_name = js_member_name_ext(name, external);
         if self.ctx.is_ext_member(recv_ty, name, setter) {
             return format!("[{}]", self.dartx(&js_name));
         }
@@ -3266,7 +3272,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
 
 /// JS member name: `[]` → `_get`, `[]=` → `_set`, `==` → `_equals`,
 /// `unary-` → `_negate`, and `constructor`/`prototype` → `_constructor`/
-/// `_prototype`.
+/// `_prototype`. A name that the runtime uses on the objects gets a `$` at the
+/// end ([`is_reserved_property`]).
 ///
 /// This is DDC's `memberNameForDartMember` (`compiler/js_names.dart:411`).
 /// The last two are mandatory, not cosmetic: `get constructor()` inside a
@@ -3286,8 +3293,30 @@ pub fn js_member_name_ext(name: &str, external: bool) -> String {
         "==" => "_equals".into(),
         "unary-" => "_negate".into(),
         "constructor" | "prototype" if !external => format!("_{name}"),
+        _ if !external && is_reserved_property(name) => format!("{name}$"),
         _ => name.to_string(),
     }
+}
+
+/// Whether the public name `name` would be a property that the compiler or the
+/// runtime has on the objects of the program: `$ti`, the type arguments of a
+/// generic instance (`_instanceType` in `rti.dart`), or the storage of a field
+/// (`$C$x$1c`, [`crate::production_private_name`]). With any number of `$` at the
+/// end, so that the escaped name is not the name of another member.
+fn is_reserved_property(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix('$') else {
+        return false;
+    };
+    let rest = rest.trim_end_matches('$');
+    if rest == "ti" {
+        return true;
+    }
+    rest.rsplit_once('$').is_some_and(|(storage, tag)| {
+        !storage.is_empty()
+            && tag
+                .bytes()
+                .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
+    })
 }
 
 /// Property name of a top-level element (the same as in Dart).

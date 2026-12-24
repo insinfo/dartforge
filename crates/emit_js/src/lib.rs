@@ -37,17 +37,97 @@ pub mod type_check;
 mod typed_loops;
 mod typed_read_guards;
 
+/// What a private name given to [`module::ModState::private_sym`] is.
+enum PrivateName<'a> {
+    /// `C.x`: the storage of a field behind accessors.
+    Storage(&'a str, &'a str),
+    /// `_#C#x` and, with `true`, `_#C#x#isSet`: the storage of a `late` field.
+    Late(&'a str, &'a str, bool),
+    /// A name of the program, or one derived from it (`_x=`).
+    Declared(&'a str),
+}
+
+impl<'a> PrivateName<'a> {
+    fn of(name: &'a str) -> Self {
+        // `#` and `.` are in no name of the program.
+        if let Some((class, field)) = name.strip_prefix("_#").and_then(|r| r.split_once('#')) {
+            return match field.strip_suffix("#isSet") {
+                Some(field) => Self::Late(class, field, true),
+                None => Self::Late(class, field, false),
+            };
+        }
+        match name.split_once('.') {
+            Some((class, field)) => Self::Storage(class, field),
+            None => Self::Declared(name),
+        }
+    }
+}
+
 /// The property of a private name (or of a field storage, `C.x`/`_#C#x`) of a
 /// program library in the production profile ([`module::ModState::private_sym`]):
-/// the name with `.`/`#` replaced by `$` and the library tag at the end. Storage
-/// starts with `$`.
+/// the name with `.`/`#` replaced by `$` and the library tag at the end. The
+/// storage of a class without a leading `_` starts with `$`.
+///
+/// Two names never give the same property, whatever `$` the program writes:
+/// * a declared name with a `$` has a `0` before the tag, which no tag starts
+///   with (the one of library 0 is `0` itself), so it is no storage and
+///   [`dart_name_of_private`] still reads it;
+/// * a storage whose class or field has a `$` starts with `_$$`, its kind and
+///   the length of the class name;
+/// * the public names with the shape of a storage are escaped by
+///   [`body::js_member_name`].
 pub fn production_private_name(name: &str, lib: dartforge_elements::model::LibraryId) -> String {
-    let safe: String = name
-        .chars()
-        .map(|c| if c == '.' || c == '#' { '$' } else { c })
-        .collect();
-    let prefix = if safe.starts_with('_') { "" } else { "$" };
-    format!("{prefix}{safe}{}", recipe_tag(lib))
+    let tag = recipe_tag(lib);
+    let (kind, class, field) = match PrivateName::of(name) {
+        PrivateName::Declared(n) => {
+            let prefix = if n.starts_with('_') { "" } else { "$" };
+            return if n.contains('$') {
+                format!("{prefix}{n}$0{}", &tag[1..])
+            } else {
+                format!("{prefix}{n}{tag}")
+            };
+        }
+        PrivateName::Storage(class, field) => ("s", class, field),
+        PrivateName::Late(class, field, false) => ("l", class, field),
+        PrivateName::Late(class, field, true) => ("i", class, field),
+    };
+    if class.contains('$') || field.contains('$') {
+        return format!("_$${kind}{}{class}${field}{tag}", class.len());
+    }
+    match kind {
+        "s" if class.starts_with('_') => format!("{class}${field}{tag}"),
+        "s" => format!("${class}${field}{tag}"),
+        "l" => format!("_${class}${field}{tag}"),
+        _ => format!("_${class}${field}$isSet{tag}"),
+    }
+}
+
+/// The variable of a module that holds the `Symbol` of the private `name` of
+/// the library whose identifier is `ident` (development, and the SDK's own
+/// libraries in production). The short form is only for the names that it
+/// separates from the identifier and from each other; the long one has the kind
+/// and the lengths. The names of the SDK (`sdk`) are a fixed set.
+pub(crate) fn private_variable(ident: &str, name: &str, sdk: bool) -> String {
+    let plain = |s: &str| !s.contains('$');
+    let word = |s: &str| {
+        let s = s.strip_prefix('_').unwrap_or(s);
+        !s.is_empty() && s.bytes().all(|c| c.is_ascii_alphanumeric())
+    };
+    let (separated, kind, class) = match PrivateName::of(name) {
+        PrivateName::Storage(c, f) => (word(c) && plain(f), 's', c.len()),
+        PrivateName::Late(c, f, set) => {
+            (plain(c) && plain(f), if set { 'i' } else { 'l' }, c.len())
+        }
+        PrivateName::Declared(n) => match n.strip_suffix('=') {
+            Some(n) => (word(n), 'w', 0),
+            None => (word(n), 'd', 0),
+        },
+    };
+    let safe = module::js_safe(name);
+    if sdk || separated && plain(ident) && !ident.ends_with('_') {
+        return format!("$P_{ident}_{safe}");
+    }
+    format!("$P{}_{ident}_{kind}{class}_{safe}", ident.len())
 }
 
 /// The Dart name of a [`production_private_name`] property (without the tag),
@@ -1334,4 +1414,104 @@ pub fn default_dart_sdk_js() -> std::path::PathBuf {
         return p;
     }
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/ddc/dart_sdk.js")
+}
+
+#[cfg(test)]
+mod private_name_tests {
+    use super::{body::js_member_name, private_variable, production_private_name};
+    use dartforge_elements::model::LibraryId;
+    use std::collections::HashMap;
+
+    /// Every name of up to four characters over `C`, `_` and `$`.
+    fn identifiers() -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut last = all.clone();
+        for _ in 0..4 {
+            last = last
+                .iter()
+                .flat_map(|s| ["C", "_", "$"].map(|c| format!("{s}{c}")))
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all.remove(0);
+        all
+    }
+
+    /// The names given to `private_sym`: the private ones and the storages.
+    fn names() -> Vec<String> {
+        let ids = identifiers();
+        let mut names: Vec<String> = Vec::new();
+        for n in ids.iter().filter(|n| n.starts_with('_')) {
+            names.push(n.clone());
+            names.push(format!("{n}="));
+        }
+        for class in ids.iter().filter(|n| n.len() <= 3) {
+            for field in ids.iter().filter(|n| n.len() <= 3) {
+                names.push(format!("{class}.{field}"));
+                names.push(format!("_#{class}#{field}"));
+                names.push(format!("_#{class}#{field}#isSet"));
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn production_properties_are_distinct() {
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for name in names() {
+            // Libraries 0 (`$0`), 12 (`$c`) and 36 (`$10`).
+            for lib in [0, 12, 36] {
+                let key = production_private_name(&name, LibraryId(lib));
+                let owner = format!("{name} of {lib}");
+                if let Some(other) = seen.insert(key.clone(), owner.clone()) {
+                    panic!("{key}: {other} and {owner}");
+                }
+            }
+        }
+        // No public member has the property of a private name: neither one of
+        // the short names nor one written like a storage.
+        let mut public: HashMap<String, String> = HashMap::new();
+        let written: Vec<String> = seen.keys().cloned().collect();
+        let ends = ["", "$", "$$"];
+        for name in identifiers().iter().chain(&written) {
+            for end in ends {
+                let name = format!("{name}{end}");
+                if name.starts_with('_') {
+                    continue;
+                }
+                let key = js_member_name(&name);
+                assert!(!seen.contains_key(&key), "{name}: {}", seen[&key]);
+                if let Some(other) = public.insert(key.clone(), name.clone()) {
+                    assert_eq!(other, name, "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn module_variables_are_distinct() {
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for ident in ["a", "a_", "a__C", "a__C_", "a$", "a$C", "a__C__C", "a__$C"] {
+            for name in names() {
+                let owner = format!("{name} of {ident}");
+                let key = private_variable(ident, &name, false);
+                if let Some(other) = seen.insert(key.clone(), owner.clone()) {
+                    panic!("{key}: {other} and {owner}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn common_names_keep_the_short_form() {
+        let lib = LibraryId(48);
+        assert_eq!(production_private_name("_x", lib), "_x$1c");
+        assert_eq!(production_private_name("C.x", lib), "$C$x$1c");
+        assert_eq!(production_private_name("_#C#x", lib), "_$C$x$1c");
+        assert_eq!(private_variable("lib", "_x", false), "$P_lib__x");
+        assert_eq!(private_variable("lib", "C.x", false), "$P_lib_C$x");
+        assert_eq!(js_member_name("$ti"), "$ti$");
+        assert_eq!(js_member_name("$ti$"), "$ti$$");
+        assert_eq!(js_member_name("$item"), "$item");
+    }
 }

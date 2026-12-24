@@ -80,7 +80,7 @@ impl ModState {
         }
         let _ = self.lib_var(ctx, lib);
         let ident = ctx.lib_ident(lib).to_string();
-        let var = format!("$P_{ident}_{}", js_safe(name));
+        let var = crate::private_variable(&ident, name, ctx.libs[lib.0 as usize].is_sdk);
         self.private_syms
             .borrow_mut()
             .insert(var.clone(), (lib.0, name.to_string()));
@@ -276,7 +276,7 @@ impl FragmentCache {
     }
 }
 
-fn js_safe(name: &str) -> String {
+pub(crate) fn js_safe(name: &str) -> String {
     name.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '_' {
@@ -3251,7 +3251,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 let acc = if n.starts_with('_') {
                     format!("[{}]", m.private_sym(ctx, class.library, n))
                 } else {
-                    js::prop_access(n)
+                    js::prop_access(&crate::body::js_member_name(n))
                 };
                 extra.push(format!("set {key}(value) {{ super{acc} = value; }}"));
             }
@@ -3276,7 +3276,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 let acc = if n.starts_with('_') {
                     format!("[{}]", m.private_sym(ctx, class.library, n))
                 } else {
-                    js::prop_access(n)
+                    js::prop_access(&crate::body::js_member_name(n))
                 };
                 extra.push(format!("get {key}() {{ return super{acc}; }}"));
             }
