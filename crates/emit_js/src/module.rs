@@ -904,7 +904,7 @@ fn emit_group(ctx: &Ctx, group: &[LibraryId], cache: Option<&RefCell<FragmentCac
 /// emitted constants that call them. In particular, an unused cache must not
 /// allocate a Map in every imported library. The canonicalization of constant
 /// records ([`RECORD_CONSTANT_HELPER`]) is declared, in both profiles, only
-/// when a constant record of `libraries` calls it. Uses accumulated by cached
+/// when a constant record of the module calls it. Uses accumulated by cached
 /// fragments are included. The production constant slots
 /// ([`crate::const_slots`]) are declared here too.
 pub(crate) fn emit_const_caches(
@@ -921,8 +921,10 @@ pub(crate) fn emit_const_caches(
         let names: Vec<&str> = slots.keys().map(String::as_str).collect();
         out.push_str(&format!("var {};\n", names.join(", ")));
     }
-    let records = m.record_constant_libraries.borrow();
-    if libraries.iter().any(|l| records.contains(&l.0)) {
+    // Of any library: a default value that a constructor inherits is written in
+    // the module of the subclass with the names of the library that declares it
+    // (`super_parameters.rs`).
+    if !m.record_constant_libraries.borrow().is_empty() {
         out.push_str(&format!(
             "var {RECORD_CONSTANT_NAME} = {RECORD_CONSTANT_HELPER};\n"
         ));
