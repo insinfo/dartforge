@@ -270,9 +270,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(setter) = setter else {
             return self.unsupported(&format!("assignment to `{name}` without a setter"), span);
         };
-        let cur = match (composite, getter) {
-            (true, Some(g)) => Some(self.call_direct(g.0 as usize, None, Vec::new())),
-            (true, None) => {
+        // A `final` field may have a declared setter of its name.
+        let fields = &ctx.program.extensions[ext.0 as usize].fields;
+        let field = fields.iter().copied().find(|v| {
+            let v = &ctx.program.variables[v.0 as usize];
+            v.static_ && v.name == sym
+        });
+        let cur = match (composite, field, getter) {
+            (true, Some(v), _) => Some(self.read_global(v, span)),
+            (true, None, Some(g)) => Some(self.call_direct(g.0 as usize, None, Vec::new())),
+            (true, None, None) => {
                 return self.unsupported(&format!("read of `{name}` without a getter"), span);
             }
             _ => None,
