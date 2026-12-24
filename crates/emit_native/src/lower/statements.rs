@@ -1204,6 +1204,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => false,
         };
         let sub = |x: ExprId| self.expression_without_calls(ast, x, list, declared_set);
+        // The operator, the index or the `length` of an extension is a call.
+        if self.accesses_extension(ast, e) {
+            return false;
+        }
         match &ast.expr(e).kind {
             ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) => true,
             ExprKind::Identifier(n) => local(n) && (self.scalar(ty(e)) || n.sym == list),
@@ -1240,7 +1244,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         target: t,
                         index,
                         null_aware: false,
-                    } => list_ok(*t) && self.scalar(ty(*index)) && sub(*index),
+                    } => {
+                        list_ok(*t)
+                            && !self.accesses_extension(ast, *target)
+                            && self.scalar(ty(*index))
+                            && sub(*index)
+                    }
                     _ => false,
                 };
                 target_ok && self.scalar(ty(*value)) && sub(*value)
@@ -1372,6 +1381,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => return None,
         };
         let [u] = updates else { return None };
+        // The comparison or the step of an extension is a call.
+        if self.accesses_extension(ast, cond) || self.accesses_extension(ast, *u) {
+            return None;
+        }
         let source = self.source();
         let literal = |e: ExprId| match &ast.expr(e).kind {
             ExprKind::Int(span) => source.get(span.start..span.end).and_then(|t| {
@@ -1465,7 +1478,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 target,
                 name,
                 null_aware: false,
-            } if self.ctx.symbol_name(name.sym) == "length" => {
+            } if self.ctx.symbol_name(name.sym) == "length"
+                && !self.accesses_extension(ast, limit) =>
+            {
                 let indexable = self.indexable(self.ctx.get_type(self.unit_id, *target));
                 // N13: `List<E>` only ends by itself if the length does not change
                 // during the iterations — no callee in the body — and the list belongs to the

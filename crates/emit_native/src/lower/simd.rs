@@ -119,6 +119,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(r) = self.recipe_api_314(ast, e) {
             return Some(r);
         }
+        // Another extension: the lanes of the vector type do not answer for it.
+        if self.accesses_extension(ast, e) {
+            return None;
+        }
         let expr = ast.expr(e);
         match &expr.kind {
             ExprKind::Binary { op, left, right } => {

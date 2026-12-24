@@ -1793,6 +1793,23 @@ mod native_pump_contract_tests {
         }).unwrap().join().unwrap();
     }
 
+    /// The marked extension of the Dart 3.14 API stays a vector operation; a
+    /// program's own extension with the same shape is called.
+    #[test]
+    fn the_marked_simd_extension_is_a_vector_operation() {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let entry = dir.path().join("main.dart");
+            let options = CompileOptions { contracts: crate::contracts::ContractMode::Verify, sdk: Some(sdk_tests()), packages: None, timings: false,
+                optimize: false, defines: Vec::new(), language_version: None, experiments: Vec::new(), debug: false, generator: None, cpu: None };
+            for (pragma, vector) in [("@pragma('dartforge:simd-api', '3.14')", true), ("", false)] {
+                std::fs::write(&entry, format!("import 'dart:typed_data';\n{pragma}\nextension Api on Int32x4 {{ Int32x4 operator *(Int32x4 o) => Int32x4(x * o.x, y * o.y, z * o.z, w * o.w); }}\nvoid main() {{ final a = Int32x4(1, 2, 3, 4); print(a * a); }}\n")).unwrap();
+                let ir = emit_ir(&entry, &options).unwrap().text;
+                assert_eq!(ir.contains("mul <4 x i32>"), vector, "{pragma}");
+            }
+        }).unwrap().join().unwrap();
+    }
+
     #[test]
     fn versioned_package_body_is_native_but_arbitrary_pragmas_are_not() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {

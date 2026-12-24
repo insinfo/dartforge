@@ -96,13 +96,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(id) = self.runtime_class_id(ast, e) {
             return Some(self.emit(Instruction::Const(Constant::Int(id)), Type::I64));
         }
-        // A member of an extension type: the receiver has the erased type of a
-        // primitive or of a list, but the member is that of the extension type.
-        let member = match &ast.expr(e).kind {
-            ExprKind::Call { target, .. } => *target,
-            _ => e,
-        };
-        if self.member_te(member).is_some() {
+        if self.accesses_extension(ast, e) {
             return None;
         }
         if let Some(r) = self.list_add_scalar(ast, e) {

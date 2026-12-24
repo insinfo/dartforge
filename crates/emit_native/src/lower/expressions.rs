@@ -1503,6 +1503,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
                 // `length` of a numeric typed list or `List<E>` (`typed_items.rs`).
                 if prop_name == "length"
+                    && !self.accesses_extension(ast, expr_id)
                     && let Some(l) = self.indexable(self.ctx.get_type(self.unit_id, *target))
                 {
                     self.access_fixed = self.fixed_list_of(ast, *target);

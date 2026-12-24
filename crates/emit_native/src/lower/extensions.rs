@@ -107,6 +107,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// Whether the access `e` (`r.x`, `r[i]`, `r + o`, `-r`), or the member that
+    /// the call `e` invokes, is that of an extension type or of an extension of
+    /// the program. Its receiver has the erased type of the representation, but
+    /// the shortcuts for the members of a list, a number or an enum do not hold.
+    pub(super) fn accesses_extension(&self, ast: &ast::Ast, e: ast::ExprId) -> bool {
+        let access = match &ast.expr(e).kind {
+            ast::ExprKind::Call { target, .. } => *target,
+            _ => e,
+        };
+        self.member_te(access).is_some()
+            || matches!(
+                self.ctx.get_resolved(self.unit_id, access),
+                Some(dartforge_types::resolved::Resolved::ExtensionMember { member, .. })
+                    if self.extension_of_program(*member)
+            )
+    }
+
+    /// Whether `member` belongs to an extension that is not the SDK's
+    /// (`EnumName.name` has a form of its own, `enum_access`).
+    pub(super) fn extension_of_program(
+        &self,
+        member: dartforge_elements::model::FunctionElementId,
+    ) -> bool {
+        let library = self.ctx.program.function(member).library;
+        !self.ctx.program.library(library).is_sdk
+    }
+
     /// `r.x` resolved to an extension getter (or method tear-off).
     pub fn read_extension(
         &mut self,

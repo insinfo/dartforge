@@ -385,19 +385,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         resolved: Option<&Resolved>,
         value: Operand,
     ) -> Option<Operand> {
-        if name == "name" && is_enum(self.ctx, cid) {
-            if let Some(Resolved::ExtensionMember { member, .. }) = resolved
-                && !self
-                    .ctx
-                    .program
-                    .library(self.ctx.program.function(*member).library)
-                    .is_sdk
-            {
-                return None;
-            }
-            if declares_name(self.ctx, cid) {
-                return None;
-            }
+        if let Some(Resolved::ExtensionMember { member, .. }) = resolved
+            && self.extension_of_program(*member)
+        {
+            return None;
+        }
+        if name == "name" && is_enum(self.ctx, cid) && declares_name(self.ctx, cid) {
+            return None;
         }
         self.enum_member(cid, name, value)
     }
