@@ -68,7 +68,9 @@ Object _dartforgeCallError(String name) =>
 
 /// The selector the receiver's class does not have (`type`: 0 method, 1
 /// getter, 2 setter): as on the VM, the receiver's `noSuchMethod` gets the
-/// `Invocation`; its result is the call's. With 4 added to `type`, the member is
+/// `Invocation`; its result is the call's. 3 is a setter the class does not have
+/// at all: the VM names a private one without the `=`, unlike the forwarder of a
+/// member of its interface (2). With 4 added to `type`, the member is
 /// a private one that the receiver's class cannot implement: that throws without
 /// calling `noSuchMethod`.
 @pragma("vm:entry-point")
@@ -88,9 +90,9 @@ Object? _dartforgeNoSuchMethod(
   if (kind == 1) {
     invocation = new _InvocationMirror._withType(
         new Symbol(name), _InvocationMirror._GETTER, null, null, null);
-  } else if (kind == 2) {
+  } else if (kind >= 2) {
     invocation = new _InvocationMirror._withType(
-        new Symbol("$name="),
+        new Symbol(kind == 3 && name.startsWith("_") ? name : "$name="),
         _InvocationMirror._SETTER,
         null,
         new List<Object?>.unmodifiable(

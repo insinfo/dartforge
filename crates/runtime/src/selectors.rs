@@ -468,7 +468,7 @@ fn nsm_selector_borrowed(recv: i64, args: *const i64, desc: *const i64) -> i64 {
     let name = name.split_once('@').map_or(name, |(n, _)| n);
     let code = match ty {
         "g" => 1,
-        "s" => 2,
+        "s" => 3,
         _ => 0,
     };
     // SAFETY: the descriptor and the argument vector are the call's; a call by
@@ -563,8 +563,8 @@ fn tuple_arguments(tuple: i64) -> Vec<i64> {
 }
 
 /// `receiver_obj.noSuchMethod(Invocation)` through `_dartforgeNoSuchMethod`
-/// (`code`: 0 method, 1 getter, 2 setter): `value_list` are the positionals and
-/// then the named ones, in the order of `names`. `None` without the SDK from source.
+/// (`code`: 0 method, 1 getter, 2 setter, 3 setter that the class does not have):
+/// `value_list` are the positionals and then the named ones, in the order of `names`. `None` without the SDK from source.
 fn invoke_no_such_method(recv: i64, code: i64, name: i64, value_list: &[i64], npos: usize, names: &[&str], tuple: i64) -> Option<i64> {
     let f = helper("_dartforgeNoSuchMethod")?;
     let types = tuple_arguments(tuple);

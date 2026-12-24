@@ -2105,9 +2105,11 @@ fn members_to_forward(
             let name_str = key.strip_suffix("_=").unwrap_or(key);
             let uses: &[AccessKind] = match f.kind {
                 FunctionKind::Setter => &[AccessKind::Write],
-                FunctionKind::Getter => &[AccessKind::Read],
                 FunctionKind::ImplicitAccessor if key.ends_with("_=") => &[AccessKind::Write],
-                FunctionKind::ImplicitAccessor => &[AccessKind::Read],
+                // `(o as dynamic).x(1)` reads `x` and calls the value.
+                FunctionKind::Getter | FunctionKind::ImplicitAccessor => {
+                    &[AccessKind::Read, AccessKind::Call]
+                }
                 // A method: its call and its tear-off (`(o as dynamic).m`).
                 _ => &[AccessKind::Call, AccessKind::Read],
             };
@@ -2204,11 +2206,23 @@ fn generate_nsm_forwarder(
         b.finish(module);
         return;
     }
+    // The call of a getter or field reads it and calls the value.
+    let calls_value = ty == AccessKind::Call
+        && matches!(
+            f.kind,
+            FunctionKind::Getter | FunctionKind::ImplicitAccessor
+        );
+    let ty = if calls_value { AccessKind::Read } else { ty };
     let generic = b.generic_function(fid);
     let (code, values, names, tuple) = match ty {
         AccessKind::Call => {
             let infos = b.function_params(fid);
-            let Some(vals) = b.unpack(&infos, args.clone(), desc.clone()) else {
+            // Arguments that do not match (a dynamic call) go to
+            // `noSuchMethod` as they are, also for the inaccessible member.
+            b.nsm_on_mismatch = Some((this.clone(), name_str.clone(), 0));
+            let unpacked = b.unpack(&infos, args.clone(), desc.clone());
+            b.nsm_on_mismatch = None;
+            let Some(vals) = unpacked else {
                 b.finish(module);
                 return;
             };
@@ -2344,6 +2358,19 @@ fn generate_nsm_forwarder(
             b.cast_rti(r.clone(), rti);
         });
     }
+    let r = if calls_value && !b.is_terminated() {
+        b.emit_call_with_check(
+            Instruction::CallClosureForward {
+                arc_owned: false,
+                closure: r,
+                args,
+                desc,
+            },
+            Type::Ref,
+        )
+    } else {
+        r
+    };
     if !b.is_terminated() {
         b.terminate(Terminator::Return(Some(r)));
     }
