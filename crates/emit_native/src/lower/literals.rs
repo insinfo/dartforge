@@ -1186,7 +1186,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let fn_body: &CollectionElement = body;
                 self.iterate_source(source, &mut |s: &mut Self, x: Operand| {
                     s.open_scope();
-                    s.bind_for_in_target(ast, for_target, x, *iterable, span);
+                    s.bind_for_in_target(ast, for_target, x, *iterable, false, span);
                     s.collection_element(ast, target.clone(), typ, fn_body, span, expected);
                     s.close_scope();
                 });

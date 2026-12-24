@@ -978,7 +978,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.continue_targets.push(head);
             b.open_scope();
             let x = b.call_by_selector(it_c.clone(), "g:current".to_string(), &[]);
-            b.bind_for_in_target(ast, target, x, iterable, span);
+            b.bind_for_in_target(ast, target, x, iterable, true, span);
             body(b);
             b.close_scope();
             b.terminate(Terminator::Branch(head));

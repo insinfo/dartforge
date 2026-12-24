@@ -849,7 +849,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// static type of `e`) meets a context of type `target`: an assignment to a
     /// variable, a `return`, an initializer.
     pub(super) fn implicit_downcast(&mut self, e: ast::ExprId, value: &Operand, target: TypeId) {
-        if self.is_terminated() || top(self.ctx, target) || !self.dynamic_expression(e) {
+        if self.dynamic_expression(e) {
+            self.downcast_dynamic(value, target);
+        }
+    }
+
+    /// The implicit downcast of `value`, whose static type is `dynamic`.
+    pub(super) fn downcast_dynamic(&mut self, value: &Operand, target: TypeId) {
+        if self.is_terminated() || top(self.ctx, target) {
             return;
         }
         let rti = self.type_rti(target);

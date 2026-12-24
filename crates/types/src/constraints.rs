@@ -855,7 +855,14 @@ impl GenericInferrer {
                 let u = schema_greatest(r.upper, env);
                 is_subtype(t, u, env)
             };
-            ok_l && ok_u
+            // The CFE has no such report: a context that the choice does not
+            // satisfy leaves only the check of the value against it.
+            let context_only = env.table.for_compile
+                && matches!(
+                    r.origin.and_then(|o| self.origins.get(o)),
+                    Some(Origin::Return { .. })
+                );
+            ok_l && (ok_u || context_only)
         };
         let mut success = own.iter().all(|r| satisfies(r, env));
         let mut extends: Option<(String, String, bool)> = None;

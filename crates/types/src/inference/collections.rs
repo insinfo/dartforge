@@ -257,8 +257,9 @@ pub(crate) fn literal(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx:
         let mut env = inf.env();
         let finals = gi.choose_final(&mut env);
         // `chooseFinalTypes` with the reporter and the literal as entity (an
-        // ambiguous literal leaves inference without it).
-        let failures = if ambiguous.is_none() {
+        // ambiguous literal leaves inference without it). The CFE does not
+        // report it: `[d]` in the context `List<(int, _)>` is a `List<dynamic>`.
+        let failures = if ambiguous.is_none() && !env.table.for_compile {
             gi.failures(&finals, &mut env, interner, program)
         } else {
             Vec::new()

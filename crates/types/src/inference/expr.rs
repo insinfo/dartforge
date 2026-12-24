@@ -5889,7 +5889,12 @@ pub(crate) fn ambiguous_import(
 }
 
 /// Write type (setter) of a non-local name.
-fn name_write_type(inf: &mut BodyInferrer<'_>, cx: &mut Body, tgt: ExprId, n: ast::Name) -> TypeId {
+pub(crate) fn name_write_type(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    tgt: ExprId,
+    n: ast::Name,
+) -> TypeId {
     match resolve_name(inf, cx, n.sym, true) {
         NameRef::Local(id) => cx.local(id).ty,
         NameRef::Element(_) if ambiguous_import(inf, cx, None, n) => {

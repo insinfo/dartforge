@@ -3601,17 +3601,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         target: &dartforge_frontend::ast::ForInTarget,
         x: Operand,
         iterable: dartforge_frontend::ast::ExprId,
+        stream: bool,
         span: Span,
     ) {
         use dartforge_frontend::ast::{ExprKind, ForInTarget};
         // A `dynamic` element in a typed target: the implicit cast of each
         // element (the CFE puts it in the assignment to the loop variable), with the
         // message of the cast, before converting to the representation.
-        let dynamic_element = match self.ctx.get_type(self.unit_id, iterable) {
-            Some(t) if t == self.ctx.core.dynamic_ => true,
-            Some(t) => self.element_type(t) == Some(self.ctx.core.dynamic_),
-            None => false,
-        };
+        let dynamic_element = (self.ctx.get_type(self.unit_id, iterable))
+            .is_some_and(|t| self.iterates_dynamic(t, stream));
         match target {
             ForInTarget::Declared {
                 name,
@@ -3633,13 +3631,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.declare_variable(name.sym, name.span.start, ty, x);
             }
             ForInTarget::Expression(e) => {
+                // The declared type of the variable, which inference recorded.
                 if dynamic_element
-                    && let Some(t) = self.ctx.get_type(self.unit_id, *e)
-                    && t != self.ctx.core.dynamic_
-                    && t != self.ctx.core.object_nullable
+                    && let Some(&t) = self.ctx.bodies.units[self.unit_id.0 as usize]
+                        .write_types
+                        .get(e)
                 {
-                    let rti = self.type_rti(t);
-                    self.cast_rti_in(x.clone(), rti, super::rti::CastContext::Implicit);
+                    self.downcast_dynamic(&x, t);
                     if self.is_terminated() {
                         return;
                     }
@@ -3738,7 +3736,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.continue_targets.push(head);
         self.open_scope();
         let x = self.call_by_selector(it, "g:current".to_string(), &[]);
-        self.bind_for_in_target(ast, target, x, iterable, span);
+        self.bind_for_in_target(ast, target, x, iterable, false, span);
         self.lower_body(ast, body);
         self.close_scope();
         self.terminate(Terminator::Branch(head));
@@ -3886,7 +3884,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.break_targets.push(after);
         self.continue_targets.push(head);
         self.open_scope();
-        self.bind_for_in_target(ast, target, x, iterable, span);
+        self.bind_for_in_target(ast, target, x, iterable, false, span);
         self.lower_body(ast, body);
         self.close_scope();
         if !self.is_terminated() {

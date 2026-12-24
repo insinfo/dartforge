@@ -1498,15 +1498,26 @@ pub(crate) fn for_in_header(
     } else {
         inf.core.iterable_class
     };
-    // Context of the iterable: `Iterable<T>` with the variable's written type.
     let written = match target {
         ast::ForInTarget::Declared { ty: Some(t), .. } => Some(inf.type_from_annotation(cx, *t)),
         _ => None,
     };
     let u = inf.core.unknown;
+    // Context of the iterable: `Iterable<T>` with the variable's written type,
+    // the write type of an existing variable or setter
+    // (`ForResolver._forEachParts`) or the schema of the pattern
+    // (`analyzePatternForIn`).
+    let existing = match target {
+        ast::ForInTarget::Expression(e) => existing_loop_variable(inf, cx, *e),
+        _ => None,
+    };
+    let element = match target {
+        ast::ForInTarget::Pattern { pattern, .. } => Some(patterns::schema(inf, cx, *pattern)),
+        _ => written.or(existing),
+    };
     let ctx = match cls {
         Some(c) => {
-            let el = written.unwrap_or(u);
+            let el = element.unwrap_or(u);
             inf.iface(Some(c), vec![el])
         }
         None => u,
@@ -1544,6 +1555,23 @@ pub(crate) fn for_in_header(
             None => inf.table.invalid(inf.core.dynamic_),
         }
     };
+    // A `dynamic` element written to an existing variable: the backends convert
+    // it to the declared type, by the target's expression.
+    if let ast::ForInTarget::Expression(e) = target
+        && inf.is_dynamic(el)
+        && let Some(t) = existing
+    {
+        let declared = match &inf.program.unit(cx.unit).ast.expr(*e).kind {
+            ExprKind::Identifier(n) => match cx.lookup(n.sym) {
+                Some(MemberName::Local(id)) => cx.local(id).ty,
+                _ => t,
+            },
+            _ => t,
+        };
+        inf.body_types.units[cx.unit.0 as usize]
+            .write_types
+            .insert(*e, declared);
+    }
     match target {
         ast::ForInTarget::Declared { final_, name, .. } => {
             let typ = written.unwrap_or(el);
@@ -1614,10 +1642,34 @@ pub(crate) fn for_in_header(
                     reason,
                 });
             }
-            infer_free(inf, cx, *e);
+            if existing.is_none() {
+                infer_free(inf, cx, *e);
+            }
         }
     }
     None
+}
+
+/// The type that the variable of `for (x in e)` receives: that of the local
+/// (for the CFE the promoted one, as in any other write), or the write type of
+/// the name, which is not read (a setter may have no getter, or one of another
+/// type). `None` for what is not a name.
+fn existing_loop_variable(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId) -> Option<TypeId> {
+    let ExprKind::Identifier(n) = &inf.program.unit(cx.unit).ast.expr(e).kind else {
+        return None;
+    };
+    let n = *n;
+    if let Some(MemberName::Local(id)) = cx.lookup(n.sym) {
+        let declared = cx.local(id).ty;
+        return Some(if inf.table.for_compile {
+            cx.flow.current_type(id, declared)
+        } else {
+            declared
+        });
+    }
+    let t = expr::name_write_type(inf, cx, e, n);
+    expr::record_type(inf, cx, e, t);
+    Some(t)
 }
 
 /// The annotations of a local declaration (`Ast::local_metadata`), through

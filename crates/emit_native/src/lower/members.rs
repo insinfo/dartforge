@@ -934,26 +934,54 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         None
     }
 
-    /// `E` of a `List<E>`/`Iterable<E>` (the first type argument).
-    pub fn element_type(&self, ty: TypeId) -> Option<TypeId> {
-        let dartforge_types::table::Type::Interface { class, args, .. } = self.ctx.table.get(ty)
-        else {
-            return None;
+    /// Whether what a `for-in` reads from a value of type `ty` is `dynamic`:
+    /// the `E` of its `Iterable<E>` (its `Stream<E>`, in an `await for`), also
+    /// through a subtype (`Set<dynamic>`) or the bound of a type parameter.
+    pub(super) fn iterates_dynamic(&self, ty: TypeId, stream: bool) -> bool {
+        use dartforge_types::table::Type as T;
+        let core = &self.ctx.core;
+        let source = if stream {
+            core.stream_class
+        } else {
+            core.iterable_class
         };
-        let iter = self.ctx.core.iterable_class?;
-        if *class == iter || self.ctx.core.list_class == Some(*class) {
-            return args.first().copied();
+        let (Some(source), T::Interface { class, args, .. }) = (source, self.ctx.table.get(ty))
+        else {
+            return match self.ctx.table.get(ty) {
+                T::Dynamic => true,
+                T::Intersection { bound, .. } => self.iterates_dynamic(*bound, stream),
+                T::TypeParameter { param, .. } => {
+                    let bound = self.ctx.table.param(*param).bound;
+                    // An unbounded one is not iterable.
+                    bound != core.dynamic_ && self.iterates_dynamic(bound, stream)
+                }
+                _ => false,
+            };
+        };
+        if *class == source {
+            return args.first() == Some(&core.dynamic_);
         }
-        // A subtype of `Iterable<E>` (e.g. `Runes`): `E` comes from the instantiated
-        // supertype; with no arguments to substitute, it is already the final type.
-        let data = self.ctx.outline.hierarchy.get(*class)?;
-        let sup = *data.supertypes.get(&iter)?;
-        if !data.type_params.is_empty() {
-            return None;
-        }
-        match self.ctx.table.get(sup) {
-            dartforge_types::table::Type::Interface { args, .. } => args.first().copied(),
-            _ => None,
+        let Some(data) = self.ctx.outline.hierarchy.get(*class) else {
+            return false;
+        };
+        let Some(&model) = data.supertypes.get(&source) else {
+            return false;
+        };
+        let T::Interface {
+            args: of_source, ..
+        } = self.ctx.table.get(model)
+        else {
+            return false;
+        };
+        match of_source.first().map(|&e| self.ctx.table.get(e)) {
+            Some(T::Dynamic) => true,
+            Some(T::TypeParameter { param, .. }) => data
+                .type_params
+                .iter()
+                .position(|p| p == param)
+                .and_then(|i| args.get(i))
+                .is_some_and(|&a| a == core.dynamic_),
+            _ => false,
         }
     }
 
