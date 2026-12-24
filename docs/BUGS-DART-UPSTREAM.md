@@ -68,6 +68,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP37 | VM (RegExp) | programa válido recusado | grupo repetido só com *lookbehind* negativo é recusado | corrigido até o 3.14.5 | — |
 | UP38 | VM (RegExp) | programa válido recusado | nome de grupo escrito com código Unicode é recusado sem `unicode` | corrigido até o 3.14.5 | — |
 | UP39 | VM (RegExp) e V8 | resultado errado sem aviso | o `i` de `(?i:…)` vale também para o `\w` depois do grupo | continua no 3.14.5 | — |
+| UP40 | Compilador comum (CFE) | resultado errado sem aviso | argumento nomeado escrito antes de um posicional é avaliado antes da função | continua no 3.14.5 | — |
+| UP41 | Compilador comum (CFE) | resultado errado sem aviso | argumento nomeado antes de um posicional é lido tarde demais em método de `extension` | corrigido até o 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -855,6 +857,39 @@ void main() {
 - **Actual:** `dart run` 3.14.5, dart2js and dartdevc print `true` and `false`. The VM 3.6.2 has no inline modifiers and refuses the expression.
 - **Notes:** The same happens in Node 24 without Dart, so the defect comes from V8, the origin of the VM engine: report it to V8 too.
 - *Origem:* motor de expressões regulares (N51), 24/12/2026.
+
+### UP40
+
+**CFE: a named argument written before a positional one is evaluated before the function expression**
+
+```dart
+int f() { print('f'); return 1; }
+int g() { print('g'); return 2; }
+int Function(int, {int a}) get cbn { print('getter'); return (x, {a = 0}) => x + a; }
+class K { static int Function(int, {int a}) get cs { print('static getter'); return (x, {a = 0}) => x + a; } }
+int Function(int, {int a}) make() { print('make'); return (x, {a = 0}) => x + a; }
+void main() { print(cbn(a: f(), g())); print(K.cs(a: f(), g())); print(make()(a: f(), g())); print(cbn(g(), a: f())); }
+```
+
+- **Expected:** The first three calls print `getter`, `static getter` and `make` before `f`: the function expression is evaluated before the arguments, as in the last call.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `f`, `getter`, `g` in the first call, and the same order in the second and the third.
+- **Notes:** Only when a named argument comes before a positional one. All the tools agree, so the cause is probably the front end, which moves such arguments to variables before the call. We did not confirm it in the source.
+- *Origem:* ordem de avaliação no JavaScript (JS87), 24/12/2026.
+
+### UP41
+
+**CFE: a named argument written before a positional one is read too late in a call of an extension method**
+
+```dart
+extension X on int { String ex(Object? p, {Object? a}) => '$this $p a=$a'; }
+String f(Object? p, {Object? a}) => '$p a=$a';
+void main() { var x = 1; int ch() { x = 2; return 20; } print(5.ex(a: x, ch())); x = 1; print(f(a: x, ch())); x = 1; print(x.ex(a: x, ch())); }
+```
+
+- **Expected:** Prints `5 20 a=1`, `20 a=1` and `1 20 a=1`: `x` is read before `ch()` changes it.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 print `a=2` in the two calls of the extension method. All are right in 3.14.5.
+- **Notes:** Nothing to open.
+- *Origem:* ordem de avaliação no JavaScript (JS87), 24/12/2026.
 
 ## Como repetir
 
