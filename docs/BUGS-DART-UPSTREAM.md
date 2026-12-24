@@ -63,6 +63,11 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP29 | VM, dart2js e dartdevc | parada de programa válido | chamada dinâmica de método de `extension` usa o limite, não o tipo do objeto | continua no 3.14.5 | — |
 | UP30 | Compilador comum (CFE) | resultado errado sem aviso | fábrica que redireciona para um alias perde os argumentos de tipo do alias | continua no 3.14.5 | — |
 | UP31 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias genérico exige os argumentos da classe | continua no 3.14.5 | — |
+| UP35 | VM, dart2js e dartdevc | resultado errado sem aviso | `return futuro;` dentro de `try` em função `async` não espera o futuro | continua no 3.14.5 | já relatado: [#44395](https://github.com/dart-lang/sdk/issues/44395), aberta |
+| UP36 | VM (RegExp) | resultado errado sem aviso | com `multiLine`, `^` no início do texto falha dentro de *lookbehind* | corrigido até o 3.14.5 | — |
+| UP37 | VM (RegExp) | programa válido recusado | grupo repetido só com *lookbehind* negativo é recusado | corrigido até o 3.14.5 | — |
+| UP38 | VM (RegExp) | programa válido recusado | nome de grupo escrito com código Unicode é recusado sem `unicode` | corrigido até o 3.14.5 | — |
+| UP39 | VM (RegExp) e V8 | resultado errado sem aviso | o `i` de `(?i:…)` vale também para o `\w` depois do grupo | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -704,6 +709,8 @@ void main() {
 
 **CFE: a factory that redirects to a type alias loses the type arguments of the alias**
 
+`cfe4.dart`:
+
 ```dart
 class N<T extends num> implements Base { N(); }
 typedef Alias = N<double>;
@@ -714,9 +721,21 @@ void main() {
 }
 ```
 
+`cfe6.dart`:
+
+```dart
+class W<A, B> implements Base { W(); }
+typedef Swap<X, Y> = W<Y, X>;
+abstract class Base { factory Base() = Swap<int, String>; }
+void main() {
+  print(Base().runtimeType);
+  print(Swap<int, String>().runtimeType);
+}
+```
+
 - **Expected:** Prints `N<double>` twice: `Alias` is `N<double>`.
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `N<num>` and then `N<double>`.
-- **Notes:** The class is instantiated to its bound, as if the alias were the class itself. `dart analyze` finds no error.
+- **Notes:** The class is instantiated to its bound, as if the alias were the class itself. `dart analyze` finds no error. In the second program (`cfe6.dart`), the arguments written on the alias go to the class in the order they were written: it prints `W<int, String>` and then `W<String, int>`, and should print the latter twice.
 - *Origem:* suíte oficial de linguagem, 24/12/2026.
 
 ### UP31
@@ -734,6 +753,108 @@ void main() { print(S<int>.a().runtimeType); }
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `Expected 2 type arguments.`
 - **Notes:** Probably the same cause as UP30: the redirection looks at the class behind the alias. We did not confirm it in the source.
 - *Origem:* suíte oficial de linguagem, 24/12/2026.
+
+### UP35
+
+**`return future;` in the `try` of an `async` function does not wait for the future**
+
+```dart
+Future<String> f() async => throw 'f';
+Future<String> g() async {
+  try { return f(); } catch (e) { return 'caught'; } finally { print('finally'); }
+}
+Future<void> main() async {
+  try { print(await g()); } catch (e) { print('escaped $e'); }
+}
+```
+
+- **Expected:** Prints `finally` and `caught`: the specification, in "Return", awaits a value that is a future of the returned type before the function returns.
+- **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `finally` and `escaped f`.
+- **Notes:** Already reported: #44395 (open). `dart analyze` 3.14.5 warns (`unawaited_return_in_try_block`). dartforge does the same as the VM on purpose, since packages depend on the order of the events. Nothing to open.
+- *Origem:* suíte oficial de linguagem (`async/return_throw_test`), 24/12/2026.
+
+### UP36
+
+**VM RegExp: with `multiLine`, `^` at the start of the input fails inside a lookbehind**
+
+```dart
+void main() {
+  // `^` with multiLine, at the very start of the input, inside a lookbehind
+  for (final s in ['Bx', 'a\nBx']) {
+    print(RegExp(r'(?<=^B)', multiLine: true).allMatches(s).map((m) => '${m.start}..${m.end}').toList());
+  }
+  print(RegExp(r'(?<=^B)').allMatches('Bx').map((m) => '${m.start}..${m.end}').toList());
+}
+```
+
+- **Expected:** Prints `[1..1]`, `[3..3]` and `[1..1]`: the start of the input is also the start of a line.
+- **Actual:** `dart run` 3.6.2 prints `[]`, `[3..3]` and `[1..1]`. dart2js, dartdevc and the VM 3.14.5 are right.
+- **Notes:** Nothing to open.
+- *Origem:* motor de expressões regulares (N51), 24/12/2026.
+
+### UP37
+
+**VM RegExp: a quantified group with only a negative lookbehind is refused**
+
+```dart
+void main() {
+  // a quantified group whose body is a negative lookbehind
+  try {
+    print(RegExp(r'(?:(?<!x))*').hasMatch('a'));
+  } on FormatException catch (e) {
+    print('refused: ${e.message}');
+  }
+}
+```
+
+- **Expected:** Prints `true`.
+- **Actual:** `dart run` 3.6.2 throws a `FormatException`: `invalid quantifier`. dart2js, dartdevc and the VM 3.14.5 are right.
+- **Notes:** Nothing to open.
+- *Origem:* motor de expressões regulares (N51), 24/12/2026.
+
+### UP38
+
+**VM RegExp: a group name with a code point escape is refused without `unicode`**
+
+```dart
+void main() {
+  // group name written with an escape, without the unicode flag
+  final src = r'(?<' '\\' r'u{62}>x)';
+  print(src);
+  try {
+    print(RegExp(src).firstMatch('x')!.namedGroup('b'));
+  } on FormatException catch (e) {
+    print('refused: ${e.message}');
+  }
+}
+```
+
+- **Expected:** The second line is `x`: the group is named `b`.
+- **Actual:** `dart run` 3.6.2 throws a `FormatException`: `Invalid Unicode escape sequence`. dart2js, dartdevc and the VM 3.14.5 are right.
+- **Notes:** Nothing to open.
+- *Origem:* motor de expressões regulares (N51), 24/12/2026.
+
+### UP39
+
+**RegExp: the `i` of an inline modifier leaks into `\w` after the group, with `unicode`**
+
+```dart
+void main() {
+  // the inline modifier must not reach the part after the group
+  final long = 'x' + String.fromCharCode(0x17f);
+  try {
+    print(RegExp(r'(?i:x)\w', unicode: true).hasMatch(long));
+    print(RegExp(r'(?:x)\w', unicode: true).hasMatch(long));
+  } on FormatException catch (e) {
+    print('refused: ${e.message}');
+  }
+}
+```
+
+- **Expected:** Prints `false` twice: outside `(?i:x)` the case is not ignored, and U+017F is a word character only when it is.
+- **Actual:** `dart run` 3.14.5, dart2js and dartdevc print `true` and `false`. The VM 3.6.2 has no inline modifiers and refuses the expression.
+- **Notes:** The same happens in Node 24 without Dart, so the defect comes from V8, the origin of the VM engine: report it to V8 too.
+- *Origem:* motor de expressões regulares (N51), 24/12/2026.
 
 ## Como repetir
 
