@@ -60,7 +60,7 @@ impl ProgramResult {
             });
         }
         self.program.vm_wrong.as_ref()?;
-        let expected = match &self.program.expected {
+        let expected = match self.expected() {
             Some(e) if !e.stdout.is_empty() => e,
             _ => {
                 return Some(format!(
@@ -69,7 +69,7 @@ impl ProgramResult {
                 ));
             }
         };
-        if crate::report::compare(expected, &self.dart).is_none() {
+        if crate::report::compare(&expected, &self.dart).is_none() {
             return Some(
                 "declares vm-wrong but the VM prints the expected output (obsolete marker)"
                     .to_string(),
@@ -204,7 +204,7 @@ mod tests {
     fn vm_wrong_holds_when_dart2js_prints_the_expected_output_and_the_vm_does_not() {
         let r = vm_wrong("ok\n", Some("TypeError\n"));
         assert_eq!(r.vm_wrong_failure(Some(&out("TypeError\n"))), None);
-        assert_eq!(r.reference(), &out("TypeError\n"));
+        assert_eq!(*r.reference(), out("TypeError\n"));
         assert_eq!(r.production_reference().as_ref(), &out("TypeError\n"));
     }
 
@@ -268,7 +268,7 @@ mod tests {
         // held to the language too, not to the VM.
         let mut r = vm_wrong("ok\n", Some("TypeError\n"));
         r.native = true;
-        assert_eq!(r.reference(), &out("TypeError\n"));
+        assert_eq!(*r.reference(), out("TypeError\n"));
         r.forge = Some(out("TypeError\n"));
         assert!(r.ok());
         r.forge = Some(out("ok\n"));

@@ -9,6 +9,7 @@
 //! `  ratio `, `  timed out in both`) and the IR report footer
 //! (`N programs: …`). Change them together with those consumers.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -203,14 +204,29 @@ impl ProgramResult {
     /// DartForge's reference output (the VM, or DDC if the header declares a
     /// divergence, or, in every mode, the versioned expected output of a
     /// `// vm-wrong:` program: the VM is the one that violates the language).
-    pub fn reference(&self) -> &Output {
-        if let Some(expected) = &self.program.expected {
+    pub fn reference(&self) -> Cow<'_, Output> {
+        if let Some(expected) = self.expected() {
             expected
         } else if !self.native && self.program.reference_is_ddc() {
-            &self.ddc
+            Cow::Borrowed(&self.ddc)
         } else {
-            &self.dart
+            Cow::Borrowed(&self.dart)
         }
+    }
+
+    /// The versioned expected output of a `// vm-wrong:` program, with the line
+    /// ending of the main executor: the native VM on Windows writes `print`
+    /// with `\r\n`, and so does the native back end; the file has `\n`.
+    pub fn expected(&self) -> Option<Cow<'_, Output>> {
+        let expected = self.program.expected.as_ref()?;
+        Some(if self.native && self.dart.stdout.contains("\r\n") {
+            Cow::Owned(Output {
+                stdout: expected.stdout.replace('\n', "\r\n"),
+                ..expected.clone()
+            })
+        } else {
+            Cow::Borrowed(expected)
+        })
     }
 
     /// DDC × VM divergence (only relevant when the header does not declare it).
@@ -221,10 +237,10 @@ impl ProgramResult {
     /// DartForge × reference divergence; also `None` when DartForge was not run.
     pub fn forge_vs_reference(&self) -> Option<Divergence> {
         let forge = self.forge.as_ref()?;
-        let divergence = compare(self.reference(), forge)?;
+        let divergence = compare(&self.reference(), forge)?;
         match &self.alternative {
             Some(other) if compare(other, forge).is_none() => None,
-            Some(other) if fails_like(self.reference(), other, forge) => None,
+            Some(other) if fails_like(&self.reference(), other, forge) => None,
             Some(other) if compare(&dart2wasm_by_policy(other), forge).is_none() => None,
             _ => Some(divergence),
         }
@@ -234,7 +250,7 @@ impl ProgramResult {
     pub fn matches_only_dart2wasm(&self) -> bool {
         match (&self.forge, &self.alternative) {
             (Some(forge), Some(other)) => {
-                compare(self.reference(), forge).is_some()
+                compare(&self.reference(), forge).is_some()
                     && (compare(other, forge).is_none()
                         || compare(&dart2wasm_by_policy(other), forge).is_none())
             }
@@ -248,27 +264,27 @@ impl ProgramResult {
     /// (`omitLateNames`; `docs/JS-PRODUCAO-TAMANHO.md` §13.5). Off when the
     /// compiler keeps them (`DARTFORGE_JSPROD_LATE_NAMES=0`). The report names
     /// every program where it applied.
-    pub fn production_reference(&self) -> std::borrow::Cow<'_, Output> {
+    pub fn production_reference(&self) -> Cow<'_, Output> {
         let r = self
             .program
             .expected
             .as_ref()
             .or(self.production_vm.as_ref())
             .or(self.program.prod_follows_vm.as_ref().map(|_| &self.dart))
-            .unwrap_or_else(|| self.reference());
+            .map_or_else(|| self.reference(), Cow::Borrowed);
         // `-O1` keeps the names, as `dart2js -O1`.
         if std::env::var("DARTFORGE_JSPROD_LATE_NAMES").is_ok_and(|v| v == "0")
             || crate::levels::level() < 2
         {
-            return std::borrow::Cow::Borrowed(r);
+            return r;
         }
         match omit_late_names(&r.stdout) {
-            Some(stdout) => std::borrow::Cow::Owned(Output {
+            Some(stdout) => Cow::Owned(Output {
                 stdout,
                 stderr: r.stderr.clone(),
                 code: r.code,
             }),
-            None => std::borrow::Cow::Borrowed(r),
+            None => r,
         }
     }
 
@@ -1300,6 +1316,33 @@ mod tests {
         result.forge = Some(s("value\r\n", 0));
         result.production = Some(s("value\r\n", 0));
         assert_eq!(result.production_vs_reference(), Some(Divergence::Line(1)));
+    }
+
+    /// On Windows the native VM and the native back end write `\r\n`; the
+    /// expected output is versioned with `\n`, and production prints that.
+    #[test]
+    fn a_native_vm_wrong_program_has_the_line_ending_of_the_vm() {
+        let mut program = Program::test("vmw");
+        program.vm_wrong = Some("reason".into());
+        program.expected = Some(s("TypeError\nok\n", 0));
+        let mut r = ProgramResult {
+            program,
+            dart: s("ok\r\nok\r\n", 0),
+            ddc: s("", 0),
+            forge: Some(s("TypeError\r\nok\r\n", 0)),
+            native: true,
+            production: Some(s("TypeError\nok\n", 0)),
+            production_vm: None,
+            jit: None,
+            alternative: None,
+        };
+        assert!(r.ok());
+        assert_eq!(r.vm_wrong_marker_failure(), None);
+        r.forge = Some(s("TypeError\nok\n", 0));
+        assert_eq!(r.forge_vs_reference(), Some(Divergence::Line(1)));
+        // The marker is obsolete when the VM prints the expected output.
+        r.dart = s("TypeError\r\nok\r\n", 0);
+        assert!(r.vm_wrong_marker_failure().is_some());
     }
 
     fn ir(name: &str, result: Result<&str, &str>) -> ProgramIr {

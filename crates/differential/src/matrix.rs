@@ -115,7 +115,7 @@ pub fn tsv(results: &[ProgramResult], profile: &str) -> String {
     for r in results {
         let reference = r.reference();
         if let Some(f) = &r.forge {
-            let (e, d) = classify(reference, f, r.program.pending);
+            let (e, d) = classify(&reference, f, r.program.pending);
             let _ = writeln!(out, "{}\t{profile}\t{}\t{d}", r.program.name, e.name());
         }
         if let Some(p) = &r.production {
