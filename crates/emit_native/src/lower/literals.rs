@@ -998,7 +998,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         v
                     };
                     let spread_dynamic = |s: &mut Self, f: Operand| {
-                        s.cast_dynamic_spread_source(&f, typ == Collection::Map);
+                        s.cast_dynamic_spread_source(&f, typ == Collection::Map, *null_aware);
                         if s.is_terminated() {
                             return;
                         }

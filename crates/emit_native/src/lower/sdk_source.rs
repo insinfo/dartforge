@@ -3633,8 +3633,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The cast of the source of a `dynamic` spread (`...d`, `...?d`):
-    /// `Iterable<dynamic>`, or `Map<dynamic, dynamic>` in a map literal.
-    pub fn cast_dynamic_spread_source(&mut self, source: &Operand, map: bool) {
+    /// `Iterable<dynamic>`, or `Map<dynamic, dynamic>` in a map literal; nullable
+    /// under `...?`, which only the text of the error shows.
+    pub fn cast_dynamic_spread_source(&mut self, source: &Operand, map: bool, null_aware: bool) {
         let class = if map {
             self.ctx.core.map_class
         } else {
@@ -3645,8 +3646,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return;
         }
         let args = if map { "D,D" } else { "D" };
+        let nullable = if null_aware { "?" } else { "" };
         let rti = self.recipe_rti(&super::rti::Recipe {
-            text: format!("C{}<{args}>", self.ctx.id_rti(class)),
+            text: format!("C{}<{args}>{nullable}", self.ctx.id_rti(class)),
             variables: false,
         });
         self.cast_rti_in(source.clone(), rti, super::rti::CastContext::Implicit);
