@@ -1673,27 +1673,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         // `super.x` without a default inherits that of the corresponding parameter of the
-        // superclass constructor.
-        let (sup_fid, explicit_positionals) = self.super_constructor_of(fid)?;
-        let sup_params = &self.ctx.outline.functions.get(sup_fid)?.parameters;
-        let target = if p.kind == ParameterKind::Named {
-            sup_params
-                .iter()
-                .position(|sp| sp.external_name == p.name.map(|n| n.sym))?
-        } else {
-            let k = params[..i]
-                .iter()
-                .filter(|q| q.super_ && q.kind != ParameterKind::Named)
-                .count();
-            let positionals: Vec<usize> = sup_params
-                .iter()
-                .enumerate()
-                .filter(|(_, sp)| sp.kind != ParameterKind::Named)
-                .map(|(j, _)| j)
-                .collect();
-            *positionals.get(explicit_positionals + k)?
-        };
-        self.default_value(sup_fid, target)
+        // superclass constructor, when it is a value of its type.
+        let (owner, index) = self
+            .ctx
+            .inherited_default(FunctionElementId(fid as u32), i)?;
+        self.default_value(owner.0 as usize, index)
     }
 
     /// The constructor to which the factory `fid` redirects
@@ -1710,46 +1694,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let (target, concrete) = self.redirect_target(unit, c.redirect.as_ref()?)?;
         let target = target.0 as usize;
         (target != fid).then_some((target, concrete))
-    }
-
-    /// Superclass constructor called by a constructor (explicit in the
-    /// initializer list or the implicit unnamed one), and how many
-    /// explicit positional arguments it receives.
-    fn super_constructor_of(&self, fid: usize) -> Option<(usize, usize)> {
-        let f = &self.ctx.program.functions[fid];
-        let cid = f.class?;
-        let sup = self.ctx.program.classes[cid.0 as usize].supertype_class?;
-        let sup_class = &self.ctx.program.classes[sup.0 as usize];
-        let FunctionRef::Constructor { unit, member } = f.node else {
-            return None;
-        };
-        let MemberKind::Constructor(c) = &self.ctx.program.unit(unit).ast.member(member).kind
-        else {
-            return None;
-        };
-        let explicit = c.initializers.iter().find_map(|i| match i {
-            ast::Initializer::Super {
-                constructor,
-                arguments,
-                ..
-            } => Some((*constructor, arguments)),
-            _ => None,
-        });
-        let empty = self.ctx.interner.lookup("")?;
-        match explicit {
-            Some((name_str, args)) => {
-                let s = unnamed_new(self.ctx, name_str.map(|n| n.sym)).unwrap_or(empty);
-                let sf = sup_class.constructors.get(&s)?;
-                Some((
-                    sf.0 as usize,
-                    args.args.iter().filter(|a| a.name.is_none()).count(),
-                ))
-            }
-            None => sup_class
-                .constructors
-                .get(&empty)
-                .map(|sf| (sf.0 as usize, 0)),
-        }
     }
 
     /// Matches evaluated arguments with the parameters of `fid`: positional ones in
