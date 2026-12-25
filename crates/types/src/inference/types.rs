@@ -343,13 +343,15 @@ impl<'a> BodyInferrer<'a> {
         }
         // `getImplicitCallMethod`: only a non-nullable interface type tears off
         // its `call` (`C?` is not assignable to a function type).
-        if matches!(
-            self.table.get(of),
-            Type::Interface {
-                nullable: false,
-                ..
-            }
-        ) && let Some(call) = self.sym.call
+        if (!self.table.for_compile || self.tears_off_call(for_))
+            && matches!(
+                self.table.get(of),
+                Type::Interface {
+                    nullable: false,
+                    ..
+                }
+            )
+            && let Some(call) = self.sym.call
             && let Some(m) = self.interface_member(of, call, false)
             && m.method
         {
@@ -360,6 +362,20 @@ impl<'a> BodyInferrer<'a> {
             return self.sub(t, for_);
         }
         false
+    }
+
+    /// The front end of the compilers tears the `call` of an object off in the
+    /// context `ctx`: a function type, `Function` or the `FutureOr` of one.
+    fn tears_off_call(&self, ctx: TypeId) -> bool {
+        let ctx = match self.table.get(ctx) {
+            Type::FutureOr { arg, .. } => *arg,
+            _ => ctx,
+        };
+        match (self.table.get(ctx), self.table.get(self.core.function)) {
+            (Type::Function { .. }, _) => true,
+            (Type::Interface { class: a, .. }, Type::Interface { class: b, .. }) => a == b,
+            _ => false,
+        }
     }
 
     /// The implicit instantiation of a generic function type `f` by a context
@@ -419,6 +435,9 @@ impl<'a> BodyInferrer<'a> {
             || !matches!(
                 self.table.get(of),
                 Type::Interface {
+                    nullable: false,
+                    ..
+                } | Type::ExtensionType {
                     nullable: false,
                     ..
                 }

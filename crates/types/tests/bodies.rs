@@ -378,6 +378,12 @@ Future<X Function<X>(X)> w8() async => top<int>; // refused
 Future<FutureOr<int Function(int)>> w9() async => top; // refused
 Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
 "#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The lines of `source` that the compilers refuse are those that end with
+/// `// refused`.
+fn assert_refused_lines(source: &str, sdk: &SdkLayout) {
     let expected: Vec<usize> = (1..)
         .zip(source.lines())
         .filter(|(_, l)| l.ends_with("// refused"))
@@ -387,7 +393,7 @@ Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
     let mut interner = Interner::new();
     let main_dart = tmp.path().join("main.dart");
     fs::write(&main_dart, source).unwrap();
-    let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+    let program = load(&main_dart, sdk, None, &mut interner).expect("loads the test program");
     let mut table = TypeTable::new();
     table.for_compile = true;
     let core = CoreTypes::init(&mut table, &program, &interner);
@@ -408,6 +414,156 @@ Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
     lines.sort_unstable();
     lines.dedup();
     assert_eq!(lines, expected, "{found:?}");
+}
+
+/// The `call` of an object is torn off where the front end of the compilers
+/// expects a function type, `Function` or the `FutureOr` of one: a second
+/// `FutureOr` hides it, and that of a function type instantiates no generic
+/// `call` (JS132). The lines are those that the front end of the VM refuses.
+#[test]
+fn implicit_call_in_a_future_or_context() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+import 'dart:async';
+class Callable { int call(int x) => x; }
+class Generic { X call<X>(X x) => x; }
+FutureOr<int Function(int)> r1(Callable c) => c;
+FutureOr<Function> r2(Callable c) => (c);
+Future<int Function(int)> r3(Generic c) async => (c);
+Future<FutureOr<int Function(int)>> r4(Callable c) async => c;
+FutureOr<X Function<X>(X)> r5(Generic c) => c;
+FutureOr<int Function(int)> w1(Generic c) => c; // refused
+FutureOr<FutureOr<int Function(int)>> w2(Callable c) => c; // refused
+FutureOr<int Function(int)> w3(Callable? c) => c; // refused
+FutureOr<String Function(int)> w4(Callable c) => c; // refused
+Future<FutureOr<int Function(int)>> w5(Generic c) async => c; // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The `call` that an extension type declares, or has from a type it
+/// implements, is torn off where a function is expected (FE36); a getter named
+/// `call`, a `call` of another type and the representation are not. The lines
+/// are those that the front end of the VM refuses.
+#[test]
+fn implicit_call_of_an_extension_type() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class Callable { int call(int x) => x; }
+extension type E(int i) { int call(int x) => x; }
+extension type G(int i) { X call<X>(X x) => x; }
+extension type I(int i) implements E {}
+extension type J(Callable c) implements Callable {}
+extension type Getter(int i) { int Function(int) get call => (x) => x; }
+extension type Representation(int Function(int) call) {}
+extension type Bounded(int i) { X call<X extends String>(X x) => x; }
+extension type Plain(Callable c) {}
+int Function(int) r1(E e) => e;
+int Function(int) r2(G e) => (e);
+Function r3(I e) => e;
+int Function(int) r4(J e) => e;
+int Function(int) r5<T extends E>(T e) => e;
+int Function(int) r6(E? e, E f) => e ?? f;
+Future<int Function(int)> r7(G e) async => e;
+int Function(int) w1(Getter e) => e; // refused
+int Function(int) w2(Representation e) => e; // refused
+int Function(int) w3(Bounded e) => e; // refused
+int Function(int) w4(Plain e) => e; // refused
+int Function(int) w5(E? e) => e; // refused
+String Function(int) w6(E e) => e; // refused
+List<int Function(int)> w7(List<E> e) => e; // refused
+int Function(int) w8(Object e) => e; // refused
+int Function(int) w9(bool b, E e, G f) => b ? e : f; // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The `call` of an object, or of an extension type, is not torn off in the
+/// branches of `?:` and in the operands of `??`
+/// (`_shouldSkipImplicitCallTearOffDueToForm` of the analyzer, and the front
+/// end of the compilers): the whole expression is converted, when the type of
+/// both sides still has a `call`.
+#[test]
+fn implicit_calls_skip_conditional_branches() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class C { int call(int x) => x; }
+extension type E(int n) { int call(int x) => x; }
+typedef F = int Function(int);
+int inc(int x) => x;
+F w1(bool b, C c) => b ? c : inc; // refused
+F w2(bool b, C c) => b ? inc : c; // refused
+F w3(F? g, C c) => g ?? c; // refused
+F w4(bool b, E c) => b ? c : inc; // refused
+F w5(F? g, E c) => g ?? c; // refused
+void w6(F? g, C c) { F f = g ?? c; } // refused
+F w7(bool b, C c) => (b ? (c) : inc); // refused
+F w8(C? c) => c ?? inc; // refused
+Future<F> w9(bool b, C c) async => b ? c : inc; // refused
+F r1(bool b, C c) => b ? c : c;
+F r2(C? c, C d) => c ?? d;
+F r3(F? g, C c) { g ??= c; return g; }
+F r4(bool b, E c) => b ? c : c;
+F r5(E? c, E d) => c ?? d;
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The compilers convert to a function a value that no expression has, before
+/// it is written: the element of a `for`-`in` and the result of the operator of
+/// a compound assignment, of `++` and of `--`. The value converted is checked
+/// against the type written also where the analyzer does not look at it: in the
+/// write of a field, of a setter or of a top-level variable, and where the
+/// getter has another type than the setter.
+#[test]
+fn written_values_become_functions() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+typedef F = int Function(int);
+T id<T>(T x) => x;
+T text<T extends String>(T x) => x;
+class C { int call(int x) => x; }
+class G { X call<X>(X x) => x; }
+class S { String call(int x) => ''; }
+class Getter { F get call => (x) => x; }
+class V { C operator +(int i) => C(); T Function<T>(T) operator -(int i) => id; String operator *(int i) => ''; }
+class Table { V operator [](int i) => V(); void operator []=(int i, F f) {} }
+class Numbers { int operator [](int i) => 1; void operator []=(int i, String s) {} }
+late F top;
+late String name;
+set written(F f) {}
+class Holder { String field = ''; void m() { for (field in <String>['']) {} } }
+void r1() { for (F f in <C>[C()]) {} }
+void r2() { for (F f in <T Function<T>(T)>[id]) {} }
+void r3() { for (F f in <G>[G()]) {} }
+void r4() { F f; for (f in <C>[C()]) {} for (f in <T Function<T>(T)>[id]) {} }
+void r5() { for (top in <T Function<T>(T)>[id]) {} for (written in <T Function<T>(T)>[id]) {} }
+void r6() { Table()[0] += 1; Table()[0] -= 1; Table()[0]++; --Table()[0]; }
+void r7<X extends C>(List<X> l) { for (F f in l) {} }
+void r8() { for (F? f in <T Function<T>(T)>[id]) {} }
+void r9(dynamic d) { for (F f in d) {} for (name in d) {} }
+void w1() { for (F f in <S>[S()]) {} } // refused
+void w2() { for (F f in <T Function<T extends String>(T)>[text]) {} } // refused
+void w3() { for (F f in <C?>[C()]) {} } // refused
+void w4() { for (F f in <Getter>[Getter()]) {} } // refused
+void w5() { for (name in <int>[1]) {} } // refused
+void w6() { for (top in <S>[S()]) {} } // refused
+void w7() { for (written in <int>[1]) {} } // refused
+class W8 { String field = ''; void m() { for (field in <int>[1]) {} } } // refused
+void w9() { Table()[0] *= 1; } // refused
+void w10() { Numbers()[0] += 1; } // refused
+void w11() { Numbers()[0]++; } // refused
+void w12() { for (F f in <Object>[C()]) {} } // refused
+"#;
+    assert_refused_lines(source, &sdk);
 }
 
 // ===========================================================================

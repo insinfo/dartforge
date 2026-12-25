@@ -114,7 +114,7 @@ impl Reader<'_> {
     /// The target of type `t` (of tree `ast`, written in unit `u`), following
     /// type aliases up to the class they name.
     fn target(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId, depth: u32) -> ClauseTarget {
-        if depth > 8 {
+        if depth > crate::modifiers::MAX_ALIASES {
             return ClauseTarget::Unknown;
         }
         let node = ast_.ty(t);
@@ -246,7 +246,10 @@ impl Reader<'_> {
                 )
             }
             "dart:async" => self.name(c.name) == "FutureOr",
-            "dart:typed_data" => false,
+            "dart:typed_data" => {
+                let name = self.name(c.name);
+                name != "TypedDataList" && crate::modifiers::RESTRICTED_TYPED_DATA.contains(&name)
+            }
             _ => false,
         }
     }
