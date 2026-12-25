@@ -595,7 +595,8 @@ pub fn check(
     let mut out = Vec::new();
     // `generic-metadata` (2.14): before it, a generic function type as a
     // written type argument is `GENERIC_FUNCTION_TYPE_CANNOT_BE_TYPE_ARGUMENT`
-    // (`type_arguments_verifier.dart:300-310`), on the argument.
+    // (`type_arguments_verifier.dart:300-310`), on the argument, and as a bound
+    // `GENERIC_FUNCTION_TYPE_CANNOT_BE_BOUND` (`_checkForGenericFunctionType`).
     let without_generic_metadata = program.library(lib).features.version()
         < dartforge_frontend::features::LanguageVersion::new(2, 14);
     for &u in &program.library(lib).units {
@@ -633,6 +634,16 @@ pub fn check(
             // `visitTypeParameter`: the bound of each parameter.
             for tp in l.params {
                 if let Some(b) = tp.bound {
+                    if without_generic_metadata && generic_function(program, u, a, b, 0) {
+                        out.push((
+                            u,
+                            Diagnostic::with_code(
+                                c::GENERIC_FUNCTION_TYPE_CANNOT_BE_BOUND,
+                                a.ty(b).span,
+                                [] as [&str; 0],
+                            ),
+                        ));
+                    }
                     uninstantiated(program, u, a, b, &visible, bounds, &mut out);
                 }
             }

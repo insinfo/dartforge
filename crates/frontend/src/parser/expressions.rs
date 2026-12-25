@@ -261,13 +261,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             };
             self.error_at(codes::scanner::UNEXPECTED_SEPARATOR_IN_NUMBER, one, &[]);
         }
-        if self.features.version() < crate::features::LanguageVersion::new(3, 6) {
-            self.error_at(
-                codes::parser::EXPERIMENT_NOT_ENABLED,
-                span,
-                &["digit-separators", "3.6.0", "3.6.0"],
-            );
-        }
+        self.require(Feature::DigitSeparators, span);
     }
 
     /// `(args)` with the parentheses; without type arguments (the caller reads
@@ -298,6 +292,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         // `Vec` would grow by doubling and reallocate when turned into a
         // `Box<[T]>`: in `new_sali` there were 57 thousand calls.
         let base = self.scratch_args.len();
+        let mut named_seen = false;
         let result = (|| {
             while !self.at_op(Op::RParen) {
                 let name = if self.at_identifier() && self.at_op_at(1, Op::Colon) {
@@ -308,6 +303,14 @@ impl<'s, 'i> Parser<'s, 'i> {
                     None
                 };
                 let value = self.parse_expression()?;
+                named_seen |= name.is_some();
+                if named_seen
+                    && name.is_none()
+                    && !self.features.has(Feature::NamedArgumentsAnywhere)
+                {
+                    let span = self.ast.expr(value).span;
+                    self.error_at(codes::parser::POSITIONAL_AFTER_NAMED_ARGUMENT, span, &[]);
+                }
                 self.scratch_args.push(Argument { name, value });
                 if !self.eat_op(Op::Comma) {
                     // `parseArgumentsRest`: what looks like the start of another expression is
@@ -395,7 +398,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         // fasta's `allowPatterns`: before 3.0 (patterns), `(a) = 0` is an
         // assignment to a parenthesized expression.
-        if self.features.version() >= crate::features::LanguageVersion::new(3, 0)
+        if self.features.has(Feature::Patterns)
             && self.pattern_assignment_ahead()
             && self.looks_like_pattern_assignment(self.pos)
         {
@@ -409,9 +412,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             left = self.parse_cascade_rest(start, left)?;
         }
         if let Some((op, len)) = self.assignment_op_here() {
-            for _ in 0..len {
-                self.advance();
-            }
+            self.advance_operator(len);
             let value = self.parse_expression_ex(allow_cascade)?;
             self.check_assignment(left, value);
             left = self.push(
@@ -442,9 +443,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             left = self.parse_cascade_rest(start, left)?;
         }
         if let Some((op, len)) = self.assignment_op_here() {
-            for _ in 0..len {
-                self.advance();
-            }
+            self.advance_operator(len);
             let value = self.parse_expression()?;
             self.check_assignment(left, value);
             left = self.push(
@@ -552,6 +551,21 @@ impl<'s, 'i> Parser<'s, 'i> {
         Some((op, 1))
     }
 
+    /// Consumes a binary or assignment operator of `len` tokens. A composition
+    /// of three or more `>` is `>>>` or `>>>=`, of 2.14 ([`ComposedGt::len`]).
+    fn advance_operator(&mut self, len: usize) {
+        if len >= 3 && self.at_op_at(2, Op::Gt) {
+            let span = Span {
+                start: self.span().start,
+                end: self.peek_at(len - 1).span.end,
+            };
+            self.require(Feature::TripleShift, span);
+        }
+        for _ in 0..len {
+            self.advance();
+        }
+    }
+
     /// A `>` composition valid in the current context: inside type arguments
     /// `>` never becomes a shift (only `>` or `>=`).
     fn gt_here(&self) -> Option<ComposedGt> {
@@ -606,9 +620,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             };
             section = self.parse_selectors_at(section_start, section, false, true)?;
             if let Some((op, len)) = self.assignment_op_here() {
-                for _ in 0..len {
-                    self.advance();
-                }
+                self.advance_operator(len);
                 let value = self.parse_expression_without_cascade()?;
                 self.check_assignment(section, value);
                 section = self.push(
@@ -720,9 +732,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                     } else {
                         last_level = None;
                     }
-                    for _ in 0..len {
-                        self.advance();
-                    }
+                    self.advance_operator(len);
                     let right = self.parse_binary(level + 1)?;
                     left = self.push(start, ExprKind::Binary { op, left, right });
                 }
@@ -1179,6 +1189,24 @@ impl<'s, 'i> Parser<'s, 'i> {
         (self.kind_of(name + 1) == Kind::Op(Op::LParen)).then_some(name + 1)
     }
 
+    /// After the `<types>` of `expr<types>`: `.name(` follows, and `expr` is
+    /// `C` or `p.C`. It is a call of a constructor, valid at any version
+    /// ([`Self::implicit_creation_ahead`]), and not an instantiation.
+    fn names_a_constructor(&self, expr: ExprId) -> bool {
+        self.at_op(Op::Dot)
+            && matches!(self.kind_at(1), Kind::Ident | Kind::Keyword(Keyword::New))
+            && self.at_op_at(2, Op::LParen)
+            && match &self.ast.expr(expr).kind {
+                ExprKind::Identifier(_) => true,
+                ExprKind::Property {
+                    target,
+                    null_aware: false,
+                    ..
+                } => matches!(self.ast.expr(*target).kind, ExprKind::Identifier(_)),
+                _ => false,
+            }
+    }
+
     /// Selector chain over `expr`: `.x`, `?.x`, `[i]`, `?[i]`, `(args)`,
     /// `<T>(args)`, `<T>` and `!`.
     /// With `cascade`, the selectors of a cascade section, whose `.`/`?.` read
@@ -1268,6 +1296,13 @@ impl<'s, 'i> Parser<'s, 'i> {
                             let lt = self.tokens[lt_pos].span;
                             self.error_at(codes::parser::INVALID_CONSTANT_PATTERN_GENERIC, lt, &[]);
                         }
+                        if !self.names_a_constructor(expr) {
+                            let written = Span {
+                                start: self.tokens[lt_pos].span.start,
+                                end: self.last_end(),
+                            };
+                            self.require(Feature::ConstructorTearoffs, written);
+                        }
                         expr = self.push(
                             start,
                             ExprKind::TypeArguments {
@@ -1334,6 +1369,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         if self.at_kw(Keyword::New) {
             let token = self.advance();
+            self.require(Feature::ConstructorTearoffs, token.span);
             return Ok(self.name_from("new", token.span));
         }
         // `x.this`, `x.super`, `x.null`…: fasta reads the primary (`parsePrimary`)
@@ -1860,7 +1896,9 @@ impl<'s, 'i> Parser<'s, 'i> {
             let condition = self.parse_expression()?;
             let mut case_pattern = None;
             let mut guard = None;
-            if self.eat_kw(Keyword::Case) {
+            if self.at_kw(Keyword::Case) {
+                let case_ = self.advance().span;
+                self.require(Feature::Patterns, case_);
                 case_pattern = Some(self.parse_pattern()?);
                 if self.eat_ident("when") {
                     guard = Some(self.parse_expression()?);
@@ -2007,6 +2045,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             );
         }
         if is_record {
+            let span = self.span_from(start);
+            self.require(Feature::Records, span);
             return Ok(self.push(
                 start,
                 ExprKind::Record {
@@ -2195,7 +2235,8 @@ impl<'s, 'i> Parser<'s, 'i> {
 
     /// `switch (e) { p when g => v, ... }`.
     fn parse_switch_expression(&mut self, start: Span) -> PResult<ExprId> {
-        self.expect_kw(Keyword::Switch)?;
+        let word = self.expect_kw(Keyword::Switch)?.span;
+        self.require(Feature::Patterns, word);
         self.expect_op(Op::LParen)?;
         let value = self.parse_expression()?;
         self.expect_op(Op::RParen)?;
@@ -2356,6 +2397,9 @@ impl<'s, 'i> Parser<'s, 'i> {
                 let first = self.span();
                 self.eat_composed_gt(composed);
                 let span = self.span_from(first);
+                if composed == ComposedGt::UShr {
+                    self.require(Feature::TripleShift, span);
+                }
                 names.push(self.name_from(text, span));
             }
             Kind::Op(

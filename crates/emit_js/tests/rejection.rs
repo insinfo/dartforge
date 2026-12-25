@@ -16,7 +16,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
     let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
-    let (program, load) = dartforge_elements::load::load_lenient_entries(
+    let (mut program, load) = dartforge_elements::load::load_lenient_entries(
         &roots,
         &sdk,
         None,
@@ -25,6 +25,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
         None,
         None,
     );
+    let mut found = rejection::load_errors(&mut program, &load);
     let mut table = TypeTable::new();
     table.for_compile = true;
     table.web_target = true;
@@ -47,7 +48,6 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
     let typed = (units.iter().map(|u| Some(*u)).zip(diags))
         .chain(body_units.iter().copied().zip(body_diags))
         .collect();
-    let mut found = rejection::load_errors(&program, &load);
     found.extend(rejection::errors(
         &mut rejection::Analyzed {
             program: &program,

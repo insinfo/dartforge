@@ -2971,3 +2971,89 @@ void main() { switch (1.0) { case 1.0: break; } }
 === refused 2
 // @dart = 2.19
 void main() { switch (0.5) { case 0.5: break; } }
+=== refused 2
+// @dart=2.19
+extension type X(int i) {}
+void main() {}
+=== accepted
+// @dart=2.16
+enum E { a, b; }
+enum F { a(foo), b(), c(x: 1), }
+void main() { print([E.values, F.values]); }
+=== refused 2
+// @dart=2.16
+enum E { a, b; int x() => 1; }
+void main() {}
+=== every 2 3 4
+// @dart=2.16
+enum E<T> { a }
+enum F { a<int>() }
+enum G { a.x() }
+void main() {}
+=== accepted
+// @dart=2.14
+class A { A([int x = 0]); }
+class G<T> {}
+typedef B = A;
+T id<T>(T x) => x;
+class M { T id<T>(T x) => x; }
+int Function(int) top = id, inside = (id), method = M().id;
+int Function(int) choice(bool b) => b ? id : id;
+void main() { print([A.new(), new A.new(1), B.new(), G<int>.new()].length); }
+=== refused 3
+// @dart=2.14
+T Function<T>(T) get id => throw 0;
+int Function(int) f = id;
+void main() {}
+=== refused 2
+// @dart=2.14
+int Function(int) f = <T>(T x) => x;
+void main() {}
+=== refused 1
+extension type on int { int get two => 2; }
+void main() {}
+=== accepted
+// @dart=2.14
+import 'dart:core' as c;
+import 'dart:core';
+class G<T> { G(); G.n(); }
+class C { C(); C.n() : this(); }
+var a = List<int>.filled(1, 2), b = c.List<int>.filled(1, 2), d = G<int>.n();
+var e = C.new(), f = new C.new(), g = G<int>.new();
+int h() => C.new().hashCode;
+class D { final x = C.new(); D() : assert(() { C.new(); return true; }()); }
+void main() {
+  print(List<int>.generate(1, (i) => i));
+  G<List<List<int>>>.n();
+}
+=== refused 4
+// @dart=2.14
+class C {}
+void main() {
+  C.new();
+}
+=== refused 4
+// @dart=2.14
+class C {}
+void f() {
+  var g = () => new C.new();
+}
+void main() {}
+=== refused 3
+// @dart=2.14
+class A { A(); }
+class B extends A { B() : super.new(); }
+void main() {}
+=== refused 3
+// @dart=2.14
+T f<T>(T x) => x;
+var g = f<int>.call(1);
+void main() {}
+=== refused 2
+// @dart=2.13
+class C<X extends void Function<T>(T)> {}
+void main() {}
+=== accepted
+// @dart=2.14
+class C<X extends void Function<T>(T)> {}
+void main() {}

@@ -230,7 +230,7 @@ pub(crate) fn build_outline_from_reordered(
     libraries.sort_unstable();
     libraries.dedup();
     for lib_idx in libraries {
-        build_scope(program, lib_idx);
+        build_scope(program, interner, lib_idx);
     }
 
     // -----------------------------------------------------------------------
@@ -821,10 +821,17 @@ fn build_exported(program: &mut Program, interner: &Interner, libraries: &[usize
     }
 }
 
+/// Is `prefix` the `_` of `import '…' as _;` in a library with wildcard
+/// variables? It binds nothing: only the extensions of the import are reachable.
+fn is_wildcard(lib: &crate::model::Library, prefix: SymbolId, interner: &Interner) -> bool {
+    lib.features.has(dartforge_frontend::Feature::WildcardVariables)
+        && interner.resolve(prefix) == "_"
+}
+
 /// Phase 3 for one library: its scope (the declarations, then the unprefixed
 /// imports, then the implicit `dart:core`), its prefixes and its units'
 /// scopes.
-fn build_scope(program: &mut Program, lib_idx: usize) {
+fn build_scope(program: &mut Program, interner: &Interner, lib_idx: usize) {
     let (scope, prefixes) = {
         let p: &Program = program;
         let lib = &p.libraries[lib_idx];
@@ -833,6 +840,9 @@ fn build_scope(program: &mut Program, lib_idx: usize) {
         for import in &lib.imports {
             let target = &p.libraries[import.library.0 as usize].exported;
             if let Some(prefix_sym) = import.prefix {
+                if is_wildcard(lib, prefix_sym, interner) {
+                    continue;
+                }
                 // Prefixed import: accessible via p.member
                 let prefix_ns = prefixes.entry(prefix_sym).or_default();
                 for (sym, binding) in visible(target, &import.combinators) {
@@ -885,7 +895,7 @@ fn build_scope(program: &mut Program, lib_idx: usize) {
     };
     program.libraries[lib_idx].scope = scope;
     program.libraries[lib_idx].prefixes = prefixes;
-    let scopes = unit_scopes(program, LibraryId(lib_idx as u32));
+    let scopes = unit_scopes(program, interner, LibraryId(lib_idx as u32));
     program.libraries[lib_idx].unit_scopes = scopes;
 }
 
@@ -912,7 +922,7 @@ pub fn rebuild_scopes(
     all.sort_unstable();
     all.dedup();
     for l in all {
-        build_scope(program, l);
+        build_scope(program, interner, l);
     }
 }
 
@@ -1031,7 +1041,11 @@ fn compute_homonym_owners(program: &mut Program, from: usize) {
 ///
 /// Empty when only the library file imports: then the library scope
 /// applies to every unit.
-fn unit_scopes(program: &Program, lib_id: LibraryId) -> HashMap<UnitId, UnitScope> {
+fn unit_scopes(
+    program: &Program,
+    interner: &Interner,
+    lib_id: LibraryId,
+) -> HashMap<UnitId, UnitScope> {
     let lib = &program.libraries[lib_id.0 as usize];
     if lib.is_sdk {
         return patch_scopes(program, lib);
@@ -1052,6 +1066,7 @@ fn unit_scopes(program: &Program, lib_id: LibraryId) -> HashMap<UnitId, UnitScop
         let exported_ = &program.libraries[import.library.0 as usize].exported;
         let filtered_ = filter_namespace(exported_, &import.combinators);
         match import.prefix {
+            Some(p) if is_wildcard(lib, p, interner) => {}
             Some(p) => {
                 let (ns, owner) = with_prefix
                     .entry(import.unit)

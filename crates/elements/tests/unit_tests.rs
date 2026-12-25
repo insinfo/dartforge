@@ -138,6 +138,27 @@ fn test_prefixes() {
     assert!(pref_ns.contains_key(&b_sym));
 }
 
+/// From 3.7 `import '…' as _;` binds no name; before it, `_` is a prefix.
+#[test]
+fn a_wildcard_import_prefix_binds_nothing() {
+    for (version, bound) in [("3.6", true), ("3.7", false)] {
+        let tmp = tempdir().unwrap();
+        let sdk = empty_sdk(tmp.path());
+        let mut interner = Interner::new();
+        let main_dart = tmp.path().join("main.dart");
+        let source = format!("// @dart = {version}\nimport 'lib_b.dart' as _;\n");
+        fs::write(&main_dart, source).unwrap();
+        fs::write(tmp.path().join("lib_b.dart"), "class B {}\n").unwrap();
+        let prog = load(&main_dart, &sdk, None, &mut interner).expect("loading failed");
+        let wildcard = interner.intern("_");
+        let lib = (prog.libraries.iter())
+            .find(|l| l.uri.contains("main.dart"))
+            .unwrap();
+        assert_eq!(lib.prefixes.contains_key(&wildcard), bound, "{version}");
+        assert_eq!(lib.scope.contains_key(&wildcard), bound, "{version}");
+    }
+}
+
 #[test]
 fn test_show_hide_sequence() {
     let tmp = tempdir().unwrap();

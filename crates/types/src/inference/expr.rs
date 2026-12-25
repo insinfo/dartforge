@@ -2046,6 +2046,14 @@ fn instantiate_in_context_with(
     if type_params.is_empty() || inf.the_is_unknown(ctx) {
         return t;
     }
+    // Before 2.15 only the tear-off of a function is instantiated
+    // (`instantiateTearOff`), not any other value of a generic function type
+    // (`computeAssignabilityResult`, with `coerceExpression`).
+    if !(inf.program.library(cx.lib).features).has(dartforge_frontend::Feature::ConstructorTearoffs)
+        && !(record_type && names_function(inf, cx, e))
+    {
+        return t;
+    }
     // `insertGenericFunctionInstantiation` flattens the context
     // (`FutureOr<int Function(int)> f = id;`) from the version with the
     // constructor tear-offs on. The front end of the compilers does not, and
@@ -2375,6 +2383,16 @@ pub(crate) fn infer_at(
                 record_type_ref(inf, cx, e);
                 inf.core.type_
             } else {
+                // Before 2.15 only `X<T>.name(…)` gets past the parser: the front end
+                // looks for a constructor in it, whatever `X` is. The analyzer has no
+                // error.
+                let features = inf.program.library(cx.lib).features;
+                if inf.table.for_compile
+                    && !features.has(dartforge_frontend::Feature::ConstructorTearoffs)
+                {
+                    let sp = inf.span_expr(cx.unit, e);
+                    inf.language_error(cx.unit, sp, NO_CONSTRUCTOR_BEFORE_TEAROFFS.to_string());
+                }
                 // `C.the_name<T>` (constructor tear-off with arguments):
                 // `WRONG_NUMBER_OF_TYPE_ARGUMENTS_CONSTRUCTOR`, and the instantiation
                 // goes on over the tear-off's type.
@@ -2899,6 +2917,28 @@ pub(crate) fn uses_context_upper_bound(inf: &BodyInferrer<'_>, cx: &Body) -> boo
         .has(dartforge_frontend::Feature::InferenceUpdate3)
 }
 
+/// `f<int>.call()`, with `f` not a class, in a library older than constructor
+/// tear-offs.
+const NO_CONSTRUCTOR_BEFORE_TEAROFFS: &str = "Couldn't find the constructor: before Dart 2.15 only a class takes type arguments followed by a name.";
+
+/// Is `e` the name of a function or a method (and not of a variable or a
+/// getter)?
+fn names_function(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
+    match inf.body_types.units[cx.unit.0 as usize].get_resolved(e) {
+        Some(Resolved::Element(dartforge_elements::model::Element::Function(f)))
+        | Some(Resolved::Member {
+            member: crate::resolved::MemberRef::Function(f),
+            ..
+        })
+        | Some(Resolved::ExtensionMember { member: f, .. }) => !matches!(
+            inf.program.function(*f).kind,
+            FunctionKind::Getter | FunctionKind::ImplicitAccessor
+        ),
+        Some(Resolved::Local(id)) => cx.local_functions.contains(id),
+        _ => false,
+    }
+}
+
 /// `checkForUseOfVoidResult`: an expression of type `void` used where a
 /// value is expected. The range is the method name in a method invocation
 /// (`f()` with `f` a function or method, `a.m()`); otherwise, the whole
@@ -2908,22 +2948,7 @@ pub(crate) fn void_use(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, t: Type
         return false;
     }
     let a = ast(inf, cx);
-    let types = &inf.body_types.units[cx.unit.0 as usize];
-    let method = |x: ExprId| -> bool {
-        match types.get_resolved(x) {
-            Some(Resolved::Element(dartforge_elements::model::Element::Function(_))) => true,
-            Some(Resolved::Member {
-                member: crate::resolved::MemberRef::Function(f),
-                ..
-            })
-            | Some(Resolved::ExtensionMember { member: f, .. }) => !matches!(
-                inf.program.function(*f).kind,
-                FunctionKind::Getter | FunctionKind::ImplicitAccessor
-            ),
-            Some(Resolved::Local(id)) => cx.local_functions.contains(id),
-            _ => false,
-        }
-    };
+    let method = |x: ExprId| names_function(inf, cx, x);
     let sp = match &a.expr(e).kind {
         ExprKind::Call { target, .. } => match &a.expr(*target).kind {
             ExprKind::Property { name, .. } if method(*target) => name.span,
@@ -4162,12 +4187,23 @@ fn constructor_tearoff(
     };
     // The primary of an extension type (`E.new`, `E.the_name`) is not an element:
     // `Some(None)`, with the signature `(Representação) -> E`.
+    //
+    // Before 2.15 there are no constructor tear-offs: `C.name` is a member the
+    // class does not have (the parser refuses `C.new` by itself).
+    let has_tearoffs = inf
+        .program
+        .library(cx.lib)
+        .features
+        .has(dartforge_frontend::Feature::ConstructorTearoffs);
+    if !has_tearoffs && Some(name.sym) == inf.sym.new_ {
+        return inf.core.dynamic_;
+    }
     let primary = inf.constructor_or_primary(c, the_key) == Some(None);
     let constructor = inf.constructor_of(c, the_key);
     // A private one of another library is not found.
     let (primary, constructor) = match inf.visible_constructor(c, the_key, cx.lib) {
-        Some(_) => (primary, constructor),
-        None => (false, None),
+        Some(_) if has_tearoffs => (primary, constructor),
+        _ => (false, None),
     };
     // Generative enum constructors only create the enum's own constants.
     // The implicit unnamed one does not appear in the table, but `E.new` is

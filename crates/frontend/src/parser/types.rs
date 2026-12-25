@@ -288,6 +288,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             );
         }
         let span = self.span_from(start);
+        self.require(Feature::Records, span);
         Ok(self.ast.push_type(TypeAnnotation {
             span,
             nullable: false,
@@ -902,7 +903,10 @@ impl<'s, 'i> Parser<'s, 'i> {
                 let sp = self.span();
                 self.error_at(code, sp, &[]);
             }
-            self.advance();
+            let word = self.advance().span;
+            if super_ {
+                self.require(Feature::SuperParameters, word);
+            }
             self.advance();
             if !self.at_identifier()
                 && matches!(
