@@ -99,7 +99,7 @@ fn loaded_sdk_objects(objects: &[PathBuf], llvm_ir: &str) -> Vec<PathBuf> {
             let Some(stem) = o.file_stem().and_then(|s| s.to_str()) else {
                 return true;
             };
-            if !crate::sdk_module::source_libraries().contains(&stem) {
+            if !crate::sdk_module::is_source_library(stem) {
                 return true;
             }
             let record = crate::sdk_module::registration_symbol(&format!("dart:{stem}"));

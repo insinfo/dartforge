@@ -442,6 +442,7 @@ pub fn emit_reloadable_ir(
             Ok(PreviousGeneration {
                 area: ir_area(ir),
                 ids: context::ir_ids(ir),
+                shapes: context::ir_shapes(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
             })
@@ -508,6 +509,7 @@ pub fn ir_dart_flags(ir: &str) -> Result<Option<DartFlags>, String> {
 struct PreviousGeneration {
     area: Option<Vec<i64>>,
     ids: std::collections::HashMap<(String, String), u32>,
+    shapes: Vec<(usize, Vec<String>)>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
 }
@@ -595,11 +597,11 @@ fn emit_ir_internal(
         );
     }
     let (previous_area, previous_ids) = match previous {
-        Some(previous) => (previous.area, Some(previous.ids)),
+        Some(previous) => (previous.area, Some((previous.ids, previous.shapes))),
         None => (None, None),
     };
     if let Some(v) = options.language_version {
-        sdk.current_version = v;
+        sdk.set_language(v)?;
     }
     for experiment in &options.experiments {
         if !sdk.experiments.contains(experiment) {
@@ -699,6 +701,29 @@ fn emit_ir_internal(
         return Err(refusal(&errors, &rejection::summary(&errors)));
     }
 
+    let ffi_layout = dartforge_types::phase_ffi::layout_annotations(
+        &program,
+        &interner,
+        &mut table,
+        &core,
+        &outline,
+        &bodies,
+        &inferred,
+        &user_libraries,
+    );
+    if !ffi_layout.errors.is_empty() {
+        let errors: Vec<_> = ffi_layout
+            .errors
+            .iter()
+            .map(|(unit, span, message)| {
+                let file = program.unit_path(*unit);
+                let source = &program.unit(*unit).source;
+                rejection::CompileError::in_source(&file, source, span.start, message, None)
+            })
+            .collect();
+        return Err(refusal(&errors, &rejection::summary(&errors)));
+    }
+
     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
         &program,
         &interner,
@@ -740,6 +765,7 @@ fn emit_ir_internal(
 
     let te = erasure::compute(&program, &outline, &mut table);
     let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
+    ctx.ffi_annotations = ffi_layout.values;
     ctx.arc_memory = arc_memory;
     ctx.arc_nursery_writes = arc_memory && target::arc_nursery_writes();
     ctx.enable_asserts = flags.enable_asserts;
@@ -806,7 +832,7 @@ fn emit_ir_internal(
     let ids = sdk_module::sdk_class_ids(&sdk_dir, environment.as_deref())?;
     let ctx = ctx.with_source_sdk_and_ids(ids);
     let ctx = match previous_ids {
-        Some(ids) => ctx.with_previous_ids(ids),
+        Some((ids, shapes)) => ctx.with_previous_ids(ids, shapes),
         None => ctx,
     };
     let front_duration = t_front.elapsed();
@@ -816,6 +842,7 @@ fn emit_ir_internal(
     let t_hir = Instant::now();
     let mut hir_module = lower::lower_program(&ctx);
     hir_module.program_ids = ctx.program_ids();
+    hir_module.program_shapes = ctx.record_shapes[ctx.sdk_shapes..].to_vec();
     hir_module.program_fields = ctx.program_fields();
     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);
     hir_module.runtime_cids = sdk_module::runtime_cids(&ctx);

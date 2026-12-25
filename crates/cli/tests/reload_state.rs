@@ -421,6 +421,64 @@ fn cli_class_that_disappears_and_returns_keeps_its_id() {
     );
 }
 
+/// A live record keeps its shape when the next generation has new shapes that
+/// sort before it: its text, its fields, its equality and its patterns.
+#[test]
+fn cli_live_records_keep_their_shape() {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/tmp-reload-records-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture directory");
+    let input = dir.join("main.dart");
+    edit(&fixtures.join("reload_records_v1.dart"), &input);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .arg("reload")
+        .arg(&input)
+        .arg("--interval")
+        .arg("50")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI");
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let _ = tx.send(line.expect("line"));
+        }
+    });
+
+    let mut lines = Vec::new();
+    let mut edited = false;
+    let mut first_v2 = None;
+    while let Ok(line) = rx.recv_timeout(DEADLINE) {
+        lines.push(line.clone());
+        if line.starts_with("v2 ") {
+            first_v2 = Some(line);
+            break;
+        }
+        if line == "v1 (x: 1, y: two) two true" && !edited {
+            edited = true;
+            edit(&fixtures.join("reload_records_v2.dart"), &input);
+        }
+    }
+    let stderr = shut_down(&mut child, None);
+    reader.join().expect("reader");
+    std::fs::remove_dir_all(&dir).expect("fixture cleanup");
+
+    assert_eq!(
+        first_v2.as_deref(),
+        Some(
+            "v2 (x: 1, y: two) two true xy 1 two, a 1, bc 2 3 \
+             {(x: 1, y: two), (0, name: zero)}"
+        ),
+        "{lines:?}\n{stderr}"
+    );
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs

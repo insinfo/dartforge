@@ -44,6 +44,8 @@ mod fs_event {
     pub const MODIFY_ATTRIBUTES: i64 = 1 << 4;
     pub const DELETE_SELF: i64 = 1 << 5;
     pub const IS_DIRECTORY: i64 = 1 << 6;
+    /// The path is the target of a move (3.14).
+    pub const MOVED_TO: i64 = 1 << 7;
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -294,6 +296,47 @@ const EVENT_READ_SIZE: usize = 4096;
 /// none, which ends the `_listenOnSocket` read loop); throws the `OSError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_path: i64) -> i64 {
+    ready_events(id, file_path, Layout::V36)
+}
+
+/// The same events for the libraries of Dart 3.14 (`native_sdk/3.14/io/file_patch.dart`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_FileSystemWatcher_events(id: i64, file_path: i64) -> i64 {
+    ready_events(id, file_path, Layout::V314)
+}
+
+/// The finalizer of `_WatchedPath` (`FileSystemWatcher::DestroyWatch` of Dart 3.14): an
+/// isolate that ends with the path still watched. A path already released is ignored.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_file_watch_destroy(file_path: i64) {
+    if cfg!(any(windows, target_os = "macos")) {
+        dartforge_native_FileSystemWatcher_UnwatchPath(0, file_path);
+    }
+}
+
+/// How the library of the program reads an event.
+#[derive(Clone, Copy, PartialEq)]
+enum Layout {
+    /// `[flags, cookie, path, is the target of a move, path id]`.
+    V36,
+    /// `[flags, cookie, path, path id]`: the target of a move is a flag, a write to
+    /// an open file counts as a modification on Linux, and macOS has no cookie.
+    V314,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", windows))]
+fn event_of(layout: Layout, flags: i64, cookie: i64, text: i64, target: bool, path_id: i64) -> i64 {
+    match layout {
+        Layout::V36 => dart_fixed_list(&[dart_int(flags), dart_int(cookie), text, dart_bool(target), dart_int(path_id)]),
+        Layout::V314 => {
+            let moved = flags & fs_event::MOVER != 0 && target;
+            let flags = if moved { flags | fs_event::MOVED_TO } else { flags };
+            dart_fixed_list(&[dart_int(flags), dart_int(cookie), text, dart_int(path_id)])
+        }
+    }
+}
+
+fn ready_events(id: i64, file_path: i64, layout: Layout) -> i64 {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         use inotify::*;
@@ -320,13 +363,11 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             let event = with_roots(&events, || {
                 let text = if size > 0 { allocate_str(&String::from_utf8_lossy(name)) } else { 0 };
                 with_roots(&[text], || {
-                    dart_fixed_list(&[
-                        dart_int(inotify_mask(mask)),
-                        dart_int(i64::from(cookie)),
-                        text,
-                        dart_bool(mask & IN_MOVED_TO != 0),
-                        dart_int(i64::from(wd)),
-                    ])
+                    let mut flags = inotify_mask(mask);
+                    if layout == Layout::V314 && mask & IN_MODIFY != 0 {
+                        flags |= fs_event::MODIFY_CONTENT;
+                    }
+                    event_of(layout, flags, i64::from(cookie), text, mask & IN_MOVED_TO != 0, i64::from(wd))
                 })
             });
             events.push(event);
@@ -361,9 +402,10 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             let event = with_roots(&events, || {
                 let text = allocate_str(&String::from_utf16_lossy(&name));
                 with_roots(&[text], || {
-                    // Cookie 1 and "is target" true for all, like the VM: Dart
-                    // pairs the renames.
-                    dart_fixed_list(&[dart_int(mask), dart_int(1), text, dart_bool(true), dart_int(file_path)])
+                    // Cookie 1 for all, like the VM: Dart pairs the renames. "Is
+                    // target" is true for all in 3.6 and right in 3.14.
+                    let target = layout == Layout::V36 || action == FILE_ACTION_RENAMED_NEW_NAME;
+                    event_of(layout, mask, 1, text, target, file_path)
                 })
             });
             events.push(event);
@@ -404,8 +446,8 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
             let event = with_roots(&events, || {
                 let text = allocate_str(&String::from_utf8_lossy(name));
                 with_roots(&[text], || {
-                    // Cookie 1 and "is target" true, like the VM.
-                    dart_fixed_list(&[dart_int(mask), dart_int(1), text, dart_bool(true), dart_int(file_path)])
+                    // Cookie 1 and "is target" true, like the VM of 3.6.
+                    event_of(layout, mask, i64::from(layout == Layout::V36), text, true, file_path)
                 })
             });
             events.push(event);
@@ -414,7 +456,7 @@ pub extern "C" fn dartforge_native_FileSystemWatcher_ReadEvents(id: i64, file_pa
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
     {
-        let _ = (id, file_path);
+        let _ = (id, file_path, layout == Layout::V314);
         dart_fixed_list(&[])
     }
 }

@@ -439,6 +439,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ) {
             return true;
         }
+        if let Some((c, k)) = self.shorthand_constructor(ast, e) {
+            return super::extension_types::primary_name(self.ctx, c) == Some(k)
+                || self.forwarded_constructor(c, k).is_some();
+        }
         let ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
             return false;
         };
@@ -452,6 +456,36 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             super::extension_types::primary_name(self.ctx, c) == Some(k)
                 || self.forwarded_constructor(c, k).is_some()
         })
+    }
+
+    /// The tear-off `expr` of the constructor `key` of the class `c`, declared or
+    /// forwarded by a named mixin application.
+    fn class_constructor_tearoff(
+        &mut self,
+        expr: ExprId,
+        c: dartforge_elements::model::ClassId,
+        key: dartforge_intern::SymbolId,
+        span: dartforge_diagnostics::Span,
+    ) -> Option<Operand> {
+        let (f, concrete) = self.forwarded_constructor(c, key)?;
+        // A generic class with the type arguments inferred from the context
+        // (`putIfAbsent(k, HashSet.new)` is `HashSet<V> Function()`): the
+        // tear-off is the instantiated one, like `C<T…>.new`.
+        if let Some(typ) = self.ctx.get_type(self.unit_id, expr)
+            && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
+        {
+            return Some(self.instantiated_constructor_tearoff(
+                f.0 as usize,
+                concrete,
+                object,
+                tuple,
+                Some(typ),
+                span,
+            ));
+        }
+        let t = self.constructor_tearoff(f.0 as usize, concrete, span);
+        self.tearoff_generic_signature(&t, concrete, expr);
+        Some(t)
     }
 
     fn lower_expr_with_in_place(
@@ -481,7 +515,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // instantiated type and carries the type arguments.
         if matches!(
             ast.expr(expr_id).kind,
-            ExprKind::Identifier(_) | ExprKind::Property { .. }
+            ExprKind::Identifier(_) | ExprKind::Property { .. } | ExprKind::DotShorthand { .. }
         ) && let Some(args) = self.ctx.bodies.units[self.unit_id.0 as usize]
             .tearoff_instantiation(expr_id)
             .map(<[_]>::to_vec)
@@ -1513,26 +1547,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         } else {
                             Some(name.sym)
                         };
-                        if let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) && !matches!(resolved, Some(Resolved::Member { .. }))
+                        if !matches!(resolved, Some(Resolved::Member { .. }))
+                            && let Some(t) =
+                                key.and_then(|k| self.class_constructor_tearoff(expr_id, c, k, span))
                         {
-                            // A generic class with the type arguments
-                            // inferred from the context (`putIfAbsent(k,
-                            // HashSet.new)` is `HashSet<V> Function()`): the
-                            // tear-off is the instantiated one, like `C<T…>.new`.
-                            if let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
-                                && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
-                            {
-                                return self.instantiated_constructor_tearoff(
-                                    f.0 as usize,
-                                    concrete,
-                                    object,
-                                    tuple,
-                                    Some(typ),
-                                    span,
-                                );
-                            }
-                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, concrete, expr_id);
                             return t;
                         }
                     }
@@ -1747,6 +1765,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // in the HIR and the `AllocRecord` with only `Ref`s (`records.rs`).
             ExprKind::Record { positional, .. } => {
                 self.lower_positional_record(ast, expr_id, positional)
+            }
+            // `.id` (3.10): the static member of the declaration of the context, or
+            // the tear-off of its constructor.
+            ExprKind::DotShorthand { name, .. } => {
+                if let Some((c, k)) = self.shorthand_constructor(ast, expr_id) {
+                    let te = self.ctx.is_extension_type(c)
+                        && (super::extension_types::primary_name(self.ctx, c) == Some(k)
+                            || self.ctx.program.classes[c.0 as usize]
+                                .constructors
+                                .contains_key(&k));
+                    if te {
+                        return self.constructor_tearoff_te(expr_id, c, k, expr.span);
+                    }
+                    if let Some(t) = self.class_constructor_tearoff(expr_id, c, k, expr.span) {
+                        return t;
+                    }
+                }
+                match self.ctx.get_resolved(self.unit_id, expr_id).cloned() {
+                    Some(Resolved::Member { class, .. })
+                        if self.ctx.symbol_name(name.sym) == "values"
+                            && super::enums::is_enum(self.ctx, class) =>
+                    {
+                        self.enum_values(class, expr.span)
+                    }
+                    Some(Resolved::Member { member, .. }) => {
+                        self.read_static_member(member, expr.span)
+                    }
+                    _ => {
+                        let name = self.ctx.symbol_name(name.sym);
+                        self.unsupported(&format!("dot shorthand `{name}`"), expr.span)
+                    }
+                }
             }
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
@@ -2194,10 +2244,14 @@ fn expression_position(ast: &ast::Ast, source: &str, expr_id: ExprId) -> Option<
     let e = ast.expr(expr_id);
     match &e.kind {
         ExprKind::Call { target, .. } => match &ast.expr(*target).kind {
-            ExprKind::Property { name, .. } | ExprKind::Identifier(name) => Some(name.span.start),
+            ExprKind::Property { name, .. }
+            | ExprKind::Identifier(name)
+            | ExprKind::DotShorthand { name, .. } => Some(name.span.start),
             _ => Some(after(ast.expr(*target).span.end)),
         },
-        ExprKind::Property { name, .. } => Some(name.span.start),
+        ExprKind::Property { name, .. } | ExprKind::DotShorthand { name, .. } => {
+            Some(name.span.start)
+        }
         ExprKind::Index { target, .. } => Some(after(ast.expr(*target).span.end)),
         ExprKind::Binary { left, .. }
         | ExprKind::Assign { target: left, .. }

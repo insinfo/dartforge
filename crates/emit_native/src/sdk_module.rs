@@ -73,13 +73,38 @@ pub const WASM_SOURCE_LIBRARIES: &[&str] = &[
     "js_interop",
 ];
 
-/// The SDK libraries compiled from source for the selected destination.
-pub fn source_libraries() -> &'static [&'static str] {
+/// The source libraries that the SDKs after 3.6.2 add to [`SOURCE_LIBRARIES`]:
+/// `dart:_vm` (3.14), whose `ThreadLocal` the patches of `dart:core`,
+/// `dart:math` and `dart:_internal` use.
+const NEWER_SOURCE_LIBRARIES: &[&str] = &["_vm"];
+
+/// The SDK libraries compiled from source for the selected destination, of the
+/// SDK that has the libraries of [`NEWER_SOURCE_LIBRARIES`] that `has` tells.
+fn source_libraries_with(has: impl Fn(&str) -> bool) -> Vec<&'static str> {
     if crate::target::is_wasm() {
-        WASM_SOURCE_LIBRARIES
-    } else {
-        SOURCE_LIBRARIES
+        return WASM_SOURCE_LIBRARIES.to_vec();
     }
+    let newer = NEWER_SOURCE_LIBRARIES.iter().filter(|b| has(b));
+    SOURCE_LIBRARIES.iter().chain(newer).copied().collect()
+}
+
+/// Whether `name` is a library that some supported SDK compiles from source.
+pub fn is_source_library(name: &str) -> bool {
+    source_libraries_with(|_| true).contains(&name)
+}
+
+/// The source libraries of the SDK at `lib_dir`.
+pub fn source_libraries(lib_dir: &Path) -> Vec<&'static str> {
+    source_libraries_with(|b| lib_dir.join(b).is_dir())
+}
+
+/// The source libraries of the SDK that `program` loads. `dart:core` imports
+/// the newer ones, so every program has them.
+pub fn source_libraries_of(program: &dartforge_elements::Program) -> Vec<&'static str> {
+    source_libraries_with(|b| {
+        let uri = format!("dart:{b}");
+        program.libraries.iter().any(|l| l.uri == uri)
+    })
 }
 
 /// The layout for loading the SDK's own libraries (the synthetic entry that
@@ -124,7 +149,32 @@ pub fn overlay_dir() -> PathBuf {
 
 /// The native SDK: the `vm` section of `lib_dir` with the overlay.
 pub fn load_native_sdk(lib_dir: &Path) -> Result<SdkLayout, String> {
+    // By the version first: the overlay replaces files another SDK may not have.
+    let unpatched = SdkLayout {
+        root: lib_dir.to_path_buf(),
+        version: dartforge_elements::sdk::SdkVersion::of_lib(lib_dir),
+        ..SdkLayout::default()
+    };
+    if crate::target::is_wasm() {
+        unpatched.require_supported("WebAssembly", WASM_SUPPORTED_SDKS)?;
+    } else {
+        unpatched.require_supported("native", SUPPORTED_SDKS)?;
+    }
     SdkLayout::load_with_overlay(lib_dir, &overlay_dir(), overlay_target())
+}
+
+/// The SDKs whose libraries the native target compiles.
+const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+    &[dartforge_frontend::LanguageVersion::FLOOR];
+/// The WebAssembly target's own overlay is only for these.
+const WASM_SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+    &[dartforge_frontend::LanguageVersion::FLOOR];
+
+/// The version of the SDK at `lib_dir` is one of the WebAssembly target's.
+#[cfg(test)]
+pub(crate) fn wasm_supports(lib_dir: &Path) -> bool {
+    dartforge_elements::sdk::SdkVersion::of_lib(lib_dir)
+        .is_none_or(|v| WASM_SUPPORTED_SDKS.contains(&v.language))
 }
 
 fn resolve_environment(
@@ -181,7 +231,7 @@ pub fn measure_sdk_inference(lib_dir: &Path) -> Result<Vec<LibraryInference>, St
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let entry = tmp.join("main.dart");
     let mut source = String::new();
-    for b in source_libraries() {
+    for b in source_libraries(lib_dir) {
         source.push_str(&format!("import 'dart:{b}';\n"));
     }
     source.push_str("void main() {}\n");
@@ -203,7 +253,7 @@ pub fn measure_sdk_inference(lib_dir: &Path) -> Result<Vec<LibraryInference>, St
     let (mut outline, _) = dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
 
     let mut exit = Vec::new();
-    for name in source_libraries() {
+    for name in source_libraries(lib_dir) {
         let uri = format!("dart:{name}");
         let Some(idx) = program.libraries.iter().position(|l| l.uri == uri) else {
             return Err(format!("{uri} did not load"));
@@ -246,28 +296,19 @@ pub fn tearoff_registration_symbol(record: &str) -> String {
     format!("{record}.tearoffs")
 }
 
-/// The registration functions of the [`SOURCE_LIBRARIES`], in order.
-pub fn sdk_records() -> Vec<String> {
-    source_libraries()
-        .iter()
-        .map(|b| registration_symbol(&format!("dart:{b}")))
-        .collect()
-}
-
-/// [`sdk_records`] of `program`: on WebAssembly, only the libraries the
-/// program loads (its imports, transitively). A library outside them has no
+/// The registration functions of the [`source_libraries_of`] `program`, in
+/// order: on WebAssembly, only those of the libraries the program loads (its
+/// imports, transitively). A library outside them has no
 /// class any code of the program can name, create or receive, and its startup
 /// registration only kept its class names, tables and helpers alive (`dart:io`,
 /// `dart:_http`, the JavaScript types of a hello world). A native executable
 /// keeps them all: its runtime starts `dart:io` by itself.
 pub fn sdk_records_of(program: &dartforge_elements::Program) -> Vec<String> {
-    if !crate::target::is_wasm() {
-        return sdk_records();
-    }
-    source_libraries()
+    let wasm = crate::target::is_wasm();
+    source_libraries_of(program)
         .iter()
         .map(|b| format!("dart:{b}"))
-        .filter(|uri| program.libraries.iter().any(|l| &l.uri == uri))
+        .filter(|uri| !wasm || program.libraries.iter().any(|l| &l.uri == uri))
         .map(|uri| registration_symbol(&uri))
         .collect()
 }
@@ -337,7 +378,7 @@ fn load_source_libraries(
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let entry = tmp.join("main.dart");
     let mut source = String::new();
-    for b in source_libraries() {
+    for b in source_libraries(lib_dir) {
         source.push_str(&format!("import 'dart:{b}';\n"));
     }
     source.push_str("void main() {}\n");
@@ -404,13 +445,14 @@ pub fn sdk_class_ids(
                 .spawn(move || -> Result<IdTable, String> {
                     let (program, interner) =
                         load_source_libraries(&lib_dir_c, environment.as_ref())?;
+                    let sources = source_libraries_of(&program);
                     let compiled: Vec<bool> = program
                         .libraries
                         .iter()
                         .map(|l| {
                             l.uri
                                 .strip_prefix("dart:")
-                                .is_some_and(|n| source_libraries().contains(&n))
+                                .is_some_and(|n| sources.contains(&n))
                         })
                         .collect();
                     Ok(crate::context::sdk_class_ids(
@@ -500,7 +542,8 @@ fn emit_sdk_modules(
     let mut table = TypeTable::new();
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, _) = dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
-    let libs: Vec<_> = source_libraries()
+    let sources = source_libraries_of(&program);
+    let libs: Vec<_> = sources
         .iter()
         .filter_map(|b| {
             let uri = format!("dart:{b}");
@@ -511,7 +554,7 @@ fn emit_sdk_modules(
                 .map(|i| dartforge_elements::model::LibraryId(i as u32))
         })
         .collect();
-    if libs.len() != source_libraries().len() {
+    if libs.len() != sources.len() {
         return Err("source SDK library outside the program".to_string());
     }
     let (bodies, _) = dartforge_types::infer_library_bodies(
@@ -628,7 +671,7 @@ fn emit_sdk_modules(
             .with_lean_area(production)
             .with_static_objects(true)
             // Every SOURCE_LIBRARIES module is linked into the same SDK image.
-            // sdk_records() calls these roots in the same validated order,
+            // sdk_records_of() calls these roots in the same validated order,
             // before RTI/embedder code can use a literal from a later module.
             .with_static_image_registration(!bundle || index == 0)
             // The production SDK only goes to AOT; the development one (the DLL)
@@ -810,7 +853,7 @@ fn sdk_key_with_overlay(
     let temporary = tempfile::tempdir().map_err(|e| format!("SDK key source closure: {e}"))?;
     let entry = temporary.path().join("main.dart");
     let mut source = String::new();
-    for name in source_libraries() {
+    for name in source_libraries(lib_dir) {
         if sdk.library(name).is_some() {
             source.push_str(&format!("import 'dart:{name}';\n"));
         }
@@ -1194,14 +1237,15 @@ pub fn compiled_sdk_for(
         crate::target::shared_name(&dll_name)
     };
     let ext_obj = crate::target::ext_object();
+    let sources = source_libraries(lib_dir);
     let ready = |d: &Path, cold| CompiledSdk {
-        objects: source_libraries()
+        objects: sources
             .iter()
             .map(|b| d.join(format!("{b}.{ext_obj}")))
             .collect(),
         // Both profiles: production prunes at link time (`pruning::assemble`), and
         // both prune the HIR of the program (`pruning::prune_hir`).
-        summaries: source_libraries()
+        summaries: sources
             .iter()
             .map(|b| d.join(format!("{b}.poda")))
             .collect(),
@@ -1270,7 +1314,7 @@ pub fn compiled_sdk_for(
     std::fs::write(tmp.join("exportados.def"), def).map_err(|e| e.to_string())?;
     let keep_ir = std::env::var_os("DARTFORGE_KEEP_IR").is_some();
     let mut summary = String::new();
-    for (b, lib) in source_libraries().iter().zip(&libs) {
+    for (b, lib) in sources.iter().zip(&libs) {
         if keep_ir {
             std::fs::write(tmp.join(format!("{b}.ll")), &lib.ir).map_err(|e| e.to_string())?;
         }
@@ -1287,7 +1331,7 @@ pub fn compiled_sdk_for(
     std::fs::write(tmp.join("recusados.tsv"), summary).map_err(|e| e.to_string())?;
     // Each library in a generator, at most 4 at the same time (the memory of
     // a large LLVM module is the measure, not the cores).
-    let queue = std::sync::Mutex::new(source_libraries().iter().zip(&libs).collect::<Vec<_>>());
+    let queue = std::sync::Mutex::new(sources.iter().zip(&libs).collect::<Vec<_>>());
     let errors = std::sync::Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..4 {
@@ -1334,7 +1378,7 @@ pub fn compiled_sdk_for(
         } else {
             crate::cache::RuntimeCache::for_production()?.lib_path
         };
-        let inventory_artifacts: Vec<_> = source_libraries()
+        let inventory_artifacts: Vec<_> = sources
             .iter()
             .flat_map(|library| [format!("{library}.{ext_obj}"), format!("{library}.poda")])
             .collect();
@@ -1369,7 +1413,7 @@ pub fn compiled_sdk_for(
         .iter()
         .flat_map(|lib| lib.tables.iter().cloned())
         .collect();
-    let allocation_artifacts: Vec<_> = source_libraries()
+    let allocation_artifacts: Vec<_> = sources
         .iter()
         .flat_map(|b| [format!("{b}.{ext_obj}"), format!("{b}.poda")])
         .collect();
@@ -1393,7 +1437,7 @@ pub fn compiled_sdk_for(
             .filter(|n| **n != "main")
             .map(|n| n.to_string())
             .collect();
-        let mut entries: Vec<PathBuf> = source_libraries()
+        let mut entries: Vec<PathBuf> = sources
             .iter()
             .map(|b| tmp.join(format!("{b}.{ext_obj}")))
             .collect();
@@ -1430,7 +1474,7 @@ pub fn compiled_sdk_for(
         let exit = std::process::Command::new(clang)
             .current_dir(&tmp)
             .arg("-shared")
-            .args(source_libraries().iter().map(|b| format!("{b}.{ext_obj}")))
+            .args(sources.iter().map(|b| format!("{b}.{ext_obj}")))
             .arg(&runtime_dll.as_ref().expect("native SDK DLL").lib_path)
             .arg("-Wl,/DEF:exportados.def")
             .args(crate::target::link_arguments())
@@ -1456,7 +1500,7 @@ pub fn compiled_sdk_for(
         // CRT (`linker_windows.rs`); the `.def` exports the
         // runtime and the SDK, and the import library comes out next to the DLL.
         use crate::linker_windows as lw;
-        let mut entries: Vec<PathBuf> = source_libraries()
+        let mut entries: Vec<PathBuf> = sources
             .iter()
             .map(|b| tmp.join(format!("{b}.{ext_obj}")))
             .collect();
@@ -1493,7 +1537,7 @@ pub fn compiled_sdk_for(
             .filter(|n| **n != "main")
             .map(|n| n.to_string())
             .collect();
-        let mut entries: Vec<PathBuf> = source_libraries()
+        let mut entries: Vec<PathBuf> = sources
             .iter()
             .map(|b| tmp.join(format!("{b}.{ext_obj}")))
             .collect();
@@ -1617,7 +1661,7 @@ pub fn measure_sdk_lowering(lib_dir: &Path) -> Result<Vec<SdkMember>, String> {
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let entry = tmp.join("main.dart");
     let mut source = String::new();
-    for b in source_libraries() {
+    for b in source_libraries(lib_dir) {
         source.push_str(&format!("import 'dart:{b}';\n"));
     }
     source.push_str("void main() {}\n");
@@ -1632,6 +1676,7 @@ pub fn measure_sdk_lowering(lib_dir: &Path) -> Result<Vec<SdkMember>, String> {
     let mut table = TypeTable::new();
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, _) = dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+    let sources = source_libraries(lib_dir);
     let libs: Vec<_> = program
         .libraries
         .iter()
@@ -1639,7 +1684,7 @@ pub fn measure_sdk_lowering(lib_dir: &Path) -> Result<Vec<SdkMember>, String> {
         .filter(|(_, l)| {
             l.uri
                 .strip_prefix("dart:")
-                .is_some_and(|n| source_libraries().contains(&n))
+                .is_some_and(|n| sources.contains(&n))
         })
         .map(|(i, _)| dartforge_elements::model::LibraryId(i as u32))
         .collect();
@@ -1923,7 +1968,7 @@ mod tests {
         // and `convert_patch.dart` (JSON, docs/NATIVO-PLANO.md); 30 with
         // `convert/json.dart` (writing in UTF-8, §13.2).
         assert_eq!(sdk.replacements.len(), 30);
-        for b in source_libraries() {
+        for b in source_libraries(crate::sdk_tests()) {
             assert!(sdk.library(b).is_some(), "dart:{b} outside the layout");
         }
     }
@@ -2001,7 +2046,10 @@ mod tests {
             libs.iter()
                 .map(|library| registration_symbol(&library.uri))
                 .collect::<Vec<_>>(),
-            sdk_records()
+            source_libraries(crate::sdk_tests())
+                .iter()
+                .map(|library| registration_symbol(&format!("dart:{library}")))
+                .collect::<Vec<_>>()
         );
         println!("emission: {:?}", t.elapsed());
         let mut reasons: std::collections::BTreeMap<String, usize> = Default::default();
@@ -2025,7 +2073,8 @@ mod tests {
             println!("{n:>5}  {m}");
         }
         if let Ok(dir) = std::env::var("DARTFORGE_SDK_IR_DIR") {
-            for (b, l) in source_libraries().iter().zip(&libs) {
+            let sources = source_libraries(crate::sdk_tests());
+            for (b, l) in sources.iter().zip(&libs) {
                 std::fs::write(Path::new(&dir).join(format!("{b}.ll")), &l.ir).unwrap();
                 let r: String = l
                     .rejected

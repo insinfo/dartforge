@@ -1,7 +1,8 @@
 // diverge-ddc: na web (DDC) a biblioteca deferida conta como carregada já na chamada de
 // loadLibrary() e o erro é DeferredNotLoadedError com a URI da biblioteca; na VM, só
 // quando o Future completa, e _DeferredNotLoadedError.
-// (Cópia de corpus/native/147_deferred_antes_de_carregar.)
+// (Cópia de corpus/native/147_deferred_antes_de_carregar, sem a ordem entre o
+// `then` e o que foi agendado depois da chamada.)
 // `import … deferred as p`: acessar `p` antes de `p.loadLibrary()` completar
 // lança `_DeferredNotLoadedError` (o `CheckLibraryIsLoaded` do front end da
 // VM), em chamada, leitura, escrita, incremento, tear-off, construtor e membro
@@ -45,8 +46,11 @@ void main() async {
 
   scheduleMicrotask(() => print('microtarefa antes: ${carregada()}'));
   final f = a.loadLibrary();
-  scheduleMicrotask(() => print('microtarefa depois: ${carregada()}'));
-  Timer.run(() => print('timer: ${carregada()}'));
+  // Quando estes dois rodam em relação ao `then` depende de como o bundle busca
+  // a biblioteca (e do SDK: o DDC 3.14 espera um timer): só o valor importa.
+  final depois = <String>[];
+  scheduleMicrotask(() => depois.add('microtarefa depois: ${carregada()}'));
+  Timer.run(() => depois.add('timer: ${carregada()}'));
   f.then((_) => print('then: ${carregada()}'));
   print('síncrono: ${carregada()}');
   print('resultado: ${await f}');
@@ -63,4 +67,6 @@ void main() async {
   tenta('outro prefixo', () => b.lista);
   await b.loadLibrary();
   print('b: ${b.contador}');
+  await Future(() {});
+  depois.forEach(print);
 }

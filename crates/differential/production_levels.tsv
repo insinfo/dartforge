@@ -53,6 +53,7 @@
 3	367_interop_checa_o_resultado_generico	implicit downcast	the results of generic `external` members are no longer cast to the type argument
 3	368_interop_checa_o_resultado_em_codigo_generico	implicit downcast	the results of `external` members read in generic code are no longer cast to the type variable
 3	729_checked_result_of_an_external_index_operator	implicit downcast	the result of an `external operator []` is no longer cast to its declared type: `null` instead of `TypeError`; `dart compile js` drops the same check at -O3 and -O4
+3	736_private_named_parameters_torn_off	dynamic-call argument check	two dynamic calls pass a value of the wrong type to a torn-off constructor, which is no longer checked, as in dart2js 3.14.5; the program is in `corpus/modern`
 3	375_escrita_dinamica_em_campo_final	dynamic-call argument check	`ql._q = 's'` through `dynamic`, on the setter that a mixin's final field overrides, no longer throws `TypeError`
 3	420_pattern_assignment_casts	implicit downcast	the conversion of the whole `dynamic` value to the type the pattern asks for goes away: a declaration throws `StateError` instead of `TypeError`, and an assignment to a promoted variable accepts the wrong value; the cast to the declared type of each variable stays (dart2js -O4 also removes it where the dropped conversion would have proved it, in 9 lines)
 3	421_cast_written_as_dynamic	implicit downcast	the value of `as dynamic` goes unchecked to the typed place that receives it, and the program ends at the first use that needs the value (dart2js -O4 too, one step later)
@@ -69,6 +70,7 @@
 3	444_private_covariance_through_a_foreign_implementer	parameter check	the thrower of a private member of another library no longer checks a covariant parameter: `NoSuchMethodError` instead of `TypeError`
 3	438_functions_given_to_javascript	parameter check	the arguments that JavaScript passes to a function given with `.toJS` or `allowInterop` are no longer checked, as in dart2js
 3	493_forwarded_constructor_tear_offs_dynamic	dynamic-call argument check	every "wrong" line calls a constructor tear-off dynamically with an argument of another type, which no longer throws `TypeError`
+3	721_abstract_covariant_setter_of_a_mixin	dynamic-call argument check	`d.sx = 'x'` through `dynamic` no longer throws `TypeError` where the setter takes a `num`; `dart compile js` drops the same check at -O3 and -O4
 3	701_the_value_a_factory_returns	implicit downcast	the implicit conversion of the `dynamic` value that a factory returns is no longer checked
 3	702_dynamic_objects_out_of_every_body	implicit downcast	the implicit conversion of the `dynamic` value that a body gives back is no longer checked
 4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)

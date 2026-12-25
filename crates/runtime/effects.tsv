@@ -172,6 +172,7 @@ dartforge_ffi_register_compound	1	1	0
 dartforge_ffi_register_trampoline	1	1	0
 dartforge_ffi_register_type	1	1	0
 dartforge_ffi_return_pointer	1	1	1
+dartforge_file_watch_destroy	0	0	0
 dartforge_format_exception_new	1	1	1
 dartforge_forward_nsm	1	1	1
 dartforge_gc_collect	1	1	0
@@ -216,6 +217,7 @@ dartforge_native_Crypto_GetRandomBytes	1	1	1
 dartforge_native_DartApiDLInitializeData	1	1	0
 dartforge_native_DartApiDLMajorVersion	1	1	0
 dartforge_native_DartApiDLMinorVersion	1	1	0
+dartforge_native_DartForge_FileSystemWatcher_events	1	1	1
 dartforge_native_DartForge_GrowableList_reserve	1	1	0
 dartforge_native_DartForge_List_copy	1	1	0
 dartforge_native_DartForge_List_fill	1	1	0
@@ -418,6 +420,8 @@ dartforge_native_DateTime_currentTimeMicros	1	1	0
 dartforge_native_DateTime_timeZoneName	1	1	0
 dartforge_native_DateTime_timeZoneOffsetInSeconds	1	1	0
 dartforge_native_Developer_NativeRuntime_buildId	1	1	0
+dartforge_native_Developer_NativeRuntime_stopStreamingTimeline	1	1	0
+dartforge_native_Developer_NativeRuntime_streamTimelineTo	1	1	0
 dartforge_native_Developer_debugger	1	1	0
 dartforge_native_Developer_getIsolateIdFromSendPort	1	1	0
 dartforge_native_Developer_getObjectId	1	1	0
@@ -767,8 +771,10 @@ dartforge_native_Timeline_getNextTaskId	1	1	0
 dartforge_native_Timeline_getTraceClock	1	1	0
 dartforge_native_Timeline_isDartStreamEnabled	1	1	0
 dartforge_native_Timeline_reportTaskEvent	1	1	0
+dartforge_native_Timer_postTimerEvent	0	0	0
 dartforge_native_TwoByteString_allocateFromTwoByteList	1	1	0
 dartforge_native_TypedDataBase_length	1	1	0
+dartforge_native_TypedDataBase_memEquals	1	1	1
 dartforge_native_TypedDataBase_setClampedRange	1	1	1
 dartforge_native_TypedDataView_offsetInBytes	1	1	0
 dartforge_native_TypedDataView_typedData	1	1	0

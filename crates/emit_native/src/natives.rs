@@ -173,6 +173,8 @@ pub const INTRINSICS: &[(&str, &str)] = &[
     ("_asin", "DartForge_math_asin"),
     ("_atan", "DartForge_math_atan"),
     ("_atan2", "DartForge_math_atan2"),
+    // An external with a native until 3.13.
+    ("_isDartStreamEnabled", "Timeline_isDartStreamEnabled"),
     ("_cos", "DartForge_math_cos"),
     ("_doublePow", "DartForge_math_pow"),
     ("_exp", "DartForge_math_exp"),
@@ -217,6 +219,7 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DartApiDLInitializeData"),
     runtime("DartApiDLMajorVersion"),
     runtime("DartApiDLMinorVersion"),
+    runtime("DartForge_FileSystemWatcher_events"),
     runtime("DartForge_GrowableList_reserve"),
     runtime("DartForge_List_copy"),
     runtime("DartForge_List_fill"),
@@ -356,6 +359,8 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DateTime_timeZoneName"),
     runtime("DateTime_timeZoneOffsetInSeconds"),
     runtime("Developer_NativeRuntime_buildId"),
+    runtime("Developer_NativeRuntime_stopStreamingTimeline"),
+    runtime("Developer_NativeRuntime_streamTimelineTo"),
     pending("Developer_NativeRuntime_writeHeapSnapshotToFile"),
     runtime("Developer_debugger"),
     runtime("Developer_getIsolateIdFromSendPort"),
@@ -410,6 +415,7 @@ pub const NATIVES: &[NativeEntry] = &[
     pending("Ffi_GetFfiNativeResolver"),
     pending("Ffi_createNativeCallableIsolateLocal"),
     pending("Ffi_createNativeCallableListener"),
+    pending("Ffi_deleteIsolateGroupNativeCallable"),
     runtime("Ffi_dl_close"),
     runtime("Ffi_dl_executableLibrary"),
     runtime("Ffi_dl_lookup"),
@@ -595,12 +601,18 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("InternetAddress_ParseScopedLinkLocalAddress"),
     runtime("InternetAddress_RawAddrToString"),
     runtime("InvocationMirror_unpackTypeArguments"),
+    pending("Isolate_create_"),
     runtime("Isolate_exit_"),
     runtime("Isolate_getCurrentRootUriStr"),
     runtime("Isolate_getDebugName"),
     runtime("Isolate_getPortAndCapabilitiesOfCurrentIsolate"),
+    pending("Isolate_isPinnedToCurrentThread"),
+    pending("Isolate_pinToCurrentThread"),
     pending("Isolate_registerKernelBlob"),
+    pending("Isolate_runEventLoopSync_"),
+    pending("Isolate_runSync_"),
     runtime("Isolate_sendOOB"),
+    pending("Isolate_shutdownSync_"),
     runtime("Isolate_spawnFunction"),
     runtime("Isolate_spawnUri"),
     pending("Isolate_unregisterKernelBlob"),
@@ -738,10 +750,12 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("Timeline_getTraceClock"),
     runtime("Timeline_isDartStreamEnabled"),
     runtime("Timeline_reportTaskEvent"),
+    runtime("Timer_postTimerEvent"),
     runtime("TwoByteString_allocateFromTwoByteList"),
     pending("TypeError_throwNew"),
     pending("Type_equality"),
     runtime("TypedDataBase_length"),
+    runtime("TypedDataBase_memEquals"),
     runtime("TypedDataBase_setClampedRange"),
     runtime("TypedDataView_offsetInBytes"),
     runtime("TypedDataView_typedData"),
@@ -880,7 +894,7 @@ pub fn in_unified_space(name: &str) -> Option<(Package, bool)> {
         {
             (P4, true)
         }
-        "TypedDataBase_setClampedRange" => (P4, false),
+        "TypedDataBase_memEquals" | "TypedDataBase_setClampedRange" => (P4, false),
         n if n.starts_with("Float32x4_")
             || n.starts_with("Int32x4_")
             || n.starts_with("Float64x2_") =>
@@ -1170,13 +1184,19 @@ mod inventory {
                 for (target, libraries) in [
                     (
                         crate::sdk_module::OVERLAY_TARGET,
-                        crate::sdk_module::SOURCE_LIBRARIES,
+                        crate::sdk_module::source_libraries(crate::sdk_tests()),
                     ),
                     (
                         crate::sdk_module::WASM_OVERLAY_TARGET,
-                        crate::sdk_module::WASM_SOURCE_LIBRARIES,
+                        crate::sdk_module::WASM_SOURCE_LIBRARIES.to_vec(),
                     ),
                 ] {
+                    // The WebAssembly target only compiles the libraries of 3.6.
+                    if target == crate::sdk_module::WASM_OVERLAY_TARGET
+                        && !crate::sdk_module::wasm_supports(crate::sdk_tests())
+                    {
+                        continue;
+                    }
                     let sdk = crate::sdk_module::sdk_sources_layout(
                         dartforge_elements::sdk::SdkLayout::load_with_overlay(
                             crate::sdk_tests(),
@@ -1188,7 +1208,7 @@ mod inventory {
                     let tmp = tempfile::tempdir().unwrap();
                     let entry = tmp.path().join("main.dart");
                     let mut source = String::new();
-                    for b in libraries {
+                    for b in &libraries {
                         source.push_str(&format!("import 'dart:{b}';\n"));
                     }
                     source.push_str("void main() {}\n");
@@ -1197,7 +1217,7 @@ mod inventory {
                     let (program, diags) =
                         dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
                     assert!(diags.is_empty(), "{target}: {diags:?}");
-                    all.extend(inventory(&program, &interner, libraries));
+                    all.extend(inventory(&program, &interner, &libraries));
                 }
                 all
             })
@@ -1224,10 +1244,27 @@ mod inventory {
             "DartForge_native_pump_set_dispatcher",
             "DartForge_native_pump_supported",
         ];
+        // Only the libraries of Dart 3.14 declare these (corpus/sdk-3.14).
+        let since_3_14 = [
+            "DartForge_FileSystemWatcher_events",
+            "Developer_NativeRuntime_stopStreamingTimeline",
+            "Developer_NativeRuntime_streamTimelineTo",
+            "Ffi_deleteIsolateGroupNativeCallable",
+            "Isolate_create_",
+            "Isolate_isPinnedToCurrentThread",
+            "Isolate_pinToCurrentThread",
+            "Isolate_runEventLoopSync_",
+            "Isolate_runSync_",
+            "Isolate_shutdownSync_",
+            "Timer_postTimerEvent",
+            "TypedDataBase_memEquals",
+        ];
         let leftover: Vec<&str> = NATIVES
             .iter()
             .map(|n| n.name)
-            .filter(|n| !names.contains(n) && !package_contracts.contains(n))
+            .filter(|n| {
+                !names.contains(n) && !package_contracts.contains(n) && !since_3_14.contains(n)
+            })
             .collect();
         assert!(
             leftover.is_empty(),

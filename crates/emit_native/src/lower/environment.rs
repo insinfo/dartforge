@@ -396,7 +396,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     depth + 1,
                 )
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_)
+            | ExprKind::Property { .. }
+            | ExprKind::DotShorthand { .. } => {
                 let vid = match self.ctx.get_resolved(unit, e)? {
                     Resolved::Element(Element::Variable(v))
                     | Resolved::Member {
@@ -469,7 +471,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }),
                 }
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_)
+            | ExprKind::Property { .. }
+            | ExprKind::DotShorthand { .. } => {
                 let vid = match self.ctx.get_resolved(unit, e)? {
                     Resolved::Element(Element::Variable(v))
                     | Resolved::Member {

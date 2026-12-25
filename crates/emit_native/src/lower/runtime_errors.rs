@@ -38,7 +38,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let v = if p.kind == dartforge_frontend::ast::ParameterKind::Named {
                     evaluated
                         .iter()
-                        .find(|(n, _)| *n == p.name)
+                        .find(|(n, _)| *n == p.external_name)
                         .map(|(_, v)| v.clone())
                 } else {
                     positionals.next()

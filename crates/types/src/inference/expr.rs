@@ -4268,8 +4268,11 @@ fn constructor_tearoff(
     // also a reference to it. Factories declared in the enum can be
     // referenced.
     // `dart2js` only refuses them in a call; the VM, in a tear-off too
-    // ("Enum constructors can't be torn off").
-    if !inf.table.web_target
+    // ("Enum constructors can't be torn off"), and `dart2js` too from 3.14 on.
+    if (!inf.table.web_target
+        || inf
+            .program
+            .platform_since(dartforge_frontend::LanguageVersion::DART_3_14))
         && inf.program.class(c).kind == dartforge_elements::model::ClassKind::Enum
         && (constructor.is_some_and(|f| !inf.program.function(f).factory)
             || (constructor.is_none() && Some(name.sym) == inf.sym.new_))
@@ -4478,7 +4481,7 @@ fn generic_alias_tearoff(
 /// The type of the tear-off of a constructor of `c` with signature `sig`:
 /// instantiated with `args`, or generic over new parameters in place of the
 /// class's.
-fn tearoff_with_arguments(
+pub(crate) fn tearoff_with_arguments(
     inf: &mut BodyInferrer<'_>,
     c: ClassId,
     sig: TypeId,

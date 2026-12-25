@@ -99,6 +99,29 @@ pub extern "C" fn dartforge_native_Timeline_isDartStreamEnabled() -> u8 {
     0
 }
 
+/// `NativeRuntime.streamTimelineTo` (3.14): there is no timeline here, and the message
+/// is that of a VM built without it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Developer_NativeRuntime_streamTimelineTo(
+    _recorder: i64,
+    _path: i64,
+    _streams: i64,
+    _profiler: u8,
+    _interval: i64,
+) {
+    throw_unsupported("Timeline support was excluded during build.");
+}
+
+/// `NativeRuntime.stopStreamingTimeline` (3.14), as above.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Developer_NativeRuntime_stopStreamingTimeline() {
+    throw_unsupported("Timeline support was excluded during build.");
+}
+
+/// `_postTimerEvent` (3.14): an event of the VM service, which does not exist here.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_Timer_postTimerEvent(_milliseconds: i64) {}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Timeline_getNextTaskId() -> i64 {
     0

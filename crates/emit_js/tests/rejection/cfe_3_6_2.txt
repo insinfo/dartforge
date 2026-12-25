@@ -3115,6 +3115,46 @@ void main() { switch (1.0) { case 1.0: break; } }
 === refused 2
 // @dart = 2.19
 void main() { switch (0.5) { case 0.5: break; } }
+=== accepted
+class Holder {
+  final int size;
+  const Holder(int? size) : size = size!;
+  const Holder.lazy(int? x) : size = x == null ? 0 : x!;
+  const Holder.checked(int? x) : size = 1, assert(x == null || x! > 0);
+}
+class Sub extends Holder {
+  const Sub(int? a) : super(a!);
+}
+const lazy = Holder.lazy(null);
+const checked = Holder.checked(null);
+void main() {
+  print(Holder(2).size + Sub(4).size + lazy.size + checked.size);
+}
+=== accepted
+class Holder {
+  final int size;
+  const Holder(int? size) : size = size!;
+  const Holder.lazy(int? x) : size = x == null ? 0 : x!;
+  const Holder.checked(int? x) : size = 1, assert(x == null || x! > 0);
+  const Holder.redirecting(int? x) : this.other(x!);
+  const Holder.other(this.size);
+}
+class Sub extends Holder {
+  const Sub(int? a) : super.other(a!);
+}
+class Defaults {
+  final int? given;
+  final int size;
+  const Defaults([this.given = 3]) : size = given!;
+}
+const lazy = Holder.lazy(3);
+void main() {
+  print([const Holder(2), const Holder(3)]);
+  print(const Sub(4));
+  const Defaults();
+  const Holder.checked(4);
+  const Holder.redirecting(1);
+}
 === refused 1
 extension type E(int c) { E.t(String s) : this(s); }
 void main() {}

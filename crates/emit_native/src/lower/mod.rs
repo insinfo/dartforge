@@ -1436,7 +1436,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
 
     // Record shapes with a named field (P3, `records.rs`): one "class"
     // per shape, with a generated `toString()`, and the structural equality.
-    for k in 0..ctx.record_shapes.len() {
+    for k in ctx.defined_shapes() {
         let id = crate::context::SHAPE_BASE_ID + k as u32;
         let (npos, names) = &ctx.record_shapes[k];
         let symbol = format!("df.$record.{k}.toString");
@@ -1458,10 +1458,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
                 module.subtyping_edges.push((id, c));
             }
         }
-        let Some(u) = ctx
-            .entry_lib
-            .and_then(|l| ctx.program.library(l).units.first().copied())
-        else {
+        let Some(u) = ctx.shape_unit() else {
             continue;
         };
         let mut builder =
@@ -1474,15 +1471,13 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         builder.lower_shape_hash(k);
         builder.finish(&mut module);
     }
-    if !ctx.record_shapes.is_empty()
-        && let Some(u) = ctx
-            .entry_lib
-            .and_then(|l| ctx.program.library(l).units.first().copied())
+    if !ctx.defined_shapes().is_empty()
+        && let Some(u) = ctx.shape_unit()
     {
         let mut builder = fn_builder::FnBuilder::new(
             ctx,
             u,
-            records::EQUAL_SYMBOL.to_string(),
+            records::equal_symbol(ctx).to_string(),
             "==".to_string(),
             Type::I1,
         );

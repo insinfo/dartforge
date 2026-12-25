@@ -1,5 +1,7 @@
-// The front end compares an override of `operator ==(dynamic)` with `Object` as
-// the operand, in every form of inheritance; the analyzer refuses these.
+// sdk-3.14: erro-de-compilacao
+// The front end before 3.14 compares an override of `operator ==(dynamic)` with
+// `Object` as the operand, in every form of inheritance; the analyzer refuses
+// these.
 class A {
   final int n;
   A(this.n);

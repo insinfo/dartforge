@@ -1235,6 +1235,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(r) = self.call_annotated_native(fid, args, span) {
                     return Some(r);
                 }
+                if let Some(r) = self.ffi_field_accessor(fid, this.as_ref(), args) {
+                    return Some(r);
+                }
                 // An `external` of the program that nothing implements (no
                 // native, no interop): the VM throws `NoSuchMethodError` at the
                 // call (`external const A.foo(dynamic arg);`).
@@ -4161,14 +4164,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 }
-/// The record shapes with a named field of the program (`records.rs`) with the
-/// source SDK: each one gets the method table — `toString` and `==`
+/// The record shapes with a named field that this module defines (`records.rs`,
+/// [`Context::defined_shapes`]) with the source SDK: each one gets the method table — `toString` and `==`
 /// (the generated ones), and the members of `Object` — with the adapters.
 pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
-    let Some(u) = ctx
-        .entry_lib
-        .and_then(|l| ctx.program.library(l).units.first().copied())
-    else {
+    let Some(u) = ctx.shape_unit() else {
         return;
     };
     let object = ctx
@@ -4176,7 +4176,7 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         .object_class
         .map(|c| method_table(ctx, c))
         .unwrap_or_default();
-    for k in 0..ctx.record_shapes.len() {
+    for k in ctx.defined_shapes() {
         let id = crate::context::SHAPE_BASE_ID + k as u32;
         let base = format!("df.$record.{k}");
         // toString$c
@@ -4222,7 +4222,7 @@ pub fn record_shape_tables(ctx: &Context, module: &mut Module) {
         );
         let r = b.emit_call_with_check(
             Instruction::CallStatic {
-                symbol: super::records::EQUAL_SYMBOL.to_string(),
+                symbol: super::records::equal_symbol(ctx).to_string(),
                 args: vec![recv, other],
                 ret_ty: Type::I1,
             },

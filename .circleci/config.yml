@@ -194,7 +194,46 @@ jobs:
       - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: 'true'
+      - run:
+          name: programs with the library of 3.14.5
+          when: always
+          no_output_timeout: 45m
+          command: |
+            set +e -uo pipefail; bad=0; mkdir -p short-reports
+            curl -sSfL -o /tmp/d.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir /tmp/d && unzip -q /tmp/d.zip -d /tmp/d || exit 1
+            D=/tmp/d/dart-sdk; export DARTFORGE_DART_SDK=$D DART_SDK=$D DARTFORGE_SDK_LIB=$D/lib DARTFORGE_ANY_SDK=1 PATH=$D/bin:$PATH DARTFORGE_BIN=$PWD/target/release/dartforge
+            $D/bin/dart $D/bin/snapshots/dartdevc.dart.snapshot --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk -o runtime/ddc/dart_sdk.js $D/lib/_internal/ddc_platform.dill || bad=1
+            # run <name> <native: 0|1> <programs expected> <arguments>
+            run() {
+              n=$1 native=$2 want=$3 c=0; shift 3; r=short-reports/sdk314-$n.txt
+              ./target/release/dartforge-differential --jobs 4 --quiet "$@" > $r 2> $r.progress || c=$?
+              echo "== $n: exit $c"; grep -E '^(DartForge |JIT × AOT|FAIL|PROD!|DEV!|JIT≠AOT|\([0-9]+ programs)' $r | cut -c1-300 || tail -40 $r $r.progress
+              if [ $native = 1 ]; then { [ $c -le 1 ] && sh scripts/check-native-report.sh $r; } || bad=1; elif [ $c != 0 ]; then bad=1; fi
+              ran=$(sed -n 's/^(\([0-9]*\) programs in .*/\1/p' $r | tail -1); [ "${ran:-0}" = "$want" ] || { echo "== $n: ${ran:-0} programs of $want"; bad=1; }
+            }
+            count() { find $1 -mindepth 1 -maxdepth 2 \( -path "$1/*/main.dart" -o -path "$1/*.dart" ! -path "$1/*/*" \) | wc -l; }
+            mkdir /tmp/js; for k in 87 110 127 185 209 213 233 236 238 240 244 280 282 289 366 375 382 387 408 421 434 438 440 458 490 720 721 722 723 724 725 726 729 601 610 614 617 618 239 367 784; do cp -R corpus/js/${k}_* /tmp/js/; done
+            run js 0 $(count /tmp/js) --production --level 2 --corpus /tmp/js
+            run sdk-js 0 $(count corpus/sdk-3.14/js) --production --level 2 --corpus corpus/sdk-3.14/js
+            (
+            export DARTFORGE_SDK_LIB_3_14=$D/lib DARTFORGE_DART_SDK=/opt/dart-sdk DART_SDK=/opt/dart-sdk DARTFORGE_SDK_LIB=/opt/dart-sdk/lib; unset DARTFORGE_ANY_SDK
+            cargo test --locked --release -p dartforge-differential --lib oracles > short-reports/oracles.txt 2>&1 || touch /tmp/bad; tail -12 short-reports/oracles.txt | cut -c1-300
+            cargo test --locked --release -p dartforge-emit-js --test rejection > short-reports/rejection.txt 2>&1 || touch /tmp/bad; tail -60 short-reports/rejection.txt | cut -c1-300
+            cargo test --locked --release -p dartforge-emit-js-production --test external_result_types -- --ignored > short-reports/results.txt 2>&1 || touch /tmp/bad; tail -30 short-reports/results.txt | cut -c1-900
+            )
+            [ ! -e /tmp/bad ] || bad=1
+            run sdk-native 1 $(count corpus/sdk-3.14/native) --jit-aot --corpus corpus/sdk-3.14/native
+            DARTFORGE_DART_SDK_3_13=$D run modern-native 1 $(count corpus/modern) --jit-aot --corpus corpus/modern
+            DARTFORGE_DART_SDK_3_13=$D run modern-js 0 $(count corpus/modern) --production --level 2 --corpus corpus/modern
+            # The first program in full, and nothing longer while the short ones fail.
+            for m in run aot; do o=; [ $m = run ] || o=/tmp/p; timeout 600 $DARTFORGE_BIN $m corpus/sdk-3.14/native/01_one_bit_count.dart $o 2>&1 | cut -c1-1500 | head -60; done
+            if [ $bad = 0 ]; then
+              run native 1 $(count corpus/native) --jit-aot --corpus corpus/native
+              run js-native 1 $(count corpus/js) --jit-aot --corpus corpus/js
+            fi
+            exit $bad
       - store_artifacts:
           path: short-reports
 

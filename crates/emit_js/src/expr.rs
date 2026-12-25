@@ -968,10 +968,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// `D` of a dot shorthand: from the context registered for it, otherwise
-    /// from the `expected` type of its own position. Without a declaration,
-    /// records the language error (outside speculative emission).
+    /// `D` of a dot shorthand: the one that the common inference recorded, which
+    /// can be an extension type, erased in the emitter's types; where it does not
+    /// reach, from the context registered for the shorthand, otherwise from the
+    /// `expected` type of its own position. Without a declaration, records the
+    /// language error (outside speculative emission).
     pub(crate) fn shorthand_class(&mut self, e: ExprId, expected: Option<&Ty>) -> Option<ClassId> {
+        let types = self.ctx.bodies.units.get(self.unit.0 as usize);
+        if let Some(Resolved::Element(Element::Class(d))) = types.and_then(|u| u.get_resolved(e)) {
+            return Some(*d);
+        }
         let ctx = match self.shorthand_contexts.get(&e) {
             Some(Some(t)) => Some(t.clone()),
             _ => expected.cloned(),
@@ -3687,8 +3693,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             };
         }
-        let cls = self.class_ref(c);
-        let js = format!("{cls}{}", js::prop_access(&static_member_name(n)));
+        let js = self.static_member_ref(c, n);
         match mk {
             // SDK mode: inside `JS()` and in the runtime, the *tearoff* is raw.
             MemberKind::Method(fid)
@@ -4087,8 +4092,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             FunctionKind::Function | FunctionKind::Operator => Some(self.extension_tearoff(
                 recv,
-                &lib_var,
-                &format!("{ext_name}|{name}"),
+                &format!(
+                    "{lib_var}[{}]",
+                    js::string_literal(&format!("{ext_name}|{name}"))
+                ),
                 args,
                 fid,
                 &subst,

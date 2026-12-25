@@ -743,7 +743,13 @@ pub(crate) fn order_classes(ctx: &Ctx, classes: &[ClassId]) -> Vec<ClassId> {
         }
         done.insert(c);
         let class = ctx.program.class(c);
-        if let Some(s) = class.supertype_class {
+        // An enum extends `_Enum`, which the model leaves out: `dart:core` has
+        // had an enum declared before it since 3.14.
+        let superclass = match class.kind {
+            ClassKind::Enum => ctx.underscore_enum,
+            _ => class.supertype_class,
+        };
+        if let Some(s) = superclass {
             if set.contains(&s) {
                 visit(ctx, s, set, done, out);
             }

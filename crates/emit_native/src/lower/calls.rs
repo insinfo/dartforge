@@ -265,12 +265,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 _ => {}
             }
         }
-        // Instantiation without `new`: `C(…)`, `C.name(…)`.
+        // Instantiation without `new`: `C(…)`, `C.name(…)`, `.name(…)`.
         if let Some(Resolved::Constructor(fid)) =
             self.ctx.get_resolved(self.unit_id, expr_id).cloned()
         {
             self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
-            return self.instantiate(ast, fid, &arguments.args, expr.span);
+            let saved = self.in_const_context;
+            if super::constants::const_shorthand(ast, *target)
+                && self.environment_factory(fid).is_some()
+            {
+                self.in_const_context = true;
+            }
+            let value = self.instantiate(ast, fid, &arguments.args, expr.span);
+            self.in_const_context = saved;
+            return value;
         }
         // `A()`/`A.name()` of a named mixin application (`class A = B with
         // C;`), as `new A(…)`: without a declared constructor, that of the
@@ -278,6 +286,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(fid) = self.mixin_application_creation(ast, *target, expr_id) {
             self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
             return self.instantiate(ast, fid, &arguments.args, expr.span);
+        }
+
+        // `.id(…)` (3.10) with `id` static in the declaration of the context:
+        // the call `D.id(…)`. Of a constructor it was created above.
+        if let ExprKind::DotShorthand { name, .. } = &ast.expr(*target).kind
+            && let Some(resolved @ Resolved::Member { class, .. }) =
+                self.ctx.get_resolved(self.unit_id, *target).cloned()
+        {
+            return self.static_class_call(
+                ast,
+                expr_id,
+                Some(class),
+                name.sym,
+                Some(resolved),
+                arguments,
+            );
         }
 
         // Method calls on an object / collection
@@ -430,7 +454,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
             // `C.m(…)`: a static user method.
             // `C.m(…)` (and `Alias.m(…)`, with `typedef Alias = C`).
-            let target_is_class = matches!(
+            // `.new.m(…)` calls a member of the function torn off (3.10).
+            let target_is_class = !matches!(
+                ast.expr(*inner_target).kind,
+                ExprKind::DotShorthand { .. }
+            ) && matches!(
                 self.ctx.get_resolved(self.unit_id, *inner_target),
                 Some(Resolved::Element(
                     dartforge_elements::model::Element::Class(_)
@@ -438,100 +466,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 ))
             );
             if target_is_class {
-                // `C.name(…)` that is a named constructor (the resolution stayed on the
-                // target, not on the call).
-                if let Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) =
-                    self.ctx.get_resolved(self.unit_id, *inner_target).cloned()
-                    && !matches!(resolved_target, Some(Resolved::Member { .. }))
-                    && let Some(f) = self.constructor_of(c, method_name.sym)
-                {
-                    self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
-                    return self.instantiate(ast, f, &arguments.args, expr.span);
-                }
-                // No resolution of the member (inference did not resolve the
-                // access): the static of the class by name.
-                let resolved_target = resolved_target.or_else(|| {
-                    let Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) =
-                        self.ctx.get_resolved(self.unit_id, *inner_target).cloned()
-                    else {
-                        return None;
-                    };
-                    let f = *self.ctx.program.classes[c.0 as usize]
-                        .static_members
-                        .get(&method_name.sym)?;
-                    Some(Resolved::Member {
-                        class: c,
-                        member: MemberRef::Function(f),
-                        via_super: false,
-                    })
-                });
-                if let Some(Resolved::Member { member, .. }) = &resolved_target {
-                    let value_member = match *member {
-                        MemberRef::Variable(v) => {
-                            super::is_global(self.ctx, v)
-                                && self.ctx.compiled_library(
-                                    self.ctx.program.variables[v.0 as usize].library,
-                                )
-                        }
-                        MemberRef::Function(f) => {
-                            let function = &self.ctx.program.functions[f.0 as usize];
-                            crate::lower::user_function(self.ctx, f.0 as usize)
-                                && (function
-                                    .variable
-                                    .is_some_and(|v| super::is_global(self.ctx, v))
-                                    || function.static_
-                                        && function.kind
-                                            == dartforge_elements::model::FunctionKind::Getter)
-                        }
-                    };
-                    if value_member {
-                        // Capture the field/getter value before evaluating any
-                        // argument, which may replace it or invoke another getter.
-                        let callee = self.read_implicit_member(*member, expr.span);
-                        let evaluated = self.evaluate_args(ast, &arguments.args);
-                        return self.call_function_value(callee, &evaluated);
+                let class = match self.ctx.get_resolved(self.unit_id, *inner_target) {
+                    Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) => {
+                        Some(*c)
                     }
-                }
-                if let Some(Resolved::Member {
-                    member: MemberRef::Function(f),
-                    ..
-                }) = resolved_target
-                {
-                    let fid = f.0 as usize;
-                    if crate::lower::user_function(self.ctx, fid)
-                        && self.ctx.program.functions[fid].static_
-                    {
-                        if self.ctx.program.functions[fid].kind
-                            == dartforge_elements::model::FunctionKind::Getter
-                        {
-                            // `C.g(args)` reads `g` first and calls the returned
-                            // function. The arguments do not belong to the getter.
-                            let callee = self.call_direct(fid, None, Vec::new());
-                            let evaluated = self.evaluate_args(ast, &arguments.args);
-                            return self.call_function_value(callee, &evaluated);
-                        }
-                        let evaluated = self.evaluate_args(ast, &arguments.args);
-                        let args = self.match_args(fid, &evaluated);
-                        self.arm_tuple(fid, expr_id, arguments);
-                        return self.call_direct(fid, None, args);
-                    }
-                }
-                // `Error.throwWithStackTrace`, `ArgumentError.checkNotNull`…
-                // of the runtime error classes (`runtime_errors.rs`),
-                // through the static member of the class with that name.
-                if let Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) =
-                    self.ctx.get_resolved(self.unit_id, *inner_target).cloned()
-                    && let Some(&f) = self.ctx.program.classes[c.0 as usize]
-                        .static_members
-                        .get(&method_name.sym)
-                {
-                    let evaluated = self.evaluate_args(ast, &arguments.args);
-                    if let Some(op) = self.runtime_error_static(f.0 as usize, &evaluated, expr.span)
-                    {
-                        return op;
-                    }
-                }
-                return self.unsupported(&format!("static call `{m_name}`"), expr.span);
+                    _ => None,
+                };
+                return self.static_class_call(
+                    ast,
+                    expr_id,
+                    class,
+                    method_name.sym,
+                    resolved_target,
+                    arguments,
+                );
             }
             // `C.name(…)` without resolution (closure body, operand of
             // `throw`): a named constructor or a static method by name.
@@ -737,12 +685,121 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // Any other expression as the target (`f()()`, m['k']!(x),
         // (closure)(x)): its value is called (P1).
-        if !matches!(ast.expr(*target).kind, ExprKind::Identifier(_)) {
+        if !matches!(
+            ast.expr(*target).kind,
+            ExprKind::Identifier(_) | ExprKind::DotShorthand { .. }
+        ) {
             let f = self.lower_expr(ast, *target);
             let evaluated = self.evaluate_args(ast, &arguments.args);
             return self.call_function_value(f, &evaluated);
         }
         self.unsupported_call(ast, target, expr)
+    }
+
+    /// The call `expr_id` of the static member or constructor `name` of `class`
+    /// (`C.name(…)`, `.name(…)`). `class` is `None` when the target is an alias of
+    /// the class; `resolved_target` is what inference resolved `C.name` to.
+    fn static_class_call(
+        &mut self,
+        ast: &ast::Ast,
+        expr_id: ExprId,
+        class: Option<dartforge_elements::model::ClassId>,
+        name: dartforge_intern::SymbolId,
+        resolved_target: Option<Resolved>,
+        arguments: &ast::Arguments,
+    ) -> Operand {
+        let expr = ast.expr(expr_id);
+        // `C.name(…)` that is a named constructor (the resolution stayed on the
+        // target, not on the call).
+        if let Some(c) = class
+            && !matches!(resolved_target, Some(Resolved::Member { .. }))
+            && let Some(f) = self.constructor_of(c, name)
+        {
+            self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
+            return self.instantiate(ast, f, &arguments.args, expr.span);
+        }
+        // No resolution of the member (inference did not resolve the
+        // access): the static of the class by name.
+        let resolved_target = resolved_target.or_else(|| {
+            let Some(c) = class
+            else {
+                return None;
+            };
+            let f = *self.ctx.program.classes[c.0 as usize]
+                .static_members
+                .get(&name)?;
+            Some(Resolved::Member {
+                class: c,
+                member: MemberRef::Function(f),
+                via_super: false,
+            })
+        });
+        if let Some(Resolved::Member { member, .. }) = &resolved_target {
+            let value_member = match *member {
+                MemberRef::Variable(v) => {
+                    super::is_global(self.ctx, v)
+                        && self.ctx.compiled_library(
+                            self.ctx.program.variables[v.0 as usize].library,
+                        )
+                }
+                MemberRef::Function(f) => {
+                    let function = &self.ctx.program.functions[f.0 as usize];
+                    crate::lower::user_function(self.ctx, f.0 as usize)
+                        && (function
+                            .variable
+                            .is_some_and(|v| super::is_global(self.ctx, v))
+                            || function.static_
+                                && function.kind
+                                    == dartforge_elements::model::FunctionKind::Getter)
+                }
+            };
+            if value_member {
+                // Capture the field/getter value before evaluating any
+                // argument, which may replace it or invoke another getter.
+                let callee = self.read_implicit_member(*member, expr.span);
+                let evaluated = self.evaluate_args(ast, &arguments.args);
+                return self.call_function_value(callee, &evaluated);
+            }
+        }
+        if let Some(Resolved::Member {
+            member: MemberRef::Function(f),
+            ..
+        }) = resolved_target
+        {
+            let fid = f.0 as usize;
+            if crate::lower::user_function(self.ctx, fid)
+                && self.ctx.program.functions[fid].static_
+            {
+                if self.ctx.program.functions[fid].kind
+                    == dartforge_elements::model::FunctionKind::Getter
+                {
+                    // `C.g(args)` reads `g` first and calls the returned
+                    // function. The arguments do not belong to the getter.
+                    let callee = self.call_direct(fid, None, Vec::new());
+                    let evaluated = self.evaluate_args(ast, &arguments.args);
+                    return self.call_function_value(callee, &evaluated);
+                }
+                let evaluated = self.evaluate_args(ast, &arguments.args);
+                let args = self.match_args(fid, &evaluated);
+                self.arm_tuple(fid, expr_id, arguments);
+                return self.call_direct(fid, None, args);
+            }
+        }
+        // `Error.throwWithStackTrace`, `ArgumentError.checkNotNull`…
+        // of the runtime error classes (`runtime_errors.rs`),
+        // through the static member of the class with that name.
+        if let Some(c) = class
+            && let Some(&f) = self.ctx.program.classes[c.0 as usize]
+                .static_members
+                .get(&name)
+        {
+            let evaluated = self.evaluate_args(ast, &arguments.args);
+            if let Some(op) = self.runtime_error_static(f.0 as usize, &evaluated, expr.span)
+            {
+                return op;
+            }
+        }
+        self.unsupported(&format!("static call `{}`", self.ctx.symbol_name(name)), expr.span)
     }
 
     /// The constructor that `A(…)`/`A.name(…)`/`p.A(…)` creates when `A` is a
@@ -780,7 +837,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let names_class = |e: ExprId| self.class_named_by(ast, e) == Some(c);
-        let name = if names_class(target) {
+        let name = if let Some((d, name)) = self.shorthand_constructor(ast, target) {
+            if d != c {
+                return None;
+            }
+            name
+        } else if names_class(target) {
             self.ctx.interner.lookup("")?
         } else {
             match &ast.expr(target).kind {
@@ -903,7 +965,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         expr: &ast::Expr,
     ) -> Operand {
         let what = match &ast.expr(*target).kind {
-            ExprKind::Property { name, .. } | ExprKind::Identifier(name) => {
+            ExprKind::Property { name, .. }
+            | ExprKind::Identifier(name)
+            | ExprKind::DotShorthand { name, .. } => {
                 format!("call `{}`", self.ctx.symbol_name(name.sym))
             }
             _ => "call of a function value".to_string(),
@@ -1109,6 +1173,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         name
     }
 
+    /// The class and the constructor key that `.id` names, when `id` is not a
+    /// static member of the declaration of its context.
+    pub(super) fn shorthand_constructor(
+        &self,
+        ast: &ast::Ast,
+        e: ExprId,
+    ) -> Option<(
+        dartforge_elements::model::ClassId,
+        dartforge_intern::SymbolId,
+    )> {
+        let ExprKind::DotShorthand { name, .. } = &ast.expr(e).kind else {
+            return None;
+        };
+        match self.ctx.get_resolved(self.unit_id, e)? {
+            Resolved::Element(dartforge_elements::model::Element::Class(c)) => {
+                Some((*c, self.constructor_key(name.sym)))
+            }
+            _ => None,
+        }
+    }
+
     /// The class whose static members `target.x` reaches: the class
     /// literal `C` (or `p.C`), or an alias `typedef A = C<…>` (specification
     /// §15 "Type Aliases": `A.x` is the static member `x` of `C`; the type
@@ -1118,6 +1203,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         target: ExprId,
     ) -> Option<dartforge_elements::model::ClassId> {
         use dartforge_elements::model::Element;
+        // `.new` has the class of its constructor, but it is a function (3.10).
+        let ast = &self.ctx.program.unit(self.unit_id).ast;
+        if matches!(ast.expr(target).kind, ExprKind::DotShorthand { .. }) {
+            return None;
+        }
         match self.ctx.get_resolved(self.unit_id, target)? {
             Resolved::Element(Element::Class(c)) => Some(*c),
             Resolved::Element(Element::Typedef(td)) => {

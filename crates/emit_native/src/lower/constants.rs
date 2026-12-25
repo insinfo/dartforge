@@ -158,7 +158,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     _ => None,
                 }
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_)
+            | ExprKind::Property { .. }
+            | ExprKind::DotShorthand { .. } => {
                 // The tear-off of a top-level or static function is a constant
                 // (`const F(main)`): the same key for the same function.
                 let tearoff = match self.ctx.get_resolved(self.unit_id, e) {
@@ -207,7 +209,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 self.creation_key(ast, e, arguments)
             }
-            ExprKind::Call { arguments, .. } if in_const => self.creation_key(ast, e, arguments),
+            ExprKind::Call { target, arguments } if in_const || const_shorthand(ast, *target) => {
+                self.creation_key(ast, e, arguments)
+            }
             ExprKind::List {
                 const_, elements, ..
             } => {
@@ -421,7 +425,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.constant_reader(self.unit_id, c.outer.clone())
                     .spread_parts(ast, c.initializer(), map)
             }
-            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+            ExprKind::Identifier(_)
+            | ExprKind::Property { .. }
+            | ExprKind::DotShorthand { .. } => {
                 let vid = match self.ctx.get_resolved(self.unit_id, e) {
                     Some(Resolved::Element(Element::Variable(v))) => *v,
                     Some(Resolved::Element(Element::Function(f))) => {
@@ -656,7 +662,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 ctx_const || *const_
             }
             ExprKind::Record { const_, .. } => ctx_const || *const_,
-            ExprKind::Call { .. } => ctx_const,
+            ExprKind::Call { target, .. } => ctx_const || const_shorthand(ast, *target),
             _ => false,
         };
         if !explicit {
@@ -1007,6 +1013,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 &ast.expr(e).kind,
                 ExprKind::Identifier(_)
                     | ExprKind::Property { .. }
+                    | ExprKind::DotShorthand { .. }
                     | ExprKind::Binary { .. }
                     | ExprKind::String(_)
             ) && self.in_const_context;
@@ -1028,6 +1035,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.in_const_context = saved;
         v
     }
+}
+
+/// `target` is that of a `const .id(…)`, a constant creation.
+pub(super) fn const_shorthand(ast: &ast::Ast, target: ExprId) -> bool {
+    matches!(
+        ast.expr(target).kind,
+        ExprKind::DotShorthand { const_: true, .. }
+    )
 }
 
 /// The value of the constant `int` operation `x op y`, with the VM's

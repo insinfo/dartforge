@@ -1515,7 +1515,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         arguments
                             .args
                             .iter()
-                            .find(|a| a.name.map(|n| n.sym) == p.name)
+                            .find(|a| a.name.map(|n| n.sym) == p.external_name)
                     } else {
                         positionals.next()
                     };

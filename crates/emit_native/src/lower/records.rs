@@ -14,13 +14,20 @@
 //! tests the shapes that have the field.
 
 use super::fn_builder::FnBuilder;
-use crate::context::SHAPE_BASE_ID;
+use crate::context::{Context, SHAPE_BASE_ID};
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{self, ExprId};
 
-/// Symbol of the structural equality of records with a shape.
-pub const EQUAL_SYMBOL: &str = "df.$record.equals";
+/// Symbol of the structural equality of the records whose shape the module
+/// defines. The SDK and the program have one each: an executable may link both.
+pub fn equal_symbol(ctx: &Context) -> &'static str {
+    if ctx.sdk_library {
+        "df.$record.sdk.equals"
+    } else {
+        "df.$record.equals"
+    }
+}
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `(e1, …, name: e)` with some named field.
@@ -372,7 +379,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// `df.$record.equals(a, b)`: same shape and equal fields (`==` of each
+    /// [`equal_symbol`]`(a, b)`: same shape and equal fields (`==` of each
     /// field); what is not a record with a shape goes to the runtime `==`.
     pub fn lower_record_equality(&mut self) {
         let a = Operand::Val(self.add_param("a".to_string(), Type::Ref));
@@ -394,11 +401,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::I64,
         );
         let shapes = self.ctx.record_shapes.clone();
+        let defined = self.ctx.defined_shapes();
         let b_runtime = self.new_block();
         let b_false = self.new_block();
         let mut cases = Vec::new();
         let mut blocks = Vec::new();
-        for (k, (npos, names)) in shapes.iter().enumerate() {
+        for k in defined {
+            let (npos, names) = &shapes[k];
             let bl = self.new_block();
             cases.push((i64::from(SHAPE_BASE_ID) + k as i64, bl));
             blocks.push((bl, k, npos + names.len()));

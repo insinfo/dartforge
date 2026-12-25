@@ -1557,7 +1557,7 @@ impl<'a> Ctx<'a> {
     /// without the `JS$` that `package:js` escapes names with (dart2js keeps
     /// it in a static member of a class). It can be a path (`@JS('a.b')`), from
     /// the global object or from the receiver; a member of `dart:js_interop`'s
-    /// kind only has the last name of it, as in dart2js 3.6.2.
+    /// kind only has the last name of it in dart2js 3.6.2, and all in 3.14.
     pub fn js_interop_member_name(&self, mk: &MemberKind, dart_name: &str) -> String {
         let (explicit, class, extension, lib, modern, static_) = match *mk {
             MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => {
@@ -1592,8 +1592,13 @@ impl<'a> Ctx<'a> {
         } else {
             class.is_some_and(|c| self.is_legacy_js_class(c))
         };
+        let path = top_level
+            || legacy
+            || self
+                .program
+                .platform_since(dartforge_frontend::LanguageVersion::DART_3_14);
         match explicit {
-            Some(Some(name)) if top_level || legacy => name.as_str(),
+            Some(Some(name)) if path => name.as_str(),
             Some(Some(name)) => name.rsplit('.').next().unwrap_or(name),
             _ if legacy && !static_ => js::legacy_name(dart_name),
             _ => dart_name,

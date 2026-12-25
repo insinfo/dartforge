@@ -1355,6 +1355,9 @@ fn cfe_redirect_arguments(
     let taken = constructor_type(inf, cls, c);
     let mut pairs = parameter_pairs(inf, given, taken);
     if inf.program.class(cls).kind == ClassKind::MixinApplication
+        && !inf
+            .program
+            .platform_since(dartforge_frontend::LanguageVersion::DART_3_14)
         && let Constructor::Declared(g) = c
     {
         let typed = typed_when_forwarded(inf.program, g);
@@ -2533,8 +2536,14 @@ pub(crate) fn infer_untyped_variable_type(inf: &mut BodyInferrer<'_>, vid: Varia
             // type): `final t = {0: {60: [1]}, 1: {}}` gives `t[0]` the context
             // `Map<dynamic, dynamic>`, so the nested literal is a
             // `Map<dynamic, dynamic>` too. The diagnostics are the second
-            // pass's. A cycle keeps the first pass (its type is `dynamic`).
-            if !inf.in_cycle.contains(&vid) {
+            // pass's. A cycle keeps the first pass (its type is `dynamic`). The
+            // CFE of 3.14 keeps the expression of the first pass, without the
+            // context (`cacheFieldInitializer`), whatever the language version.
+            let single_pass = inf.table.for_compile
+                && inf
+                    .program
+                    .platform_since(dartforge_frontend::LanguageVersion::DART_3_14);
+            if !single_pass && !inf.in_cycle.contains(&vid) {
                 inf.diagnostics.truncate(diagnostics);
                 inf.warning_units.truncate(diagnostics);
                 let mut cx = Body::to_variable(inf, vid, unit);

@@ -785,6 +785,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         format!("{}.{}", self.lib_var(lib), self.ctx.class_name(c))
     }
 
+    /// The static member `name` (read or called) of the class `c`.
+    pub fn static_member_ref(&self, c: ClassId, name: &str) -> String {
+        self.ddc_ext_type_function(c, name).unwrap_or_else(|| {
+            let member = js::prop_access(&static_member_name(name));
+            format!("{}{member}", self.class_ref(c))
+        })
+    }
+
     /// Reference to a top-level element.
     pub fn element_ref(&self, e: Element) -> Option<(String, Ty)> {
         match e {

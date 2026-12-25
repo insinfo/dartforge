@@ -80,6 +80,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP50 | dart2js | resultado errado sem aviso | `void main({int x = 3})`: o valor padrão de um parâmetro nomeado de `main` se perde quando ela não tem posicionais | continua no 3.14.5 | não buscado |
 | UP51 | dart2js, dartdevc | resultado errado sem aviso | `await` de um `Future` escrito pelo programa aceita um valor de outro tipo: um `String` fica com `10` | continua no 3.14.5 (dart2js); dartdevc só visto no 3.6.2 | não buscado |
 | UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
+| UP56 | VM | programa válido recusado | `set x(covariant int v);` abstrato num *mixin*: a escrita de `1.5` lança `TypeError`, mesmo com o setter concreto `set x(num v)` | só no 3.14.5 (o 3.6.2 está certo) | não buscado |
 | UP57 | dartdevc | resultado errado sem aviso | `f as int Function({int a})` passa quando `f` é `int Function({required int a})` | continua no 3.14.5 | não buscado |
 | UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
 | UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
@@ -1143,6 +1144,35 @@ void main() {
 - **Notes:** With a positional parameter the output is right. The generated function copies the positional parameters inside the closure that makes an iterator (`let i = i$;`); of the named ones it copies only the `opts` object, and the variables read from it stay outside.
 - *Origem:* testes oficiais de linguagem (JS118), 24/12/2026.
 
+### UP56
+
+**VM: an abstract `covariant` parameter of a mixin is checked in place of the parameter of the inherited method**
+
+```dart
+class Base {
+  num raw = 0;
+  set x(num v) => raw = v;
+}
+
+mixin Narrow on Base {
+  @override
+  set x(covariant int v);
+}
+
+class C extends Base with Narrow {}
+
+void main() {
+  final Base b = C();
+  b.x = 1.5;
+  print(b.raw);
+}
+```
+
+- **Expected:** `1.5`, as `dart run` 3.6.2 and `dart compile js -O2` 3.6.2 and 3.14.5 print. "Assignment" in the specification: "It is a dynamic type error if the dynamic type of o2 is not a subtype of the actual parameter type of said setter", and that setter is the one found by the lookup, the concrete `set x(num v)`.
+- **Actual:** a `TypeError` with `dart run` and `dart compile exe` of 3.14.5.
+- **Notes:** The same with a method (`String take(covariant int v);`). With the abstract declaration in a class (`abstract class Narrow extends Base`) instead of a mixin, the VM of 3.14.5 prints `1.5` too.
+- *Origem:* `corpus/js/375` com a biblioteca do 3.14.5, 24/12/2026.
+
 ### UP57
 
 **dartdevc: a cast between function types that differ only in `required` is dropped**
@@ -1804,3 +1834,10 @@ antes disso.
 - **SIMD na VM mais lento que o código escalar:**
   [#62618](https://github.com/dart-lang/sdk/issues/62618) e
   [#61087](https://github.com/dart-lang/sdk/issues/61087).
+- **VM 3.6.2 e 3.14.5 (UP92):** um isolado pausado não responde a um `ping` com
+  `Isolate.beforeNextEvent` enquanto ninguém o retoma. Pela documentação de
+  `Isolate.pause`, a pausa só para os eventos da fila, e o `ping` é uma mensagem
+  de controle. O teste oficial `tests/lib/isolate/ping_pause_test.dart` espera a
+  resposta e está em `Skip` por causa da
+  [#37787](https://github.com/dart-lang/sdk/issues/37787). Caso:
+  `corpus/native/536`.

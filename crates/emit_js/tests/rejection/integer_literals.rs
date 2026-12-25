@@ -2,6 +2,7 @@
 //! native and the web targets, against `integer_literals.txt`.
 
 use super::errors;
+use dartforge_elements::sdk::SdkLayout;
 use dartforge_emit_js::rejection::CompileError;
 
 /// An error of the official compilers: `p3 1+1 The integer literal …`.
@@ -62,6 +63,7 @@ fn check() {
     let program = program.split_once("\n\n").unwrap().1;
     let tmp = tempfile::tempdir().unwrap();
     let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+    let sdk_lib = SdkLayout::discover().expect("an SDK");
     let mut wrong = Vec::new();
     let mut literals = 0;
     for target in ["vm", "web"] {
@@ -85,7 +87,7 @@ fn check() {
             }
         }
         literals += files.len();
-        let mut found = errors(&files, target == "web");
+        let mut found = errors(&files, &sdk_lib, target == "web");
         for (file, (literal, rows)) in files.iter().zip(&expected) {
             let (mut ours, others): (Vec<_>, Vec<_>) =
                 (found.into_iter()).partition(|e| *e.file == *file.to_string_lossy());

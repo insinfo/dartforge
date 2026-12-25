@@ -1451,7 +1451,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .enumerate()
             .map(|(i, p)| EntryParam {
-                name: p.name.map(|n| self.ctx.symbol_name(n).to_string()),
+                // The one of the call: `x` for `{this._x}` (Dart 3.12).
+                name: p.external_name.map(|n| self.ctx.symbol_name(n).to_string()),
                 kind: p.kind,
                 required: p.kind == ParameterKind::Required || p.required,
                 pattern: DefaultValue::OfFunction(fid, i),
@@ -1938,7 +1939,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2266,7 +2267,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2454,7 +2455,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2593,7 +2594,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },

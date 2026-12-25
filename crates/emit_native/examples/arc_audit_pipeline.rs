@@ -72,7 +72,7 @@ fn audit(entry: &Path, sdk_in_group: bool, externs_inventory: bool) -> Result<()
     let mut m = dartforge_emit_native::lower::lower_program(&ctx);
     m.program_ids = ctx.program_ids();
     m.program_fields = ctx.program_fields();
-    m.sdk_records = sdk_module::sdk_records();
+    m.sdk_records = sdk_module::sdk_records_of(&program);
     m.runtime_cids = sdk_module::runtime_cids(&ctx);
     if !m.errors.is_empty() {
         return Err(format!("lowering: {:?}", m.errors));
@@ -256,7 +256,8 @@ fn lower_sdk_for_audit(
 ) -> Result<Vec<dartforge_emit_native::hir::Module>, String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let entry = tmp.path().join("main.dart");
-    let mut source: String = sdk_module::SOURCE_LIBRARIES
+    let sources = sdk_module::source_libraries(sdk_dir);
+    let mut source: String = sources
         .iter()
         .map(|b| format!("import 'dart:{b}';\n"))
         .collect();
@@ -272,7 +273,7 @@ fn lower_sdk_for_audit(
     let mut types = TypeTable::new();
     let core = CoreTypes::init(&mut types, &program, &interner);
     let (mut outline, _) = dartforge_types::resolve_outline(&program, &interner, &mut types, &core);
-    let libs: Vec<_> = sdk_module::SOURCE_LIBRARIES
+    let libs: Vec<_> = sources
         .iter()
         .filter_map(|b| {
             let uri = format!("dart:{b}");
@@ -283,7 +284,7 @@ fn lower_sdk_for_audit(
                 .map(|i| dartforge_elements::model::LibraryId(i as u32))
         })
         .collect();
-    if libs.len() != sdk_module::SOURCE_LIBRARIES.len() {
+    if libs.len() != sources.len() {
         return Err("incomplete SDK libraries".into());
     }
     let (bodies, _) = dartforge_types::infer_library_bodies(

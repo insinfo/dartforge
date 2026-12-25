@@ -1775,6 +1775,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             | ExprKind::Bool(_)
             | ExprKind::Null
             | ExprKind::Identifier(_)
+            | ExprKind::DotShorthand { const_: false, .. }
             | ExprKind::This => true,
             ExprKind::Parenthesized(y) | ExprKind::Throw(y) => e(*y),
             ExprKind::Property { target, .. } => e(*target),
