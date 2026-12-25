@@ -252,9 +252,7 @@ fn field_string(heap: &Heap, field: Option<crate::heap::Field>) -> Option<Text> 
 /// `null` through their `toString`; a `String` quoted with escapes; anything else
 /// through the object's identity form.
 ///
-/// The identity forms below are the ones the VM 3.6.2 prints for the core lists
-/// (`Instance(length:N) of '_GrowableList'`), verified against the oracle; the
-/// corpus compares byte by byte.
+/// The identity form is [`push_identity_text`].
 fn safe_to_string(heap: &Heap, handle: i64, output: &mut StringMut) {
     use crate::layout::cid;
     if handle == 0 {
@@ -282,21 +280,7 @@ fn safe_to_string(heap: &Heap, handle: i64, output: &mut StringMut) {
             }
             output.push('"');
         }
-        cid::LIST | cid::IMMUTABLE_LIST | cid::GROWABLE_LIST => {
-            let name = match class {
-                cid::LIST => "_List",
-                cid::IMMUTABLE_LIST => "_ImmutableList",
-                _ => "_GrowableList",
-            };
-            output.push_str(&format!("Instance(length:{}) of '{name}'", heap.list_len(handle)));
-        }
-        cid::MINT => output.push_str(&heap.int_of(handle).unwrap_or(0).to_string()),
-        cid::DOUBLE => output.push_str(&format_double(heap.double_of(handle).unwrap_or(0.0))),
-        cid::BOOL => output.push_str(if heap.bool_of(handle) == Some(true) { "true" } else { "false" }),
-        _ => {
-            let name = registered_name(class).unwrap_or_else(|| "Object".to_string());
-            output.push_str(&format!("Instance of '{name}'"));
-        }
+        _ => push_identity_text(handle, false, output),
     }
 }
 
@@ -392,12 +376,7 @@ fn describe_ref(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         cid::CLOSURE | cid::CONTEXT | cid::CELL | cid::STRING_ACCUMULATOR | cid::REGEXP_PROGRAM => {
             output.push_str("Instance");
         }
-        c if cid::is_typed(c) || cid::is_simd(c) => {
-            // Typed lists and SIMD values have the text of the Dart `toString`;
-            // this is the class name.
-            let name = registered_name(c).unwrap_or_default();
-            output.push_str(&format!("Instance of '{name}'"));
-        }
+        c if cid::is_typed(c) || cid::is_simd(c) => push_identity_text(r, false, output),
         _ => describe_object(heap, r, depth, output),
     }
 }

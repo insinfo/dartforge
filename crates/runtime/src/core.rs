@@ -481,34 +481,23 @@ pub unsafe extern "C" fn dartforge_args_set_tuple(args: *mut i64, desc: *const i
 }
 
 thread_local! {
-    /// The canonical instantiated tear-offs of static functions, by code and
-    /// type argument tuple (`dartforge_canonical_tearoff`).
-    static CANONICAL_TEAROFFS: RefCell<HashMap<(i64, i64, i64), i64>> = RefCell::new(HashMap::default());
+    /// The constant instantiations of static functions, by [`static_instantiation`].
+    static CANONICAL_TEAROFFS: RefCell<HashMap<(i64, i64), i64>> = RefCell::new(HashMap::default());
 }
 
-/// The canonical tear-off for `c`, an instantiated tear-off of a top-level or
-/// static function (its context is the type argument tuple): the first one
+/// The constant that `c`, an instantiation of a static function, is: the first one
 /// created for that function and those type arguments, a permanent root, so
-/// `identical(f, g)` holds as in the VM (`int Function(int) f = id;` twice,
-/// a `const` instantiation).
+/// `identical(f, g)` holds as in the VM (`int Function(int) f = id;` twice, also
+/// through a constant: `const i = id; int Function(int) g = i;`). Any other closure
+/// is returned as it is.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
-    let key = HEAP.with(|heap| {
+    let Some(key) = HEAP.with(|heap| {
         let heap = heap.borrow();
-        let closure = heap.closure(c)?;
-        let (ctx, is_ref_kind) = closure.context;
-        if !is_ref_kind || !crate::heap::is_object(ctx) {
-            return None;
-        }
-        let o = heap.object(ctx)?;
-        match (o.len(), o.get(0), o.get(1)) {
-            (1, Some((tuple, false)), _) => Some((closure.code, tuple, 0)),
-            // A constructor's: the type of the object and the class tuple.
-            (2, Some((object, false)), Some((tuple, false))) => Some((closure.code, object, tuple)),
-            _ => None,
-        }
-    });
-    let Some(key) = key else { return c };
+        static_instantiation(&heap, &heap.closure(c)?)
+    }) else {
+        return c;
+    };
     if let Some(h) = CANONICAL_TEAROFFS.with(|m| m.borrow().get(&key).copied()) {
         return h;
     }
@@ -520,6 +509,33 @@ pub extern "C" fn dartforge_canonical_tearoff(c: i64) -> i64 {
     // Permanent root, in ids no global or `Type` object uses.
     HEAP.with(|heap| heap.borrow_mut().set_global_root(-(2_i64 << 40) - n, c));
     c
+}
+
+/// The function and the type arguments of an instantiation of a static function
+/// (top-level, static or constructor), which are its identity for `==`, `hashCode`
+/// and constants: the key of the function's own tear-off and the tuple. The
+/// instantiation is an entry of its own (`f<int>`, `C<int>.new`), whose context ends
+/// with the tuple, or an instantiation closure around the tear-off
+/// (`final g = f; g<int>`): the VM tells no difference.
+fn static_instantiation(heap: &Heap, c: &crate::boxes::ClosureRef) -> Option<(i64, i64)> {
+    let is_static = |code: i64| TEAROFF_NAMES.with(|m| m.borrow().get(&code).is_some_and(|(_, is_static)| *is_static));
+    if let Some((inner, tuple)) = instantiation_parts(heap, c) {
+        let inner = heap.closure(inner)?;
+        // The tear-off of an extension's instance method has its receiver there.
+        let (ctx, is_ref_kind) = inner.context;
+        let own = is_static(inner.code) && !(is_ref_kind && crate::heap::is_object(ctx));
+        return own.then(|| (tearoff_key(inner.code), tuple));
+    }
+    let (ctx, is_ref_kind) = c.context;
+    if !is_static(c.code) || !is_ref_kind || !crate::heap::is_object(ctx) {
+        return None;
+    }
+    let o = heap.object(ctx)?;
+    // The tuple, or the type of the object and the tuple of the class.
+    match (o.len(), o.get(0), o.get(1)) {
+        (1, Some((tuple, false)), _) | (2, Some((_, false)), Some((tuple, false))) => Some((tearoff_key(c.code), tuple)),
+        _ => None,
+    }
 }
 
 /// The instantiated closure and the tuple of an instantiation closure.
@@ -1277,11 +1293,16 @@ pub extern "C" fn dartforge_native_Identical_comparison(a: i64, b: i64) -> u8 {
 }
 
 /// The receiver of a method tear-off: the only `Ref` field of a one-field
-/// `_Contexto` (`AllocEnv [receiver_obj]`, `lower/closures.rs`). A closure with a
-/// direct environment or with another context has no receiver (it is only equal to
-/// itself).
+/// `_Contexto` (`AllocEnv [receiver_obj]`, `lower/closures.rs`). Any other closure
+/// has none and is only equal to itself: a function expression that captures one
+/// object has the same context, but its code is not a tear-off entry, and neither is
+/// that of an extension member's tear-off.
 fn tearoff_receiver(heap: &Heap, c: &crate::boxes::ClosureRef) -> Option<i64> {
+    let method = TEAROFF_NAMES.with(|m| m.borrow().get(&c.code).is_some_and(|(_, is_static)| !is_static));
     let (ctx, is_ref_kind) = c.context;
+    if !method {
+        return None;
+    }
     if !is_ref_kind || !crate::heap::is_object(ctx) || heap.class(ctx) != crate::layout::cid::CONTEXT {
         return None;
     }
@@ -1300,10 +1321,14 @@ pub extern "C" fn dartforge_native_Closure_equals(this: i64, other_one: i64) -> 
     if this == other_one {
         return 1;
     }
-    // Two instantiations: the same type arguments of equal closures.
+    // Two instantiations: the same type arguments of equal closures, or of one
+    // static function.
     let parts = HEAP.with(|heap| {
         let heap = heap.borrow();
         let (Some(a), Some(b)) = (heap.closure(this), heap.closure(other_one)) else { return None };
+        if let Some(a) = static_instantiation(&heap, &a) {
+            return Some(Err(u8::from(static_instantiation(&heap, &b) == Some(a))));
+        }
         if a.code != b.code && tearoff_key(a.code) != tearoff_key(b.code) {
             return Some(Err(0));
         }
@@ -1331,6 +1356,10 @@ pub extern "C" fn dartforge_native_Closure_computeHash(this: i64) -> i64 {
     HEAP.with(|heap| {
         let heap = heap.borrow();
         let Some(c) = heap.closure(this) else { return 0 };
+        if let Some((key, tuple)) = static_instantiation(&heap, &c) {
+            let h = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (tuple as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+            return ((h >> 34) & 0x3FFF_FFFF) as i64;
+        }
         if let Some((inner, tuple)) = instantiation_parts(&heap, &c) {
             drop(heap);
             let h = (dartforge_native_Closure_computeHash(inner) as u64) ^ (tuple as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);

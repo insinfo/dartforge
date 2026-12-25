@@ -1,0 +1,26 @@
+named 5
+positional 5
+other 5
+named 1
+named 5
+positional 5
+other 5
+named 5
+named 5
+positional 5
+other 5
+named 5
+positional 5
+other 5
+named 5
+positional 5
+other 5
+named 5
+positional 5
+other 5
+wrong value: TypeError
+add null 5
+add [1] 5
+add [2] 5
+named 5
+named 5

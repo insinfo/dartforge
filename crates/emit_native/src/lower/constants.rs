@@ -23,25 +23,30 @@ use dartforge_types::table::{Type as DartType, TypeId};
 mod cache_failure_tests;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
-    /// Name of a `#x` literal; private names carry the identity of the
-    /// library and use a hexadecimal suffix, like the VM's mangled name.
+    /// Name of a `#x` literal ([`crate::context::Context::symbol_text`]).
     pub fn symbol_literal_name(&self, names: &[ast::Name]) -> String {
-        let mut name = names
+        let name = names
             .iter()
             .map(|n| self.ctx.symbol_name(n.sym))
             .collect::<Vec<_>>()
             .join(".");
-        if name.starts_with('_') {
-            let lib = self.ctx.program.unit(self.unit_id).library;
-            let uri = &self.ctx.program.library(lib).uri;
-            name.push_str(&format!("@{:016x}", super::closures::hash_name(uri) as u64));
-        }
-        name
+        let library = self.ctx.program.unit(self.unit_id).library;
+        self.ctx.symbol_text(&name, library)
     }
 
     /// The structural key of the constant expression `e` (`in_const`: inside
     /// a constant context, where `C(…)` and `[…]` are implicitly const).
     pub fn constant_key(&self, ast: &ast::Ast, e: ExprId, in_const: bool) -> Option<String> {
+        let key = self.structural_key(ast, e, in_const)?;
+        Some(if self.keys_by_value.is_some() {
+            super::value_keys::shortened(key)
+        } else {
+            key
+        })
+    }
+
+    fn structural_key(&self, ast: &ast::Ast, e: ExprId, in_const: bool) -> Option<String> {
+        let by_value = self.keys_by_value.is_some();
         let expr = ast.expr(e);
         match &expr.kind {
             ExprKind::Int(s) => {
@@ -53,6 +58,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // See `lower_expr`: the literal is read as a `u64`.
                     t.parse::<u64>().ok()? as i64
                 };
+                // `const D(10)` is `const D(10.0)` for a parameter of type `double`.
+                if by_value && self.ctx.get_type(self.unit_id, e) == Some(self.ctx.core.double) {
+                    return Some(format!("d:{}", (v as u64 as f64).to_bits()));
+                }
                 Some(format!("i:{v}"))
             }
             ExprKind::Double(s) => {
@@ -68,7 +77,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             ExprKind::String(s) => {
                 if let Some(v) = s.constant_value() {
-                    return Some(format!("s:{:?}", String::from_utf8_lossy(v.as_bytes())));
+                    return Some(string_key(&v));
                 }
                 // An interpolation of constants is the constant string of its
                 // text (`'MIN = $MIN'` with `const MIN = 1`), as the CFE folds
@@ -76,8 +85,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let mut text = String::new();
                 for part in s.parts.iter() {
                     match part {
+                        // A lone surrogate may pair with the next part: only
+                        // the execution joins them.
                         ast::StringPart::Text(t) => {
-                            text.push_str(&String::from_utf8_lossy(t.as_bytes()))
+                            text.push_str(std::str::from_utf8(t.as_bytes()).ok()?)
                         }
                         ast::StringPart::Interpolation(x) => {
                             let k = self.constant_key(ast, *x, true)?;
@@ -104,10 +115,22 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 operand,
             } => {
                 let k = self.constant_key(ast, *operand, in_const)?;
+                if by_value {
+                    if let Some(v) = k.strip_prefix("i:").and_then(|v| v.parse::<i64>().ok()) {
+                        return Some(format!("i:{}", v.wrapping_neg()));
+                    }
+                    if let Some(v) = k.strip_prefix("d:").and_then(|v| v.parse().ok()) {
+                        return Some(format!("d:{}", (-f64::from_bits(v)).to_bits()));
+                    }
+                }
                 Some(format!("neg({k})"))
             }
-            ExprKind::Identifier(n) if self.local_const_keys.contains_key(&n.sym) => {
-                self.local_const_keys.get(&n.sym).map(|(k, _)| k.clone())
+            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => {
+                let c = self.local_consts.get(n.sym)?;
+                if by_value {
+                    return self.local_value_key(c);
+                }
+                c.key().map(str::to_string)
             }
             ExprKind::Binary { op, left, right } => {
                 let a = self.constant_key(ast, *left, true)?;
@@ -172,57 +195,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }) => self.ctx.program.functions[f.0 as usize].variable?,
                     _ => return None,
                 };
-                let var = &self.ctx.program.variables[vid.0 as usize];
-                let enum_ = matches!(
-                    var.node,
-                    dartforge_elements::model::VariableRef::EnumConstant { .. }
-                );
-                if !(var.const_ || enum_) {
-                    return None;
-                }
-                if let Some(k) = self.primitive_const_key(vid) {
-                    return Some(k);
-                }
-                // String constants also need their scalar identity when a native
-                // environment query is used through an imported alias.
-                if var.const_
-                    && self.ctx.get_type(self.unit_id, e) == Some(self.ctx.core.string)
-                    && let Some(init) = self.variable_initializer_in(vid)
-                {
-                    let unit = match var.node {
-                        dartforge_elements::model::VariableRef::Field { unit, .. }
-                        | dartforge_elements::model::VariableRef::TopLevel { unit, .. } => {
-                            Some(unit)
-                        }
-                        _ => None,
-                    };
-                    if let Some(unit) = unit {
-                        let other =
-                            FnBuilder::new(self.ctx, unit, String::new(), String::new(), Type::Ref);
-                        if let Some(key) =
-                            other.constant_key(&self.ctx.program.unit(unit).ast, init, true)
-                            && key.starts_with("s:")
-                        {
-                            return Some(key);
-                        }
-                    }
-                }
-                let library = self.ctx.library_name(var.library);
-                let owner = if let Some(cid) = var.class {
-                    format!(
-                        ".{}",
-                        self.ctx.symbol_name(self.ctx.program.class(cid).name)
-                    )
-                } else if let Some(eid) = var.extension {
-                    let name_str = self.ctx.program.extension(eid).name?;
-                    format!(".{}", self.ctx.symbol_name(name_str))
-                } else {
-                    String::new()
-                };
-                Some(format!(
-                    "g:{:?}",
-                    (library, owner, self.ctx.symbol_name(var.name))
-                ))
+                let string = self.ctx.get_type(self.unit_id, e) == Some(self.ctx.core.string);
+                self.constant_variable_key(vid, string)
             }
             ExprKind::InstanceCreation {
                 keyword, arguments, ..
@@ -282,6 +256,67 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => None,
         }
+    }
+
+    /// The key of the constant variable or enum constant `vid`; `string`: the
+    /// expression that names it is a `String`.
+    pub(super) fn constant_variable_key(
+        &self,
+        vid: dartforge_elements::model::VariableId,
+        string: bool,
+    ) -> Option<String> {
+        let var = &self.ctx.program.variables[vid.0 as usize];
+        let enum_ = matches!(
+            var.node,
+            dartforge_elements::model::VariableRef::EnumConstant { .. }
+        );
+        if !(var.const_ || enum_) {
+            return None;
+        }
+        if let Some(k) = self.primitive_const_key(vid) {
+            return Some(k);
+        }
+        if self.keys_by_value.is_some()
+            && let Some(key) = self.initializer_key(vid)
+        {
+            return Some(key);
+        }
+        // String constants also need their scalar identity when a native
+        // environment query is used through an imported alias.
+        if var.const_
+            && string
+            && let Some(init) = self.variable_initializer_in(vid)
+        {
+            let unit = match var.node {
+                dartforge_elements::model::VariableRef::Field { unit, .. }
+                | dartforge_elements::model::VariableRef::TopLevel { unit, .. } => Some(unit),
+                _ => None,
+            };
+            if let Some(unit) = unit {
+                let other = FnBuilder::new(self.ctx, unit, String::new(), String::new(), Type::Ref);
+                if let Some(key) = other.constant_key(&self.ctx.program.unit(unit).ast, init, true)
+                    && key.starts_with("s:")
+                {
+                    return Some(key);
+                }
+            }
+        }
+        let library = self.ctx.library_name(var.library);
+        let owner = if let Some(cid) = var.class {
+            format!(
+                ".{}",
+                self.ctx.symbol_name(self.ctx.program.class(cid).name)
+            )
+        } else if let Some(eid) = var.extension {
+            let name_str = self.ctx.program.extension(eid).name?;
+            format!(".{}", self.ctx.symbol_name(name_str))
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "g:{:?}",
+            (library, owner, self.ctx.symbol_name(var.name))
+        ))
     }
 
     /// The keys of the elements of a constant collection, in order: the
@@ -381,9 +416,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 self.elements_parts(ast, elements, map)
             }
-            ExprKind::Identifier(n) if self.local_const_keys.contains_key(&n.sym) => {
-                let (_, init) = self.local_const_keys.get(&n.sym)?;
-                self.spread_parts(ast, *init, map)
+            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => {
+                let c = self.local_consts.get(n.sym)?;
+                self.constant_reader(self.unit_id, c.outer.clone())
+                    .spread_parts(ast, c.initializer(), map)
             }
             ExprKind::Identifier(_) | ExprKind::Property { .. } => {
                 let vid = match self.ctx.get_resolved(self.unit_id, e) {
@@ -415,8 +451,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // with its resolutions and source. With the current AST, the
                 // index pointed to another expression (the key came out wrong,
                 // `identical` gave false) or outside the arena (panic).
-                let other =
+                let mut other =
                     FnBuilder::new(self.ctx, unit_ref, String::new(), String::new(), Type::Ref);
+                other.keys_by_value = self.keys_by_value.clone();
                 let ast_other = &self.ctx.program.unit(unit_ref).ast;
                 other.spread_parts(ast_other, init, map)
             }
@@ -569,12 +606,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .args
                 .first()
                 .and_then(|a| match &ast.expr(a.value).kind {
-                    ExprKind::String(s) => s
-                        .constant_value()
-                        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
+                    ExprKind::String(s) => s.constant_value().map(|v| string_key(&v)),
                     _ => None,
                 })?;
-            return Some(format!("sym:{text:?}"));
+            return Some(format!("sym:{}", text.strip_prefix("s:")?));
         }
         let mut pos = Vec::new();
         let mut named_args = Vec::new();
@@ -724,7 +759,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             g.in_const_context = true;
             // The local `const`s visible here (the getter is another function: it
             // evaluates them again, through the initializer, which is constant).
-            g.local_const_keys = self.local_const_keys.clone();
+            g.local_consts = self.local_consts.clone();
             g.lower_constant_getter(ast, e, &value_symbol, root);
             self.extra_globals
                 .extend(std::mem::take(&mut g.extra_globals));
@@ -1026,6 +1061,23 @@ fn int_operation(op: ast::BinaryOp, x: i64, y: i64) -> Option<i64> {
         }
         _ => return None,
     })
+}
+
+/// The key of a constant string: its text as the `{:?}` of a `String`, with each
+/// lone surrogate as the escape of its code unit, which no other text gives.
+fn string_key(text: &dartforge_frontend::text::DartStr) -> String {
+    if let Ok(text) = std::str::from_utf8(text.as_bytes()) {
+        return format!("s:{text:?}");
+    }
+    let mut key = String::from("s:\"");
+    for c in char::decode_utf16(text.code_units()) {
+        match c {
+            Ok(c) => key.extend(c.escape_debug()),
+            Err(e) => key.push_str(&format!("\\u{{{:x}}}", e.unpaired_surrogate())),
+        }
+    }
+    key.push('"');
+    key
 }
 
 /// The text of a key `s:"…"` (the `{:?}` of a `String`).

@@ -36,8 +36,14 @@ pub fn selector_hash(text: &str) -> i64 {
 /// every entry of the selector runs the same implementation, so the VM's
 /// "same function and receiver" holds whether the member was named by the
 /// static type (`null.toString` is `Object.toString`) or chosen by the
-/// dispatch (`Null.toString`). Any other entry is identified by its symbol.
+/// dispatch (`Null.toString`). The entry of an instantiated tear-off
+/// (`f<int>`, `…$teari`) has the identity of the function's own (`…$tear`): the
+/// type arguments tell its closures apart (`core.rs`, `static_instantiation`). Any
+/// other entry is identified by its symbol.
 pub(crate) fn tearoff_key(symbol: &str, is_static: bool) -> String {
+    if let Some(function) = symbol.strip_suffix("$teari").filter(|_| is_static) {
+        return format!("{function}$tear");
+    }
     let parts: Vec<&str> = symbol.split('.').collect();
     match (is_static, symbol.strip_suffix("$tearm"), parts.as_slice()) {
         (false, Some(_), ["df", library, _, member]) => {
@@ -1037,6 +1043,19 @@ mod tearoff_key_tests {
         assert_eq!(
             tearoff_key("df.a$2edart.A._m$tearm", false),
             tearoff_key("df.a$2edart.B._m$tearm", false)
+        );
+    }
+
+    #[test]
+    fn an_instantiation_has_the_identity_of_its_function() {
+        assert_eq!(
+            tearoff_key("df.main$2edart.f$teari", true),
+            tearoff_key("df.main$2edart.f$tear", true)
+        );
+        // The function that an alias has of its own is another one.
+        assert_ne!(
+            tearoff_key("df.main$2edart.C.new$teara01234567", true),
+            tearoff_key("df.main$2edart.C.new$tear", true)
         );
     }
 

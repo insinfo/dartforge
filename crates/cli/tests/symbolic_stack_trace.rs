@@ -39,6 +39,7 @@ void checkRuntimeMissingFrames(String leaf, String caller, void Function() invok
         .map((match) => match.group(1))
         .where((name) => name == leaf || name == caller || name == 'main').join(',');
     if (frames != '$leaf,$caller,main') throw 'runtime reentry lost caller frames: $text';
+    if (text.contains('_dartforge')) throw 'a frame of the implementation: $text';
     if (error.stackTrace.toString() != text) throw 'NoSuchMethodError lost its original trace';
   }
 }

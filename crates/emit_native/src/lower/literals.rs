@@ -741,7 +741,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// elements (the canonical key exists): a constant does not read locals,
     /// `this` nor type parameters, so the evaluation outside the function that
     /// contains the literal is the same, in the same order — and the local `const`s go
-    /// along (`local_const_keys`), reevaluated by the initializer
+    /// along (`local_consts`), reevaluated by the initializer
     /// as in the constant getter.
     fn fill_in_chunks(
         &mut self,
@@ -786,7 +786,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::Ref,
             );
             g.in_const_context = self.in_const_context;
-            g.local_const_keys = self.local_const_keys.clone();
+            g.local_consts = self.local_consts.clone();
             let p = Operand::Val(g.add_param("alvo".to_string(), Type::Ref));
             for el in chunk {
                 if g.is_terminated() {
@@ -1059,11 +1059,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.open_scope();
                 if let Some(p) = case_pattern {
                     let mut linked = std::collections::HashSet::new();
+                    let (c, outer) = self.open_match(c, *condition);
                     let saved = std::mem::replace(&mut self.refutable_pattern, true);
                     self.match_pattern(
                         ast,
                         *p,
-                        (c, *condition),
+                        c,
                         b_else,
                         super::patterns::Linkage::Declare,
                         &mut linked,
@@ -1080,6 +1081,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         });
                         self.set_block(follows);
                     }
+                    self.close_match(outer);
                 } else {
                     let c = self.to_bool(c);
                     let b_then = self.new_block();
