@@ -158,6 +158,23 @@ jobs:
             -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
       - save
 
+  # Beside `short`: a test that no longer compiles would only show in the long
+  # proof. Nothing runs here, so the code is compiled without optimization.
+  short-tests:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    environment:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
+    steps:
+      - prepare
+      - llvm
+      - run:
+          name: Compile the tests of the changed crates and of their dependents
+          no_output_timeout: 40m
+          command: node scripts/touched-tests.mjs
+      - save
+
   short:
     executor:
       name: rust
@@ -210,3 +227,4 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
+      - short-tests

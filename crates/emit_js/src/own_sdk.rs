@@ -175,6 +175,18 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
         let forwarders = ctx.nsm_accessor_forwarders().clone();
         for (i, k) in p.classes.iter().enumerate() {
             mixins.extend(k.mixin_classes.iter().copied());
+            let c = ClassId(i as u32);
+            if !ctx.libs[k.library.0 as usize].is_sdk
+                && k.kind == ClassKind::Class
+                && ctx.superclass_of(c).is_some_and(|s| Some(s) != ctx.object)
+            {
+                for vid in crate::module::inherited_native_fields(ctx, c) {
+                    let v = p.variable(vid);
+                    if let Some(owner) = v.class {
+                        desc.entry(owner).or_default().insert(v.name);
+                    }
+                }
+            }
             // The ancestors of `k` through the superclass and the applied mixins.
             let mut seen: HashSet<ClassId> = HashSet::default();
             // (ancestor, applied as a mixin)
@@ -206,13 +218,7 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
             // then overrides the mixin's, which keeps it virtual anyway.
             let mut members: HashSet<dartforge_intern::SymbolId> =
                 k.instance_members.keys().copied().collect();
-            members.extend(
-                forwarders
-                    .get(&ClassId(i as u32))
-                    .into_iter()
-                    .flatten()
-                    .copied(),
-            );
+            members.extend(forwarders.get(&c).into_iter().flatten().copied());
             for a in applied {
                 members.extend(p.class(a).instance_members.keys().copied());
             }
@@ -2378,6 +2384,9 @@ pub fn emit_intrinsic(
                     && e.ctx
                         .filter
                         .is_some_and(|f| f.named_source_table().is_some())
+            } else if name == "INT_MEMBERS" {
+                // No element hangs from it: the world may leave it unknown.
+                crate::sdk_patches::uses_int_members(|n| e.ctx.signature_live(n))
             } else {
                 SdkMode::flag(&name)?
             };
