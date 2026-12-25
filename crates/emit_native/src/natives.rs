@@ -219,7 +219,9 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DartApiDLMinorVersion"),
     runtime("DartForge_GrowableList_reserve"),
     runtime("DartForge_List_copy"),
+    runtime("DartForge_List_copyRange"),
     runtime("DartForge_List_fill"),
+    runtime("DartForge_List_fillRange"),
     runtime("DartForge_Timer_cancel"),
     runtime("DartForge_Timer_new"),
     runtime("DartForge_Timer_tick"),
@@ -845,6 +847,8 @@ pub fn in_unified_space(name: &str) -> Option<(Package, bool)> {
         | "GrowableList_allocate"
         | "DartForge_List_fill"
         | "DartForge_List_copy"
+        | "DartForge_List_copyRange"
+        | "DartForge_List_fillRange"
         | "DartForge_GrowableList_reserve"
         | "Internal_makeListFixedLength"
         | "Internal_makeFixedListUnmodifiable"

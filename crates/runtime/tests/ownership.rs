@@ -321,7 +321,9 @@ const SCALAR_NATIVES: &[&str] = &[
 const NATIVES_WITHOUT_RESULT: &[&str] = &[
     "dartforge_native_DartForge_GrowableList_reserve",
     "dartforge_native_DartForge_List_copy",
+    "dartforge_native_DartForge_List_copyRange",
     "dartforge_native_DartForge_List_fill",
+    "dartforge_native_DartForge_List_fillRange",
     "dartforge_native_DartForge_Timer_cancel",
     "dartforge_native_DartForge_class_not_sendable",
     "dartforge_native_DartForge_class_transferable",

@@ -199,6 +199,10 @@ dartforge_late_field_set_initializing	0	0	0
 dartforge_list_append	1	0	0
 dartforge_list_from_table	1	0	0
 dartforge_list_from_table_g	1	1	1
+dartforge_list_literal	1	0	0
+dartforge_list_literal_grow	1	0	0
+dartforge_list_literal_spread	1	0	0
+dartforge_list_literal_words	0	0	0
 dartforge_list_new	1	0	0
 dartforge_main_arguments	1	1	0
 dartforge_mark_constant	1	0	0
@@ -216,7 +220,9 @@ dartforge_native_DartApiDLMajorVersion	1	1	0
 dartforge_native_DartApiDLMinorVersion	1	1	0
 dartforge_native_DartForge_GrowableList_reserve	1	1	0
 dartforge_native_DartForge_List_copy	1	1	0
+dartforge_native_DartForge_List_copyRange	1	1	0
 dartforge_native_DartForge_List_fill	1	1	0
+dartforge_native_DartForge_List_fillRange	1	1	0
 dartforge_native_DartForge_Timer_cancel	1	1	0
 dartforge_native_DartForge_Timer_new	1	1	0
 dartforge_native_DartForge_Timer_tick	1	1	0

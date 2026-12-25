@@ -353,7 +353,9 @@ dartforge_native_Uri_isWindowsPlatform	-	u8:scalar	0	1	pending
 # that counts edges).
 dartforge_native_DartForge_GrowableList_reserve	ref:borrow,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_List_copy	ref:borrow,ref:borrow,i64:scalar	void:scalar	1	1	pending
+dartforge_native_DartForge_List_copyRange	ref:borrow,i64:scalar,ref:borrow,i64:scalar,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_List_fill	ref:borrow,ref:borrow	void:scalar	1	1	pending
+dartforge_native_DartForge_List_fillRange	ref:borrow,i64:scalar,i64:scalar,ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_Timer_cancel	i64:scalar	void:scalar	0	1	pending
 dartforge_native_DartForge_class_not_sendable	ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_class_transferable	ref:borrow	void:scalar	1	1	pending
