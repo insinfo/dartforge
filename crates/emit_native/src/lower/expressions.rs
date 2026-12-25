@@ -284,7 +284,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return value;
         };
         let span = ast.expr(expr_id).span;
-        self.method_tearoff(value, call, span)
+        let tearoff = self.method_tearoff(value, call, span);
+        // A generic `call` where a function that is not generic is expected: the
+        // tear-off with the type arguments of the context.
+        let bodies = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        let Some(args) = bodies.implicit_call_instantiations.get(&expr_id) else {
+            return tearoff;
+        };
+        if self.is_terminated() {
+            return tearoff;
+        }
+        let tuple = self.type_argument_tuple(args);
+        self.instantiate_closure_value(tearoff, tuple, None)
+    }
+
+    /// The tuple of the type arguments `args`, in the current type context.
+    fn type_argument_tuple(&mut self, args: &[dartforge_types::table::TypeId]) -> Operand {
+        let recipes: Vec<_> = args.iter().map(|&t| self.type_recipe(t)).collect();
+        let text: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
+        self.recipe_rti(&super::rti::Recipe {
+            text: format!("L<{}>", text.join(",")),
+            variables: recipes.iter().any(|r| r.variables),
+        })
     }
 
     /// `super == e` / `super != e`: as any `==`, a `null` operand does not
@@ -410,20 +431,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .map(<[_]>::to_vec)
             && let Some(fid) = self.target_generic_function(ast, expr_id)
         {
-            let mut r = super::rti::Recipe {
-                text: "L<".to_string(),
-                variables: false,
-            };
-            for (i, t) in args.iter().enumerate() {
-                if i > 0 {
-                    r.text.push(',');
-                }
-                let x = self.type_recipe(*t);
-                r.text.push_str(&x.text);
-                r.variables |= x.variables;
-            }
-            r.text.push('>');
-            let tuple = self.recipe_rti(&r);
+            let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
             if let Some(error) = self.interop_tearoff(fid, ast.expr(expr_id).span) {
                 return error;
@@ -448,20 +456,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if self.is_terminated() {
                 return value;
             }
-            let mut r = super::rti::Recipe {
-                text: "L<".to_string(),
-                variables: false,
-            };
-            for (i, t) in args.iter().enumerate() {
-                if i > 0 {
-                    r.text.push(',');
-                }
-                let x = self.type_recipe(*t);
-                r.text.push_str(&x.text);
-                r.variables |= x.variables;
-            }
-            r.text.push('>');
-            let tuple = self.recipe_rti(&r);
+            let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
             return self.instantiate_closure_value(value, tuple, typ);
         }
