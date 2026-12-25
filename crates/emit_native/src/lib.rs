@@ -958,6 +958,7 @@ fn emit_ir_internal(
         && !std::env::var("DARTFORGE_SHARED_EXITS").is_ok_and(|v| v == "0")
     {
         let removed = optimize::shared_exits::share_exits_in(&mut hir_module);
+        optimize::verify::after(&hir_module, "shared_exits");
         if options.timings {
             eprintln!("  Shared exits: {removed} return blocks joined");
         }
