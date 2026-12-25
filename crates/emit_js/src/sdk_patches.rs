@@ -1042,6 +1042,61 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "    future._thenAwait(thenCallback, errorCallback);\n",
         "    future._thenAwaitDynamic(thenCallback, errorCallback);\n",
     ),
+    // JS116. The continuation of an `await` received by the `then` of a future
+    // written by the user takes the type argument of that future, as on the VM
+    // (`_SuspendState._awaitUserDefinedFuture`): `then` cannot cast it to
+    // `Function(dynamic)` nor call it dynamically with a value of another
+    // type. dart2js gives a `(dynamic) => void` and the ill-typed value goes on
+    // (UP51). A library future already guarantees its value: its branch is
+    // the same, and this one is a function of its own. It names the function of
+    // `dart:_runtime`, which the emitter writes in place: the text of the one of
+    // `dart:_internal` calls it, and nothing defines it.
+    //
+    // An error that `then` throws leaves the function through the `await`;
+    // on the VM the function has already suspended, so its future completes
+    // at once and not in a microtask (`_SuspendState._handleException`): the
+    // error carries the mark that `_asyncRethrow` reads.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF;\n",
+        "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    object.then(thenCallback, onError: errorCallback);\n",
+        "    _awaitUserFuture(object, thenCallback, errorCallback);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+        "  if (JS<bool>('!', '#.\\$fromThen === true', object)) completer.isSync = true;\n  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);\n",
+        r#"typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);
+
+/// `await` on a future that is not a [_Future].
+void _awaitUserFuture(Future object, Function next, Function onError) {
+  try {
+    object.then(
+        unsafeCast(dart.fn(JS('', '(value) => #(value)', next),
+            dart.extractTypeArguments<Future>(object, _continuationType))),
+        onError: onError);
+  } catch (_) {
+    JS('', 'Object(#).\$fromThen = true', JS_RAW_EXCEPTION());
+    rethrow;
+  }
+}
+
+/// The type of the function that continues an `await` on a `Future<T>`.
+Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
+"#,
+    ),
     // In the root zone, `registerBinaryCallback` returns its callback: the
     // body of every `async` invocation was a `dart.fn` closure (with its
     // rti) around the protected step, made through `Zone.current`'s
@@ -1471,6 +1526,27 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     ),
 ];
 
+/// Edits on top of [`PATCHES`] under `--legacy-browsers`: the texts of ours
+/// that have syntax newer than ES2017, rewritten without it (the SDK's own
+/// JavaScript has none), and what an old browser needs done otherwise.
+const LEGACY_PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    (
+        Some("DARTFORGE_JSPROD_POSITIONAL_TYPE_VARIABLES"),
+        "_internal/js_shared/lib/rti.dart",
+        "  return JS('', '#[0] === # ? \"\" + (+#[1] + 1) : #[#[0]]?.[#[1]]', parts,\n      interfaceName, parts, _Universe.findRule(universe, interfaceName), parts,\n      parts);\n",
+        "  if (JS<bool>('!', '#[0] === #', parts, interfaceName)) {\n    return JS('', '\"\" + (+#[1] + 1)', parts);\n  }\n  var entry = JS('', '#[#[0]]', _Universe.findRule(universe, interfaceName), parts);\n  return JS('', '# == null ? void 0 : #[#[1]]', entry, entry, parts);\n",
+    ),
+    // An expression the browser refuses goes to our engine, when the file has
+    // it (`regexp.rs` of the production emitter); its refusal is the
+    // browser's.
+    (
+        None,
+        "_internal/js_dev_runtime/private/regexp_helper.dart",
+        "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'return e;'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
+        "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'try {'\n            'return dartforgeRegExp(#, # + # + # + # + #);'\n            '} catch (_) {'\n            'return e;'\n            '}'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g,\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
+    ),
+];
+
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list
 /// append (`crate::fresh_list_append`), whose helper reproduces the original
@@ -1492,10 +1568,12 @@ fn switched_off(switch: Option<&str>) -> bool {
 }
 
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files
-/// are written once, by content, under `dir`.
-pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
+/// are written once, by content, under `dir`. With `legacy_browsers`, also
+/// `LEGACY_PATCHES`.
+pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
     let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
-    for &(switch, file, old, new) in PATCHES {
+    let legacy = if legacy_browsers { LEGACY_PATCHES } else { &[] };
+    for &(switch, file, old, new) in PATCHES.iter().chain(legacy) {
         if switched_off(switch) {
             continue;
         }

@@ -390,7 +390,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }];
             if let Some(vals) = e.unpack(&infos, values.clone(), desc.clone()) {
                 if !fixed && !args.is_empty() {
-                    e.type_tuple = Some(e.slot_tuple(&values, &desc));
+                    let passed = e.slot_tuple(&values, &desc);
+                    e.type_tuple = Some(e.constructor_type_arguments(&own, passed));
                 }
                 if let Some(t) = rep_type {
                     let recipe = e.argument_recipe(t, &params, &class_args);
@@ -483,7 +484,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         for init in ctor.initializers.iter() {
             match init {
                 ast::Initializer::Field { name, value, .. } if Some(name.sym) == rep_name => {
-                    val_ref = Some(self.lower_expr(ast, *value));
+                    let v = self.lower_expr(ast, *value);
+                    if let Some(rep) = rep {
+                        self.implicit_downcast(
+                            *value,
+                            &v,
+                            super::members::variable_type(self.ctx, rep),
+                        );
+                    }
+                    val_ref = Some(v);
                 }
                 ast::Initializer::Field { span, .. } => {
                     self.unsupported("instance field of an extension type", *span);
@@ -503,7 +512,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     val_ref = Some(match name_str {
                         Some(n) if primary_name(self.ctx, c) == Some(n) => {
                             match arguments.args.first() {
-                                Some(a) => self.lower_expr(ast, a.value),
+                                Some(a) => {
+                                    let v = self.lower_expr(ast, a.value);
+                                    self.implicit_argument_cast(a.value, &v);
+                                    v
+                                }
                                 None => self
                                     .unsupported("primary constructor without an argument", *span),
                             }

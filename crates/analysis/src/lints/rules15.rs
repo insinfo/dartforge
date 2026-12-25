@@ -71,7 +71,7 @@ fn is_non_nullable(table: &TypeTable, core: &dartforge_types::table::CoreTypes, 
 fn same_without_null(table: &TypeTable, a: TypeId, b: TypeId) -> bool {
     let key = |t: TypeId| match table.get(t) {
         Type::TypeParameter { param, .. } => Some((*param, None)),
-        Type::Intersection { param, bound } => Some((*param, Some(*bound))),
+        Type::Intersection { param, bound, .. } => Some((*param, Some(*bound))),
         _ => None,
     };
     match (key(a), key(b)) {

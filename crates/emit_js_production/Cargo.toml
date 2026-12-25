@@ -29,6 +29,8 @@ oxc_mangler = "0.155"
 oxc_codegen = "0.155"
 # Property renaming and compression (docs/JS-PRODUCAO-TAMANHO.md §3).
 oxc_minifier = "0.155"
+# The minifier's syntax target (`--legacy-browsers`).
+oxc_compat = "0.155"
 oxc_ast = "0.155"
 oxc_ast_visit = "0.155"
 oxc_syntax = "0.155"

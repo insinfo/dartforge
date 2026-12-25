@@ -3280,6 +3280,47 @@ fn missing_argument_of_a_forwarded_constant_constructor() {
     }
 }
 
+/// The arguments of a redirecting factory's target written through an alias are
+/// those of the alias (`dartLangSpec.tex`, "Type Aliases"). The CFE 3.6.2 and
+/// 3.14.5 count the parameters of the class.
+#[test]
+fn arguments_of_an_alias_in_a_redirecting_factory() {
+    let classes = "
+        class R<A, B> extends S<B> { R(); R.n(); }
+        class P<T> extends S<T> { P(); }
+        class Q<T extends num> extends S<Never> { Q(); }
+        typedef One<X> = R<List<X>, Never>;
+        typedef Two<X, Y> = P<Never>;
+        typedef Plain = P<Never>;
+        typedef Small<X extends int> = Q<X>;
+        void main() { S.f(); }";
+    for (target, refused) in [
+        ("One<int>", false),
+        ("One<int>.n", false),
+        ("One<int, int>", true),
+        ("Two<int, int>", false),
+        ("Two<int>", true),
+        ("Plain", false),
+        ("Plain<int>", true),
+        ("Small<int>", false),
+        ("Small<num>", true),
+        ("R<int, Never>", false),
+        ("R<int>", true),
+    ] {
+        let source = format!("class S<T> {{ S(); factory S.f() = {target}; }}{classes}");
+        for analyzer in [false, true] {
+            let Some(diags) = diagnostics_in_mode(&source, analyzer) else {
+                return;
+            };
+            let codes = code_names(&diags);
+            let found = codes.contains(&"wrong_number_of_type_arguments")
+                || codes.contains(&"type_argument_not_matching_bounds");
+            assert_eq!(found, refused, "{target}: {diags:?}");
+            assert!(refused || diags.is_empty(), "{target}: {diags:?}");
+        }
+    }
+}
+
 #[test]
 fn constant_modern_explicit_shorthand_constructor_defaults() {
     let source = "// @dart=3.13\n
@@ -4171,4 +4212,21 @@ void main() {
         })
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// A `dynamic` iterable is nullable, and the analyzer then says nothing of the
+/// `const` (the CFE does: `emit_js/tests/rejection`).
+#[test]
+fn a_const_loop_variable_over_dynamic_is_not_reported() {
+    let source = |t: &str| {
+        format!("library test; import 'dart:core'; void f({t} xs) {{ for (const x in xs) {{}} }}")
+    };
+    let reported = |t: &str| {
+        (diagnostics_of(&source(t)).iter()).any(|d| {
+            d.message
+                .contains("A for-in loop variable can't be a 'const'")
+        })
+    };
+    assert!(!reported("dynamic"));
+    assert!(reported("List<int>"));
 }
