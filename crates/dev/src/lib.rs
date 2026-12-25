@@ -663,7 +663,7 @@ impl Session {
             .chain(body_units.iter().copied().zip(&body_diags))
             .map(|(u, d)| (u, d.clone()))
             .collect();
-        let errors = rejection::errors(
+        let (errors, warnings) = rejection::check(
             &mut rejection::Analyzed {
                 program: &world.program,
                 interner: &self.interner,
@@ -676,14 +676,16 @@ impl Session {
                 bounds: Some(&world.bounds),
             },
             typed,
+            world.outline_diagnostics.len(),
         );
         if unsettling {
             // The emission needs less than the analysis left free.
             dartforge_allocator::trim();
         }
         rel.errors = t.elapsed();
-        rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
         let result = if errors.is_empty() {
+            let (outline, body) = warnings.print(&world.program);
+            rel.type_warnings = outline + body;
             self.emit(world, &bodies, hashes, affected, rel)
         } else {
             Err(Failure::new(errors))

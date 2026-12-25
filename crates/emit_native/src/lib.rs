@@ -678,10 +678,14 @@ fn emit_ir_internal(
     // legality is independent of reachability and of what the lowering supports.
     // SDK bodies stay opaque, with their public declarations available.
     let inferred = user_libraries.iter().copied().collect();
-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(outline_diags))
-        .chain(body_units.iter().copied().zip(body_diags))
+    let outline_count = outline_diags.len();
+    let typed = outline_units
+        .into_iter()
+        .map(Some)
+        .zip(outline_diags)
+        .chain(body_units.into_iter().zip(body_diags))
         .collect();
-    let errors = rejection::errors(
+    let (errors, warnings) = rejection::check(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,
@@ -694,9 +698,16 @@ fn emit_ir_internal(
             bounds: None,
         },
         typed,
+        outline_count,
     );
     if !errors.is_empty() {
         return Err(refusal(&errors, &rejection::summary(&errors)));
+    }
+
+    // Without pruning it is the JIT, whose stderr is the program's: `dart run`
+    // prints none of these either.
+    if prune {
+        warnings.print(&program);
     }
 
     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
