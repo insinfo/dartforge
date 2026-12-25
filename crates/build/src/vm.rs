@@ -593,7 +593,7 @@ mod tests {
     #[test]
     fn an_artifact_is_valid_only_over_older_sources() {
         let dir = tempfile::tempdir().unwrap();
-        let work = dir.path().join("work");
+        let work = dir.path().join("work folder");
         std::fs::create_dir(&work).unwrap();
         let (source, own, artifact, dep) = (
             dir.path().join("a.dart"),
@@ -605,8 +605,9 @@ mod tests {
             std::fs::write(file, "").unwrap();
         }
         let list = |files: &[&Path]| {
-            let names: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
-            std::fs::write(&dep, format!("x.dill: {}\n", names.join(" "))).unwrap();
+            let deps: Vec<_> = files.iter().map(|f| f.to_path_buf()).collect();
+            let text = crate::native_executor::depfile(Path::new("x.dill"), &deps);
+            std::fs::write(&dep, text).unwrap();
         };
         let at = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
         date_from_start(&artifact, at(1000)).unwrap();

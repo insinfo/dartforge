@@ -125,8 +125,9 @@ fn referenced_libraries(bytes: &[u8]) -> Vec<String> {
     v
 }
 
-/// Writes a Ninja depfile (`output: dep…`, with spaces escaped by `\`).
-fn depfile(output: &Path, deps: &[PathBuf]) -> String {
+/// Writes a Ninja depfile (`output: dep…`, with `\` and spaces escaped by `\`,
+/// as the Dart compiler does).
+pub(crate) fn depfile(output: &Path, deps: &[PathBuf]) -> String {
     let esc = |p: &Path| {
         p.to_string_lossy()
             .replace('\\', "\\\\")
