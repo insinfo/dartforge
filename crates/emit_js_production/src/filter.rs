@@ -58,6 +58,8 @@ pub struct Round<'m> {
     pub trust_primitives: bool,
     /// `--omit-late-names` (`-O2` up).
     pub omit_late_names: bool,
+    /// `--legacy-browsers`.
+    pub legacy_browsers: bool,
     /// `identityHashCode` of `dart:core` (`None`: unknown, assumed live).
     pub identity_hash: Option<FunctionElementId>,
     /// `equals` of `dart:_runtime` (`None`: unknown, assumed live).
@@ -334,6 +336,9 @@ impl Liveness for Adapter<'_> {
     }
     fn omit_late_names(&self) -> bool {
         self.omit_late_names
+    }
+    fn legacy_browsers(&self) -> bool {
+        self.legacy_browsers
     }
     fn indexable_primitive(&self, c: ClassId) -> bool {
         self.instances_all(c, |k| self.is_indexable_primitive_class(k))

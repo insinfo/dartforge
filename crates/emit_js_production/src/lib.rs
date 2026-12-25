@@ -166,6 +166,11 @@ pub struct Options {
     /// `--omit-late-names` (`-O2` up): the `LateError` messages leave the
     /// variable's name out, as `dart2js`.
     pub omit_late_names: bool,
+    /// `--legacy-browsers`: no syntax newer than ES2017 in the file, and
+    /// `globalThis` defined where the browser lacks it
+    /// (`docs/JS-PRODUCAO.md`, "Navegadores antigos"). Off by default; only
+    /// the own SDK has it.
+    pub legacy_browsers: bool,
 }
 
 /// The `dart2js` optimization levels (`dart compile js -O1`…`-O4`, 3.6.2
@@ -260,6 +265,7 @@ impl Default for Options {
             omit_implicit_checks: false,
             trust_primitives: false,
             omit_late_names: true,
+            legacy_browsers: false,
         }
     }
 }
@@ -329,7 +335,9 @@ pub fn compile_own_sdk(
         packages,
         &with_compiler_declarations(language, sdk_lib, op),
         None,
-        true,
+        dartforge_emit_js::SdkBodies::Inferred {
+            legacy_browsers: op.legacy_browsers,
+        },
         |a| {
             timing::add("end of the analysis", Duration::ZERO);
             timing::give_back();
@@ -484,6 +492,7 @@ pub fn emit_with_world(
             omit_implicit_checks: false,
             trust_primitives: false,
             omit_late_names: op.omit_late_names,
+            legacy_browsers: false,
             identity_hash: None,
             runtime_equals: None,
             named_source_keys: None,

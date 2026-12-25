@@ -1147,6 +1147,21 @@ pub fn minify_with_properties(
     js: &str,
     names: &crate::properties::Names,
 ) -> Result<(String, Option<Parts>), String> {
+    minify_for(js, names, false)
+}
+
+/// Like [`minify_with_properties`]; with `legacy_browsers`, no rewrite writes
+/// syntax newer than ES2017 (`a != null ? a : b` stays instead of becoming
+/// `a ?? b`, and so on).
+///
+/// # Errors
+///
+/// The same as [`minify_with_properties`].
+pub fn minify_for(
+    js: &str,
+    names: &crate::properties::Names,
+    legacy_browsers: bool,
+) -> Result<(String, Option<Parts>), String> {
     use crate::timing::{give_back, give_back_when_low, phase};
     use oxc_allocator::Allocator;
     use oxc_ast_visit::Visit;
@@ -1185,7 +1200,9 @@ pub fn minify_with_properties(
     give_back();
     // Compact forms (`shapes.rs`); `DARTFORGE_JSPROD_SHAPES=0` turns it off.
     if std::env::var("DARTFORGE_JSPROD_SHAPES").map_or(true, |v| v != "0") {
-        source = phase("compaction: shapes", || crate::shapes::apply(&source))?;
+        source = phase("compaction: shapes", || {
+            crate::shapes::apply(&source, legacy_browsers)
+        })?;
     }
     // Library IIFEs without declarations unwrapped, names declared where
     // first assigned (`unwrap.rs`); `DARTFORGE_JSPROD_UNWRAP=0` turns it off.
@@ -1223,6 +1240,9 @@ pub fn minify_with_properties(
         // implicit limit panics in debug builds on valid deep hierarchies;
         // reaching a bounded optimization budget must preserve executable JS.
         c.max_iterations = Some(11);
+        if legacy_browsers {
+            c.target = oxc_compat::EngineTargets::from_target("es2017")?;
+        }
         // `Object.create(dart.library)` of a namespace nobody cites: no effect.
         c.treeshake.manual_pure_functions = [
             "dart.privateName",

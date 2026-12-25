@@ -17,7 +17,7 @@ const USAGE: &str = "usage: dartforge-jsprod <input.dart> -o <output.js> \
 [-O1|-O2|-O3|-O4] \
 [--sdk <lib>] [--packages <package_config.json>] [--dart-sdk-js <file>] \
 [--no-prune] [--no-members] [--no-user-prune] [--minify|--no-minify] [--verify-stub] [--own-sdk|--sdk-ddc] [--enable-asserts] \
-[--omit-implicit-checks] [--trust-primitives] [--omit-late-names|--no-omit-late-names] [--timings] [--memory=fast|low] [--jobs=N] \
+[--omit-implicit-checks] [--trust-primitives] [--omit-late-names|--no-omit-late-names] [--legacy-browsers] [--timings] [--memory=fast|low] [--jobs=N] \
 [-Dname=value] [--language-version x.y] [--enable-experiment=a,b]
 
 Optimization levels, as dart2js (the default here is -O2):
@@ -26,6 +26,12 @@ Optimization levels, as dart2js (the default here is -O2):
   -O3  -O2 plus --omit-implicit-checks: no implicit downcasts, no covariant or
        dynamic-call argument checks (unsafe: see docs/JS-PRODUCAO-TAMANHO.md §21)
   -O4  -O3 plus --trust-primitives: no index range checks (unsafe)
+
+--legacy-browsers writes a file for browsers without the syntax this compiler uses
+by default (??=, ??, ?. and the spread of an object; the default file needs
+Chrome 85, Firefox 79 or Safari 14). The file has no syntax newer than ES2017 and
+defines globalThis when the browser lacks it. The browser APIs the program uses
+are not replaced. Not available with --sdk-ddc or --verify-stub.
 
 --memory=fast uses every processor (the default); --memory=low uses at most two
 threads and gives the memory of each phase back when it ends. Without the option,
@@ -99,6 +105,7 @@ fn run() -> Result<(), String> {
             "--no-omit-late-names" => no_omit_late_names = true,
             "--omit-implicit-checks" | "--omit-checks" => omit_implicit_checks = true,
             "--trust-primitives" => trust_primitives = true,
+            "--legacy-browsers" => op.legacy_browsers = true,
             other if other.starts_with("-O") => {
                 let l = OptimizationLevel::parse(other)?;
                 match level {
@@ -144,6 +151,9 @@ fn run() -> Result<(), String> {
     op.omit_late_names = (op.omit_late_names || omit_late_names) && !no_omit_late_names;
     op.omit_implicit_checks |= omit_implicit_checks;
     op.trust_primitives |= trust_primitives;
+    if op.legacy_browsers && !op.own_sdk {
+        return Err("--legacy-browsers needs the own SDK (not --sdk-ddc nor --verify-stub)".into());
+    }
     let (Some(input), Some(output)) = (input, output) else {
         return Err(USAGE.to_string());
     };

@@ -114,7 +114,7 @@ fn development_warm_fragments_keep_the_existing_cache_prelude() {
         None,
         &Default::default(),
         None,
-        false,
+        dartforge_emit_js::SdkBodies::Outline,
         |analysis| {
             let cache =
                 std::cell::RefCell::new(dartforge_emit_js::module::FragmentCache::default());

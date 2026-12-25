@@ -572,7 +572,9 @@ mod tests {
             "dart_podado('missing')",
             crate::bundle::STUB_PREAMBLE,
         );
-        let minified = crate::minify::minify_with_properties(&js, &names).unwrap().0;
+        let minified = crate::minify::minify_with_properties(&js, &names)
+            .unwrap()
+            .0;
         let mut node = Command::new("node")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

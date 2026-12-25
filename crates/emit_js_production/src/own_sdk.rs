@@ -833,6 +833,7 @@ fn fixed_point(
             omit_implicit_checks: op.omit_implicit_checks,
             trust_primitives: op.trust_primitives,
             omit_late_names: op.omit_late_names,
+            legacy_browsers: op.legacy_browsers,
             identity_hash,
             runtime_equals,
             named_source_keys: named_source_keys.as_ref(),
@@ -2240,9 +2241,10 @@ pub fn assemble(
     // The minifier may cut the parts itself (`parts::prepare_cut`).
     let mut cut: Option<Vec<(u32, String)>> = None;
     let js = if op.minify && props && names.is_some() {
-        match minify::minify_with_properties(
+        match minify::minify_for(
             &js,
             names.unwrap_or(&crate::properties::Names::default()),
+            op.legacy_browsers,
         ) {
             Ok((m, c)) => {
                 cut = c;
@@ -2282,6 +2284,13 @@ pub fn assemble(
         }
     } else {
         (js, Vec::new())
+    };
+    // Before the first statement: the parts' accessors and the `self` of the
+    // preamble read `globalThis`.
+    let js = if op.legacy_browsers {
+        format!("{}{js}", bundle::DEFINE_GLOBAL_THIS)
+    } else {
+        js
     };
     Production {
         js,

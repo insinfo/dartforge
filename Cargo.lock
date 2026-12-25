@@ -631,6 +631,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_codegen",
+ "oxc_compat",
  "oxc_mangler",
  "oxc_minifier",
  "oxc_parser",
