@@ -3,10 +3,8 @@
 // BSD-style license that can be found in the LICENSE file.
 
 // DartForge: the VM's `profiler.dart` with the tags (`UserTag`) in Dart,
-// without the profiler's natives (`UserTag_*`, `Profiler_getCurrentTag`). The
-// observable semantics are the VM's: the same tag for the same label, at most
-// `UserTag.maxUserTags` tags, `makeCurrent` returns the previous one and the
-// current tag is per isolate (the statics are per isolate).
+// without the profiler's natives (`UserTag_*`, `Profiler_getCurrentTag`).
+// The statics keep the label table and the current tag local to each isolate.
 
 part of "developer.dart";
 
@@ -22,8 +20,12 @@ class UserTag {
 
 @pragma("vm:entry-point")
 final class _UserTag implements UserTag {
-  static final Map<String, _UserTag> _tags = <String, _UserTag>{};
+  // The VM counts the default tag and enforces 256 despite maxUserTags == 64.
+  static const int _limit = 256;
   static final _UserTag _defaultTag = new _UserTag._('Default');
+  static final Map<String, _UserTag> _tags = <String, _UserTag>{
+    _defaultTag.label: _defaultTag,
+  };
   static _UserTag? _currentTag;
 
   final String label;
@@ -33,9 +35,8 @@ final class _UserTag implements UserTag {
   factory _UserTag(String label) {
     final existing = _tags[label];
     if (existing != null) return existing;
-    if (_tags.length >= UserTag.maxUserTags) {
-      throw new UnsupportedError(
-          'UserTag instance limit (${UserTag.maxUserTags}) reached.');
+    if (_tags.length >= _limit) {
+      throw new UnsupportedError('UserTag instance limit ($_limit) reached.');
     }
     return _tags[label] = new _UserTag._(label);
   }
