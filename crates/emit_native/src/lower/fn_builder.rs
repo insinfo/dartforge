@@ -1874,8 +1874,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             op,
             lop,
             rop,
-            false,
-            admits_smi,
+            super::operators::OperandTypes {
+                text: false,
+                admits_smi,
+                typed: false,
+            },
             dartforge_diagnostics::Span { start: 0, end: 0 },
         )
     }

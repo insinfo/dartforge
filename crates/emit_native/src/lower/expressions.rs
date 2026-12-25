@@ -943,7 +943,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 let lop = self.lower_expr(ast, *left);
                 let rop = self.lower_expr(ast, *right);
-                self.mark_if_typed(*left, &lop);
                 self.implicit_argument_cast(*right, &rop);
                 let l_ty = self.ctx.get_type(self.unit_id, *left);
                 let r_ty = self.ctx.get_type(self.unit_id, *right);
@@ -1005,7 +1004,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     (l, r)
                 };
                 let admits_smi = self.type_admits_smi(l_ty) && self.type_admits_smi(r_ty);
-                self.operate_with_smi(*op, lop, rop, text_str, admits_smi, expr.span)
+                let types = super::operators::OperandTypes {
+                    text: text_str,
+                    admits_smi,
+                    typed: l_ty.is_some_and(|t| t != self.ctx.core.dynamic_),
+                };
+                self.operate_with_smi(*op, lop, rop, types, expr.span)
             }
             ExprKind::Unary { op, operand } => {
                 match op {

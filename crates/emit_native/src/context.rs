@@ -816,6 +816,19 @@ impl<'a> Context<'a> {
             .collect();
     }
 
+    /// The name `name` written in the library `lib`, as a `Symbol` carries it: a
+    /// private one belongs to its library, and goes with a hexadecimal mark after an
+    /// `@`, like the VM's mangled name (`Symbol.computeUnmangledName` takes it away).
+    /// The runtime builds the same text from a selector (`selectors.rs`,
+    /// `symbol_name`).
+    pub fn symbol_text(&self, name: &str, lib: LibraryId) -> String {
+        if !name.starts_with('_') {
+            return name.to_string();
+        }
+        let library = crate::lower::closures::hash_name(&self.library_name(lib));
+        format!("{name}@{:016x}", library as u64)
+    }
+
     /// The stable name of a library (P2): `dart:x` and `package:a/b.dart`
     /// as they are; `file:` by the path relative to the directory of the entry
     /// library, with `/` (the same program has the same symbols on
