@@ -31,6 +31,12 @@ pub struct ModState {
     /// Libraries whose emitted constant records call the canonicalization by
     /// value ([`RECORD_CONSTANT_HELPER`]).
     pub record_constant_libraries: RefCell<BTreeSet<u32>>,
+    /// Libraries whose emitted text canonicalizes a constant tear-off
+    /// ([`TEAR_OFF_HELPER`]).
+    pub tear_off_libraries: RefCell<BTreeSet<u32>>,
+    /// Libraries whose emitted text canonicalizes a constant instantiation
+    /// ([`INSTANTIATION_HELPER`]).
+    pub instantiation_libraries: RefCell<BTreeSet<u32>>,
     /// Production slots of closed constants (`const_slots`) and their uses in
     /// the text; those still used are declared in the prelude.
     pub const_slots: RefCell<BTreeMap<String, u32>>,
@@ -50,6 +56,8 @@ impl ModState {
             noted_classes: RefCell::new(BTreeSet::new()),
             const_record_libraries: RefCell::new(BTreeSet::new()),
             record_constant_libraries: RefCell::new(BTreeSet::new()),
+            tear_off_libraries: RefCell::new(BTreeSet::new()),
+            instantiation_libraries: RefCell::new(BTreeSet::new()),
             const_slots: RefCell::new(BTreeMap::new()),
             typed_read_guard_libraries: RefCell::new(BTreeSet::new()),
         }
@@ -116,6 +124,12 @@ impl ModState {
     pub(crate) fn note_record_constant(&self, lib: LibraryId) {
         self.record_constant_libraries.borrow_mut().insert(lib.0);
     }
+    pub(crate) fn note_tear_off(&self, lib: LibraryId) {
+        self.tear_off_libraries.borrow_mut().insert(lib.0);
+    }
+    pub(crate) fn note_instantiation(&self, lib: LibraryId) {
+        self.instantiation_libraries.borrow_mut().insert(lib.0);
+    }
     pub(crate) fn note_const_slot(&self, slot: &str) {
         *self
             .const_slots
@@ -180,6 +194,12 @@ impl ModState {
         self.record_constant_libraries
             .borrow_mut()
             .extend(other.record_constant_libraries.borrow().iter().copied());
+        self.tear_off_libraries
+            .borrow_mut()
+            .extend(other.tear_off_libraries.borrow().iter().copied());
+        self.instantiation_libraries
+            .borrow_mut()
+            .extend(other.instantiation_libraries.borrow().iter().copied());
         merge_counts(&self.const_slots, &other.const_slots.borrow());
         self.typed_read_guard_libraries
             .borrow_mut()
@@ -199,6 +219,8 @@ pub struct Fragment {
     pub noted_classes: BTreeSet<u32>,
     pub const_record_libraries: BTreeSet<u32>,
     pub record_constant_libraries: BTreeSet<u32>,
+    pub tear_off_libraries: BTreeSet<u32>,
+    pub instantiation_libraries: BTreeSet<u32>,
     pub const_slots: BTreeMap<String, u32>,
     pub typed_read_guard_libraries: BTreeSet<u32>,
 }
@@ -214,6 +236,8 @@ impl Fragment {
             noted_classes: m.noted_classes.into_inner(),
             const_record_libraries: m.const_record_libraries.into_inner(),
             record_constant_libraries: m.record_constant_libraries.into_inner(),
+            tear_off_libraries: m.tear_off_libraries.into_inner(),
+            instantiation_libraries: m.instantiation_libraries.into_inner(),
             const_slots: m.const_slots.into_inner(),
             typed_read_guard_libraries: m.typed_read_guard_libraries.into_inner(),
         }
@@ -242,6 +266,12 @@ impl Fragment {
         m.record_constant_libraries
             .borrow_mut()
             .extend(self.record_constant_libraries.iter().copied());
+        m.tear_off_libraries
+            .borrow_mut()
+            .extend(self.tear_off_libraries.iter().copied());
+        m.instantiation_libraries
+            .borrow_mut()
+            .extend(self.instantiation_libraries.iter().copied());
         merge_counts(&m.const_slots, &self.const_slots);
         m.typed_read_guard_libraries
             .borrow_mut()
@@ -949,6 +979,14 @@ pub(crate) fn emit_const_caches(
             "var {RECORD_CONSTANT_NAME} = {RECORD_CONSTANT_HELPER};\n"
         ));
     }
+    if !m.tear_off_libraries.borrow().is_empty() {
+        out.push_str(&format!("var {TEAR_OFF_NAME} = {TEAR_OFF_HELPER};\n"));
+    }
+    if !m.instantiation_libraries.borrow().is_empty() {
+        out.push_str(&format!(
+            "var {INSTANTIATION_NAME} = {INSTANTIATION_HELPER};\n"
+        ));
+    }
     let used = m.const_record_libraries.borrow();
     for &lib in libraries {
         let lvar = &ctx.libs[lib.0 as usize].js_var;
@@ -987,6 +1025,34 @@ pub(crate) const RECORD_CONSTANT_HELPER: &str = "function(r) { let t = r[dart.sh
 /// ([`crate::js::ident`]), so no local hides it, and it is not a property of a
 /// library, so no top-level member replaces it.
 pub(crate) const RECORD_CONSTANT_NAME: &str = "t$constRecord";
+
+/// The tear-off of a constructor that has no function of its own to be: the
+/// one of a generic class, of a named mixin application or of a type alias that
+/// is not a proper rename. `f` makes the closure on the first read of the key
+/// `k`, which names the class or alias, its library and the constructor
+/// (`FnEmitter::constant_tear_off`). The table is one for the whole program, on
+/// `dart`: with one per library, the same constant written in two libraries was
+/// two objects, and a constant that held it, a key of a constant map and a
+/// `case` differed too (`docs/PENDENCIAS.md`, JS111). The key says which alias
+/// was written: two aliases of the same shape are two constants (JS112), and
+/// their closures have the same text.
+pub(crate) const TEAR_OFF_HELPER: &str = "function(k, f) { let m = dart.$constTearOffs || (dart.$constTearOffs = new Map()), v = m.get(k); if (v === void 0) m.set(k, v = f()); return v; }";
+
+/// The module variable that holds [`TEAR_OFF_HELPER`].
+pub(crate) const TEAR_OFF_NAME: &str = "t$constTearOff";
+
+/// The canonical constant equal to `r`, the instantiation of a constant generic
+/// function just built by `dart.gbind` (`docs/PENDENCIAS.md`, JS111 and JS113):
+/// the generic function keeps the first instantiation for each list of type
+/// arguments. That list is canonical (`dart.constList` of `rti` objects, which
+/// the universe makes unique), and so is the function: a static one is its own
+/// property, and [`TEAR_OFF_HELPER`] gives the others. Wherever the constant is
+/// written, and through whatever constant variable the function is read, the
+/// result is then one object, as in the VM and in `dart2js`.
+pub(crate) const INSTANTIATION_HELPER: &str = "function(r) { let f = r._originalFn, m = f.$constInstances || (f.$constInstances = new Map()), v = m.get(r._typeArgs); if (v === void 0) m.set(r._typeArgs, v = r); return v; }";
+
+/// The module variable that holds [`INSTANTIATION_HELPER`].
+pub(crate) const INSTANTIATION_NAME: &str = "t$constInstance";
 
 /// Defines `halves`, accessors, on the library object.
 fn push_properties(body: &mut Writer, lvar: &str, halves: &[&str]) {
@@ -6385,10 +6451,17 @@ mod const_record_cache_tests {
         assert!(fragment_state.const_record_libraries.borrow().is_empty());
         fragment_state.note_const_record(LibraryId(2));
         fragment_state.note_record_constant(LibraryId(1));
+        fragment_state.note_tear_off(LibraryId(2));
+        fragment_state.note_instantiation(LibraryId(1));
         module.merge(&fragment_state);
         assert_eq!(*module.const_record_libraries.borrow(), BTreeSet::from([2]));
         assert_eq!(
             *module.record_constant_libraries.borrow(),
+            BTreeSet::from([1])
+        );
+        assert_eq!(*module.tear_off_libraries.borrow(), BTreeSet::from([2]));
+        assert_eq!(
+            *module.instantiation_libraries.borrow(),
             BTreeSet::from([1])
         );
         let fragment = Fragment::new("cached record body".into(), fragment_state);
@@ -6401,6 +6474,14 @@ mod const_record_cache_tests {
         );
         assert_eq!(
             *fresh_module.record_constant_libraries.borrow(),
+            BTreeSet::from([1])
+        );
+        assert_eq!(
+            *fresh_module.tear_off_libraries.borrow(),
+            BTreeSet::from([2])
+        );
+        assert_eq!(
+            *fresh_module.instantiation_libraries.borrow(),
             BTreeSet::from([1])
         );
         let second = fresh_module.derived();

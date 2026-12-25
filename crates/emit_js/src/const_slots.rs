@@ -39,6 +39,15 @@ pub(crate) fn wrap(ctx: &Ctx, m: &ModState, code: String) -> String {
     if !enabled(ctx) || !closed(&code, &|name| known_name(ctx, m, name)) {
         return code;
     }
+    wrap_closed(ctx, m, code)
+}
+
+/// [`wrap`] of a text that its writer knows to be closed: a closure whose
+/// parameters [`closed`] would take for free names.
+pub(crate) fn wrap_closed(ctx: &Ctx, m: &ModState, code: String) -> String {
+    if !enabled(ctx) {
+        return code;
+    }
     // The constants inside this one are evaluated once, with it: their own
     // slots would only cost text (the locale tables of `intl` and the nested
     // maps of the ngdart views have thousands of them).
@@ -139,22 +148,29 @@ fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
 
 /// The slot of `code` in module `module`: `K<module>$<hash of the text>`.
 fn slot_name(module: u32, code: &str) -> String {
-    // FNV-1a, 64 bits: deterministic across runs and platforms.
+    format!("K{module}${:012x}", hash(code) >> 16)
+}
+
+/// FNV-1a, 64 bits: deterministic across runs and platforms.
+pub(crate) fn hash(text: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in code.bytes() {
+    for b in text.bytes() {
         h ^= u64::from(b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("K{module}${:012x}", h >> 16)
+    h
 }
 
 /// A free name the module scope gives the same meaning everywhere: a
 /// library namespace, the runtime, `t$R`, the canonicalization of constant
-/// records ([`crate::module::RECORD_CONSTANT_NAME`]), a prelude alias
+/// records, tear-offs and instantiations
+/// ([`crate::module::RECORD_CONSTANT_NAME`]), a prelude alias
 /// (`dartx` member or private name) or another slot of this module.
 fn known_name(ctx: &Ctx, m: &ModState, name: &str) -> bool {
     matches!(name, "dart" | "dartx" | "t$R")
         || name == crate::module::RECORD_CONSTANT_NAME
+        || name == crate::module::TEAR_OFF_NAME
+        || name == crate::module::INSTANTIATION_NAME
         || m.dartx_used.borrow().contains_key(name)
         || m.private_syms.borrow().contains_key(name)
         || m.const_slots.borrow().contains_key(name)
@@ -224,6 +240,14 @@ fn closed(code: &str, known: &dyn Fn(&str) -> bool) -> bool {
                 }
                 prev = b'a';
                 continue;
+            }
+            // A slot was only given to a closed text.
+            b'(' if slot_prefix(&code[i..]).is_some() => {
+                let Some(close) = matching_paren(b, i) else {
+                    return false;
+                };
+                i = close + 1;
+                prev = b')';
             }
             b'.' | b'(' | b')' | b'[' | b']' | b'{' | b'}' | b',' | b':' | b'?' | b'-' | b'+'
             | b'!' | b'=' | b'>' | b'<' | b'&' | b'|' | b'*' | b'/' | b'%' | b'^' | b'~' => {

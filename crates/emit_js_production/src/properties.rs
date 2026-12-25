@@ -401,7 +401,8 @@ pub fn compute(
         }
     }
     // The helpers that the *bootstrap* and the emitter hang on `dart`, on
-    // each library and on the record shapes (`$constRecords`): names of the
+    // each library, on the record shapes (`$constRecords`) and on the generic
+    // functions (`$constInstances`): names of the
     // generated JS, used only by the text itself.
     for x in [
         "privateName",
@@ -409,6 +410,8 @@ pub fn compute(
         "$constCache",
         "$C",
         "$constRecords",
+        "$constTearOffs",
+        "$constInstances",
     ] {
         n.renamable.insert(x.to_string());
     }
@@ -521,6 +524,8 @@ fn cohabitation(a: &dartforge_emit_js::Analysis<'_>, n: &mut Names) {
         "$constCache",
         "$C",
         "$constRecords",
+        "$constTearOffs",
+        "$constInstances",
         "new",
     ] {
         n.solitary.insert(x.to_string());
