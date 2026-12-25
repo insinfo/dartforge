@@ -19,6 +19,7 @@
 3	265_late_final_e_encaminhadores_genericos	parameter check	a generic forwarder's covariant parameter accepts a value of the wrong type
 3	266_ordem_de_nomeados_e_setters_covariantes	parameter check	a covariant setter accepts a value of the wrong type
 3	270_campos_de_record_e_casts_para_never	implicit downcast	dynamic values assigned to record fields and to `Never` are no longer checked
+3	304_type_of_a_wildcard_parameter	parameter check	every line that expects `TypeError` passes a value of the wrong type to a parameter named `_` (dynamic call, tear-off seen through a supertype, covariant parameter, setter, operator), which is no longer checked, as in dart2js; the program is in `corpus/modern`
 4	60_list_basico	index range check	`l[10]` on a three-element list returns `undefined` instead of throwing `RangeError` (dart2js -O4 keeps this check: its inference does not prove the receiver a `JSArray`)
 4	75_stacktrace_existencia	index range check	`[1][5]` no longer throws `RangeError`
 4	124_typed_data	index range check	`u8b[10]` on a five-element `Uint8List` no longer throws `RangeError` (dart2js -O4 keeps this check: `J.$index$ax`, its inference does not prove the receiver a native typed array)
