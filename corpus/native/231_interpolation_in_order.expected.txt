@@ -1,0 +1,18 @@
+first
+number 0
+second
+loud 1
+text of 1
+number 2
+loud 3
+text of 3
+<1>-2<3>
+loud 4
+text of 4
+later 5
+loud 6
+text of 6
+<4>5<6>
+x 
+[]1[0]2[0, 1]
+1.5|true|abc|null|3-0.0|false||[0, 1]|0

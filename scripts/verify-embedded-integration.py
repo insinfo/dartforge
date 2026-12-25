@@ -14,6 +14,9 @@ import platform
 import subprocess
 from urllib.parse import urljoin
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = (b"failed launch preserved error and cleared delegate/sink\n"
             b"main-thread=true launched=true synthetic=1 message=23 timer=1\n"

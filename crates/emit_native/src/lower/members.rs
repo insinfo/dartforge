@@ -55,24 +55,17 @@ pub fn linearization(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
     exit
 }
 
-/// The mixins `cid` applies, in application order, each one after the mixins
-/// it applies itself (a legacy mixin that is a mixin application): their fields
-/// are initialized from the last to the first.
-pub fn applied_mixins(ctx: &Context, cid: ClassId) -> Vec<ClassId> {
-    fn walk(ctx: &Context, m: ClassId, out: &mut Vec<ClassId>) {
-        if out.contains(&m) {
-            return;
-        }
-        for &inner in &ctx.program.classes[m.0 as usize].mixin_classes {
-            walk(ctx, inner, out);
-        }
-        out.push(m);
-    }
-    let mut out = Vec::new();
-    for &m in &ctx.program.classes[cid.0 as usize].mixin_classes {
-        walk(ctx, m, &mut out);
-    }
-    out
+/// The mixins that `cid` itself applies, the outermost first, each one before the
+/// mixins it applies in turn (a legacy mixin that is a mixin application), with the
+/// number of the application in the chain ([`application_at`]). Their fields are
+/// initialized in this order. `with M, M` has `M` twice.
+pub fn own_applications(ctx: &Context, cid: ClassId) -> Vec<(ClassId, usize)> {
+    let chain = full_linearization(ctx, cid);
+    let superclass = ctx.program.classes[cid.0 as usize].supertype_class;
+    let below = superclass.map_or(0, |s| full_linearization(ctx, s).len());
+    (1..chain.len().saturating_sub(below))
+        .map(|p| (chain[p], application_at(&chain, p)))
+        .collect()
 }
 
 /// The mixin `m` in a linearization, then the mixins `m` itself applies (a
@@ -1201,28 +1194,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .get(cid.0 as usize)
                     .map(|d| d.type_params.to_vec())
                     .unwrap_or_default();
-                // `Null` is the `Null` type, the one `null.runtimeType` is.
-                let null = Some(cid) == self.ctx.core.null_class;
-                let mut r = super::rti::Recipe {
-                    text: if null {
-                        "U".to_string()
-                    } else {
-                        format!("C{}", self.ctx.id_rti(cid))
-                    },
-                    variables: false,
-                };
-                if !params.is_empty() {
-                    let args = self.bounds_instantiation(&params);
-                    r.text.push('<');
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        r.text.push_str(&a.text);
-                        r.variables |= a.variables;
-                    }
-                    r.text.push('>');
-                }
+                let r = self.class_recipe(cid, self.bounds_instantiation(&params));
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {
@@ -1933,29 +1905,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Operand::Constant(Constant::Int(0))
         };
-        // The VM's forwarder passes all the parameters of the member,
-        // with the defaults of the omitted optional ones.
-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
-            let values = self.match_args(decl_fid, evaluated);
-            self.ctx.outline.functions[decl_fid]
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(p, v)| {
-                    (
-                        if p.kind == ParameterKind::Named {
-                            p.external_name
-                        } else {
-                            None
-                        },
-                        v,
-                    )
-                })
-                .collect()
-        } else {
-            evaluated.to_vec()
-        };
-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
+        // The omitted optional arguments stay out: the entry of the implementation
+        // that runs, or its `noSuchMethod` forwarder, gives them its own defaults,
+        // which may not be those of the declared member.
+        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {
@@ -2437,15 +2390,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.finalizable_this = self.ctx.classify_finalizable_class(of);
         let mut c = of;
         while c != until {
-            let mixins = applied_mixins(self.ctx, c);
             let sup = self.ctx.program.classes[c.0 as usize].supertype_class;
-            for m in mixins.into_iter().rev() {
-                if self
-                    .ctx
-                    .compiled_library(self.ctx.program.classes[m.0 as usize].library)
-                {
-                    self.initialize_fields(m);
-                }
+            for (m, application) in own_applications(self.ctx, c) {
+                self.initialize_fields(m, application);
             }
             let Some(s) = sup else { break };
             c = s;
@@ -2539,13 +2486,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// variables are those of `cid`, and `this` is seen as `cid` (the analyzer's `reader =
     /// FlowLinkReader<PromotionInfo<Type>>()` of `FlowModelHelper<Type>`,
     /// applied to a class whose first parameter is another one).
-    fn initialize_fields(&mut self, cid: ClassId) {
+    ///
+    /// `application` is the copy of the fields in the object ([`application_at`]):
+    /// 1 for the constructor of the class itself. A class that others apply as a
+    /// mixin has `Object` as its superclass, so its own fields are the first ones
+    /// (`class A extends M`, `class B extends A with M`).
+    fn initialize_fields(&mut self, cid: ClassId, application: usize) {
         let saved = self.enclosing_class.replace(cid);
-        self.initialize_fields_of(cid);
+        self.initialize_fields_of(cid, application);
         self.enclosing_class = saved;
     }
 
-    fn initialize_fields_of(&mut self, cid: ClassId) {
+    fn initialize_fields_of(&mut self, cid: ClassId, application: usize) {
         let this = self.this_param.clone().expect("constructor has this");
         let fields: Vec<VariableId> = self.ctx.program.classes[cid.0 as usize].fields.clone();
         for vid in fields {
@@ -2561,7 +2513,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let v = self.lower_initializer_of(unit, init, variable_type(self.ctx, vid));
             let span = self.ctx.program.unit(unit).ast.expr(init).span;
+            // Only the write: the initializer may read the field of another object.
+            let saved = self.field_application.replace((cid, application));
             self.store_field(this.clone(), vid, v, span);
+            self.field_application = saved;
         }
     }
 
@@ -2578,20 +2533,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // the superclass constructor, from the last to the first (each
         // application `S with M` is a class whose constructor initializes `M`
         // and calls that of `S`).
-        let mixins: Vec<ClassId> = applied_mixins(self.ctx, cid);
-        let chain = full_linearization(self.ctx, cid);
-        for m in mixins.into_iter().rev() {
-            if self
-                .ctx
-                .compiled_library(self.ctx.program.classes[m.0 as usize].library)
-            {
-                // `cid`'s application of `m` is the outermost one of its
-                // chain: its number is the count of `m` in the chain.
-                let application = chain.iter().filter(|&&c| c == m).count().max(1);
-                let saved = self.field_application.replace((m, application));
-                self.initialize_fields(m);
-                self.field_application = saved;
-            }
+        for (m, application) in own_applications(self.ctx, cid) {
+            self.initialize_fields(m, application);
         }
         let Some(sup) = self.ctx.program.classes[cid.0 as usize].supertype_class else {
             return;
@@ -2626,7 +2569,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // A superclass without a declared constructor and without the synthetic one (the
             // abstract class does not get it in the element): the implicit default
             // constructor — field initializers and its `super()`.
-            self.initialize_fields(sup);
+            self.initialize_fields(sup, 1);
             self.call_super(sup, None, Vec::new(), span);
             return;
         }
@@ -2676,7 +2619,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         // 1. Field initializers of the class itself.
-        self.initialize_fields(cid);
+        self.initialize_fields(cid, 1);
 
         // 2. `this.x` parameters.
         for (i, p) in ctor.parameters.iter().enumerate() {
@@ -2768,7 +2711,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Synthetic constructor: field initializers and `super()`.
     pub fn lower_synthetic_constructor(&mut self, ast: &ast::Ast, cid: ClassId) {
-        self.initialize_fields(cid);
+        self.initialize_fields(cid, 1);
         let span = self.ctx.program.classes[cid.0 as usize]
             .decl
             .map(|d| ast.decl(d.decl).span)

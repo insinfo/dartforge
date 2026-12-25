@@ -143,6 +143,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         op: BinaryOp,
         left: Operand,
         right: Operand,
+        typed: bool,
         span: dartforge_diagnostics::Span,
     ) -> Option<Operand> {
         if !matches!(op, BinaryOp::Mul) || !certified(self.ctx) {
@@ -253,7 +254,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let fast_end = self.current_block;
         self.terminate(Terminator::Branch(join));
         self.set_block(slow);
-        let fallback = self.operate_dynamic(op, left, right, span);
+        let fallback = self.operate_dynamic(op, left, right, typed, span);
         let slow_end = self.current_block;
         if self.is_terminated() {
             self.set_block(join);

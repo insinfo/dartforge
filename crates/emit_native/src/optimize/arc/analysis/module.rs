@@ -1651,7 +1651,8 @@ mod tests {
                 .is_none()
         );
         let ir = crate::llvm::LlvmEmitter::new(&m).emit_all();
-        assert!(ir.contains("pilha.estouro:"));
+        // Neither can throw, so no caller would see the overflow of its prologue.
+        assert!(!ir.contains("pilha.estouro:"));
         assert!(ir.contains("%gcq = alloca"));
     }
 

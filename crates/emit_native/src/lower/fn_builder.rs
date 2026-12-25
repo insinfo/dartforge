@@ -275,6 +275,8 @@ pub struct FnBuilder<'a, 'c> {
     /// position in the tuple (`M<i>`), after those of their creators
     /// (`closures.rs`, `lower_closure`). The innermost comes last.
     pub local_params: Vec<(SymbolId, dartforge_types::table::TypeParamId, usize)>,
+    /// Where the type parameters of each of those closures start in the tuple.
+    pub(crate) local_param_starts: Vec<usize>,
     /// The type parameters of the class come in the tuple (a factory of a generic
     /// class: there is no `this`).
     pub class_by_tuple: bool,
@@ -303,6 +305,9 @@ pub struct FnBuilder<'a, 'c> {
     /// the access code (0 method) — arguments that do not match go to the
     /// receiver's `noSuchMethod` (`unpack`), as in the VM.
     pub(crate) nsm_on_mismatch: Option<(Operand, String, i64)>,
+    /// In the uniform entry of a closure: what the error of a call that does not
+    /// match says of the function (`closure_names.rs`).
+    pub(crate) entry_text: Option<String>,
     /// The type the value of a `return` must have: the declared return type,
     /// or the future value type of an `async` body (`None`: unknown).
     pub(crate) return_context: Option<dartforge_types::table::TypeId>,
@@ -531,6 +536,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             async_state: None,
             function_type_params: Vec::new(),
             local_params: Vec::new(),
+            local_param_starts: Vec::new(),
             class_by_tuple: false,
             type_tuple: None,
             concrete_class: None,
@@ -540,6 +546,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             call_site: None,
             instantiating: None,
             nsm_on_mismatch: None,
+            entry_text: None,
             return_context: None,
             pending_compound: None,
             discarded_target: None,
@@ -925,7 +932,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 op => self.emit(Instruction::IntToDouble(op), Type::F64),
             },
-            (Type::F64, Type::I64) => self.emit(Instruction::DoubleToInt(op), Type::I64),
+            // Not a conversion: a `double` is never the value of an `int`, whatever
+            // the static types said. The unboxing throws the `TypeError`; the
+            // instruction has no defined result for a value out of the range.
+            (Type::F64, Type::I64) => {
+                let op = self.coerce(op, Type::Ref);
+                self.coerce(op, Type::I64)
+            }
             (Type::I1, Type::I64 | Type::I8) => self.emit(
                 Instruction::ZExt {
                     op,
@@ -1356,13 +1369,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// pause, `kill`). An immediate `kill` leaves an uncatchable pending
     /// exception, and the common exception path unwinds the isolate. It plays the role
     /// of the VM's stack check in loop round trips.
+    ///
+    /// The same byte asks for the `OutOfMemoryError` of an exceeded heap ceiling
+    /// (the runtime's `Heap::exceed_ceiling`): an allocation is not checked.
     pub fn emit_safepoint(&mut self) {
+        self.emit_safepoint_reading("dartforge_pending_interrupt");
+    }
+
+    /// The safepoint of a loop that ends by itself, which needs no interruption:
+    /// only for the memory that its iterations take. The optimizer drops it when
+    /// nothing in the loop allocates (`optimize/loop_requests.rs`).
+    pub fn emit_counted_safepoint(&mut self) {
+        self.emit_safepoint_reading("dartforge_pending_out_of_memory");
+    }
+
+    fn emit_safepoint_reading(&mut self, request: &str) {
         if self.is_terminated() {
             return;
         }
         let request = self.emit(
             Instruction::CallRuntime {
-                name: "dartforge_pending_interrupt".to_string(),
+                name: request.to_string(),
                 args: Vec::new(),
                 ret_ty: Type::I8,
             },
@@ -1874,8 +1901,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             op,
             lop,
             rop,
-            false,
-            admits_smi,
+            super::operators::OperandTypes {
+                text: false,
+                admits_smi,
+                typed: false,
+            },
             dartforge_diagnostics::Span { start: 0, end: 0 },
         )
     }

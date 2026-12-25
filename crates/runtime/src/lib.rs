@@ -51,6 +51,7 @@ macro_rules! eprintln {
 /// The ARC core with cycle collection (docs/ARC-CICLOS-ESPECIFICACAO.md §19, §22).
 pub mod arc;
 pub mod boxes;
+pub mod case_mapping;
 pub mod clock;
 pub mod console;
 pub mod hash;

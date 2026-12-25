@@ -185,7 +185,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let base = format!(
             "{}${}",
             self.func.symbol,
-            super::sanitize_symbol(self.ctx.symbol_name(name.sym))
+            crate::hir::local_name_part(self.ctx.symbol_name(name.sym))
         );
         let mut symbol = base.clone();
         let mut k = 1;
@@ -290,6 +290,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         b.function_type_params = self.function_type_params.clone();
         b.local_params = self.local_params.clone();
+        b.local_param_starts = self.local_param_starts.clone();
         b.this_extension = self.this_extension;
         b.this_ext_type = self.this_ext_type;
         b.member_class = self.member_class;

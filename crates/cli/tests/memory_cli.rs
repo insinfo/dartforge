@@ -49,6 +49,146 @@ fn invalid_value_is_rejected_before_loading_the_source() {
     }
 }
 
+/// `tests/fixtures/stack_overflow.dart`: recursion without end is a
+/// `StackOverflowError` the program catches. The expected output is the VM's.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn endless_recursion_is_an_error_the_program_catches() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = root.join("tests/fixtures/stack_overflow.dart");
+    let expected = std::fs::read_to_string(source.with_extension("txt")).unwrap();
+    overflows("overflow", &source, &expected.replace("\r\n", "\n"));
+}
+
+/// A recursion that calls, near any depth, functions that throw nothing and take
+/// much stack: one frame of thousands of variables, larger than the slack under
+/// the stack limit, and a chain of functions that is as large only as a whole.
+/// Near the limit the call is a `StackOverflowError`, not the end of the process.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn calls_that_take_much_stack_near_the_limit_are_errors() {
+    use std::fmt::Write;
+    let mut text = String::from("class Cell {\n  int v = 7;\n}\n");
+    // Every variable is live until the second half, in the opposite order.
+    let mut function = |name: &str, variables: usize, call: &str| {
+        write!(
+            text,
+            "@pragma('vm:never-inline')\nint {name}(Cell c, int x) {{\n"
+        )
+        .unwrap();
+        for k in 0..variables {
+            writeln!(text, "  final a{k} = c.v + {k};\n  c.v = a{k} ^ x;").unwrap();
+        }
+        writeln!(text, "  var s = {call};").unwrap();
+        for k in (0..variables).rev() {
+            writeln!(text, "  s = s * 3 + a{k};\n  c.v = s;").unwrap();
+        }
+        text.push_str("  return s;\n}\n");
+    };
+    function("wide", 16000, "x");
+    for k in 0..400 {
+        function(&format!("chain{k}"), 100, &format!("chain{}(c, x)", k + 1));
+    }
+    function("chain400", 100, "x");
+    text.insert_str(0, "import 'dart:isolate';\n");
+    text.push_str(
+        r#"
+int wrong = 0, depth = 0;
+int down(int Function(Cell, int) call, int n) {
+  depth = n;
+  if (n % 64 == 0 && call(Cell(), 5) != call(Cell(), 5)) wrong++;
+  return down(call, n + 1) + 1;
+}
+int downWide(int n) {
+  depth = n;
+  if (n % 64 == 0 && wide(Cell(), 5) != wide(Cell(), 5)) wrong++;
+  return downWide(n + 1) + 1;
+}
+int downChain(int n) {
+  depth = n;
+  if (n % 64 == 0 && chain0(Cell(), 5) != chain0(Cell(), 5)) wrong++;
+  return downChain(n + 1) + 1;
+}
+void check(String name, void Function() body) {
+  try {
+    body();
+  } on StackOverflowError catch (e) {
+    print('$name: ${e.runtimeType} ${depth > 10} $wrong');
+  }
+}
+void all() {
+  check('wide', () => downWide(0));
+  check('chain', () => downChain(0));
+  check('wide closure', () => down(wide, 0));
+  check('chain closure', () => down(chain0, 0));
+}
+void main() async {
+  all();
+  all();
+  // Another thread, with a stack of its own.
+  await Isolate.run(all);
+}
+"#,
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/deep-{}.dart", std::process::id()));
+    std::fs::write(&source, text).unwrap();
+    let expected: String = ["wide", "chain", "wide closure", "chain closure"]
+        .map(|name| format!("{name}: StackOverflowError true 0\n"))
+        .concat();
+    overflows("deep", &source, &expected.repeat(3));
+    std::fs::remove_file(&source).unwrap();
+}
+
+/// Runs `source`, which prints `expected`, in both models of exceptions, with and
+/// without `--optimize`, and in the JIT, which has only the checked model.
+fn overflows(name: &str, source: &Path, expected: &str) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Every combination runs, and the failure names all that differ.
+    let mut wrong = Vec::new();
+    let mut compare = |name: String, output: Output| {
+        let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        if !output.status.success() || text != expected {
+            let error = String::from_utf8_lossy(&output.stderr);
+            wrong.push(format!("{name}: {}\n{text}{error}", output.status));
+        }
+    };
+    // Reference counting has plans of its own for the exceptions by tables.
+    for (memory, exceptions) in [
+        ("tracing", "check"),
+        ("tracing", "tables"),
+        ("arc", "tables"),
+    ] {
+        for optimize in [&[][..], &["--optimize"]] {
+            let name = format!("{memory}, {exceptions}, {optimize:?}");
+            let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+            let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+                .arg("compile-native")
+                .arg(source)
+                .args(["--memory", memory, "--exceptions", exceptions])
+                .args(optimize)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            compare(name, Command::new(&exe).output().unwrap());
+        }
+    }
+    if cfg!(feature = "jit") {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        compare("JIT".into(), run.arg("run").arg(source).output().unwrap());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 #[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
 fn aot_only_enables_arc_with_an_explicit_option() {
@@ -123,4 +263,127 @@ fn jit_and_reload_select_the_policy_and_keep_the_program_arguments() {
             );
         }
     }
+}
+
+/// The programs of `tests/fixtures/lengths_*.dart`: a length whose size in bytes
+/// overflows gives an error, never an object smaller than its length.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn lengths_that_overflow_never_give_a_smaller_object() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/lengths-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["views", "padding", "insert_all"] {
+        let source = root.join(format!("tests/fixtures/lengths_{name}.dart"));
+        let expected = std::fs::read_to_string(source.with_extension("txt"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        for options in [&[][..], &["--optimize"], &["--memory=arc"]] {
+            let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+            let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+                .arg("compile-native")
+                .arg(&source)
+                .args(options)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {options:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for stress in ["0", "1"] {
+                let mut program = Command::new(&exe);
+                check(
+                    program.env("DARTFORGE_GC_STRESS", stress).output().unwrap(),
+                    &expected,
+                );
+            }
+        }
+        if cfg!(feature = "jit") {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+            check(run.arg("run").arg(&source).output().unwrap(), &expected);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `tests/fixtures/memory_exhausted.dart`: memory that runs out with small objects
+/// is an `OutOfMemoryError` the program catches, in each way it can run out.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn exhausted_memory_is_an_error_the_program_catches() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/exhausted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = root.join("tests/fixtures/memory_exhausted.dart");
+    let expected = std::fs::read_to_string(source.with_extension("txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for options in [
+        &[][..],
+        &["--optimize"],
+        &["--optimize", "--exceptions", "tables"],
+        &["--memory=arc"],
+    ] {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+            .arg("compile-native")
+            .arg(&source)
+            .args(options)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut program = Command::new(&exe);
+        check(
+            program.env("DARTFORGE_HEAP_MAX_MB", "64").output().unwrap(),
+            &expected,
+        );
+    }
+    if cfg!(feature = "jit") {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        run.env("DARTFORGE_HEAP_MAX_MB", "64");
+        check(run.arg("run").arg(&source).output().unwrap(), &expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `tests/fixtures/memory_live.dart` keeps more alive than the ceiling of the other
+/// tests, so it runs under one of its own, and under the default of the product.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn a_program_may_keep_hundreds_of_megabytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+    let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .arg("compile-native")
+        .arg(root.join("tests/fixtures/memory_live.dart"))
+        .arg("--optimize")
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for ceiling in [Some("1024"), None] {
+        let mut program = Command::new(&exe);
+        match ceiling {
+            Some(mb) => program.env("DARTFORGE_HEAP_MAX_MB", mb),
+            None => program.env_remove("DARTFORGE_HEAP_MAX_MB"),
+        };
+        check(program.output().unwrap(), "6000000 18000009633400\n");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

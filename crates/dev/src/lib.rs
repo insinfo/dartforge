@@ -613,15 +613,17 @@ impl Session {
         rel.reanalyzed_units = read;
         rel.libraries = program.libraries.len();
         if !diags.is_empty() {
-            let errors = rejection::load_errors(&program, &diags);
-            // A failed load must not leave the cache with half the units, nor
-            // serve the ones with errors again: the next load would not see
-            // their diagnostics.
-            self.units.reclaim(program);
-            for place in diags.iter().filter_map(|d| d.place.as_ref()) {
-                self.units.discard(Path::new(&*place.file));
+            let errors = rejection::load_errors(&mut program, &diags);
+            if !errors.is_empty() {
+                // A failed load must not leave the cache with half the units, nor
+                // serve the ones with errors again: the next load would not see
+                // their diagnostics.
+                self.units.reclaim(program);
+                for place in diags.iter().filter_map(|d| d.place.as_ref()) {
+                    self.units.discard(Path::new(&*place.file));
+                }
+                return Err(Failure::new(errors));
             }
-            return Err(Failure::new(errors));
         }
 
         let t = Instant::now();

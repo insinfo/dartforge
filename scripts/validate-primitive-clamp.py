@@ -6,6 +6,9 @@ import os
 from pathlib import Path
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 parser = argparse.ArgumentParser()
 parser.add_argument('--compiler', type=Path, required=True)
 parser.add_argument('--sdk', type=Path, required=True, help='Dart SDK root (contains bin/ and lib/)')

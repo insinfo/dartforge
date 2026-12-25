@@ -1,0 +1,14 @@
+RangeError
+[1, 2] 2
+RangeError
+RangeError
+[1, 2] 2
+RangeError
+RangeError
+[1, 2] 2
+RangeError
+RangeError
+[1, 2] 2
+RangeError
+OutOfMemoryError
+[1, 2] 2

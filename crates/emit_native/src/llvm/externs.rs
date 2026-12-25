@@ -926,6 +926,15 @@ pub const EXTERNS: &[Extern] = &[
         },
     },
     Extern {
+        // The same byte in a counted loop (`optimize/loop_requests.rs`).
+        decl: "declare i8 @dartforge_pending_out_of_memory()",
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
+    },
+    Extern {
         // The loop safepoint: serves the control; an immediate `kill`
         // leaves the exception pending (not catchable).
         decl: "declare void @dartforge_safepoint()",
@@ -1179,6 +1188,14 @@ pub const EXTERNS: &[Extern] = &[
         effects: CONSERVATIVE,
     },
     Extern {
+        decl: "declare i64 @dartforge_stack_room(i64)",
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
+    },
+    Extern {
         decl: "declare i8 @dartforge_late_field_initializing(i64, i64)",
         effects: Effects {
             allocates: false,
@@ -1220,6 +1237,14 @@ pub const EXTERNS: &[Extern] = &[
     },
     Extern {
         decl: "declare void @dartforge_nsm_call()",
+        effects: CONSERVATIVE,
+    },
+    Extern {
+        decl: "declare void @dartforge_nsm_closure(i64, i64, ptr, ptr)",
+        effects: CONSERVATIVE,
+    },
+    Extern {
+        decl: "declare i8 @dartforge_tearoff_check_shape(i64, i64, ptr, ptr)",
         effects: CONSERVATIVE,
     },
     // The mark of a dynamic invocation (`lower/dynamic_invocation.rs`): an empty
@@ -1753,6 +1778,11 @@ pub const EXTERNS: &[Extern] = &[
         // (cid, words, flags): the slow allocation of `@df.allocate` (P0).
         decl: "declare i64 @dartforge_allocate(i64, i64, i64) nounwind",
         effects: ALLOCATES_WITHOUT_THROWING,
+    },
+    Extern {
+        // (len, two): `OutOfMemoryError` before a long string that does not fit.
+        decl: "declare void @dartforge_string_check_room(i64, i64)",
+        effects: CONSERVATIVE,
     },
     Extern {
         // (len, two): the slow path of `@df.string_allocate` (P1).

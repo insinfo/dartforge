@@ -41,6 +41,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  # The programs that the tests compile stop at a small heap.
+  DARTFORGE_HEAP_MAX_MB: '256'
 jobs:
   # No commit with an AI-assistant trailer (CONTRIBUTING.md, "Commits").
   messages:
@@ -649,6 +651,8 @@ jobs:
       # to ~12.8 MB by keeping every SDK tear-off alive).
       - name: Hello world size budget (wasm and native)
         run: cargo test --locked --release -p dartforge-cli --features native,jit --test size_budget -- --include-ignored
+      - name: Symbolic stack traces against the VM
+        run: cargo test --locked --release -p dartforge-cli --features native,jit --test symbolic_stack_trace -- --include-ignored
       - name: gdb (native debugging, J05)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y -qq gdb

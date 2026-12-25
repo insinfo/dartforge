@@ -14,6 +14,11 @@ use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{BinaryOp, UnaryOp};
 
+/// The member name of `-a` or `~a`.
+pub fn unary_operator(op: UnaryOp) -> &'static str {
+    if op == UnaryOp::Neg { "unary-" } else { "~" }
+}
+
 /// The text of the operator (the member name, `operator +`) and its code (the
 /// one of `dartforge_dyn_op`, the runtime operator over `num`/`String`).
 pub fn operator(op: BinaryOp) -> Option<(&'static str, i64)> {
@@ -52,13 +57,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `a op b` with some side without a static numeric type: the `operator op`
-    /// by the dynamic class of `a`. With both sides' types guaranteed by the
-    /// static type: the typed selector (`typed_entry.rs`).
-    pub fn operate_dynamic(&mut self, op: BinaryOp, a: Operand, b: Operand, span: Span) -> Operand {
+    /// by the dynamic class of `a`. With the type of `b` guaranteed and `typed`:
+    /// the typed selector (`typed_entry.rs`). `typed`: `a` has a static type, so that the analysis compared the type of
+    /// `b` with that of the parameter. The representation of `a` does not tell:
+    /// that of `1 as dynamic` is the `int`, and nothing was compared.
+    pub(super) fn operate_dynamic(
+        &mut self,
+        op: BinaryOp,
+        a: Operand,
+        b: Operand,
+        typed: bool,
+        span: Span,
+    ) -> Operand {
         let Some((name, _)) = operator(op) else {
             return self.unsupported("operator on num/dynamic/object", span);
         };
-        let typed = self.all_checked(&[(None, a.clone())]);
         let r = self.call_by_name_with_typed_receiver(
             a,
             typed,
@@ -78,7 +91,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `-a`/`~a` over a reference: by the dynamic class.
     pub fn dynamic_unary(&mut self, op: UnaryOp, a: Operand) -> Operand {
-        let name = if op == UnaryOp::Neg { "unary-" } else { "~" };
+        let name = unary_operator(op);
         self.call_by_name(a, super::sdk_source::AccessKind::Call, name, &[])
     }
 
