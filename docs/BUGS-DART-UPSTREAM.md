@@ -89,6 +89,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP64 | Compilador comum (CFE) | programa válido recusado | `switch (1) { var n => n++ }` dá erro de atribuição dentro da guarda, mas não há guarda; `case var n: n++;` é aceito | continua no 3.14.5 | não buscado |
 | UP65 | Compilador comum (CFE) | compilador trava | `for (f in <E>[E(1)])`, com `f` de topo ou campo de tipo função e `E` um tipo de extensão com `call`; com uma classe no lugar de `E`, o programa é recusado | corrigido: o 3.14.5 compila | não se aplica |
 | UP66 | Compilador comum (CFE) | programa válido recusado | com `T extends List<int>`, `final [value, ...] = list;` dá `Object?` a `value`, e não `int`; o mesmo no padrão de mapa; no `for`, o tipo sai certo | continua no 3.14.5 | não buscado |
+| UP67 | Compilador comum (CFE) | compilador trava | uma constante local como anotação de uma declaração com duas variáveis: `const note = 'x'; @note var a = 1, b = 2;`; com uma variável só, ou com a constante no topo do arquivo, compila | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1365,6 +1366,24 @@ void main() {
 - **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 refuse `first` and `find`: "A value of type 'Object?' can't be returned from a function with return type 'int'". `sum` is accepted. `dart analyze` of both versions reports no issue and infers `int`.
 - **Notes:** Without the `return` the program compiles, and the variable has the static type `Object?`. In `type_inference_engine.dart`, `matchListType` and `matchMapType` look for the superclass only when the type is a `TypeDeclarationType`, so a type parameter gives no match. The analyzer calls `asInstanceOf`, which follows the bound.
 - *Origem:* programa escrito para a suíte de linguagem, 25/12/2026.
+
+### UP67
+
+**CFE: crash when a local constant annotates a declaration of two variables**
+
+```dart
+void main() {
+  const note = 'x';
+  @note
+  var a = 1, b = 2;
+  print(a + b);
+}
+```
+
+- **Expected:** `3`.
+- **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 stop with "Crash when compiling … Null check operator used on a null value", in `CloneVisitorNotMembers.visitVariableGet` (exit code 252). `dart analyze` of both versions reports no issue.
+- **Notes:** The variables of a `for` header crash the same way, in a statement and in a collection. With one variable, or with `note` declared at the top level, the program compiles. The front end copies the annotation for the second variable with a cloner that only knows the variables declared inside the copied expression, and `note` is outside of it.
+- *Origem:* caso escrito para os vereditos das anotações, 25/12/2026.
 
 ## Como repetir
 
