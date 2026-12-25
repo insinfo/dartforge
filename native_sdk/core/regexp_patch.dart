@@ -84,30 +84,20 @@ class RegExp {
 }
 
 class _RegExpMatch implements RegExpMatch {
-  _RegExpMatch._(this._regexp, this.input, this._match);
+  _RegExpMatch._(this._regexp, this.input, this.start, this.end, this._groups);
 
-  int get start => _start(0);
-  int get end => _end(0);
-
-  int _start(int groupIdx) {
-    return _match[(groupIdx * _MATCH_PAIR)];
-  }
-
-  int _end(int groupIdx) {
-    return _match[(groupIdx * _MATCH_PAIR) + 1];
-  }
+  final int start;
+  final int end;
 
   String? group(int groupIdx) {
     if (groupIdx < 0 || groupIdx > _regexp._groupCount) {
       throw new RangeError.value(groupIdx);
     }
-    int startIndex = _start(groupIdx);
-    int endIndex = _end(groupIdx);
-    if (startIndex == -1) {
-      assert(endIndex == -1);
-      return null;
-    }
-    return input._substringUnchecked(startIndex, endIndex);
+    if (groupIdx == 0) return input._substringUnchecked(start, end);
+    final groups = _groups!;
+    final startIndex = groups[2 * groupIdx - 2];
+    if (startIndex == -1) return null;
+    return input._substringUnchecked(startIndex, groups[2 * groupIdx - 1]);
   }
 
   String? operator [](int groupIdx) {
@@ -140,15 +130,18 @@ class _RegExpMatch implements RegExpMatch {
 
   final RegExp _regexp;
   final String input;
-  final List<int> _match;
-  static const int _MATCH_PAIR = 2;
+
+  /// The start and the end of each group from 1 on, -1 without a match; null
+  /// if the pattern has none.
+  final List<int>? _groups;
 }
 
 /// The `RegExp` of the DartForge native backend. The same interface as the
 /// VM's `_RegExp`; the engine is the runtime's (`crates/runtime/src/regexp.rs`,
 /// ECMAScript semantics like irregexp), with the pattern compiled once into a
 /// runtime object (`_ProgramaDeRegExp`, released by the collector when the
-/// `_RegExp` dies) and the positions of the last match read one by one.
+/// `_RegExp` dies) and the positions of the last match read one by one: a list is
+/// made only for the groups.
 @pragma("vm:entry-point")
 class _RegExp implements RegExp {
   final String pattern;
@@ -220,24 +213,20 @@ class _RegExp implements RegExp {
     return -1;
   }
 
-  List<int>? _matchNative(String str, int begin, bool sticky) {
-    if (!_exec(_program, str, begin, sticky)) return null;
-    return List<int>.generate(2 * (_groupCount + 1), _capture);
-  }
-
-  List<int>? _ExecuteMatch(String str, int start_index) =>
-      _matchNative(str, start_index, false);
-
-  List<int>? _ExecuteMatchSticky(String str, int start_index) =>
-      _matchNative(str, start_index, true);
-
-  RegExpMatch? firstMatch(String input) {
-    final match = _ExecuteMatch(input, 0);
-    if (match == null) {
-      return null;
+  _RegExpMatch? _match(String input, int begin, bool sticky) {
+    if (!_exec(_program, input, begin, sticky)) return null;
+    List<int>? groups;
+    if (_groupCount > 0) {
+      final n = 2 * _groupCount;
+      groups = List<int>.filled(n, -1);
+      for (var i = 0; i < n; i++) {
+        groups[i] = _capture(i + 2);
+      }
     }
-    return new _RegExpMatch._(this, input, match);
+    return new _RegExpMatch._(this, input, _capture(0), _capture(1), groups);
   }
+
+  RegExpMatch? firstMatch(String input) => _match(input, 0, false);
 
   Iterable<RegExpMatch> allMatches(String string, [int start = 0]) {
     if (0 > start || start > string.length) {
@@ -250,21 +239,16 @@ class _RegExp implements RegExp {
     if (start < 0 || start > string.length) {
       throw new RangeError.range(start, 0, string.length);
     }
-    final list = _ExecuteMatchSticky(string, start);
-    if (list == null) return null;
-    return new _RegExpMatch._(this, string, list);
+    return _match(string, start, true);
   }
 
   bool hasMatch(String input) {
-    return _ExecuteMatch(input, 0) != null;
+    return _exec(_program, input, 0, false);
   }
 
   String? stringMatch(String input) {
-    List? match = _ExecuteMatch(input, 0);
-    if (match == null) {
-      return null;
-    }
-    return input._substringUnchecked(match[0], match[1]);
+    if (!_exec(_program, input, 0, false)) return null;
+    return input._substringUnchecked(_capture(0), _capture(1));
   }
 
   int get hashCode => pattern.hashCode;
@@ -324,9 +308,8 @@ class _AllMatchesIterator implements Iterator<RegExpMatch> {
     final re = _re;
     if (re == null) return false; // Cleared after a failed match.
     if (_nextIndex <= _str.length) {
-      final match = re._ExecuteMatch(_str, _nextIndex);
-      if (match != null) {
-        var current = new _RegExpMatch._(re, _str, match);
+      final current = re._match(_str, _nextIndex, false);
+      if (current != null) {
         _current = current;
         _nextIndex = current.end;
         if (_nextIndex == current.start) {
