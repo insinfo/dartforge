@@ -1316,6 +1316,19 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
     }
 }
 
+/// How many type parameters the function value `h` declares; `None` for a value
+/// that is not a function, or whose type the program does not keep.
+pub(crate) fn closure_type_parameters(h: i64) -> Option<usize> {
+    RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let t = ref_type(&mut u, h);
+        match u.ty(t) {
+            Type::Function { generics, .. } => Some(*generics),
+            _ => None,
+        }
+    })
+}
+
 /// The type `runtimeType` reports for the RTI type `t` of a value: the VM's
 /// list classes (`_List`, `_GrowableList`, `_ImmutableList`) are `List<E>`,
 /// also as the fields of a record, so `List<int>.filled(3, 1)`,

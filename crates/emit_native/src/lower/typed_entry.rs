@@ -311,8 +311,9 @@ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
 /// ([`FnBuilder::check_entry_arguments`]): a nominal type (class),
 /// or a type that mentions a type parameter of the class in a covariant
 /// position (`T`, `FutureOr<T>`, `T Function()`), a function, record or
-/// `FutureOr` type, outside the top. The type parameters of the function
-/// keep the usual conversion.
+/// `FutureOr` type, outside the top. A type that mentions the function's own
+/// type parameters is checked with the call's type arguments
+/// ([`checked_with_type_arguments`]).
 pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
     let f = &ctx.program.functions[fid];
     let generic = f
@@ -331,6 +332,40 @@ pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
     ) && !mentions_function_params(ctx, ty, 8);
     let nominal = matches!(ctx.table.get(ty), T::Interface { .. } | T::Null | T::Never);
     !top(ctx, ty) && (generic || nominal || structural)
+}
+
+/// The entry checks parameter `ty` of the generic function `fid` with the
+/// type arguments of the call ([`FnBuilder::check_method_type_arguments`]):
+/// a type, outside the top, that mentions the function's own type parameters,
+/// alone (`S x` of `m<S>`) or with those of the class (`R f(E x)` of `map`).
+pub fn checked_with_type_arguments(ctx: &Context, fid: usize, ty: TypeId) -> bool {
+    let own = &ctx.outline.functions[fid].type_params;
+    !own.is_empty() && !top(ctx, ty) && mentions_params(ctx, ty, own)
+}
+
+/// `t` mentions one of the type parameters `params`.
+pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool {
+    let m = |x: &TypeId| mentions_params(ctx, *x, params);
+    match ctx.table.get(t) {
+        T::TypeParameter { param, .. } => params.contains(param),
+        T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
+        T::FutureOr { arg, .. } => m(arg),
+        T::Function {
+            ret,
+            positional,
+            optional,
+            named,
+            ..
+        } => {
+            m(ret)
+                || positional.iter().chain(optional.iter()).any(m)
+                || named.iter().any(|(_, x, _)| m(x))
+        }
+        T::Record {
+            positional, named, ..
+        } => positional.iter().any(m) || named.iter().any(|(_, x)| m(x)),
+        _ => false,
+    }
 }
 
 /// `t` mentions a type parameter of a function (a generic method or
@@ -438,10 +473,10 @@ pub fn needs_typed_entry(ctx: &Context, fid: usize) -> bool {
     let Some(o) = ctx.outline.functions.get(fid) else {
         return false;
     };
-    o.parameters
-        .iter()
-        .enumerate()
-        .any(|(i, p)| checked_at_entry(ctx, fid, p.ty) && !covariant_parameter(ctx, fid, i))
+    o.parameters.iter().enumerate().any(|(i, p)| {
+        (checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty))
+            && !covariant_parameter(ctx, fid, i)
+    })
 }
 
 /// The selector of the typed call corresponding to `selector` (`c:m` → `tc:m`).
@@ -570,10 +605,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(o) = self.ctx.outline.functions.get(target) else {
             return;
         };
-        if !o.type_params.is_empty() {
-            return;
-        }
+        let generic = !o.type_params.is_empty();
         let params = o.parameters.clone();
+        let mut tuple = None;
         let mut positionals = evaluated
             .iter()
             .filter(|(n, _)| n.is_none())
@@ -600,6 +634,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let r = self.coerce(recv.clone(), Type::Ref);
+            // The setter of a field has no written parameter: it is `value`.
+            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
+            let context = super::rti::CastContext::Parameter(name.to_string());
+            if generic && checked_with_type_arguments(self.ctx, target, p.ty) {
+                // The type arguments of the call, the same that `call_direct`
+                // passes (the bounds without them).
+                let t = tuple
+                    .get_or_insert_with(|| {
+                        let zero = Operand::Constant(Constant::Int(0));
+                        match self.armed_tuple.clone().filter(|t| *t != zero) {
+                            Some(t) => t,
+                            None => self.tuple_or_bounds_of(target, zero, &r),
+                        }
+                    })
+                    .clone();
+                let typ =
+                    self.with_member_type_context(target, Some(r), Some(t), |b| b.type_rti(p.ty));
+                let v = self.coerce(v, Type::Ref);
+                self.cast_rti_in(v, typ, context);
+                continue;
+            }
             let saved = (
                 self.this_param.replace(r),
                 std::mem::replace(
@@ -616,9 +671,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.class_by_tuple,
                 self.type_tuple,
             ) = saved;
-            // The setter of a field has no written parameter: it is `value`.
-            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
-            let context = super::rti::CastContext::Parameter(name.to_string());
             let v = self.coerce(v, Type::Ref);
             self.cast_rti_in(v, typ, context);
         }

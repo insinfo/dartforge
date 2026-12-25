@@ -1148,7 +1148,68 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.call_typed_closure(callee, evaluated, &reprs, ret, abi);
         }
         let tuple = self.value_call_tuple(typ, call);
+        if !typ.is_some_and(|t| self.function_type(t)) && self.writes_type_arguments(call) {
+            self.check_type_argument_count(callee.clone(), tuple.clone());
+        }
         self.call_uniform_closure(callee, evaluated, tuple)
+    }
+
+    /// The call `call` has type arguments written in the source.
+    fn writes_type_arguments(&self, call: Option<ExprId>) -> bool {
+        call.is_some_and(|e| {
+            matches!(
+                &self.ctx.program.unit(self.unit_id).ast.expr(e).kind,
+                ast::ExprKind::Call { arguments, .. } if !arguments.type_args.is_empty()
+            )
+        })
+    }
+
+    /// Before the call of the value `callee` that passes the type arguments
+    /// `tuple` and whose static type is not a function type: a function that
+    /// takes another number of them throws the `NoSuchMethodError`, as in the
+    /// VM (`(f as dynamic)<int>()` with `f() => 1`). Only such a call can pass
+    /// a wrong number, so the entries do not test it.
+    fn check_type_argument_count(&mut self, callee: Operand, tuple: Operand) {
+        self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_check_type_argument_count".to_string(),
+                args: vec![(callee, Type::Ref), (tuple, Type::I64)],
+                ret_ty: Type::Void,
+            },
+            Type::Void,
+        );
+    }
+
+    /// [`Self::check_type_argument_count`] where a member's entry forwards its
+    /// call to the function value that a getter or a field gave
+    /// (`d.f<int>()`), when the call passed type arguments.
+    pub(super) fn check_forwarded_type_arguments(
+        &mut self,
+        callee: &Operand,
+        args: &Operand,
+        desc: &Operand,
+    ) {
+        if self.is_terminated() {
+            return;
+        }
+        let own = self.slot_tuple(args, desc);
+        let passed = self.emit(
+            Instruction::ICmp(ICmpOp::Ne, own.clone(), Operand::Constant(Constant::Int(0))),
+            Type::I1,
+        );
+        let b_check = self.new_block();
+        let b_call = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: passed,
+            then_block: b_check,
+            else_block: b_call,
+        });
+        self.set_block(b_check);
+        self.check_type_argument_count(callee.clone(), own);
+        if !self.is_terminated() {
+            self.terminate(Terminator::Branch(b_call));
+        }
+        self.set_block(b_call);
     }
 
     /// The type argument tuple that the call `call` of a function value
@@ -1523,7 +1584,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     e.with_member_type_context(fid, None, Some(t.clone()), |e| {
                         e.check_passed_type_argument_bounds(own, &params);
                     });
-                    e.check_method_type_arguments(fid, &vals, None, t.clone());
+                    e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
                     e.armed_tuple = Some(t);
                 }
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
@@ -1928,6 +1989,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         &vals,
                         Some(receiver.clone()),
                         t.clone(),
+                        false,
                     );
                     e.armed_tuple = Some(t);
                 }
@@ -2164,7 +2226,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // mentions the function's type parameters, with the fixed
                 // type arguments.
                 e.check_entry_arguments(fid, &vals);
-                e.check_method_type_arguments(fid, &vals, None, t.clone());
+                e.check_method_type_arguments(fid, &vals, None, t.clone(), false);
                 let reprs: Vec<Type> = self.ctx.outline.functions[fid]
                     .parameters
                     .iter()

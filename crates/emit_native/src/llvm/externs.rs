@@ -1728,6 +1728,10 @@ pub const EXTERNS: &[Extern] = &[
         },
     },
     Extern {
+        decl: "declare void @dartforge_check_type_argument_count(i64, i64)",
+        effects: CONSERVATIVE,
+    },
+    Extern {
         decl: "declare i64 @dartforge_nsm_mismatch(i64, i64, i64, ptr, ptr)",
         effects: CONSERVATIVE,
     },

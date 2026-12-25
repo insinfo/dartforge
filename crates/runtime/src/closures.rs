@@ -148,6 +148,16 @@ pub extern "C" fn dartforge_rti_tuple_len(tuple: i64) -> i64 {
     tuple_arguments(tuple).len() as i64
 }
 
+/// Throws the `NoSuchMethodError` of a call that passes the type arguments
+/// `tuple` to the function value `closure`, which takes another number of them.
+/// A value that is not a function answers in the entry of its `call`.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_check_type_argument_count(closure: i64, tuple: i64) {
+    if closure_type_parameters(closure).is_some_and(|n| n != tuple_arguments(tuple).len()) {
+        dartforge_nsm_call();
+    }
+}
+
 /// The RTI tuple of a generic closure's body: the `n_outside` type arguments of
 /// its creator (`from_outside`, `0` with none; whatever is missing is `dynamic`)
 /// followed by its own — those of the call (`own`, the tuple in the slot after

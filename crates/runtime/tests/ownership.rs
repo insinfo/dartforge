@@ -484,6 +484,7 @@ fn arc_contracts_cover_exports_without_inventing_contracts_for_other_externs() {
                         | "dartforge_ffi_native_symbol"
                         | "dartforge_rti_tuple_join"
                         | "dartforge_rti_tuple_len"
+                        | "dartforge_check_type_argument_count"
                         | "dartforge_rti_bound"
                         | "dartforge_rti_instantiated_type"
                         | "dartforge_args_set_tuple"
