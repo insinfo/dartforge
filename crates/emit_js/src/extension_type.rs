@@ -975,9 +975,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return Some((generic, ty));
             }
             let rtis: Vec<_> = targs.iter().map(|t| self.rti(t)).collect();
-            let code = format!("dart.gbind({}, {})", generic.code, rtis.join(", "));
             let constant = !targs.iter().any(Ty::mentions_params);
-            let code = self.constant_instantiation(&generic, code, constant);
+            let code = self.instantiation(&generic, &rtis, constant);
             let ty = ty.instantiate_function(&targs);
             return Some((Js::prim(code), ty));
         }
