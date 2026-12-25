@@ -2235,6 +2235,12 @@ pub fn assemble(
     }
     crate::timing::add("assembly", t.elapsed());
     let before_compaction = js.len();
+    // `--legacy-browsers`: read while the names are the emitter's.
+    let engine = if op.legacy_browsers && crate::regexp::needs_engine(&js) {
+        crate::regexp::engine()
+    } else {
+        ""
+    };
     // Identifiers by scope and whitespace (oxc); `DARTFORGE_JSPROD_NAMES=0`
     // stays with whitespace compaction only, and `DARTFORGE_JSPROD_PROPS=0`
     // turns off property renaming (`names_ok` and `props`, above).
@@ -2310,7 +2316,7 @@ pub fn assemble(
     // Before the first statement: the parts' accessors and the `self` of the
     // preamble read `globalThis`.
     let js = if op.legacy_browsers {
-        format!("{}{polyfills}{js}", bundle::DEFINE_GLOBAL_THIS)
+        format!("{}{polyfills}{engine}{js}", bundle::DEFINE_GLOBAL_THIS)
     } else {
         js
     };

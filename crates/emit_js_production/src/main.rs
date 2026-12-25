@@ -32,8 +32,10 @@ by default (??=, ??, ?. and the spread of an object; the default file needs
 Chrome 85, Firefox 79 or Safari 14). The file has no syntax newer than ES2017 and
 defines globalThis when the browser lacks it, and the newer library functions that
 the file uses (at, flat, flatMap, trimStart, trimEnd, Object.fromEntries,
-Promise.prototype.finally, queueMicrotask, Symbol.asyncIterator). Any other browser
-API that the program calls through interop, replaceAll for one, is not provided
+Promise.prototype.finally, queueMicrotask, Symbol.asyncIterator). A regular
+expression that the browser refuses, as one with lookbehind, runs on an engine of
+ours, only in the file of a program that may need it. Any other browser API that
+the program calls through interop, replaceAll for one, is not provided
 (docs/JS-PRODUCAO.md, section 4.1). Not available with --sdk-ddc or
 --verify-stub.
 
