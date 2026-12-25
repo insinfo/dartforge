@@ -877,7 +877,9 @@ impl<'s, 'i> Parser<'s, 'i> {
                             | Op::PipePipe
                             | Op::Amp
                             | Op::AmpAmp
-                    ) | Kind::Eof
+                    ) | Kind::StrMid(..)
+                        | Kind::StrEnd(..)
+                        | Kind::Eof
                 ) || (self.is_plain_identifier(self.pos)
                     && matches!(self.text(), "xor" | "and" | "or" | "shl" | "shr")));
             self.recovering_operator = false;
@@ -2660,6 +2662,20 @@ mod tests {
             .count();
         assert_eq!(interpolations, 2);
         assert!(p.without_named_function);
+    }
+
+    #[test]
+    fn operator_written_out_before_the_end_of_an_interpolation() {
+        // `'${a and b}'`: only `BINARY_OPERATOR_WRITTEN_OUT`, as fasta, which
+        // accepts the `}` as the end of the operand.
+        let src = "'${a and b}'";
+        let names: &'static mut dartforge_intern::Interner =
+            Box::leak(Box::new(dartforge_intern::Interner::new()));
+        let tokens = crate::lexer::lex(src).unwrap();
+        let mut p = Parser::new(src, tokens, names);
+        p.parse_expression().unwrap();
+        assert_eq!(p.diagnostics.len(), 1, "{:?}", p.diagnostics);
+        assert!(p.at_eof());
     }
 
     #[test]
