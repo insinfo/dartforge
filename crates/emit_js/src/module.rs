@@ -3044,6 +3044,17 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     }
                     crate::ctx::MemberKind::Field(_) => {}
                 }
+                // An accessor alone would hide the other half of an inherited pair.
+                let setter = matches!(mk, crate::ctx::MemberKind::Setter(_));
+                if !matches!(mk, crate::ctx::MemberKind::Method(_))
+                    && ctx.has_concrete_member(c, &name, !setter, lib)
+                {
+                    cw.line(&if setter {
+                        format!("get {key}() {{ return super[{key}]; }}")
+                    } else {
+                        format!("set {key}(v) {{ super[{key}] = v; }}")
+                    });
+                }
                 continue;
             }
             match mk {
