@@ -102,21 +102,33 @@ pub enum Type {
     },
     /// Promoted type variable `X & B` (`flow-analysis.md`, "promote"): only
     /// exists as the static type of a promoted read; never nullable.
-    Intersection { param: TypeParamId, bound: TypeId },
+    ///
+    /// `nullable`: the variable is `X?` and the promoted type accepts `null` too (`x is
+    /// int?`, with `T? x`): `bound` keeps its `?`, and the type without the promotion
+    /// is `X?`.
+    Intersection {
+        param: TypeParamId,
+        bound: TypeId,
+        nullable: bool,
+    },
 }
+
+/// How deep a walk over the structure of a type, or up an inheritance chain, goes
+/// before it gives up. Such a walk ends by itself; the limit is there for programs
+/// with cycles that another check reports, and is far above what a real program has.
+pub const MAX_NESTING: u32 = 512;
 
 impl Type {
     /// Tells whether the type was explicitly annotated as nullable with `?`.
     pub fn is_declared_nullable(&self) -> bool {
         match self {
-            Type::Dynamic | Type::Void | Type::Null | Type::Never | Type::Intersection { .. } => {
-                false
-            }
+            Type::Dynamic | Type::Void | Type::Null | Type::Never => false,
             Type::Interface { nullable, .. }
             | Type::Function { nullable, .. }
             | Type::Record { nullable, .. }
             | Type::TypeParameter { nullable, .. }
             | Type::FutureOr { nullable, .. }
+            | Type::Intersection { nullable, .. }
             | Type::ExtensionType { nullable, .. } => *nullable,
         }
     }
@@ -360,9 +372,14 @@ fn remap_type(t: &Type, f: &dyn Fn(TypeId) -> TypeId) -> Type {
             arg: f(*arg),
             nullable: *nullable,
         },
-        Type::Intersection { param, bound } => Type::Intersection {
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => Type::Intersection {
             param: *param,
             bound: f(*bound),
+            nullable: *nullable,
         },
         other => other.clone(),
     }
@@ -474,7 +491,7 @@ impl TypeTable {
         if self.is_invalid(t) {
             return true;
         }
-        if prof > 32 {
+        if prof > MAX_NESTING {
             return false;
         }
         match self.get(t) {
@@ -993,7 +1010,7 @@ impl TypeTable {
     /// `collectTypeParameters`: the type parameters referenced in `ty` (bounds
     /// of function formals, parameters, return, arguments).
     fn referenced_parameters(&self, ty: TypeId, out: &mut Vec<TypeParamId>, prof: u32) {
-        if prof > 32 {
+        if prof > MAX_NESTING {
             return;
         }
         match self.get(ty) {
@@ -1234,7 +1251,11 @@ impl TypeTable {
                 let name = interner.resolve(self.param(*param).name);
                 format!("{name}{q}")
             }
-            Type::Intersection { param, bound } => {
+            Type::Intersection {
+                param,
+                bound,
+                nullable,
+            } => {
                 // The promoted parameter uses the renamed name, when there is one.
                 let the_name = ren
                     .iter()
@@ -1242,8 +1263,9 @@ impl TypeTable {
                     .find(|(p, _)| p == param)
                     .map(|(_, n)| n.as_str())
                     .unwrap_or(interner.resolve(self.param(*param).name));
+                let q = if *nullable { "?" } else { "" };
                 format!(
-                    "{the_name} & {}",
+                    "{the_name}{q} & {}",
                     self.format_with(*bound, interner, program, alias, ren)
                 )
             }

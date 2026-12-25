@@ -2401,8 +2401,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let d = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             if let Some(vals) = e.unpack(&infos, a.clone(), d.clone()) {
-                let slot = e.slot_tuple(&a, &d);
-                e.type_tuple = Some(slot);
+                let own = e.slot_tuple(&a, &d);
+                let tuple = e.constructor_type_arguments(params, own);
+                e.type_tuple = Some(tuple);
                 e.check_constructor_arguments(fid, concrete, &strings, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
@@ -2537,10 +2538,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // Constructor of a generic class: the tear-off is a generic
                 // function in the class parameters (`C<T> Function<T>()`),
                 // and the type arguments of the call come in the hidden slot
-                // (none: `dynamic`).
+                // (none: the instantiation to bounds).
                 let class = concrete.or(self.ctx.program.functions[fid].class);
                 let vars = class_tuple_args(self.ctx, class);
-                let tuple = (!vars.is_empty()).then(|| e.slot_tuple(&args, &desc));
+                let tuple = (!vars.is_empty()).then(|| {
+                    let own = e.slot_tuple(&args, &desc);
+                    let params = class
+                        .map(|c| self.ctx.outline.classes[c.0 as usize].type_params.to_vec())
+                        .unwrap_or_default();
+                    e.constructor_type_arguments(&params, own)
+                });
                 e.type_tuple = tuple.clone();
                 e.check_constructor_arguments(fid, concrete, &vars, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]

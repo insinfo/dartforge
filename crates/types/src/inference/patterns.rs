@@ -324,7 +324,7 @@ fn type_check(
             } else if inf.is_dynamic(t) {
                 inf.core.dynamic_
             } else {
-                inf.as_instance_of(t, inf.core.list_class)
+                element_types(inf, t, inf.core.list_class)
                     .map(|a| a[0])
                     .unwrap_or(inf.core.object_nullable)
             };
@@ -368,7 +368,7 @@ fn type_check(
             } else if inf.is_dynamic(t) {
                 (inf.core.dynamic_, inf.core.dynamic_)
             } else {
-                match inf.as_instance_of(t, inf.core.map_class) {
+                match element_types(inf, t, inf.core.map_class) {
                     Some(a) => (a[0], a[1]),
                     None => (inf.core.object_nullable, inf.core.object_nullable),
                 }
@@ -750,6 +750,27 @@ fn all_subtypes(inf: &mut BodyInferrer<'_>, c: ClassId) -> Option<Vec<ClassId>> 
         out.push(cand);
     }
     Some(out)
+}
+
+/// The arguments a list or map pattern without written ones takes from the matched type
+/// `t`, seen as an instance of `class`. The CFE (`matchListType`, `matchMapType`) reads
+/// them only from the type of a class or an extension type: a type variable, promoted or
+/// not, gives none (`T extends List<int>` matched with `[var a]` gives an `Object?`). The
+/// analyzer looks through the variable.
+fn element_types(
+    inf: &mut BodyInferrer<'_>,
+    t: TypeId,
+    class: Option<ClassId>,
+) -> Option<Vec<TypeId>> {
+    if inf.table.for_compile
+        && matches!(
+            inf.table.get(t),
+            Type::TypeParameter { .. } | Type::Intersection { .. }
+        )
+    {
+        return None;
+    }
+    inf.as_instance_of(t, class)
 }
 
 /// Type of an object pattern `C(...)`: with `C` a raw generic, the arguments

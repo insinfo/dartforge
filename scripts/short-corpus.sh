@@ -57,4 +57,26 @@ for suite in js native; do
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
 done
+# Only on this branch: the static part of the official suite.
+git clone -q --depth 1 --branch 3.6.2 --filter=blob:none --sparse https://github.com/dart-lang/sdk.git /tmp/dart || exit 2
+git -C /tmp/dart sparse-checkout set tests/language pkg/expect pkg/async_helper || exit 2
+python3 scripts/run-language-suite.py setup --checkout /tmp/dart --tag 3.6.2 | tail -3
+export DARTFORGE_HEAP_MAX_MB=256
+( cd target/language-suite; cat list-language-multi.txt list-language-static.txt > part-static.txt; mkdir -p results
+python3 - <<'P'
+import json
+ok = set(open('../../.short-static-accepted').read().split())
+json.dump({t: {"code": 0 if t in ok else 254, "out": "", "err": "", "errors": []} for t in open('part-static.txt').read().split()}, open('results/kernel.json', 'w'))
+P
+)
+python3 scripts/run-language-suite.py static --out static --list target/language-suite/part-static.txt --jobs 4 --timeout 60 --memory-limit 4 | tail -3 | cut -c1-300
+cp target/language-suite/results/static.json short-reports/
+python3 - <<'P'
+import json
+ok = set(open('.short-static-accepted').read().split()); r = json.load(open('short-reports/static.json'))
+for t in sorted(r):
+    c = r[t]["code"]
+    if c not in (0, 1) or (c == 0) != (t in ok):
+        print("STATIC", t[15:], c, "accepted" if t in ok else "refused", "by the CFE |", r[t]["err"][:220].replace("\n", " "))
+P
 exit $bad
