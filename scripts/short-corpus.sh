@@ -32,6 +32,10 @@ js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/nati
 echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
 [ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }
 bad=0
+export DARTFORGE_TEST_SDK_LIB="${DARTFORGE_SDK_LIB:-$(dirname "$(dirname "$(readlink -f "$(command -v dart)")")")/lib}"
+cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm --lib -- --include-ignored imports:: double_identity primitive_ layouts_arc class_reachability assembled_registration > "$reports/tests.txt" 2>&1 || bad=1
+cargo test --locked --release --no-fail-fast -p dartforge-runtime error_trace >> "$reports/tests.txt" 2>&1 || bad=1
+grep -aE '^test |^test result|panicked' "$reports/tests.txt" | tail -150
 # run <title> <accepts known native failures: 0|1> <arguments>...
 run() {
   local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"

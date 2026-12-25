@@ -239,6 +239,27 @@ fn allocate_range_error(message: &str) -> i64 {
     allocate_error_with_message(1004, message, Vec::new(), Vec::new()) // RangeError
 }
 
+thread_local! {
+    // Class ids, like the method tables, belong to the isolate.
+    static ERROR_TRACE_FIELDS: RefCell<HashMap<i64, usize>> = RefCell::new(HashMap::default());
+}
+
+/// The first trace stays on the error, independently of the pending throw.
+fn vacant_error_trace(heap: &Heap, error: i64) -> Option<usize> {
+    let fields = heap.object(error)?;
+    let cid = fields.class_id;
+    let index = if (1000..=1012).contains(&cid) && dartforge_is_subclass(cid, 1007) != 0 {
+        match cid {
+            1003 => 5,
+            1004 => 7,
+            _ => 1,
+        }
+    } else {
+        ERROR_TRACE_FIELDS.with(|slots| slots.borrow().get(&cid).copied())?
+    };
+    (fields.get(index)?.0 == 0).then_some(index)
+}
+
 /// Registers the pending exception; references must be alive and rooted.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
@@ -251,37 +272,13 @@ pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
     let value = abi_exception(bits, tag);
     let reference = exception_ref(value).unwrap_or(0);
     if reference != 0 {
-        // The SDK from source reserves the first field of `Error` for
-        // `_stackTrace`; subclasses keep that prefix in the R7 layout. The
-        // internal errors (ids 1000–1012) keep their own indices. The stack trace
-        // is allocated WITHOUT an open mutable borrow of the heap (G6).
-        let sdk_error = CLASS_NAMES.with(|map| {
-            map.borrow().iter().find(|(_, name)| *name == "Error").map(|(&id, _)| id)
-        });
-        let needs = HEAP.with(|heap| match heap.borrow().object(reference) {
-            Some(fields) if (1000..=1012).contains(&fields.class_id) && dartforge_is_subclass(fields.class_id, 1007) != 0 => {
-                let st_idx = match fields.class_id {
-                    1003 => 5,
-                    1004 => 7,
-                    _ => 1,
-                };
-                // Without the stack trace field, nothing (an out-of-line body only
-                // appears on a JIT reload: production code reads the body once per
-                // object, `llvm/mod.rs`, `ajudante_do_corpo`).
-                fields.get(st_idx).is_some_and(|f| f.0 == 0).then_some(st_idx)
-            }
-            Some(fields) if sdk_error.is_some_and(|cid| dartforge_is_subclass(fields.class_id, cid) != 0) => {
-                fields.first().is_some_and(|(value_ref, _)| value_ref == 0).then_some(0)
-            }
-            _ => None,
-        });
+        let needs = HEAP.with(|heap| vacant_error_trace(&heap.borrow(), reference));
         if let Some(st_idx) = needs {
             // The stack trace allocates: the error stays rooted until it becomes
             // the pending exception (the thrower did not always root it).
             let st = with_roots(&[reference], || dartforge_stack_trace_get());
             HEAP.with(|heap| {
                 let mut heap = heap.borrow_mut();
-                heap.ensure_fields(reference, st_idx + 1);
                 heap.set_field(reference, st_idx, st, true);
             });
         }

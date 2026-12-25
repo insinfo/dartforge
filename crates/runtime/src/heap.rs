@@ -8257,6 +8257,13 @@ impl Heap {
         self.arc_observe(target, arc_word::WEAK);
     }
 
+    /// The key and holder both participate in ARC ephemeron processing.
+    pub(crate) fn set_ephemeron(&mut self, holder: Ref, key: Ref, value: Ref) {
+        self.ephemerons.insert(holder, (key, value));
+        self.arc_observe(holder, arc_word::EPHEMERON);
+        self.arc_observe(key, arc_word::EPHEMERON);
+    }
+
     /// Binds `pair` to `object`: when it dies, `finalizer(pair)` (`finalizable`).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))] // `dart:io` only (`io_files.rs`)
     pub(crate) fn attach_finalizable(&mut self, object: Ref, finalizer: fn(usize), pair: usize) {

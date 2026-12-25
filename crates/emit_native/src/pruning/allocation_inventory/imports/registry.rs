@@ -6,9 +6,12 @@ use std::collections::{HashMap, HashSet};
 pub(super) const SUBCLASS: &str = "dartforge_register_subclass";
 const CLASS_NAME: &str = "dartforge_register_class_name";
 const ARGUMENT_NAME: &str = "dartforge_register_argument_name";
+/// The position of `Error._stackTrace` in a class that inherits it, for the
+/// runtime to write the first trace of an error there.
+const TRACE_FIELD: &str = "dartforge_register_stack_trace_field";
 
 pub(super) fn metadata_api(symbol: &str) -> bool {
-    matches!(symbol, SUBCLASS | CLASS_NAME | ARGUMENT_NAME)
+    matches!(symbol, SUBCLASS | CLASS_NAME | ARGUMENT_NAME | TRACE_FIELD)
 }
 
 fn literal(argument: &str) -> Option<i64> {
@@ -195,6 +198,44 @@ pub(super) fn metadata_startups(
                     };
                     covered_names.insert(key);
                     true
+                }
+                // Only the slot of `Error`: the runtime reads the other names
+                // to walk the awaiters. A layout that is known has that field
+                // at the position.
+                TRACE_FIELD
+                    if call.abi.parameters == ["i64", "ptr", "i64", "i64"]
+                        && call.arguments.len() == 4 =>
+                {
+                    let Some(cid) = literal(&call.arguments[0]) else {
+                        return false;
+                    };
+                    let Some((text, key)) = text_constant(
+                        &function.module,
+                        &call.arguments[1],
+                        &call.arguments[2],
+                        byte_contents,
+                    ) else {
+                        return false;
+                    };
+                    let Some(position) =
+                        literal(&call.arguments[3]).and_then(|p| usize::try_from(p).ok())
+                    else {
+                        return false;
+                    };
+                    covered_names.insert(key);
+                    text == "Error._stackTrace"
+                        && valid_cid(cid)
+                        && summary.nominal_classes.contains(&cid)
+                        && summary
+                            .declared_field_layouts
+                            .get(&(cid as u32))
+                            .is_none_or(|slots| {
+                                slots.get(position).is_some_and(|slot| {
+                                    slot.as_ref().is_some_and(|field| {
+                                        field.identity() == ("dart:core", "Error", "_stackTrace")
+                                    })
+                                })
+                            })
                 }
                 _ => false,
             }

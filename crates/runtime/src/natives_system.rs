@@ -218,9 +218,8 @@ pub extern "C" fn dartforge_native_WeakProperty_getKey(this: i64) -> i64 {
 pub extern "C" fn dartforge_native_WeakProperty_setKey(this: i64, key: i64) {
     HEAP.with(|h| {
         let mut h = h.borrow_mut();
-        h.ephemerons.entry(this).or_insert((0, 0)).0 = key;
-        h.arc_observe(this, crate::layout::arc_word::EPHEMERON);
-        h.arc_observe(key, crate::layout::arc_word::EPHEMERON);
+        let value = h.ephemerons.get(&this).map_or(0, |p| p.1);
+        h.set_ephemeron(this, key, value);
     });
 }
 
