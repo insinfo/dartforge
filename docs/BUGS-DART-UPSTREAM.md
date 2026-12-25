@@ -85,6 +85,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
 | UP60 | Analisador sintático (CFE e analisador) | programa válido recusado | `await as int`, com `await` como nome de um parâmetro numa função comum; `(await) as int` é aceito | continua no 3.14.5 | não buscado |
 | UP61 | Analisador | programa válido recusado | numa extensão de `X Function<X>(X)`, `int Function(int) f() => this;` dá `return_of_invalid_type`; com `this` copiado numa variável, é aceito | continua no 3.14.5 | não buscado |
+| UP63 | Compilador comum (CFE) | programa válido recusado | `b ? f : next`, `g ?? f` e o `switch` com `f` num dos braços, quando `f` é uma variável de tipo função genérica e o contexto não é genérico; com o nome da função no lugar de `f`, é aceito | continua no 3.14.5 | não buscado |
+| UP64 | Compilador comum (CFE) | programa válido recusado | `switch (1) { var n => n++ }` dá erro de atribuição dentro da guarda, mas não há guarda; `case var n: n++;` é aceito | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1247,6 +1249,62 @@ void main() {
 - **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports `return_of_invalid_type` for `getThis` only. The VM and `dart compile js` of both versions compile the program and print `(int) => int` twice.
 - **Notes:** `ResolverVisitor.visitThisExpression` inserts the implicit `call` tear-off, but does not call `insertGenericFunctionInstantiation`, as the visitors of the other expressions of this kind do. `(this)` gives the same error.
 - *Origem:* programa escrito para a JS129, 25/12/2026.
+
+### UP63
+
+**CFE: a variable that holds a generic function is not instantiated in a branch of `?:`, `??` or a `switch` expression**
+
+```dart
+T same<T>(T x) => x;
+int next(int x) => x + 1;
+
+int Function(int) conditional(bool b, T Function<T>(T) f) => b ? f : next;
+int Function(int) ifNull(int Function(int)? g, T Function<T>(T) f) => g ?? f;
+int Function(int) inSwitch(int n, T Function<T>(T) f) =>
+    switch (n) { 0 => f, _ => next };
+
+int Function(int) direct(bool b) => b ? same : next;
+int Function(int) plain(T Function<T>(T) f) => f;
+
+void main() {
+  print(conditional(true, same)(1));
+  print(ifNull(null, same)(1));
+  print(inSwitch(0, same)(1));
+  print(direct(true)(1));
+  print(plain(same)(1));
+}
+```
+
+- **Expected:** `1`, five times. The branches have the context type `int Function(int)`, and the specification ("Generic Function Instantiation") applies the instantiation to any expression whose static type is a generic function type, not only to the name of a function.
+- **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 refuse `conditional`, `ifNull` and `inSwitch`: "A value of type 'Function' can't be returned from a function with return type 'int Function(int)'". `direct` and `plain` are accepted. `dart analyze` of both versions reports no issue.
+- **Notes:** The visitors of the static, constructor and property tear-offs call `instantiateTearOff` with the context. `visitVariableGet` does not, so the value is instantiated only where the whole expression is assigned. In a branch it keeps its generic type, and the upper bound with the other branch is `Function`.
+- **Related:** with a class that has a `call` method, `switch (o) { Callable() => o, _ => next }` is refused by the CFE and accepted by the analyzer, while `b ? callable : next` is refused by both. `ResolverVisitor._shouldSkipImplicitCallTearOffDueToForm` names `?:` and `??`, but not the `switch` expression. The specification does not say which is right.
+- *Origem:* programa escrito para a FE36, 25/12/2026.
+
+### UP64
+
+**CFE: a pattern variable can't be assigned in the body of a `switch` expression case**
+
+```dart
+void main() {
+  final v = switch (1) { var n => n++ };
+  print(v);
+  final w = switch (1) { var n => () { n++; return n; }() };
+  print(w);
+  switch (1) {
+    case var n:
+      n++;
+      print(n);
+  }
+  final x = switch (1) { var n => () { (n, _) = (n + 1, 0); return n; }() };
+  print(x);
+}
+```
+
+- **Expected:** `1`, `2`, `2`, `2`. The variable `n` is not final, and both assignments are in the body of the case. There is no guard.
+- **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 report "Pattern variables can't be assigned inside the guard of the enclosing guarded pattern" for the two lines with `n++` in a `switch` expression. The `switch` statement and the pattern assignment `(n, _) = (n + 1, 0)` are accepted. `dart analyze` of both versions reports no issue.
+- **Notes:** `BodyBuilder.declaredInCurrentGuard` is cleared when the scope of kind `caseHead` ends. For a `switch` expression, `endSwitchExpressionCase` leaves that scope only after the body, so the body still counts as a guard.
+- *Origem:* programa escrito para a JS103, 25/12/2026.
 
 ## Como repetir
 
