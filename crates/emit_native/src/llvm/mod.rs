@@ -389,6 +389,13 @@ pub struct LlvmEmitter<'a> {
     /// through their callees ([`Self::non_collecting_functions`]): a direct
     /// call to one of them is not a collection point of the caller.
     non_collecting: std::collections::HashSet<String>,
+    /// The functions of the module that cannot throw (`effects::do_not_throw`).
+    /// The callers do not check for an exception after a call to one, so its
+    /// prologue does not check the stack either: it would return without a value,
+    /// and the caller would go on with zero. Such a function is in no cycle of
+    /// calls and runs no Dart code the module does not see, and the frames from it
+    /// down fit the slack under the limit (`optimize/stack_need.rs`).
+    cannot_throw: std::collections::HashSet<String>,
     /// The `this` of the function being emitted, when its body is direct
     /// ([`Self::direct_body`]).
     this_object: Option<u32>,
@@ -592,6 +599,7 @@ impl<'a> LlvmEmitter<'a> {
             fresh_maps: std::collections::HashMap::new(),
             body_without_outside: false,
             non_collecting: std::collections::HashSet::new(),
+            cannot_throw: std::collections::HashSet::new(),
             this_object: None,
             compact_selector: false,
             tables_registered_at_startup: false,
@@ -931,6 +939,7 @@ impl<'a> LlvmEmitter<'a> {
                 "compiler bug: the module's functions changed after the table exceptions pass"
             );
         }
+        self.cannot_throw = crate::optimize::cannot_throw(module);
         self.non_collecting = self.non_collecting_functions();
         if self.context_parameter_active() {
             self.context_symbols = module
@@ -1556,8 +1565,15 @@ impl<'a> LlvmEmitter<'a> {
                 .map(|b| b.instructions.len())
                 .sum::<usize>()
                 >= 2000;
+        // A frame larger than a page touches each page in order, so it cannot step
+        // over the guard page of the stack. (Windows always does.)
+        let probes = if crate::target::is_unix() {
+            " \"probe-stack\"=\"inline-asm\""
+        } else {
+            ""
+        };
         let attributes = format!(
-            "{}{}{}{} \"disable-tail-calls\"=\"true\"",
+            "{}{}{}{}{probes} \"disable-tail-calls\"=\"true\"",
             if self.optimize_size { " optsize" } else { "" },
             if no_outline { " \"nooutline\"" } else { "" },
             inline_attribute,
@@ -1698,7 +1714,9 @@ impl<'a> LlvmEmitter<'a> {
         };
         self.has_frame = !self.slots.is_empty() || self.check.is_some();
         self.pending_conditions = pending_conditions(func);
-        self.has_ctx = self.has_frame || Self::requires_explicit_context(func, tab);
+        self.has_ctx = self.has_frame
+            || Self::requires_explicit_context(func, tab)
+            || self.module.checks_deep_stack.contains(&func.symbol);
         // The context parameter: the body that needs the context is `<symbol>$cx`
         // and receives it; `<symbol>` becomes the thunk (after the body).
         self.context_in_parameter = self.has_ctx && self.context_symbols.contains(&func.symbol);
@@ -2011,7 +2029,12 @@ impl<'a> LlvmEmitter<'a> {
                 }
                 // WebAssembly checks only the functions that can call Dart code,
                 // in both exception models (`wasm_frames.rs`).
-                if (self.tab.is_some() && !wasm) || Self::deepens_stack(func) {
+                // A function whose callers expect no failure of the call has none
+                // to give ([`Self::cannot_throw`]).
+                if ((self.tab.is_some() && !wasm) || Self::deepens_stack(func))
+                    && (!self.cannot_throw.contains(&func.symbol)
+                        || self.callers_expect_overflow(func))
+                {
                     self.emit_stack_check(func);
                 }
             }
@@ -3996,9 +4019,101 @@ impl<'a> LlvmEmitter<'a> {
             self.out.push_str(&annotated);
             self.debug_info = Some(dep);
         }
+        // WebAssembly counts the real frames (`wasm_frames.rs`). A function whose
+        // callers expect no failure has none to give: it was under
+        // `UNCHECKED_CHAIN` before the inliner copied others into it.
+        let frame = crate::optimize::stack_need::frame(func);
+        if frame > crate::optimize::stack_need::OWN_FRAME
+            && !wasm
+            && !self.cannot_throw.contains(&func.symbol)
+        {
+            self.emit_large_frame_entry(func, frame, function_start, linkage, &comdat);
+        }
         if self.context_symbols.contains(&func.symbol) {
             self.emit_context_thunk(func, linkage, &comdat);
         }
+    }
+
+    /// The entry of a function whose frame may take up to `frame` bytes, more than
+    /// the slack under the limit holds: it checks the room for all of it and only
+    /// then jumps to the body, just written at `start`, which goes to
+    /// `<symbol>$deep`. The prologue of the body itself would be too late: it
+    /// writes to its frame before any instruction of the function runs.
+    fn emit_large_frame_entry(
+        &mut self,
+        func: &Function,
+        frame: usize,
+        start: usize,
+        linkage: &str,
+        comdat: &str,
+    ) {
+        let suffix = if self.context_in_parameter { "$cx" } else { "" };
+        let (name, deep) = (
+            format!("{}{suffix}", func.symbol),
+            format!("{}$deep{suffix}", func.symbol),
+        );
+        let text = self.out.split_off(start);
+        let define = text.find("define ").expect("the body of the function");
+        let (before, body) = text.split_at(define);
+        let (header, rest) = body.split_once('\n').expect("the header of the body");
+        let mut header = header.replacen(&format!("@{name}("), &format!("@{deep}("), 1);
+        if !comdat.is_empty() {
+            let own = if suffix.is_empty() {
+                comdat.to_string()
+            } else {
+                format!(" comdat($\"{name}\")")
+            };
+            header = header.replacen(&own, &format!(" comdat($\"{deep}\")"), 1);
+            self.comdats.push(deep.clone());
+        }
+        if !header.contains(" noinline") {
+            header = header.replacen(") ", ") noinline ", 1);
+        }
+        write!(self.out, "{before}{header}\n{rest}").unwrap();
+
+        let ret_ty = func.return_ty.llvm_ir();
+        let mut params: Vec<String> = (func.params.iter())
+            .map(|(vid, _, ty)| format!("{} %v{}", ty.llvm_ir(), vid.0))
+            .collect();
+        if self.context_in_parameter {
+            params.insert(0, "ptr %ctx".to_string());
+        }
+        let params = params.join(", ");
+        let own_comdat = match (comdat.is_empty(), suffix) {
+            (true, _) => String::new(),
+            (_, "") => comdat.to_string(),
+            _ => format!(" comdat($\"{name}\")"),
+        };
+        let optsize = if self.optimize_size { " optsize" } else { "" };
+        writeln!(
+            self.out,
+            "define {linkage}{ret_ty} @{name}({params}){optsize}{own_comdat} {{"
+        )
+        .unwrap();
+        let failed = match (self.tab.is_some(), func.return_ty) {
+            (true, _) => "call void @df.throw()\n  unreachable".to_string(),
+            (_, Type::Void) => "ret void".to_string(),
+            (_, _) => format!("ret {ret_ty} zeroinitializer"),
+        };
+        let (result, ret) = if func.return_ty == Type::Void {
+            ("", "ret void".to_string())
+        } else {
+            ("%r = ", format!("ret {ret_ty} %r"))
+        };
+        writeln!(
+            self.out,
+            "  %room = call i64 @dartforge_stack_room(i64 {frame})\n\
+             \x20 %over = icmp eq i64 %room, 0\n\
+             \x20 br i1 %over, label %overflow, label %body\n\
+             overflow:\n\
+             \x20 call void @dartforge_stack_overflow()\n\
+             \x20 {failed}\n\
+             body:\n\
+             \x20 {result}musttail call {ret_ty} @{deep}({params})\n\
+             \x20 {ret}\n\
+             }}\n"
+        )
+        .unwrap();
     }
 
     /// The other half of the pair of [`Self::with_context_parameter`], after the
@@ -6598,8 +6713,9 @@ impl<'a> LlvmEmitter<'a> {
     /// the address of a marker `alloca` stood for the stack pointer: 16 bytes of
     /// frame per activation (`fib`: 0x40 → 0x30, which then fits the pre-indexed
     /// `stp`/`ldp`). The register is read before the `sub sp` of the function:
-    /// the slack of `STACK_SLACK` (`runtime/src/gc_roots.rs`, 256 KiB) covers the
-    /// frame of the function itself. `llvm.sponentry` would do the same but
+    /// the slack of `STACK_SLACK` (`runtime/src/layout.rs`, 256 KiB) covers the
+    /// frame of the function itself, but a large one
+    /// ([`Self::emit_large_frame_entry`]). `llvm.sponentry` would do the same but
     /// crashes the x86-64 Windows backend of LLVM 22.
     fn emit_stack_check(&mut self, func: &Function) {
         let by_tables = self.tab.is_some();
@@ -7831,7 +7947,7 @@ impl<'a> LlvmEmitter<'a> {
     /// Some call of `func` can run Dart code, so a recursion may pass through
     /// it: only then does it need the stack check. A function that only calls
     /// the runtime functions that never run Dart adds one frame, which the
-    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/gc_roots.rs`),
+    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/layout.rs`),
     /// and no cycle of calls can come back to it. A function that stores a
     /// global (an initializer, a constant cache) keeps it too: it runs a
     /// handful of times, and its failure exit is the one that keeps a partial
@@ -7885,6 +8001,19 @@ impl<'a> LlvmEmitter<'a> {
             } else {
                 crate::source::sdk_symbol(symbol)
             }
+    }
+
+    /// The callers of `func`, which throws nothing itself, are ready for the stack
+    /// overflow of its prologue: its tables say that it checks the stack, or the
+    /// ARC plans, which take every function of
+    /// [`Self::requires_explicit_context`] as one that may fail, were made for it.
+    /// Only with the exceptions by tables, where the overflow unwinds; without
+    /// them the function would return with no value.
+    fn callers_expect_overflow(&self, func: &Function) -> bool {
+        self.tab.as_ref().is_some_and(|t| {
+            t.checks_stack
+                || self.module.arc_memory && Self::requires_explicit_context(func, Some(t))
+        })
     }
 
     pub(crate) fn requires_explicit_context(func: &Function, tab: Option<&FunctionTables>) -> bool {

@@ -2089,6 +2089,7 @@ mod tests {
             // The emitter also materializes the check in the leaf.
             let mut module = Module::new();
             module.functions = functions;
+            module.arc_memory = true;
             module.table_exceptions = true;
             module.tables.push(p.tables.clone());
             let ir = crate::llvm::LlvmEmitter::new(&module).emit_all();

@@ -1915,6 +1915,44 @@ fn stack_check_reads_the_stack_pointer_register() {
     );
 }
 
+/// A frame that the slack under the limit may not hold is checked before the body
+/// takes it: the symbol is an entry that asks for the room and jumps to the body.
+#[test]
+fn a_large_frame_is_checked_before_the_body() {
+    let with_values = |n: u32| {
+        let one = || Operand::Constant(Constant::Int(1));
+        function(
+            "wide",
+            vec![],
+            Type::I64,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: (0..n)
+                    .map(|k| (ValueId(k), Instruction::Add(one(), one()), Type::I64))
+                    .collect(),
+                terminator: Terminator::Return(Some(Operand::Val(ValueId(0)))),
+            }],
+        )
+    };
+    let small = emit(with_values(100));
+    assert!(!small.contains("$deep") && !small.contains("musttail"));
+
+    let ir = emit(with_values(10_000));
+    let entry = body_of(&ir, "wide");
+    let need = entry.find("call i64 @dartforge_stack_room(i64 160256)");
+    let jump = entry.find("musttail call i64 @wide$deep()");
+    assert!(need.is_some() && need < jump, "{entry}");
+    assert!(
+        entry.contains("call void @dartforge_stack_overflow()"),
+        "{entry}"
+    );
+    let header = (ir.lines())
+        .find(|l| l.starts_with("define ") && l.contains("@wide$deep("))
+        .expect("the body");
+    assert!(header.contains(" noinline "), "{header}");
+    assert!(!entry.contains("disable-tail-calls"), "{entry}");
+}
+
 /// A module with class 32001 (`df.mt.C`; two fields: a `Ref` and an `int`,
 /// declared when `declared`) and a function that allocates it inline and writes
 /// field 0 with a `Ref`, field 1 with an `int` and then field 1 with a `Ref`.

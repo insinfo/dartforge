@@ -872,6 +872,7 @@ dartforge_set_program_package_config	1	1	0
 dartforge_set_program_script	1	1	0
 dartforge_stack_overflow	1	1	1
 dartforge_stack_overflow_error_new	1	1	1
+dartforge_stack_room	0	0	0
 dartforge_stack_trace_enter	0	0	0
 dartforge_stack_trace_exit	0	0	0
 dartforge_stack_trace_get	1	1	0

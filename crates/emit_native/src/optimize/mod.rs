@@ -27,6 +27,7 @@ pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
 mod simplify;
+pub(crate) mod stack_need;
 mod tables;
 
 mod checked_double_roundtrip;
@@ -114,6 +115,14 @@ pub(crate) fn remove_unreachable_blocks(function: &mut Function) -> bool {
 
 pub(crate) fn disabled() -> bool {
     std::env::var("DARTFORGE_OPTIMIZE_HIR").is_ok_and(|v| v == "0")
+}
+
+/// The functions of the module that cannot leave a pending exception
+/// (`effects::do_not_throw`), for the emission. The passes that drop the check
+/// after a call only make the module throw less, so every callee whose check they
+/// dropped is still here.
+pub(crate) fn cannot_throw(module: &Module) -> std::collections::HashSet<String> {
+    effects::do_not_throw(module)
 }
 
 fn clear(func: &mut Function, do_not_throw: &std::collections::HashSet<String>) {
@@ -222,12 +231,15 @@ pub fn table_exceptions(module: &mut Module) {
 /// Optimizes the functions of the module.
 pub fn optimize(module: &mut Module) {
     if disabled() {
+        stack_need::mark(module);
         return;
     }
     in_parallel(&mut module.functions, &|f| {
         mem2reg::promote(f);
         false
     });
+    // Before the first pass that drops the check after a call.
+    stack_need::mark(module);
     physical_devirtualize::rewrite_getters(module);
     for _ in 0..3 {
         let do_not_throw = effects::do_not_throw(module);

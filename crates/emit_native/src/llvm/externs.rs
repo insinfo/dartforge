@@ -1179,6 +1179,14 @@ pub const EXTERNS: &[Extern] = &[
         effects: CONSERVATIVE,
     },
     Extern {
+        decl: "declare i64 @dartforge_stack_room(i64)",
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
+    },
+    Extern {
         decl: "declare i8 @dartforge_late_field_initializing(i64, i64)",
         effects: Effects {
             allocates: false,
