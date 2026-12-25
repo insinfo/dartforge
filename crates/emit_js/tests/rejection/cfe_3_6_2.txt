@@ -6,6 +6,150 @@
 # official compiler, not from what DartForge answers.
 # A rule that a later language version dropped has the marker `// @dart = 3.6`,
 # because without a package a file is at DartForge's current version.
+=== refused 1
+const num i = 1; const v = const <double>[i]; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>{i}; void main() {}
+=== refused 1
+const num i = 1; const v = const <double, int>{i: 1}; void main() {}
+=== refused 1
+const num i = 1; const v = const <int, double>{1: i}; void main() {}
+=== refused 1
+const num i = 1; const v = const <int>[i]; void main() {}
+=== refused 1
+const num i = 1; const v = const <int>{i}; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>[...[i]]; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>[if (true) i]; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>[if (false) i]; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>[if (false) 0.5 else i]; void main() {}
+=== accepted
+const num i = 1; const v = const <double>[i as double]; void main() {}
+=== refused 1
+const num i = 1; const v = const <(double,)>[(i,)]; void main() {}
+=== refused 1
+const num i = 1; const v = const <double>[(i)]; void main() {}
+=== refused 1
+const num i = 1; const v = const <List<double>>[[i]]; void main() {}
+=== refused 1
+import 'dart:async'; const num i = 1; const v = const <FutureOr<double>>[i]; void main() {}
+=== refused 1
+import 'dart:async'; const num i = 1; const v = const <FutureOr<double>>{i}; void main() {}
+=== refused 1
+const num i = 1; const v = const <double, int>{...{i: 1}}; void main() {}
+=== refused 1
+const num i = 1; const v = const <int, double>{...<int, num>{1: i}}; void main() {}
+=== refused 1
+const num i = 1; const v = const <int>[...<num>[i]]; void main() {}
+=== refused 1
+const num i = 1; final v = <double>[i]; void main() {}
+=== refused 1
+import 'dart:async'; const num i = 1; final v = <FutureOr<double>>[i]; void main() {}
+=== refused 1
+const num i = 1; const v = const <void Function()>[i]; void main() {}
+=== accepted
+const num i = 1; const v = const <Object>[i]; void main() {}
+=== refused 1
+class D { final double v; const D(this.v); } const num i = 1; const v = const D(i); void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>{i}; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double, int>{i: 1}; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <int, double>{1: i}; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <int>[i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <int>{i}; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[...[i]]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[if (true) i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[if (false) i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[if (false) 0.5 else i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[i as double]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <(double,)>[(i,)]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double>[(i)]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <List<double>>[[i]]; void main() {}
+=== accepted
+import 'dart:async'; const dynamic i = 1; const v = const <FutureOr<double>>[i]; void main() {}
+=== accepted
+import 'dart:async'; const dynamic i = 1; const v = const <FutureOr<double>>{i}; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <double, int>{...{i: 1}}; void main() {}
+=== refused 1
+const dynamic i = 1; const v = const <int, double>{...<int, num>{1: i}}; void main() {}
+=== refused 1
+const dynamic i = 1; const v = const <int>[...<num>[i]]; void main() {}
+=== accepted
+const dynamic i = 1; final v = <double>[i]; void main() {}
+=== accepted
+import 'dart:async'; const dynamic i = 1; final v = <FutureOr<double>>[i]; void main() {}
+=== refused 1
+const dynamic i = 1; const v = const <void Function()>[i]; void main() {}
+=== accepted
+const dynamic i = 1; const v = const <Object>[i]; void main() {}
+=== accepted
+class D { final double v; const D(this.v); } const dynamic i = 1; const v = const D(i); void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[i]; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>{i}; void main() {}
+=== refused 1
+const int i = 1; const v = const <double, int>{i: 1}; void main() {}
+=== refused 1
+const int i = 1; const v = const <int, double>{1: i}; void main() {}
+=== accepted
+const int i = 1; const v = const <int>[i]; void main() {}
+=== accepted
+const int i = 1; const v = const <int>{i}; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[...[i]]; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[if (true) i]; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[if (false) i]; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[if (false) 0.5 else i]; void main() {}
+=== accepted
+const int i = 1; const v = const <double>[i as double]; void main() {}
+=== refused 1
+const int i = 1; const v = const <(double,)>[(i,)]; void main() {}
+=== refused 1
+const int i = 1; const v = const <double>[(i)]; void main() {}
+=== refused 1
+const int i = 1; const v = const <List<double>>[[i]]; void main() {}
+=== refused 1
+import 'dart:async'; const int i = 1; const v = const <FutureOr<double>>[i]; void main() {}
+=== refused 1
+import 'dart:async'; const int i = 1; const v = const <FutureOr<double>>{i}; void main() {}
+=== refused 1
+const int i = 1; const v = const <double, int>{...{i: 1}}; void main() {}
+=== refused 1
+const int i = 1; const v = const <int, double>{...<int, num>{1: i}}; void main() {}
+=== refused 1
+const int i = 1; const v = const <int>[...<num>[i]]; void main() {}
+=== refused 1
+const int i = 1; final v = <double>[i]; void main() {}
+=== refused 1
+import 'dart:async'; const int i = 1; final v = <FutureOr<double>>[i]; void main() {}
+=== refused 1
+const int i = 1; const v = const <void Function()>[i]; void main() {}
+=== accepted
+const int i = 1; const v = const <Object>[i]; void main() {}
+=== refused 1
+class D { final double v; const D(this.v); } const int i = 1; const v = const D(i); void main() {}
 === accepted
 typedef C = void Function([@Deprecated.optional() int? p]);
 void main() {}

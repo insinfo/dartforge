@@ -99,6 +99,10 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 | UP82 | dart2js | resultado errado sem aviso | `JS$class` numa classe `@JS` de `package:js` lê `class` quando o objeto vem de um *getter* e `JS$class` quando a classe é construída ali mesmo; o mesmo objeto dá 5 e depois `undefined` | continua no 3.14.5 | não buscado |
+| UP85 | dart2js | resultado errado sem aviso | o texto de um número sai diferente conforme a forma: `'$x'` constante de `-0.0` dá `0`, e o de 2^63 dá os algarismos do inteiro; de `-O1` em diante, `'$x'` na execução também perde o sinal de `-0.0` quando o compilador sabe que `x` é inteiro | continua no 3.14.5 | não buscado |
+| UP86 | `dart analyze` e CFE | os dois discordam sobre um programa válido | `d() ?? 9007199254740993`, com `d()` do tipo `double?`: o CFE compila (o literal fica `int`), o analisador recusa | continua no 3.14.5 | não buscado |
+| UP89 | dart2js | comportamento incoerente | `bool.fromEnvironment` e `bool.hasEnvironment` sem `const` respondem na condição de `if` e de `?:`, e lançam `UnsupportedError` em qualquer outro lugar | continua no 3.14.5 | não buscado |
+| UP90 | dart2js | resultado errado sem aviso | `-0.0 + 0.0` dá `-0.0`; a VM dá `0.0` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1641,6 +1645,83 @@ void main() {
 - **Actual:** dart2js of 3.6.2 and of 3.14.5, `-O1` to `-O4`, prints `5` and then `undefined`.
 - **Notes:** A read through an interceptor uses `computeUnescapedJSInteropName`; when the compiler knows the class of the receiver, it writes the name that `extractJsInteropAnnotations` stored for the member, which still has the prefix. Methods (`JS$for`) fail the same way with `NoSuchMethodError`.
 - *Origem:* JS151, teste `legacy_interop_names`, 25/12/2026.
+
+### UP85
+
+**dart2js: a constant string interpolation of a double gives another text than the same interpolation at run time**
+
+```dart
+void main() {
+  const double z = -0.0;
+  const s = 'v=$z';
+  double y = -0.0;
+  print(s);
+  print('v=$y');
+  const double w = 9223372036854775808;
+  const r = 'v=$w';
+  double x = 9223372036854775808;
+  print(r);
+  print('v=$x');
+}
+```
+
+- **Expected:** the constant string is the text that `toString` gives: `v=-0.0` twice, then `v=9223372036854776000` twice.
+- **Actual:** `dart compile js -O1`, 3.6.2 and 3.14.5, prints `v=0`, `v=-0.0`, `v=9223372036854775808` and `v=9223372036854776000`. The VM prints the same text for the constant and for the variable.
+- **Notes:** Two causes. The constant evaluator writes an integral `double` with the digits of the integer: `const c = -0`, `'${-0}'` and `'${n * -1}'` with `int n = 0` never written give `0`. And from `-O1` on, `'$x'` of a value that the compiler knows to be an integer is `"" + x` (`visitStringify` of `ssa/codegen.dart`), where JavaScript drops the sign: `double f() => DateTime.now().year > 0 ? -0.0 : 1;` gives `0` in `'${f()}'` and `-0.0` in `'${f().toString()}'`. With `-O0`, `'$x'` of a static `int?` variable that holds `-0` still gives `-0.0`.
+- *Origem:* FE51 (`emit_js/tests/rejection/integer_literals.txt`).
+
+### UP86
+
+**Analyzer and CFE disagree about an integer literal that is not an exact double on the right side of `??`**
+
+```dart
+double? d() => null;
+
+void main() {
+  var v = d() ?? 9007199254740993;
+  print('$v ${v is int}');
+}
+```
+
+- **Expected:** the same verdict from both.
+- **Actual:** in 3.6.2 and 3.14.5, `dart run` and `dart compile exe` accept the program and print `9007199254740993 true`: the literal stays an `int`, because no `double` holds its value, and `v` is a `num`. `dart analyze` refuses it with `integer_literal_imprecise_as_double`.
+- **Notes:** The CFE falls back to `int` (`visitIntLiteral`); the analyzer makes every integer literal of a `double` context a `double`. With `double v = 9007199254740993;` both refuse, with different messages.
+- *Origem:* `corpus/native/751_integer_literals_that_no_double_holds.dart`.
+
+### UP89
+
+**dart2js: `bool.fromEnvironment` without `const` throws, except in the condition of `if` and `?:`**
+
+```dart
+void main() {
+  if (bool.fromEnvironment('a')) print('then');
+  print(bool.fromEnvironment('a') ? 1 : 2);
+  var v = bool.fromEnvironment('a');
+  print(v);
+}
+```
+
+- **Expected:** the three calls behave the same way.
+- **Actual:** in 3.6.2 and 3.14.5, from `-O0` to `-O4`, the first two calls give `false` and the third throws `UnsupportedError: bool.fromEnvironment can only be used as a const constructor`. `!`, before the call, is folded too; `&&`, `||` and `while` throw. `bool.hasEnvironment` does the same.
+- **Notes:** The front end evaluates these conditions as constants (`const_conditional_simplifier.dart`), and the backend replaces every other call by the throw. dartdevc 3.6.2 throws everywhere.
+- *Origem:* DartFuzz, seeds 17, 56, 95, 99, 132, 147, 173, 180, 184 and 195.
+
+### UP90
+
+**dart2js: `-0.0 + 0.0` is `-0.0`**
+
+```dart
+double minus() => DateTime.now().year > 0 ? -0.0 : 1;
+
+void main() {
+  print((minus() + 0.0).isNegative);
+}
+```
+
+- **Expected:** `false`: the sum of the two zeros is `0.0`, as the VM and JavaScript itself give.
+- **Actual:** `dart compile js`, `-O1` to `-O4`, 3.6.2 and 3.14.5, prints `true`. With `1.5` in place of `1` it prints `false`.
+- **Notes:** `visitAdd` of `ssa/optimize.dart` replaces `x + 0` by `x` when both are integers, "as it is not valid for -0.0", but `-0.0` is an integer for the type analysis.
+- *Origem:* found next to DartFuzz seed 90.
 
 ## Como repetir
 
