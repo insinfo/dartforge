@@ -65,6 +65,75 @@ class _IOCrypto {
   external static Uint8List getRandomBytes(int count);
 }
 
+// The functions of `dart:io` that search with a `RegExp` and that a program
+// reaches without having one of its own (`print`, `stdout`): the engine and its
+// Unicode data would be in all of them.
+@patch
+abstract class FileSystemEntity {
+  static bool _isSeparator(String path, int i) {
+    final c = path.codeUnitAt(i);
+    return c == 0x2F || (Platform.isWindows && c == 0x5C);
+  }
+
+  /// `^(?:\\\\|[a-zA-Z]:[/\\])`.
+  static bool _isAbsoluteWindowsPath(String path) {
+    if (path.startsWith('\\\\')) return true;
+    if (path.length < 3 || path.codeUnitAt(1) != 0x3A) return false;
+    final letter = path.codeUnitAt(0) | 0x20;
+    return letter >= 0x61 && letter <= 0x7A && _isSeparator(path, 2);
+  }
+
+  @patch
+  static bool _isAbsolute(String path) => Platform.isWindows
+      ? _isAbsoluteWindowsPath(path)
+      : path.startsWith('/');
+
+  @patch
+  static String parentOf(String path) {
+    var rootEnd = -1;
+    if (Platform.isWindows && _isAbsoluteWindowsPath(path)) {
+      // The root ends at the first separator after the first two characters.
+      rootEnd = 2;
+      while (rootEnd < path.length && !_isSeparator(path, rootEnd)) rootEnd++;
+      if (rootEnd == path.length) return path;
+    } else if (path.isNotEmpty && _isSeparator(path, 0)) {
+      rootEnd = 0;
+    }
+    // The last character before separators that have another one after them.
+    var i = path.length - 1;
+    while (i >= 0 && _isSeparator(path, i)) i--;
+    while (i >= 0 && !_isSeparator(path, i)) i--;
+    while (i >= 0 && _isSeparator(path, i)) i--;
+    if (i > rootEnd) return path.substring(0, i + 1);
+    return rootEnd > -1 ? path.substring(0, rootEnd + 1) : '.';
+  }
+}
+
+@patch
+class _StdSink {
+  /// Each `\n` that is not after a `\r`, of this string or of the previous one.
+  @patch
+  String _convertToWindowsLineTerminators(String string) {
+    assert(!string.isEmpty);
+    final result = new StringBuffer();
+    var start = 0;
+    var afterCR = _lastWrittenCharIsCR;
+    for (var i = 0; i < string.length; i++) {
+      final c = string.codeUnitAt(i);
+      if (c == 0x0A && !afterCR) {
+        result
+          ..write(string.substring(start, i))
+          ..write('\r\n');
+        start = i + 1;
+      }
+      afterCR = c == 0x0D;
+    }
+    _lastWrittenCharIsCR = afterCR;
+    result.write(string.substring(start));
+    return result.toString();
+  }
+}
+
 @pragma("vm:entry-point", "call")
 _setupHooks() {
   VMLibraryHooks.eventHandlerSendData = _EventHandler._sendData;
