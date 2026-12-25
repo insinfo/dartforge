@@ -50,28 +50,49 @@ jobs:
       - uses: ./.github/actions/dart
         with:
           generate-dart-sdk-js: 'true'
+      - uses: ./.github/actions/llvm-apt
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      # Before the suite: when only an older cache is found, it removes from
+      # `target/` the files it does not know, the lists of programs among them.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
       - name: Tests of the runner
-        run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
+        run: python3 scripts/test_suite_status.py && python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
       # Only the folders that `setup` reads; the packages meta and collection
       # come from pub.dev, at the versions the script pins.
       - name: tests/language of the Dart SDK ${{ env.DART_TAG }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$DART_TAG" --filter=blob:none --sparse https://github.com/dart-lang/sdk.git "$RUNNER_TEMP/dart"
-          git -C "$RUNNER_TEMP/dart" sparse-checkout set tests/language pkg/expect pkg/async_helper
-          python3 scripts/run-language-suite.py setup --checkout "$RUNNER_TEMP/dart" --tag "$DART_TAG"
+          git -C "$RUNNER_TEMP/dart" sparse-checkout set tests/corelib tests/lib pkg/expect pkg/async_helper pkg/js
+          python3 scripts/run-language-suite.py setup --checkout "$RUNNER_TEMP/dart" --tag "$DART_TAG" --suites corelib,lib
+          work=target/language-suite
+          # Many tests of lib/js import package:js, of the same checkout.
+          mkdir -p "$work/sdk/pkg/js"
+          cp -R "$RUNNER_TEMP/dart/pkg/js/lib" "$RUNNER_TEMP/dart/pkg/js/pubspec.yaml" "$work/sdk/pkg/js/"
+          python3 - "$work/sdk" <<'PY'
+          import json, re, sys
+          sdk = sys.argv[1]; path = sdk + "/.dart_tool/package_config.json"
+          config = json.load(open(path))
+          version = re.search(r"^\s+sdk:\s*['\"]?(?:\^|>=)\s*(\d+\.\d+)", open(sdk + "/pkg/js/pubspec.yaml").read(), re.M)[1]
+          config["packages"].append({"name": "js", "rootUri": "../pkg/js", "packageUri": "lib/", "languageVersion": version})
+          json.dump(config, open(path, "w"), indent=1)
+          PY
+          lists() { for s in corelib lib; do echo "$work/list-$s.txt"; for k in multi static platform vm; do echo "$work/list-$s-$k.txt"; done; done; }
+          status() { python3 scripts/suite-status.py --sdk "$work/sdk" --out "$work/part-$1.txt" --skipped "$work/skipped-$1.tsv" mode=product arch=x64 system=linux "${@:2}" -- $(lists); }
+          status d8 compiler=dart2js runtime=d8 jscl=true > /dev/null
+          status js compiler=dart2js runtime=chrome | tee -a "$GITHUB_STEP_SUMMARY"
+          # Those that also run in d8 have their own round, in Node.
+          grep -vxFf "$work/part-d8.txt" "$work/part-js.txt" > "$work/only.txt"; mv "$work/only.txt" "$work/part-js.txt"; rm "$work/part-d8.txt"
+          # The lists that the browser makes (childNodes, children, querySelectorAll, files, the SVG lists…).
+          cp scripts/chrome/native_lists_test.dart "$work/sdk/tests/lib/html/"
+          echo tests/lib/html/native_lists_test.dart >> "$work/part-js.txt"
+          grep -qx tests/lib/html/document_test.dart "$work/part-js.txt"
           cd target/language-suite
-          cat list.txt list-language-multi.txt list-language-vm.txt list-language-platform.txt > part-native.txt
-          cat list.txt list-language-multi.txt > part-js.txt
-          cat list-language-multi.txt list-language-static.txt > part-static.txt
           wc -l part-*.txt
-      - uses: ./.github/actions/llvm-apt
-      - name: Pinned Rust (rust-toolchain.toml)
-        run: rustup toolchain install 1.98.1 --profile minimal
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: ci-unix
-          save-if: 'false'
       - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
       # The runtime's static libraries are in the OUT_DIR of emit_native, at
       # the path the binary knows; tar also keeps the permission to execute.
@@ -100,20 +121,15 @@ jobs:
       matrix:
         # The number after the slash is the number of parts of the target.
         include:
-          - { target: native, part: 1/4 }
-          - { target: native, part: 2/4 }
-          - { target: native, part: 3/4 }
-          - { target: native, part: 4/4 }
-          - { target: js-O2, part: 1/3 }
-          - { target: js-O2, part: 2/3 }
-          - { target: js-O2, part: 3/3 }
-          - { target: js-O4, part: 1/3 }
-          - { target: js-O4, part: 2/3 }
-          - { target: js-O4, part: 3/3 }
-          - { target: static, part: 1/2 }
-          - { target: static, part: 2/2 }
+          - { target: js-O2, part: 1/2 }
+          - { target: js-O2, part: 2/2 }
+          - { target: js-O4, part: 1/2 }
+          - { target: js-O4, part: 2/2 }
     env:
       TARGET: ${{ matrix.target }}
+      REAL_NODE: node
+      NODE: ${{ github.workspace }}/scripts/chrome/node-chrome.sh
+      TEST_SDK: ${{ github.workspace }}/target/language-suite/sdk
       PART: ${{ matrix.part }}
       # The memory limit counts the compiler or the program with what it
       # starts: with 3 at a time, the 16 GB of the runner are enough.
@@ -140,7 +156,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: target/language-suite/results
-          key: language-${{ env.DART_TAG }}-${{ runner.os }}-${{ matrix.target }}-${{ steps.names.outputs.part }}-node${{ env.NODE_VERSION }}-${{ hashFiles('scripts/run-language-suite.py') }}
+          key: corelib-lib-chrome2-${{ env.DART_TAG }}-${{ runner.os }}-${{ matrix.target }}-${{ steps.names.outputs.part }}-node${{ env.NODE_VERSION }}-${{ hashFiles('scripts/run-language-suite.py') }}
       - name: References
         if: steps.references.outputs.cache-hit != 'true'
         env:
@@ -155,8 +171,14 @@ jobs:
           }
           case "$TARGET" in
             static) run kernel kernel ;;
-            native) run vm vm ;;
-            js-*) run vm vm; run dart2js dart2js --js-level "-${TARGET#js-}" ;;
+            native) run vm vm; run dartaot dartaot ;;
+            js-*)
+              # The VM has no dart:html: the reference is dart2js, in the same browser.
+              python3 - "target/language-suite/part-$LIST.txt" target/language-suite/results/vm.json <<'PY'
+          import json, sys
+          json.dump({t.strip(): {"code": 0, "out": "", "err": ""} for t in open(sys.argv[1])}, open(sys.argv[2], "w"))
+          PY
+              run dart2js dart2js --js-level "-${TARGET#js-}" ;;
           esac
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.references.outputs.cache-hit != 'true'
@@ -175,15 +197,17 @@ jobs:
           case "$TARGET" in
             static) suite static $select ;;
             native) suite native $select ;;
-            js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
+            js-*) suite jsprod --ref dart2js --alt dart2js --js-level "-${TARGET#js-}" $select ;;
           esac 2>&1 | cut -c1-300 | tee counts.txt
           grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || {
             echo "::error title=$TARGET $PART::$(tail -1 counts.txt)"; exit 1; }
           mkdir -p report
           mv counts.txt "report/$out.counts.txt"
-          suite report "$out" > "report/$out.differences.txt"
+          suite report "$out" --ref dart2js > "report/$out.differences.txt"
           [ "$TARGET" != static ] || cp target/language-suite/results/kernel.json "report/$out.reference.json"
-          cp "target/language-suite/results/$out.json" "target/language-suite/results/$out.run.json" report/
+          mkdir -p "report/$out"
+          cp target/language-suite/results/*.json "report/$out/"
+          cp target/language-suite/skipped-$LIST.tsv report/
           { echo "### $TARGET $PART"; echo '```text'; head -c 60000 "report/$out.differences.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=$TARGET $PART::$(head -1 "report/$out.differences.txt")"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -210,7 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for target in native js-O2 js-O4 static; do
+          for target in js-O2 js-O4; do
             files=(parts/$target-*.differences.txt)
             [ ${#files[@]} -gt 0 ] || { echo "== $target: no part finished"; echo; continue; }
             programs=$(awk '/^== /{for (i = 1; i < NF; i++) if ($(i + 1) == "programs,") n += $i} END{print n + 0}' "${files[@]}")

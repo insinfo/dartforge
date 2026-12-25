@@ -11,6 +11,10 @@ workspace = true
 # The local time zone of `DateTime` (native targets; WebAssembly asks the host).
 dartforge-local-time = { path = "../local_time" }
 
+[target.'cfg(unix)'.dependencies]
+# Read the monotonic clock with its OS origin for the timeline.
+libc = "0.2"
+
 # Everything below belongs to `dart:io`, which the WebAssembly target does not
 # have (docs/PLANO-WASM-MVP.md §1): its fragments are left out of the wasm32
 # runtime (build.rs), and so are their crates.
