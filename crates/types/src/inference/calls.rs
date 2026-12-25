@@ -3264,17 +3264,19 @@ fn build_with(
         };
         prepare_entity(inf, sp, f);
     }
-    // `const C(g)`: the context through its least closure (`isConst`).
-    let written_const = e.is_some_and(|e| {
-        matches!(
-            inf.program.unit(cx.unit).ast.expr(e).kind,
-            ExprKind::InstanceCreation {
-                keyword: Some(ast::CreationKeyword::Const),
-                ..
-            }
-        )
-    });
-    let ctx = if written_const {
+    // `const C(g)`, or `C(g)` in a constant context: the context through its
+    // least closure (`isConst`).
+    let constant = cx.const_context
+        || e.is_some_and(|e| {
+            matches!(
+                inf.program.unit(cx.unit).ast.expr(e).kind,
+                ExprKind::InstanceCreation {
+                    keyword: Some(ast::CreationKeyword::Const),
+                    ..
+                }
+            )
+        });
+    let ctx = if constant {
         super::collections::const_context_closure(inf, cx, ctx)
     } else {
         ctx

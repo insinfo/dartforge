@@ -311,6 +311,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             readable.clone(),
             Type::Ref,
         );
+        b.mixin_application = self.mixin_application;
         // `return e` in an `async` body: `e` against the future value type
         // (`Future<T>` and `FutureOr<T>` give `T`).
         if ty == BodyType::Async
