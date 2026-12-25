@@ -199,6 +199,10 @@ dartforge_late_field_set_initializing	0	0	0
 dartforge_list_append	1	0	0
 dartforge_list_from_table	1	0	0
 dartforge_list_from_table_g	1	1	1
+dartforge_list_literal	1	0	0
+dartforge_list_literal_grow	1	0	0
+dartforge_list_literal_spread	1	0	0
+dartforge_list_literal_words	0	0	0
 dartforge_list_new	1	0	0
 dartforge_main_arguments	1	1	0
 dartforge_mark_constant	1	0	0
