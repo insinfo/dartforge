@@ -224,7 +224,8 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
     })
 }
 
-/// Private noSuchMethod accessors collide only within their declaring library.
+/// Private noSuchMethod accessors collide only within their declaring library,
+/// and with the throwers of [`dartforge_types::OutlineTypes::unfit_private_members`].
 /// The same in both SDK modes: the forwarders are emitted in development too.
 pub(crate) fn private_nsm_field_conflict(
     ctx: &Ctx,
@@ -235,7 +236,14 @@ pub(crate) fn private_nsm_field_conflict(
         names.contains(&name)
             && ctx.lib_of_class(k) == ctx.lib_of_class(c)
             && (k == c || ctx.as_super(&ctx.this_ty(k), c).is_some())
-    })
+    }) || (ctx.outline.unfit_private_members)
+        .keys()
+        .any(|&(k, key, library)| {
+            // The class of another library that answers it with a thrower.
+            library == ctx.lib_of_class(c)
+                && ctx.name(key).strip_suffix("_=").unwrap_or(ctx.name(key)) == ctx.name(name)
+                && ctx.as_super(&ctx.this_ty(k), c).is_some()
+        })
 }
 
 /// A public instance field that no class of the program overrides and that does
@@ -1657,11 +1665,6 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
         for (name, library) in names {
             let text = ctx.name(name);
             let private = text.starts_with('_');
-            // The storage of a private field of another library cannot depend
-            // on this class in development, where a module is written alone.
-            if private && library != class.library && !ctx.production() {
-                continue;
-            }
             if crate::module::own_concrete_setter(ctx, c, library, text).is_some() {
                 continue;
             }
