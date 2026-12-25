@@ -564,7 +564,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             text.push('>');
             super::rti::Recipe { text, variables }
         });
-        if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone()) {
+        if let Some(vals) = e.unpack_closure(&infos, args.clone(), desc.clone(), own_set.len()) {
             // The receiver of the creator, which the class's type variables
             // of the defaults (`P<i>`) read; the checks below reuse it (a
             // generic closure never has a direct environment).
@@ -1411,22 +1411,46 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
-    /// In the entry of a function value that takes no type arguments (an
-    /// instantiation): a call that passes some (`(f as dynamic)<int>(…)`)
-    /// throws the `NoSuchMethodError`, as in the VM.
-    pub(super) fn reject_type_arguments(&mut self, args: &Operand, desc: &Operand) {
+    /// [`Self::unpack`] in the entry of a function value with `n` type
+    /// parameters: a call that passes another number of type arguments
+    /// (`(f as dynamic)<int>(…)` of an `f` without any) throws the
+    /// `NoSuchMethodError`, as in the VM. Passing none is always allowed.
+    pub(super) fn unpack_closure(
+        &mut self,
+        params: &[EntryParam],
+        args: Operand,
+        desc: Operand,
+        n: usize,
+    ) -> Option<Vec<Operand>> {
+        self.check_type_argument_count(&args, &desc, n);
+        self.unpack(params, args, desc)
+    }
+
+    /// The check of [`Self::unpack_closure`] alone, for an entry that forwards
+    /// the vector as it came.
+    pub(super) fn check_type_argument_count(&mut self, args: &Operand, desc: &Operand, n: usize) {
         let own = self.slot_tuple(args, desc);
-        let passed = self.emit(
-            Instruction::ICmp(ICmpOp::Ne, own, Operand::Constant(Constant::Int(0))),
+        let none = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, own.clone(), Operand::Constant(Constant::Int(0))),
             Type::I1,
         );
-        let b_error = self.new_block();
         let b_ok = self.new_block();
+        let b_error = self.new_block();
+        let b_passed = if n == 0 { b_error } else { self.new_block() };
         self.terminate(Terminator::CondBranch {
-            cond: passed,
-            then_block: b_error,
-            else_block: b_ok,
+            cond: none,
+            then_block: b_ok,
+            else_block: b_passed,
         });
+        if n > 0 {
+            self.set_block(b_passed);
+            let same = self.type_argument_count_is(own, n);
+            self.terminate(Terminator::CondBranch {
+                cond: same,
+                then_block: b_ok,
+                else_block: b_error,
+            });
+        }
         self.set_block(b_error);
         self.emit_call_with_check(
             Instruction::CallRuntime {
@@ -1440,6 +1464,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.terminate(Terminator::Return(Some(Operand::Constant(Constant::Null))));
         }
         self.set_block(b_ok);
+    }
+
+    /// Whether the tuple `own` has `n` type arguments.
+    pub(super) fn type_argument_count_is(&mut self, own: Operand, n: usize) -> Operand {
+        let len = self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_tuple_len".to_string(),
+                args: vec![(own, Type::I64)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        self.emit(
+            Instruction::ICmp(ICmpOp::Eq, len, Operand::Constant(Constant::Int(n as i64))),
+            Type::I1,
+        )
+    }
+
+    /// How many type arguments a call to the function `fid` may pass.
+    pub(super) fn type_parameter_count(&self, fid: usize) -> usize {
+        (self.ctx.outline.functions.get(fid)).map_or(0, |f| f.type_params.len())
     }
 
     /// The parameters of a program function, for the uniform entry.
@@ -1489,6 +1534,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
+            e.check_type_argument_count(&args, &desc, self.type_parameter_count(fid));
             if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone())
                 && let Some((symbol_tt, reprs, ret)) = &typed
             {
@@ -1619,11 +1665,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
     /// library). Its runtime type is that of the value with the type arguments, or
-    /// `typ`, the static one. A `null` value stays `null`.
+    /// `typ`, the static one. `constant`: `e` is a constant, and so is its
+    /// instantiation when the type arguments have no type variables. A `null`
+    /// value stays `null`.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
-        tuple: Operand,
+        constant: bool,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let lib = self.ctx.program.unit(self.unit_id).library;
@@ -1652,7 +1701,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::Ref,
             );
             let types = e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64);
-            e.reject_type_arguments(&args, &desc);
+            e.check_type_argument_count(&args, &desc, 0);
             e.emit(
                 Instruction::CallRuntime {
                     name: "dartforge_args_set_tuple".to_string(),
@@ -1680,6 +1729,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.instantiation_entries.insert(symbol.clone());
             self.absorb(e);
         }
+        let constant = constant && !tuple.variables;
         let value = self.coerce(value, Type::Ref);
         if value == Operand::Constant(Constant::Null) {
             return value;
@@ -1703,7 +1753,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else_block: function,
         });
         self.set_block(function);
-        let instantiated = self.instantiate_function_value(value, tuple, typ, symbol);
+        let instantiated = self.instantiate_function_value(value, constant, tuple, typ, symbol);
         if !self.is_terminated() {
             entries.push((self.current_block, instantiated));
             self.terminate(Terminator::Branch(join));
@@ -1723,10 +1773,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn instantiate_function_value(
         &mut self,
         value: Operand,
-        tuple: Operand,
+        constant: bool,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
         symbol: String,
     ) -> Operand {
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void
@@ -1762,7 +1814,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_rti(c.clone(), typ);
-        c
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
+    }
+
+    /// A receiver of the instance method `fid` may have a `noSuchMethod` other
+    /// than `Object`'s (the SDK compiled apart does not know the program's classes).
+    fn receiver_may_answer_no_such_method(&self, fid: usize) -> bool {
+        let Some(owner) = self.ctx.program.functions[fid].class else {
+            return false;
+        };
+        self.ctx.sdk_library
+            || (0..self.ctx.program.classes.len()).any(|c| {
+                let c = dartforge_elements::model::ClassId(c as u32);
+                (c == owner
+                    || (self.ctx.outline.hierarchy.get(c))
+                        .is_some_and(|d| d.supertypes.contains_key(&owner)))
+                    && super::sdk_source::has_own_no_such_method(self.ctx, c)
+            })
     }
 
     /// Records the tear-off entry `symbol` of `fid` (`Module::tearoff_names`):
@@ -1858,9 +1930,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            let env = e.closure_context(clo);
+            let env = e.closure_context(clo.clone());
             let receiver = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
             if !exact && self.tearoff_by_selector(fid) {
+                // The receiver's `noSuchMethod` takes no part in a call of the
+                // tear-off that does not match: the closure's throws, as in the VM.
+                if self.receiver_may_answer_no_such_method(fid) {
+                    e.emit_call_with_check(
+                        Instruction::CallRuntime {
+                            name: "dartforge_tearoff_check_shape".to_string(),
+                            args: vec![
+                                (clo.clone(), Type::Ref),
+                                (args.clone(), Type::Ptr),
+                                (desc.clone(), Type::Ptr),
+                            ],
+                            ret_ty: Type::Void,
+                        },
+                        Type::Void,
+                    );
+                }
                 // The tear-off is that of the implementation that the dispatch chooses
                 // (as in the VM): the arguments are checked by its
                 // parameters, and the omitted optional ones get its
@@ -1891,7 +1979,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 );
                 e.terminate(Terminator::Return(Some(r)));
             } else if let Some((vals, args_for_tuple, desc_for_tuple)) = e
-                .unpack(&infos, args.clone(), desc.clone())
+                .unpack_closure(
+                    &infos,
+                    args.clone(),
+                    desc.clone(),
+                    self.type_parameter_count(fid),
+                )
                 .map(|v| (v, args, desc))
             {
                 // Single implementation: the arguments checked as in the
@@ -2137,7 +2230,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
-        tuple: Operand,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
@@ -2157,8 +2250,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.declare_arc_uniform_return();
             let env = e.closure_context(clo);
             let t = e.emit(Instruction::EnvGet { env, index: 0 }, Type::I64);
-            e.reject_type_arguments(&args, &desc);
-            if let Some(vals) = e.unpack(&infos, args, desc) {
+            if let Some(vals) = e.unpack_closure(&infos, args, desc, 0) {
                 // The arguments of a dynamic call, checked as in the
                 // VM (" of 'name'") before being converted; those whose type
                 // mentions the function's type parameters, with the fixed
@@ -2187,6 +2279,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
+        let constant = !tuple.variables;
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2202,7 +2296,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per function and type arguments, as in the VM.
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
+    }
+
+    /// The constant that the instantiated tear-off `c` of a static function is: one
+    /// per function and type arguments (`identical(f<int>, f<int>)`). Type arguments
+    /// with type variables make no constant, and each evaluation a closure.
+    pub(super) fn canonical_tearoff(&mut self, c: Operand) -> Operand {
         self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_canonical_tearoff".to_string(),
@@ -2220,8 +2324,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &mut self,
         fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
-        object: Operand,
-        tuple: Operand,
+        object: &super::rti::Recipe,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
         span: Span,
     ) -> Operand {
@@ -2252,8 +2356,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::I64,
             );
             let t = e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64);
-            e.reject_type_arguments(&args, &desc);
-            if let Some(vals) = e.unpack(&infos, args, desc) {
+            if let Some(vals) = e.unpack_closure(&infos, args, desc, 0) {
                 let class = concrete.or(self.ctx.program.functions[fid].class);
                 let saved = e.type_tuple.replace(t.clone());
                 let class_args = class_tuple_args(self.ctx, class);
@@ -2288,7 +2391,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The type of the object and the tuple go raw (`I64`), as the entry reads them.
+        let constant = !tuple.variables;
+        let object = self.recipe_rti(object);
         let object = self.coerce(object, Type::I64);
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2304,16 +2410,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per constructor and type arguments, as in the VM
-        // (`identical(GGen<int>.new, GGen<int>.new)`).
-        self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_canonical_tearoff".to_string(),
-                args: vec![(c, Type::Ref)],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        )
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
     }
 
     /// The reified type of an instantiated tear-off: the static type of the
@@ -2323,7 +2424,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match typ {
             Some(t) if matches!(self.ctx.table.get(t), dartforge_types::table::Type::Function { type_params, .. } if type_params.is_empty()) =>
             {
-                let r = self.type_rti(t);
+                let r = self.tearoff_type_recipe(t, fid);
+                let r = self.recipe_rti(&r);
                 self.define_rti(clo, r);
             }
             _ => self.define_tearoff_rti(clo, fid, None),
@@ -2400,15 +2502,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Constructor tear-off (`C.new`, `C.name`): canonical, and the entry
     /// builds the object with the received arguments.
-    /// Generic tear-off of the constructor `fid` of the class `c` whose static type
+    /// Generic tear-off of the constructor `fid` of the class `c` through the alias
+    /// `alias`, a function of the alias's own, whose static type
     /// is `C<A…> Function<P…>(…)` (`ty`, the `P`s in `params`, the `A`s in
     /// `args`): the call passes the `P`s in the hidden slot, and the object is born
-    /// `C<A…>` with `P` replaced by them (an alias `typedef F<T> = C<int, T>`
+    /// `C<A…>` with `P` replaced by them (`typedef F<T> = C<int, T>`
     /// gives `C<int, T>`).
+    #[allow(clippy::too_many_arguments)]
     pub fn generic_constructor_tearoff(
         &mut self,
         fid: usize,
         c: dartforge_elements::model::ClassId,
+        alias: dartforge_elements::model::TypedefId,
         params: &[dartforge_types::table::TypeParamId],
         args: &[TypeId],
         typ: TypeId,
@@ -2424,13 +2529,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .map(|a| self.type_recipe_with(*a, params, &vars).text)
             .collect();
-        let string_object = format!("C{}<{}>", self.ctx.id_rti(c), strings.join(","));
+        let string_object = match strings.as_slice() {
+            [] => format!("C{}", self.ctx.id_rti(c)),
+            _ => format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
+        };
         let tuple_text = format!("L<{}>", strings.join(","));
         let target = self.constructor_tearoff_target(fid, concrete);
-        let symbol_ent = format!(
-            "{target}$teara{:08x}",
-            (hash_name(&string_object) as u64) as u32
-        );
+        let symbol_ent = format!("{target}$tear{}", self.alias_suffix(alias));
+        let name = self.alias_tearoff_name(alias, self.ctx.program.functions[fid].name);
+        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
             let infos = self.function_params(fid);
@@ -2443,9 +2550,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let a = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let d = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            if let Some(vals) = e.unpack(&infos, a.clone(), d.clone()) {
-                let slot = e.slot_tuple(&a, &d);
-                e.type_tuple = Some(slot);
+            if let Some(vals) = e.unpack_closure(&infos, a.clone(), d.clone(), params.len()) {
+                let own = e.slot_tuple(&a, &d);
+                e.constructor_type_arguments(own, params);
                 e.check_constructor_arguments(fid, concrete, &strings, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
@@ -2490,7 +2597,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         // The signature is the static type (the generic function).
-        let r = self.type_recipe(typ);
+        let r = self.tearoff_type_recipe(typ, fid);
         let rti = self.recipe_rti(&r);
         self.define_rti(t.clone(), rti);
         t
@@ -2505,13 +2612,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn tearoff_generic_signature(
         &mut self,
         t: &Operand,
+        fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
         e: ast::ExprId,
     ) {
         if let Some(typ) = self.ctx.get_type(self.unit_id, e)
             && matches!(self.ctx.table.get(typ), dartforge_types::table::Type::Function { type_params, .. } if concrete.is_some() || !type_params.is_empty())
         {
-            let r = self.type_recipe(typ);
+            let r = self.tearoff_type_recipe(typ, fid);
             let rti = self.recipe_rti(&r);
             self.define_rti(t.clone(), rti);
         }
@@ -2576,15 +2684,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone()) {
-                // Constructor of a generic class: the tear-off is a generic
-                // function in the class parameters (`C<T> Function<T>()`),
-                // and the type arguments of the call come in the hidden slot
-                // (none: `dynamic`).
-                let class = concrete.or(self.ctx.program.functions[fid].class);
-                let vars = class_tuple_args(self.ctx, class);
-                let tuple = (!vars.is_empty()).then(|| e.slot_tuple(&args, &desc));
-                e.type_tuple = tuple.clone();
+            // Constructor of a generic class: the tear-off is a generic
+            // function in the class parameters (`C<T> Function<T>()`),
+            // and the type arguments of the call come in the hidden slot.
+            let class = concrete.or(self.ctx.program.functions[fid].class);
+            let vars = class_tuple_args(self.ctx, class);
+            if let Some(vals) = e.unpack_closure(&infos, args.clone(), desc.clone(), vars.len()) {
+                let tuple = class.filter(|_| !vars.is_empty()).map(|c| {
+                    let own = e.slot_tuple(&args, &desc);
+                    let params = &self.ctx.outline.classes[c.0 as usize].type_params;
+                    e.constructor_type_arguments(own, params)
+                });
                 e.check_constructor_arguments(fid, concrete, &vars, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters

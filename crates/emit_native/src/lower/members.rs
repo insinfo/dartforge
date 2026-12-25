@@ -1970,29 +1970,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Operand::Constant(Constant::Int(0))
         };
-        // The VM's forwarder passes all the parameters of the member,
-        // with the defaults of the omitted optional ones.
-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
-            let values = self.match_args(decl_fid, evaluated);
-            self.ctx.outline.functions[decl_fid]
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(p, v)| {
-                    (
-                        if p.kind == ParameterKind::Named {
-                            p.external_name
-                        } else {
-                            None
-                        },
-                        v,
-                    )
-                })
-                .collect()
-        } else {
-            evaluated.to_vec()
-        };
-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
+        // The omitted optional arguments stay out: the entry of the implementation
+        // that runs, or its `noSuchMethod` forwarder, gives them its own defaults,
+        // which may not be those of the declared member.
+        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {

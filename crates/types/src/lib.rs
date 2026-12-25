@@ -16,6 +16,7 @@
 //!   for LSP plateau monitoring and compiler measurements.
 
 pub mod a_main;
+pub mod alias_rename;
 pub mod annotations;
 pub mod best_practices;
 pub mod bound_checks;

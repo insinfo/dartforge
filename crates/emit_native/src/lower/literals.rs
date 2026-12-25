@@ -19,8 +19,9 @@ use dartforge_types::table::TypeId;
 const CHUNK_THRESHOLD: usize = 256;
 /// Up to how many elements a list literal is allocated at once (`AllocList`), with
 /// all its elements in the frame: about 40 bytes for each one at `-O0`. A larger one
-/// appends them one by one, and its frame does not grow with a buffer: at once,
-/// 25 000 elements would take the 1 MiB of the main thread on Windows.
+/// is allocated first, with its final length, and each element is written in it as
+/// soon as it has its value: the frame does not grow with a buffer. At once, 25 000
+/// elements would take the 1 MiB of the main thread on Windows.
 pub(super) const LITERAL_AT_ONCE: usize = 1024;
 /// How many elements each auxiliary function of a chunked literal evaluates.
 const LITERAL_CHUNK: usize = 128;
@@ -71,6 +72,10 @@ struct TableEncoding {
     /// One word per item: `-1` for a leaf, the number of elements (entries) of
     /// a nested literal.
     shape: Vec<i64>,
+    /// The word of each `int`, `double` or `bool` item.
+    words: Vec<i64>,
+    /// Whether an item is a string.
+    strings: bool,
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -145,10 +150,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// An element of a list literal built at once (`AllocList`) and its tag. The
+    /// storage of the list comes from the tags, and that of its type is what the
+    /// runtime wants: a list created in another one is converted each time the literal
+    /// is evaluated. So the value takes the representation of the element type
+    /// (`dynamic` in a `List<int>`), and a `double` of a `List<num>` is boxed here.
+    pub(super) fn literal_element_operand(
+        &mut self,
+        op: Operand,
+        element: Option<Type>,
+    ) -> (Operand, u8) {
+        let op = match element {
+            _ if self.ctx.arc_memory || self.is_terminated() => op,
+            Some(scalar @ (Type::I64 | Type::F64 | Type::I1)) => self.coerce(op, scalar),
+            Some(Type::Ref) if self.operand_type(&op) == Type::F64 => self.coerce(op, Type::Ref),
+            _ => op,
+        };
+        let tag = self.operand_tag(&op);
+        (op, tag)
+    }
+
+    /// Only `int`s, or only `bool`s, in a list of references (`List<num>`,
+    /// `List<Object>`): one of them boxed makes the literal mixed, whose list is general
+    /// from the start and takes the others without a call.
+    pub(super) fn general_literal(&mut self, ops: &mut [(Operand, u8)], element: Option<Type>) {
+        const REF: u8 = 3;
+        if element != Some(Type::Ref) || self.ctx.arc_memory || self.is_terminated() {
+            return;
+        }
+        if let Some((_, tag)) = ops.first()
+            && *tag != REF
+            && ops.iter().all(|(_, t)| t == tag)
+        {
+            let boxed = self.coerce(ops[0].0.clone(), Type::Ref);
+            ops[0] = (boxed, REF);
+        }
+    }
+
     /// An empty collection of the requested type: the `_GrowableList` of the literal (`AllocList`
     /// without elements) or the source `_Map`/`_Set`.
     fn empty_collection(&mut self, typ: Collection) -> Operand {
         match typ {
+            Collection::List if self.literal_element != Type::Ref => self.list_of_literal(0),
             Collection::List => self.emit(
                 Instruction::AllocList {
                     elements: Vec::new(),
@@ -159,13 +202,77 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The list of a literal with `len` elements still to be written, in the storage
+    /// of its type (`literal_element`). Not under ARC.
+    fn list_of_literal(&mut self, len: usize) -> Operand {
+        use dartforge_runtime::lists::Element;
+        let shape = match self.literal_element {
+            Type::I64 => Element::Int,
+            Type::F64 => Element::Double,
+            Type::I1 => Element::Bool,
+            _ => Element::General,
+        };
+        let int = |x: i64| (Operand::Constant(Constant::Int(x)), Type::I64);
+        self.list_helper(
+            "dartforge_list_literal",
+            vec![int(len as i64), int(shape.code())],
+            Type::Ref,
+        )
+    }
+
+    /// Writes the value `v` in the list of the literal: at the position `index`, or
+    /// after the last element. Not under ARC.
+    fn store_literal_element(&mut self, list: Operand, index: Option<usize>, v: Operand) {
+        let kind = self.literal_element;
+        let v = self.coerce(v, kind);
+        // The word of the compact storage: the `int`, the bits of the `double`, 0 or 1.
+        let (word, ty) = match kind {
+            Type::F64 => (
+                self.emit(
+                    Instruction::Bitcast {
+                        op: v,
+                        to: Type::I64,
+                    },
+                    Type::I64,
+                ),
+                Type::I64,
+            ),
+            Type::I1 => (
+                self.emit(
+                    Instruction::ZExt {
+                        op: v,
+                        from: Type::I1,
+                        to: Type::I64,
+                    },
+                    Type::I64,
+                ),
+                Type::I64,
+            ),
+            _ => (v, kind),
+        };
+        let mut args = vec![(list, Type::Ref)];
+        if let Some(i) = index {
+            args.push((Operand::Constant(Constant::Int(i as i64)), Type::I64));
+        }
+        args.push((word, ty));
+        let helper = match (index, kind) {
+            (Some(_), Type::Ref) => "df.list_literal_ref",
+            (Some(_), _) => "df.list_literal_word",
+            (None, Type::Ref) => "df.list_literal_append_ref",
+            (None, _) => "df.list_literal_append_word",
+        };
+        self.list_helper(helper, args, Type::Void);
+    }
+
     /// Appends a value to the list or to the set. The list is the `_GrowableList`
     /// that the literal just created (still without the reified `E`, written at the end
-    /// by whoever lowers the literal): the runtime's direct `add`
-    /// (`dartforge_list_append`, the value in a `Ref` position), without the
-    /// dispatch nor the covariance check, which the static type of the
-    /// element already guarantees. The set uses the `add` of `_Set`.
+    /// by whoever lowers the literal), in the storage of its type: the value goes in
+    /// directly, without the dispatch nor the covariance check, which the static type
+    /// of the element already guarantees. The set uses the `add` of `_Set`.
     fn append(&mut self, target: Operand, typ: Collection, v: Operand) {
+        if self.is_terminated() {
+            return;
+        }
         if typ == Collection::Set {
             self.call_by_name(
                 target,
@@ -173,6 +280,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 "add",
                 &[(None, v)],
             );
+            return;
+        }
+        if !self.ctx.arc_memory {
+            self.store_literal_element(target, None, v);
             return;
         }
         let v = self.coerce(v, Type::Ref);
@@ -272,17 +383,66 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
         expected: &[TypeId],
     ) -> Operand {
-        let target = self.empty_collection(typ);
-        if self.fill_constant_source(ast, target.clone(), typ, elements, span, expected) {
-            return target;
+        let element = match expected.first() {
+            Some(&t) if typ == Collection::List && !self.ctx.arc_memory => {
+                match self.ctx.to_hir_type(t) {
+                    scalar @ (Type::I64 | Type::F64 | Type::I1) => scalar,
+                    _ => Type::Ref,
+                }
+            }
+            _ => Type::Ref,
+        };
+        let outer = std::mem::replace(&mut self.literal_element, element);
+        let collection = self.fill_collection_literal(ast, typ, elements, span, expected);
+        self.literal_element = outer;
+        collection
+    }
+
+    /// [`FnBuilder::lower_collection_literal`], with `literal_element` already known.
+    fn fill_collection_literal(
+        &mut self,
+        ast: &ast::Ast,
+        typ: Collection,
+        elements: &[CollectionElement],
+        span: Span,
+        expected: &[TypeId],
+    ) -> Operand {
+        // Only plain elements: the list has its final length from the start.
+        let plain = typ == Collection::List
+            && !self.ctx.arc_memory
+            && (elements.iter()).all(|e| matches!(e, CollectionElement::Expression(_)));
+        // A list is created when it is known how it is filled.
+        let target =
+            (typ != Collection::List || self.ctx.arc_memory).then(|| self.empty_collection(typ));
+        if let Some(target) = &target
+            && self.fill_constant_source(ast, target.clone(), typ, elements, span, expected)
+        {
+            return target.clone();
         }
-        if self.fill_from_table(ast, target.clone(), typ, elements, span) {
-            return target;
+        if let Some(filled) = self.fill_from_table(ast, target.clone(), typ, elements, span) {
+            return filled;
         }
+        let target = match target {
+            Some(target) => target,
+            None if plain => self.list_of_literal(elements.len()),
+            None => self.empty_collection(typ),
+        };
         if self.fill_in_chunks(ast, target.clone(), typ, elements, span) {
             return target;
         }
         if self.fill_map_at_once(ast, target.clone(), typ, elements, expected) {
+            return target;
+        }
+        if plain {
+            for (i, el) in elements.iter().enumerate() {
+                if let CollectionElement::Expression(e) = el {
+                    let v = self.lower_literal_element(ast, *e, expected.first().copied());
+                    if self.is_terminated() {
+                        break;
+                    }
+                    self.store_literal_element(target.clone(), Some(i), v);
+                }
+            }
             return target;
         }
         for el in elements {
@@ -313,14 +473,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn fill_from_table(
         &mut self,
         ast: &ast::Ast,
-        target: Operand,
+        target: Option<Operand>,
         typ: Collection,
         elements: &[CollectionElement],
         span: Span,
-    ) -> bool {
+    ) -> Option<Operand> {
         const MINIMUM: usize = 8;
         if elements.len() < MINIMUM {
-            return false;
+            return None;
         }
         let mut table = TableEncoding::default();
         for el in elements {
@@ -343,8 +503,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 _ => false,
             };
             if !ok {
-                return false;
+                return None;
             }
+        }
+        // The whole list is words of its storage: nothing to box nor to convert.
+        // (Under ARC `literal_element` is always `Ref`.)
+        if typ == Collection::List
+            && self.literal_element != Type::Ref
+            && table.words.len() == elements.len()
+        {
+            return Some(self.list_of_words(&table.words));
         }
         let nested = table.shape.iter().any(|n| *n >= 0);
         let mut getters: Vec<String> = Vec::with_capacity(table.getters.len());
@@ -355,10 +523,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(self.empty_collection_maker(kind, t, span, index))
                 }
             };
-            let Some(symbol) = symbol else {
-                return false;
-            };
-            getters.push(symbol);
+            getters.push(symbol?);
         }
         let support = match typ {
             _ if nested => "_dartforgeFillNested",
@@ -366,24 +531,39 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Collection::Set => "_dartforgeFillSet",
             Collection::Map => "_dartforgeFillMap",
         };
-        let Some(fid) = self.top_level_function("dart:_compact_hash", support) else {
-            return false;
-        };
-        let data = self.table_words(&table.data);
-        let size = (
-            Operand::Constant(Constant::Int(table.data.len() as i64)),
-            Type::I64,
-        );
-        let values = if getters.is_empty() {
-            self.emit(
+        let fid = self.top_level_function("dart:_compact_hash", support)?;
+        // The values are constants: the list of them is built once and only copied in
+        // each evaluation. Not for a map of numbers, which is seldom built twice and
+        // whose list would stay. A constant is itself built once.
+        let kept = !self.in_const_context
+            && !nested
+            && getters.is_empty()
+            && !self.ctx.arc_memory
+            && (typ == Collection::List || table.strings);
+        let from_table = |b: &mut Self| {
+            let data = b.table_words(&table.data);
+            let size = Operand::Constant(Constant::Int(table.data.len() as i64));
+            b.emit(
                 Instruction::CallRuntime {
                     name: "dartforge_list_from_table".to_string(),
-                    args: vec![(data, Type::Ptr), size],
+                    args: vec![(data, Type::Ptr), (size, Type::I64)],
                     ret_ty: Type::Ref,
                 },
                 Type::Ref,
             )
+        };
+        let values = if kept {
+            let key: String = table.data.iter().map(|b| char::from(*b)).collect();
+            let hash = super::closures::hash_name(&format!("table:{key}")) as u64;
+            self.generated_constant(&format!("dfc.{hash:016x}"), false, from_table)
+        } else if getters.is_empty() {
+            from_table(self)
         } else {
+            let data = self.table_words(&table.data);
+            let size = (
+                Operand::Constant(Constant::Int(table.data.len() as i64)),
+                Type::I64,
+            );
             let fns = self.emit(Instruction::FunctionTable(getters), Type::Ptr);
             self.emit_call_with_check(
                 Instruction::CallRuntime {
@@ -394,6 +574,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::Ref,
             )
         };
+        // The values as a list are copied at once into that of the literal.
+        if typ == Collection::List && !nested && !self.ctx.arc_memory {
+            let target = self.empty_collection(typ);
+            self.spread_core_list(target.clone(), values);
+            return Some(target);
+        }
+        let target = target.unwrap_or_else(|| self.empty_collection(typ));
+        let filled = target.clone();
         let mut evaluated: Vec<super::members::Evaluated> = vec![(None, target), (None, values)];
         if nested {
             // The shape of the tree, in the order of the values: the number of
@@ -422,7 +610,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let args = self.match_args(fid, &evaluated);
         self.call_direct(fid, None, args);
-        true
+        Some(filled)
+    }
+
+    /// The elements of `source` after those of the list of a literal, copied at once
+    /// when it is a core list; the result, an `I8`, tells it. Not under ARC.
+    fn spread_core_list(&mut self, list: Operand, source: Operand) -> Operand {
+        self.list_helper(
+            "dartforge_list_literal_spread",
+            vec![(list, Type::Ref), (source, Type::Ref)],
+            Type::I8,
+        )
+    }
+
+    /// The list of a literal whose elements are the constants `words`, in the storage
+    /// `literal_element`: data of the narrowest width that holds them all, which the
+    /// runtime widens straight into the list. Not under ARC.
+    fn list_of_words(&mut self, words: &[i64]) -> Operand {
+        let fits = |bits: u32| {
+            words
+                .iter()
+                .all(|w| (*w << (64 - bits)) >> (64 - bits) == *w)
+        };
+        let width = [1usize, 2, 4]
+            .into_iter()
+            .find(|w| fits(8 * *w as u32))
+            .unwrap_or(8);
+        let bytes: Vec<u8> = (words.iter())
+            .flat_map(|w| w.to_le_bytes().into_iter().take(width))
+            .collect();
+        let data = self.table_words(&bytes);
+        let list = self.list_of_literal(words.len());
+        let width = Operand::Constant(Constant::Int(width as i64));
+        self.list_helper(
+            "dartforge_list_literal_words",
+            vec![
+                (list.clone(), Type::Ref),
+                (data, Type::Ptr),
+                (width, Type::I64),
+            ],
+            Type::Void,
+        );
+        list
     }
 
     /// The bytes of a literal table as a constant vector of words.
@@ -482,7 +711,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if typ == int
                 && let Some(v) = key.strip_prefix("i:").and_then(|v| v.parse::<i64>().ok())
             {
-                push_table_int(&mut table.data, if negated { v.wrapping_neg() } else { v });
+                let v = if negated { v.wrapping_neg() } else { v };
+                push_table_int(&mut table.data, v);
+                table.words.push(v);
             } else if typ == double
                 && let Some(v) = key.strip_prefix("d:").and_then(|v| v.parse::<u64>().ok())
             {
@@ -490,6 +721,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let bits = if negated { -v } else { v }.to_bits();
                 table.data.push(b'd');
                 table.data.extend_from_slice(&bits.to_le_bytes());
+                table.words.push(bits as i64);
             } else {
                 return false;
             }
@@ -498,13 +730,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         match &ast.expr(e).kind {
             ast::ExprKind::Null => table.data.push(b'n'),
-            ast::ExprKind::Bool(b) => table.data.push(if *b { b't' } else { b'f' }),
+            ast::ExprKind::Bool(b) => {
+                table.data.push(if *b { b't' } else { b'f' });
+                table.words.push(i64::from(*b));
+            }
             ast::ExprKind::String(s) => {
                 let Some(text) = s.constant_value() else {
                     return false;
                 };
                 let bytes = text.as_bytes();
                 table.data.push(b's');
+                table.strings = true;
                 table
                     .data
                     .extend_from_slice(&(bytes.len() as u32).to_le_bytes());
@@ -781,10 +1017,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             );
             g.in_const_context = self.in_const_context;
             g.local_consts = self.local_consts.clone();
+            g.literal_element = self.literal_element;
             let p = Operand::Val(g.add_param("alvo".to_string(), Type::Ref));
-            for el in chunk {
+            for (k, el) in chunk.iter().enumerate() {
                 if g.is_terminated() {
                     break;
+                }
+                // A list already has its length: each element goes in its place.
+                if let (CollectionElement::Expression(e), Collection::List, false) =
+                    (el, typ, self.ctx.arc_memory)
+                {
+                    let v = g.lower_literal_element(ast, *e, None);
+                    if !g.is_terminated() {
+                        g.store_literal_element(p.clone(), Some(i * LITERAL_CHUNK + k), v);
+                    }
+                    continue;
                 }
                 g.collection_element(ast, p.clone(), typ, el, span, &[]);
             }
@@ -1025,14 +1272,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     return;
                 }
-                // `...e` is the `addAll` of the collection (§17.9.1).
+                // `...e` is the `addAll` of the collection (§17.9.1); a core list goes
+                // into the list of a literal at once.
                 let spread = |s: &mut Self, f: Operand| {
+                    let end = (typ == Collection::List && !s.ctx.arc_memory).then(|| {
+                        let copied = s.spread_core_list(target.clone(), f.clone());
+                        let copied = s.emit(
+                            Instruction::ICmp(
+                                ICmpOp::Ne,
+                                copied,
+                                Operand::Constant(Constant::Int(0)),
+                            ),
+                            Type::I1,
+                        );
+                        let (end, other) = (s.new_block(), s.new_block());
+                        s.terminate(Terminator::CondBranch {
+                            cond: copied,
+                            then_block: end,
+                            else_block: other,
+                        });
+                        s.set_block(other);
+                        end
+                    });
                     s.call_by_name(
                         target.clone(),
                         super::sdk_source::AccessKind::Call,
                         "addAll",
                         &[(None, f)],
                     );
+                    if let Some(end) = end {
+                        if !s.is_terminated() {
+                            s.terminate(Terminator::Branch(end));
+                        }
+                        s.set_block(end);
+                    }
                 };
                 if *null_aware {
                     self.if_non_null(source, spread);

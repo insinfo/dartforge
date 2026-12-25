@@ -80,6 +80,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP50 | dart2js | resultado errado sem aviso | `void main({int x = 3})`: o valor padrão de um parâmetro nomeado de `main` se perde quando ela não tem posicionais | continua no 3.14.5 | não buscado |
 | UP51 | dart2js, dartdevc | resultado errado sem aviso | `await` de um `Future` escrito pelo programa aceita um valor de outro tipo: um `String` fica com `10` | continua no 3.14.5 (dart2js); dartdevc só visto no 3.6.2 | não buscado |
 | UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
+| UP54 | Compilador comum (CFE), visto na VM, no dart2js e no dartdevc | resultado errado sem aviso (VM); quebra do compilador (dart2js) | com `typedef U<T> = A;`, o destaque `U.new` instanciado pelo contexto não é o de `A` | VM corrigida até o 3.14.5; o dart2js continua a quebrar no 3.14.5 | não buscado |
+| UP55 | Compilador comum (CFE) | quebra do compilador | destaque do construtor de um *extension type* por um apelido genérico que o contexto instancia | continua no 3.14.5 | não buscado |
 | UP57 | dartdevc | resultado errado sem aviso | `f as int Function({int a})` passa quando `f` é `int Function({required int a})` | continua no 3.14.5 | não buscado |
 | UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
 | UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
@@ -1140,6 +1142,46 @@ void main() {
 - **Actual:** `[[1], [2]]` with the `dartdevc` of 3.6.2 and of 3.14.5.
 - **Notes:** With a positional parameter the output is right. The generated function copies the positional parameters inside the closure that makes an iterator (`let i = i$;`); of the named ones it copies only the `opts` object, and the variables read from it stay outside.
 - *Origem:* testes oficiais de linguagem (JS118), 24/12/2026.
+
+### UP54
+
+**CFE: a constructor torn off through a generic alias of a class without type parameters is instantiated with no type arguments**
+
+```dart
+class A {}
+
+typedef U<T> = A;
+
+void main() {
+  final A Function() f = U.new;
+  print(f == A.new);
+}
+```
+
+- **Expected:** `true`. The feature specification of constructor tear-offs, "Tearing off constructors from type aliases", says that if the alias is instantiated, "implicitly or explicitly", the result is the same as tearing the constructor off the aliased type directly. It names this case: the class is instantiated "if the class is generic, which it probably is since otherwise the alias doesn't use its type parameter".
+- **Actual:** `dart run` and `dart compile exe` 3.6.2 print `false`; 3.14.5 prints `true`. `dart compile js` at `-O0`, `-O2` and `-O4`, 3.6.2 and 3.14.5, crashes: "The member 'instantiate0' was not found in library '_js_helper'". The output of `dartdevc` 3.6.2 throws `RangeError (index): Index out of range: no indices are valid: 0` in `bindingRtiFromList`; the `dartdevc` of 3.14.5 generates the same call (`dart.gbind` without types), which was not run.
+- **Notes:** `U<int>.new == A.new` is `true` in all of them. `_applyImplicitInstantiation` in `pkg/front_end/lib/src/type_inference/inference_visitor_base.dart` replaces the function of the alias by that of the class and then always makes an `Instantiation`, here with an empty list of type arguments.
+- *Origem:* destaques de construtor por apelido (N82), 24/12/2026.
+
+### UP55
+
+**CFE: crash on a constructor of an extension type torn off through a generic alias that the context instantiates**
+
+```dart
+extension type E(int i) {}
+
+typedef U<T> = E;
+
+void main() {
+  final E Function(int) f = U.new;
+  print(f(3));
+}
+```
+
+- **Expected:** `3`, as with `U<int>.new`. `dart analyze` finds no issue.
+- **Actual:** `dart run`, `dart compile exe`, `dart compile js` and `dartdevc`, 3.6.2 and 3.14.5: "Crash when compiling ... Null check operator used on a null value", in `LoweredTypedefTearOff.fromExpression`. The same happens with `typedef U<T> = G<List<T>>;` of a generic extension type `G<T>`, and not with `typedef U<T> = G<T>;`, which is only another name.
+- **Notes:** In `pkg/front_end/lib/src/kernel/constructor_tearoff_lowering.dart` the function reads `target.enclosingClass!`, and the constructor of an extension type is a member of the library, without a class.
+- *Origem:* destaques de construtor por apelido (N82), 24/12/2026.
 
 ### UP57
 

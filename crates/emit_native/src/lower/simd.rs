@@ -520,6 +520,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let r = self.simd_recipe(ast, e)?;
+        // The operands of a recipe do not carry the `?.` chain that `e` ends.
+        if Self::chain_has_null_aware(ast, e) {
+            return None;
+        }
         Some(self.emit_recipe(ast, r))
     }
 

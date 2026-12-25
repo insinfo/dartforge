@@ -347,7 +347,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let typed = self
             .ctx
             .get_type(self.unit_id, target)
-            .is_some_and(|t| t != self.ctx.core.dynamic_);
+            .is_some_and(|t| !self.dynamic_type(t));
         self.call_by_name_with_typed_receiver(recv, typed, ty, name_str, evaluated)
     }
 
@@ -408,7 +408,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if !is_sdk
             && (!matches!(
                 f.kind,
-                FunctionKind::Getter | FunctionKind::ImplicitAccessor
+                FunctionKind::Getter | FunctionKind::Setter | FunctionKind::ImplicitAccessor
             ) || !implementations(self.ctx, cid, &key)
                 .iter()
                 .any(|i| matches!(i, Implementation::Field(_))))
@@ -433,6 +433,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // arrives with the receiver in `i64`; without the box, an even value or
             // one outside the `Smi` range would be read as a handle).
             let recv = self.coerce(recv, Type::Ref);
+            self.check_source_covariants(decl_fid, target, &recv, evaluated);
             let args = self.match_args(target, evaluated);
             let r = self.call_direct(target, Some(recv), args);
             let ret = self.return_repr(decl_fid);
@@ -454,7 +455,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::Void => Type::Ref,
                 t => t,
             };
-            if let Some(r) = self.class_dispatch(&recv, cid, &key, ty, f.library, evaluated, ret) {
+            let decl = Some(decl_fid);
+            let r = self.class_dispatch(&recv, cid, &key, ty, f.library, evaluated, ret, decl);
+            if let Some(r) = r {
                 let void = matches!(self.return_repr(decl_fid), Type::Void);
                 return Some(if void {
                     Operand::Constant(Constant::Null)
@@ -509,6 +512,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         library: dartforge_elements::model::LibraryId,
         evaluated: &[Evaluated],
         ret: Type,
+        decl: Option<usize>,
     ) -> Option<Operand> {
         let by_class = implementations_by_class(self.ctx, cid, key)?;
         let mut distinct: Vec<Implementation> = Vec::new();
@@ -585,6 +589,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let saved = self.application_of;
                     if let Implementation::Application(f, application) = *i {
                         self.application_of = Some((f, application));
+                    }
+                    if let Some(decl) = decl {
+                        self.check_source_covariants(decl, target, &recv, evaluated);
                     }
                     let args = self.match_args(target, evaluated);
                     let r = self.call_direct(target, Some(recv.clone()), args);
@@ -668,12 +675,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let repr = self.field_repr(vid);
-        if is_sdk
-            && closed_member(self.ctx, cid, &name_str)
-            && let Some(r) =
-                self.class_dispatch(&obj, cid, &name_str, AccessKind::Read, v.library, &[], repr)
-        {
-            return Some(r);
+        if is_sdk && closed_member(self.ctx, cid, &name_str) {
+            let (ty, lib) = (AccessKind::Read, v.library);
+            let r = self.class_dispatch(&obj, cid, &name_str, ty, lib, &[], repr, None);
+            if r.is_some() {
+                return r;
+            }
         }
         let s = selector_string(self.ctx, AccessKind::Read, &name_str, v.library);
         let r = self.call_by_selector(obj, s, &[]);
@@ -715,6 +722,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     v.library,
                     &[(None, value.clone())],
                     Type::Ref,
+                    None,
                 )
                 .is_some()
         {
@@ -2056,7 +2064,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
 
 /// The class (or a superclass of the program) declares `noSuchMethod`: that of
 /// `Object` does not count.
-fn has_own_no_such_method(ctx: &Context, cid: ClassId) -> bool {
+pub(super) fn has_own_no_such_method(ctx: &Context, cid: ClassId) -> bool {
     let Some(nsm) = ctx.interner.lookup("noSuchMethod") else {
         return false;
     };
@@ -2391,7 +2399,7 @@ fn generate_nsm_forwarder(
         let tuple = (generic && ty == AccessKind::Call).then(|| tuple_value.clone());
         b.with_member_type_context(fid, Some(this_value.clone()), tuple, |b| {
             let rti = b.type_rti(t);
-            b.cast_rti(r.clone(), rti);
+            b.cast_rti_in(r.clone(), rti, super::rti::CastContext::Implicit);
         });
     }
     let r = if calls_value && !b.is_terminated() {
@@ -2566,15 +2574,6 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     }
                     // Type arguments of another arity: the receiver's
                     // `noSuchMethod`, as in the VM.
-                    let n = ctx.outline.functions[fid].type_params.len() as i64;
-                    let len = b.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_rti_tuple_len".to_string(),
-                            args: vec![(own.clone(), Type::I64)],
-                            ret_ty: Type::I64,
-                        },
-                        Type::I64,
-                    );
                     let none = b.emit(
                         Instruction::ICmp(
                             ICmpOp::Eq,
@@ -2583,10 +2582,8 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                         ),
                         Type::I1,
                     );
-                    let same = b.emit(
-                        Instruction::ICmp(ICmpOp::Eq, len, Operand::Constant(Constant::Int(n))),
-                        Type::I1,
-                    );
+                    let n = ctx.outline.functions[fid].type_params.len();
+                    let same = b.type_argument_count_is(own.clone(), n);
                     let ok = b.emit(Instruction::Or(none, same), Type::I1);
                     let b_ok = b.new_block();
                     let b_nsm = b.new_block();
@@ -3045,6 +3042,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeMessageResources",
     "_dartforgeNoSuchMethod",
     "_dartforgeOSError",
+    "_dartforgeOutOfMemoryError",
     "_dartforgePointer",
     "_dartforgePortAndCapabilities",
     "_dartforgeRangeError",
