@@ -23,6 +23,7 @@ use dartforge_elements::model::{LibraryId, Program, UnitId};
 use dartforge_intern::Interner;
 use std::collections::HashSet;
 
+pub(crate) use evaluation::forwards_const;
 pub use exhaustiveness::WitnessPart;
 pub use verifier::CODES;
 

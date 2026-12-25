@@ -1237,8 +1237,12 @@ fn create_class_element(
         pools, ast, &mut elem, class_id, unit_id, &c.members, empty_sym, interner,
     );
 
-    // Default synthetic constructor in case none was declared
-    if elem.constructors.is_empty() && !elem.modifiers.abstract_ && elem.kind == ClassKind::Class {
+    // The default constructor of a class that declares none, an abstract one
+    // included: its subclasses and mixin applications call it
+    // (`installDefaultConstructor` of the CFE, `kernel_target.dart`;
+    // `buildClassSyntheticConstructors` of the analyzer,
+    // `summary2/library_builder.dart`).
+    if elem.constructors.is_empty() && elem.kind == ClassKind::Class {
         let synth_id = FunctionElementId(pools.functions.len() as u32);
         pools.functions.push(FunctionElement {
             name: empty_sym,

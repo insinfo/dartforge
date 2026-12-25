@@ -771,7 +771,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
   // integers `k` with `(k & 0x3fffffff) === k` in `_nums`, objects without
   // prototype; every other key in the JavaScript `Map` `_rest`. As on the
   // VM, `-0.0` and `0` are one key (the cell keeps the first one) and a
-  // `NaN` key is never found again: its cell is in no table.
+  // `NaN` key is never found again: its cell is in no table. The cell of the
+  // key `null` is in `_rest` under `undefined` too: a hole of a list, a group
+  // that did not match or a function without a `return` is a `null` that is
+  // `undefined` in JavaScript, and a lookup pays no test for it.
   Object? _strings;
   Object? _nums;
   Object? _rest;
@@ -841,6 +844,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
       var c = JS('', '#.get(#)', t, key);
       if (c != null) {
         JS('', '#.v = #', c, value);
+      } else if (key == null) {
+        c = _link(null, value);
+        JS('', '#.set(null, #)', t, c);
+        JS('', '#.set(void 0, #)', t, c);
       } else {
         c = _link(key, value);
         // A `NaN` key stays out of the table.
@@ -917,6 +924,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
       JS('', 'delete #[#]', _nums, key);
     } else {
       JS('', '#.delete(#)', _rest, key);
+      if (key == null) {
+        JS('', '#.delete(null)', _rest);
+        JS('', '#.delete(void 0)', _rest);
+      }
     }
     var p = JS('', '#.p', c);
     var n = JS('', '#.n', c);
@@ -1215,7 +1226,8 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
   // lookup is an element read), and every other element in the JavaScript
   // `Map` `_rest`. `String` elements stay in the `Map`: a string built at
   // run time is hashed there once, while a property lookup internalizes it
-  // (`<String>{}..add('k$i')` 1.7x slower in an object).
+  // (`<String>{}..add('k$i')` 1.7x slower in an object). The cell of `null`
+  // is there under `undefined` too, as in [IdentityMap].
   Object? _nums;
   Object? _rest;
   Object? _first;
@@ -1281,7 +1293,13 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     }
     var t = _rest ??= JS('', 'new Map()');
     if (JS('', '#.get(#)', t, element) != null) return false;
-    JS('', '#.set(#, #)', t, element, _link(element));
+    if (element == null) {
+      var c = _link(null);
+      JS('', '#.set(null, #)', t, c);
+      JS('', '#.set(void 0, #)', t, c);
+    } else {
+      JS('', '#.set(#, #)', t, element, _link(element));
+    }
     return true;
   }
 
@@ -1321,6 +1339,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
       c = JS('', '#.get(#)', t, element);
       if (c == null) return false;
       JS('', '#.delete(#)', t, element);
+      if (element == null) {
+        JS('', '#.delete(null)', t);
+        JS('', '#.delete(void 0)', t);
+      }
     }
     var p = JS('', '#.p', c);
     var n = JS('', '#.n', c);

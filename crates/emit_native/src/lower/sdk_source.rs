@@ -2039,6 +2039,14 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
                 _ => {
                     by(AccessKind::Call, Adapter::Call, &base);
                     by(AccessKind::Read, Adapter::Read, &base);
+                    let entry = format!("{base}{}", Adapter::Call.suffix());
+                    let called = crate::pruning::CALL_OF_OBJECT;
+                    if name_str == "call"
+                        && exit.iter().any(|(s, e)| s == "c:call" && *e == entry)
+                        && exit.iter().all(|(s, _)| s != called)
+                    {
+                        exit.push((called.to_string(), entry));
+                    }
                 }
             }
         }
@@ -2138,6 +2146,31 @@ fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool 
     let Some(owner) = f.class else { return false };
     !linearization(ctx, cid).into_iter().any(|k| {
         ctx.program.classes[k.0 as usize].library == f.library
+            && (k == owner
+                || ctx
+                    .outline
+                    .hierarchy
+                    .get(k)
+                    .is_some_and(|d| d.supertypes.contains_key(&owner)))
+    })
+}
+
+/// The private member `fid` of another library in a class `cid` with its own
+/// `noSuchMethod`, which does not implement it: the call throws without reaching
+/// `noSuchMethod`, whose class cannot name the member. Only a superclass of that
+/// library which is concrete and has a `noSuchMethod` forwards it.
+fn private_member_not_forwarded(ctx: &Context, cid: ClassId, fid: usize) -> bool {
+    let f = &ctx.program.functions[fid];
+    let library = |k: ClassId| ctx.program.classes[k.0 as usize].library;
+    if !ctx.symbol_name(f.name).starts_with('_') || library(cid) == f.library {
+        return false;
+    }
+    let Some(owner) = f.class else { return false };
+    let superclass = |k: &ClassId| ctx.program.classes[k.0 as usize].supertype_class;
+    !std::iter::successors(superclass(&cid), superclass).any(|k| {
+        library(k) == f.library
+            && !ctx.program.classes[k.0 as usize].modifiers.abstract_
+            && has_own_no_such_method(ctx, k)
             && (k == owner
                 || ctx
                     .outline
@@ -3232,7 +3265,12 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                 && (forwards || has_inaccessible_members(ctx, cid))
             {
                 for (selector, ty, fid) in members_to_forward(ctx, cid, &table) {
-                    let thrower = private_member_inaccessible(ctx, cid, fid).then_some(cid);
+                    let thrower = if forwards {
+                        private_member_not_forwarded(ctx, cid, fid)
+                    } else {
+                        private_member_inaccessible(ctx, cid, fid)
+                    }
+                    .then_some(cid);
                     if !forwards && thrower.is_none() {
                         continue;
                     }
@@ -3243,6 +3281,13 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                         crate::context::escape_str(&selector)
                     );
                     generate_nsm_forwarder(ctx, module, decl.unit, &symbol, fid, ty, thrower);
+                    let kind = &ctx.program.functions[fid].kind;
+                    if selector == "c:call"
+                        && !matches!(kind, FunctionKind::Getter | FunctionKind::ImplicitAccessor)
+                    {
+                        let called = crate::pruning::CALL_OF_OBJECT.to_string();
+                        table.push((called, symbol.clone()));
+                    }
                     table.push((selector, symbol));
                 }
             }
@@ -3371,6 +3416,7 @@ pub fn lower_late_getter_or_reject(
     module: &mut Module,
     vid: VariableId,
     unit: dartforge_elements::model::UnitId,
+    application: Option<usize>,
     build: impl Fn(&mut Module),
 ) {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3383,7 +3429,7 @@ pub fn lower_late_getter_or_reject(
         }
         m
     }));
-    let symbol = super::late_field_getter_symbol(ctx, vid);
+    let symbol = super::late_field_getter_symbol(ctx, vid, application);
     let reason = match r {
         Ok(mut m) if m.errors.is_empty() => {
             module.functions.extend(std::mem::take(&mut m.functions));

@@ -30,13 +30,18 @@ pub(crate) mod universal_parent;
 /// First line of a summary; the number changes with the format.
 const HEADER: &str = "dartforge-poda\t11";
 
+/// The selector of an object called as a function (`d(1)`): the entry of its
+/// *method* `call`. A field or a getter `call` has only `c:call`, which is what
+/// `d.call(1)` looks up.
+pub const CALL_OF_OBJECT: &str = "f:call";
+
 /// Selectors that live in every live class, without a call in the IR (§3.6):
-/// `c:call` the runtime looks up by text (`dartforge_closure_entry`, the
+/// [`CALL_OF_OBJECT`] the runtime looks up by text (`dartforge_closure_entry`, the
 /// callable class and `Function.apply`); the others are the protocol of
 /// `Object` that the runtime reaches through SDK helpers — cheap, because
 /// almost every live class already has them live.
 pub const ROOT_SELECTORS: &[&str] = &[
-    "c:call",
+    CALL_OF_OBJECT,
     "c:toString",
     "c:==",
     "g:hashCode",
@@ -3076,7 +3081,7 @@ define i32 @main() {
 
     #[test]
     fn root_selector_keeps_the_pair() {
-        let methods = vec![("c:call".to_string(), "C.call$c".to_string())];
+        let methods = vec![(CALL_OF_OBJECT.to_string(), "C.call$c".to_string())];
         let ir = "define i64 @aloca() {\n  %v = call i64 @dartforge_object_new_t(i64 200, i64 0, ptr @df.mt.C)\n  ret i64 %v\n}\n";
         let s = summarize(ir, "dart:x", &[(200, "df.mt.C".to_string(), methods)]);
         let m = assemble(&program("c:outro"), &[&s], true).unwrap();

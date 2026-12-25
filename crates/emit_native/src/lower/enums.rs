@@ -263,7 +263,7 @@ pub fn overrides_to_string(ctx: &Context, cid: ClassId) -> bool {
         return false;
     };
     std::iter::once(cid)
-        .chain(super::members::applied_mixins(ctx, cid))
+        .chain((super::members::own_applications(ctx, cid).into_iter()).map(|(m, _)| m))
         .any(|c| {
             ctx.program
                 .class(c)

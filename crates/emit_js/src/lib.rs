@@ -1389,7 +1389,12 @@ pub fn write_with_options(
 ///   of the canonicalization tables (`_lookupNonTerminal`) goes in as
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
-///   `operations.dart`, `sdk_patches`).
+///   `operations.dart`, `sdk_patches`);
+/// * a `null` that is `undefined` in JavaScript (a hole of a list, a group of a
+///   regular expression that did not match, the result of a function without a
+///   `return`) is the key `null` of the identity maps and sets, which are a
+///   JavaScript `Map` and `Set` (JS22; the production profile has its own
+///   tables, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1424,6 +1429,54 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        (
+            "  containsKey(key) {\n    return this[_map$].has(key);",
+            "  containsKey(key) {\n    return this[_map$].has(key ?? null);",
+        ),
+        (
+            "        map.set(key, value);\n      }, dart_rti.instanceType(this)[_eval](\"~(IdentityMap.K,IdentityMap.V)\")));",
+            "        map.set(key ?? null, value);\n      }, dart_rti.instanceType(this)[_eval](\"~(IdentityMap.K,IdentityMap.V)\")));",
+        ),
+        (
+            "  _get(key) {\n    let value = this[_map$].get(key);",
+            "  _get(key) {\n    let value = this[_map$].get(key ?? null);",
+        ),
+        (
+            "[_eval](\"IdentityMap.V\")[_as](value);\n    let map = this[_map$];\n    let length = map.size;\n    map.set(key, value);",
+            "[_eval](\"IdentityMap.V\")[_as](value);\n    let map = this[_map$];\n    let length = map.size;\n    map.set(key ?? null, value);",
+        ),
+        (
+            "    if (this[_map$].has(key)) {\n      return this[_map$].get(key);",
+            "    if (this[_map$].has(key ??= null)) {\n      return this[_map$].get(key);",
+        ),
+        (
+            "  remove(key) {\n    let value = this[_map$].get(key);\n    if (this[_map$].delete(key)) {",
+            "  remove(key) {\n    let value = this[_map$].get(key ??= null);\n    if (this[_map$].delete(key)) {",
+        ),
+        (
+            "    map.set(entries[i], entries[i + 1]);\n  }\n}).prototype = _js_helper.IdentityMap.prototype;",
+            "    map.set(entries[i] ?? null, entries[i + 1]);\n  }\n}).prototype = _js_helper.IdentityMap.prototype;",
+        ),
+        (
+            "  contains(element) {\n    return this[_map$].has(element);",
+            "  contains(element) {\n    return this[_map$].has(element ?? null);",
+        ),
+        (
+            "[_eval](\"IdentitySet.E\")[_is](element) && this[_map$].has(element) ?",
+            "[_eval](\"IdentitySet.E\")[_is](element) && this[_map$].has(element ?? null) ?",
+        ),
+        (
+            "    if (map.has(element)) return false;\n    map.add(element);",
+            "    if (map.has(element ??= null)) return false;\n    map.add(element);",
+        ),
+        (
+            "    for (let key of objects) {\n      map.add(key);",
+            "    for (let key of objects) {\n      map.add(key ?? null);",
+        ),
+        (
+            "    if (this[_map$].delete(element)) {",
+            "    if (this[_map$].delete(element ?? null)) {",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

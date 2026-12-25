@@ -227,9 +227,20 @@ pub fn global_value_symbol(ctx: &Context, vid: VariableId) -> String {
     format!("dfg.{}", variable_path(ctx, vid))
 }
 
-/// Dedicated getter of a `late` instance field with an initializer.
-pub fn late_field_getter_symbol(ctx: &Context, vid: VariableId) -> String {
-    format!("df.late.{}", variable_path(ctx, vid))
+/// Dedicated getter of a `late` instance field with an initializer. The field of a
+/// mixin applied more than once in some chain has one more getter per `application`
+/// (`FnBuilder::field_application`), for its own slot; the one without a number is
+/// the virtual read, which calls that of the outermost application of the object.
+pub fn late_field_getter_symbol(
+    ctx: &Context,
+    vid: VariableId,
+    application: Option<usize>,
+) -> String {
+    let base = format!("df.late.{}", variable_path(ctx, vid));
+    match application {
+        Some(application) => format!("{base}$app{application}"),
+        None => base,
+    }
 }
 
 pub fn lower_program(ctx: &Context) -> Module {
@@ -1256,11 +1267,15 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         {
             continue;
         }
-        let build = |m: &mut Module| {
+        let copies = v
+            .class
+            .and_then(|c| members::repeated_mixins(ctx).get(&c).copied())
+            .unwrap_or(0);
+        let build = |m: &mut Module, application: Option<usize>| {
             let mut b = fn_builder::FnBuilder::new(
                 ctx,
                 unit,
-                late_field_getter_symbol(ctx, vid),
+                late_field_getter_symbol(ctx, vid, application),
                 ctx.symbol_name(v.name).to_string(),
                 Type::Ref,
             );
@@ -1274,12 +1289,30 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
                 b.finish(m);
                 return;
             }
+            if application.is_none() && copies > 0 {
+                b.lower_late_getter_of_outermost(obj, vid);
+                b.finish(m);
+                return;
+            }
+            if let (Some(mixin), Some(application)) = (v.class, application) {
+                b.field_application = Some((mixin, application));
+                b.mixin_application = application;
+            }
             b.lower_late_field_getter(obj, vid, ctx.program.unit(unit).ast.member(member).span);
             b.finish(m);
         };
         // A getter that does not lower becomes a rejection, like the other members
         // (`sdk_source::lower_function_or_reject`).
-        sdk_source::lower_late_getter_or_reject(ctx, &mut module, vid, unit, build);
+        for application in std::iter::once(None).chain((1..=copies).map(Some)) {
+            sdk_source::lower_late_getter_or_reject(
+                ctx,
+                &mut module,
+                vid,
+                unit,
+                application,
+                |m| build(m, application),
+            );
+        }
     }
 
     // 3. User top-level variables and static fields: one lazy
