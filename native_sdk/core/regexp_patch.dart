@@ -349,3 +349,34 @@ class _AllMatchesIterator implements Iterator<RegExpMatch> {
     return false;
   }
 }
+
+// Every program reaches `Uri.file`. With the `RegExp` of the original, the
+// engine and its Unicode data would be in all of them.
+@patch
+class _Uri {
+  @patch
+  static void _checkWindowsPathReservedCharacters(
+      List<String> segments, bool argumentError,
+      [int firstSegment = 0]) {
+    for (var segment in segments.skip(firstSegment)) {
+      for (var i = 0; i < segment.length; i++) {
+        switch (segment.codeUnitAt(i)) {
+          case 0x22: // "
+          case 0x2A: // *
+          case 0x2F: // /
+          case 0x3A: // :
+          case 0x3C: // <
+          case 0x3E: // >
+          case 0x3F: // ?
+          case 0x5C: // \
+          case 0x7C: // |
+            if (argumentError) {
+              throw ArgumentError("Illegal character in path");
+            } else {
+              throw UnsupportedError("Illegal character in path: $segment");
+            }
+        }
+      }
+    }
+  }
+}

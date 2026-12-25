@@ -722,6 +722,50 @@ particionando por `ImportSet` (`deferred_load/deferred_load.dart:5-60`) e
 emitindo `.part.js` que se registram num global; é uma etapa inteira, e o
 brief não a pede.
 
+### 4.1 Navegadores antigos (`--legacy-browsers`)
+
+O arquivo padrão usa `??=`, `??`, `?.` e a cópia de objeto com `...`: precisa
+do Chrome 85, do Firefox 79 ou do Safari 14. A opção `--legacy-browsers`
+escreve um arquivo para navegadores mais velhos. Sem ela, a saída não muda
+em nenhum byte.
+
+**O que a opção garante**
+
+- **Sintaxe:** nada mais novo que ES2017. O rebaixamento é do emissor e do
+  minificador, não uma reescrita do texto pronto. O alvo de `a.b ??= c` e de
+  `a[i()] ??= c` é avaliado uma vez só.
+- **`globalThis`**, definido quando o navegador não tem.
+- **Funções da biblioteca**, definidas só quando faltam e só as que o arquivo
+  usa: `at`, `flat`, `flatMap`, `trimStart`, `trimEnd`, `Object.fromEntries`,
+  `Promise.prototype.finally`, `queueMicrotask` e `Symbol.asyncIterator`.
+  `Math.round` e `trim` são trocadas quando o navegador erra o resultado
+  (Safari 11). Todas juntas somam cerca de 1,3 KB com gzip. Um membro Dart com
+  um desses nomes não as traz.
+- **Expressões regulares** que o navegador recusa, como as com lookbehind:
+  rodam num motor nosso (`regexp_engine.js`, cerca de 4,5 KB com gzip). O
+  `RegExp` do navegador é sempre tentado primeiro. O motor só entra no arquivo
+  se alguma expressão pode precisar dele: uma que não é constante, ou uma
+  constante com sintaxe mais nova que ES2017. O que o motor também recusa
+  lança a mesma `FormatException`.
+
+**O que a opção não fornece**
+
+- **Qualquer outra API que o próprio programa chame por interop.** Por
+  exemplo, `replaceAll`: um `external JSString replaceAll(…)` do programa
+  chama o do navegador e falha onde ele não existe (antes do Chrome 85, do
+  Firefox 77 e do Safari 13.1). O `String.replaceAll` do Dart não depende
+  dele e funciona. Valem a mesma regra `matchAll`, `Promise.allSettled`,
+  `Object.hasOwn` e as APIs do DOM, como `PerformanceObserver` e
+  `Element.getAnimations`: a página pode carregar o polyfill antes do
+  programa.
+- **`BigInt` do JavaScript e `structuredClone`**, que não têm definição fiel
+  em JavaScript. O `BigInt` do Dart não depende deles.
+- **As tabelas de `\p{…}`:** a classe é perguntada ao `RegExp` do navegador, e
+  a expressão continua recusada onde ele não a conhece.
+
+Só o SDK próprio tem a opção: com `--sdk-ddc` ou `--verify-stub` ela é
+recusada.
+
 ---
 
 ## 5. Verificação
