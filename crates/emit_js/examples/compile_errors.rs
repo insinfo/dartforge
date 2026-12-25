@@ -86,7 +86,7 @@ fn judge(roots: &[&Path], sdk: &SdkLayout, packages: &Path) -> Vec<(String, Stri
         .collect();
     let inferred = user.iter().copied().collect();
     let of_load = rejection::load_errors(&program, &load);
-    let of_types = rejection::errors(
+    let of_types = dartforge_emit_js::js_errors(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,

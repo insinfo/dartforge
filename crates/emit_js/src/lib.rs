@@ -23,6 +23,8 @@ pub mod extension_type;
 mod field_writes;
 pub mod filter;
 mod fresh_list_append;
+mod interop;
+pub use interop::js_errors;
 pub mod js;
 mod late_once;
 pub mod module;
@@ -1200,7 +1202,7 @@ pub fn compile_with_options<R>(
         .chain(body_units.iter().copied().zip(&body_diags))
         .map(|(u, d)| (u, d.clone()))
         .collect();
-    let mut errors = rejection::errors(
+    let mut errors = js_errors(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,

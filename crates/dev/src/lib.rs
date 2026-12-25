@@ -659,7 +659,7 @@ impl Session {
             .chain(body_units.iter().copied().zip(&body_diags))
             .map(|(u, d)| (u, d.clone()))
             .collect();
-        let errors = rejection::errors(
+        let errors = dartforge_emit_js::js_errors(
             &mut rejection::Analyzed {
                 program: &world.program,
                 interner: &self.interner,
