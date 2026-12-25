@@ -202,17 +202,10 @@ impl Citations {
 
     fn function(&mut self, program: &Program, f: FunctionElementId) {
         let fe = program.function(f);
-        match (fe.variable, fe.class) {
-            (Some(v), _) => self.variable(program, v),
-            // `values`, whose value is that of every constant.
-            (None, Some(k))
-                if fe.static_
-                    && fe.node == FunctionRef::None
-                    && program.class(k).kind == ClassKind::Enum =>
-            {
-                self.cite(program, Cited::Class(k));
-            }
-            _ => {}
+        if let Some(v) = fe.variable {
+            self.variable(program, v);
+        } else if let Some(k) = super::enum_values_owner(program, fe) {
+            self.cite(program, Cited::Class(k));
         }
     }
 
