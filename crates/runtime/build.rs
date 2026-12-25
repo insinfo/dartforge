@@ -63,6 +63,8 @@ const FRAGMENTS: &[&str] = &[
     "natives_system",
     // The `RegExp` regular expression engine.
     "regexp",
+    // The Unicode data of those expressions, measured on the VM.
+    "regexp_tables",
     // P2 (α): operators on dynamic/num (a stopgap until P5).
     "dispatch",
     // δ (P5c): method tables and lookup by selector for the SDK from source.

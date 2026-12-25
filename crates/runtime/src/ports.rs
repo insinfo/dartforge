@@ -80,7 +80,7 @@ enum GNode {
     Accumulator(Vec<u16>),
     /// The program of a `RegExp` (`_ProgramaDeRegExp`, `ATTACHMENT`): the pattern and the
     /// options, recompiled at the destination (`regexp.rs`).
-    ReProgram { source: Vec<u16>, options: [bool; 4] },
+    ReProgram { source: Vec<u16>, options: [bool; 4], recompile: fn(&[u16], [bool; 4]) -> i64 },
     /// An internal or external (`EXTERNAL`) typed list: the bytes, copied
     /// into an internal one at the destination (the VM copies the external one to new memory,
     /// `object_graph_copy.cc`).
@@ -244,8 +244,8 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
     // `RAW`.
     if c.flags & flags::ATTACHMENT != 0 {
         if class == cid::REGEXP_PROGRAM {
-            let (source, options) = re_program_pattern(heap, h);
-            return Ok(GNode::ReProgram { source, options });
+            let (source, options, recompile) = re_program_pattern(heap, h);
+            return Ok(GNode::ReProgram { source, options, recompile });
         }
         return Ok(GNode::Accumulator(accumulator_units(heap, h)));
     }
@@ -614,7 +614,7 @@ fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
 fn allocate_attachment(no: &GNode) -> Option<i64> {
     match no {
         GNode::Accumulator(u) => Some(new_accumulator_with(u.clone())),
-        GNode::ReProgram { source, options } => Some(re_program_from_pattern(source, *options)),
+        GNode::ReProgram { source, options, recompile } => Some(recompile(source, *options)),
         _ => None,
     }
 }

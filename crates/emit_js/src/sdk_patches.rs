@@ -1471,6 +1471,27 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     ),
 ];
 
+/// Edits on top of [`PATCHES`] under `--legacy-browsers`: the texts of ours
+/// that have syntax newer than ES2017, rewritten without it (the SDK's own
+/// JavaScript has none), and what an old browser needs done otherwise.
+const LEGACY_PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    (
+        Some("DARTFORGE_JSPROD_POSITIONAL_TYPE_VARIABLES"),
+        "_internal/js_shared/lib/rti.dart",
+        "  return JS('', '#[0] === # ? \"\" + (+#[1] + 1) : #[#[0]]?.[#[1]]', parts,\n      interfaceName, parts, _Universe.findRule(universe, interfaceName), parts,\n      parts);\n",
+        "  if (JS<bool>('!', '#[0] === #', parts, interfaceName)) {\n    return JS('', '\"\" + (+#[1] + 1)', parts);\n  }\n  var entry = JS('', '#[#[0]]', _Universe.findRule(universe, interfaceName), parts);\n  return JS('', '# == null ? void 0 : #[#[1]]', entry, entry, parts);\n",
+    ),
+    // An expression the browser refuses goes to our engine, when the file has
+    // it (`regexp.rs` of the production emitter); its refusal is the
+    // browser's.
+    (
+        None,
+        "_internal/js_dev_runtime/private/regexp_helper.dart",
+        "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'return e;'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
+        "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'try {'\n            'return dartforgeRegExp(#, # + # + # + # + #);'\n            '} catch (_) {'\n            'return e;'\n            '}'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g,\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
+    ),
+];
+
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list
 /// append (`crate::fresh_list_append`), whose helper reproduces the original
@@ -1492,10 +1513,12 @@ fn switched_off(switch: Option<&str>) -> bool {
 }
 
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files
-/// are written once, by content, under `dir`.
-pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
+/// are written once, by content, under `dir`. With `legacy_browsers`, also
+/// `LEGACY_PATCHES`.
+pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
     let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
-    for &(switch, file, old, new) in PATCHES {
+    let legacy = if legacy_browsers { LEGACY_PATCHES } else { &[] };
+    for &(switch, file, old, new) in PATCHES.iter().chain(legacy) {
         if switched_off(switch) {
             continue;
         }

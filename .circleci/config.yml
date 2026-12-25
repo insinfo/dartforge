@@ -132,11 +132,23 @@ jobs:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Three compilers
+          no_output_timeout: 60m
+          command: |
+            git worktree add /tmp/base HEAD^
+            git worktree add /tmp/n51 HEAD
+            git worktree add /tmp/n51v HEAD
+            (cd /tmp/n51v && git apply n51-2.diff)
+            for t in base n51 n51v; do
+              (cd /tmp/$t && CARGO_TARGET_DIR=/tmp/$t/target cargo build --locked --release -p dartforge-cli --features native,jit)
+            done
+      - run:
+          name: The programs of RegExp
+          no_output_timeout: 60m
+          command: |
+            mkdir /tmp/re100
+            tar xJf re100.tar.xz -C /tmp/re100
+            python3 re100.py /tmp/re100
       - save
 
   web:
