@@ -2013,7 +2013,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue) = self.declare_params(params, expected_fn.as_ref());
+        let (param_js, prologue, names) =
+            self.declare_params_with_names(params, expected_fn.as_ref());
+        let written = self.written_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);
         self.emit_body(&f.body);
@@ -2109,7 +2111,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             all_params.push(param_js);
         }
         let head = format!("({}) => {{", all_params.join(", "));
-        let text = self.wrap_async_head(kind, &head, &prologue, &body, &ret_ty);
+        let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
         self.shared_params = saved_common_params;
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.

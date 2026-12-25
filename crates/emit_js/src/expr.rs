@@ -1654,7 +1654,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::As { value, ty } => {
                 let t = self.resolve_type(*ty);
-                let (v, vty) = self.emit_expr(*value, Some(&t));
+                // The type written is not the context of the operand (as in
+                // the CFE, `visitAsExpression`): no implicit conversion comes
+                // before the test, not the tear-off of `call`, not the
+                // instantiation of a generic function (JS117).
+                let (v, vty) = self.emit_expr(*value, None);
                 // `dart2js:as:trust`: the value is assumed to have the type.
                 if (self.ctx.is_subtype(&vty, &t) && !vty.is_dynamic())
                     || !self.checks.explicit_casts
