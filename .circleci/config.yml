@@ -172,7 +172,9 @@ jobs:
       - run:
           name: Compile the tests of the changed crates and of their dependents
           no_output_timeout: 40m
-          command: node scripts/touched-tests.mjs
+          command: |
+            git fetch -q --deepen=20 || true
+            node scripts/touched-tests.mjs "$(git rev-parse HEAD~5)"
       - save
 
   short:
@@ -191,6 +193,12 @@ jobs:
             -p dartforge-jit -p dartforge-emit-js-production
             --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
       - save
+      - run:
+          name: The tests of the joined changes
+          no_output_timeout: 40m
+          command: |
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-js-production --lib --test legacy_browsers --test legacy_interop_names -- --include-ignored
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-js -p dartforge-runtime --lib
       - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m

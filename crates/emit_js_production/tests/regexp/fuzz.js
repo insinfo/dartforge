@@ -37,6 +37,13 @@ function term(d) {
   return rnd(3) === 0 ? a + pick(Q) : a;
 }
 function text() { let n = rnd(9), s = ""; while (n--) s += rnd(2) ? pick(CH) : pick(["a", "b", "c"]); return s; }
+// Node before 24 refuses a name in two alternatives, and may not find a match
+// from the middle of a surrogate pair: there, neither is compared.
+const older = (test) => { try { return !test(); } catch (e) { return true; } };
+const oneName = older(() => new RegExp("(?<n>a)|(?<n>b)"));
+const wholePairs = older(() => { const r = /\u{1f600}/gu; r.lastIndex = 1; return r.test("\u{1f600}c"); });
+const from = (r, s, i) => wholePairs && r.unicode && /^[\ud800-\udbff][\udc00-\udfff]/.test(s.slice(i - 1)) ? i + 1 : i;
+const twoOfOneName = (p) => (p.match(/\(\?<[^=!>]+>/g) || []).some((x, i, l) => l.indexOf(x) !== i);
 const show = (m) => m && JSON.stringify([m.index, Array.from(m, (x) => x === undefined ? null : x), m.groups ? Object.entries(m.groups).map(([k, v]) => [k, v === undefined ? null : v]) : null]);
 let compared = 0, refused = 0, matched = 0, bad = 0, skipped = 0;
 for (let i = 0; i < COUNT && bad < 15; i++) {
@@ -45,7 +52,8 @@ for (let i = 0; i < COUNT && bad < 15; i++) {
   try { a = new RegExp(p, f); } catch (e) { ea = e; }
   try { b = dartforgeRegExp(p, f); } catch (e) { eb = e; if (!(e instanceof SyntaxError)) { bad++; console.log("CRASH", JSON.stringify(p), f, e.stack.split("\n").slice(0, 3).join("|")); continue; } }
   // V8 misses some duplicate names after an alternative with groups; the standard has them.
-  if (!ea && eb && (p.match(/\(\?<[^=!>]+>/g) || []).some((x, i, l) => l.indexOf(x) !== i)) { skipped++; continue; }
+  if (!ea && eb && twoOfOneName(p)) { skipped++; continue; }
+  if (oneName && ea && !eb && twoOfOneName(p)) { skipped++; continue; }
   if (!ea !== !eb) { bad++; console.log("SYNTAX", JSON.stringify(p), f, "node:", String(ea), "ours:", String(eb)); continue; }
   if (ea) { refused++; continue; }
   if (a.source !== b.source || a.flags !== b.flags) { bad++; console.log("SOURCE", a.source, b.source, a.flags, b.flags); continue; }
@@ -53,8 +61,8 @@ for (let i = 0; i < COUNT && bad < 15; i++) {
     const s = text();
     const results = [a, b].map((r) => {
       const out = [];
-      r.lastIndex = rnd.start = j ? 0 : seed % 4;
-      for (let k = 0; k < 6; k++) { const m = r.exec(s); out.push(show(m), r.lastIndex); if (m && m[0] === "") r.lastIndex++; if (!m || !(r.global || r.sticky)) break; }
+      r.lastIndex = from(r, s, j ? 0 : seed % 4);
+      for (let k = 0; k < 6; k++) { const m = r.exec(s); out.push(show(m), r.lastIndex); if (m && m[0] === "") r.lastIndex = from(r, s, r.lastIndex + 1); if (!m || !(r.global || r.sticky)) break; }
       r.lastIndex = 0;
       out.push(s.replace(r, "<$&$1>"), s.replace(r, (...x) => "{" + JSON.stringify(x.slice(0, 2)) + "}"));
       r.lastIndex = 0;
@@ -66,5 +74,5 @@ for (let i = 0; i < COUNT && bad < 15; i++) {
     if (results[0] !== results[1]) { bad++; console.log("RESULT", JSON.stringify(p), f, JSON.stringify(s), "\n  node", results[0], "\n  ours", results[1]); break; }
   }
 }
-console.log({ compared, refused, skipped, matched, bad, seed });
+console.log({ node: process.version, compared, refused, skipped, matched, bad, seed });
 process.exit(bad ? 1 : 0);
