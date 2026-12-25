@@ -67,6 +67,69 @@ mod tests {
     use dartforge_types::table::{CoreTypes, TypeTable};
 
     #[test]
+    fn native_trace_slot_follows_the_core_declaration_in_both_modules() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let entry = dir.path().join("main.dart");
+                std::fs::write(
+                    &entry,
+                    r#"
+class Derived extends StateError { Derived() : super('x'); }
+class Other implements Error { StackTrace? _stackTrace; StackTrace? get stackTrace => _stackTrace; }
+void main() { print(Derived().stackTrace); print(Other().stackTrace); }
+"#,
+                )
+                .unwrap();
+                let sdk = crate::sdk_module::load_native_sdk(crate::sdk_tests()).unwrap();
+                let mut interner = Interner::new();
+                let program =
+                    dartforge_elements::load::load(&entry, &sdk, None, &mut interner).unwrap();
+                let mut table = TypeTable::new();
+                let core = CoreTypes::init(&mut table, &program, &interner);
+                let (mut outline, _) =
+                    dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+                let (bodies, _) = dartforge_types::infer_library_bodies(
+                    &program,
+                    &interner,
+                    &mut table,
+                    &core,
+                    &mut outline,
+                    &[program.entry.unwrap()],
+                );
+                let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies)
+                    .with_source_sdk();
+                ctx.arc_memory = true;
+                let library = program
+                    .class(ctx.sdk_class("core", "Error").unwrap())
+                    .library;
+                let app = crate::lower::class_registration_facts(&ctx);
+                let sdk = crate::lower::class_registration_facts(&ctx.only_the_library(library));
+                for (module, name) in [(&app, "Derived"), (&sdk, "StateError")] {
+                    let cid = module.classes.iter().find(|c| c.name == name).unwrap().id;
+                    let (_, _, slot) = module
+                        .trace_fields
+                        .iter()
+                        .find(|(id, field, _)| *id == cid && field == "Error._stackTrace")
+                        .unwrap();
+                    assert_eq!(module.arc_field_layouts[&cid][*slot], Type::Ref);
+                    let summary = crate::pruning::hir_summary(module);
+                    let field = summary.declared_field_layouts[&cid][*slot]
+                        .as_ref()
+                        .unwrap();
+                    assert_eq!(field.identity(), ("dart:core", "Error", "_stackTrace"));
+                    assert!(!field.is_final);
+                }
+                let other = app.classes.iter().find(|c| c.name == "Other").unwrap().id;
+                assert!(!app.trace_fields.iter().any(|(id, _, _)| *id == other));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn source_preserves_inherited_mixin_enum_and_late_layout_only_in_arc() {
         std::thread::Builder::new()
             .stack_size(64 << 20)

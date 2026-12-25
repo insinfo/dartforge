@@ -555,13 +555,65 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
     }
 }
 
-/// `_trySetStackTrace(error, stackTrace)` (the VM's `Error_trySetStackTrace`):
-/// writes the stack trace into an `Error` that does not have one yet. Program
-/// and source errors keep the stack trace in their own layout (the source's
-/// `Error`, P5); the runtime's (ids 1000–1012) already receive it at `throw`.
-/// Until `Error` comes from source, there is nothing to write.
+/// Records the first async trace without installing a pending exception.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_Error_trySetStackTrace(_error: i64, _trace: i64) {}
+pub extern "C" fn dartforge_native_Error_trySetStackTrace(error: i64, trace: i64) {
+    HEAP.with(|h| {
+        let mut heap = h.borrow_mut();
+        if let Some(index) = vacant_error_trace(&heap, error) {
+            heap.set_field(error, index, trace, true);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests_error_trace {
+    use super::*;
+
+    #[test]
+    fn only_the_inherited_slot_owns_the_first_trace() {
+        let name = b"Error._stackTrace";
+        // SAFETY: static UTF-8 name.
+        unsafe { dartforge_register_stack_trace_field(9101, name.as_ptr(), name.len() as i64, 1) };
+        dartforge_register_subclass(9102, 9101); // Interface only.
+        for arc in [false, true] {
+            let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+            let (frame, error, other, first, second) = HEAP.with(|h| {
+                let mut heap = h.borrow_mut();
+                if arc { heap.enable_arc_prompt(); }
+                let frame = heap.push_owning_frame(4);
+                let error = heap.new_object(9101, &[(42, false), (0, false)]);
+                heap.set_root(frame, 0, error);
+                let other = heap.new_object(9102, &[(0, true), (0, true)]);
+                heap.set_root(frame, 1, other);
+                let first = heap.new_object(9103, &[]);
+                heap.set_root(frame, 2, first);
+                let second = heap.new_object(9103, &[]);
+                heap.set_root(frame, 3, second);
+                (frame, error, other, first, second)
+            });
+            dartforge_native_Error_trySetStackTrace(other, first);
+            dartforge_native_Error_trySetStackTrace(error, first);
+            dartforge_native_Error_trySetStackTrace(error, second);
+            dartforge_throw_with_stack_trace(error, 3, second);
+            assert_eq!(dartforge_stack_trace_get(), second);
+            dartforge_exception_clear();
+            HEAP.with(|h| {
+                let mut heap = h.borrow_mut();
+                heap.set_root(frame, 2, 0);
+                heap.set_root(frame, 3, 0);
+                heap.collect();
+                assert_eq!(heap.object(other).unwrap().to_vec(), [(0, true), (0, true)]);
+                assert_eq!(heap.object(error).unwrap().to_vec(), [(42, false), (first, true)]);
+                assert!(heap.is_live_object(first) && !heap.is_live_object(second));
+                heap.pop_frame(frame);
+                heap.collect();
+                assert!(!heap.is_live_object(first));
+            });
+            HEAP.with(|h| { h.replace(previous); });
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests_event_loop_reentry {

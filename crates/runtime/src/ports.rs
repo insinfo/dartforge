@@ -56,6 +56,14 @@ enum GValue {
     TearOff { code: i64, typed_one: i64, abi: i64, metadata: u32 },
 }
 
+/// The heap side entry of a copied weak holder. A property also has a value.
+#[derive(Clone, Debug)]
+struct WeakLink {
+    target: GValue,
+    value: Option<GValue>,
+    transferred: bool,
+}
+
 /// A graph node: a block of the object space copied by format, with the
 /// references replaced by `GValue`.
 #[derive(Clone, Debug)]
@@ -63,7 +71,7 @@ enum GNode {
     /// An `INSTANCE` object (of the program, or of the runtime: `_GrowableList`,
     /// `_Closure`, `_Contexto`, `_Celula`, `_SendPort`…): the class and the fields,
     /// with the reference bit of each.
-    Instance { cid: i32, fields: Vec<(GValue, bool)> },
+    Instance { cid: i32, fields: Vec<(GValue, bool)>, weak: Option<Box<WeakLink>> },
     /// A `REFS` body (general `_List`/`_ImmutableList`, `_Record`): word 0
     /// (the length or the shape) and the references.
     Refs { cid: i32, word0: i64, refs: Vec<GValue> },
@@ -226,7 +234,7 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
             transferred.push(h);
         }
         let fields = fields.iter().map(|&(bits, is_ref_kind)| (if is_ref_kind { v(bits) } else { GValue::Word(bits) }, is_ref_kind)).collect();
-        return Ok(GNode::Instance { cid: class, fields });
+        return Ok(GNode::Instance { cid: class, fields, weak: None });
     }
     if shape == flags::REFS {
         if cid::is_fixed_list(class) {
@@ -264,14 +272,52 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
     Ok(GNode::RawHandle { cid: class, flags: c.flags, words: heap.words(h).into() })
 }
 
+/// Only objects forwarded by the VM can resolve a weak link. Some shared
+/// VM values still need a local representation in the receiving heap.
+fn shared_weak_target(heap: &Heap, target: i64) -> bool {
+    use crate::layout::cid;
+    if heap.is_permanent(target) {
+        return true;
+    }
+    let class = heap.class(target);
+    if matches!(class, cid::SEND_PORT | cid::CAPABILITY) || cid::is_simd(class)
+        || i64::from(class) == TYPE_CLASS
+    {
+        return true;
+    }
+    CLASS_LIBRARIES.with(|classes| {
+        classes.borrow().get(&i64::from(class)).is_some_and(|(uri, name)| {
+            uri == "dart:core" && matches!(name.as_str(), "_RegExp" | "_StackTrace")
+        })
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MessageMode {
+    Local,
+    Remote,
+    Exit,
+}
+
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
 /// `share`: the destination is this same isolate.
 fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
+    message_graph(root, if share { MessageMode::Local } else { MessageMode::Remote })
+}
+
+/// Ordinary sends resolve only forwarded targets. Isolate.exit hands over
+/// the live graph, including links that have not been cleared by the GC.
+fn message_graph(root: i64, mode: MessageMode) -> Result<Graph, IllegalMessage> {
+    let share = mode == MessageMode::Local;
+    let transfer = mode == MessageMode::Exit;
     let mut map = crate::hash::HashMap::default();
     let mut stack = Vec::new();
     let mut nodes: Vec<(GNode, i64)> = Vec::new();
     let mut types = (!share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
+    // A value can make another key reachable. Wake its waiting holders when
+    // the key is copied, without rescanning chains or seeding weak cycles.
+    let mut waiting: HashMap<i64, Vec<(usize, Option<i64>)>> = HashMap::default();
     let r = HEAP.with(|heap| ref_of_handle(&heap.borrow(), root, &mut map, &mut stack, &mut nodes, share));
     while let Some(h) = stack.pop() {
         let i = map[&h];
@@ -279,7 +325,36 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             let heap = heap.borrow();
             let meta = i64::from(heap.header(h).metadata);
             let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share);
-            let no = block_node(&heap, h, &mut v, &mut transferred)?;
+            let mut no = block_node(&heap, h, &mut v, &mut transferred)?;
+            if !waiting.is_empty() && let Some(holders) = waiting.remove(&h) {
+                for (holder, value) in holders {
+                    let value = value.map(|x| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share));
+                    if let GNode::Instance { weak, .. } = &mut nodes[holder].0 {
+                        *weak = Some(Box::new(WeakLink { target: GValue::No(i), value, transferred: false }));
+                    }
+                }
+            }
+            if let GNode::Instance { weak, .. } = &mut no
+                && (!heap.weak_refs.is_empty() || !heap.ephemerons.is_empty())
+                && let Some((key, value)) = heap.weak_refs.get(&h).map(|&k| (k, None))
+                    .or_else(|| heap.ephemerons.get(&h).map(|&(k, v)| (k, Some(v))))
+                && key != 0
+            {
+                let target = if transfer {
+                    Some(ref_of_handle(&heap, key, &mut map, &mut stack, &mut nodes, share))
+                } else if shared_weak_target(&heap, key) {
+                    None
+                } else if let Some(&index) = map.get(&key) {
+                    Some(GValue::No(index))
+                } else {
+                    waiting.entry(key).or_default().push((i, value));
+                    None
+                };
+                if let Some(target) = target {
+                    let value = value.map(|x| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share));
+                    *weak = Some(Box::new(WeakLink { target, value, transferred: transfer }));
+                }
+            }
             Ok((no, meta))
         });
         let (mut no, meta) = r?;
@@ -289,7 +364,7 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             _ => meta,
         };
         // A `Type` object carries the type through the message table.
-        if let (Some(t), GNode::Instance { cid, fields }) = (types.as_mut(), &mut no)
+        if let (Some(t), GNode::Instance { cid, fields, .. }) = (types.as_mut(), &mut no)
             && i64::from(*cid) == TYPE_CLASS
             && let Some((GValue::Word(id), _)) = fields.first().copied()
         {
@@ -332,7 +407,13 @@ impl Graph {
         f(&self.root);
         for (no, _) in &self.nodes {
             match no {
-                GNode::Instance { fields, .. } => fields.iter().for_each(|(v, _)| f(v)),
+                GNode::Instance { fields, weak, .. } => {
+                    fields.iter().for_each(|(v, _)| f(v));
+                    if let Some(link) = weak {
+                        f(&link.target);
+                        if let Some(value) = &link.value { f(value); }
+                    }
+                }
                 GNode::Refs { refs, .. } => refs.iter().for_each(&mut f),
                 GNode::View { base, .. } => f(base),
                 GNode::Compact { .. }
@@ -490,7 +571,7 @@ impl Graph {
                         })
                         .collect(),
                 ),
-                GNode::Instance { cid: cid::GROWABLE_LIST, fields } => {
+                GNode::Instance { cid: cid::GROWABLE_LIST, fields, .. } => {
                     // The length (field 0, raw) and the storage (field 1).
                     let n = match fields.first() {
                         Some((GValue::Word(n), false)) => usize::try_from(*n).unwrap_or(0),
@@ -567,7 +648,7 @@ impl Portable {
 fn allocate_node(heap: &mut Heap, no: &GNode) -> Option<i64> {
     use crate::layout::{cid, flags};
     Some(match no {
-        GNode::Instance { cid: c, fields } => {
+        GNode::Instance { cid: c, fields, .. } => {
             let empties: Vec<crate::heap::Field> = fields.iter().map(|&(_, is_ref_kind)| (0, is_ref_kind)).collect();
             heap.new_object(i64::from(*c), &empties)
         }
@@ -623,6 +704,19 @@ fn allocate_attachment(no: &GNode) -> Option<i64> {
 /// `Ref` position). All nodes are allocated first, rooted, and the edges
 /// linked afterwards — the graph may have cycles.
 fn materialize(g: &Graph) -> i64 {
+    with_materialized(g, |value| value)
+}
+
+fn with_materialized<R>(g: &Graph, deliver: impl FnOnce(i64) -> R) -> R {
+    let (value, exit_frame) = materialize_message(g);
+    let delivered = deliver(value);
+    if let Some(frame) = exit_frame {
+        HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
+    }
+    delivered
+}
+
+fn materialize_message(g: &Graph) -> (i64, Option<i64>) {
     let same = g.origin == isolate_id();
     // The method tables of the classes this isolate has not seen yet.
     if !g.tables.is_empty() {
@@ -639,7 +733,7 @@ fn materialize(g: &Graph) -> i64 {
     let mut type_objects: crate::hash::HashMap<usize, i64> = crate::hash::HashMap::default();
     if let Some(ids) = &type_ids {
         for (i, (no, _)) in g.nodes.iter().enumerate() {
-            if let GNode::Instance { cid, fields } = no
+            if let GNode::Instance { cid, fields, .. } = no
                 && i64::from(*cid) == TYPE_CLASS
                 && let Some((GValue::Word(k), _)) = fields.first()
             {
@@ -690,6 +784,8 @@ fn materialize(g: &Graph) -> i64 {
             handles[i] = h;
         }
     }
+    let mut rehash_expandos = false;
+    let mut transferred = false;
     let result = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         for (i, (no, _)) in g.nodes.iter().enumerate() {
@@ -751,10 +847,20 @@ fn materialize(g: &Graph) -> i64 {
                 continue;
             }
             match no {
-                GNode::Instance { fields, .. } => {
+                GNode::Instance { fields, weak, .. } => {
                     for (k, (v, is_ref_kind)) in fields.iter().enumerate() {
                         let bits = word(v, &handles);
                         heap.set_field(h, k, bits, *is_ref_kind);
+                    }
+                    if let Some(link) = weak {
+                        transferred |= link.transferred;
+                        let key = word(&link.target, &handles);
+                        if let Some(value) = &link.value {
+                            heap.set_ephemeron(h, key, word(value, &handles));
+                            rehash_expandos = true;
+                        } else {
+                            heap.set_weak_target(h, key);
+                        }
                     }
                 }
                 GNode::Refs { refs, .. } if !refs.is_empty() => {
@@ -773,24 +879,35 @@ fn materialize(g: &Graph) -> i64 {
         }
         word(&g.root, &handles)
     });
-    redo_copied_indices(g, &handles);
+    if rehash_expandos {
+        // A map key's hashCode can itself consult an Expando.
+        redo_copied_indices(g, &handles, "_dartforgeRehashExpando");
+    }
+    if !rehash_expandos || dartforge_exception_pending() == 0 {
+        redo_copied_indices(g, &handles, "_dartforgeRebuildCopiedIndex");
+    }
+    // On exit even a weak-only target must survive until the receiving
+    // handler can see it. After delivery normal weak lifetime rules apply.
+    if transferred {
+        return (result, Some(frame));
+    }
     HEAP.with(|heap| heap.borrow_mut().pop_frame(frame));
-    result
+    (result, None)
 }
 
-/// Copied `_Map`/`_Set` arrive with the source's `_index`, computed with
+/// Copied expandos, maps and sets arrive with indices computed with
 /// the identity hashes there (here the hash is the address, `heap.rs`
 /// `identity_hash`): like the VM (`runtime/vm/object_graph_copy.cc`,
 /// `CopyLinkedHashBase` + `_rehashObjects`), the index is rebuilt at the destination
 /// when some key may have another hash. The decision and the rebuild belong to
-/// Dart (`_dartforgeRebuildCopiedIndex`, `native_sdk/collection/
-/// compact_hash.dart`): -1 for an object that is not a `_Map`/`_Set` (the whole class
+/// Dart (`_dartforgeRehashExpando` and `_dartforgeRebuildCopiedIndex`):
+/// -1 for an object outside the helper's classes (the whole class
 /// is left out from then on). The nodes stay rooted in the
 /// frame of [`materialize`].
 ///
 /// The helper is looked up only for a copied object: a module without ports
 /// leaves it out (`lower/dynamic_invocation.rs`).
-fn redo_copied_indices(g: &Graph, handles: &[i64]) {
+fn redo_copied_indices(g: &Graph, handles: &[i64], name: &str) {
     let mut others: crate::hash::HashSet<i32> = crate::hash::HashSet::default();
     let mut redo: Option<usize> = None;
     for (i, (no, _)) in g.nodes.iter().enumerate() {
@@ -799,10 +916,10 @@ fn redo_copied_indices(g: &Graph, handles: &[i64]) {
             continue;
         }
         if redo.is_none() {
-            let Some(f) = helper("_dartforgeRebuildCopiedIndex") else { return };
+            let Some(f) = helper(name) else { return };
             redo = Some(f);
         }
-        // SAFETY: registered by `dart:_compact_hash` with the signature
+        // SAFETY: registered by `dart:core` or `dart:_compact_hash` with the signature
         // `(Object) -> int`.
         let dart_target = redo.unwrap_or_default();
         if dart_r1(dart_target, handles[i]) < 0 {
@@ -816,6 +933,180 @@ fn redo_copied_indices(g: &Graph, handles: &[i64]) {
 
 // ---------------------------------------------------------------------------
 // The port registry and the isolate queue.
+
+#[cfg(test)]
+mod tests_weak_messages {
+    use super::*;
+
+    fn with_heap(arc: bool, test: impl FnOnce()) {
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        if arc { HEAP.with(|h| h.borrow_mut().enable_arc_prompt()); }
+        test();
+        HEAP.with(|h| { h.replace(previous); });
+    }
+
+    #[test]
+    fn only_a_forwarded_key_starts_the_chain_and_back_edge() {
+        for arc in [false, true] {
+            for share in [false, true] {
+                with_heap(arc, || {
+                    let (frame, source, key) = HEAP.with(|h| {
+                        let mut h = h.borrow_mut();
+                        let frame = h.push_owning_frame(8);
+                        let [a, b, c, x, y, z, weak] = std::array::from_fn(|i| {
+                            let v = h.new_object(9100 + i as i64, &[]);
+                            h.set_root(frame, i, v);
+                            v
+                        });
+                        h.set_ephemeron(x, a, b);
+                        h.set_ephemeron(y, b, c);
+                        h.set_ephemeron(z, c, a);
+                        h.set_weak_target(weak, c);
+                        let list = h.new_list(crate::layout::cid::LIST, 5, crate::lists::Element::General);
+                        h.set_root(frame, 7, list);
+                        h.write_refs(list, 1, &[a, x, y, z, weak]);
+                        (frame, list, a)
+                    });
+                    let graph = copy_to_graph(source, share).ok().unwrap();
+                    HEAP.with(|h| h.borrow_mut().write_refs(source, 1, &[0]));
+                    let cycle = copy_to_graph(source, share).ok().unwrap();
+                    assert_eq!(cycle.nodes.len(), 5);
+                    let copy = materialize(&graph);
+                    HEAP.with(|h| {
+                        let mut h = h.borrow_mut();
+                        h.set_root(frame, 7, copy);
+                        h.collect();
+                        let [a, x, y, z, weak] = <[i64; 5]>::try_from(&h.words(copy)[1..6]).unwrap();
+                        assert_ne!(a, key);
+                        let b = h.ephemerons[&x].1;
+                        let c = h.weak_refs[&weak];
+                        assert_ne!(c, 0);
+                        assert_eq!(h.ephemerons[&x], (a, b));
+                        assert_eq!(h.ephemerons[&y], (b, c));
+                        assert_eq!(h.ephemerons[&z], (c, a));
+                        h.write_refs(copy, 1, &[0]);
+                        h.collect();
+                        assert_eq!(h.weak_refs[&weak], 0);
+                        h.pop_frame(frame);
+                    });
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_key_has_no_forwarding_address_even_as_a_list_element() {
+        with_heap(false, || {
+            let (frame, source) = HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_owning_frame(4);
+                let key = h.new_object(9400, &[]);
+                h.set_root(frame, 0, key);
+                h.mark_permanent(key);
+                let weak = h.new_object(9401, &[]);
+                h.set_root(frame, 1, weak);
+                h.set_weak_target(weak, key);
+                let holder = h.new_object(9402, &[]);
+                h.set_root(frame, 2, holder);
+                h.set_ephemeron(holder, key, weak);
+                let list = h.new_list(crate::layout::cid::LIST, 3, crate::lists::Element::General);
+                h.set_root(frame, 3, list);
+                h.write_refs(list, 1, &[key, weak, holder]);
+                (frame, list)
+            });
+            for share in [false, true] {
+                let graph = copy_to_graph(source, share).ok().unwrap();
+                let copy = materialize(&graph);
+                HEAP.with(|h| {
+                    let h = h.borrow();
+                    assert!(!h.weak_refs.contains_key(&h.words(copy)[2]));
+                    assert!(!h.ephemerons.contains_key(&h.words(copy)[3]));
+                });
+            }
+            HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+        });
+    }
+
+    #[test]
+    fn exit_delivers_weak_only_targets_then_releases_them() {
+        for arc in [false, true] {
+            with_heap(arc, || {
+                let (frame, weak) = HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    let frame = h.push_owning_frame(2);
+                    let target = h.new_object(9200, &[]);
+                    h.set_root(frame, 0, target);
+                    let weak = h.new_object(9201, &[]);
+                    h.set_root(frame, 1, weak);
+                    h.set_weak_target(weak, target);
+                    (frame, weak)
+                });
+                let send = copy_to_graph(weak, false).ok().unwrap();
+                let exit = message_graph(weak, MessageMode::Exit).ok().unwrap();
+                assert_eq!(send.nodes.len(), 1);
+                assert_eq!(exit.nodes.len(), 2);
+                let copy = with_materialized(&exit, |copy| {
+                    HEAP.with(|h| {
+                        let mut h = h.borrow_mut();
+                        h.set_root(frame, 1, copy);
+                        h.collect();
+                        assert_eq!(h.object_class(h.weak_refs[&copy]), Some(9200));
+                    });
+                    copy
+                });
+                HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    h.collect();
+                    assert_eq!(h.weak_refs[&copy], 0);
+                    h.pop_frame(frame);
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn shared_property_value_is_owned_while_queued() {
+        with_heap(true, || {
+            let (frame, source, text) = HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_owning_frame(3);
+                let key = h.new_object(9300, &[]);
+                h.set_root(frame, 0, key);
+                let holder = h.new_object(9301, &[]);
+                h.set_root(frame, 1, holder);
+                let text = h.allocate_str("shared");
+                h.set_root(frame, 2, text);
+                h.set_ephemeron(holder, key, text);
+                let list = h.new_list(crate::layout::cid::LIST, 2, crate::lists::Element::General);
+                h.write_refs(list, 1, &[key, holder]);
+                h.set_root(frame, 2, list);
+                (frame, list, text)
+            });
+            let graph = copy_to_graph(source, true).ok().unwrap();
+            let queue = QUEUE.with(|q| q.clone());
+            post_to_queue(&queue, 123, graph);
+            HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                h.pop_frame(frame);
+                h.collect();
+                assert!(h.is_live_object(text));
+            });
+            let msg = queue.messages.lock().unwrap().normal.pop_front().unwrap();
+            let copy = materialize(&msg.graph);
+            HEAP.with(|h| {
+                let mut h = h.borrow_mut();
+                let frame = h.push_owning_frame(1);
+                h.set_root(frame, 0, copy);
+                for id in msg.owners { h.release_message_owner(id); }
+                h.collect();
+                assert_eq!(h.ephemerons[&h.words(copy)[2]], (h.words(copy)[1], text));
+                h.pop_frame(frame);
+                h.collect();
+                assert!(!h.is_live_object(text));
+            });
+        });
+    }
+}
 
 #[cfg(test)]
 mod tests_owners_materialization {
@@ -1662,13 +1953,14 @@ fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
         release_message_owners(&m.owners);
         return true;
     }
-    let value = materialize(&m.graph);
-    HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, value));
-    release_message_owners(&m.owners);
-    CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
-    dart_r1(call as usize, dispatcher);
-    CURRENT.with(|a| *a.borrow_mut() = (0, 0));
-    HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, 0));
+    with_materialized(&m.graph, |value| {
+        HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, value));
+        release_message_owners(&m.owners);
+        CURRENT.with(|a| *a.borrow_mut() = (m.port, value));
+        dart_r1(call as usize, dispatcher);
+        CURRENT.with(|a| *a.borrow_mut() = (0, 0));
+        HEAP.with(|h| h.borrow_mut().set_global_root(MESSAGE_ROOT, 0));
+    });
     true
 }
 

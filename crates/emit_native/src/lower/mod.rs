@@ -404,6 +404,15 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
     // below, not an allocated nominal CID (fixed CIDs start at one). Missing
     // real parents remain open; this synthetic root adds no unknown ancestry.
     module.pruning_class_ids.insert(0);
+    // The VM writes this field directly, including without symbolic traces.
+    // Only layouts inheriting the actual dart:core declaration have the slot.
+    let error_trace = ctx.sdk_class("core", "Error").and_then(|error| {
+        ctx.field_for(
+            error,
+            ctx.interner.lookup("_stackTrace")?,
+            ctx.program.class(error).library,
+        )
+    });
     let mut counts = std::collections::HashMap::new();
     for cid in ctx.class_ids.iter().flatten() {
         *counts.entry(*cid).or_insert(0usize) += 1;
@@ -431,6 +440,13 @@ fn register_program_classes(ctx: &Context, module: &mut Module) {
         }
         let fields = members::layout(ctx, cid);
         let base = enums::layout_base(ctx, cid);
+        if let Some(trace) = error_trace
+            && let Some(index) = fields.iter().position(|&v| v == trace)
+        {
+            module
+                .trace_fields
+                .push((class_id, "Error._stackTrace".into(), base + index));
+        }
         layouts_arc::register(ctx, module, class_id, &fields, base);
         if class_id >= dartforge_runtime::layout::FIRST_FREE_CID as u32
             && !module.pruning_ambiguous_class_ids.contains(&class_id)

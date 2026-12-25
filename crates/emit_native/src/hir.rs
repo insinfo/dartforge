@@ -1363,9 +1363,8 @@ pub struct Module {
     /// Program with the source SDK: the registration functions of the SDK
     /// libraries, called by `dartforge_entry` before those of the program.
     pub sdk_records: Vec<String>,
-    /// The `dart:async` fields that the stack trace walks to find the awaiter
-    /// (§13.14): `(class id, "Class.field", position)`, registered at
-    /// startup with the symbolic stack trace.
+    /// Stack trace slots and symbolic awaiter fields (§13.14), registered
+    /// at startup as `(class id, "Class.field", position)`.
     pub trace_fields: Vec<(u32, String, usize)>,
     /// The tear-off entries that the stack trace recognizes in the stream branches
     /// (§13.14): `(entry symbol, kind)`, kind 1 for

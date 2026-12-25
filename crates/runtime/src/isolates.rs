@@ -158,7 +158,11 @@ fn isolate_helper(name: &str) -> usize {
 /// Copies `value` to another isolate; `None` if it is not sendable (with the
 /// description in `DartForge_port_refusal`).
 fn copy_to_other_isolate(value: i64) -> Option<Graph> {
-    match copy_to_graph(value, false) {
+    checked_message(copy_to_graph(value, false))
+}
+
+fn checked_message(graph: Result<Graph, IllegalMessage>) -> Option<Graph> {
+    match graph {
         Ok(g) => Some(g),
         Err(IllegalMessage(d)) => {
             throw_argument_error(&format!("Illegal argument in isolate message: {d}"));
@@ -789,7 +793,7 @@ pub extern "C" fn dartforge_native_Isolate_exit_(port: i64, message: i64) -> i64
             throw_argument_error("finalMessagePort is not a SendPort");
             return 0;
         };
-        let Some(g) = copy_to_other_isolate(message) else { return 0 };
+        let Some(g) = checked_message(message_graph(message, MessageMode::Exit)) else { return 0 };
         post(id, g);
     }
     begin_unwind();
