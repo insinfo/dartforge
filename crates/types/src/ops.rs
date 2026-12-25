@@ -28,7 +28,11 @@ pub fn nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
     let t = table.get(ty).clone();
     match t {
         Type::Dynamic | Type::Void | Type::Null => ty,
-        Type::Intersection { param, .. } => table.intern(Type::TypeParameter {
+        Type::Intersection {
+            param,
+            nullable: false,
+            ..
+        } => table.intern(Type::TypeParameter {
             param,
             nullable: true,
         }),
@@ -171,6 +175,18 @@ pub fn non_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
             args,
             nullable: false,
         }),
+        Type::Intersection {
+            param,
+            bound,
+            nullable: true,
+        } => {
+            let bound = non_nullable(bound, table);
+            table.intern(Type::Intersection {
+                param,
+                bound,
+                nullable: false,
+            })
+        }
         _ => ty,
     }
 }
@@ -179,7 +195,7 @@ pub fn non_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
 pub fn mentions_parameters(t: TypeId, params: &[TypeParamId], table: &TypeTable) -> bool {
     match table.get(t) {
         Type::TypeParameter { param, .. } => params.contains(param),
-        Type::Intersection { param, bound } => {
+        Type::Intersection { param, bound, .. } => {
             params.contains(param) || mentions_parameters(*bound, params, table)
         }
         Type::Interface { args, .. } | Type::ExtensionType { args, .. } => {
@@ -467,12 +483,23 @@ fn replace_rec(
     }
     let t = table.canonical(t);
     match table.get(t).clone() {
-        // `visitTypeParameterType` returns the replacement itself.
-        Type::TypeParameter { param, .. } => match subs.get(&param) {
-            Some(&(_, lower)) if position == Position::Contravariant => lower,
-            Some(&(u, _)) => u,
-            None => t,
-        },
+        // `visitTypeParameterType` of the analyzer returns the replacement
+        // itself; the CFE keeps the `?` of `X?`.
+        Type::TypeParameter {
+            param,
+            nullable: is_null,
+        } => {
+            let by = match subs.get(&param) {
+                Some(&(_, lower)) if position == Position::Contravariant => lower,
+                Some(&(u, _)) => u,
+                None => return t,
+            };
+            if is_null && table.for_compile {
+                nullable(by, table)
+            } else {
+                by
+            }
+        }
         Type::Interface {
             class,
             args,
@@ -612,15 +639,27 @@ pub fn substitute(
     let t = table.get(ty).clone();
     match t {
         Type::Dynamic | Type::Void | Type::Never | Type::Null => ty,
-        Type::Intersection { param, bound } => {
+        Type::Intersection {
+            param,
+            bound,
+            nullable: is_null,
+        } => {
             if let Some(&replacement) = mapping.get(&param) {
-                replacement
+                if is_null {
+                    nullable(replacement, table)
+                } else {
+                    replacement
+                }
             } else {
                 let b = substitute(bound, mapping, table);
                 if b == bound {
                     ty
                 } else {
-                    table.intern(Type::Intersection { param, bound: b })
+                    table.intern(Type::Intersection {
+                        param,
+                        bound: b,
+                        nullable: is_null,
+                    })
                 }
             }
         }
@@ -729,43 +768,8 @@ pub fn substitute(
                     .map(|&b| substitute(b, &active_mapping, table))
                     .collect();
                 if new_bounds != limits {
-                    let key = (type_params.clone(), new_bounds.into_boxed_slice());
-                    let fresh = match table.fresh_formals.get(&key) {
-                        Some(f) => f.clone(),
-                        None => {
-                            let fresh: Box<[TypeParamId]> = type_params
-                                .iter()
-                                .map(|&p| {
-                                    let d = table.param(p).clone();
-                                    let n = table
-                                        .alloc_type_param(d.name, d.owner, d.bound, d.variance);
-                                    table.param_mut(n).explicit = d.explicit;
-                                    n
-                                })
-                                .collect();
-                            let mut renaming = active_mapping.clone().into_owned();
-                            for (&o, &n) in type_params.iter().zip(fresh.iter()) {
-                                let tn = table.intern(Type::TypeParameter {
-                                    param: n,
-                                    nullable: false,
-                                });
-                                renaming.insert(o, tn);
-                            }
-                            for (&b, &n) in limits.iter().zip(fresh.iter()) {
-                                let nb = substitute(b, &renaming, table);
-                                table.param_mut(n).bound = nb;
-                            }
-                            table.fresh_formals.insert(key, fresh.clone());
-                            fresh
-                        }
-                    };
-                    for (&o, &n) in type_params.iter().zip(fresh.iter()) {
-                        let tn = table.intern(Type::TypeParameter {
-                            param: n,
-                            nullable: false,
-                        });
-                        active_mapping.to_mut().insert(o, tn);
-                    }
+                    let (fresh, renaming) = formals_with_bounds(&type_params, new_bounds, table);
+                    active_mapping.to_mut().extend(renaming);
                     type_params = fresh;
                     formals_changed = true;
                 }
@@ -853,6 +857,48 @@ pub fn substitute(
     }
 }
 
+/// Fresh formals of a generic function type, with `bounds` (written in terms of
+/// `formals`) for bounds, and the renaming of the old ones to them. The same
+/// question always gives the same formals.
+fn formals_with_bounds(
+    formals: &[TypeParamId],
+    bounds: Vec<TypeId>,
+    table: &mut TypeTable,
+) -> (Box<[TypeParamId]>, HashMap<TypeParamId, TypeId>) {
+    let key: (Box<[TypeParamId]>, Box<[TypeId]>) = (formals.into(), bounds.into_boxed_slice());
+    let known = table.fresh_formals.get(&key).cloned();
+    let is_known = known.is_some();
+    let fresh: Box<[TypeParamId]> = known.unwrap_or_else(|| {
+        formals
+            .iter()
+            .map(|&p| {
+                let d = table.param(p).clone();
+                let n = table.alloc_type_param(d.name, d.owner, d.bound, d.variance);
+                table.param_mut(n).explicit = d.explicit;
+                n
+            })
+            .collect()
+    });
+    let renaming: HashMap<TypeParamId, TypeId> = formals
+        .iter()
+        .zip(fresh.iter())
+        .map(|(&o, &n)| {
+            let renamed = Type::TypeParameter {
+                param: n,
+                nullable: false,
+            };
+            (o, table.intern(renamed))
+        })
+        .collect();
+    if !is_known {
+        for (&b, &n) in key.1.iter().zip(fresh.iter()) {
+            table.param_mut(n).bound = substitute(b, &renaming, table);
+        }
+        table.fresh_formals.insert(key, fresh.clone());
+    }
+    (fresh, renaming)
+}
+
 /// Normalizes semantic types according to the rules of the Dart
 /// specification.
 ///
@@ -874,137 +920,7 @@ pub fn normalize(ty: TypeId, table: &mut TypeTable, core: &CoreTypes) -> TypeId 
 /// generic function type.
 pub fn runtime_types_equal(a: TypeId, b: TypeId, table: &mut TypeTable, core: &CoreTypes) -> bool {
     let (a, b) = (normalize(a, table, core), normalize(b, table, core));
-    same_structure(a, b, table, &mut Vec::new())
-}
-
-/// Whether two normalized types are written the same; `formals` pairs the type
-/// parameters of the generic function types around them.
-fn same_structure(
-    a: TypeId,
-    b: TypeId,
-    table: &TypeTable,
-    formals: &mut Vec<(TypeParamId, TypeParamId)>,
-) -> bool {
-    let (a, b) = (table.canonical(a), table.canonical(b));
-    if a == b && formals.is_empty() {
-        return true;
-    }
-    let all = |x: &[TypeId], y: &[TypeId], formals: &mut Vec<(TypeParamId, TypeParamId)>| {
-        x.len() == y.len() && (x.iter().zip(y)).all(|(&x, &y)| same_structure(x, y, table, formals))
-    };
-    match (table.get(a), table.get(b)) {
-        (Type::Dynamic, Type::Dynamic)
-        | (Type::Void, Type::Void)
-        | (Type::Never, Type::Never)
-        | (Type::Null, Type::Null) => true,
-        (
-            Type::Interface {
-                class: c,
-                args: x,
-                nullable: m,
-            },
-            Type::Interface {
-                class: d,
-                args: y,
-                nullable: n,
-            },
-        )
-        | (
-            Type::ExtensionType {
-                decl: c,
-                args: x,
-                nullable: m,
-            },
-            Type::ExtensionType {
-                decl: d,
-                args: y,
-                nullable: n,
-            },
-        ) => c == d && m == n && all(x, y, formals),
-        (
-            Type::FutureOr {
-                arg: x,
-                nullable: m,
-            },
-            Type::FutureOr {
-                arg: y,
-                nullable: n,
-            },
-        ) => m == n && same_structure(*x, *y, table, formals),
-        (
-            Type::TypeParameter {
-                param: p,
-                nullable: m,
-            },
-            Type::TypeParameter {
-                param: q,
-                nullable: n,
-            },
-        ) => m == n && same_parameter(*p, *q, formals),
-        (Type::Intersection { param: p, bound: x }, Type::Intersection { param: q, bound: y }) => {
-            same_parameter(*p, *q, formals) && same_structure(*x, *y, table, formals)
-        }
-        (
-            Type::Record {
-                positional: x,
-                named: s,
-                nullable: m,
-            },
-            Type::Record {
-                positional: y,
-                named: t,
-                nullable: n,
-            },
-        ) => {
-            m == n
-                && all(x, y, formals)
-                && s.len() == t.len()
-                && (s.iter().zip(t))
-                    .all(|(x, y)| x.0 == y.0 && same_structure(x.1, y.1, table, formals))
-        }
-        (
-            Type::Function {
-                type_params: p,
-                ret: r,
-                positional: x,
-                optional: o,
-                named: s,
-                nullable: m,
-            },
-            Type::Function {
-                type_params: q,
-                ret: u,
-                positional: y,
-                optional: v,
-                named: t,
-                nullable: n,
-            },
-        ) => {
-            if m != n || p.len() != q.len() || s.len() != t.len() {
-                return false;
-            }
-            let outer = formals.len();
-            formals.extend(p.iter().copied().zip(q.iter().copied()));
-            let same = (p.iter().zip(q)).all(|(&p, &q)| {
-                same_structure(table.param(p).bound, table.param(q).bound, table, formals)
-            }) && same_structure(*r, *u, table, formals)
-                && all(x, y, formals)
-                && all(o, v, formals)
-                && (s.iter().zip(t)).all(|(x, y)| {
-                    x.0 == y.0 && x.2 == y.2 && same_structure(x.1, y.1, table, formals)
-                });
-            formals.truncate(outer);
-            same
-        }
-        _ => false,
-    }
-}
-
-/// Whether `p`, of the left type, and `q`, of the right one, are the same
-/// parameter: the innermost pair that has either of them decides.
-fn same_parameter(p: TypeParamId, q: TypeParamId, formals: &[(TypeParamId, TypeParamId)]) -> bool {
-    let pair = formals.iter().rev().find(|(x, y)| *x == p || *y == q);
-    pair.map_or(p == q, |&(x, y)| x == p && y == q)
+    same_type(a, b, table)
 }
 
 /// `NormalizeHelper` (`analyzer/lib/src/dart/element/normalize.dart` from
@@ -1079,20 +995,21 @@ fn normalize_(
                 ty
             }
         }
-        Type::Intersection { param, bound } => {
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => {
             // `NORM(X & T)`.
             let s = normalize_(bound, table, core, in_progress);
             if matches!(table.get(s), Type::Never) {
                 return core.never;
             }
-            let x = table.intern(Type::TypeParameter {
-                param,
-                nullable: false,
-            });
+            let x = table.intern(Type::TypeParameter { param, nullable });
             if is_top_norm(table, core, s) {
                 return x;
             }
-            if matches!(table.get(s), Type::TypeParameter { param: q, nullable: false } if *q == param)
+            if matches!(table.get(s), Type::TypeParameter { param: q, nullable: n } if *q == param && *n == nullable)
             {
                 return x;
             }
@@ -1108,7 +1025,11 @@ fn normalize_(
             if s == bound {
                 return ty;
             }
-            table.intern(Type::Intersection { param, bound: s })
+            table.intern(Type::Intersection {
+                param,
+                bound: s,
+                nullable,
+            })
         }
         Type::Interface { class, args, .. } => {
             let new_: Vec<TypeId> = args
@@ -1444,7 +1365,7 @@ fn top_merge_rec(
     s: TypeId,
     prof: u32,
 ) -> Option<TypeId> {
-    if prof > 32 {
+    if prof > crate::table::MAX_NESTING {
         return None;
     }
     let (tt, st) = (table.get(t).clone(), table.get(s).clone());
@@ -1744,6 +1665,30 @@ pub fn erase_extension_type(
             named,
             nullable: is_null,
         } => {
+            let limits: Vec<TypeId> = type_params.iter().map(|&p| table.param(p).bound).collect();
+            let erased_bounds: Vec<TypeId> = limits
+                .iter()
+                .map(|&b| erase_extension_type(b, table, rep_fn))
+                .collect();
+            if erased_bounds != limits {
+                let (fresh, renaming) = formals_with_bounds(&type_params, erased_bounds, table);
+                let of = |t: TypeId, table: &mut TypeTable| {
+                    let e = erase_extension_type(t, table, rep_fn);
+                    substitute(e, &renaming, table)
+                };
+                let new_type = Type::Function {
+                    type_params: fresh,
+                    ret: of(ret, table),
+                    positional: positional.iter().map(|&p| of(p, table)).collect(),
+                    optional: optional.iter().map(|&p| of(p, table)).collect(),
+                    named: named
+                        .iter()
+                        .map(|&(sym, t, req)| (sym, of(t, table), req))
+                        .collect(),
+                    nullable: is_null,
+                };
+                return table.intern(new_type);
+            }
             let new_ret = erase_extension_type(ret, table, rep_fn);
             let mut pos_changed = false;
             let mut new_pos = Vec::with_capacity(positional.len());
@@ -1889,17 +1834,185 @@ pub fn without_display(ty: TypeId, table: &mut TypeTable) -> TypeId {
             named: named.iter().map(|&(n, a, r)| (n, f(a, table), r)).collect(),
             nullable,
         },
-        Type::Intersection { param, bound } => Type::Intersection {
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => Type::Intersection {
             param,
             bound: f(bound, table),
+            nullable,
         },
         _ => return c,
     };
     table.intern(the_new_)
 }
 
+/// Whether `a` and `b` are the same type: equal, or generic function types that
+/// only differ in the names of their type parameters, at any depth (`==` of the
+/// CFE's `FunctionType` and of the analyzer's `FunctionTypeImpl`, which compare the
+/// bounds too). The table gives such types two ids, since each parameter has its
+/// own.
+pub fn same_type(a: TypeId, b: TypeId, table: &TypeTable) -> bool {
+    a == b
+        // Only a type with parameters inside has another id of its own.
+        || (table.has_parameters(a)
+            && table.has_parameters(b)
+            && same_structure(a, b, &mut Vec::new(), table))
+}
+
+/// [`same_type`] of any type of `list` and `t`.
+pub fn contains_type(list: &[TypeId], t: TypeId, table: &TypeTable) -> bool {
+    list.contains(&t) || (table.has_parameters(t) && list.iter().any(|&x| same_type(x, t, table)))
+}
+
+/// `renamed`: the formals of the generic function types around, of `a` and of `b`.
+fn same_structure(
+    a: TypeId,
+    b: TypeId,
+    renamed: &mut Vec<(TypeParamId, TypeParamId)>,
+    table: &TypeTable,
+) -> bool {
+    if table.is_invalid(a) || table.is_invalid(b) {
+        return a == b;
+    }
+    let (a, b) = (table.canonical(a), table.canonical(b));
+    if a == b && renamed.is_empty() {
+        return true;
+    }
+    let same_parameter = |p: TypeParamId,
+                          q: TypeParamId,
+                          renamed: &[(TypeParamId, TypeParamId)]| {
+        match renamed.iter().rev().find(|(x, y)| *x == p || *y == q) {
+            Some(&(x, y)) => x == p && y == q,
+            None => p == q,
+        }
+    };
+    let all = |xs: &[TypeId], ys: &[TypeId], renamed: &mut Vec<(TypeParamId, TypeParamId)>| {
+        xs.len() == ys.len()
+            && xs
+                .iter()
+                .zip(ys)
+                .all(|(&x, &y)| same_structure(x, y, renamed, table))
+    };
+    match (table.get(a), table.get(b)) {
+        (
+            Type::Interface {
+                class: c,
+                args: x,
+                nullable: n,
+            },
+            Type::Interface {
+                class: d,
+                args: y,
+                nullable: m,
+            },
+        )
+        | (
+            Type::ExtensionType {
+                decl: c,
+                args: x,
+                nullable: n,
+            },
+            Type::ExtensionType {
+                decl: d,
+                args: y,
+                nullable: m,
+            },
+        ) => c == d && n == m && all(x, y, renamed),
+        (
+            Type::FutureOr {
+                arg: x,
+                nullable: n,
+            },
+            Type::FutureOr {
+                arg: y,
+                nullable: m,
+            },
+        ) => n == m && same_structure(*x, *y, renamed, table),
+        (
+            Type::Record {
+                positional: x,
+                named: xn,
+                nullable: n,
+            },
+            Type::Record {
+                positional: y,
+                named: yn,
+                nullable: m,
+            },
+        ) => {
+            n == m
+                && all(x, y, renamed)
+                && xn.len() == yn.len()
+                && xn
+                    .iter()
+                    .zip(yn)
+                    .all(|(p, q)| p.0 == q.0 && same_structure(p.1, q.1, renamed, table))
+        }
+        (
+            Type::TypeParameter {
+                param: p,
+                nullable: n,
+            },
+            Type::TypeParameter {
+                param: q,
+                nullable: m,
+            },
+        ) => n == m && same_parameter(*p, *q, renamed),
+        (
+            Type::Intersection {
+                param: p,
+                bound: x,
+                nullable: n,
+            },
+            Type::Intersection {
+                param: q,
+                bound: y,
+                nullable: m,
+            },
+        ) => n == m && same_parameter(*p, *q, renamed) && same_structure(*x, *y, renamed, table),
+        (
+            Type::Function {
+                type_params: f,
+                ret: r,
+                positional: x,
+                optional: xo,
+                named: xn,
+                nullable: n,
+            },
+            Type::Function {
+                type_params: g,
+                ret: s,
+                positional: y,
+                optional: yo,
+                named: yn,
+                nullable: m,
+            },
+        ) => {
+            if n != m || f.len() != g.len() || xn.len() != yn.len() {
+                return false;
+            }
+            let around = renamed.len();
+            renamed.extend(f.iter().copied().zip(g.iter().copied()));
+            let same = f.iter().zip(g).all(|(&p, &q)| {
+                let (x, y) = (table.param(p).bound, table.param(q).bound);
+                same_structure(x, y, renamed, table)
+            }) && same_structure(*r, *s, renamed, table)
+                && all(x, y, renamed)
+                && all(xo, yo, renamed)
+                && xn.iter().zip(yn).all(|(p, q)| {
+                    p.0 == q.0 && p.2 == q.2 && same_structure(p.1, q.1, renamed, table)
+                });
+            renamed.truncate(around);
+            same
+        }
+        _ => a == b,
+    }
+}
+
 /// `demoteType` (`type_demotion.dart`): every promoted type variable `X & B`
-/// becomes `X`. Inferred type arguments and the declared type of a local
+/// becomes `X` (`X? & B?`, `X?`). Inferred type arguments and the declared type of a local
 /// inferred from its initializer are demoted (`_demoteTypes` of
 /// `GenericInferrer`). A type without intersections is returned as is.
 pub fn demote(ty: TypeId, table: &mut TypeTable) -> TypeId {
@@ -1908,10 +2021,9 @@ pub fn demote(ty: TypeId, table: &mut TypeTable) -> TypeId {
         (ys.as_slice() != xs).then(|| ys.into_boxed_slice())
     }
     let the_new_ = match table.get(ty).clone() {
-        Type::Intersection { param, .. } => Type::TypeParameter {
-            param,
-            nullable: false,
-        },
+        Type::Intersection {
+            param, nullable, ..
+        } => Type::TypeParameter { param, nullable },
         Type::Interface {
             class,
             args,

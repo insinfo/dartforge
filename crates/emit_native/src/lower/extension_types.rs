@@ -390,7 +390,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }];
             if let Some(vals) = e.unpack(&infos, values.clone(), desc.clone()) {
                 if !fixed && !args.is_empty() {
-                    e.type_tuple = Some(e.slot_tuple(&values, &desc));
+                    let passed = e.slot_tuple(&values, &desc);
+                    e.type_tuple = Some(e.constructor_type_arguments(&own, passed));
                 }
                 if let Some(t) = rep_type {
                     let recipe = e.argument_recipe(t, &params, &class_args);

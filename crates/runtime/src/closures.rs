@@ -148,6 +148,22 @@ pub extern "C" fn dartforge_rti_tuple_len(tuple: i64) -> i64 {
     tuple_arguments(tuple).len() as i64
 }
 
+/// The type arguments `tuple` of a dynamic call of the function value `callee`: another
+/// count than its type has throws the `NoSuchMethodError` of `call`, as in the VM. The
+/// entry of the function does not check it (every other call passes the right count). An
+/// object with a `call` method checks them in the entry of that method.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_check_type_argument_count(callee: i64, tuple: i64) {
+    let passed = dartforge_rti_tuple_len(tuple);
+    let t = dartforge_rti_of_value(callee);
+    let other = RTI.with(|u| {
+        matches!(u.borrow().get_value(t), Some(Type::Function { generics, .. }) if *generics as i64 != passed)
+    });
+    if tuple > 0 && other {
+        dartforge_nsm_call();
+    }
+}
+
 /// The RTI tuple of a generic closure's body: the `n_outside` type arguments of
 /// its creator (`from_outside`, `0` with none; whatever is missing is `dynamic`)
 /// followed by its own — those of the call (`own`, the tuple in the slot after
