@@ -24,6 +24,7 @@ mod field_writes;
 pub mod filter;
 mod fresh_list_append;
 pub mod js;
+mod js_export;
 mod late_once;
 pub mod module;
 mod nonnegative;
@@ -1418,11 +1419,17 @@ pub fn write_with_options(
 ///   regular expression that did not match, the result of a function without a
 ///   `return`) is the key `null` of the identity maps and sets, which are a
 ///   JavaScript `Map` and `Set` (JS22; the production profile has its own
-///   tables, `sdk_patches`).
+///   tables, `sdk_patches`);
+/// * `o.call(x)` with a dynamic `o` that is a JavaScript object is `o(x)`,
+///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
+///   object keeps its member `call` (JS158; the production profile patches
+///   `operations.dart`, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
 /// assert!(dartforge_emit_js::patch_dart_sdk(line).contains(r#""Y" + dart.strSafe(i - 1)"#));
+/// let call = "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);";
+/// assert!(dartforge_emit_js::patch_dart_sdk(call).contains("|| dart.isJsInterop(obj))"));
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     const EDITS: &[(&str, &str)] = &[
@@ -1453,6 +1460,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        (
+            "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
+            "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
         ),
         (
             "  containsKey(key) {\n    return this[_map$].has(key);",
