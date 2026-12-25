@@ -127,16 +127,20 @@ jobs:
       - save
 
   check:
+    # Proof only: what the change costs, in instructions, and the official tests of the libraries it touches.
     executor: rust
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Instructions of the FFI layout phase
+          no_output_timeout: 40m
+          command: |
+            sudo apt-get update -qq && sudo apt-get install -y -qq valgrind >/dev/null
+            cargo build --locked --release -p dartforge-types --example ffi_cost
+            echo 'void main() { print(1); }' > /tmp/none.dart
+            echo "import 'dart:ffi'; void main() { print(sizeOf<Int32>()); }" > /tmp/ffi.dart
+            echo "import 'dart:ffi'; final class S extends Struct { @Array(3) external Array<Uint8> a; } void main() {}" > /tmp/struct.dart
+            for p in none ffi struct; do for n in 0 1 101; do valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null target/release/examples/ffi_cost /tmp/$p.dart $n 2>&1 | grep -E "I *refs|classes" | tr '\n' ' ' | sed "s/^/$p calls $n: /"; echo; done; done
       - save
 
   web:

@@ -8,13 +8,13 @@
 // ParserErrorCode: 265
 // ScannerErrorCode: 12
 // TodoCode: 4
-// 3.13.4 supplement (new codes and new shapes of 6.11 codes): 38
+// 3.13.4 supplement (new codes and new shapes of 6.11 codes): 39
 // 3.13.4 variants: 20
 #![allow(missing_docs)]
 
 use crate::{Code, CodeInfo, ErrorType, Severity, Variant313};
 
-pub(crate) static TABLE: [CodeInfo; 1068] = [
+pub(crate) static TABLE: [CodeInfo; 1069] = [
     CodeInfo {
         name: "abstract_field_initializer",
         unique: "CompileTimeErrorCode.ABSTRACT_FIELD_CONSTRUCTOR_INITIALIZER",
@@ -10093,9 +10093,18 @@ pub(crate) static TABLE: [CodeInfo; 1068] = [
         severity: Severity::Error,
         documented: true,
     },
+    CodeInfo {
+        name: "negative_variable_dimension",
+        unique: "FfiCode.NEGATIVE_VARIABLE_DIMENSION",
+        message: "The variable dimension of a variable-length array must be non-negative.",
+        correction: Some("Try using a value that is zero or greater."),
+        error_type: ErrorType::CompileTimeError,
+        severity: Severity::Error,
+        documented: false,
+    },
 ];
 
-pub(crate) static BY_UNIQUE: [(&str, u16); 1068] = [
+pub(crate) static BY_UNIQUE: [(&str, u16); 1069] = [
     (
         "CompileTimeErrorCode.ABSTRACT_FIELD_CONSTRUCTOR_INITIALIZER",
         0,
@@ -11555,6 +11564,7 @@ pub(crate) static BY_UNIQUE: [(&str, u16); 1068] = [
     ("FfiCode.NATIVE_FIELD_INVALID_TYPE", 735),
     ("FfiCode.NATIVE_FIELD_MISSING_TYPE", 736),
     ("FfiCode.NATIVE_FIELD_NOT_STATIC", 737),
+    ("FfiCode.NEGATIVE_VARIABLE_DIMENSION", 1068),
     ("FfiCode.NON_CONSTANT_TYPE_ARGUMENT", 738),
     ("FfiCode.NON_NATIVE_FUNCTION_TYPE_ARGUMENT_TO_POINTER", 739),
     ("FfiCode.NON_POSITIVE_ARRAY_DIMENSION", 740),
@@ -13083,6 +13093,7 @@ pub mod modules {
         pub const SUBTYPE_OF_STRUCT_CLASS_IN_IMPLEMENTS: Code = Code(746);
         pub const SUBTYPE_OF_STRUCT_CLASS_IN_WITH: Code = Code(747);
         pub const VARIABLE_LENGTH_ARRAY_NOT_LAST: Code = Code(748);
+        pub const NEGATIVE_VARIABLE_DIMENSION: Code = Code(1068);
     }
     /// `ParserErrorCode`.
     pub mod parser {
