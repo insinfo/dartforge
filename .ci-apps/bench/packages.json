@@ -1,0 +1,7 @@
+{
+ "configVersion": 2,
+ "packages": [
+  {"name": "ngx_next", "rootUri": "../../../ngx/", "packageUri": "lib/", "languageVersion": "3.6"},
+  {"name": "web", "rootUri": "../../../web/", "packageUri": "lib/", "languageVersion": "3.4"}
+ ]
+}

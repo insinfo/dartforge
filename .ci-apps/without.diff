@@ -1,0 +1,212 @@
+diff --git a/crates/emit_js_production/src/bundle.rs b/crates/emit_js_production/src/bundle.rs
+index e46ff93..2f363dd 100644
+--- a/crates/emit_js_production/src/bundle.rs
++++ b/crates/emit_js_production/src/bundle.rs
+@@ -240,6 +240,10 @@ pub const STUB_PREAMBLE: &str = "function dart_podado(nome) {\n  const m = 'DART
+ /// worker; Node has had `globalThis` since version 12.
+ pub const DEFINE_GLOBAL_THIS: &str = "typeof globalThis==\"undefined\"&&Object.defineProperty(self,\"globalThis\",{value:self,writable:true,configurable:true});\n";
+ 
++/// The line between the SDK and the program, for the passes that treat them
++/// apart. The minifier removes it.
++pub const PROGRAM_START: &str = "// The program.\n";
++
+ /// Assembles the single file; `entry` is the call that starts the program
+ /// ([`entry_from_mjs`]). `preamble` goes right after the header (empty in
+ /// normal mode).
+@@ -255,12 +259,7 @@ pub fn assemble(sdk: &str, modules: &[Module], entry: &str, preamble: &str) -> S
+     if !sdk.ends_with('\n') {
+         out.push('\n');
+     }
+-    // `dart:html` declares the native result of querySelectorAll as
+-    // `List<Node>`. In the browser it is a NodeList, which lacks List's
+-    // symbolized methods (`every`, `firstWhere` etc.). DDC's bridge to
+-    // JSArray makes those methods available on the native prototype before
+-    // running user code; Node/servers have no NodeList.
+-    out.push_str("if (typeof NodeList !== 'undefined' && !NodeList.prototype[dartx.every]) dart.registerExtension('NodeList', _interceptors.JSArray);\n");
++    out.push_str(PROGRAM_START);
+     // Namespaces of every library, at the top: this is what replaces the
+     // `import`/`export` between modules.
+     let mut seen = HashSet::default();
+@@ -324,17 +323,15 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn node_list_gets_list_methods_before_user_code() {
++    fn the_program_starts_after_the_sdk() {
+         let m = split(
+             "main.js",
+             "var L$main = Object.create(dart.library);\nL$main.main = function () {};\n",
+         );
+         let js = assemble("var dart = {};\n", &[m], "L$main.main()", "");
+-        let bridge = js
+-            .find("dart.registerExtension('NodeList', _interceptors.JSArray)")
+-            .unwrap();
+-        let main = js.find("L$main.main = function").unwrap();
+-        assert!(bridge < main);
++        let (sdk, program) = js.split_once(PROGRAM_START).unwrap();
++        assert!(sdk.contains("var dart = {};"));
++        assert!(program.contains("L$main.main = function"));
+     }
+ 
+     #[test]
+diff --git a/crates/emit_js_production/src/own_sdk.rs b/crates/emit_js_production/src/own_sdk.rs
+index f23186b..94879ef 100644
+--- a/crates/emit_js_production/src/own_sdk.rs
++++ b/crates/emit_js_production/src/own_sdk.rs
+@@ -2202,15 +2202,13 @@ pub fn assemble(
+         js = crate::rti_rules::prune(&js);
+     }
+     // The program's rules in one call (`rti_rules::merge_program_rules`):
+-    // the program starts at the `NodeList` bridge that `bundle::assemble`
+-    // writes right after the SDK.
++    // the program starts at the line that `bundle::assemble` writes right
++    // after the SDK.
+     if std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0") {
+-        js = crate::parts::per_region(&js, |js, initial| {
+-            match js.find("if (typeof NodeList !== 'undefined'") {
+-                Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
+-                _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
+-                _ => js.to_string(),
+-            }
++        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
++            Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
++            _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
++            _ => js.to_string(),
+         });
+     }
+     // After pruning the rules: the table is not a citation.
+@@ -2225,12 +2223,10 @@ pub fn assemble(
+     // Each part apart (`parts::per_region`): a part's classes do not exist
+     // when the initial file loads.
+     if std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0") {
+-        js = crate::parts::per_region(&js, |js, initial| {
+-            match js.find("if (typeof NodeList !== 'undefined'") {
+-                Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
+-                _ if !initial => crate::rti_rules::batch_part_resources(js),
+-                _ => js.to_string(),
+-            }
++        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
++            Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
++            _ if !initial => crate::rti_rules::batch_part_resources(js),
++            _ => js.to_string(),
+         });
+     }
+     crate::timing::add("assembly", t.elapsed());
+diff --git a/crates/emit_js_production/tests/js_runtime.rs b/crates/emit_js_production/tests/js_runtime.rs
+index 2833214..7edd83e 100644
+--- a/crates/emit_js_production/tests/js_runtime.rs
++++ b/crates/emit_js_production/tests/js_runtime.rs
+@@ -128,3 +128,51 @@ void main() {
+         &[(whole, "body\n", "body\n"), (partial, "error\n", "body\n")],
+     );
+ }
++
++/// The class of `dart:html` for the browser's `NodeList` is a list of nodes,
++/// not `JSArray`, whose element type is that of each array.
++#[test]
++#[ignore = "requires Dart 3.6.2, dart_sdk.js and Node"]
++fn a_native_node_list_is_a_list_of_nodes() {
++    // The classes that the runtime and the program expect of a browser.
++    let host = r#"
++class EventTarget {}
++class Node extends EventTarget { constructor(text) { super(); this.textContent = text; } }
++class Element extends Node {}
++class HTMLElement extends Element {}
++class Text extends Node {}
++class Document extends Node {}
++class HTMLDocument extends Document {}
++class NodeList { constructor(...nodes) { Object.assign(this, nodes); this.length = nodes.length; } }
++Object.assign(globalThis, {EventTarget, Node, Element, HTMLElement, Text, Document, HTMLDocument, NodeList});
++for (const name of ['NamedNodeMap', 'DOMTokenList', 'HTMLCollection', 'PannerNode', 'AudioSourceNode',
++    'FontFaceSet', 'MemoryInfo', 'Geolocation', 'Animation', 'SourceBufferList', 'SpeechRecognition'])
++  globalThis[name] = class {};
++const paragraph = new HTMLElement('ab');
++paragraph.childNodes = new NodeList(new Text('a'), new Text('b'));
++globalThis.window = globalThis;
++globalThis.document = new HTMLDocument('');
++document.querySelector = () => paragraph;
++"#;
++    let output = "true\nfalse\na\nb\n2\nUnsupported operation: Cannot resize immutable List.\n";
++    check(
++        "node-list",
++        r#"import 'dart:html';
++void main() {
++  final List<Node> nodes = document.querySelector('p')!.childNodes;
++  Object? value = nodes;
++  print(value is List<Node>);
++  print(value is List<int>);
++  for (final node in nodes) {
++    print(node.text);
++  }
++  print(nodes.toList().length);
++  try {
++    nodes.length = 0;
++  } on UnsupportedError catch (e) {
++    print(e);
++  }
++}"#,
++        &[(host, output, output)],
++    );
++}
+diff --git a/docs/JS-PRODUCAO.md b/docs/JS-PRODUCAO.md
+index 4de6035..e6cc86f 100644
+--- a/docs/JS-PRODUCAO.md
++++ b/docs/JS-PRODUCAO.md
+@@ -944,8 +944,10 @@ precisam casar com o seletor `head`; referências a entradas privadas das
+ tabelas `S`, `S$`, `S$0` etc. precisam manter a entrada inteira, e não só
+ o prefixo da tabela; e o `NodeList` nativo de `querySelectorAll` precisa
+ receber os métodos simbolizados de `List` que o DDC usa em `dart:html`
+-(`every`, `firstWhere` etc.). O perfil de produção instala essa ponte
+-depois do SDK e antes dos módulos do programa.
++(`every`, `firstWhere` etc.). O perfil de produção instalava essa ponte
++depois do SDK e antes dos módulos do programa; ela saiu (JS170), porque a
++classe `NodeList` do `dart:html` já se registra com esses métodos e a ponte
++punha a `JSArray` no lugar dela.
+ 
+ ## 6.1 O que já está implementado
+ 
+diff --git a/scripts/js-size-by-origin.mjs b/scripts/js-size-by-origin.mjs
+index 54d1b7e..256ae1e 100644
+--- a/scripts/js-size-by-origin.mjs
++++ b/scripts/js-size-by-origin.mjs
+@@ -2,7 +2,7 @@
+ // What a production JavaScript file is made of, in bytes as written and as gzip
+ // charges them.
+ //
+-//   NODE_PATH=<node_modules with @babel/parser> node scripts/js-size-by-origin.mjs FILE.js [--map FILE.js.map] [--top 25]
++//   NODE_PATH=<node_modules with @babel/parser> node scripts/js-size-by-origin.mjs FILE.js [--map FILE.js.map] [--program TEXT] [--top 25]
+ //       [--pattern NAME=REGEX ...]
+ //
+ // The gzip cost is not an estimate from compressing each part alone: the script
+@@ -12,8 +12,9 @@
+ //
+ // Origins: with a source map (dart2js), the source of each byte: `sdk`, `package`
+ // (ngx_next), `app`, or `none` for what the compiler wrote by itself. Without one
+-// (dartforge-jsprod), `runtime+sdk` up to the bridge the bundler writes after the
+-// SDK, `program` after it, and `end tables` for the metadata before `main`.
++// (dartforge-jsprod), `runtime+sdk` up to the first `--program TEXT`, `program` after
++// it, and `end tables` for the metadata before `main`. A file that is not minified has
++// the line `// The program.` there, the default.
+ // `--pattern` adds what every match of a regular expression costs (a construct
+ // the emitter repeats: named arguments, late checks, lazy types…).
+ // Kinds: code of functions, the strings in it, the names and signatures of
+@@ -25,7 +26,7 @@ import { createRequire } from 'node:module';
+ const { parse } = createRequire(import.meta.url)('@babel/parser');
+ const args = process.argv.slice(2);
+ const option = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : undefined);
+-const mapFile = option('--map'), top = Number(option('--top') ?? 25);
++const mapFile = option('--map'), programText = option('--program') ?? '// The program.', top = Number(option('--top') ?? 25);
+ const patterns = [];
+ for (let p; (p = option('--pattern')) !== undefined;) patterns.push(p);
+ const source = fs.readFileSync(args[0]);
+@@ -112,8 +113,8 @@ function mapped(file) {
+ /** The origin of every byte of a `dartforge-jsprod` file, by its order. */
+ function ordered(body) {
+   const names = ['runtime+sdk', 'program', 'end tables'], of = new Uint8Array(text.length);
+-  const bridge = text.indexOf('typeof NodeList'); if (bridge < 0) throw new Error('no --map and no SDK bridge');
+-  of.fill(1, bridge);
++  const program = text.indexOf(programText); if (program < 0) throw new Error('without --map, --program needs a text of the program');
++  of.fill(1, program);
+   // After the last class or function of the program there is only metadata and `main`.
+   const last = body.findLast((n) => /Class|Function/.test(n.type) || (n.type === 'VariableDeclaration' && n.declarations.some((d) => /Class|Function/.test(d.init?.type ?? ''))));
+   if (last) of.fill(2, last.end);
