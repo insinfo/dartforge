@@ -204,6 +204,25 @@ mod tests_control_owner {
     use super::*;
 
     #[test]
+    fn unhandled_number_and_its_trace_are_rooted_before_any_allocation() {
+        for arc in [false, true] {
+            // Stress: a collection before each allocation.
+            let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+            if arc { HEAP.with(|h| h.borrow_mut().enable_arc()); }
+            for (bits, tag) in [(1.5_f64.to_bits() as i64, 4), (i64::MAX, 1)] {
+                dartforge_exception_throw(bits, tag);
+                with_unhandled_error(|error, trace, _| HEAP.with(|h| {
+                    let mut h = h.borrow_mut();
+                    h.collect();
+                    assert!(h.is_live_object(error));
+                    assert!(h.is_live_object(trace));
+                }));
+            }
+            HEAP.with(|h| { h.replace(previous); });
+        }
+    }
+
+    #[test]
     fn entry_with_exception_releases_argument_and_keeps_pending_owner() {
         let previous = HEAP.with(|h| h.replace(Heap::new(true)));
         HEAP.with(|h| h.borrow_mut().enable_arc());
@@ -441,14 +460,16 @@ fn report_unhandled_error() -> bool {
 /// return.
 fn with_unhandled_error<R>(handle_it: impl FnOnce(i64, i64, i64) -> R) -> R {
     let error = dartforge_exception_peek_ref();
-    let trace = dartforge_stack_trace_get();
+    // The box of a thrown number has no root in the pending state, and the
+    // stack trace allocates.
     let frame = HEAP.with(|h| {
         let mut h = h.borrow_mut();
         let frame = h.push_owning_frame(3);
         h.set_root(frame, 0, error);
-        h.set_root(frame, 1, trace);
         frame
     });
+    let trace = dartforge_stack_trace_get();
+    HEAP.with(|h| h.borrow_mut().set_root(frame, 1, trace));
     dartforge_exception_clear();
     let result = handle_it(error, trace, frame);
     HEAP.with(|h| h.borrow_mut().pop_frame(frame));
