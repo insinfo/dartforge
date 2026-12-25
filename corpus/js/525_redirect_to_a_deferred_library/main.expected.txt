@@ -1,0 +1,21 @@
+argument a
+far: not loaded, true
+near: b
+throughNear: not loaded, true
+farNamed: not loaded, true
+farNamed without count: not loaded, true
+farFactory: not loaded, true
+tear-off: not loaded, true
+box: not loaded, true
+prefix: not loaded, true
+loaded
+argument a
+far: a
+near: b
+throughNear: c
+farNamed: d2
+farNamed without count: e7
+farFactory: made f
+tear-off: [g, g]
+box: FarBox<int>
+prefix: h

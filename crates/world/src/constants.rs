@@ -36,6 +36,7 @@ use dartforge_elements::model::{
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, FunctionBody, StmtKind, UnaryOp};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
+use dartforge_types::table::{Type, TypeId};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -976,7 +977,10 @@ impl<'a> Constants<'a> {
             let outer = self.in_const.replace(l.const_);
             let value = self.expr(u, init, &HashMap::default(), depth + 1);
             self.in_const.set(outer);
-            value
+            let declared = self.e.outline.variables.get(v.0 as usize);
+            value.filter(|x| {
+                l.ty.is_none() || self.converts(u, init, x, declared.and_then(|d| d.declared_type))
+            })
         })();
         self.memo_var.borrow_mut().insert(v, r.clone());
         r
@@ -1014,9 +1018,15 @@ impl<'a> Constants<'a> {
             if fun.modifier != ast::AsyncModifier::None {
                 return None;
             }
+            let returned = fun
+                .return_type
+                .and(self.e.outline.functions.get(f.0 as usize))
+                .map(|d| d.return_type);
             match fun.body {
-                FunctionBody::Expression(x) => self.expr(unit, x, &HashMap::default(), depth + 1),
-                FunctionBody::Block(b) => self.block(unit, b, depth),
+                FunctionBody::Expression(x) => self
+                    .expr(unit, x, &HashMap::default(), depth + 1)
+                    .filter(|v| returned.is_none() || self.converts(unit, x, v, returned)),
+                FunctionBody::Block(b) => self.block(unit, b, returned, depth),
                 _ => None,
             }
         })();
@@ -1026,8 +1036,16 @@ impl<'a> Constants<'a> {
 
     /// `{ var a = lit; …; assert(…); return e; }` — the `assert` disappears
     /// only with asserts disabled; with them enabled, any `assert` makes the
-    /// body unknown (it may write to a local).
-    fn block(&self, u: UnitId, b: ast::StmtId, depth: u32) -> Option<Value> {
+    /// body unknown (it may write to a local). So does a value that its
+    /// declared type refuses: the body throws. `returned` is the written
+    /// return type.
+    fn block(
+        &self,
+        u: UnitId,
+        b: ast::StmtId,
+        returned: Option<TypeId>,
+        depth: u32,
+    ) -> Option<Value> {
         let ast = &self.e.program.unit(u).ast;
         let StmtKind::Block(ss) = &ast.stmt(b).kind else {
             return None;
@@ -1039,17 +1057,63 @@ impl<'a> Constants<'a> {
                     for v in l.variables.iter() {
                         let x = v.initializer?;
                         let val = self.expr(u, x, &locals, depth + 1)?;
+                        if let Some(t) = l.ty
+                            && !self.converts(u, x, &val, self.annotation(u, t))
+                        {
+                            return None;
+                        }
                         locals.insert(v.name.sym, val);
                     }
                 }
                 StmtKind::Assert { .. } if self.no_asserts => {}
                 StmtKind::Return(Some(x)) if i + 1 == ss.len() => {
-                    return self.expr(u, *x, &locals, depth + 1);
+                    return self
+                        .expr(u, *x, &locals, depth + 1)
+                        .filter(|v| returned.is_none() || self.converts(u, *x, v, returned));
                 }
                 _ => return None,
             }
         }
         None
+    }
+
+    fn annotation(&self, u: UnitId, t: ast::TypeId) -> Option<TypeId> {
+        let body = self.e.bodies.units.get(u.0 as usize);
+        body.and_then(|b| b.annotation_types.get(&t))
+            .or_else(|| self.e.outline.written_types.get(&(u, t)))
+            .copied()
+    }
+
+    /// Whether `v`, the value of `x`, becomes a value of the declared type
+    /// `t` without an error. Only a `dynamic` expression is converted at run
+    /// time, and with the checks omitted (`-O3`, `-O4`) no value is refused,
+    /// as in dart2js. `false` also when it is not known.
+    fn converts(&self, u: UnitId, x: ExprId, v: &Value, t: Option<TypeId>) -> bool {
+        let static_type = (self.e.bodies.units.get(u.0 as usize)).and_then(|b| b.get_type(x));
+        let is_dynamic = static_type.is_none_or(|s| matches!(self.e.table.get(s), Type::Dynamic));
+        if !is_dynamic || self.omit_implicit_checks.get() {
+            return true;
+        }
+        let Some(t) = t else { return false };
+        match self.e.table.get(t) {
+            Type::Dynamic | Type::Void => true,
+            Type::Null => *v == Value::Null,
+            Type::Interface {
+                class, nullable, ..
+            } => {
+                let p = self.e.program;
+                let class = p.class(*class);
+                let name = self.e.interner.resolve(class.name);
+                match v {
+                    Value::Null => *nullable,
+                    _ if Some(class.library) != p.core => false,
+                    Value::Bool(_) => matches!(name, "bool" | "Object"),
+                    Value::Int(_) => matches!(name, "int" | "num" | "Object"),
+                    Value::Str(_) => matches!(name, "String" | "Object"),
+                }
+            }
+            _ => false,
+        }
     }
 }
 

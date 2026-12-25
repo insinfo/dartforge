@@ -83,7 +83,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .symbol_name(self.ctx.program.functions[member.0 as usize].name)
                 == "call"
         {
-            let recv = self.lower_expr(ast, *target);
+            let recv = self.lower_target(ast, *target);
             return self
                 .call_extension_member(ast, recv, member, expr_id, *target, expr_id, arguments);
         }
@@ -747,7 +747,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // Any other expression as the target (`f()()`, m['k']!(x),
         // (closure)(x)): its value is called (P1).
         if !matches!(ast.expr(*target).kind, ExprKind::Identifier(_)) {
-            let f = self.lower_expr(ast, *target);
+            let f = self.lower_target(ast, *target);
             let evaluated = self.evaluate_args(ast, &arguments.args);
             return self.call_function_value(f, &evaluated);
         }
