@@ -3010,3 +3010,637 @@ void main() {}
 === accepted
 extension type const E(int c) { const E.t(int a) : this(a + 1); }
 void main() {}
+=== refused 2
+class K { var x = 1; K(this.x); }
+void main() { K('a'); }
+=== accepted
+class K { var x = 1; K(this.x); }
+void main() { K(2); }
+=== refused 2
+class K { var x = 1; K({this.x = 2}); }
+void main() { K(x: 'a'); }
+=== refused 1
+class K { var x = 1; K([this.x = 'a']); }
+void main() {}
+=== refused 1
+class K { var x = 1; K([this.x]); }
+void main() {}
+=== refused 3
+class K { int? x; K([this.x]); }
+class S extends K { S([super.x]); }
+void main() { S('a'); }
+=== refused 1
+class K { var x = 1; K(this.x); K.g(String s) : this(s); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x); factory K.g(String x) = K; }
+void main() {}
+=== accepted
+class K { var x = 1; K(this.x); factory K.g(int x) = K; }
+void main() {}
+=== refused 2
+class K { var x = 1; K(this.x); }
+void main() { K Function(String) f = K.new; }
+=== accepted
+class K { var x = 1; K(this.x); }
+void main() { K Function(int) f = K.new; f(1); }
+=== refused 1
+class K { var x = 1; K(int? this.x); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x) { String s = x; } }
+void main() {}
+=== accepted
+class K { var x = 1; int y; K(this.x) : y = x.abs(); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x) : assert(x.length > 1); }
+void main() {}
+=== accepted
+class K { final x; K(this.x) : assert(x.length > 1); }
+void main() { K('a'); }
+=== refused 3
+class K { var x = 1; K(this.x); }
+class S extends K { S(super.x); }
+void main() { S('a'); }
+=== refused 4
+class K { var x = 1; K(this.x); }
+class S extends K { S(super.x); }
+class T extends S { T(super.x); }
+void main() { T('a'); }
+=== refused 4
+class K { var x = 1; K({this.x = 1}); }
+class S extends K { S({super.x}); }
+class T extends S { T({super.x}); }
+void main() { T(x: 'a'); }
+=== refused 3
+class K { var x = 1; K(this.x); }
+mixin M {}
+class S = K with M; void main() { S('a'); }
+=== refused 3
+abstract class I { int get x; }
+class K implements I { final x; K(this.x); }
+void main() { K('a'); }
+=== refused 3
+abstract class I { set x(int v); }
+class K implements I { var x; K(this.x); }
+void main() { K('a'); }
+=== refused 3
+abstract class I { int get x; }
+class K implements I { final x; const K(this.x); }
+const k = K('a'); void main() {}
+=== accepted
+abstract class I { num get x; }
+class K implements I { final x; const K(this.x); }
+const k = K(1.5); void main() {}
+=== refused 2
+abstract class I { int get x; }
+enum K implements I { a('b'); final x; const K(this.x); }
+void main() {}
+=== refused 2
+class G<T> { var v = <T>[]; G(this.v); }
+void main() { G<int>(<String>[]); }
+=== accepted
+class G<T> { var v = <T>[]; G(this.v); }
+void main() { G<int> g = G([1]); G<num>([1, 2.5]); }
+=== refused 3
+class G<T> { var v = <T>[]; G(this.v); }
+class S extends G<int> { S(super.v); }
+void main() { S(<String>[]); }
+=== refused 1
+class K { var x = K.a(null); K.a(this.x); }
+void main() {}
+=== refused 1
+class K { late var x = K(); K({this.x}); }
+void main() {}
+=== accepted
+class A { var b = B(null); A(this.b); }
+class B { A? a; B(this.a); }
+void main() { A(B(null)); }
+=== refused 1
+class A { var b = B(1); A(this.b); }
+class B { var a = A(null); B(this.a); }
+void main() {}
+=== accepted
+class A { var b = B(1); A(this.b); }
+class B { var c = 1; B(this.c); }
+void main() { A(B(2)); }
+=== accepted
+class K { late final x; K(this.x); }
+void main() { K('a'); K(1); }
+=== accepted
+class K { var x; K(this.x); }
+void main() { K('a'); K(1); }
+=== accepted
+class K { var x = null; K(this.x); }
+void main() { K('a'); }
+=== refused 2
+class K { var f = (int x) => x; K(this.f); }
+void main() { K((x) => x + 1); K((String s) => 1); }
+=== accepted
+class K { var f = (int x) => x; K(this.f); }
+void main() { K((x) => x.abs()); }
+=== refused 3
+class K { void Function(int) f; K(this.f(int x)); }
+class S extends K { S(super.f); }
+void main() { S((String s) {}); }
+=== accepted
+class K { void Function(int) f; K(void this.f(int x)); }
+class S extends K { S(super.f); }
+void main() { S((x) { x.abs(); }); }
+=== refused 2
+extension type E(int c) { E.t(this.c); }
+void main() { E.t('a'); }
+=== accepted
+extension type E(int c) { E.t({required this.c}); }
+void main() { E.t(c: 1); }
+=== refused 2
+extension type E<T>(List<T> c) { E.t(this.c); }
+void main() { E<int>.t(<String>[]); }
+=== accepted
+extension type E<T>(List<T> c) { E.t(this.c); }
+void main() { E<int> e = E.t([]); List<int> l = e.c; }
+=== refused 1
+class K { static var x = 1; K(this.x); }
+void main() {}
+=== refused 1
+class K { K(this.x); }
+void main() { K(1); }
+=== refused 3
+class A { int m(num n) => 1; }
+mixin M { num m(num n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { int get m => 1; }
+mixin M { num get m => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { set m(num v) {} }
+mixin M { set m(int v) {} }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { int m(num n) => 1; }
+mixin M { int m(int n) => n; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { int m(num n) => 1; }
+mixin M { int m() => 0; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { num m = 0; }
+mixin M { int m = 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { num m = 0; }
+mixin M { final int m = 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { num m = 0; }
+mixin M { late final int m = 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 2
+class A { late final num m; }
+mixin M { set m(int v) {} num get m => 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { int m(num n) => 1; }
+mixin M { int m(covariant int n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== missed
+class A { int m(num n) => 1; }
+mixin M { int m(covariant String n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { int m(covariant num n) => 1; }
+mixin M { int m(int n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { int m({covariant num n = 0}) => 1; }
+mixin M { int m({int n = 1}) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { set m(covariant num v) {} }
+mixin M { set m(int v) {} }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { covariant num m = 0; }
+mixin M { set m(int v) {} int get m => 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== missed
+class R { int m(String n) => 1; }
+class A implements R { int m(covariant Object n) => 1; }
+mixin M { int m(covariant num n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 4
+class A { num get m => 1; }
+abstract class I { int get m; }
+mixin M implements I {}
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { num get m => 1; }
+abstract class I { int get m; }
+mixin M implements I {}
+abstract class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { num get m => 1; }
+abstract class I { int get m; }
+class F extends A implements I {}
+void main() { print(F); }
+=== refused 3
+class A { int get m => 1; }
+mixin M { num get m => 2; }
+class F = A with M;
+void main() { print(F); }
+=== refused 4
+class A {}
+mixin M { num get m => 2; }
+abstract class I { int get m; }
+class F = A with M implements I;
+void main() { print(F); }
+=== refused 4
+class A {}
+mixin M { num get m => 2; }
+abstract class I { int get m; }
+class F extends A with M implements I {}
+void main() { print(F); }
+=== refused 2
+class A { int get m => 1; }
+mixin M on A { num get m => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+abstract class A { int get m; }
+mixin M { num get m; }
+abstract class F extends A with M {}
+void main() { print(F); }
+=== refused 4
+class A {}
+mixin N { int get m => 1; }
+mixin M { num get m => 2; }
+class F extends A with N, M {}
+void main() { print(F); }
+=== refused 3
+mixin N { int get m => 1; }
+mixin M { num get m => 2; }
+enum F with N, M { one }
+void main() { print(F); }
+=== refused 3
+class A<T> { T get m => throw 0; }
+mixin M<T> { T get m => throw 0; }
+class F extends A<int> with M<num> {}
+void main() { print(F); }
+=== refused 3
+class A { int m<T extends num>(T n) => 1; }
+mixin M { int m<T extends int>(T n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { int get m => 1; }
+mixin M { int m() => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { num get m => 1; }
+mixin M { int get m => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A<T> { T get m => throw 0; }
+mixin M<T> { T get m => throw 0; }
+class F extends A<num> with M<int> {}
+void main() { print(F); }
+=== refused 3
+mixin M { int get m; }
+class A {}
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { int m(covariant num n) => 1; }
+class B extends A { int m(num n) => 1; }
+mixin M { int m(int n) => 2; }
+class F extends B with M {}
+void main() { print(F); }
+=== refused 3
+class A { int m(covariant num n) => 1; }
+mixin M { int m(String n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class R { int m(num n) => 1; }
+class A implements R { int m(covariant int n) => 1; }
+mixin M { int m(int n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { covariant num m = 0; }
+mixin M { int m = 1; }
+class F extends A with M {}
+void main() { print(F); }
+=== accepted
+class A { int m({covariant num n = 0}) => 1; }
+class F extends A { int m({int n = 1}) => 2; }
+void main() { print(F); }
+=== accepted
+class A { set m(covariant num v) {} }
+class F extends A { set m(int v) {} }
+void main() { print(F); }
+=== accepted
+class A { int m<T>(covariant Iterable<T> n) => 1; }
+mixin M { int m<T>(List<T> n) => 2; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 3
+class A { num m = 0; }
+mixin M { late final String m; }
+class F extends A with M {}
+void main() { print(F); }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(num n) => 1; }
+mixin M { num _m(num n) => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int get _m => 1; }
+mixin M { num get _m => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { set _m(num v) {} }
+mixin M { set _m(int v) {} }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(num n) => 1; }
+mixin M { int _m(int n) => n; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(num n) => 1; }
+mixin M { int _m() => 0; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num _m = 0; }
+mixin M { int _m = 1; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num _m = 0; }
+mixin M { final int _m = 1; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num _m = 0; }
+mixin M { late final int _m = 1; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { late final num _m; }
+mixin M { set _m(int v) {} num get _m => 1; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(num n) => 1; }
+mixin M { int _m(covariant int n) => 2; }
+=== missed
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(num n) => 1; }
+mixin M { int _m(covariant String n) => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(covariant num n) => 1; }
+mixin M { int _m(int n) => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m({covariant num n = 0}) => 1; }
+mixin M { int _m({int n = 1}) => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { set _m(covariant num v) {} }
+mixin M { set _m(int v) {} }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { covariant num _m = 0; }
+mixin M { set _m(int v) {} int get _m => 1; }
+=== missed
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class R { int _m(String n) => 1; }
+class A implements R { int _m(covariant Object n) => 1; }
+mixin M { int _m(covariant num n) => 2; }
+=== accepted
+import 'lib.dart';
+abstract class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num get _m => 1; }
+abstract class I { int get _m; }
+mixin M implements I {}
+=== refused 2
+import 'lib.dart';
+class F = A with M;
+void main() { print(F); }
+// lib.dart
+class A { int get _m => 1; }
+mixin M { num get _m => 2; }
+=== missed
+import 'lib.dart';
+class F = A with M implements I;
+void main() { print(F); }
+// lib.dart
+class A {}
+mixin M { num get _m => 2; }
+abstract class I { int get _m; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int get _m => 1; }
+mixin M on A { num get _m => 2; }
+=== refused 2
+import 'lib.dart';
+abstract class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+abstract class A { int get _m; }
+mixin M { num get _m; }
+=== refused 2
+import 'lib.dart';
+class F extends A with N, M {}
+void main() { print(F); }
+// lib.dart
+class A {}
+mixin N { int get _m => 1; }
+mixin M { num get _m => 2; }
+=== refused 2
+import 'lib.dart';
+enum F with N, M { one }
+void main() { print(F); }
+// lib.dart
+mixin N { int get _m => 1; }
+mixin M { num get _m => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A<int> with M<num> {}
+void main() { print(F); }
+// lib.dart
+class A<T> { T get _m => throw 0; }
+mixin M<T> { T get _m => throw 0; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m<T extends num>(T n) => 1; }
+mixin M { int _m<T extends int>(T n) => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int get _m => 1; }
+mixin M { int _m() => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num get _m => 1; }
+mixin M { int get _m => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A<num> with M<int> {}
+void main() { print(F); }
+// lib.dart
+class A<T> { T get _m => throw 0; }
+mixin M<T> { T get _m => throw 0; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+mixin M { int get _m; }
+class A {}
+=== accepted
+import 'lib.dart';
+class F extends B with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(covariant num n) => 1; }
+class B extends A { int _m(num n) => 1; }
+mixin M { int _m(int n) => 2; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m(covariant num n) => 1; }
+mixin M { int _m(String n) => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class R { int _m(num n) => 1; }
+class A implements R { int _m(covariant int n) => 1; }
+mixin M { int _m(int n) => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { covariant num _m = 0; }
+mixin M { int _m = 1; }
+=== accepted
+import 'lib.dart';
+class F extends A { int _m({int n = 1}) => 2; }
+void main() { print(F); }
+// lib.dart
+class A { int _m({covariant num n = 0}) => 1; }
+=== accepted
+import 'lib.dart';
+class F extends A { set _m(int v) {} }
+void main() { print(F); }
+// lib.dart
+class A { set _m(covariant num v) {} }
+=== accepted
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { int _m<T>(covariant Iterable<T> n) => 1; }
+mixin M { int _m<T>(List<T> n) => 2; }
+=== accepted
+import 'lib.dart';
+class F extends A { late final int _m; }
+void main() { print(F); }
+// lib.dart
+class A { num _m = 0; }
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() { print(F); }
+// lib.dart
+class A { num _m = 0; }
+mixin M { late final String _m; }
+=== refused 1
+void f(dynamic xs) { for (const x in xs) {} }
+void main() {}

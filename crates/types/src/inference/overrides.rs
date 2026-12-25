@@ -528,7 +528,7 @@ impl<'a> BodyInferrer<'a> {
     }
 
     /// The signature by return and parameters.
-    fn redo_signature(&mut self, f: FunctionElementId) {
+    pub(super) fn redo_signature(&mut self, f: FunctionElementId) {
         let Some(fd) = self.outline.functions.get(f.0 as usize) else {
             return;
         };
