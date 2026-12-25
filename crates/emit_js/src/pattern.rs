@@ -1,10 +1,12 @@
 //! Patterns: JS conditions with bindings made by side effect.
 
 use crate::body::FnEmitter;
+use crate::expr::{ExtensionAccess, ExtensionSite};
 use crate::js::{self, Js, P_ADD, P_AND, P_ASSIGN, P_EQ, P_OR, P_PRIMARY, P_REL, P_UNARY};
 use crate::ty::Ty;
 use dartforge_frontend::ast::{self, BinaryOp, PatternKind};
 use dartforge_intern::SymbolId;
+use dartforge_types::resolved::{MemberRef, Resolved};
 use rustc_hash::FxHashMap as HashMap;
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
@@ -214,12 +216,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             PatternKind::Relational { op, value } => {
                 // The operator of a non-null primitive value is JavaScript's,
                 // unless the type lacks it and an extension adds it.
-                let pure = self.literal(*value)
+                let operator = self.relational_member_key(p);
+                let pure = operator.is_none()
+                    && self.literal(*value)
                     && known
                         .as_ref()
                         .is_some_and(|t| self.primitive_operator(t, *op));
+                let key = relational_key(path, *op, &self.constant_text(*value));
                 let read = if pure { Read::Stable } else { Read::Effect };
-                counts.add(relational_key(path, *op, &self.constant_text(*value)), read);
+                counts.add(key + &operator.unwrap_or_default(), read);
             }
             PatternKind::Or(a, b) | PatternKind::And(a, b) => {
                 let (a, b) = (*a, *b);
@@ -291,20 +296,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
             PatternKind::Object { ty, fields } => {
-                let t = self.resolve_type(*ty);
+                let (t, nominal) = self.object_pattern_type(p, *ty);
                 for f in fields.iter() {
                     let Some(n) = self.pattern_field_name(f) else {
                         continue;
                     };
-                    let key = self.getter_key(path, &t, &n);
-                    let field = self.effect_free_field(&t, &n);
-                    let read = match &field {
-                        Some((_, true)) => Read::Stable,
-                        Some((_, false)) => Read::Plain,
-                        None => Read::Effect,
+                    let key = self.object_field_key(path, f.pattern, &n, nominal.as_ref());
+                    let member = self.pattern_field_member(f.pattern);
+                    let of_type = (member.as_ref()).and_then(|r| self.resolved_ext_type_member(r));
+                    let (known, read) = match (member, of_type) {
+                        // The representation is the matched value itself.
+                        (_, Some((_, MemberRef::Variable(_)))) => (None, Read::Stable),
+                        (Some(Resolved::ExtensionMember { .. }), _) | (_, Some(_)) => {
+                            (None, Read::Effect)
+                        }
+                        _ => match self.effect_free_field(&t, &n) {
+                            Some((t, true)) => (Some(t), Read::Stable),
+                            Some((t, false)) => (Some(t), Read::Plain),
+                            None => (None, Read::Effect),
+                        },
                     };
                     counts.add(key.clone(), read);
-                    let known = field.map(|(t, _)| t);
                     self.count_pattern_reads(f.pattern, &key, known, irrefutable, counts);
                 }
             }
@@ -659,60 +671,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// The key of the getter `n` of a value matched by an object pattern of
-    /// type `t`, as the CFE's `createPropertyGetExpression`: an instance
-    /// member, or a dynamic one, by its name alone (`DynamicAccessKey`: the
-    /// same call on the same value runs the same member, whatever the type
-    /// that named it); an extension member, or one of an extension type, by
-    /// the member and its type arguments (`StaticAccessKey`).
-    fn getter_key(&self, path: &str, t: &Ty, n: &str) -> String {
-        if let Some((owner, args, _)) = self.ext_type_pattern_member(t, n) {
-            return format!("{path}.{n}@{owner:?}{args:?}");
-        }
-        if self.ctx.lookup_member(t, n, false, self.lib).is_some() || t.is_dynamic() {
-            return format!("{path}.{n}");
-        }
-        match self.find_extension_member(t, n, false) {
-            Some((_, fid, subst)) => {
-                let mut subst: Vec<_> = subst.into_iter().collect();
-                subst.sort_by_key(|(k, _)| *k);
-                format!("{path}.{n}@{fid:?}{subst:?}")
-            }
-            None => format!("{path}.{n}"),
-        }
-    }
-
-    /// The member `n` of the erased extension type `t` (or of one it
-    /// implements): its owner, the owner's type arguments and the member.
-    fn ext_type_pattern_member(
-        &self,
-        t: &Ty,
-        n: &str,
-    ) -> Option<(
-        dartforge_elements::model::ClassId,
-        Vec<Ty>,
-        dartforge_types::resolved::MemberRef,
-    )> {
-        let Ty::Iface { class, .. } = t.non_null() else {
-            return None;
-        };
-        if !crate::extension_type::is_erased_extension_type(self.ctx, class) {
-            return None;
-        }
-        let sym = self.ctx.sym(n)?;
-        self.ext_type_and_supers(t.non_null())
-            .into_iter()
-            .find_map(|(c, args)| {
-                let cls = self.ctx.program.class(c);
-                if let Some(&f) = cls.instance_members.get(&sym) {
-                    return Some((c, args, dartforge_types::resolved::MemberRef::Function(f)));
-                }
-                cls.representation
-                    .filter(|r| self.ctx.program.variable(*r).name == sym)
-                    .map(|r| (c, args, dartforge_types::resolved::MemberRef::Variable(r)))
-            })
-    }
-
     /// The key of the `length` that a list pattern reads: the instance getter
     /// `length` (`DynamicAccessKey`), so that `List(length: 2) && [_, _]`
     /// reads it once.
@@ -896,21 +854,23 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     // The operand's context is the operator's parameter type
                     // (a generic function constant is instantiated for it).
-                    let param = self
-                        .ctx
-                        .lookup_member(
-                            &vty.non_null(),
-                            crate::expr::binop_name(*op),
-                            false,
-                            self.lib,
-                        )
-                        .and_then(|m| match self.ctx.member_ty(&m) {
-                            Ty::Fn { pos, .. } => pos.first().cloned(),
-                            _ => None,
-                        });
+                    let param = self.common_operand_type(*value).or_else(|| {
+                        self.ctx
+                            .lookup_member(
+                                &vty.non_null(),
+                                crate::expr::binop_name(*op),
+                                false,
+                                self.lib,
+                            )
+                            .and_then(|m| match self.ctx.member_ty(&m) {
+                                Ty::Fn { pos, .. } => pos.first().cloned(),
+                                _ => None,
+                            })
+                    });
                     self.emit_expr(*value, param.as_ref())
                 };
-                let key = relational_key(path, *op, &self.constant_text(*value));
+                let key = relational_key(path, *op, &self.constant_text(*value))
+                    + &self.relational_member_key(p).unwrap_or_default();
                 match op {
                     BinaryOp::Eq | BinaryOp::NotEq => {
                         let test = self.emit_equals(v, vty, &c, &cty);
@@ -922,7 +882,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                     }
                     _ => {
-                        let test = self.emit_binop_values(*op, v.clone(), vty, c, &cty, None).0;
+                        let (test, ty) = match self.pattern_operator(p, *op, v, vty, &c) {
+                            Some(test) => test,
+                            None => self.emit_binop_values(*op, v.clone(), vty, c, &cty, None),
+                        };
+                        // The CFE writes this cast as an explicit `as bool`
+                        // (`visitRelationalPattern`): `-O3` and `-O4` keep it.
+                        let bool_ = self.ctx.t_bool();
+                        let test = if self.checks.explicit_casts
+                            && (ty.is_dynamic() || !self.ctx.is_subtype(&ty, &bool_))
+                        {
+                            self.as_cast(&test, &bool_)
+                        } else {
+                            test
+                        };
                         self.shared_test(scope, &key, test)
                     }
                 }
@@ -1234,7 +1207,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 join_and(conds)
             }
             PatternKind::Object { ty, fields } => {
-                let t = self.resolve_type(*ty);
+                let (t, nominal) = self.object_pattern_type(p, *ty);
                 let mut conds = Vec::new();
                 if !(self.ctx.is_subtype(vty, &t) && !vty.is_dynamic()) {
                     conds.push(self.is_test(v, &t));
@@ -1243,13 +1216,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let Some(n) = self.pattern_field_name(f) else {
                         continue;
                     };
-                    let key = self.getter_key(path, &t, &n);
-                    // A member of an erased extension type is a static call
-                    // on the representation value.
-                    let (g, gty) = match self.ext_type_pattern_member(&t, &n) {
-                        Some((owner, args, member)) => {
-                            self.ext_type_read_with_args(v, &args, owner, member)
+                    let key = self.object_field_key(path, f.pattern, &n, nominal.as_ref());
+                    let read = match self.pattern_field_member(f.pattern) {
+                        Some(Resolved::ExtensionMember { extension, .. }) => {
+                            self.forced_ext = Some(ExtensionAccess(
+                                extension,
+                                ExtensionSite::Pattern(f.pattern),
+                            ));
+                            self.try_extension_get(v, &t, &n)
                         }
+                        resolved => resolved
+                            .and_then(|r| self.resolved_ext_type_member(&r))
+                            .map(|(c, m)| self.ext_type_read_on(v, nominal.clone(), c, m)),
+                    };
+                    let (g, gty) = match read {
+                        Some(read) => read,
                         None => self.emit_member_get(v, &t, &n, None),
                     };
                     let field_pattern = f.pattern;
@@ -1260,6 +1241,102 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     conds.push(c);
                 }
                 join_and(conds)
+            }
+        }
+    }
+
+    /// The type of the object pattern `p`, written `ty`, and, when that is
+    /// an extension type, its nominal type (the first is then the erased one).
+    fn object_pattern_type(&mut self, p: ast::PatternId, ty: ast::TypeId) -> (Ty, Option<Ty>) {
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        let object = unit.pattern_types.get(&p).copied();
+        let nominal = object.and_then(|t| self.nominal_extension_type(t));
+        let common = nominal.as_ref().and_then(|_| self.common_pattern_type(p));
+        (common.unwrap_or_else(|| self.resolve_type(ty)), nominal)
+    }
+
+    /// The member that inference found for the object pattern field whose
+    /// subpattern is `field`.
+    fn pattern_field_member(&self, field: ast::PatternId) -> Option<Resolved> {
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        unit.field_elements.get(&field).cloned()
+    }
+
+    /// The key of the read that an object pattern (of the extension type
+    /// `nominal`, if it is one) makes for its field `n`, as the CFE's
+    /// `createPropertyGetExpression`: an instance member, or a dynamic one, by
+    /// its name alone (`DynamicAccessKey`: the same call on the same value runs
+    /// the same member, whatever the type that named it); a member of an
+    /// extension or extension type by the member and its type arguments
+    /// (`StaticAccessKey`).
+    fn object_field_key(
+        &self,
+        path: &str,
+        field: ast::PatternId,
+        n: &str,
+        nominal: Option<&Ty>,
+    ) -> String {
+        let member = self
+            .pattern_field_member(field)
+            .and_then(|r| self.static_member_key(&r, field, nominal));
+        format!("{path}.{n}{}", member.unwrap_or_default())
+    }
+
+    /// What identifies the extension operator that the relational pattern `p`
+    /// calls; `None` for an instance operator.
+    fn relational_member_key(&self, p: ast::PatternId) -> Option<String> {
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        let resolved = unit.relational_operators.get(&p)?;
+        let matched = unit.matched_types.get(&p).copied();
+        let nominal = matched.and_then(|t| self.nominal_extension_type(t));
+        self.static_member_key(resolved, p, nominal.as_ref())
+    }
+
+    /// The member of an extension or extension type that the pattern `p`
+    /// calls, with the type arguments it receives (the CFE's
+    /// `StaticAccessKey`); `None` for an instance member. `nominal` is the
+    /// extension type of the receiver.
+    fn static_member_key(
+        &self,
+        resolved: &Resolved,
+        p: ast::PatternId,
+        nominal: Option<&Ty>,
+    ) -> Option<String> {
+        if let Resolved::ExtensionMember { member, .. } = resolved {
+            let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+            let args = unit.extension_arguments_at(ExtensionSite::Pattern(p));
+            return Some(format!("@{member:?}<{args:?}>"));
+        }
+        let (owner, member) = self.resolved_ext_type_member(resolved)?;
+        let args = self.owner_args(nominal.cloned(), owner);
+        Some(format!("@{member:?}<{args:?}>"))
+    }
+
+    /// The operator of an extension or extension type that the relational
+    /// pattern `p` calls on `recv`; `None` for an instance operator.
+    fn pattern_operator(
+        &mut self,
+        p: ast::PatternId,
+        op: BinaryOp,
+        recv: &Js,
+        ty: &Ty,
+        rhs: &Js,
+    ) -> Option<(Js, Ty)> {
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        match unit.relational_operators.get(&p)? {
+            Resolved::ExtensionMember { extension, .. } => {
+                self.forced_ext = Some(ExtensionAccess(*extension, ExtensionSite::Pattern(p)));
+                self.binary_extension_call(recv, ty, crate::expr::binop_name(op), rhs)
+            }
+            r => {
+                let (class, MemberRef::Function(f)) = self.resolved_ext_type_member(r)? else {
+                    return None;
+                };
+                let nominal = unit
+                    .matched_types
+                    .get(&p)
+                    .and_then(|t| self.nominal_extension_type(*t));
+                Some(self.ext_type_operator_on(recv, nominal, class, f, std::slice::from_ref(rhs)))
             }
         }
     }

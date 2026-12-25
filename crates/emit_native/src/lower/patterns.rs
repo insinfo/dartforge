@@ -21,7 +21,8 @@ use dartforge_diagnostics::Span;
 use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, PatternId, PatternKind, StmtId};
 use dartforge_intern::SymbolId;
-use dartforge_types::resolved::MemberRef;
+use dartforge_types::resolved::ExtensionSite;
+use dartforge_types::resolved::{MemberRef, Resolved};
 use std::collections::HashSet;
 
 /// How a pattern binds the names.
@@ -110,21 +111,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The extension member (not of an extension type) that inference resolved
-    /// for the object pattern field whose subpattern is `sub`.
-    fn pattern_extension_member(&self, sub: PatternId) -> Option<usize> {
-        let units = &self.ctx.bodies.units;
-        let u = self.unit_id.0 as usize;
-        match units.get(u)?.field_elements.get(&sub)? {
-            dartforge_types::resolved::Resolved::ExtensionMember { member, .. }
-                if super::user_function(self.ctx, member.0 as usize) =>
-            {
-                Some(member.0 as usize)
-            }
-            _ => None,
-        }
-    }
-
     /// Reads member `name` of `value` for an object pattern: through the class
     /// of the pattern when it belongs to the program, otherwise through dynamic dispatch.
     fn read_pattern_member(
@@ -136,27 +122,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
     ) -> Operand {
         let text = self.ctx.symbol_name(name_str).to_string();
-        // Extension type: its member, statically (`extension_types.rs`);
-        // what it does not declare is the representation's, through dispatch.
-        if let Some(c) = class.filter(|&c| self.ctx.is_extension_type(c))
-            && let Some(r) = self.member_te_in_class(c, name_str, self.library())
-            && let Some(m) = self.resolved_member_te(Some(&r))
-        {
-            // The getter of a generic type receives the tuple of the annotation.
-            if let (MemberRef::Function(f), Some(tuple)) = (m, self.pattern_tuple_te.clone())
-                && !self.is_representation(m)
-                && self.ctx.program.functions[f.0 as usize].kind == FunctionKind::Getter
-            {
-                let fid = f.0 as usize;
-                let r = self.static_this_repr(fid).unwrap_or(Type::Ref);
-                let recv = self.coerce(val_ref, r);
-                let saved = self.armed_tuple.replace(tuple);
-                let x = self.call_direct(fid, Some(recv), Vec::new());
-                self.armed_tuple = saved;
-                return x;
-            }
-            return self.read_member_te(val_ref, m, None, span);
-        }
         if let Some(c) = class
             && self
                 .ctx
@@ -189,10 +154,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // A field of a record (`R3<int, String, bool>(:var $1, :var $5)`): by
         // the record's shape, the other values through the selector.
-        let positional = text
-            .strip_prefix('$')
-            .and_then(|d| d.parse::<i64>().ok())
-            .is_some_and(|k| k >= 1);
+        let positional = dartforge_frontend::ast::record_position(&text).is_some();
         if class.is_none() && (positional || !self.shapes_with_field(&text).is_empty()) {
             let v = val_ref.clone();
             let name = text.clone();
@@ -335,6 +297,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             PatternKind::Relational { op, value } => {
                 let c = self.lower_expr(ast, *value);
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                let resolved = unit.relational_operators.get(&p);
+                let member = match resolved {
+                    Some(Resolved::ExtensionMember { member, .. })
+                        if super::user_function(self.ctx, member.0 as usize) =>
+                    {
+                        Some(*member)
+                    }
+                    _ => match self.resolved_member_te(resolved) {
+                        Some(MemberRef::Function(f)) => Some(f),
+                        _ => None,
+                    },
+                };
+                if let Some(fid) = member {
+                    let receiver = unit.matched_types.get(&p).copied();
+                    self.implicit_argument_cast(*value, &c);
+                    self.extension_access = Some(ExtensionSite::Pattern(p));
+                    let ok = self.call_extension(
+                        val_ref,
+                        fid.0 as usize,
+                        &[(None, c)],
+                        receiver,
+                        None,
+                        span,
+                    );
+                    self.extension_access = None;
+                    if self.operand_type(&ok) != Type::I1 {
+                        self.downcast_dynamic(&ok, self.ctx.core.bool_);
+                    }
+                    self.require(ok, failure);
+                    return;
+                }
                 let ok = match op {
                     BinaryOp::Eq | BinaryOp::NotEq => self.operate(*op, val_ref, c, false, span),
                     _ => {
@@ -539,18 +533,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             PatternKind::Object { ty, fields } => {
                 let t = ast.ty(*ty);
                 let v = self.coerce(val_ref, Type::Ref);
-                let ok = self.test_type(t, v.clone());
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                let receiver = unit.pattern_types.get(&p).copied();
+                let ok = if let Some(ty) = receiver.filter(|t| {
+                    matches!(
+                        self.ctx.table.get(*t),
+                        dartforge_types::table::Type::ExtensionType { .. }
+                    )
+                }) {
+                    let rti = self.type_rti(ty);
+                    self.test_rti(v.clone(), rti)
+                } else {
+                    self.test_type(t, v.clone())
+                };
                 self.require(ok, failure);
                 let class = self.type_class(t);
-                // The written type arguments of a generic extension type:
-                // the tuple of its getters.
-                let tuple_te = match class {
-                    Some(c) if self.ctx.is_extension_type(c) && self.generic_class(c) => {
-                        self.annotation_tuple(t)
-                    }
-                    _ => None,
-                };
-                let saved_tuple = std::mem::replace(&mut self.pattern_tuple_te, tuple_te);
                 for f in fields.iter() {
                     let name_str = match f.name {
                         Some(n) => Some(n.sym),
@@ -560,20 +557,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.unsupported("object pattern field without a name", f.span);
                         continue;
                     };
-                    let x = match self.pattern_extension_member(f.pattern) {
-                        // A getter (or method) of an extension that inference resolved
-                        // for the field (`R3<…>(:var $3)` with `$3` declared by an
-                        // extension on the record type): direct, like `r.$3`.
-                        Some(fid) => {
-                            let receiver = self.ctx.bodies.units[self.unit_id.0 as usize]
-                                .pattern_types
-                                .get(&p)
-                                .copied();
-                            let r = self.read_extension(v.clone(), fid, receiver, f.span);
+                    let resolved = unit.field_elements.get(&f.pattern);
+                    let x = match resolved {
+                        Some(Resolved::ExtensionMember { member, .. })
+                            if super::user_function(self.ctx, member.0 as usize) =>
+                        {
+                            self.extension_access = Some(ExtensionSite::Pattern(f.pattern));
+                            let r =
+                                self.read_extension(v.clone(), member.0 as usize, receiver, f.span);
+                            self.extension_access = None;
                             self.coerce(r, Type::Ref)
                         }
-                        None => {
-                            self.read_pattern_member(v.clone(), class, name_str, origin, f.span)
+                        _ => {
+                            if let Some(member) = self.resolved_member_te(resolved) {
+                                self.read_member_te(v.clone(), member, receiver, f.span)
+                            } else {
+                                self.read_pattern_member(v.clone(), class, name_str, origin, f.span)
+                            }
                         }
                     };
                     // `:x` declares `x` even in a matching pattern.
@@ -584,7 +584,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.match_pattern(ast, f.pattern, (x, origin), failure, linkage, linked);
                     self.refutable_pattern = saved;
                 }
-                self.pattern_tuple_te = saved_tuple;
             }
         }
     }

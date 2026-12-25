@@ -204,7 +204,7 @@ pub struct FnBuilder<'a, 'c> {
     /// The access (`r.m`) whose extension member is being called or read: its
     /// extension's type arguments as inference solved them
     /// (`UnitBodyTypes::extension_arguments`, `rti.rs`).
-    pub extension_access: Option<ExprId>,
+    pub extension_access: Option<dartforge_types::resolved::ExtensionSite>,
     /// While a constructor initializes the fields of a mixin it applies:
     /// the mixin and its application (counted from the base), whose own
     /// slots the initializers write (`members::mixin_field_indices`).
@@ -333,9 +333,6 @@ pub struct FnBuilder<'a, 'c> {
     /// The value of a `return;` (and of the end of the body): the representation, in the
     /// generative constructor of an extension type.
     pub constructor_return: Option<Operand>,
-    /// The tuple of the type arguments written in the object pattern of the current generic
-    /// extension type (`patterns.rs`).
-    pub pattern_tuple_te: Option<Operand>,
     /// N13: the core lists whose length and data are fixed in the
     /// round trips being emitted (`statements::Counted::CoreList`), by the address of the
     /// local.
@@ -543,7 +540,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             this_extension: None,
             this_ext_type: None,
             constructor_return: None,
-            pattern_tuple_te: None,
             fixed_lists: Vec::new(),
             access_fixed: None,
             proven_typed: Vec::new(),

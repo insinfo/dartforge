@@ -1258,19 +1258,7 @@ pub(crate) fn type_check(
                     Some(nm) => match inf.lookup_member(cx.lib, obj_lookup, nm, false) {
                         Search::Finding(m) => {
                             resolved = Some(m.resolved.clone());
-                            let of_extension_type = matches!(
-                                &m.resolved,
-                                crate::resolved::Resolved::Member { class, .. }
-                                    if inf.program.class(*class).kind == dartforge_elements::model::ClassKind::ExtensionType
-                            );
-                            if m.of_extension || of_extension_type {
-                                inf.body_types.units[cx.unit.0 as usize]
-                                    .extension_fields
-                                    .insert(x, m.ty);
-                            }
-                            inf.body_types.units[cx.unit.0 as usize]
-                                .field_elements
-                                .insert(x, m.resolved.clone());
+                            super::record_pattern_field(inf, cx, x, &m, true);
                             m.ty
                         }
                         Search::NeverType => inf.core.never,

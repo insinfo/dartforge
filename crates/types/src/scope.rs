@@ -815,9 +815,8 @@ impl<'a> MemberResolver<'a> {
 
         // Positional fields `$1`, `$2`, etc.
         let name_str = self.interner.resolve(name);
-        if let Some(digits) = name_str.strip_prefix('$')
-            && let Ok(idx) = digits.parse::<usize>()
-            && (1..=positional.len()).contains(&idx)
+        if let Some(idx) = dartforge_frontend::ast::record_position(name_str)
+            && idx <= positional.len()
         {
             return Some((Resolved::Dynamic, positional[idx - 1]));
         }

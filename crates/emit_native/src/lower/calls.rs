@@ -6,6 +6,7 @@
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
+use dartforge_types::resolved::ExtensionSite;
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -146,6 +147,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .clone()
                     .unwrap_or(Operand::Constant(Constant::Null));
                 let receiver = self.implicit_receiver();
+                self.extension_access = Some(ExtensionSite::Expression(*target));
                 return self.call_extension(
                     this,
                     member.0 as usize,
@@ -681,10 +683,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // A positional field of function type of a receiver statically
             // a record: `r.$1(args)` reads the field (a `_Record` has no
             // shape) and calls its value, as the getter followed by the call.
-            let positional = m_name
-                .strip_prefix('$')
-                .and_then(|d| d.parse::<i64>().ok())
-                .is_some_and(|k| k >= 1);
+            let positional = dartforge_frontend::ast::record_position(m_name).is_some();
             let record_receiver = self
                 .ctx
                 .get_type_raw(self.unit_id, *inner_target)
@@ -992,14 +991,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // instance getter of a class is read after them).
         let f = &self.ctx.program.functions[fid];
         if f.kind == dartforge_elements::model::FunctionKind::Getter && !f.static_ {
-            self.extension_access = Some(access);
+            self.extension_access = Some(ExtensionSite::Expression(access));
             let v = self.read_extension(recv, fid, receiver, span);
             self.extension_access = None;
             let evaluated = self.evaluate_args(ast, &arguments.args);
             return self.call_function_value(v, &evaluated);
         }
         let evaluated = self.evaluate_args(ast, &arguments.args);
-        self.extension_access = Some(access);
+        self.extension_access = Some(ExtensionSite::Expression(access));
         let call = Some((expr_id, arguments));
         let r = self.call_extension(recv, fid, &evaluated, receiver, call, span);
         self.extension_access = None;

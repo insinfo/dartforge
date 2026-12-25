@@ -886,6 +886,21 @@ impl StringLit {
     }
 }
 
+/// Returns the one-based position named by a positional record getter.
+///
+/// ```
+/// use dartforge_frontend::ast::record_position;
+/// assert_eq!(record_position("$12"), Some(12));
+/// assert_eq!(record_position("$01"), None);
+/// ```
+pub fn record_position(name: &str) -> Option<usize> {
+    let digits = name.strip_prefix('$')?;
+    if !matches!(digits.as_bytes().first(), Some(b'1'..=b'9')) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Arguments {
     pub span: Span,

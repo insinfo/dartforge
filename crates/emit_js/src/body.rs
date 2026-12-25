@@ -133,7 +133,7 @@ pub struct FnEmitter<'m, 'a> {
     /// its statics are reachable without qualification (`crate::extension_type`).
     pub extension_type: Option<ClassId>,
     /// Explicitly applied extension (`Ext(x).m`), consumed by the next access.
-    pub forced_ext: Option<dartforge_elements::model::ExtensionId>,
+    pub(crate) forced_ext: Option<crate::expr::ExtensionAccess>,
     /// The function expression assigned to a promoted local: its common type
     /// was inferred with the promoted type as context (the analyzer's rule),
     /// but at run time the context is the declared type (the CFE's).
@@ -861,16 +861,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType
                             && !self.ctx.interop_ext_types.contains(&c)
                         {
-                            if let Some(rep) = class.representation {
-                                let mut map = HashMap::default();
-                                for (p, a) in
-                                    self.ctx.class_params[c.0 as usize].iter().zip(args.iter())
+                            let args = if args.is_empty() {
+                                if let Some(ty) = self.ctx.bodies.units[self.unit.0 as usize]
+                                    .annotation_types
+                                    .get(&t)
+                                    && let Some(ty) = self.common_ty_in_scope(*ty)
                                 {
-                                    map.insert(p.id, a.clone());
+                                    return ty;
                                 }
-                                let t = self.ctx.var_ty(rep).subst_prop(&map);
-                                return if nullable { t.with_nullable(true) } else { t };
-                            }
+                                let params: Vec<_> = self.ctx.class_params[c.0 as usize]
+                                    .iter()
+                                    .map(|p| (p.id, (*p.bound).clone()))
+                                    .collect();
+                                self.ctx.bounds_instantiation(&params)
+                            } else {
+                                args
+                            };
+                            let t = self.ctx.erase_ext(c, &args).unwrap_or(Ty::Dynamic);
+                            return if nullable { t.with_nullable(true) } else { t };
                         }
                         if Some(c) == self.ctx.future_or {
                             let arg = args.into_iter().next().unwrap_or(Ty::Dynamic);
