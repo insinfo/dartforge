@@ -263,3 +263,20 @@ fn heap_near_the_ceiling_does_not_collect_on_every_allocation() {
         Duration::from_secs(60),
     );
 }
+
+/// `Isolate.exit` in a callback that native code calls: the isolate runs nothing
+/// more after the native call returns.
+#[test]
+#[cfg(unix)]
+#[ignore = "compiles with the source-built SDK and links with Clang; runs in the CI of each system"]
+fn a_callback_that_leaves_the_isolate_ends_its_code() {
+    let expected: String = (0..5)
+        .map(|how| format!("{how} [left]\n{how} [went on]\n"))
+        .collect();
+    compile_and_run(
+        "ffi_callback_leaves_isolate",
+        &[],
+        &expected,
+        Duration::from_secs(60),
+    );
+}

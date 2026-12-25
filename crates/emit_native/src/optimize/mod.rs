@@ -22,11 +22,13 @@ mod direct_locals;
 mod effects;
 mod escape;
 mod inline;
+mod loop_requests;
 mod mem2reg;
 pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
 mod simplify;
+pub(crate) mod stack_need;
 mod tables;
 
 mod checked_double_roundtrip;
@@ -230,14 +232,19 @@ pub fn table_exceptions(module: &mut Module) {
 /// Optimizes the functions of the module.
 pub fn optimize(module: &mut Module) {
     if disabled() {
+        stack_need::mark(module);
         return;
     }
     in_parallel(&mut module.functions, &|f| {
         mem2reg::promote(f);
         false
     });
+    // Before the first pass that drops the check after a call.
+    stack_need::mark(module);
     physical_devirtualize::rewrite_getters(module);
     for _ in 0..3 {
+        // First: the check of a counted loop makes its function throw.
+        loop_requests::remove_idle(module);
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
             clear(f, &do_not_throw);
@@ -355,6 +362,14 @@ pub fn optimize(module: &mut Module) {
         }
         false
     });
+    // The allocations that a loop only had before the pass above.
+    if loop_requests::remove_idle(module) {
+        let do_not_throw = effects::do_not_throw(module);
+        in_parallel(&mut module.functions, &|f| {
+            clear(f, &do_not_throw);
+            false
+        });
+    }
     scalar_coalesce::rewrite(module);
     checked_double_roundtrip::rewrite(module);
     string_lengths::rewrite(module);

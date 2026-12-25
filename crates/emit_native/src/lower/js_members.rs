@@ -1300,7 +1300,7 @@ impl FnBuilder<'_, '_> {
             } else {
                 Vec::new()
             };
-            if let Some(vals) = e.unpack(&params, args, desc) {
+            if let Some(vals) = e.unpack_closure(&params, args, desc, 0) {
                 let evaluated: Vec<super::members::Evaluated> =
                     vals.into_iter().map(|v| (None, v)).collect();
                 let r = e.call_by_selector(receiver, selector, &evaluated);

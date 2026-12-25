@@ -184,6 +184,7 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String> 
         &clang,
         dartforge_emit_native::sdk_module::SdkProfile::Development,
         flags.unwrap_or(dartforge_emit_native::DartFlags::DEVELOPMENT),
+        dartforge_emit_native::sdk_module::ProgramClasses::Any,
         environment.as_ref(),
     )
     .map(|sdk| Some(sdk.dll))

@@ -208,6 +208,7 @@ fn prune_program_hir(
     production: bool,
     sdk_lib: &Path,
     flags: DartFlags,
+    classes: sdk_module::ProgramClasses,
     environment: Option<&dartforge_elements::environment::CompilationEnvironment>,
     timings: bool,
 ) -> Result<Option<pruning::HirPruning>, String> {
@@ -224,7 +225,7 @@ fn prune_program_hir(
     let clang = driver::NativeDriverOptions::default().clang;
     // The same directory, the same Clang and the same flags as the link
     // (`driver::compile_and_link`): the same cache key.
-    let sdk = sdk_module::compiled_sdk_for(sdk_lib, &clang, profile, flags, environment)?;
+    let sdk = sdk_module::compiled_sdk_for(sdk_lib, &clang, profile, flags, classes, environment)?;
     if !sdk.summaries.iter().all(|r| r.is_file()) {
         return Ok(None);
     }
@@ -829,6 +830,8 @@ fn emit_ir_internal(
         return Err(compile_error(&hir_module.errors));
     }
     hir_module.arc_fixed_ancestry = prune;
+    // Which SDK the program prunes against and links with.
+    let program_classes = lower::sdk_source::program_classes(&ctx);
     // 2a. Pruning of the HIR of the program through the graph of symbols and selectors with
     // the SDK summaries (`pruning::prune_hir`): what the production link would
     // remove later leaves before optimizing and emitting. Not in the JIT (the next
@@ -842,6 +845,7 @@ fn emit_ir_internal(
             options.optimize,
             &sdk_dir,
             flags,
+            program_classes,
             environment.as_deref(),
             options.timings,
         )? && options.timings
@@ -869,6 +873,7 @@ fn emit_ir_internal(
                 options.optimize,
                 &sdk_dir,
                 flags,
+                program_classes,
                 environment.as_deref(),
                 options.timings,
             )?;
@@ -1062,14 +1067,15 @@ fn emit_ir_internal(
     Ok(EmittedIr {
         compilation_environment: environment.clone(),
         text: format!(
-            "; DartForge contract provenance {}\n{}{llvm_ir}",
+            "; DartForge contract provenance {}\n{}{}{llvm_ir}",
             contract_report.cache_tag(),
             environment
                 .as_ref()
                 .map_or_else(String::new, |environment| format!(
                     "{ENVIRONMENT_IR_PREFIX}{}\n",
                     native_context::identity(environment, flags)
-                ))
+                )),
+            program_classes.ir_line(),
         ),
         contracts: contract_report,
         sdk_lib: sdk_dir,

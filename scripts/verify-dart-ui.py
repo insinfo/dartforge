@@ -14,6 +14,9 @@ import subprocess
 import sys
 from urllib.parse import urljoin
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 

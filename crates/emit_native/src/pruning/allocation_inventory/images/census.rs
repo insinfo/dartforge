@@ -258,18 +258,23 @@ pub(crate) fn observe(ir: &str) -> Census {
             for (i, token) in items.iter().enumerate() {
                 if !matches!(token, Token::String(_)) { continue }
                 let section = i > 0 && items[i - 1] == Token::Word("section".into());
-                let tail_key = *token == Token::String(b"disable-tail-calls".to_vec())
-                    && items.get(i + 1) == Some(&Token::Punct(b'='))
-                    && items.get(i + 2) == Some(&Token::String(b"true".to_vec()));
-                let tail_value = *token == Token::String(b"true".to_vec()) && i >= 2
-                    && items[i - 1] == Token::Punct(b'=')
-                    && items[i - 2] == Token::String(b"disable-tail-calls".to_vec());
+                // What the emitter writes on its functions (`llvm/mod.rs`): no data.
+                let string = |at: usize, text: &str| {
+                    items.get(at) == Some(&Token::String(text.as_bytes().to_vec()))
+                };
+                let equals = |at: usize| items.get(at) == Some(&Token::Punct(b'='));
+                let known = [("disable-tail-calls", "true"), ("probe-stack", "inline-asm")]
+                    .iter()
+                    .any(|(key, value)| {
+                        string(i, key) && equals(i + 1) && string(i + 2, value)
+                            || i >= 2 && string(i - 2, key) && equals(i - 1) && string(i, value)
+                    });
                 // The emitter's helpers that never collect (`@df.rti_is_probe`,
                 // `@df.string_units_equal`…): a valueless attribute that defines no
                 // data and switches no section.
                 let gc_leaf = *token == Token::String(b"gc-leaf-function".to_vec())
                     && items.get(i + 1) != Some(&Token::Punct(b'='));
-                if !section && !tail_key && !tail_value && !gc_leaf {
+                if !section && !known && !gc_leaf {
                     obligations.insert(format!("unreviewed_function_string_attribute:{}", index + 1));
                 }
             }
@@ -545,6 +550,19 @@ mod tests {
         let census = observe(source);
         assert!(census.is_clean(), "{census:?}");
         assert!(census.members.is_empty());
+    }
+
+    #[test]
+    fn the_attributes_of_the_emitter_are_reviewed_with_their_values() {
+        let with = |attribute: &str| {
+            observe(&format!("define void @f() {attribute} {{\n ret void\n}}\n")).is_clean()
+        };
+        assert!(with(
+            "\"probe-stack\"=\"inline-asm\" \"disable-tail-calls\"=\"true\""
+        ));
+        assert!(!with("\"probe-stack\"=\"other\""));
+        assert!(!with("\"other\"=\"inline-asm\""));
+        assert!(!with("\"disable-tail-calls\"=\"inline-asm\""));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use std::process::Command;
 
 /// The linear-memory stack of the generated code and the runtime (LLVM's
 /// `__stack_pointer`): the 8 MiB the native code uses per thread.
-pub const STACK_BYTES: u64 = 8 << 20;
+pub const STACK_BYTES: u64 = dartforge_runtime::layout::PROGRAM_STACK as u64;
 
 /// The memory ceiling: the whole 32-bit address space (65 536 pages).
 pub const MAX_MEMORY_BYTES: u64 = 4 << 30;
