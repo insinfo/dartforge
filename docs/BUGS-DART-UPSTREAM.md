@@ -90,6 +90,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP65 | Compilador comum (CFE) | compilador trava | `for (f in <E>[E(1)])`, com `f` de topo ou campo de tipo função e `E` um tipo de extensão com `call`; com uma classe no lugar de `E`, o programa é recusado | corrigido: o 3.14.5 compila | não se aplica |
 | UP66 | Compilador comum (CFE) | programa válido recusado | com `T extends List<int>`, `final [value, ...] = list;` dá `Object?` a `value`, e não `int`; o mesmo no padrão de mapa; no `for`, o tipo sai certo | continua no 3.14.5 | não buscado |
 | UP67 | Compilador comum (CFE) | compilador trava | uma constante local como anotação de uma declaração com duas variáveis: `const note = 'x'; @note var a = 1, b = 2;`; com uma variável só, ou com a constante no topo do arquivo, compila | continua no 3.14.5 | não buscado |
+| UP68 | VM e dart2js `-O0` | resultado errado sem aviso | `d(5)`, com `d` dinâmico e um objeto cujo `call` é campo ou *getter*, chama o valor dele; a linguagem pede `noSuchMethod` com `#call` | VM: corrigido no 3.14.5; dart2js `-O0`: continua no 3.14.5 | não buscado |
+| UP69 | dart2js e dartdevc | resultado errado sem aviso | o mesmo *mixin* duas vezes na cadeia de superclasses tem um só conjunto de campos, em vez de um por aplicação | continua no 3.14.5 | não buscado |
+| UP70 | dart2js e dartdevc | parada de programa válido | `d.call(5)`, com `d` dinâmico e `call` campo ou *getter*, dá `NoSuchMethodError`; no dart2js, uma leitura de `call` em outro ponto do programa muda o resultado | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1384,6 +1387,120 @@ void main() {
 - **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 stop with "Crash when compiling … Null check operator used on a null value", in `CloneVisitorNotMembers.visitVariableGet` (exit code 252). `dart analyze` of both versions reports no issue.
 - **Notes:** The variables of a `for` header crash the same way, in a statement and in a collection. With one variable, or with `note` declared at the top level, the program compiles. The front end copies the annotation for the second variable with a cloner that only knows the variables declared inside the copied expression, and `note` is outside of it.
 - *Origem:* caso escrito para os vereditos das anotações, 25/12/2026.
+
+### UP68
+
+**VM: a dynamic invocation of an object calls the value of its field or getter named `call`**
+
+```dart
+class Field {
+  int Function(int) call = (v) => v + 1;
+}
+
+class Getter {
+  int Function(int) get call => (v) => v + 1;
+}
+
+class Method {
+  int call(int v) => v + 1;
+}
+
+void run(String name, dynamic Function() f) {
+  try {
+    print('$name ${f()}');
+  } on NoSuchMethodError {
+    print('$name NoSuchMethodError');
+  }
+}
+
+void main() {
+  dynamic field = Field(), getter = Getter(), method = Method();
+  run('field', () => field(5));
+  run('getter', () => getter(5));
+  run('method', () => method(5));
+}
+```
+
+- **Expected:** `field NoSuchMethodError`, `getter NoSuchMethodError`, `method 6`. The specification ("Function Expression Invocation") only looks for a **method** `call`; without one, `noSuchMethod` is invoked with the name `#call`. `tests/language/call/method_must_not_be_field_test.dart` and `method_must_not_be_getter_test.dart` check it.
+- **Actual:** the VM 3.6.2 (JIT and AOT) prints `6` in the three lines, and the VM 3.14.5 prints what is expected. `dart compile js -O0` of 3.6.2 and of 3.14.5 prints `6` in the three lines; `-O1` to `-O4` and dartdevc print what is expected.
+- **Notes:** The object's own `noSuchMethod` is not called either. dart2js with optimizations prints `6` too when the program also reads the member, as in `(d.call)(5)`, on an object of the same class (UP70).
+- *Origem:* JS21, `corpus/js/654`, 25/12/2026. Corrigido na VM 3.14.5.
+
+### UP69
+
+**dart2js, DDC: two applications of the same mixin in one superclass chain share their fields**
+
+```dart
+// The same mixin twice in the chain of superclasses: each application has its
+// own fields.
+int count = 0;
+int next() => ++count;
+
+mixin class M {
+  int a = next();
+  late int b;
+}
+
+class C extends M {
+  int get lowerA => super.a;
+  int get lowerB => super.b;
+}
+
+class D extends C with M {}
+
+void main() {
+  final d = D();
+  print('initializers $count');
+  print('two fields ${d.a != d.lowerA}');
+  d.a = 7;
+  print('written above ${d.lowerA}');
+  d.b = 5;
+  try {
+    print('late ${d.lowerB}');
+  } on Error {
+    print('late LateInitializationError');
+  }
+}
+```
+
+- **Expected:** `initializers 2`, `two fields true`, `written above 2`, `late LateInitializationError`. A mixin application is a class with the declarations of the mixin, so the class below keeps its own `a` and `b`. The VM of 3.6.2 and of 3.14.5 prints it.
+- **Actual:** dart2js (`-O1` to `-O4`) and dartdevc, of 3.6.2 and of 3.14.5, print `initializers 2`, `two fields false`, `written above 7`, `late 5`.
+- **Notes:** The same happens with `class C = Object with M, M;` and with private fields. Both compilers copy the members of the mixin to each application and store the field in one property named after it, so the initializer of the application above overwrites the field below.
+- *Origem:* JS14, `corpus/js/650`, 25/12/2026.
+
+### UP70
+
+**dart2js, DDC: a dynamic `object.call(…)` does not read a field or getter named `call`**
+
+```dart
+class Field {
+  int Function(int) call = (v) => v + 1;
+}
+
+class Getter {
+  int Function(int) get call => (v) => v + 1;
+}
+
+void run(String name, dynamic Function() f) {
+  try {
+    print('$name ${f()}');
+  } on NoSuchMethodError {
+    print('$name NoSuchMethodError');
+  }
+}
+
+void main() {
+  dynamic field = Field(), getter = Getter();
+  run('field', () => field.call(5));
+  run('getter', () => getter.call(5));
+  run('read, then called', () => (getter.call)(5));
+}
+```
+
+- **Expected:** `6` in the three lines. `field.call(5)` names the member: the specification ("Ordinary Invocation") reads the getter `call` when there is no such method and calls its value. The VM of 3.6.2 and of 3.14.5 prints it.
+- **Actual:** in 3.6.2 and in 3.14.5, dartdevc prints `NoSuchMethodError` in the first two lines, and dart2js `-O2` and `-O4` print it in the first.
+- **Notes:** What dart2js does depends on the rest of the program: `(getter.call)(5)`, which reads the getter, is what makes `getter.call(5)` work here. Without that line the call throws, and with it `getter(5)` gives `6` too, wrongly (UP68). An object with a getter `call` and its own `noSuchMethod`, invoked as `object(5)`, throws instead of calling the handler. `-O0` is right.
+- *Origem:* JS21, `corpus/js/655`, 25/12/2026.
 
 ## Como repetir
 
