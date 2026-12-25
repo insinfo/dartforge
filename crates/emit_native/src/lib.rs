@@ -6,6 +6,8 @@ pub mod context;
 pub mod contracts;
 pub mod cross;
 mod derived;
+mod derived_first;
+mod derived_old;
 pub use derived::verify_addresses;
 #[cfg(feature = "embedded-llvm")]
 pub mod distributed_lto;

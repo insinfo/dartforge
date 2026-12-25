@@ -243,6 +243,8 @@ pub struct LlvmEmitter<'a> {
     pinned_at: std::collections::HashMap<BlockId, Vec<(u32, Type)>>,
     /// How long the numbers of the current function are used, once asked.
     lasting: Option<crate::derived::Lasting>,
+    lasting_now: Option<crate::derived::Lasting>,
+    lasting_old: Option<crate::derived_old::Lasting>,
     /// The function returns what LLVM may compute from such a read: every `ret`
     /// holds its value, for the callers that inline the function.
     holds_returned: bool,
@@ -536,6 +538,8 @@ impl<'a> LlvmEmitter<'a> {
             object_reads: object_reads::ObjectReads::default(),
             pinned_at: std::collections::HashMap::new(),
             lasting: None,
+            lasting_now: None,
+            lasting_old: None,
             holds_returned: false,
             elided_drops: std::collections::HashSet::new(),
             current_label: String::new(),
@@ -1415,6 +1419,33 @@ impl<'a> LlvmEmitter<'a> {
         });
         let roots = (!counted).then_some(&self.function_roots);
         let (pins, returned) = lasting.pins(func, &self.types, roots, v);
+        // The analysis as it was, and the new one with the tree from the start.
+        let mut old = self.lasting_old.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            crate::derived_old::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0))
+        });
+        let mut now = self.lasting_now.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            let mut l =
+                crate::derived::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0));
+            l.patience = 0;
+            l
+        });
+        let answer = |a: &dyn std::fmt::Debug| format!("{a:?}");
+        let expected = answer(&old.pins(func, &self.types, roots, v));
+        assert_eq!(
+            answer(&(&pins, returned)),
+            expected,
+            "v{} of {}",
+            v.0,
+            func.symbol
+        );
+        let tree = now.pins(func, &self.types, roots, v);
+        assert_eq!(answer(&tree), expected, "tree: v{} of {}", v.0, func.symbol);
+        self.lasting_old = Some(old);
+        self.lasting_now = Some(now);
         self.holds_returned |= returned;
         match pins {
             Pins::None => {}
@@ -1667,6 +1698,8 @@ impl<'a> LlvmEmitter<'a> {
         self.slots = std::mem::take(&mut analysis.slots);
         self.function_roots = analysis;
         self.lasting = None;
+        self.lasting_now = None;
+        self.lasting_old = None;
         self.pinned_at.clear();
         self.holds_returned = false;
         if crate::derived::verifies()
