@@ -1454,8 +1454,8 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         builder.finish(&mut module);
     }
 
-    // Default `toString()` of the program enums (`Enum.value`), when the
-    // enum does not declare its own.
+    // Default `toString()` of the enums of the module (`Enum.value`), when
+    // neither the enum nor a mixin of it declares one.
     for (c_idx, class) in ctx.program.classes.iter().enumerate() {
         let cid = dartforge_elements::model::ClassId(c_idx as u32);
         if !enums::is_enum(ctx, cid) || !ctx.library_in_module(class.library) {
@@ -1464,11 +1464,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         let Some(id) = ctx.class_id_of(cid) else {
             continue;
         };
-        if module
-            .classes
-            .iter()
-            .any(|c| c.id == id && c.to_string_symbol.is_some())
-        {
+        if enums::overrides_to_string(ctx, cid) {
             continue;
         }
         let Some(decl) = class.decl else { continue };
