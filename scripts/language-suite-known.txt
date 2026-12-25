@@ -4,6 +4,8 @@
 #
 #   targets | program (`*` matches anything) | rule | reason
 #
+# A target may name a level: `js-O4`.
+#
 # Rules, checked on every report, so that a new defect in one of these programs
 # shows up again:
 #   dart2js  dart2js fails too, with the same message or the same refusal
@@ -12,6 +14,8 @@
 #   crash    the official compiler crashes on the program (exit 252 or 253)
 #   refused: <words>  every error of DartForge has these words; the reason says
 #            who else refuses the program
+#   apart: <words of DartForge> // <words of dart2js>
+#            dart2js fails too, at another point; `passes` for DartForge: only dart2js fails
 #   accepted the front end refuses what the development compiler accepts
 js | tests/language/canonicalize/const2_test.dart | dart2js | on the web 1 and 1.0 are the same number
 js | tests/language/const/switch_test_04.dart | dart2js | on the web 1 and 1.0 are the same number
@@ -32,3 +36,12 @@ static | tests/language/const_functions/*_test.dart | refused: unknown experimen
 static | tests/language/operator/bit_operations_test_*.dart | refused: can't be represented exactly in JavaScript | the development target is JavaScript; dart2js refuses the same literals
 static | tests/language/main/no_main_test_01.dart | accepted | no main: dartdevc compiles it as a library; production and the executable refuse it, as dart2js and the VM do
 static | tests/language/value_class/inherits_non_value_class_error_test.dart | accepted | the only error of the CFE is that there is no main, which dartdevc accepts
+js-O4 | tests/language/* | dart2js | -O4 trusts types, indexes and null checks: what these programs expect to be thrown is not
+js-O4 | tests/language/mixin/implicit_covariance_test.dart | apart: Soundness issue: expected x to be num, got String. // Expect.throws fails: Did not throw | no test of the parameter; the body asks `x is! num`, which dart2js answers from the declared type
+js-O4 | tests/language/mixin_legacy/implicit_covariance_test.dart | apart: Soundness issue: expected x to be num, got String. // Expect.throws fails: Did not throw | no test of the parameter; the body asks `x is! num`, which dart2js answers from the declared type
+js-O4 | tests/language/nnbd/never/never_null_assignability_strong_test.dart | apart: Assertion failed: "Not null" // Expect.throws fails: Did not throw | no test of the parameter; the body asks `n != null` of a Null, which dart2js answers from the declared type
+js-O4 | tests/language/no_such_method/empty_selector_test.dart | apart: Expect.throws fails: Did not throw // Cannot read properties of undefined | no test of the index; `a[0].hashCode` of an empty list reads undefined, and only dart2js calls a method of it
+js-O4 | tests/language/spread_collections/runtime_error_test.dart | apart: is not iterable // is not a function | no test of the spread value; both throw a JavaScript error instead of a TypeError, with other words
+js-O4 | tests/language/control_flow_collections/for_non_bool_condition_test.dart | apart: Expect.throws fails: Did not throw // Invalid array length | no test of the condition `3`; the loop of dart2js never ends and fills the list
+js-O4 | tests/language/closure/partial_tearoff_instantiation_test_02.dart | apart: passes // actual: <minified: | no test of the argument, so the program goes on; dart2js then prints a minified type
+js-O4 | tests/language/closure/partial_tearoff_instantiation_test_04.dart | apart: passes // actual: <minified: | no test of the argument, so the program goes on; dart2js then prints a minified type

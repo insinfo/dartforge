@@ -270,6 +270,21 @@ class RunnerTests(unittest.TestCase):
         library = [("static", "a.dart", "accepted", "r")]
         for reference, expected in ((254, "accepted: r"), (0, None)):
             self.assertEqual(suite.known_reason("static", "a.dart", result(), result(reference), None, library), expected)
+        # Two points of one program: each tool keeps its own words, and only at the level of the line.
+        apart = [("js-O4", "a.dart", "apart: got String // Did not throw", "r"), ("js-O4", "b.dart", "apart: passes // Did not throw", "r")]
+        at = lambda test, r, web_r, level="-O4": suite.known_reason("jsprod", test, r, result(255), web_r, apart, level)
+        self.assertEqual(at("a.dart", thrown("got String."), web("Did not throw")), "apart: got String // Did not throw: r")
+        self.assertIsNone(at("a.dart", thrown("got String."), web("Did not throw"), "-O2"))
+        self.assertIsNone(at("a.dart", thrown("got int."), web("Did not throw")))
+        self.assertIsNone(at("a.dart", thrown("got String."), web("another")))
+        self.assertIsNone(at("a.dart", result(), web("Did not throw")))
+        self.assertEqual(at("b.dart", result(), web("Did not throw")), "apart: passes // Did not throw: r")
+        self.assertIsNone(at("b.dart", thrown("got String."), web("Did not throw")))
+        # The message of an error with a cause, and the start of a long error.
+        nested = result(1, "", "  dartException: aj {\n    a: 'Expect.equals(<42>, <x>) fails.',\n    b: ''\n  },\nNode.js v24.0.0\n")
+        self.assertIn("Expect.equals(<42>, <x>) fails.", suite.error_messages(nested))
+        self.assertFalse({m for m in suite.error_messages(nested) if m.startswith("Node.js")})
+        self.assertEqual(suite.clip("start" + "x" * 9000 + "end")[:5] + suite.clip("start" + "x" * 9000 + "end")[-3:], "startend")
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
         self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
 

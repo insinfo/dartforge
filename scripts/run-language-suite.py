@@ -393,10 +393,15 @@ def limit_reached(r):
     return code if code in LIMIT_NAMES else None
 
 
+def clip(text):
+    """The start and the end of an error: the message comes before a long stack trace."""
+    return text if len(text) <= 4000 else text[:2000] + "\n[...]\n" + text[-2000:]
+
+
 def compile_failure(code, out, err):
     """Retain the actual compiler status, including crashes and timeouts."""
     return {"code": -1000, "compile_code": code, "out": "",
-            "err": ("[compile] %d " % code + out + err)[-2000:]}
+            "err": clip("[compile] %d " % code + out + err)}
 
 
 # The host of both production compilers: `self` is the global object, as in a page
@@ -440,7 +445,7 @@ def production_js(test, official=False):
     with open(os.path.join(d, "run.cjs"), "w", encoding="utf-8") as f:
         f.write(JS_PRELUDE)
     c, o, e = run([NODE, "run.cjs"], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def dart2js(test):
@@ -469,7 +474,7 @@ def work_dir(tool, test):
 
 def vm(test):
     c, o, e = run([DART] + assert_flags() + experiment_flags(test) + ["--packages=" + os.path.join(SDK, ".dart_tool/package_config.json"), test], SDK)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def dartaot(test):
@@ -481,7 +486,7 @@ def dartaot(test):
     if c != 0 or not os.path.exists(exe):
         return compile_failure(c, o, e)
     c, o, e = run([exe], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def forge(test):
@@ -490,7 +495,7 @@ def forge(test):
     if c != 0 or not os.path.exists(os.path.join(d, "main.mjs")):
         return compile_failure(c, o, e)
     c, o, e = run([NODE, "main.mjs"], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def wasm(test):
@@ -503,7 +508,7 @@ def wasm(test):
         c, o, e = run([NODE, os.path.join(ROOT, "runtime", "wasm", "run_node.mjs"), module], d)
     else:
         c, o, e = run([WASM_RUN, module], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def jit(test):
@@ -512,7 +517,7 @@ def jit(test):
     # Loading LLVM and generating the code happen in this process.
     c, o, e = run([FORGE, "run"] + assert_flags() + ["--packages", os.path.join(SDK, ".dart_tool/package_config.json")]
                   + forge_experiment_flags(test) + [test], SDK, 300)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def native(test):
@@ -525,7 +530,7 @@ def native(test):
     if c != 0 or not os.path.exists(exe):
         return compile_failure(c, o, e)
     c, o, e = run([exe], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 ERROR_LINE = re.compile(r"^(?:error: )?(.+?\.dart):(\d+):(\d+): Error: (.*)$", re.M)
@@ -546,7 +551,7 @@ def check(cmd, output):
     c, o, e = run(cmd, SDK, 120)
     if os.path.exists(output):
         shutil.rmtree(output) if os.path.isdir(output) else os.remove(output)
-    return {"code": c, "out": "", "errors": static_errors(o + "\n" + e, SDK), "err": (o + e)[-2000:]}
+    return {"code": c, "out": "", "errors": static_errors(o + "\n" + e, SDK), "err": clip(o + e)}
 
 
 def kernel(test):
@@ -608,7 +613,7 @@ def dart2wasm(test):
     if c != 0:
         return compile_failure(c, o, e)
     c, o, e = run([NODE, os.path.join(ROOT, "runtime", "wasm", "run_dart2wasm.mjs"), os.path.join(d, "main.mjs"), module], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def by_policy(r):
@@ -734,7 +739,7 @@ def ddc(test):
         return {"code": -1000, "out": "", "err": "no export"}
     open(os.path.join(d, "main.mjs"), "w").write(MAIN_MJS.format(exp=exp, mod=mod))
     c, o, e = run([NODE, "main.mjs"], d)
-    return {"code": c, "out": o, "err": e[-2000:]}
+    return {"code": c, "out": o, "err": clip(e)}
 
 
 def copy_package(source, rel):
@@ -958,7 +963,7 @@ def outcome(r):
 
 
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "language-suite-known.txt")
-KNOWN_RULES = ("dart2js", "text", "stack", "crash", "refused", "accepted")
+KNOWN_RULES = ("dart2js", "text", "stack", "crash", "refused", "accepted", "apart")
 
 
 def known_differences(path=KNOWN):
@@ -970,7 +975,7 @@ def known_differences(path=KNOWN):
                 continue
             fields = [x.strip() for x in line.split("|")]
             rule, _, words = fields[2].partition(":") if len(fields) == 4 else ("", "", "")
-            if len(fields) != 4 or not all(fields) or rule not in KNOWN_RULES or (rule == "refused") != bool(words.strip()):
+            if len(fields) != 4 or not all(fields) or rule not in KNOWN_RULES or (rule in ("refused", "apart")) != bool(words.strip()) or (rule == "apart" and " // " not in words):
                 raise ValueError("%s:%d: expected `targets | program | rule | reason`" % (path, number))
             found.append(tuple(fields))
     return found
@@ -989,19 +994,22 @@ def error_messages(r):
             line = re.sub(r"(integer literal) \S+", r"\1", line)
         else:
             # dart2js: the message alone, or after the class; its stack frames start with `at`.
-            line = "" if line.startswith(("at ", "node:", "/")) or line == "Unhandled exception:" else line
-            line = re.sub(r"^(Uncaught )?Error: ", "", line)
+            line = "" if line.startswith(("at ", "node:", "/", "Node.js v")) or line == "Unhandled exception:" else line
+            # An error with a cause is printed as an object: `a: 'the message',`.
+            quoted = re.match(r"""(?:dartException: \w+ \{ )?a: (['"])(.*)\1,?""", line)
+            line = quoted[2] if quoted else re.sub(r"^(Uncaught )?Error: ", "", line)
         if len(line) > 8:
             found.add(line)
     return found
 
 
-def known_reason(tool, test, r, vm_r, web_r, known):
+def known_reason(tool, test, r, vm_r, web_r, known, level=None):
     """Why the difference of `test` is not a defect, or None: the reason of its
     line in language-suite-known.txt, if the line's rule still holds."""
     target = {"jsprod": "js"}.get(tool, tool)
+    names = {target, target + (level or "")}
     for targets, program, rule, reason in known:
-        if target not in targets.split() or not fnmatch.fnmatchcase(test, program):
+        if not names & set(targets.split()) or not fnmatch.fnmatchcase(test, program):
             continue
         if limit_reached(r) is not None or vm_r is None:
             continue
@@ -1016,6 +1024,10 @@ def known_reason(tool, test, r, vm_r, web_r, known):
         elif rule == "dart2js":
             holds = (differs and failed(r) and failed(web_r) and (r["code"] == -1000) == (web_r["code"] == -1000)
                      and error_messages(r) & error_messages(web_r))
+        elif rule.startswith("apart:"):
+            ours, theirs = [x.strip() for x in rule.partition(":")[2].split(" // ")]
+            holds = (differs and failed(web_r) and theirs in web_r["err"]
+                     and (r["code"] == 0 if ours == "passes" else failed(r) and ours in r["err"]))
         elif rule == "stack":
             words = lambda x: {re.sub(r"\d+", "0", m) for m in error_messages(x)}
             holds = differs and r["code"] > 0 and web_r["code"] > 0 and words(r) & words(web_r)
@@ -1040,7 +1052,8 @@ def report(name, ref_name="vm", alt_name=None):
     alt = read_json(alt_path) if tool in ("wasm", "forge", "jsprod") and os.path.exists(alt_path) else {}
     bad = [t for t in status["selected"] if t in status.get("failures", ())]
     known = known_differences()
-    reasons = {t: known_reason(tool, t, results[t], ref.get(t), alt.get(t), known) for t in bad}
+    reasons = {t: known_reason(tool, t, results[t], ref.get(t), alt.get(t), known,
+                              status["profile"].get("jsLevel")) for t in bad}
     bad, accepted = [t for t in bad if not reasons[t]], [t for t in bad if reasons[t]]
     lost = [t for t in bad if no_verdict(results[t])]
     bad = [t for t in bad if t not in lost]
