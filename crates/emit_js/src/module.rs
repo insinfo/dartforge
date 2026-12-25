@@ -2961,21 +2961,20 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !user_nsm && !inaccessible {
                 continue;
             }
-            // A superclass of the declaring library that has the member in its
-            // interface already forwards it.
-            let owner = match mk {
-                crate::ctx::MemberKind::Method(f)
-                | crate::ctx::MemberKind::Getter(f)
-                | crate::ctx::MemberKind::Setter(f) => ctx.program.function(f).class,
-                crate::ctx::MemberKind::Field(_) => None,
-            };
+            // A concrete superclass of the declaring library that has a member
+            // of the name in its interface already forwards it.
+            let setter = matches!(mk, crate::ctx::MemberKind::Setter(_));
             if inaccessible
-                && let Some(owner) = owner
+                && let Some(library) = declaring
+                && (ctx.unfit_private_member(c, &name, setter, library)).is_none()
                 && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
-                    Some(ctx.lib_of_class(k)) == declaring
+                    ctx.lib_of_class(k) == library
                         && !ctx.program.class(k).modifiers.abstract_
                         && ctx.has_user_nsm(k)
-                        && ctx.as_super(&ctx.this_ty(k), owner).is_some()
+                        && std::iter::once(&k).chain(ctx.class_supers(k)).any(|&s| {
+                            ctx.lib_of_class(s) == library
+                                && ctx.declared_member(s, &name, setter).is_some()
+                        })
                 })
             {
                 continue;
@@ -3043,6 +3042,16 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         setter_sigs.push((raw, value));
                     }
                     crate::ctx::MemberKind::Field(_) => {}
+                }
+                // An accessor alone would hide the other half of an inherited pair.
+                if !matches!(mk, crate::ctx::MemberKind::Method(_))
+                    && ctx.has_concrete_member(c, &name, !setter, lib)
+                {
+                    cw.line(&if setter {
+                        format!("get {key}() {{ return super{key}; }}")
+                    } else {
+                        format!("set {key}(v) {{ super{key} = v; }}")
+                    });
                 }
                 continue;
             }

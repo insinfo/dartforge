@@ -3,6 +3,10 @@
 //! `rejection/cfe_3_6_2.txt` has programs with the verdict the official compiler
 //! gave them. The ones it accepts must pass with no error, which matters more
 //! than the rest: they are the programs an analyzer-like checker would refuse.
+//! What comes after a line `// lib.dart` is the library `lib.dart` of the program.
+//!
+//! The verdicts of `rejection/specification.txt` are those of the language
+//! specification and of `dart analyze`.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -65,8 +69,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
     found
 }
 
-fn check() {
-    let cases = include_str!("rejection/cfe_3_6_2.txt");
+fn check(cases: &str) -> usize {
     let tmp = tempfile::tempdir().unwrap();
     // Errors carry the canonical path of their file.
     let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
@@ -75,7 +78,15 @@ fn check() {
     for (i, case) in cases.split("\n=== ").skip(1).enumerate() {
         let (verdict, source) = case.split_once('\n').unwrap();
         let file = dir.join(format!("case_{i}.dart"));
-        std::fs::write(&file, source).unwrap();
+        let library = format!("case_{i}_lib.dart");
+        let main = match source.split_once("// lib.dart\n") {
+            Some((main, text)) => {
+                std::fs::write(dir.join(&library), text).unwrap();
+                main.replace("lib.dart", &library)
+            }
+            None => source.to_string(),
+        };
+        std::fs::write(&file, main).unwrap();
         files.push(file);
         verdicts.push((verdict, source));
     }
@@ -99,17 +110,29 @@ fn check() {
             wrong.push(format!("{verdict}:\n{source}\nours: {ours:#?}"));
         }
     }
-    assert!(verdicts.len() > 400, "only {} cases", verdicts.len());
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     assert!(found.is_empty(), "errors outside the cases: {found:#?}");
+    verdicts.len()
+}
+
+#[test]
+fn the_overrides_that_the_specification_forbids_are_refused() {
+    with_a_large_stack(|| assert!(check(include_str!("rejection/specification.txt")) >= 6));
 }
 
 #[test]
 fn the_verdicts_are_the_cfes() {
+    with_a_large_stack(|| {
+        let cases = check(include_str!("rejection/cfe_3_6_2.txt"));
+        assert!(cases > 400, "only {cases} cases");
+    });
+}
+
+fn with_a_large_stack(test: fn()) {
     // The inference of the batch recurses more than a test thread's stack holds.
     std::thread::Builder::new()
         .stack_size(1 << 29)
-        .spawn(check)
+        .spawn(test)
         .unwrap()
         .join()
         .unwrap();

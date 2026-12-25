@@ -23,9 +23,10 @@ use dartforge_elements::model::{ClassId, LibraryId, Program, UnitId};
 use dartforge_elements::redeclare::{NewUnit, redeclare};
 use dartforge_intern::Interner;
 use dartforge_types::const_eval::citations::Citations;
+use dartforge_types::dump::display_string;
 use dartforge_types::resolved::UnitBodyTypes;
 use dartforge_types::{BodyTypes, CoreTypes, OutlineTypes, SharedInference, TypeTable};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 /// The types a table may gain, besides half of what the outline had, before the
@@ -187,6 +188,83 @@ impl World {
                 .any(|&s| self.is_under(s, bases, under));
         under.insert(c, found);
         found
+    }
+
+    /// What the classes of `lib` make of the private members of other libraries,
+    /// by the URI of those: a digest of each class that brings together members
+    /// that none of its superclasses has together. The storage of a private field
+    /// depends on it (a mixin applied over a class that declares the name, a class
+    /// that answers with a thrower), so when it changes that library is written
+    /// again too, although it does not import `lib`.
+    pub fn private_members_joined(
+        &self,
+        interner: &Interner,
+        lib: LibraryId,
+    ) -> BTreeMap<String, u64> {
+        let mut digests: BTreeMap<String, Fnv> = BTreeMap::new();
+        for &c in &self.program.index().library_classes[lib.0 as usize] {
+            let Some(data) = self.outline.hierarchy.get(c) else {
+                continue;
+            };
+            let mut by_library: BTreeMap<LibraryId, Vec<ClassId>> = BTreeMap::new();
+            for &s in data.supertypes.keys() {
+                let class = self.program.class(s);
+                if class.library != lib
+                    && !self.program.library(class.library).is_sdk
+                    && (class.instance_members.keys())
+                        .any(|&m| interner.resolve(m).starts_with('_'))
+                {
+                    by_library.entry(class.library).or_default().push(s);
+                }
+            }
+            if by_library.is_empty() {
+                continue;
+            }
+            // What `c` inherits, in the order of its superclasses and mixins.
+            let mut chain: Vec<ClassId> = Vec::new();
+            let mut stack = vec![c];
+            while let Some(k) = stack.pop() {
+                if !chain.contains(&k) {
+                    chain.push(k);
+                    let class = self.program.class(k);
+                    stack.extend(class.supertype_class);
+                    stack.extend(&class.mixin_classes);
+                }
+            }
+            for (library, mut supers) in by_library {
+                // A superclass of the library has the others as supertypes.
+                let superclass = |k: &ClassId| self.program.class(*k).supertype_class;
+                let known = std::iter::successors(superclass(&c), superclass)
+                    .take(self.program.classes.len())
+                    .any(|s| {
+                        self.outline.hierarchy.get(s).is_some_and(|d| {
+                            (supers.iter()).all(|k| *k == s || d.supertypes.contains_key(k))
+                        })
+                    });
+                if known {
+                    continue;
+                }
+                let position = |k: &ClassId| chain.iter().position(|x| x == k);
+                supers.sort_by_key(|k| (position(k).unwrap_or(usize::MAX), k.0));
+                let class = self.program.class(c);
+                let digest = (digests)
+                    .entry(self.program.library(library).uri.clone())
+                    .or_default();
+                digest.bytes(interner.resolve(class.name).as_bytes());
+                digest.sep();
+                digest.bool(class.modifiers.abstract_);
+                for s in supers {
+                    digest.bool(position(&s).is_some());
+                    let ty =
+                        display_string(&self.table, data.supertypes[&s], interner, &self.program);
+                    digest.bytes(ty.as_bytes());
+                    digest.sep();
+                }
+            }
+        }
+        (digests.into_iter())
+            .map(|(uri, digest)| (uri, digest.value()))
+            .collect()
     }
 
     /// Have the types or the elements grown enough to start over?

@@ -26,7 +26,7 @@ use dartforge_emit_js::rejection::{self, CompileError};
 use dartforge_intern::Interner;
 use dartforge_types::BodyTypes;
 use hashes::{LibraryHashes, library_hashes};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use world::{Numbering, World};
@@ -185,6 +185,8 @@ struct Comparison {
     hashes: Vec<(LibraryId, LibraryHashes)>,
     /// The libraries to reemit; `None`, all of them.
     affected: Option<Vec<LibraryId>>,
+    /// [`World::private_members_joined`] of the libraries to reemit.
+    joined: Vec<(LibraryId, BTreeMap<String, u64>)>,
 }
 
 /// An edit that compiles more than one library in this many leaves memory worth
@@ -206,6 +208,8 @@ pub struct Session {
     units: AnalyzedUnitCache,
     /// `library uri` → hashes of the last compilation that succeeded.
     hashes: HashMap<String, LibraryHashes>,
+    /// `library uri` → [`World::private_members_joined`], of the same compilation.
+    joined: HashMap<String, BTreeMap<String, u64>>,
     /// Each module of the last compilation: its path and the hash of its text,
     /// which is on disk.
     modules: HashMap<String, blake3::Hash>,
@@ -343,6 +347,7 @@ impl Session {
             interner: Interner::new(),
             units: AnalyzedUnitCache::new(),
             hashes: HashMap::new(),
+            joined: HashMap::new(),
             modules: HashMap::new(),
             paths: Default::default(),
             numbering: Numbering::default(),
@@ -633,11 +638,11 @@ impl Session {
         // The hashes come before body inference: they are what says what
         // needs to be reanalyzed and reemitted.
         let t = Instant::now();
-        let Comparison { hashes, affected } = self.compare_hashes(world, rel);
+        let comparison = self.compare_hashes(world, rel);
         rel.hashes = t.elapsed();
 
         let t = Instant::now();
-        let libraries: Vec<LibraryId> = match &affected {
+        let libraries: Vec<LibraryId> = match &comparison.affected {
             None => (0..world.program.libraries.len() as u32)
                 .map(LibraryId)
                 .filter(|l| !world.program.library(*l).is_sdk)
@@ -680,7 +685,7 @@ impl Session {
         rel.errors = t.elapsed();
         rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
         let result = if errors.is_empty() {
-            self.emit(world, &bodies, hashes, affected, rel)
+            self.emit(world, &bodies, comparison, rel)
         } else {
             Err(Failure::new(errors))
         };
@@ -689,16 +694,20 @@ impl Session {
         result
     }
 
-    /// Emits the libraries of `affected` (`None`, all of them), writes the modules
+    /// Emits the affected libraries of `comparison`, writes the modules
     /// that changed and takes the revision as the last good one.
     fn emit(
         &mut self,
         world: &mut World,
         bodies: &BodyTypes,
-        hashes: Vec<(LibraryId, LibraryHashes)>,
-        affected: Option<Vec<LibraryId>>,
+        comparison: Comparison,
         rel: &mut Report,
     ) -> Result<(), Failure> {
+        let Comparison {
+            hashes,
+            affected,
+            joined,
+        } = comparison;
         let World {
             program,
             table,
@@ -810,6 +819,10 @@ impl Session {
         rel.write = t.elapsed();
         if whole_program {
             self.hashes.clear();
+            self.joined.clear();
+        }
+        for (l, digests) in joined {
+            self.joined.insert(program.library(l).uri.clone(), digests);
         }
         for (l, h) in hashes {
             self.hashes.insert(program.library(l).uri.clone(), h);
@@ -821,11 +834,12 @@ impl Session {
 
     /// Hashes the libraries with a changed file, fills in the report what changed
     /// and says **which libraries need to be reemitted**: those whose content
-    /// changed (the JS comes from the body) and, through an API change, their
-    /// dependents. `None` means "emit everything": the first compilation, or one
-    /// with other libraries, or the same ones in another order (the imports of a
-    /// module follow it). The session keeps the previous hashes until the
-    /// revision compiles.
+    /// changed (the JS comes from the body), through an API change, their
+    /// dependents, and those whose private members the classes of these bring
+    /// together in another way. `None` means "emit everything": the first
+    /// compilation, or one with other libraries, or the same ones in another order
+    /// (the imports of a module follow it). The session keeps the previous hashes
+    /// until the revision compiles.
     fn compare_hashes(&self, world: &World, rel: &mut Report) -> Comparison {
         let program = &world.program;
         let whole = self.hashes.is_empty()
@@ -872,11 +886,38 @@ impl Session {
         dependents.dedup();
         rel.invalidated_dependents = dependents.len();
         affected.extend(dependents);
+        let compared: Vec<LibraryId> = if whole {
+            (0..program.libraries.len() as u32).map(LibraryId).collect()
+        } else {
+            affected.clone()
+        };
+        let mut joined = Vec::new();
+        let mut other_storage: HashSet<String> = HashSet::new();
+        for l in compared {
+            let library = program.library(l);
+            if library.is_sdk {
+                continue;
+            }
+            let now = world.private_members_joined(&self.interner, l);
+            if !whole {
+                let none = BTreeMap::new();
+                let before = self.joined.get(&library.uri).unwrap_or(&none);
+                let differ = |uri: &&String| now.get(*uri) != before.get(*uri);
+                other_storage.extend(now.keys().chain(before.keys()).filter(differ).cloned());
+            }
+            joined.push((l, now));
+        }
+        for (i, l) in program.libraries.iter().enumerate() {
+            if other_storage.contains(&l.uri) {
+                affected.push(LibraryId(i as u32));
+            }
+        }
         affected.sort_by_key(|l| l.0);
         affected.dedup();
         Comparison {
             hashes,
             affected: (!whole).then_some(affected),
+            joined,
         }
     }
 }

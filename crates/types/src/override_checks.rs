@@ -26,7 +26,7 @@ use crate::super_parameters::{inherited_default, super_parameter};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Diagnostic, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
-    ClassId, FunctionElementId, FunctionKind, FunctionRef, Program, UnitId, VariableRef,
+    ClassId, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program, UnitId, VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, MemberKind, ParameterKind};
 use dartforge_intern::{Interner, SymbolId};
@@ -90,14 +90,15 @@ impl Ctx<'_> {
     }
 
     /// The member `key` in the interface of class `d` (`getMember2`) or
-    /// inherited by it (`getInherited2`), by the `Name` of the verified library.
+    /// inherited by it (`getInherited2`). A private name is the one of `library`.
     fn inheritance_member(
         &mut self,
         d: ClassId,
+        library: LibraryId,
         key: SymbolId,
         inherited: bool,
     ) -> Option<crate::inheritance::InterfaceMember> {
-        let the_name = crate::inheritance::MemberName::new(self.interner, self.library, key);
+        let the_name = crate::inheritance::MemberName::new(self.interner, library, key);
         let mut h = std::mem::take(&mut self.inheritance);
         let r = {
             let mut p = crate::inheritance::OutlineProvider {
@@ -121,17 +122,18 @@ impl Ctx<'_> {
     /// interface type `s` (the combined signature, with `topMerge`), with the
     /// type as seen by `s`.
     fn in_interface(&mut self, s: TypeId, key: SymbolId, _prof: u32) -> Option<(Finding, TypeId)> {
-        self.in_interface_ex(s, key, false)
+        self.in_interface_ex(s, self.library, key, false)
     }
 
     /// `InheritanceManager3.getInherited(s, the_name)`.
     fn inherited(&mut self, s: TypeId, key: SymbolId) -> Option<(Finding, TypeId)> {
-        self.in_interface_ex(s, key, true)
+        self.in_interface_ex(s, self.library, key, true)
     }
 
     fn in_interface_ex(
         &mut self,
         s: TypeId,
+        library: LibraryId,
         key: SymbolId,
         inherited: bool,
     ) -> Option<(Finding, TypeId)> {
@@ -139,7 +141,7 @@ impl Ctx<'_> {
             Type::Interface { class, args, .. } => (class, args),
             _ => return None,
         };
-        let m = self.inheritance_member(d, key, inherited)?;
+        let m = self.inheritance_member(d, library, key, inherited)?;
         let formals: Box<[TypeParamId]> =
             self.outline.classes.get(d.0 as usize)?.type_params.clone();
         let t = if !formals.is_empty() && formals.len() == args.len() {
@@ -187,6 +189,18 @@ impl Ctx<'_> {
         Some(substitute(sig, &subst, self.table))
     }
 
+    /// `InheritanceManager3.getInterface`.
+    fn interface(&mut self, c: ClassId) -> std::rc::Rc<crate::inheritance::Interface> {
+        let mut p = crate::inheritance::OutlineProvider {
+            program: self.program,
+            interner: self.interner,
+            core: self.core,
+            outline: self.outline,
+            table: &mut *self.table,
+        };
+        self.inheritance.interface(&mut p, c)
+    }
+
     /// `ParameterElement.isCovariant` of member `f` as seen by class `c`: the one
     /// declared in it (written plus inherited from the overridden members) or the
     /// implemented one (with inherited covariance).
@@ -196,20 +210,9 @@ impl Ctx<'_> {
         f: FunctionElementId,
         key: SymbolId,
     ) -> (Vec<usize>, Vec<SymbolId>) {
-        let the_name =
-            crate::inheritance::MemberName::new(self.interner, self.program.class(c).library, key);
-        let mut h = std::mem::take(&mut self.inheritance);
-        let i = {
-            let mut p = crate::inheritance::OutlineProvider {
-                program: self.program,
-                interner: self.interner,
-                core: self.core,
-                outline: self.outline,
-                table: &mut *self.table,
-            };
-            h.interface(&mut p, c)
-        };
-        self.inheritance = h;
+        let library = self.program.function(f).library;
+        let the_name = crate::inheritance::MemberName::new(self.interner, library, key);
+        let i = self.interface(c);
         let m = i
             .declared
             .get(&the_name)
@@ -442,6 +445,75 @@ impl Ctx<'_> {
     }
 }
 
+impl Ctx<'_> {
+    /// Whether `own` overrides `base`, the type of the member `overridden`, thanks
+    /// to the `covariant` of the latter, which the member of a mixin does not
+    /// inherit: the CFE takes that of the positional parameters of a method and
+    /// that of a field, for a parameter with a narrower type
+    /// (`checkMethodOverride`, `checkSetterOverride`). The analyzer refuses it.
+    fn covariant_in_overridden(
+        &mut self,
+        own: TypeId,
+        base: TypeId,
+        overridden: Finding,
+        key: SymbolId,
+    ) -> bool {
+        if !self.table.for_compile
+            || (self.kind(overridden.function) == Some(Kind::Setter)
+                && self
+                    .program
+                    .function(overridden.function)
+                    .variable
+                    .is_none())
+        {
+            return false;
+        }
+        let (mut positions, _) =
+            self.effective_covariant(overridden.owner, overridden.function, key);
+        let (
+            Type::Function {
+                type_params: own_params,
+                positional: own_positional,
+                optional: own_optional,
+                ..
+            },
+            Type::Function {
+                type_params: base_params,
+                positional: base_positional,
+                optional: base_optional,
+                ..
+            },
+        ) = (self.table.get(own).clone(), self.table.get(base).clone())
+        else {
+            return false;
+        };
+        // The type parameters of the overridden method are those of the method.
+        let mut renamed = HashMap::new();
+        for (&b, &o) in base_params.iter().zip(own_params.iter()) {
+            let t = self.table.intern(Type::TypeParameter {
+                param: o,
+                nullable: false,
+            });
+            renamed.insert(b, t);
+        }
+        let nth = |a: &[TypeId], b: &[TypeId], i: usize| a.iter().chain(b).nth(i).copied();
+        positions.retain(|&i| {
+            let (Some(o), Some(b)) = (
+                nth(&own_positional, &own_optional, i),
+                nth(&base_positional, &base_optional, i),
+            ) else {
+                return false;
+            };
+            let b = substitute(b, &renamed, self.table);
+            let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
+            is_subtype(o, b, &mut env)
+        });
+        let own = self.for_subtype(own, &positions, &[]);
+        let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
+        !positions.is_empty() && is_subtype(own, base, &mut env)
+    }
+}
+
 /// A member to check: the function, its type in the class that receives it,
 /// the class that declares it (name in the message, covariance, inference)
 /// and where to report.
@@ -463,16 +535,15 @@ impl Ctx<'_> {
             .interner
             .resolve(self.program.function(m.function).name)
             .to_string();
+        // A mixin applied in another library brings its private names along: the
+        // CFE checks them there as it checks the public ones.
         let library = self.program.class(m.declaring).library;
         let (pos, names) = self.effective_covariant(m.declaring, m.function, key);
         let to_sub = self.for_subtype(m.ty, &pos, &names);
         for &s in supers {
-            let Some((finding, from_super)) = self.in_interface(s, key, 0) else {
+            let Some((finding, from_super)) = self.in_interface_ex(s, library, key, false) else {
                 continue;
             };
-            if the_name.starts_with('_') && self.program.class(finding.owner).library != library {
-                continue;
-            }
             if self.kind(finding.function) != Some(the_kind) {
                 continue;
             }
@@ -485,7 +556,7 @@ impl Ctx<'_> {
                 let mut env = SubtypeEnv::new(self.table, &self.outline.hierarchy, self.core);
                 is_subtype(to_sub, expected, &mut env)
             };
-            if !ok {
+            if !ok && !self.covariant_in_overridden(to_sub, expected, finding, key) {
                 let code = if the_kind == Kind::Setter {
                     c::INVALID_OVERRIDE_SETTER
                 } else {
@@ -570,7 +641,7 @@ pub fn invalid_overrides(
         core,
         outline,
         inheritance: crate::inheritance::InheritanceManager::default(),
-        library: dartforge_elements::model::LibraryId(0),
+        library: LibraryId(0),
     };
     let mut output = Vec::new();
     // Accessors and methods by source node.
@@ -741,6 +812,102 @@ pub fn invalid_overrides(
     output
 }
 
+/// The private members of other libraries that the concrete classes of the
+/// program have in their interface and implement with a type that does not fit
+/// (`class F extends A implements I {}` with `num get _m` in `A` and `int get _m`
+/// in `I`). The class cannot see the name, so the error of a public member is not
+/// one here: the class gets a member that throws. Each with the member of the
+/// interface. The front end of 3.6.2 refuses the class, that of 3.14.5 does not.
+pub fn unfit_private_members(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+) -> HashMap<(ClassId, SymbolId, LibraryId), FunctionElementId> {
+    let mut cx = Ctx {
+        program,
+        interner,
+        table,
+        core,
+        outline,
+        inheritance: crate::inheritance::InheritanceManager::default(),
+        library: LibraryId(0),
+    };
+    let mut found = HashMap::new();
+    // The private instance members that each class met declares.
+    let mut private: HashMap<ClassId, Box<[SymbolId]>> = HashMap::new();
+    for c in (0..program.classes.len() as u32).map(ClassId) {
+        let class = program.class(c);
+        if program.library(class.library).is_sdk
+            || class.modifiers.abstract_
+            || class.modifiers.sealed
+            || class.kind == dartforge_elements::model::ClassKind::Mixin
+        {
+            continue;
+        }
+        let Some(data) = outline.hierarchy.get(c) else {
+            continue;
+        };
+        // Only a name with two declarations can have an implementation of
+        // another type than the interface's: few classes get past this.
+        let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
+        for &k in data.supertypes.keys() {
+            let library = program.class(k).library;
+            if library != class.library && !program.library(library).is_sdk {
+                let declared = private.entry(k).or_insert_with(|| {
+                    (program.class(k).instance_members.keys().copied())
+                        .filter(|&n| interner.resolve(n).starts_with('_'))
+                        .collect()
+                });
+                names.extend(declared.iter().map(|&n| (n, library)));
+            }
+        }
+        names.sort_unstable();
+        let mut repeated: Vec<(SymbolId, LibraryId)> = names
+            .windows(2)
+            .filter(|w| w[0] == w[1])
+            .map(|w| w[0])
+            .collect();
+        repeated.dedup();
+        if repeated.is_empty() {
+            continue;
+        }
+        let interface = cx.interface(c);
+        for (key, library) in repeated {
+            let name = crate::inheritance::MemberName::new(interner, library, key);
+            let (Some(required), Some(actual)) =
+                (interface.map.get(&name), interface.implemented.get(&name))
+            else {
+                continue;
+            };
+            if actual.ty == required.ty
+                || actual.kind != required.kind
+                || interface.forwarded.contains(&name)
+            {
+                continue;
+            }
+            let (mut positions, mut names) = (Vec::new(), Vec::new());
+            for p in actual
+                .the_covariant
+                .iter()
+                .chain(required.the_covariant.iter())
+            {
+                match p {
+                    crate::inheritance::Param::Index(i) => positions.push(*i),
+                    crate::inheritance::Param::MemberName(n) => names.push(*n),
+                }
+            }
+            let own = cx.for_subtype(actual.ty, &positions, &names);
+            let mut env = SubtypeEnv::new(cx.table, &outline.hierarchy, core);
+            if !is_subtype(own, required.ty, &mut env) {
+                found.insert((c, key, library), required.function);
+            }
+        }
+    }
+    found
+}
+
 /// Where the name of function `f` is (that of the field or variable, for an
 /// implicit accessor).
 fn name_of(program: &Program, f: FunctionElementId) -> Option<(UnitId, Span)> {
@@ -877,7 +1044,7 @@ pub fn getters_and_setters(
         core,
         outline,
         inheritance: crate::inheritance::InheritanceManager::default(),
-        library: dartforge_elements::model::LibraryId(0),
+        library: LibraryId(0),
     };
     let mut output = Vec::new();
     // Local accessors: `(holder, the_name)` → getters and setters.
@@ -1530,7 +1697,7 @@ pub fn abstract_members(
         core,
         outline,
         inheritance: crate::inheritance::InheritanceManager::default(),
-        library: dartforge_elements::model::LibraryId(0),
+        library: LibraryId(0),
     };
     let mut output = Vec::new();
     let nsm = interner.lookup("noSuchMethod");
@@ -2123,7 +2290,7 @@ pub fn conflicting_members(
         core,
         outline,
         inheritance: crate::inheritance::InheritanceManager::default(),
-        library: dartforge_elements::model::LibraryId(0),
+        library: LibraryId(0),
     };
     let mut output = Vec::new();
     for &cid in &program.index().library_classes[lib.0 as usize] {
@@ -2394,7 +2561,7 @@ pub fn enum_statics(
             };
             let found = |cx: &mut Ctx<'_>, text: &str| {
                 interner.lookup(text).is_some_and(|k| {
-                    cx.inheritance_member(owner, k, false)
+                    cx.inheritance_member(owner, lib, k, false)
                         .is_some_and(|m| !synthetic(&m))
                 })
             };
@@ -2608,7 +2775,7 @@ pub fn enum_members(
         core,
         outline,
         inheritance: crate::inheritance::InheritanceManager::default(),
-        library: dartforge_elements::model::LibraryId(0),
+        library: LibraryId(0),
     };
     let mut output = Vec::new();
     let Some(enum_core) = cx.core_class("Enum") else {

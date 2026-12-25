@@ -641,3 +641,43 @@ fn what_is_inferred_from_a_library_declared_again() {
         (&[("c.dart", "const limit = 'a';\nint unused = 1;\n")], Kept),
     ]);
 }
+
+/// The storage of a private field depends on the classes of other libraries: a
+/// mixin applied over a class that declares the name, a check that a supertype
+/// asks for, a class that answers with a thrower. An edit of those classes writes
+/// the library of the field again.
+#[test]
+fn classes_of_other_libraries_change_the_storage_of_private_fields() {
+    let lib = |value: &str| {
+        format!(
+            "class Base {{ covariant num _x = {value}; void put(num v) {{ _x = v; }} num get x => _x; }}\nmixin Narrow {{ int _x = 2; }}\nmixin Again on Base {{ num _x = 5; }}\nabstract class Asks {{ int get _x; }}\n"
+        )
+    };
+    let main = |class: &str| {
+        format!("import 'a.dart';\n{class}\nvoid main() {{ print(K()); print(Base().x); }}\n")
+    };
+    let value = lib("1");
+    let plain = main("class K extends Base {}");
+    scenario(&[
+        (&[("main.dart", &plain), ("a.dart", &value)], Loaded),
+        (
+            &[("main.dart", &main("class K extends Base with Narrow {}"))],
+            Loaded,
+        ),
+        (&[("a.dart", &lib("3"))], Kept),
+        (
+            &[(
+                "main.dart",
+                &main("class K extends Base implements Asks {}"),
+            )],
+            Loaded,
+        ),
+        (&[("a.dart", &lib("4"))], Kept),
+        (&[("main.dart", &plain)], Loaded),
+        (
+            &[("main.dart", &main("class K implements Base {}"))],
+            Loaded,
+        ),
+        (&[("main.dart", &plain)], Loaded),
+    ]);
+}
