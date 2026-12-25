@@ -37,7 +37,11 @@ use std::fmt::Write;
 ///   barrier (it is not a reference; the VM's `_setLength`);
 /// * `@df.list_write_data(l, d)`: replaces the storage of a `_GrowableList`
 ///   with the barrier when `d` has the shape of the current one (returns 1); otherwise it does not write
-///   and returns 0 (the native gives the shape to the new one).
+///   and returns 0 (the native gives the shape to the new one);
+/// * `@df.list_literal_word/_ref(l, i, v)`: writes element `i` of the list of a
+///   literal, a `_GrowableList` whose shape is known; `@df.list_literal_append_*(l, v)`
+///   appends to it. One instruction for each element in the function of the literal:
+///   what they compute takes no slot of its frame at `-O0`.
 pub const HELPERS: &str = "define internal i64 @df.list_len(i64 %l) alwaysinline {\n\
   %p = inttoptr i64 %l to ptr\n\
   %q = getelementptr inbounds i8, ptr %p, i64 14\n\
@@ -152,6 +156,62 @@ grava:\n\
 fim:\n\
   %r = phi i64 [ 1, %grava ], [ 0, %entrada ]\n\
   ret i64 %r\n\
+}\n\
+define internal void @df.list_literal_word(i64 %l, i64 %i, i64 %v) alwaysinline {\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %e = call ptr @df.list_element(i64 %a, i64 %i)\n\
+  store i64 %v, ptr %e, align 8\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_ref(i64 %l, i64 %i, i64 %v) {\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  call void @df.list_write_ref(i64 %a, i64 %i, i64 %v)\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_append_word(i64 %l, i64 %v) {\n\
+entry:\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %len = call i64 @df.list_len(i64 %l)\n\
+  %cap = call i64 @df.list_len(i64 %a)\n\
+  %has = icmp ult i64 %len, %cap\n\
+  %x = call i1 @llvm.expect.i1(i1 %has, i1 true)\n\
+  br i1 %x, label %write, label %full\n\
+full:\n\
+  call void @dartforge_list_literal_grow(i64 %l)\n\
+  %b = load i64, ptr %q, align 8\n\
+  br label %write\n\
+write:\n\
+  %s = phi i64 [ %a, %entry ], [ %b, %full ]\n\
+  %e = call ptr @df.list_element(i64 %s, i64 %len)\n\
+  store i64 %v, ptr %e, align 8\n\
+  %n = add i64 %len, 1\n\
+  call void @df.list_write_len(i64 %l, i64 %n)\n\
+  ret void\n\
+}\n\
+define internal void @df.list_literal_append_ref(i64 %l, i64 %v) {\n\
+entry:\n\
+  %p = inttoptr i64 %l to ptr\n\
+  %q = getelementptr inbounds i8, ptr %p, i64 22\n\
+  %a = load i64, ptr %q, align 8\n\
+  %len = call i64 @df.list_len(i64 %l)\n\
+  %cap = call i64 @df.list_len(i64 %a)\n\
+  %has = icmp ult i64 %len, %cap\n\
+  %x = call i1 @llvm.expect.i1(i1 %has, i1 true)\n\
+  br i1 %x, label %write, label %full\n\
+full:\n\
+  %r = call i64 @dartforge_list_append(i64 %l, i64 %v)\n\
+  ret void\n\
+write:\n\
+  call void @df.list_write_ref(i64 %a, i64 %len, i64 %v)\n\
+  %n = add i64 %len, 1\n\
+  call void @df.list_write_len(i64 %l, i64 %n)\n\
+  ret void\n\
 }\n";
 
 // The numbers in the text of `HELPERS` are those of the layout contract (relative to the
@@ -249,6 +309,11 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.list_write_data", false, false),
     // Allocates the new storage (`df.allocate`, which may collect).
     ("df.list_grow", true, false),
+    ("df.list_literal_word", false, false),
+    ("df.list_literal_ref", false, false),
+    // Grow the storage when it is full.
+    ("df.list_literal_append_word", true, false),
+    ("df.list_literal_append_ref", true, false),
 ];
 
 /// The per-module emission state of lists.

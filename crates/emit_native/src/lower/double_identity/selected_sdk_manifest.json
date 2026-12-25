@@ -1,6 +1,6 @@
 {
   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
-  "core_fingerprint": "0f1f696300a820858145a86a7b1dd68b79fad52854e8a29d9033d42ee9ac01d6",
+  "core_fingerprint": "52184b06725e6d8ac23f050f152d59a23fb019c39180258eaf50e669ac35fd87",
   "schema": 1,
   "units": [
     {
@@ -241,12 +241,12 @@
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "8a6e5153ca200b2ac9703f359d864103c406dfa3e91ef83f1d5dee417f60a4fc"
+      "source_blake3": "8df19dba6cbf92cc0aa230c9dba4885ef8e8f50f3ffa4c418a8b2d3045ff8f70"
     },
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "8df19dba6cbf92cc0aa230c9dba4885ef8e8f50f3ffa4c418a8b2d3045ff8f70"
+      "source_blake3": "e82673c93bbdfb93da1fd48367ae4f988bafc891e493abafade08e17eaf52de5"
     },
     {
       "library": "dart:collection",
@@ -591,6 +591,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "08a8e347a8f55a1a3fdb340d1a8efd84bae6a689755e47cbf010dd507fed03fe"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "1519d0b2643040cc6cdbf0acc66bd23888751029fa4198cf5b0cc643583d6a3c"
     },
     {
@@ -701,11 +706,6 @@
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "c603aa8e85c7b65f61ae531463da1d65bd8d0f5c50d83fdc88f9f5856a7fd70e"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
       "source_blake3": "c652bb0ceb2989ba900424547856aae4971c84961816534eb52765faaa3e8412"
     },
     {
@@ -716,12 +716,12 @@
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "d030494ff0dd6ea053443b0ce784306640cf22edac2e39ff2b20a00f4a1dcbf6"
+      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
     },
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
+      "source_blake3": "d39836274e03d752bf125d63b51812e33843001a8b7565f1cc147df3a4634e07"
     },
     {
       "library": "dart:core",
