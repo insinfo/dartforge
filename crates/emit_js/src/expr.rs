@@ -610,6 +610,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         inst
     }
 
+    /// The type arguments that the common inference gave to the implicit
+    /// instantiation of the generic function that is the value of `e`, or that
+    /// is the `call` that `e` refers to implicitly. They do not follow from
+    /// the context alone: in `P<num> Function(int) f = P.new;` the lower bound
+    /// `int` of the parameter wins over the upper bound `num` of the result.
+    fn common_implicit_instantiation(&self, e: ExprId) -> Option<Vec<Ty>> {
+        if e.0 == u32::MAX {
+            return None;
+        }
+        let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
+        let types = unit
+            .tearoff_instantiation(e)
+            .or_else(|| unit.implicit_call_instantiations.get(&e).map(|a| &**a))?;
+        types.iter().map(|&t| self.common_ty_in_scope(t)).collect()
+    }
+
     /// Converts a type from the common inference into a `Ty` when every free
     /// type parameter in it is in scope in this emission (of the enclosing
     /// class or of an enclosing function), that is, when the rti recipe can
@@ -755,7 +771,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         match expected {
             Some(exp) => {
                 let whole = !self.uncoerced.remove(&e);
-                self.coerce_with(js, ty, exp, whole)
+                let inferred = self.common_implicit_instantiation(e);
+                self.coerce_inferred(js, ty, exp, whole, inferred.as_deref())
             }
             None => (js, ty),
         }
@@ -920,6 +937,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// [`Self::coerce_to`]; without `whole`, only the generic instantiation:
     /// the downcast and the `call` tear-off apply to the enclosing expression.
     fn coerce_with(&mut self, js: Js, ty: Ty, expected: &Ty, whole: bool) -> (Js, Ty) {
+        self.coerce_inferred(js, ty, expected, whole, None)
+    }
+
+    /// [`Self::coerce_with`]; `inferred` are the type arguments that the common
+    /// inference gave to the generic instantiation, if it recorded one.
+    fn coerce_inferred(
+        &mut self,
+        js: Js,
+        ty: Ty,
+        expected: &Ty,
+        whole: bool,
+        inferred: Option<&[Ty]>,
+    ) -> (Js, Ty) {
         if !whole && !matches!(ty, Ty::Fn { .. }) {
             return (js, ty);
         }
@@ -979,7 +1009,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let key = self.member_key_string(&ty, "call");
             let bound = Js::prim(format!("dart.bind({}, {key})", js.code));
             // A generic `call` tear-off still needs contextual instantiation.
-            return self.coerce_with(bound, mty, expected, true);
+            return self.coerce_inferred(bound, mty, expected, true, inferred);
         }
         if !etps.is_empty() {
             return (js, ty);
@@ -1007,9 +1037,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     t => t.clone(),
                 };
                 let mut subst = HashMap::default();
-                self.match_never.set(true);
-                self.match_type(&inner, expected, &free, &mut subst);
-                self.match_never.set(false);
+                if let Some(types) = inferred.filter(|t| t.len() == free.len()) {
+                    subst.extend(free.iter().copied().zip(types.iter().cloned()));
+                } else {
+                    self.match_never.set(true);
+                    self.match_type(&inner, expected, &free, &mut subst);
+                    self.match_never.set(false);
+                }
                 let mut rtis = Vec::new();
                 let mut constant = true;
                 for p in type_params {
