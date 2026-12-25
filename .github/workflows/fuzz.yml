@@ -1,0 +1,111 @@
+# Random programs of DartFuzz (Dart SDK 3.14.5, runtime/tools/dartfuzz) on the
+# JavaScript and native targets, against the Dart VM and dart2js 3.6.2:
+# scripts/dartfuzz/fuzz.py. Correctness only.
+name: Fuzz
+on:
+  push:
+    branches: ['proof/lang-fuzz-**']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  FIRST: '201'
+  COUNT: '300'
+  PARTS: '3'
+  # The log and the files of a run are public: fuzz.py, "With FUZZ_PUBLIC=1".
+  FUZZ_PUBLIC: '1'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
+      - name: What a public run may write
+        run: python3 scripts/dartfuzz/test_public.py
+      - name: The generator
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch 3.14.5 --filter=blob:none --sparse https://github.com/dart-lang/sdk.git "$RUNNER_TEMP/dart"
+          git -C "$RUNNER_TEMP/dart" sparse-checkout set runtime/tools/dartfuzz
+          cd scripts/dartfuzz && mkdir -p gen && cp gen.dart gen/
+          python3 patch_gen.py "$RUNNER_TEMP/dart/runtime/tools/dartfuzz"
+          "$DART_SDK/bin/dart" compile kernel -o gen.dill gen/gen.dart
+      - uses: ./.github/actions/llvm-apt
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
+      - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
+      - name: Pack
+        run: |
+          set -euo pipefail
+          find target/release/build -path '*/dartforge-emit-native-*/out/dartforge_*.a' > runtime.txt
+          [ -s runtime.txt ]
+          # The first --optimize of a machine also compiles the library, for minutes and with more memory than the
+          # limits of the programs: once, here. The path of the checkout is the same in every runner.
+          echo 'void main() { print("ready"); }' > hello.dart
+          export DARTFORGE_CACHE_DIR=$PWD/target/fuzz-cache DARTFORGE_NATIVE_CACHE=$PWD/target/fuzz-cache/native
+          for flag in "" --optimize --optimize; do
+            /usr/bin/time -v ./target/release/dartforge aot hello.dart hello $flag 2> time.txt; ./hello
+            grep -E 'Maximum resident|Elapsed' time.txt | sed "s/^/[$flag] /"
+          done
+          mkdir -p target/fuzz-cache; du -sh target/fuzz-cache target/fuzz-cache/native
+          tar -czf fuzz.tgz target/fuzz-cache target/release/dartforge target/release/dartforge-jsprod scripts/dartfuzz/gen.dill runtime/ddc/dart_sdk.js -T runtime.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: fuzz-binaries
+          path: fuzz.tgz
+          retention-days: 3
+          if-no-files-found: error
+  fuzz:
+    name: ${{ matrix.web == 'yes' && 'js' || 'native' }} ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        part: [0,1,2]
+        web: ['yes', 'no']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24.21.0
+      - uses: ./.github/actions/dart
+      - uses: ./.github/actions/llvm-apt
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: fuzz-binaries
+      - name: Programs
+        shell: bash
+        run: |
+          set -uo pipefail
+          tar -xzf fuzz.tgz && rm fuzz.tgz
+          export DARTFORGE_CACHE_DIR=$PWD/target/fuzz-cache DARTFORGE_NATIVE_CACHE=$PWD/target/fuzz-cache/native
+          size=$(((COUNT + PARTS - 1) / PARTS))
+          python3 scripts/dartfuzz/fuzz.py run $((FIRST + size * ${{ matrix.part }})) $size --web ${{ matrix.web }} --out report --jobs 4 --gc-every 5 2>&1 | tee counts.txt
+          grep -q ' programs in ' counts.txt || exit 1
+          mv counts.txt report/
+          { echo '```text'; sed -n '/^[0-9]* programs$/,$p' report/counts.txt | head -c 60000; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: fuzz-${{ matrix.web == 'yes' && 'js' || 'native' }}-${{ matrix.part }}
+          path: report
+          retention-days: 14
+          if-no-files-found: warn

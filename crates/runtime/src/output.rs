@@ -244,29 +244,218 @@ fn field_string(heap: &Heap, field: Option<crate::heap::Field>) -> Option<Text> 
     }
 }
 
-/// `Error.safeToString` of `dart:core`.
-///
-/// Reference: `sdk/lib/core/errors.dart`. It exists precisely so as NOT to call
-/// the object's `toString` — a `toString` that throws while an error message is
-/// being built would hide the original error. Therefore: numbers, `bool` and
-/// `null` through their `toString`; a `String` quoted with escapes; anything else
-/// through the object's identity form.
-///
-/// The identity forms below are the ones the VM 3.6.2 prints for the core lists
-/// (`Instance(length:N) of '_GrowableList'`), verified against the oracle; the
-/// corpus compares byte by byte.
+/// The fields of a record: the first `positional` have no name.
+struct RecordParts {
+    fields: Vec<i64>,
+    positional: usize,
+    names: Vec<String>,
+}
+
+/// The VM's `Object::ToCString`. Only borrows managed values while it builds
+/// the Rust string: the single Dart allocation comes after the last read.
+fn vm_object_text(heap: &Heap, h: i64) -> String {
+    let record = match vm_text_or_record(heap, h, false) {
+        Ok(text) => return text,
+        Err(record) => record,
+    };
+    // Records nest without a limit: a list of what is left to write, not a
+    // recursion on the stack of the program.
+    enum Part {
+        Text(&'static str),
+        Name(String),
+        Field(i64),
+    }
+    fn push(parts: &mut Vec<Part>, record: RecordParts) {
+        parts.push(Part::Text(")"));
+        let RecordParts { fields, positional, mut names } = record;
+        for (i, field) in fields.into_iter().enumerate().rev() {
+            parts.push(Part::Field(field));
+            if i >= positional {
+                parts.push(Part::Text(": "));
+                parts.push(Part::Name(names.pop().unwrap_or_default()));
+            }
+            if i != 0 {
+                parts.push(Part::Text(", "));
+            }
+        }
+        parts.push(Part::Text("Record ("));
+    }
+    let mut parts = Vec::new();
+    push(&mut parts, record);
+    let mut text = String::new();
+    while let Some(part) = parts.pop() {
+        match part {
+            Part::Text(t) => text.push_str(t),
+            Part::Name(name) => text.push_str(&name),
+            Part::Field(field) => match vm_text_or_record(heap, field, true) {
+                Ok(t) => text.push_str(&t),
+                Err(record) => push(&mut parts, record),
+            },
+        }
+    }
+    text
+}
+
+/// The text of `h`, or its parts if it is a record. `in_record`: `h` is a field.
+fn vm_text_or_record(heap: &Heap, h: i64, in_record: bool) -> Result<String, RecordParts> {
+    use crate::layout::{cid, flags};
+    let class = heap.class(h);
+    Ok(match class {
+        cid::NULL => "null".to_string(),
+        cid::SMI | cid::MINT => heap.int_of(h).unwrap().to_string(),
+        cid::DOUBLE => format_double(heap.double_of(h).unwrap()),
+        cid::BOOL => heap.bool_of(h).unwrap().to_string(),
+        cid::ONE_BYTE_STRING | cid::TWO_BYTE_STRING => string_in_text(heap, h),
+        cid::CLOSURE => closure_text(heap, h),
+        cid::RECORD => {
+            let fields = heap.record(h).unwrap().to_vec();
+            return Err(RecordParts { positional: fields.len(), fields, names: Vec::new() });
+        }
+        cid::GROWABLE_LIST => format!("Instance(length:{}) of '_GrowableList'", heap.list_len(h)),
+        cid::LIST | cid::IMMUTABLE_LIST => {
+            format!("{} len:{}", cid::SDK_CLASSES[class as usize - 1].2, heap.list_len(h))
+        }
+        c if cid::is_typed(c) => {
+            let name = cid::SDK_CLASSES[c as usize - 1].2;
+            if cid::is_internal_typed(c) && heap.header(h).flags & flags::EXTERNAL != 0 {
+                return Ok(format!("_External{}Array", &name[1..name.len() - "List".len()]));
+            }
+            name.to_string()
+        }
+        c if cid::is_simd(c) => simd_string(h).unwrap(),
+        cid::SEND_PORT => "SendPort".to_string(),
+        cid::CAPABILITY => "Capability".to_string(),
+        // The class id of a `StackTrace` of the runtime (`exceptions.rs`).
+        1006 => trace_text(h).unwrap_or_default(),
+        c if i64::from(c) == TYPE_CLASS => {
+            let ty = heap.readable_object(h).and_then(|o| o.first()).map_or(0, |f| f.0);
+            RTI.with(|u| u.borrow().type_object_text(ty, in_record))
+        }
+        _ => return declared_class_text(heap, h, class),
+    })
+}
+
+/// The SDK classes with a text of their own in the VM.
+#[derive(Clone, Copy)]
+enum VmText {
+    /// The name of the class, with its arguments.
+    Class,
+    /// The same for every instance.
+    Fixed(&'static str),
+    UserTag,
+    Pointer,
+    DynamicLibrary,
+    NativeFinalizer,
+    /// The class and the number of slots per element.
+    Hash(&'static str, i64),
+    RegExp,
+    StackTrace,
+}
+
+/// The [`VmText`] of the class `name` of the library `uri`: by declaration, so a
+/// class of the program with the same name has none.
+fn vm_text_of_class(uri: &str, name: &str) -> Option<VmText> {
+    Some(match (uri, name) {
+        ("dart:core", "_WeakReference" | "_FinalizerImpl") => VmText::Class,
+        ("dart:core", "_RegExp") => VmText::RegExp,
+        ("dart:core", "_StackTrace") => VmText::StackTrace,
+        ("dart:_compact_hash", "_Map") => VmText::Hash("_Map", 2),
+        ("dart:_compact_hash", "_ConstMap") => VmText::Hash("_ConstMap", 2),
+        ("dart:_compact_hash", "_Set") => VmText::Hash("_Set", 1),
+        ("dart:_compact_hash", "_ConstSet") => VmText::Hash("_ConstSet", 1),
+        ("dart:developer", "_UserTag") => VmText::UserTag,
+        ("dart:isolate", "_RawReceivePort") => VmText::Fixed("ReceivePort"),
+        ("dart:isolate", "_TransferableTypedDataImpl") => VmText::Fixed("TransferableTypedData"),
+        ("dart:ffi", "Pointer") => VmText::Pointer,
+        ("dart:ffi", "DynamicLibrary") => VmText::DynamicLibrary,
+        ("dart:ffi", "_NativeFinalizer") => VmText::NativeFinalizer,
+        _ => return None,
+    })
+}
+
+/// [`vm_text_or_record`] of an object whose class a library declares.
+fn declared_class_text(heap: &Heap, h: i64, class: i32) -> Result<String, RecordParts> {
+    if let Some(kind) = vm_text_class(i64::from(class)) {
+        return Ok(sdk_class_text(heap, h, class, kind));
+    }
+    if let Some(name) = text_with_arguments(h) {
+        return Ok(format!("Instance of '{name}'"));
+    }
+    let name = registered_name(class);
+    // The shape of a record with names has no declaration: its structural type
+    // gives them, in the order of the fields.
+    if name.as_ref().is_none_or(|name| name == "Record")
+        && let Some(object) = heap.readable_object(h)
+        && let meta = heap.metadata(h)
+        && meta != 0
+        && let Some(Type::Record { pos, named }) = global_type(meta - 1)
+    {
+        return Err(RecordParts {
+            fields: object.iter().map(|f| f.0).collect(),
+            positional: pos.len(),
+            names: named.iter().map(|(name, _)| name.clone()).collect(),
+        });
+    }
+    Ok(format!("Instance of '{}'", name.as_deref().unwrap_or("Object")))
+}
+
+/// The text of an object of an SDK class. The fields are read by position, the
+/// one of the declaration in `native_sdk` (the tests below).
+fn sdk_class_text(heap: &Heap, h: i64, class: i32, kind: VmText) -> String {
+    let object = heap.readable_object(h);
+    let field = |i| object.and_then(|o| o.get(i));
+    let int = |i| field(i).and_then(|f| field_int(heap, f)).unwrap_or(0);
+    let flag = |i| field(i).and_then(|f| field_bool(heap, f)).unwrap_or(false);
+    let reference = |i| field(i).filter(|f| f.1).map_or(0, |f| f.0);
+    match kind {
+        VmText::Class => {
+            text_with_arguments(h).or_else(|| registered_name(class)).unwrap_or_default()
+        }
+        VmText::Fixed(text) => text.to_string(),
+        VmText::UserTag => string_in_text(heap, reference(0)),
+        VmText::Pointer => format!("Pointer: address=0x{:x}", int(0) as usize),
+        VmText::DynamicLibrary => format!("DynamicLibrary: handle=0x{:x}", int(0) as usize),
+        VmText::NativeFinalizer => {
+            format!("_NativeFinalizer {}", vm_object_text(heap, reference(0)))
+        }
+        // `_usedData` and `_deletedKeys` of `_HashVMBase`.
+        VmText::Hash(name, slots) => format!("{name} len:{}", int(3) / slots - int(4)),
+        VmText::RegExp => {
+            let mut text = format!("RegExp: pattern={} flags=", string_in_text(heap, reference(0)));
+            for (enabled, letter) in [(!flag(2), 'i'), (flag(1), 'm'), (flag(4), 's'), (flag(3), 'u')] {
+                if enabled {
+                    text.push(letter);
+                }
+            }
+            text
+        }
+        VmText::StackTrace => trace_text(h).unwrap_or_default(),
+    }
+}
+
+/// A string inside the text of another object, without quotes. The VM writes it
+/// with `%s` and loses what follows a NUL, a defect that is not copied.
+fn string_in_text(heap: &Heap, h: i64) -> String {
+    heap.text(h).map(|t| t.to_dart_string()).unwrap_or_default()
+}
+
+/// A tear-off or an instantiation describes the underlying function.
+fn closure_text(heap: &Heap, h: i64) -> String {
+    let mut closure = heap.closure(h).unwrap();
+    while let Some((inner, _)) = instantiation_parts(heap, &closure) {
+        closure = heap.closure(inner).unwrap();
+    }
+    let mut text = format!("Closure: {}", type_text_of_value(h));
+    if let Some((name, is_static)) = TEAROFF_NAMES.with(|m| m.borrow().get(&closure.code).cloned()) {
+        text.push_str(&format!(" from Function '{name}':{}.", if is_static { " static" } else { "" }));
+    }
+    text
+}
+
+/// Error.safeToString quotes strings, but never calls user overrides.
 fn safe_to_string(heap: &Heap, handle: i64, output: &mut StringMut) {
     use crate::layout::cid;
-    if handle == 0 {
-        output.push_str("null");
-        return;
-    }
-    if crate::heap::smi::is_smi(handle) {
-        output.push_str(&crate::heap::smi::value(handle).to_string());
-        return;
-    }
-    let class = heap.class(handle);
-    match class {
+    match heap.class(handle) {
         cid::ONE_BYTE_STRING | cid::TWO_BYTE_STRING => {
             let text = heap.text(handle).expect("string viva");
             output.push('"');
@@ -282,21 +471,7 @@ fn safe_to_string(heap: &Heap, handle: i64, output: &mut StringMut) {
             }
             output.push('"');
         }
-        cid::LIST | cid::IMMUTABLE_LIST | cid::GROWABLE_LIST => {
-            let name = match class {
-                cid::LIST => "_List",
-                cid::IMMUTABLE_LIST => "_ImmutableList",
-                _ => "_GrowableList",
-            };
-            output.push_str(&format!("Instance(length:{}) of '{name}'", heap.list_len(handle)));
-        }
-        cid::MINT => output.push_str(&heap.int_of(handle).unwrap_or(0).to_string()),
-        cid::DOUBLE => output.push_str(&format_double(heap.double_of(handle).unwrap_or(0.0))),
-        cid::BOOL => output.push_str(if heap.bool_of(handle) == Some(true) { "true" } else { "false" }),
-        _ => {
-            let name = registered_name(class).unwrap_or_else(|| "Object".to_string());
-            output.push_str(&format!("Instance of '{name}'"));
-        }
+        _ => output.push_str(&vm_object_text(heap, handle)),
     }
 }
 
@@ -389,14 +564,11 @@ fn describe_ref(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         cid::MINT => output.push_str(&heap.int_of(r).unwrap_or(0).to_string()),
         cid::DOUBLE => output.push_str(&format_double(heap.double_of(r).unwrap_or(0.0))),
         cid::BOOL => output.push_str(if heap.bool_of(r) == Some(true) { "true" } else { "false" }),
-        cid::CLOSURE | cid::CONTEXT | cid::CELL | cid::STRING_ACCUMULATOR | cid::REGEXP_PROGRAM => {
+        cid::CONTEXT | cid::CELL | cid::STRING_ACCUMULATOR | cid::REGEXP_PROGRAM => {
             output.push_str("Instance");
         }
-        c if cid::is_typed(c) || cid::is_simd(c) => {
-            // Typed lists and SIMD values have the text of the Dart `toString`;
-            // this is the class name.
-            let name = registered_name(c).unwrap_or_default();
-            output.push_str(&format!("Instance of '{name}'"));
+        c if c == cid::CLOSURE || cid::is_typed(c) || cid::is_simd(c) => {
+            output.push_str(&vm_object_text(heap, r));
         }
         _ => describe_object(heap, r, depth, output),
     }
@@ -407,8 +579,7 @@ fn describe_ref(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
 /// `dart:core` ones registered by name).
 fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
     let Some(object) = heap.object(r) else {
-        let name = registered_name(heap.class(r)).unwrap_or_else(|| "Object".to_string());
-        output.push_str(&format!("Instance of '{name}'"));
+        output.push_str(&vm_object_text(heap, r));
         return;
     };
     let class_id = object.class_id;
@@ -480,14 +651,11 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         if has_val {
             let val_str = match fields.get(2) {
                 Some(&(0, true)) | None => "null".to_string(),
-                Some(&(v_bits, true)) => match heap.text(v_bits) {
-                    Some(s) => format!("\"{s}\""),
-                    None => {
-                        let mut tmp = StringMut::new();
-                        describe_ref(heap, v_bits, depth - 1, &mut tmp);
-                        tmp.end().to_dart_string()
-                    }
-                },
+                Some(&(v_bits, true)) => {
+                    let mut tmp = StringMut::new();
+                    safe_to_string(heap, v_bits, &mut tmp);
+                    tmp.end().to_dart_string()
+                }
                 Some(&(v_bits, false)) => v_bits.to_string(),
             };
             match (n_opt, m_opt) {
@@ -571,15 +739,8 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         match fields.first() {
             Some(&(b, is_ref)) if b != 0 => {
                 if is_ref {
-                    match heap.text(b) {
-                        Some(s) => output.push_str(&format!("Assertion failed: \"{s}\"")),
-                        None => {
-                            let mut s = StringMut::new();
-                            describe_ref(heap, b, depth - 1, &mut s);
-                            output.push_str("Assertion failed: ");
-                            output.0.extend(s.0);
-                        }
-                    }
+                    output.push_str("Assertion failed: ");
+                    safe_to_string(heap, b, output);
                 } else {
                     output.push_str(&format!("Assertion failed: {b}"));
                 }
@@ -596,10 +757,8 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
         if target == 0 {
             output.push_str("Concurrent modification during iteration.");
         } else {
-            let mut s = StringMut::new();
-            safe_to_string(heap, target, &mut s);
             output.push_str("Concurrent modification during iteration: ");
-            output.0.extend(s.0);
+            safe_to_string(heap, target, output);
             output.push('.');
         }
     } else if name == "TypeError" {
@@ -618,17 +777,8 @@ fn describe_object(heap: &Heap, r: i64, depth: usize, output: &mut StringMut) {
             Some(m) => output.push_str(&format!("NoSuchMethodError: {m}")),
             None => output.push_str("NoSuchMethodError"),
         }
-    } else if name == "StackTrace" || name == "_StackTrace" {
-        match text(0) {
-            Some(m) => output.push_string(&m),
-            // §13.14: the stored addresses, symbolized now.
-            None => {
-                let returns = object_returns(heap, r);
-                output.push_str(&if returns.is_empty() { TRACE_WITHOUT_TABLE.to_string() } else { symbolize_returns(&returns) });
-            }
-        }
     } else {
-        output.push_str(&format!("Instance of '{name}'"));
+        output.push_str(&vm_object_text(heap, r));
     }
 }
 
@@ -701,4 +851,163 @@ pub extern "C" fn dartforge_to_string_handle(handle: i64) -> i64 {
         drop(heap_ref);
         heap.borrow_mut().allocate_string(text.view())
     })
+}
+
+#[cfg(test)]
+mod tests_vm_object_text {
+    use super::*;
+    use crate::layout::cid;
+    use crate::lists::Element;
+    use crate::typed_lists::ty;
+
+    fn check(h: i64, expected: &str) {
+        HEAP.with(|heap| {
+            let heap = heap.borrow();
+            let mut safe = StringMut::new();
+            safe_to_string(&heap, h, &mut safe);
+            assert_eq!(safe.end().to_dart_string(), expected);
+        });
+        let text = dartforge_native_Object_toString(h);
+        HEAP.with(|heap| assert_eq!(heap.borrow().text(text).unwrap().to_dart_string(), expected));
+    }
+
+    /// `vm_object_text` reads fields by position: these are the declarations of
+    /// the overlay, the same file for every SDK. No field of an SDK class is
+    /// left out of the layout.
+    #[test]
+    fn fields_read_by_position_are_where_the_overlay_declares_them() {
+        fn fields<'a>(source: &'a str, class: &str) -> Vec<&'a str> {
+            let start = source.find(&format!("class {class}")).unwrap();
+            let body = &source[start..start + source[start..].find("\n}").unwrap()];
+            let member = |l: &&str| l.starts_with("  ") && !l.starts_with("   ") && l.trim_end().ends_with(';');
+            (body.lines().filter(member))
+                .filter(|l| !["  static ", "  //", "  @", "  }"].iter().any(|p| l.starts_with(p)))
+                .map(|l| l.trim_end().trim_end_matches(';').split(" = ").next().unwrap())
+                .filter(|l| !l.contains('('))
+                .filter(|l| !l.contains("=>"))
+                .map(|l| l.rsplit(' ').next().unwrap())
+                .collect()
+        }
+        let hash = include_str!("../../../native_sdk/collection/compact_hash.dart");
+        let regexp = include_str!("../../../native_sdk/core/regexp_patch.dart");
+        let tag = include_str!("../../../native_sdk/developer/profiler.dart");
+        let pointer = include_str!("../../../native_sdk/ffi/ffi_patch.dart");
+        let library = include_str!("../../../native_sdk/ffi/ffi_dynamic_library_patch.dart");
+        let finalizer = include_str!("../../../native_sdk/ffi/ffi_native_finalizer_patch.dart");
+        let map = fields(hash, "_HashVMBase implements");
+        assert_eq!(map[3..], ["_usedData", "_deletedKeys"], "{map:?}");
+        let flags = ["pattern", "isMultiLine", "isCaseSensitive", "isUnicode", "isDotAll"];
+        assert_eq!(fields(regexp, "_RegExp implements")[..5], flags);
+        assert_eq!(fields(tag, "_UserTag implements"), ["label"]);
+        assert_eq!(fields(pointer, "Pointer<T")[0], "_address");
+        assert_eq!(fields(library, "DynamicLibrary ")[0], "_handle");
+        assert_eq!(fields(finalizer, "_NativeFinalizer implements")[0], "_callback");
+    }
+
+    #[test]
+    fn list_identity_uses_storage_class_and_logical_length() {
+        let growable = HEAP.with(|h| h.borrow_mut().new_growable(1, 8, Element::General));
+        check(growable, "Instance(length:1) of '_GrowableList'");
+        let fixed = HEAP.with(|h| h.borrow_mut().new_list(cid::LIST, 2, Element::General));
+        check(fixed, "_List len:2");
+        let immutable = HEAP.with(|h| h.borrow_mut().new_list(cid::IMMUTABLE_LIST, 1, Element::General));
+        check(immutable, "_ImmutableList len:1");
+        let bytes = HEAP.with(|h| h.borrow_mut().new_typed(ty::UINT8, 16));
+        let frame = dartforge_arc_frame_open_v1(1);
+        dartforge_arc_frame_copy_v1(frame, 0, bytes);
+        check(bytes, "_Uint8List");
+        for (class, name) in [
+            (cid::BYTE_DATA_VIEW, "_ByteDataView"),
+            (cid::UNMODIFIABLE_BYTE_DATA_VIEW, "_UnmodifiableByteDataView"),
+            (cid::view(ty::UINT8, false), "_Uint8ArrayView"),
+            (cid::view(ty::FLOAT32X4, true), "_UnmodifiableFloat32x4ArrayView"),
+        ] {
+            let view = HEAP.with(|h| h.borrow_mut().new_view(class, bytes, 0, 1));
+            check(view, name);
+        }
+        dartforge_arc_frame_close_v1(frame);
+        let external = HEAP.with(|h| h.borrow_mut().external_typed(ty::UINT8, std::ptr::null_mut(), 0));
+        check(external, "_ExternalUint8Array");
+        check(new_i32x4([-1, 0, 1, 2]), "[ffffffff, 00000000, 00000001, 00000002]");
+    }
+
+    #[test]
+    fn only_the_sdk_declaration_has_vm_text() {
+        std::thread::spawn(|| {
+            register_rti_table(
+                b"C501 0 _Map\nB501 dart:_compact_hash _Map\n\
+                  C502 0 _Map\nB502 file:///main.dart _Map\n\
+                  C503 1 _WeakReference\nB503 dart:core _WeakReference\n\
+                  C504 0 P\nB504 file:///main.dart P\n",
+            );
+            CLASS_NAMES.with(|m| m.borrow_mut().insert(502, "_Map".to_string()));
+            let fields = [(0, true), (0, false), (0, true), (6, false), (1, false)];
+            let map = HEAP.with(|h| h.borrow_mut().new_object(501, &fields));
+            let frame = dartforge_arc_frame_open_v1(1);
+            dartforge_arc_frame_copy_v1(frame, 0, map);
+            check(map, "_Map len:2");
+            CLASS_NAMES.with(|m| m.borrow_mut().insert(1010, "ConcurrentModificationError".to_string()));
+            HEAP.with(|h| {
+                let mut heap = h.borrow_mut();
+                let error = heap.new_object(1010, &[(map, true)]);
+                assert_eq!(describe_handle(&heap, error), "Concurrent modification during iteration: _Map len:2.");
+            });
+            dartforge_arc_frame_close_v1(frame);
+            check(HEAP.with(|h| h.borrow_mut().new_object(502, &fields)), "Instance of '_Map'");
+            let weak = HEAP.with(|h| h.borrow_mut().new_object(503, &[]));
+            let ty = units_recipe("C503<C504>".encode_utf16().collect());
+            dartforge_rti_set(weak, ty);
+            check(weak, "_WeakReference<P>");
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn type_objects_have_internal_text_only_inside_records() {
+        std::thread::spawn(|| {
+            register_rti_table(b"C505 0 int\nC506 0 String\n");
+            let function = units_recipe("F<0;C505;1;C506;>?".encode_utf16().collect());
+            RTI.with(|u| {
+                let u = u.borrow();
+                assert_eq!(u.type_object_text(function, false), "((String) => int)?");
+                assert_eq!(u.type_object_text(function, true), "((dynamic, String) => int)?");
+            });
+        }).join().unwrap();
+    }
+
+    #[test]
+    fn record_fields_use_vm_text_under_collection() {
+        for arc in [false, true] {
+            std::thread::spawn(move || {
+                register_class_library(601, "dart:developer", "_UserTag");
+                register_class_library(602, "dart:core", "_RegExp");
+                let (frame, record, names) = HEAP.with(|h| {
+                    h.replace(Heap::new(true));
+                    let mut heap = h.borrow_mut();
+                    if arc {
+                        heap.enable_arc();
+                    }
+                    let frame = heap.push_owning_frame(0);
+                    let label = heap.allocate_str("é😀\0b");
+                    heap.root(frame, label);
+                    let tag = heap.new_object(601, &[(label, true)]);
+                    heap.root(frame, tag);
+                    let re = heap.new_object(602, &[
+                        (label, true), (1, false), (0, false), (Heap::box_bool(true), true), (1, false),
+                    ]);
+                    heap.root(frame, re);
+                    let inner = heap.new_counted_record(&[tag, re]);
+                    heap.root(frame, inner);
+                    let record = heap.new_object(603, &[(inner, true), (0, true)]);
+                    heap.root(frame, record);
+                    let names = heap.allocate_str("a");
+                    heap.root(frame, names);
+                    (frame, record, names)
+                });
+                dartforge_rti_named_record(record, 1, names);
+                dartforge_arc_collect();
+                check(record, "Record (Record (é😀\0b, RegExp: pattern=é😀\0b flags=imsu), a: null)");
+                HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+            }).join().unwrap();
+        }
+    }
 }

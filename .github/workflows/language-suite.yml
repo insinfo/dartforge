@@ -21,7 +21,7 @@
 name: Language suite
 on:
   push:
-    branches: ['proof/lang-**']
+    branches: ['proof/lang-**', '!proof/lang-fuzz-**']
   workflow_dispatch:
 permissions:
   contents: read
