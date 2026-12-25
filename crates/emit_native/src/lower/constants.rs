@@ -51,17 +51,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match &expr.kind {
             ExprKind::Int(s) => {
                 let t = self.source()[s.start..s.end].replace('_', "");
-                let v: i64 = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X"))
-                {
-                    u64::from_str_radix(h, 16).ok()? as i64
-                } else {
-                    // See `lower_expr`: the literal is read as a `u64`.
-                    t.parse::<u64>().ok()? as i64
-                };
-                // `const D(10)` is `const D(10.0)` for a parameter of type `double`.
-                if by_value && self.ctx.get_type(self.unit_id, e) == Some(self.ctx.core.double) {
-                    return Some(format!("d:{}", (v as u64 as f64).to_bits()));
+                // `const D(10)` is `const D(10.0)` for a parameter of type `double`,
+                // and `'$v'` of a `const double v = 1` is `1.0`.
+                if self.ctx.get_type(self.unit_id, e) == Some(self.ctx.core.double) {
+                    let v = dartforge_types::inference::integer_as_double(&t)?;
+                    return Some(format!("d:{}", v.to_bits()));
                 }
+                // See `lower_expr`: the literal is read as a `u64`.
+                let v = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+                    Some(h) => u64::from_str_radix(h, 16).ok()?,
+                    None => t.parse::<u64>().ok()?,
+                } as i64;
                 Some(format!("i:{v}"))
             }
             ExprKind::Double(s) => {
@@ -578,8 +578,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.environment_key(self.unit_id, key, 0)?;
             return match self.environment_value(self.unit_id, key, kind, has) {
                 Some(Constant::Bool(value)) => Some(format!("b:{value}")),
+                Some(Constant::Int(value)) => Some(format!("i:{value}")),
                 Some(Constant::String(value)) => Some(format!("s:{value:?}")),
-                _ => {
+                // A known value without a key here is not the default.
+                Some(_) => None,
+                None => {
                     if let Some(default) = arguments.args.iter().find(|a| {
                         a.name
                             .is_some_and(|n| self.ctx.symbol_name(n.sym) == "defaultValue")

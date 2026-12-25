@@ -1,0 +1,7 @@
+-p dartforge-emit-js-production --test native_object_text -- --ignored
+-p dartforge-emit-js-production --test js_runtime -- --ignored
+-p dartforge-emit-js-production --test signature_tearoffs -- --ignored
+-p dartforge-emit-js-production --lib
+-p dartforge-emit-js --lib
+-p dartforge-world
+-p dartforge-differential --lib

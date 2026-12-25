@@ -16,8 +16,8 @@
 
 use crate::resolve::OutlineTypes;
 use crate::subtyping::{SubtypeEnv, is_subtype};
-use crate::table::{CoreTypes, TypeId, TypeTable};
-use dartforge_elements::model::{FunctionElementId, FunctionRef, Program};
+use crate::table::{CoreTypes, Type, TypeId, TypeTable};
+use dartforge_elements::model::{FunctionElementId, FunctionRef, Program, Unit};
 use dartforge_frontend::ast::{self, ExprKind, MemberKind};
 use dartforge_intern::Interner;
 
@@ -146,7 +146,7 @@ pub fn inherited_default(
         Some(t) => t,
         None => {
             let declared = type_of((owner, index))?;
-            literal_type(program.unit(unit).ast.expr(written), declared, core).unwrap_or(declared)
+            literal_type(program.unit(unit), written, declared, table, core).unwrap_or(declared)
         }
     };
     // Each constructor of the chain copies the default of the next one, and so
@@ -155,7 +155,11 @@ pub fn inherited_default(
         let own = type_of(p)?;
         // Without the bodies of the owner's library the type may be unknown, as
         // when the LSP analyzes a single file: no false error.
-        if inferred == Some(core.dynamic_) && !table.for_compile {
+        // An integer literal is `dynamic` only when it is already an error
+        // (`inference::integers`).
+        if inferred == Some(core.dynamic_)
+            && (!table.for_compile || is_integer_literal(program.unit(unit), written))
+        {
             continue;
         }
         let mut env = SubtypeEnv::new(table, &outline.hierarchy, core);
@@ -166,15 +170,51 @@ pub fn inherited_default(
     Some((owner, index))
 }
 
-/// The type of the literal `e` in a parameter of type `declared`.
-fn literal_type(e: &ast::Expr, declared: TypeId, core: &CoreTypes) -> Option<TypeId> {
-    Some(match e.kind {
+/// The type of the literal `e` of `unit` in a parameter of type `declared`.
+fn literal_type(
+    unit: &Unit,
+    e: ast::ExprId,
+    declared: TypeId,
+    table: &TypeTable,
+    core: &CoreTypes,
+) -> Option<TypeId> {
+    Some(match &unit.ast.expr(e).kind {
         ExprKind::Null => core.null,
         ExprKind::Bool(_) => core.bool_,
-        ExprKind::Int(_) if declared == core.double => core.double,
+        ExprKind::Int(span)
+            if is_double_context(declared, table, core)
+                && (!table.for_compile
+                    || crate::inference::exact_as_double(&unit.source[span.start..span.end])) =>
+        {
+            core.double
+        }
         ExprKind::Int(_) => core.int,
         ExprKind::Double(_) => core.double,
         ExprKind::String(_) => core.string,
         _ => return None,
     })
+}
+
+/// `1`, `-1` or one of them in parentheses.
+fn is_integer_literal(unit: &Unit, e: ast::ExprId) -> bool {
+    match &unit.ast.expr(e).kind {
+        ExprKind::Int(_) => true,
+        ExprKind::Parenthesized(x)
+        | ExprKind::Unary {
+            op: ast::UnaryOp::Neg,
+            operand: x,
+        } => is_integer_literal(unit, *x),
+        _ => false,
+    }
+}
+
+/// `isDoubleContext`: `double`, `double?`, or `FutureOr` of one of them.
+fn is_double_context(mut ty: TypeId, table: &TypeTable, core: &CoreTypes) -> bool {
+    while let Type::FutureOr { arg, .. } = table.get(ty) {
+        ty = *arg;
+    }
+    match (table.get(ty), table.get(core.double)) {
+        (Type::Interface { class, .. }, Type::Interface { class: double, .. }) => class == double,
+        _ => false,
+    }
 }

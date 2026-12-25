@@ -17,8 +17,10 @@
 //! member access may start a few columns before the CFE's offset.
 
 use crate::simple_bounds::{self, SimpleBounds};
+use dartforge_diagnostics::codes::compile_time_error;
 use dartforge_diagnostics::{Diagnostic, ErrorType, Severity, Span};
-use dartforge_elements::model::{LibraryId, Program, UnitId, UnitRole};
+use dartforge_elements::model::{ClassKind, LibraryId, Program, UnitId, UnitRole};
+use dartforge_frontend::ast::DeclKind;
 use dartforge_intern::Interner;
 use dartforge_types::{BodyTypes, CoreTypes, OutlineTypes, TypeTable};
 use std::collections::{HashMap, HashSet};
@@ -280,12 +282,45 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
     ));
 
     if a.table.web_target {
+        // A literal over 64 bits has that error on every target, and only it.
+        let too_large: HashSet<(UnitId, usize)> = (found.iter())
+            .filter(|(_, d)| named(d, "integer_literal_out_of_range"))
+            .map(|(u, d)| (*u, d.span.start))
+            .collect();
         for lib in &libraries {
             for &u in &program.library(*lib).units {
-                found.extend(inexact_integers(program, a, u).into_iter().map(|d| (u, d)));
+                let inexact = inexact_integers(program, a, u).into_iter();
+                found.extend(
+                    inexact
+                        .filter(|d| !too_large.contains(&(u, d.span.start)))
+                        .map(|d| (u, d)),
+                );
             }
         }
     }
+    // The CFE checks the argument of a constant constructor once. For `(1)` one
+    // of the two errors is at the parentheses and the other inside.
+    let without_parentheses = |u: UnitId, d: &Diagnostic| {
+        let source = &program.unit(u).source;
+        let (mut start, mut end) = (d.span.start, d.span.end);
+        while let Some(inside) = (source.get(start..end))
+            .and_then(|s| s.strip_prefix('('))
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let text = inside.trim();
+            start += 1 + (inside.len() - inside.trim_start().len());
+            end = start + text.len();
+        }
+        (u, start, end)
+    };
+    let arguments: HashSet<(UnitId, usize, usize)> = (found.iter())
+        .filter(|(_, d)| named(d, "argument_type_not_assignable"))
+        .map(|(u, d)| without_parentheses(*u, d))
+        .collect();
+    found.retain(|(u, d)| {
+        !(named(d, "const_constructor_param_type_mismatch")
+            && arguments.contains(&without_parentheses(*u, d)))
+    });
 
     let mut kept: Vec<(UnitId, Diagnostic)> = Vec::new();
     for (unit, d) in found {
@@ -323,6 +358,11 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
             )
         })
         .collect()
+}
+
+/// Whether `d` is the error that the analyzer calls `name`.
+fn named(d: &Diagnostic, name: &str) -> bool {
+    d.code.is_some_and(|c| c.info().name == name)
 }
 
 /// The `int` literals of `unit` that no JavaScript number represents
@@ -554,7 +594,18 @@ fn library_errors(
     found.extend(crate::imports::ambiguous_exports(program, lib, interner));
     found.extend(crate::imports::deferred_types(program, lib, interner));
     found.extend(crate::modifiers::outside_library(program, lib, interner));
-    found.extend(crate::clauses::check(program, lib, interner));
+    // The CFE has a rule of its own for the superclass again in `implements`.
+    let of_the_analyzer = |d: &Diagnostic| {
+        d.code.is_some_and(|c| {
+            c.info().unique == compile_time_error::IMPLEMENTS_SUPER_CLASS.info().unique
+        })
+    };
+    found.extend(
+        crate::clauses::check(program, lib, interner)
+            .into_iter()
+            .filter(|(_, d)| !of_the_analyzer(d)),
+    );
+    found.extend(implemented_superclasses(program, lib, interner));
     found.extend(crate::members::check(program, lib, interner));
     found.extend(simple_bounds::check(program, lib, interner, bounds));
 
@@ -646,8 +697,6 @@ fn applications_over_factories(
     lib: LibraryId,
     found: &mut Vec<(UnitId, Diagnostic)>,
 ) {
-    use dartforge_elements::model::ClassKind;
-    use dartforge_frontend::ast::DeclKind;
     for &c in &program.index().library_classes[lib.0 as usize] {
         let class = program.class(c);
         let (Some(d), Some(s)) = (class.decl, class.supertype_class) else {
@@ -674,6 +723,59 @@ fn applications_over_factories(
             found.push((d.unit, Diagnostic::with_code(code, k.name.span, names)));
         }
     }
+}
+
+/// The classes and mixins of `lib` that implement their own superclass, on the
+/// name of the declaration (the CFE's `ImplementsSuperClass`).
+///
+/// The superclass is that of the class the CFE builds. `class C extends A with M`
+/// extends a class made for `A with M`, so `C` may implement `A`, which the
+/// analyzer refuses. `class C = A with M` is that class itself. A mixin extends
+/// its single `on` type, or `Object` without one; two `on` types make a class
+/// of their own. The analyzer does not check mixins.
+fn implemented_superclasses(
+    program: &Program,
+    lib: LibraryId,
+    interner: &Interner,
+) -> Vec<(UnitId, Diagnostic)> {
+    let mut found = Vec::new();
+    for &id in &program.index().library_classes[lib.0 as usize] {
+        let class = program.class(id);
+        let Some(decl) = class.decl else { continue };
+        let name = match &program.unit(decl.unit).ast.decl(decl.decl).kind {
+            DeclKind::Class(x) => x.name,
+            DeclKind::Mixin(x) => x.name,
+            _ => continue,
+        };
+        let superclass = match class.kind {
+            ClassKind::Class if class.mixins.is_empty() => class.supertype_class,
+            ClassKind::MixinApplication if class.mixins.len() == 1 => class.supertype_class,
+            ClassKind::Mixin => match class.on.len() {
+                0 => class.interface_classes.iter().copied().find(|&i| {
+                    let i = program.class(i);
+                    interner.resolve(i.name) == "Object"
+                        && program.library(i.library).uri == "dart:core"
+                }),
+                1 => class.on_classes.first().copied(),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(s) = superclass
+            && class.interface_classes.contains(&s)
+        {
+            let superclass = interner.resolve(program.class(s).name);
+            found.push((
+                decl.unit,
+                Diagnostic::with_code(
+                    compile_time_error::IMPLEMENTS_SUPER_CLASS,
+                    name.span,
+                    [superclass],
+                ),
+            ));
+        }
+    }
+    found
 }
 
 /// `final` fields and variables that nothing initializes, and the non-nullable
