@@ -4011,7 +4011,7 @@ fn static_access(
                     .map(|&t| inf.type_argument_type(cx, t))
                     .collect::<Vec<_>>()
             });
-            constructor_tearoff(inf, cx, e, c, args, name, true, false)
+            constructor_tearoff(inf, cx, e, c, args, name, true)
         }
         TypeRef::Alias(c, args, td) => {
             let the_visible = !inf.interner.resolve(name.sym).starts_with('_')
@@ -4035,7 +4035,7 @@ fn static_access(
             }
             // Explicitly instantiated `X<T>.m`: the same
             // `CLASS_INSTANTIATION_ACCESS_TO_MEMBER` as the class.
-            constructor_tearoff(inf, cx, e, c, args, name, explicit_instance, true)
+            constructor_tearoff(inf, cx, e, c, args, name, explicit_instance)
         }
     }
 }
@@ -4143,11 +4143,6 @@ fn warn_unknown_instantiation(
 
 /// `C.the_name` / `C.new` as a value: the constructor's function type (generic
 /// over the class's parameters if not instantiated).
-/// `of_alias`: the receiver is a type alias; instantiated (`X<T>.new`),
-/// `AstRewriter` does not rewrite it into a constructor reference, and the
-/// missing `new` is an unknown member of the instantiation like any other
-/// name.
-#[allow(clippy::too_many_arguments)]
 fn constructor_tearoff(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
@@ -4156,7 +4151,6 @@ fn constructor_tearoff(
     args: Option<Vec<TypeId>>,
     name: ast::Name,
     diagnose_absence: bool,
-    of_alias: bool,
 ) -> TypeId {
     let explicit_instance = explicit_instantiation_receiver(inf, cx, e);
     let the_key = if Some(name.sym) == inf.sym.new_ {
@@ -4197,21 +4191,22 @@ fn constructor_tearoff(
     }
     // `ConstructorReferenceResolver.resolve`
     // (`an611:src/dart/resolver/constructor_reference_resolver.dart:31-41`):
-    // a generative one (also the synthetic unnamed one, which the model does
-    // not create) of an abstract class, on the whole `ConstructorReference`.
+    // a generative one (also the synthetic unnamed one) of an abstract class,
+    // on the whole `ConstructorReference`.
     let abstract_ = {
         let ce = inf.program.class(c);
         matches!(
             ce.kind,
             dartforge_elements::model::ClassKind::Class
                 | dartforge_elements::model::ClassKind::MixinApplication
-        ) && ce.modifiers.abstract_
+        ) && (ce.modifiers.abstract_ || ce.modifiers.sealed)
     };
-    let synthetic = constructor.is_none()
-        && !primary
-        && Some(the_key) == inf.sym.empty
-        && super::functions::without_implicit_name(inf, c);
-    if abstract_ && (synthetic || constructor.is_some_and(|f| !inf.program.function(f).factory)) {
+    // The synthetic unnamed one of an enum, which the model does not create.
+    let synthetic = constructor.is_none() && Some(the_key) == inf.sym.empty && {
+        let ce = inf.program.class(c);
+        ce.kind == dartforge_elements::model::ClassKind::Enum && ce.constructors.is_empty()
+    };
+    if abstract_ && constructor.is_some_and(|f| !inf.program.function(f).factory) {
         let sp = ast(inf, cx).expr(e).span;
         inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::TEAROFF_OF_GENERATIVE_CONSTRUCTOR_OF_ABSTRACT_CLASS, sp, &[]);
     }
@@ -4231,25 +4226,6 @@ fn constructor_tearoff(
         if primary {
             let sig = inf.primary_signature(c);
             return tearoff_with_arguments(inf, c, sig, args);
-        }
-        // `C<T>.new` is still a reference to the unnamed constructor. Its
-        // absence has a diagnostic at the `new` token, even when the receiver
-        // was instantiated explicitly.
-        if diagnose_absence && Some(name.sym) == inf.sym.new_ && !(of_alias && explicit_instance) {
-            let cls = inf.interner.resolve(inf.program.class(c).name);
-            let msg = if explicit_instance {
-                format!(
-                    "{}: '{cls}', 'new'",
-                    NEW_WITH_UNDEFINED_CONSTRUCTOR.template
-                )
-            } else {
-                format!(
-                    "{}: '{cls}'",
-                    NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT.template
-                )
-            };
-            inf.warning(msg, name.span);
-            return inf.core.dynamic_;
         }
         if explicit_instance && warn_class_instantiation(inf, cx, e, c, name, false) {
             return inf.core.dynamic_;
@@ -4385,7 +4361,7 @@ fn generic_alias_tearoff(
         inf.table.param_mut(p).explicit = inf.table.param(o).explicit;
     }
     let args: Vec<TypeId> = target_args.iter().map(|a| inf.subst(*a, &map)).collect();
-    let t = constructor_tearoff(inf, cx, e, c, Some(args), name, false, true);
+    let t = constructor_tearoff(inf, cx, e, c, Some(args), name, false);
     match inf.table.get(t).clone() {
         Type::Function {
             type_params,

@@ -815,9 +815,9 @@ fn resolve_written_target(
 #[derive(Clone, Copy)]
 enum Constructor {
     Declared(FunctionElementId),
-    /// The synthetic unnamed constructor of an abstract class or enum without a
-    /// declared constructor (the model only creates the one of concrete
-    /// classes), or the primary of an extension type.
+    /// The synthetic unnamed constructor of an enum without a declared
+    /// constructor (the model only creates the one of classes), or the primary
+    /// of an extension type.
     Implicit,
 }
 
@@ -835,50 +835,23 @@ fn find_constructor(
         Some(Some(f)) => Some(Constructor::Declared(f)),
         Some(None) => Some(Constructor::Implicit),
         None => {
-            if the_name.is_some() {
-                return None;
-            }
-            // The synthetic one that the model does not create, also forwarded
-            // through a mixin application.
-            let mut c = tgt;
-            loop {
-                let ce = inf.program.class(c);
-                match ce.kind {
-                    ClassKind::MixinApplication => c = ce.supertype_class?,
-                    ClassKind::Class | ClassKind::Enum if ce.constructors.is_empty() => {
-                        return Some(Constructor::Implicit);
-                    }
-                    _ => return None,
-                }
-            }
+            // The synthetic one of an enum, which the model does not create.
+            let ce = inf.program.class(tgt);
+            (the_name.is_none() && ce.kind == ClassKind::Enum && ce.constructors.is_empty())
+                .then_some(Constructor::Implicit)
         }
     }
-}
-
-/// The synthetic unnamed one that the model does not create (abstract class
-/// without a declared constructor, also through mixin applications).
-pub(crate) fn without_implicit_name(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
-    let mut current = c;
-    for _ in 0..16 {
-        let ce = inf.program.class(current);
-        match ce.kind {
-            ClassKind::MixinApplication => match ce.supertype_class {
-                Some(s) => current = s,
-                None => return false,
-            },
-            ClassKind::Class | ClassKind::Enum => return ce.constructors.is_empty(),
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// `isFactory`/`isConst` of a found constructor.
 fn factory_and_const(inf: &BodyInferrer<'_>, tgt: ClassId, c: Constructor) -> (bool, bool) {
     match c {
         Constructor::Declared(f) => {
-            let fe = inf.program.function(f);
-            (fe.factory, fe.const_)
+            let fe = inf.program.function(inf.program.public(f));
+            let const_ = fe.const_
+                && (fe.class == Some(tgt)
+                    || crate::const_eval::forwards_const(inf.program, inf.table, tgt));
+            (fe.factory, const_)
         }
         // An enum's synthetic one is `const`; a class's is not. The primary of
         // an extension type is `const` with `extension type const`.
@@ -1178,7 +1151,7 @@ fn redirecting_factory_target(
         if matches!(
             ce_target.kind,
             ClassKind::Class | ClassKind::MixinApplication
-        ) && ce_target.modifiers.abstract_
+        ) && (ce_target.modifiers.abstract_ || ce_target.modifiers.sealed)
             && !factory
         {
             let mut the_name = owner
@@ -1882,10 +1855,7 @@ fn super_constructor(
             }
             return Some((s, st, Constructor::Declared(f)));
         }
-        return (Some(key) == inf.sym.empty
-            && ce.constructors.is_empty()
-            && ce.kind == ClassKind::Class)
-            .then_some((s, st, Constructor::Implicit));
+        return None;
     }
     None
 }
@@ -3961,69 +3931,10 @@ pub(crate) fn validate_annotation_at(
             return;
         }
         InAnnotation::Class(k) => {
-            let kind = inf.program.class(k).kind;
-            let is_class = matches!(
-                kind,
-                dartforge_elements::model::ClassKind::Class
-                    | dartforge_elements::model::ClassKind::MixinApplication
-            );
-            // `C.new` is the unnamed constructor.
-            let ctor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| {
-                let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
-                let key = n.map(|n| n.sym).or(inf.sym.empty);
-                key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                    .is_some()
-            };
-            if kind == dartforge_elements::model::ClassKind::ExtensionType {
-                // The (primary) constructor of an extension type: the model does not put
-                // it in the table by name; no report.
-                false
-            } else if is_class && args {
-                let found = ctor(inf, mem);
-                // The constructor exists and is not `const`
-                // (`constant_verifier.dart:103-115`): on the whole annotation.
-                if found {
-                    let n = mem.filter(|n| inf.interner.resolve(n.sym) != "new");
-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
-                    let is_const = key
-                        .and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_);
-                    if !is_const {
-                        inf.warning_with_code(c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR, span, &[]);
-                    }
-                }
-                !found
-            } else {
-                // Without an argument list, an annotation that resolves to a `const`
-                // constructor is `NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS`
-                // (`constant_verifier.dart:103-128`), on the whole annotation; a
-                // constructor that is not `const` has its own code.
-                let const_constructor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| -> bool {
-                    let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
-                    key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_)
-                };
-                let of_member = match mem {
-                    Some(n) => {
-                        static_getter(inf, Some(k), None, n.sym).map(|g| g != Some(true) || args)
-                    }
-                    None => None,
-                };
-                match of_member {
-                    Some(invalid) => invalid,
-                    None => {
-                        let found = ctor(inf, mem);
-                        if found && !args && is_class && const_constructor(inf, mem) {
-                            inf.warning_with_code(
-                                c::NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS,
-                                span,
-                                &[],
-                            );
-                        }
-                        !found
-                    }
-                }
+            let getter = mem.and_then(|n| static_getter(inf, Some(k), None, n.sym));
+            match getter {
+                Some(g) => g != Some(true) || args,
+                None => !annotation_constructor(inf, unit, k, mem, args, target_name.span, span),
             }
         }
         InAnnotation::Extension(x) => {
@@ -4035,8 +3946,8 @@ pub(crate) fn validate_annotation_at(
         InAnnotation::Getter(g) => g != Some(true) || args,
         // Alias (`_typeAliasConstructorInvocation`/`_typeAliasGetter`, 3.6.2
         // `annotation_resolver.dart:274-285`, `:307-318`, `:383-413`): with
-        // arguments and a class target, it is a creation (the constructor decides,
-        // without a report here); otherwise the target's getter by the second
+        // arguments and a class target, it is a creation (the constructor
+        // decides); otherwise the target's getter by the second
         // name: without it (`@V`, or a function alias), `INVALID_ANNOTATION`.
         InAnnotation::Alias(td) => {
             let tgt = inf
@@ -4045,25 +3956,87 @@ pub(crate) fn validate_annotation_at(
                 .get(td.0 as usize)
                 .map(|d| d.target_type);
             let target_class = tgt.and_then(|t| match inf.table.get(t) {
-                Type::Interface { class, .. } => Some(*class),
+                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
+                    Some(*class)
+                }
                 _ => None,
             });
-            if args && target_class.is_some() {
-                false
-            } else {
-                match (target_class, mem) {
-                    (Some(k), Some(n)) => match static_getter(inf, Some(k), None, n.sym) {
-                        Some(g) => g != Some(true) || args,
-                        None => true,
-                    },
-                    _ => true,
+            let getter = match (target_class, mem) {
+                (Some(k), Some(n)) => static_getter(inf, Some(k), None, n.sym),
+                _ => None,
+            };
+            match (getter, target_class) {
+                (Some(g), _) => g != Some(true) || args,
+                (None, Some(k)) if args => {
+                    !annotation_constructor(inf, unit, k, mem, args, target_name.span, span)
                 }
+                _ => true,
             }
         }
         InAnnotation::Prefix | InAnnotation::Other => true,
     };
     if invalid {
         inf.warning_with_code(c::INVALID_ANNOTATION, span, &[]);
+    }
+}
+
+/// The annotation `span` as a use of the constructor `name` of `k`; false when
+/// there is none. `ConstantVerifier.visitAnnotation`
+/// (`constant_verifier.dart:103-128`): one that is not `const` is
+/// `NON_CONSTANT_ANNOTATION_CONSTRUCTOR` and one without an argument list is
+/// `NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS`, both on the whole annotation.
+/// `new` is the unnamed constructor. The analyzer says nothing of the creation
+/// of an enum or of an abstract class, which the CFE refuses.
+fn annotation_constructor(
+    inf: &mut BodyInferrer<'_>,
+    unit: UnitId,
+    k: ClassId,
+    name: Option<ast::Name>,
+    args: bool,
+    at: dartforge_diagnostics::Span,
+    span: dartforge_diagnostics::Span,
+) -> bool {
+    use dartforge_diagnostics::codes::compile_time_error as c;
+    let name = name
+        .filter(|n| inf.interner.resolve(n.sym) != "new")
+        .map(|n| n.sym);
+    let Some(found) = find_constructor(inf, k, name, annotation_library(inf, unit, k)) else {
+        return false;
+    };
+    let (factory, const_) = factory_and_const(inf, k, found);
+    let class = inf.program.class(k);
+    let code = if !const_ {
+        c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR
+    } else if !args {
+        c::NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS
+    } else if inf.table.for_compile && !factory && class.kind == ClassKind::Enum {
+        inf.warning_with_code(c::INSTANTIATE_ENUM, at, &[]);
+        return true;
+    } else if inf.table.for_compile
+        && !factory
+        && (class.modifiers.abstract_ || class.modifiers.sealed)
+    {
+        inf.warning_with_code(c::INSTANTIATE_ABSTRACT_CLASS, at, &[]);
+        return true;
+    } else {
+        return true;
+    };
+    inf.warning_with_code(code, span, &[]);
+    true
+}
+
+/// The library from which an annotation of `unit` looks for a constructor of
+/// `k`: `AnnotationResolver` also finds a private one of another library, which
+/// the CFE does not.
+fn annotation_library(
+    inf: &BodyInferrer<'_>,
+    unit: UnitId,
+    k: ClassId,
+) -> dartforge_elements::model::LibraryId {
+    if inf.table.for_compile {
+        inf.program.unit(unit).library
+    } else {
+        inf.program.class(k).library
     }
 }
 
@@ -4144,7 +4117,7 @@ pub(crate) fn annotation_arguments_in(
             None,
         ),
         [a, b] => match inf.program.lookup_in_unit(unit, *a).and_then(|x| x.getter) {
-            Some(el @ Element::Class(_)) => (Some(el), Some(*b)),
+            Some(el @ (Element::Class(_) | Element::Typedef(_))) => (Some(el), Some(*b)),
             _ => (
                 inf.program
                     .lookup_prefixed_in_unit(unit, *a, *b)
@@ -4160,26 +4133,46 @@ pub(crate) fn annotation_arguments_in(
         ),
         _ => (None, None),
     };
+    let ctor = ctor.filter(|&n| inf.interner.resolve(n) != "new");
     let u = inf.core.unknown;
     // `@B<T>()` with `B` a class alias: the arguments against the alias's
     // type parameters (`AnnotationInferrer` with the alias's constructor).
-    let c_original = c;
-    let (c, alias_params) = match c {
+    let (c, alias) = match c {
         Some(Element::Typedef(td)) => {
             let tgt = inf.outline.typedefs[td.0 as usize].target_type;
             match inf.table.get(tgt).clone() {
-                Type::Interface { class, .. } => (
-                    Some(Element::Class(class)),
-                    Some(inf.outline.typedefs[td.0 as usize].type_params.to_vec()),
-                ),
+                Type::Interface { class, args, .. }
+                | Type::ExtensionType {
+                    decl: class, args, ..
+                } => (Some(Element::Class(class)), Some((td, args.to_vec()))),
                 _ => (c, None),
             }
         }
         _ => (c, None),
     };
+    let alias_params = alias
+        .as_ref()
+        .map(|(td, _)| inf.outline.typedefs[td.0 as usize].type_params.to_vec());
     if let Some(Element::Class(c)) = c {
-        let key = ctor.or(inf.sym.empty);
-        if let Some(f) = key.and_then(|k| inf.program.class(c).constructors.get(&k).copied()) {
+        let found = find_constructor(inf, c, ctor, annotation_library(inf, unit, c));
+        // The primary constructor of an extension type has no element; the
+        // synthetic one of an enum has no parameters either.
+        let f = match found {
+            Some(Constructor::Declared(f)) => Some(Some(f)),
+            Some(Constructor::Implicit)
+                if inf.program.class(c).kind == ClassKind::ExtensionType =>
+            {
+                Some(None)
+            }
+            _ => None,
+        };
+        // The analyzer does not infer the annotation that names an extension type.
+        let f = f.filter(|_| {
+            inf.table.for_compile
+                || alias.is_some()
+                || inf.program.class(c).kind != ClassKind::ExtensionType
+        });
+        if let Some(f) = f {
             let explicit: Option<Vec<TypeId>> = if m.type_args.is_empty() {
                 None
             } else {
@@ -4203,18 +4196,13 @@ pub(crate) fn annotation_arguments_in(
                 {
                     // The constructor's type as a generic function over the class's type
                     // parameters (or the alias's, with its target).
-                    let mut raw = inf.constructor_signature(c, f);
-                    if alias_params.is_some()
-                        && let Some(Element::Typedef(td)) = c_original
-                        && let Type::Interface {
-                            args: target_args, ..
-                        } = inf
-                            .table
-                            .get(inf.outline.typedefs[td.0 as usize].target_type)
-                            .clone()
-                    {
+                    let mut raw = match f {
+                        Some(f) => inf.constructor_signature(c, f),
+                        None => inf.primary_signature(c),
+                    };
+                    if let Some((_, target_args)) = &alias {
                         let formals = inf.outline.classes[c.0 as usize].type_params.to_vec();
-                        let map = inf.map(&formals, &target_args);
+                        let map = inf.map(&formals, target_args);
                         raw = inf.subst(raw, &map);
                     }
                     if let Type::Function {
@@ -4245,12 +4233,23 @@ pub(crate) fn annotation_arguments_in(
                     );
                 }
             }
-            if alias_params.is_some() {
-                for x in args.args.iter() {
-                    infer_free(inf, cx, x.value);
+            // Through an alias, the class's arguments are those of the alias's
+            // target; without written ones, a generic alias is inferred.
+            let (explicit, inferred_alias) = match (&alias, alias_params) {
+                (Some((td, target_args)), Some(params)) => {
+                    if params.is_empty() {
+                        (Some(target_args.clone()), None)
+                    } else if let Some(ex) = explicit.filter(|ex| ex.len() == params.len()) {
+                        let map = inf.map(&params, &ex);
+                        let of_class = target_args.iter().map(|&t| inf.subst(t, &map));
+                        (Some(of_class.collect()), None)
+                    } else {
+                        let inferable = super::calls::inferable_alias(inf, *td);
+                        (None, inferable.then_some(*td))
+                    }
                 }
-                return;
-            }
+                _ => (explicit, None),
+            };
             // `_reportNotEnoughPositionalArguments` with `Annotation`: the
             // `identifier` of the prefixed name (`@A.the_name` → `the_name`, `@p.A` → `A`),
             // or `<the_name>.new`; `MISSING_REQUIRED_ARGUMENT` goes at the constructor's
@@ -4275,7 +4274,7 @@ pub(crate) fn annotation_arguments_in(
                 _ => m.span,
             };
             super::calls::define_target(inf, Some(cited_name), entity);
-            super::calls::build(inf, cx, None, c, Some(f), explicit, args, u);
+            super::calls::build_with(inf, cx, None, c, f, explicit, args, u, inferred_alias);
             inf.arity_target = None;
             return;
         }

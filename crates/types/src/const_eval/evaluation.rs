@@ -3856,32 +3856,17 @@ impl<'a> Engine<'a> {
         self.forwarded_constructor(u, e, the_name)
     }
 
-    /// Whether a field of the mixin `m` makes the constructors that its
-    /// applications forward not `const`: an instance field in the compilers
-    /// (CFE), any field in the analyzer (`ConstructorElementImpl.isConst`).
+    /// [`field_forbids_const`] of the mixin `m`.
     pub(super) fn field_forbids_const(&self, m: ClassId) -> bool {
-        let fields = &self.program.class(m).fields;
-        fields
-            .iter()
-            .any(|&f| !self.table.for_compile || !self.program.variable(f).static_)
+        field_forbids_const(self.program, self.table, m)
     }
 
-    /// Whether the mixin application `typ` forwards a `const` constructor as
-    /// `const`: no mixin up to the class that declares it has a field.
+    /// [`forwards_const`] of the class of `typ`.
     fn forwards_const(&self, typ: TypeId) -> bool {
         let Type::Interface { class, .. } = self.table.get(typ) else {
             return false;
         };
-        let mut current = Some(*class);
-        while let Some(k) = current.map(|c| self.program.class(c))
-            && k.kind == ClassKind::MixinApplication
-        {
-            if k.mixin_classes.iter().any(|&m| self.field_forbids_const(m)) {
-                return false;
-            }
-            current = k.supertype_class;
-        }
-        true
+        forwards_const(self.program, self.table, *class)
     }
 
     /// `_InstanceCreationEvaluator.evaluate` for a written creation (`e` is the
@@ -5205,4 +5190,28 @@ fn parameter_offsets(a: &ast::Ast) -> HashSet<usize> {
         }
     }
     s
+}
+
+/// Whether a field of the mixin `m` makes the constructors that its
+/// applications forward not `const`: an instance field in the compilers
+/// (CFE), any field in the analyzer (`ConstructorElementImpl.isConst`).
+fn field_forbids_const(program: &Program, table: &TypeTable, m: ClassId) -> bool {
+    let mut fields = program.class(m).fields.iter();
+    fields.any(|&f| !table.for_compile || !program.variable(f).static_)
+}
+
+/// Whether the mixin application `class` forwards a `const` constructor as
+/// `const`: no mixin up to the class that declares it has a field.
+pub(crate) fn forwards_const(program: &Program, table: &TypeTable, class: ClassId) -> bool {
+    let mut current = Some(class);
+    while let Some(k) = current.map(|c| program.class(c))
+        && k.kind == ClassKind::MixinApplication
+    {
+        let mut mixins = k.mixin_classes.iter();
+        if mixins.any(|&m| field_forbids_const(program, table, m)) {
+            return false;
+        }
+        current = k.supertype_class;
+    }
+    true
 }

@@ -8534,14 +8534,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .or_else(|| key.and_then(|k| self.forwarded_constructor_ty(class, k)))
         {
             Some(t) => t,
-            None => Ty::Fn {
-                type_params: vec![],
-                ret: Box::new(Ty::Dynamic),
-                pos: vec![],
-                opt: vec![],
-                named: vec![],
-                nullable: false,
-            },
+            // The inference refuses a constructor that does not exist: one that
+            // got here would give a wrong type without a warning.
+            None => {
+                let class = self.name(cls.name);
+                let msg = format!("Internal error: no constructor '{ctor_name}' in '{class}'.");
+                self.language_error(arguments.span, msg);
+                Ty::Fn {
+                    type_params: vec![],
+                    ret: Box::new(Ty::Dynamic),
+                    pos: vec![],
+                    opt: vec![],
+                    named: vec![],
+                    nullable: false,
+                }
+            }
         };
         let (ctor_tps, ctor_fn) = match ctor_fn {
             Ty::Fn {
