@@ -1724,6 +1724,10 @@ pub const EXTERNS: &[Extern] = &[
         effects: CONSERVATIVE,
     },
     Extern {
+        decl: "declare void @dartforge_check_type_argument_count(i64, i64)",
+        effects: CONSERVATIVE,
+    },
+    Extern {
         decl: "declare void @dartforge_rti_bound(i64, i64, i64)",
         effects: CONSERVATIVE,
     },

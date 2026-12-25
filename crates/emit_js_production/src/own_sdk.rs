@@ -1657,6 +1657,7 @@ pub fn emit(
     a: &dartforge_emit_js::Analysis<'_>,
     op: Options,
 ) -> Result<(EmittedWithSdk, Option<WorldReport>), String> {
+    crate::require_main(a)?;
     crate::validate_weak_references(a)?;
     if !op.prune_user {
         let mut e = a.emit_with_sdk(None)?;

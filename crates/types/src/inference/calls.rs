@@ -580,12 +580,12 @@ fn mentions_free(
     allowed: &std::collections::HashSet<TypeParamId>,
     prof: u32,
 ) -> bool {
-    if prof > 32 {
+    if prof > crate::table::MAX_NESTING {
         return false;
     }
     match table.get(t) {
         Type::TypeParameter { param, .. } => !allowed.contains(param),
-        Type::Intersection { param, bound } => {
+        Type::Intersection { param, bound, .. } => {
             !allowed.contains(param) || mentions_free(table, *bound, allowed, prof + 1)
         }
         Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
@@ -3158,7 +3158,7 @@ pub(crate) fn inferable_alias(
 /// the class was named: the inferred parameters are the alias's and the
 /// signature is the constructor's with the arguments of the alias's target.
 #[allow(clippy::too_many_arguments)]
-fn build_with(
+pub(crate) fn build_with(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
     e: Option<ExprId>,
@@ -3574,6 +3574,16 @@ pub(crate) fn instantiation(
     } else {
         inf.program.lookup_in_unit(cx.unit, name[0].sym)
     };
+    // `new Amb()`, `new p.Amb()`, `new Amb.the_name()`.
+    if expr::ambiguous_written_type(inf, cx.unit, name) {
+        for &x in targs.iter() {
+            inf.type_argument_type(cx, x);
+        }
+        for x in args.args.iter() {
+            infer_free(inf, cx, x.value);
+        }
+        return inf.table.invalid(inf.core.dynamic_);
+    }
     // `new C.the_name()` arrives as a two-part type when `C` is not a prefix;
     // `C` may be an alias of a class.
     let names_class = |el: Option<Element>| match el {
@@ -3704,9 +3714,7 @@ pub(crate) fn instantiation(
             }
         }
         _ => {
-            if !binding.is_some_and(|b| b.ambiguous) {
-                creation_without_class(inf, cx, name);
-            }
+            creation_without_class(inf, cx, name);
             for x in args.args.iter() {
                 infer_free(inf, cx, x.value);
             }

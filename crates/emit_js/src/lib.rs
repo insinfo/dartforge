@@ -384,6 +384,10 @@ pub mod ty;
 /// [`compile_with`]; see `docs/VERSOES-LINGUAGEM.md`.
 pub use dartforge_elements::sdk::LanguageOptions;
 
+/// What `dartdevc` declares for `fromEnvironment` (`addGeneratedVariables`),
+/// over a definition of the user: the development profile runs the asserts.
+pub const DEVELOPMENT_DECLARATION: &str = "dart.web.assertions_enabled=true";
+
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::Program;
 use dartforge_intern::Interner;
@@ -1385,7 +1389,10 @@ pub fn write_with_options(
 ///   of the canonicalization tables (`_lookupNonTerminal`) goes in as
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
-///   `operations.dart`, `sdk_patches`).
+///   `operations.dart`, `sdk_patches`);
+/// * `await` on a future written by the user hands its `then` a function of
+///   the type of that future, and an error thrown there completes the function
+///   at once (JS116; the production profile patches `async_patch.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1420,6 +1427,26 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        // JS116: the continuation of an `await` on a future written by the
+        // user takes the type argument of that future, and the error that its
+        // `then` throws completes the function at once (see `sdk_patches`).
+        // The development output calls these helpers, those of dart2js, and
+        // not the `async.async` of DDC.
+        (
+            r#"    object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), thenCallback, {onError: errorCallback});
+"#,
+            r#"    try {
+      object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), dart.fn(value => thenCallback(value), dart_rti.evalInInstance(object, "@(Future.T)")), {onError: errorCallback});
+    } catch (e) {
+      Object(e).$fromThen = true;
+      throw e;
+    }
+"#,
+        ),
+        (
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n",
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n  if (Object(object).$fromThen === true) completer.isSync = true;\n",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

@@ -268,6 +268,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
             }
+            // `a?.f(x)(y)`, `l?[0](y)`: the call belongs to the null-shorting chain of
+            // its callee, so the arguments run only when the callee does.
+            _ if self.shorts_on_null(target) => {
+                let (fjs, fty, guards) = self.emit_target(target);
+                let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
+                (r, rt, guards)
+            }
             _ => {
                 let (fjs, fty) = self.emit_expr(target, None);
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
@@ -529,7 +536,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 continue;
             }
-            if self.ctx.is_subtype(&s, &p.bound.subst(subst)) {
+            if self.ctx.fits_with_check(&s, &p.bound.subst(subst)) {
                 continue;
             }
             self.match_type(&p.bound, &s, free, subst);
@@ -1064,7 +1071,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // type the common inference gave the read.
                         let mty = match implicit_this.or(node).and_then(|n| self.common_type(n)) {
                             Some(t)
-                                if !t.is_dynamic() && t != mty && self.ctx.is_subtype(&t, &mty) =>
+                                if !t.is_dynamic()
+                                    && t != mty
+                                    && self.ctx.fits_with_check(&t, &mty) =>
                             {
                                 t
                             }
@@ -2013,7 +2022,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue) = self.declare_params(params, expected_fn.as_ref());
+        let (param_js, prologue, names) =
+            self.declare_params_with_names(params, expected_fn.as_ref());
+        let written = self.written_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);
         self.emit_body(&f.body);
@@ -2052,7 +2063,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (Some(e), AsyncKind::None)
                         if !e.is_dynamic()
                             && !e.mentions_params()
-                            && self.ctx.is_subtype(&i, e)
+                            && self.ctx.fits_with_check(&i, e)
                             && !matches!(i, Ty::Never) =>
                     {
                         if matches!(e, Ty::Void) {
@@ -2109,7 +2120,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             all_params.push(param_js);
         }
         let head = format!("({}) => {{", all_params.join(", "));
-        let text = self.wrap_async_head(kind, &head, &prologue, &body, &ret_ty);
+        let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
         self.shared_params = saved_common_params;
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
@@ -2121,24 +2132,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             (Js::prim(format!("dart.fn({text}, {rti})")), fn_ty)
         } else {
             // Instantiate to bounds; enclosing parameters are in scope where
-            // the closure is created, its own unsolved ones are `dynamic`.
-            let own: Vec<u32> = tps.iter().map(|p| p.id).collect();
-            let mut solved: HashMap<u32, Ty> = HashMap::default();
-            let mut defaults: Vec<String> = Vec::new();
-            for p in tps.iter() {
-                let bound = p.bound.subst(&solved);
-                let mut params = Vec::new();
-                bound.collect_params(&mut params);
-                let d = if params.iter().any(|id| own.contains(id))
-                    || crate::own_sdk::is_top(self.ctx, &bound)
-                {
-                    Ty::Dynamic
-                } else {
-                    bound
-                };
-                defaults.push(self.rti(&d));
-                solved.insert(p.id, d);
-            }
+            // the closure is created.
+            let defaults: Vec<String> = self
+                .ctx
+                .default_type_args(&tps)
+                .iter()
+                .map(|t| self.rti(t))
+                .collect();
             (
                 Js::prim(format!(
                     "dart.gFn({text}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
@@ -2181,20 +2181,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .and_then(|c| self.ctx.as_super(&r.non_null(), c))
             .and_then(|s| s.args().first().cloned());
         match e {
-            Some(e) if !self.ctx.is_subtype(&inferred, &e) => r.clone(),
+            Some(e) if !self.ctx.fits_with_check(&inferred, &e) => r.clone(),
             _ => inferred,
         }
     }
 
+    /// `flatten(t)`: through the bounds and the superinterfaces, with the `?`.
     pub fn flatten_future(&self, t: &Ty) -> Ty {
-        match t {
-            Ty::FutureOr { arg, .. } => (**arg).clone(),
-            Ty::Iface { class, args, .. }
-                if Some(*class) == self.ctx.future_ && !args.is_empty() =>
-            {
-                args[0].clone()
-            }
-            _ => t.clone(),
+        let of = self.ctx.resolve_param_bound(t);
+        let arg = match &of {
+            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
+            Ty::Iface { .. } => self
+                .ctx
+                .future_
+                .and_then(|f| self.ctx.as_super(&of, f))
+                .and_then(|f| f.args().first().cloned()),
+            _ => None,
+        };
+        match arg {
+            Some(arg) if of.is_nullable() => arg.with_nullable(true),
+            Some(arg) => arg,
+            None => t.clone(),
         }
     }
 

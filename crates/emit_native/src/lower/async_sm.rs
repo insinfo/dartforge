@@ -1088,8 +1088,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate_raw(Operand::Constant(Constant::Null));
     }
 
-    /// `await e` (specification §17.34): suspends until the `Future` completes.
-    pub fn lower_await(&mut self, ast: &ast::Ast, e: ast::ExprId, span: Span) -> Operand {
+    /// `await e`, the expression `whole` (specification §17.34): suspends until the `Future` completes.
+    pub fn lower_await(
+        &mut self,
+        ast: &ast::Ast,
+        whole: ast::ExprId,
+        e: ast::ExprId,
+        span: Span,
+    ) -> Operand {
         if !self
             .async_state
             .as_ref()
@@ -1098,73 +1104,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.unsupported("await outside an async function", span);
         }
         let v = self.lower_expr(ast, e);
-        let check = self.await_check_type(e);
+        let check = self.await_check_type(whole);
         self.await_value_checked(v, check, span)
     }
 
-    /// The CFE's runtime check type of `await e` (`AwaitExpression.runtimeCheckType`,
-    /// the VM's `_awaitWithTypeCheck`): when the static type `S` of `e` is not a
-    /// future type, the value is awaited only if it is a `Future<flatten(S)>`, and
-    /// otherwise it is the result itself — `await o` with `Object o =
-    /// Future<Object?>.value()` keeps the future, which is no `Future<Object>`.
-    /// `None` when no check is needed: `S` is a future type, `dynamic`, or a
-    /// class that cannot implement `Future`.
+    /// The CFE's runtime check type of the `await` expression `e`
+    /// (`AwaitExpression.runtimeCheckType`, the VM's `_awaitWithTypeCheck`): the
+    /// operand is awaited only if it is a `Future<flatten(S)>`, and otherwise it is
+    /// the result itself — `await o` with `Object o = Future<Object?>.value()` keeps
+    /// the future, which is no `Future<Object>`. `None` when inference found that no
+    /// test is needed (`BodyInferrer::await_type`).
     fn await_check_type(&self, e: ast::ExprId) -> Option<super::rti::Recipe> {
-        use dartforge_types::table::Type as T;
         let future = self.ctx.core.future_class?;
-        // An extension type awaits as its erasure (`ExtensionFuture`
-        // implementing `Future<String?>` is a future type).
-        let s = self.ctx.erase(self.ctx.get_type(self.unit_id, e)?);
-        let flattened = match self.ctx.table.get(s) {
-            T::FutureOr { arg, .. } => *arg,
-            T::Interface { class, args, .. } => {
-                let core = &self.ctx.core;
-                let sealed = [
-                    core.int_class,
-                    core.double_class,
-                    core.num_class,
-                    core.bool_class,
-                    core.string_class,
-                    core.null_class,
-                ];
-                if self.future_argument(*class, args).is_some() || sealed.contains(&Some(*class)) {
-                    return None;
-                }
-                s
-            }
-            T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
-                // A promoted variable (`X & B`) flattens as its promotion,
-                // an unpromoted one as its bound when that is a future type.
-                let mut bound = match self.ctx.table.get(s) {
-                    T::Intersection { bound, .. } => *bound,
-                    _ => self.ctx.table.param(*param).bound,
-                };
-                // A bound that is another variable (`X extends Y`, `Y extends
-                // Future<int>`) flattens as that variable's bound.
-                for _ in 0..16 {
-                    bound = self.ctx.erase(bound);
-                    match self.ctx.table.get(bound) {
-                        T::TypeParameter { param, .. } => {
-                            bound = self.ctx.table.param(*param).bound
-                        }
-                        T::Intersection { bound: b, .. } => bound = *b,
-                        _ => break,
-                    }
-                }
-                match self.ctx.table.get(bound) {
-                    T::FutureOr { arg, .. } => *arg,
-                    T::Interface { class, args, .. } => {
-                        if self.future_argument(*class, args).is_some() {
-                            return None;
-                        }
-                        s
-                    }
-                    _ => s,
-                }
-            }
-            _ => return None,
+        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
+        let &(flattened, true) = types.awaits.get(&e)? else {
+            return None;
         };
-        let inner = self.type_recipe(flattened);
+        let inner = self.type_recipe(self.ctx.erase(flattened));
         Some(super::rti::Recipe {
             text: format!("C{}<{}>", self.ctx.id_rti(future), inner.text),
             variables: inner.variables,
