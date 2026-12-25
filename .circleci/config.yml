@@ -178,6 +178,15 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      - run:
+          name: The tests that failed or are new
+          when: always
+          no_output_timeout: 40m
+          command: |
+            e=0
+            DARTFORGE_TEST_SDK_LIB=$DARTFORGE_SDK_LIB cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm --lib --test deeply_immutable -- --include-ignored double_identity deeply || e=1
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-js-production --test signature_tearoffs -- --include-ignored || e=1
+            exit $e
       - store_artifacts:
           path: short-reports
 

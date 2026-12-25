@@ -146,7 +146,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 match self.environment_value(unit, key, kind, has) {
                     Some(Constant::Bool(value)) => Some(Primitive::Bool(value)),
                     Some(Constant::Int(value)) => Some(Primitive::Int(value)),
-                    _ => {
+                    Some(_) => None,
+                    None => {
                         if let Some(default) = arguments.args.iter().find(|a| {
                             a.name
                                 .is_some_and(|n| self.ctx.symbol_name(n.sym) == "defaultValue")

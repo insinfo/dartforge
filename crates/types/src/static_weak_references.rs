@@ -38,6 +38,9 @@ pub struct WeakReferences {
     pub elided_const_initializers: FxHashSet<(UnitId, ExprId)>,
     /// Unit, byte offset and diagnostic code for each invalid declaration or call.
     pub issues: Vec<(UnitId, usize, String)>,
+    /// Unit and byte offset of each annotation `@pragma('vm:deeply-immutable')`,
+    /// found in the same evaluation of the program's annotations.
+    pub deeply_immutable: Vec<(UnitId, usize)>,
 }
 
 /// Inspect weak references using dart2js target rules, without changing liveness.
@@ -183,9 +186,16 @@ pub fn normalize_for(
             let InstanceState::Generic { fields, .. } = &value.state else {
                 continue;
             };
-            let recognized=fields.iter().any(|(key,v)|matches!(key,Field::MemberName(name) if names.resolve(*name)=="name")
-                && matches!(&v.state,InstanceState::Str(Some(t)) if String::from_utf16_lossy(t)=="weak-tearoff-reference"));
-            if !recognized {
+            let is = |text: &str| {
+                fields.iter().any(|(key, v)| {
+                    matches!(key, Field::MemberName(name) if names.resolve(*name) == "name")
+                        && matches!(&v.state, InstanceState::Str(Some(t)) if t.iter().copied().eq(text.encode_utf16()))
+                })
+            };
+            if is("vm:deeply-immutable") {
+                result.deeply_immutable.push((id, metadata.span.start));
+            }
+            if !is("weak-tearoff-reference") {
                 continue;
             }
             let fail = |r: &mut WeakReferences, code: &str| {
