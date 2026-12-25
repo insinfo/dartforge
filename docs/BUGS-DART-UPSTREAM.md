@@ -93,6 +93,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP68 | VM e dart2js `-O0` | resultado errado sem aviso | `d(5)`, com `d` dinâmico e um objeto cujo `call` é campo ou *getter*, chama o valor dele; a linguagem pede `noSuchMethod` com `#call` | VM: corrigido no 3.14.5; dart2js `-O0`: continua no 3.14.5 | não buscado |
 | UP69 | dart2js e dartdevc | resultado errado sem aviso | o mesmo *mixin* duas vezes na cadeia de superclasses tem um só conjunto de campos, em vez de um por aplicação | continua no 3.14.5 | não buscado |
 | UP70 | dart2js e dartdevc | parada de programa válido | `d.call(5)`, com `d` dinâmico e `call` campo ou *getter*, dá `NoSuchMethodError`; no dart2js, uma leitura de `call` em outro ponto do programa muda o resultado | continua no 3.14.5 | não buscado |
+| UP71 | VM | resultado errado sem aviso | o tipo de `void f({int? b, int? a}) {}` é diferente de `void Function({int? b, int? a})`: a VM guarda a ordem declarada dos parâmetros nomeados e compara por ela | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1501,6 +1502,26 @@ void main() {
 - **Actual:** in 3.6.2 and in 3.14.5, dartdevc prints `NoSuchMethodError` in the first two lines, and dart2js `-O2` and `-O4` print it in the first.
 - **Notes:** What dart2js does depends on the rest of the program: `(getter.call)(5)`, which reads the getter, is what makes `getter.call(5)` work here. Without that line the call throws, and with it `getter(5)` gives `6` too, wrongly (UP68). An object with a getter `call` and its own `noSuchMethod`, invoked as `object(5)`, throws instead of calling the handler. `-O0` is right.
 - *Origem:* JS21, `corpus/js/655`, 25/12/2026.
+
+### UP71
+
+**VM: the runtime type of a function is not equal to its type when the named parameters are not declared in alphabetical order**
+
+```dart
+void f({int? b, int? a}) {}
+typedef F = void Function({int? b, int? a});
+
+void main() {
+  print(f.runtimeType == F);
+  print(f.runtimeType);
+  print(F);
+}
+```
+
+- **Expected:** `true` in the first line: the order of the named parameters is not part of a function type.
+- **Actual:** `dart run` and `dart compile exe`, 3.6.2 and 3.14.5, print `false`, `({int? b, int? a}) => void` and `({int? a, int? b}) => void`. The two types also have different hash codes, so a `Set` or a `Map` keeps both. `dart compile js -O2` prints `true`.
+- **Notes:** The same happens to the tear-offs of static, instance and extension methods and of constructors. The type of a local function, and one written in the program, have the names in alphabetical order. `f is F` is `true`.
+- *Origem:* `corpus/native/367_named_parameters_in_another_order.dart`.
 
 ## Como repetir
 
