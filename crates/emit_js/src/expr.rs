@@ -502,6 +502,44 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.emit_expr(e, recorded.as_ref().or(ty)).0
     }
 
+    /// The function that the common inference converts `value` to before it is
+    /// written, and its type: the element of the `for`-`in` over `node`, or the
+    /// result of the operator of the compound assignment, `++` or `--` `node`.
+    fn written_function(&mut self, node: ExprId, value: &Js) -> Option<(Js, Ty)> {
+        use dartforge_types::table::Type;
+        let ctx = self.ctx;
+        let unit = ctx.bodies.units.get(self.unit.0 as usize)?;
+        let conversion = unit.written_functions.get(&node)?;
+        let from = match ctx.table.get(conversion.from) {
+            Type::Intersection { bound, .. } => *bound,
+            _ => conversion.from,
+        };
+        let to = (ctx.ty_of(conversion.to)).subst_prop(&self.shared_params);
+        let mut ty = ctx.ty_of(from).subst_prop(&self.shared_params);
+        let types: Option<Vec<Ty>> = conversion
+            .type_args
+            .iter()
+            .map(|&t| self.common_ty_in_scope(t))
+            .collect();
+        let call = conversion.call;
+        let mut value = value.clone();
+        if call && let Some(tear_off) = self.ext_type_call_of_type(&value, from) {
+            (value, ty) = tear_off;
+        }
+        let (js, _) = self.coerce_inferred(value, ty, &to, true, types.as_deref(), None);
+        Some((js, to))
+    }
+
+    /// Converts `value`, of type `ty`, what the operator of the compound
+    /// assignment, `++` or `--` `node` gives, to the type written, when it is
+    /// `dynamic` or becomes a function.
+    fn converted_operator_result(&mut self, node: ExprId, value: Js, ty: Ty) -> (Js, Ty) {
+        match self.written_function(node, &value) {
+            Some(function) => function,
+            None => (self.coerce_operator_result(node, value), ty),
+        }
+    }
+
     /// Converts `value`, what the operator of the compound assignment, `++` or
     /// `--` `node` gives, to the type written, when it is `dynamic`.
     fn coerce_operator_result(&self, node: ExprId, value: Js) -> Js {
@@ -565,6 +603,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(bound) if !bound.is_dynamic() => bound,
             _ => ty,
         }
+    }
+
+    /// `e` is a callable object whose `call` the common inference tore off.
+    fn is_implicit_call(&self, e: ExprId) -> bool {
+        (self.ctx.bodies.units.get(self.unit.0 as usize))
+            .is_some_and(|unit| unit.implicit_calls.contains(&e))
     }
 
     /// The type of `e`, of type `ty`, for its conversion to `expected`: where a
@@ -794,12 +838,55 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(exp) => {
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
+                // `FutureOr<int Function(int)> f = callable;` tears off too.
+                let mut exp = exp;
+                let function;
+                let (mut js, mut ty) = (js, ty);
+                let mut node = Some(e);
+                if self.is_implicit_call(e) {
+                    let future_or = matches!(exp, Ty::FutureOr { .. });
+                    while let Ty::FutureOr { arg, .. } = exp {
+                        exp = arg;
+                    }
+                    // A `FutureOr` instantiates nothing: the `return` of the
+                    // `async` body does, on its whole value
+                    // ([`Self::convert_async_value`]).
+                    if future_or
+                        && inferred.is_none()
+                        && let Some(class) = self.ctx.function_
+                    {
+                        function = Ty::Iface {
+                            class,
+                            args: Vec::new(),
+                            nullable: true,
+                        };
+                        exp = &function;
+                    }
+                    if whole && let Some(call) = self.ext_type_call_tearoff(&js, e) {
+                        (js, ty) = call;
+                        node = None;
+                    }
+                } else if matches!(ty, Ty::Fn { .. }) && self.ext_type_of_expr(e).is_some() {
+                    // A function represents the object: it is not what the
+                    // context expects, and stays as it is.
+                    return (js, ty);
+                }
                 let ty = if whole {
                     self.converted_ty(e, ty, exp)
                 } else {
                     ty
                 };
-                self.coerce_inferred(js, ty, exp, whole, inferred.as_deref())
+                // `o = id;`, with `o` declared `Object` and promoted to a function
+                // type: the inference instantiated `id` for the promoted type.
+                let mut instantiated = None;
+                if inferred.is_some()
+                    && !self.is_implicit_call(e)
+                    && !matches!(exp, Ty::Fn { .. } | Ty::FutureOr { .. })
+                {
+                    instantiated = self.common_type(e);
+                }
+                let exp = instantiated.as_ref().unwrap_or(exp);
+                self.coerce_inferred(js, ty, exp, whole, inferred.as_deref(), node)
             }
             None => (js, ty),
         }
@@ -1013,7 +1100,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .common_implicit_instantiation(e)
             .or_else(|| self.common_implicit_instantiation(inner));
         let ty = self.converted_ty(e, ty, &target);
-        self.coerce_inferred(js, ty, &target, true, inferred.as_deref())
+        self.coerce_inferred(js, ty, &target, true, inferred.as_deref(), Some(e))
     }
 
     /// Implicit coercions: instantiation of a generic tearoff and `.call` of a callable class.
@@ -1024,11 +1111,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// [`Self::coerce_to`]; without `whole`, only the generic instantiation:
     /// the downcast and the `call` tear-off apply to the enclosing expression.
     fn coerce_with(&mut self, js: Js, ty: Ty, expected: &Ty, whole: bool) -> (Js, Ty) {
-        self.coerce_inferred(js, ty, expected, whole, None)
+        self.coerce_inferred(js, ty, expected, whole, None, None)
     }
 
     /// [`Self::coerce_with`]; `inferred` are the type arguments that the common
-    /// inference gave to the generic instantiation, if it recorded one.
+    /// inference gave to the generic instantiation, if it recorded one, and
+    /// `node` is the expression whose value is `js`, if it is that of one.
     fn coerce_inferred(
         &mut self,
         js: Js,
@@ -1036,6 +1124,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         expected: &Ty,
         whole: bool,
         inferred: Option<&[Ty]>,
+        node: Option<ExprId>,
     ) -> (Js, Ty) {
         if !whole && !matches!(ty, Ty::Fn { .. }) {
             return (js, ty);
@@ -1099,7 +1188,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let key = self.member_key_string(object, "call");
             let bound = Js::prim(format!("dart.bind({}, {key})", js.code));
             // A generic `call` tear-off still needs contextual instantiation.
-            return self.coerce_inferred(bound, mty, expected, true, inferred);
+            return self.coerce_inferred(bound, mty, expected, true, inferred, None);
         }
         if !etps.is_empty() {
             return (js, ty);
@@ -1165,6 +1254,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         return r;
                     }
                 }
+                let constant = constant && self.constant_function(&js, node);
                 (
                     self.instantiated(js, ty.is_nullable(), &rtis, constant),
                     inner.subst(&subst),
@@ -1299,41 +1389,108 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The instantiation of the generic function `f` with the type arguments
     /// `rtis`; that of `null`, which a `nullable` one may be, is `null`.
     fn instantiated(&mut self, f: Js, nullable: bool, rtis: &[String], constant: bool) -> Js {
-        let rtis = rtis.join(", ");
         if nullable {
             let t = self.temp();
             let code = format!(
-                "{t} = {}, {t} == null ? null : dart.gbind({t}, {rtis})",
-                f.at(P_ASSIGN)
+                "{t} = {}, {t} == null ? null : dart.gbind({t}, {})",
+                f.at(P_ASSIGN),
+                rtis.join(", ")
             );
             return Js::new(code, P_COMMA).paren();
         }
-        let code = format!("dart.gbind({}, {rtis})", f.at(P_ASSIGN));
-        Js::prim(self.constant_instantiation(&f, code, constant))
+        let f = Js::prim(f.at(P_ASSIGN));
+        Js::prim(self.instantiation(&f, rtis, constant))
     }
 
-    /// The instantiation `code` (a `dart.gbind`) of `f`: when `f` is a static
-    /// or top-level function and the type arguments are `constant`, a
-    /// constant (`identical` to every other one), as the CFE makes it.
-    pub(crate) fn constant_instantiation(
-        &mut self,
-        f: &Js,
-        code: String,
-        constant: bool,
-    ) -> String {
-        // A constant generic function: a top-level one, or a cached
-        // constant such as a generic constructor tear-off.
-        let constant_function = f.code.starts_with("dart.gFn(L$")
-            || f.code.starts_with("L$") && f.code.contains(".$C(");
-        if !constant || !constant_function {
+    /// The instantiation of the generic function `f` with the type arguments
+    /// `rtis`: `dart.gbind`, equal to every other one with the same function
+    /// and equal arguments. A `constant` one is also the same object everywhere
+    /// ([`crate::module::INSTANTIATION_HELPER`]), as the CFE makes it. The
+    /// development profile, which has no constant slots, keeps the constant in
+    /// the cache of the library instead of looking it up through its type
+    /// arguments on each evaluation.
+    pub(crate) fn instantiation(&mut self, f: &Js, rtis: &[String], constant: bool) -> String {
+        let code = format!("dart.gbind({}, {})", f.code, rtis.join(", "));
+        if !constant {
             return code;
+        }
+        self.m.note_instantiation(self.lib);
+        let code = format!("{}({code})", crate::module::INSTANTIATION_NAME);
+        if crate::const_slots::enabled(self.ctx) {
+            return self.const_slot(code);
         }
         self.m.note_const_record(self.lib);
         let lv = self.lib_var(self.lib);
-        self.const_slot(format!(
-            "{lv}.$C({}, () => {code})",
-            js::string_literal(&code)
-        ))
+        format!("{lv}.$C({}, () => {code})", js::string_literal(&code))
+    }
+
+    /// Whether `f`, a generic function that is the value of `node` if there is
+    /// one, is a constant: inside a constant expression, everything is; outside,
+    /// what the CFE makes one before it instantiates it: the tear-off of a
+    /// static or top-level function or of a constructor, and the read of a
+    /// constant variable. A `final` variable is not, whatever it holds: two
+    /// instantiations of it are equal and not identical.
+    fn constant_function(&self, f: &Js, node: Option<ExprId>) -> bool {
+        if self.in_const
+            || f.code.contains(crate::module::TEAR_OFF_NAME)
+                && (f.code.starts_with(crate::module::TEAR_OFF_NAME) || f.code.starts_with("(K"))
+        {
+            return true;
+        }
+        if let Some(function) = f.code.strip_prefix("dart.gFn(") {
+            let owner = function.split('.').next().unwrap_or_default();
+            return self.ctx.libs.iter().any(|l| l.js_var == owner);
+        }
+        node.is_some_and(|e| self.reads_constant(e))
+    }
+
+    /// Whether `e` is the read of a `const` variable.
+    fn reads_constant(&self, e: ExprId) -> bool {
+        let variable = |member: &MemberRef| match member {
+            MemberRef::Variable(v) => Some(*v),
+            MemberRef::Function(f) => self.ctx.program.function(*f).variable,
+        };
+        let read = match (&self.expr(e).kind, self.common_resolution(e)) {
+            (ExprKind::Parenthesized(inner), _) => return self.reads_constant(*inner),
+            (ExprKind::Identifier(name), Some(Resolved::Local(_))) => {
+                return self.lookup_local(name.sym).is_some_and(|l| l.constant);
+            }
+            (_, Some(Resolved::Element(Element::Variable(v)))) => Some(*v),
+            (_, Some(Resolved::Element(Element::Function(f)))) => {
+                self.ctx.program.function(*f).variable
+            }
+            (_, Some(Resolved::Member { member, .. })) => variable(member),
+            _ => None,
+        };
+        read.is_some_and(|v| self.ctx.program.variable(v).const_)
+    }
+
+    /// The constant tear-off of the constructor `name` of the class or type
+    /// alias `declared` of `library`, made by `closure`: one object for the
+    /// whole program ([`crate::module::TEAR_OFF_HELPER`]). Production writes the
+    /// key as a hash, since the text of the names says nothing there. The
+    /// closure has no free name of the function around it.
+    fn constant_tear_off(
+        &mut self,
+        library: LibraryId,
+        declared: &str,
+        name: &str,
+        closure: &str,
+    ) -> Js {
+        let mut key = format!("{}|{declared}.{name}", self.ctx.lib_ident(library));
+        if self.ctx.production() {
+            key = format!("{:016x}", crate::const_slots::hash(&key));
+        }
+        self.m.note_tear_off(self.lib);
+        let code = format!(
+            "{}({}, () => {closure})",
+            crate::module::TEAR_OFF_NAME,
+            js::string_literal(&key)
+        );
+        if self.evaluated_once {
+            return Js::prim(code);
+        }
+        Js::prim(crate::const_slots::wrap_closed(self.ctx, self.m, code))
     }
 
     /// Production: `v as T` where the static type of `v` is `S?` with `S` a
@@ -1620,13 +1777,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 let (fjs, fty) = self.emit_expr(*target, None);
                 let rtis: Vec<String> = tys.iter().map(|t| self.rti(t)).collect();
+                let constant = tys.iter().all(|t| !t.mentions_params())
+                    && self.constant_function(&fjs, Some(*target));
                 let ret_ty = fty.instantiate_function(&tys);
-                let code = format!("dart.gbind({}, {})", fjs.code, rtis.join(", "));
-                let constant = tys.iter().all(|t| !t.mentions_params());
-                (
-                    Js::prim(self.constant_instantiation(&fjs, code, constant)),
-                    ret_ty,
-                )
+                (Js::prim(self.instantiation(&fjs, &rtis, constant)), ret_ty)
             }
             ExprKind::Unary {
                 op: op @ (UnaryOp::Neg | UnaryOp::BitNot),
@@ -2589,7 +2743,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     match target {
                         ast::ForInTarget::Declared { name, ty, .. } => {
                             let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
-                            let value = self.checked_loop_value(&current, &et, &t);
+                            let value = self.checked_loop_value(*iterable, &current, &et, &t);
                             let jsn = self.declare(name.sym, t);
                             crate::emit_line!(self.w, "let {jsn} = {value};");
                         }
@@ -2599,8 +2753,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             self.emit_pattern_bind_stmt(*pattern, &t, &et);
                         }
                         ast::ForInTarget::Expression(e) => {
-                            let value = self.checked_target_value(*e, &current, &et);
-                            let (ljs, _) = self.emit_assign_to(*e, &value, &et);
+                            let (value, ty) =
+                                self.checked_target_value(*iterable, *e, &current, &et);
+                            let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                             crate::emit_line!(self.w, "{};", ljs.code);
                         }
                     }
@@ -2617,7 +2772,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 match target {
                     ast::ForInTarget::Declared { name, ty, .. } if source.is_some() => {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
-                        let value = self.checked_loop_value(source.as_ref().unwrap(), &et, &t);
+                        let value =
+                            self.checked_loop_value(*iterable, source.as_ref().unwrap(), &et, &t);
                         let jsn = self.declare(name.sym, t);
                         crate::emit_line!(self.w, "let {jsn} = {value};");
                     }
@@ -2625,7 +2781,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
                         let jsn = self.declare(name.sym, t.clone());
                         crate::open_block!(self.w, "for (let {jsn} of {}) {{", ijs.code);
-                        let value = self.checked_loop_value(&jsn, &et, &t);
+                        let value = self.checked_loop_value(*iterable, &jsn, &et, &t);
                         if value != jsn {
                             crate::emit_line!(self.w, "{jsn} = {value};");
                         }
@@ -2644,8 +2800,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
                             t
                         });
-                        let value = self.checked_target_value(*e, &x, &et);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &et);
+                        let (value, ty) = self.checked_target_value(*iterable, *e, &x, &et);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
@@ -5072,8 +5228,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             static_member_name(name)
         };
         // A forwarded constructor of a class without type parameters has no
-        // static tear-off: a closure that calls it, cached as a module
-        // constant so that `B.new == B.new`.
+        // static tear-off: a closure that calls it, kept as a constant of the
+        // program so that `B.new == B.new`.
         if !declared && self.ctx.class_params[c.0 as usize].is_empty() {
             let Ty::Fn {
                 pos, opt, named, ..
@@ -5098,15 +5254,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 values.join(", "),
                 self.rti(&ty)
             );
-            self.m.note_const_record(self.lib);
-            let lv = self.lib_var(self.lib);
-            return Some((
-                Js::prim(format!(
-                    "{lv}.$C({}, () => {code})",
-                    js::string_literal(&code)
-                )),
-                ty,
-            ));
+            let (library, class) = (self.ctx.lib_of_class(c), self.ctx.class_name(c).to_string());
+            return Some((self.constant_tear_off(library, &class, &cname, &code), ty));
         }
         // The static tearoff exists when the class has no type parameters of
         // its own (it passes the class's `rti` to the constructor itself).
@@ -5130,12 +5279,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return Some((generic, generic_ty));
         }
         let rtis: Vec<String> = targs.iter().map(|t| self.rti(t)).collect();
-        let code = format!("dart.gbind({}, {})", generic.code, rtis.join(", "));
         let constant = !targs.iter().any(|t| t.mentions_params());
-        Some((
-            Js::prim(self.constant_instantiation(&generic, code, constant)),
-            ty,
-        ))
+        Some((Js::prim(self.instantiation(&generic, &rtis, constant)), ty))
     }
 
     /// The tear-off of the constructor `name` through the type alias `td`,
@@ -5174,24 +5319,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let class_args: Vec<Ty> = args.iter().map(|a| a.subst(&map)).collect();
             return self.ctor_tearoff(c, class_args, name);
         }
-        let class_params = self.ctx.class_params[c.0 as usize].clone();
-        let proper_rename = alias_params.len() == class_params.len()
-            && args
-                .iter()
-                .zip(&alias_params)
-                .all(|(a, p)| matches!(a, Ty::Param { id, nullable: false, .. } if *id == p.id))
-            && {
-                let map: HashMap<u32, Ty> = class_params
-                    .iter()
-                    .map(|q| q.id)
-                    .zip(args.iter().cloned())
-                    .collect();
-                class_params
-                    .iter()
-                    .zip(&alias_params)
-                    .all(|(q, p)| q.bound.subst(&map) == *p.bound)
-            };
-        if proper_rename {
+        if data.proper_rename {
             return self.ctor_tearoff(c, Vec::new(), name);
         }
         let raw = if name == "new" { "" } else { name };
@@ -5208,7 +5336,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 None => (self.forwarded_constructor_ty(c, key)?, false),
             }
         };
-        let (js, ty) = self.generic_ctor_tearoff_over(c, sig, raw, factory, &alias_params, &args);
+        let (js, ty) =
+            self.generic_ctor_tearoff_over(c, sig, raw, factory, &alias_params, &args, Some(td));
         self.alias_tearoffs
             .insert(js.code.clone(), (td, name.to_string()));
         Some((js, ty))
@@ -5216,7 +5345,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The generic tear-off of the constructor `fid` of the generic class
     /// `c`: `dart.gFn((T, a0) => new C.new(C<T>, a0), <T>(…) => C<T>)`,
-    /// cached as a module constant so that `C.new == C.new`.
+    /// kept as a constant of the program so that `C.new == C.new`.
     pub(crate) fn generic_ctor_tearoff(
         &mut self,
         c: ClassId,
@@ -5233,11 +5362,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 nullable: false,
             })
             .collect();
-        self.generic_ctor_tearoff_over(c, sig, name, factory, &params, &args)
+        self.generic_ctor_tearoff_over(c, sig, name, factory, &params, &args, None)
     }
 
-    /// [`Self::generic_ctor_tearoff`] generic over `params` (a type alias's),
-    /// creating `c<args>` with `args` written in terms of them
+    /// [`Self::generic_ctor_tearoff`] generic over `params` (those of the type
+    /// alias `alias`, if there is one), creating `c<args>` with `args` written in terms of them
     /// (`typedef Bounded<T extends num> = C<T>`: `Bounded.new` is a
     /// `C<T> Function<T extends num>(T)`).
     fn generic_ctor_tearoff_over(
@@ -5248,6 +5377,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         factory: bool,
         params: &[crate::ty::TyParam],
         class_args: &[Ty],
+        alias: Option<dartforge_elements::model::TypedefId>,
     ) -> (Js, Ty) {
         let class_params = self.ctx.class_params[c.0 as usize].clone();
         let fresh: Vec<crate::ty::TyParam> = params
@@ -5362,15 +5492,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.rti(&Ty::Dynamic),
             defaults.join(", ")
         );
-        self.m.note_const_record(self.lib);
-        let lv = self.lib_var(self.lib);
-        (
-            Js::prim(format!(
-                "{lv}.$C({}, () => {code})",
-                js::string_literal(&code)
-            )),
-            ty,
-        )
+        let (library, declared) = match alias {
+            Some(td) => {
+                let typedef = self.ctx.program.typedef(td);
+                (typedef.library, self.ctx.name(typedef.name).to_string())
+            }
+            None => (self.ctx.lib_of_class(c), self.ctx.class_name(c).to_string()),
+        };
+        (self.constant_tear_off(library, &declared, name, &code), ty)
     }
 
     pub fn static_member_get(&mut self, c: ClassId, name: &str) -> Option<(Js, Ty)> {
@@ -6647,7 +6776,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The loop variable's value of a `for`-in: `value` cast to the declared
     /// type when the elements are `dynamic`.
-    pub fn checked_loop_value(&self, value: &str, element: &Ty, declared: &Ty) -> String {
+    pub fn checked_loop_value(
+        &mut self,
+        iterable: ExprId,
+        value: &str,
+        element: &Ty,
+        declared: &Ty,
+    ) -> String {
+        match self.written_function(iterable, &Js::prim(value.to_string())) {
+            Some((function, _)) => function.at(P_ASSIGN).into_owned(),
+            None => self.checked_element(value, element, declared),
+        }
+    }
+
+    /// `value`, converted to `declared` when `element` is `dynamic`.
+    fn checked_element(&self, value: &str, element: &Ty, declared: &Ty) -> String {
         if element.is_dynamic() && !declared.is_dynamic() && self.checks.downcasts {
             self.as_cast(&Js::prim(value.to_string()), declared).code
         } else {
@@ -6658,7 +6801,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// [`Self::checked_loop_value`] of a loop that writes the existing
     /// `target`. For a local, only by what the common inference recorded: its
     /// type here may be the promoted one.
-    pub fn checked_target_value(&mut self, target: ExprId, value: &str, element: &Ty) -> Js {
+    pub fn checked_target_value(
+        &mut self,
+        iterable: ExprId,
+        target: ExprId,
+        value: &str,
+        element: &Ty,
+    ) -> (Js, Ty) {
+        if let Some(function) = self.written_function(iterable, &Js::prim(value.to_string())) {
+            return function;
+        }
         let mut value = value.to_string();
         if element.is_dynamic() {
             let local = matches!(
@@ -6670,10 +6822,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 recorded => recorded,
             };
             if let Some(t) = written {
-                value = self.checked_loop_value(&value, element, &t);
+                value = self.checked_element(&value, element, &t);
             }
         }
-        Js::prim(value)
+        (Js::prim(value), element.clone())
     }
 
     /// The parameter type of the setter `f`.
@@ -7972,21 +8124,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         if prefix {
             let (res, rty) = self.emit_binop_values(bop, read, &read_ty, v, &vty, Some(node));
-            let res = self.coerce_operator_result(node, res);
+            let ty = if literal.is_some() { read_ty } else { rty };
+            let (res, ty) = self.converted_operator_result(node, res, ty);
             let assign = write(self, &res);
             let code = if prefix_parts.is_empty() {
                 assign.code
             } else {
                 format!("{}, {}", prefix_parts.join(", "), assign.code)
             };
-            let ty = if literal.is_some() { read_ty } else { rty };
             (Js::new(code, P_COMMA).paren(), ty)
         } else {
             // Postfix increment: the old value.
             let old = self.temp();
-            let (res, _) =
+            let (res, rty) =
                 self.emit_binop_values(bop, Js::prim(old.clone()), &read_ty, v, &vty, Some(node));
-            let res = self.coerce_operator_result(node, res);
+            let (res, _) = self.converted_operator_result(node, res, rty);
             let assign = write(self, &res);
             // Production: `x++` of a local number that the emitter reads and
             // writes as a plain JavaScript variable with the JavaScript

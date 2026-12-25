@@ -456,6 +456,98 @@ fn restriction(
     None
 }
 
+/// The classes of `dart:typed_data` nobody may extend, implement, mix in or
+/// constrain a mixin to, in a library of any version
+/// (`denylistedTypedDataClasses`, `front_end/lib/src/codes/denylisted_classes.dart`;
+/// `_nonSubtypableDartTypedDataClassNames` of the analyzer has the same names,
+/// without `TypedDataList`). Those that an SDK does not declare are never found.
+pub(crate) const RESTRICTED_TYPED_DATA: &[&str] = &[
+    "ByteBuffer",
+    "ByteData",
+    "Endian",
+    "Float32List",
+    "Float32x4",
+    "Float32x4List",
+    "Float64List",
+    "Float64x2",
+    "Float64x2List",
+    "Int16List",
+    "Int32List",
+    "Int32x4",
+    "Int32x4List",
+    "Int64List",
+    "Int8List",
+    "TypedData",
+    "TypedDataList",
+    "Uint16List",
+    "Uint32List",
+    "Uint64List",
+    "Uint8ClampedList",
+    "Uint8List",
+    "UnmodifiableByteBufferView",
+    "UnmodifiableByteDataView",
+    "UnmodifiableFloat32ListView",
+    "UnmodifiableFloat32x4ListView",
+    "UnmodifiableFloat64ListView",
+    "UnmodifiableFloat64x2ListView",
+    "UnmodifiableInt16ListView",
+    "UnmodifiableInt32ListView",
+    "UnmodifiableInt32x4ListView",
+    "UnmodifiableInt64ListView",
+    "UnmodifiableInt8ListView",
+    "UnmodifiableUint16ListView",
+    "UnmodifiableUint32ListView",
+    "UnmodifiableUint64ListView",
+    "UnmodifiableUint8ClampedListView",
+    "UnmodifiableUint8ListView",
+];
+
+/// `extending_restricted` of the CFE (`SourceLoader.checkClassSupertypes`): a
+/// class, mixin or enum of `lib` with one of [`RESTRICTED_TYPED_DATA`] as a
+/// direct supertype. It is the error of the compilers; that of the analyzer is
+/// `subtype_of_disallowed_type` (`clauses.rs`).
+pub fn restricted_supertypes(
+    program: &Program,
+    lib: LibraryId,
+    names: &Interner,
+) -> Vec<(UnitId, Diagnostic)> {
+    let library = program.library(lib);
+    if library.is_sdk {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &e in &program.index().library_classes[lib.0 as usize] {
+        let class = program.class(e);
+        let Some(decl) = class.decl else { continue };
+        if class.library != lib {
+            continue;
+        }
+        let direct = (class.supertype_class.iter())
+            .chain(&class.interface_classes)
+            .chain(&class.mixin_classes)
+            .chain(&class.on_classes);
+        for &s in direct {
+            let supertype = program.class(s);
+            let name = names.resolve(supertype.name);
+            if program.library(supertype.library).uri != "dart:typed_data"
+                || !RESTRICTED_TYPED_DATA.contains(&name)
+            {
+                continue;
+            }
+            let ast = &program.unit(decl.unit).ast;
+            let span = match &ast.decl(decl.decl).kind {
+                DeclKind::Enum(x) => x.name.span,
+                kind => decl_name(kind).unwrap_or(ast.decl(decl.decl).span),
+            };
+            let error = dartforge_types::codes::LANGUAGE_ERROR;
+            let message =
+                format!("{error}'{name}' is restricted and can't be extended or implemented.");
+            out.push((decl.unit, Diagnostic::new(message, span)));
+        }
+    }
+    out
+}
+
 /// `_checkForNoGenerativeConstructorsInSuperclass`: the superclass only has
 /// `factory` constructors (like `Finalizable`).
 fn without_generative_constructor(cx: &Ctx<'_>, id: ClassId) -> bool {
@@ -505,6 +597,9 @@ fn class_of_type(program: &Program, u: UnitId, ast: &ast::Ast, t: ast::TypeId) -
     class_of_type_in(program, u, ast, t, 0)
 }
 
+/// The aliases followed to find the class of a clause; past it, a cycle.
+pub(crate) const MAX_ALIASES: u32 = 64;
+
 /// The element of a clause's type is that of the already expanded interface:
 /// the alias (`typedef T = FinalClass;`, also from another library) leads to
 /// the class it names; what expands to a type parameter does not.
@@ -515,7 +610,7 @@ fn class_of_type_in(
     t: ast::TypeId,
     depth: u32,
 ) -> Option<ClassId> {
-    if depth > 8 {
+    if depth > MAX_ALIASES {
         return None;
     }
     let TypeKind::Named { name, .. } = &ast.ty(t).kind else {
