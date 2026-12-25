@@ -3616,6 +3616,12 @@ fn property(
                 if let Some(t) = load_library(inf, cx, p.sym, name.sym) {
                     return (t, false);
                 }
+                // `core.dynamic` as a value: a type without a declaration.
+                if matches!(inf.interner.resolve(name.sym), "dynamic" | "Never")
+                    && crate::resolve::core_through_prefix(inf.program, cx.unit, p.sym, name.sym)
+                {
+                    return (inf.core.type_, false);
+                }
                 warn_undefined_prefixed_name(inf, cx, p.sym, name);
                 return (inf.core.dynamic_, false);
             }

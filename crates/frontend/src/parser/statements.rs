@@ -435,8 +435,14 @@ impl<'s, 'i> Parser<'s, 'i> {
                 self.advance();
                 return self.parse_for_rest(start, true);
             }
-            // `await e;` (and `await` as a plain name) is always an expression.
-            return self.parse_expression_statement(start);
+            // `await e;`. In a plain synchronous body `await` is also a name, of a
+            // local function (`await(a) {}`) or of a type (`parseStatementX`).
+            if self.in_async
+                || self.in_generator
+                || self.looks_like_expression_after_await(self.pos, false)
+            {
+                return self.parse_expression_statement(start);
+            }
         }
         if self.at_ident("yield") && self.looks_like_yield_statement() {
             return self.parse_yield(start);

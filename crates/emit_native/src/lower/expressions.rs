@@ -1185,6 +1185,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let span = expr.span;
                 let resolved = self.ctx.get_resolved(self.unit_id, expr_id).cloned();
 
+                // `core.dynamic`: a type without a declaration.
+                if let Some(text) = match prop_name {
+                    "dynamic" => Some("D"),
+                    "Never" => Some("N"),
+                    _ => None,
+                } && matches!(
+                    self.ctx.get_resolved(self.unit_id, *target),
+                    Some(Resolved::Prefix(_))
+                ) && self.prefixed_element(ast, *target, name.sym).is_none()
+                {
+                    let typ = self.recipe_rti(&super::rti::Recipe {
+                        text: text.to_string(),
+                        variables: false,
+                    });
+                    return self.emit(
+                        Instruction::CallRuntime {
+                            name: "dartforge_rti_object_type".to_string(),
+                            args: vec![(typ, Type::I64)],
+                            ret_ty: Type::Ref,
+                        },
+                        Type::Ref,
+                    );
+                }
                 // `E.x`: a static field or getter of an extension.
                 if matches!(
                     self.ctx.get_resolved(self.unit_id, *target),

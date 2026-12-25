@@ -519,9 +519,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         if self.class_by_tuple { 'M' } else { 'P' }
                     ));
                     r.variables = true;
-                } else if simple && name_str == "dynamic" {
+                } else if name_str == "dynamic" {
+                    // Also through a prefix of `dart:core`.
                     r.text.push('D');
-                } else if simple && name_str == "Never" {
+                } else if name_str == "Never"
+                    && (simple || {
+                        let lib = self.ctx.program.unit(self.unit_id).library;
+                        (self.ctx.program)
+                            .lookup_prefixed(lib, name[0].sym, last_one.sym)
+                            .is_none()
+                    })
+                {
                     r.text.push('N');
                 } else if simple && name_str == "Null" {
                     r.text.push('U');

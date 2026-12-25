@@ -219,6 +219,9 @@ pub(crate) fn inherits_from(ctx: &Ctx, k: ClassId, owner: ClassId, name: SymbolI
         return true;
     }
     let library = ctx.lib_of_class(owner);
+    if (ctx.outline.unfit_private_members).contains_key(&(k, name, library)) {
+        return false;
+    }
     // More steps than classes: a cyclic hierarchy, already an error.
     std::iter::successors(Some(k), |&x| ctx.superclass_of(x))
         .take(ctx.program.classes.len())

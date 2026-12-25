@@ -4846,10 +4846,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ));
                     }
                     let sym = self.ctx.sym(name)?;
-                    let b = self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit, p, sym)?;
+                    let binding = (self.ctx.program).lookup_prefixed_in_unit(self.unit, p, sym);
+                    // A type without a declaration (`core.dynamic`).
+                    let special = match name {
+                        "dynamic" => Some(Ty::Dynamic),
+                        "Never" => Some(Ty::Never),
+                        _ => None,
+                    };
+                    if let (None, Some(t)) = (&binding, special) {
+                        return Some((
+                            Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t))),
+                            self.ctx.t_type(),
+                        ));
+                    }
+                    let b = binding?;
                     let el = b.getter.or(b.setter)?;
                     Some(self.emit_element_get(el, name))
                 }

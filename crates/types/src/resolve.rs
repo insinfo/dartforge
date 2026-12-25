@@ -148,6 +148,8 @@ impl OutlineTypes {
             program.function(o.function).class.is_some()
                 && program.variable(o.field).class.is_some()
         });
+        self.inferred_formals
+            .retain(|&(f, _)| program.function(f).class.is_some());
         let mut headers = Vec::new();
         for (&u, map) in trees {
             for (old, new) in map {
@@ -183,6 +185,20 @@ pub struct OutlineTypes {
     /// initializer, and body inference completes the signature before anything
     /// else.
     pub field_overrides: Vec<FieldOverride>,
+    /// The constructor parameters `this.x` and `super.x` without a type of
+    /// their own whose type is the inferred one of a field (`var x = 1;
+    /// K(this.x);`): the constructor and the index of the parameter. Body
+    /// inference completes the signature
+    /// (`BodyInferrer::complete_formals`).
+    pub inferred_formals: Vec<(FunctionElementId, usize)>,
+    /// The private members of another library whose implementation, in a concrete
+    /// class, does not have the type of the class's interface: the class, the
+    /// member's key and library, and the member of the interface
+    /// ([`crate::override_checks::unfit_private_members`]). The class cannot
+    /// write the member, so it answers `NoSuchMethodError` (language
+    /// specification, "The Method noSuchMethod", *forced by privacy*). Filled for
+    /// the compilers, by the inference of the bodies of the class's library.
+    pub unfit_private_members: HashMap<(ClassId, SymbolId, LibraryId), FunctionElementId>,
     /// The type of each type annotation that the outline resolved (signatures,
     /// clauses, bounds, and the annotations inside them), by unit and node: the
     /// analyzer's `TypeAnnotation.type`. Those of the bodies are in
@@ -261,6 +277,10 @@ impl OutlineTypes {
         self.field_overrides.retain(|o| {
             (o.function.0 as usize) < at.functions && (o.field.0 as usize) < at.variables
         });
+        self.inferred_formals
+            .retain(|&(f, _)| (f.0 as usize) < at.functions);
+        self.unfit_private_members
+            .retain(|(c, _, _), f| (c.0 as usize) < at.classes && (f.0 as usize) < at.functions);
         self.written_types
             .retain(|(u, _), _| (u.0 as usize) < at.units);
     }
@@ -579,6 +599,8 @@ pub struct OutlineResolver<'a> {
     broken_bounds: Option<std::collections::HashSet<(dartforge_elements::model::DeclRef, usize)>>,
     /// Ver [`OutlineTypes::field_overrides`].
     pub field_overrides: Vec<FieldOverride>,
+    /// See [`OutlineTypes::inferred_formals`].
+    inferred_formals: Vec<(FunctionElementId, usize)>,
     /// Ver [`OutlineTypes::written_types`].
     pub written_types: HashMap<(UnitId, ast::TypeId), TypeId>,
     /// Where the elements this resolver resolves start ([`Self::onto`]).
@@ -615,6 +637,7 @@ impl<'a> OutlineResolver<'a> {
             self_referencing_typedefs: vec![None; num_typedefs],
             broken_bounds: None,
             field_overrides: Vec::new(),
+            inferred_formals: Vec::new(),
             written_types: HashMap::new(),
             from: Default::default(),
             prefix: None,
@@ -646,6 +669,7 @@ impl<'a> OutlineResolver<'a> {
             this.extension_type_params[i] = e.type_params.clone();
         }
         this.field_overrides = std::mem::take(&mut prefix.field_overrides);
+        this.inferred_formals = std::mem::take(&mut prefix.inferred_formals);
         this.written_types = std::mem::take(&mut prefix.written_types);
         this.from = at;
         this.prefix = Some(prefix);
@@ -762,7 +786,9 @@ impl<'a> OutlineResolver<'a> {
             typedefs: typedef_type_data,
             hierarchy,
             field_overrides: std::mem::take(&mut self.field_overrides),
+            inferred_formals: std::mem::take(&mut self.inferred_formals),
             written_types: std::mem::take(&mut self.written_types),
+            unfit_private_members: HashMap::new(),
             inferred_overrides: false,
             overrides_from,
             overrides_again: Default::default(),
@@ -809,6 +835,7 @@ impl<'a> OutlineResolver<'a> {
             variables,
             hierarchy,
             field_overrides: std::mem::take(&mut this.field_overrides),
+            inferred_formals: std::mem::take(&mut this.inferred_formals),
             written_types: std::mem::take(&mut this.written_types),
             ..this.prefix.take().expect("set by `onto`")
         };
@@ -1940,7 +1967,7 @@ impl<'a> OutlineResolver<'a> {
                 let mut optional = Vec::new();
                 let mut named = Vec::new();
 
-                for p in ctor.parameters.iter() {
+                for (i, p) in ctor.parameters.iter().enumerate() {
                     let p_name = p.name.as_ref().map(|n| n.sym);
                     let p_ty = if p.function_parameters.is_some() {
                         self.resolve_function_typed_parameter(unit, p, func.library, &scope)
@@ -1948,10 +1975,16 @@ impl<'a> OutlineResolver<'a> {
                         self.resolve_annotation(unit, ast_ty, func.library, &scope)
                     } else if p.this_ {
                         self.field_type_for_this_param(func, p_name)
-                            .unwrap_or(self.core.dynamic_)
+                            .unwrap_or_else(|| {
+                                self.inferred_formals.push((func_id, i));
+                                self.core.dynamic_
+                            })
                     } else if p.super_ {
                         self.super_param_type(func, ctor, p, 0, hierarchy)
-                            .unwrap_or(self.core.dynamic_)
+                            .unwrap_or_else(|| {
+                                self.inferred_formals.push((func_id, i));
+                                self.core.dynamic_
+                            })
                     } else {
                         self.core.dynamic_
                     };
