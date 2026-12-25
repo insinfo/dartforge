@@ -454,6 +454,9 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
         Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {}
         Some(Resolved::TypeParameter(_)) => {}
         Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {}
+        // `dynamic` and `Never` are constant type literals. The 3.6.2 analyzer refuses
+        // them here (`const C([this.x = dynamic])`); the CFE does not.
+        None if m.table.for_compile && m.core_type_literal(u, e).is_some() => {}
         _ => nodes.push(span),
     }
 }

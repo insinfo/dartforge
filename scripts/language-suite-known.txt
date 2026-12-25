@@ -11,9 +11,12 @@
 #   dart2js  dart2js fails too, with the same message or the same refusal
 #   text     exit code of the VM; only the text printed is another
 #   stack    an uncaught error with the same words as dart2js's, numbers apart
-#   crash    the official compiler crashes on the program (exit 252 or 253)
+#   numbers  exit code and text of the VM, except for the numbers printed
+#   passes   the VM ends with an uncaught error, DartForge without one
+#   crash    the official compiler crashes on the program, or finds no main (exit 252 or 253)
 #   refused: <words>  every error of DartForge has these words; the reason says
 #            who else refuses the program
+#   thrown: <words>  only DartForge ends with an uncaught error, and it has these words
 #   apart: <words of DartForge> // <words of dart2js>
 #            dart2js fails too, at another point; `passes` for DartForge: only dart2js fails
 #   accepted the front end refuses what the development compiler accepts
@@ -25,14 +28,57 @@ js | tests/language/number/identity_test.dart | dart2js | an integer literal tha
 js | tests/language/operator/arithmetic_int64_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
 js | tests/language/operator/bit_operations_test_none.dart | dart2js | an integer literal that a JavaScript number cannot hold
 js | tests/language/optimize/deopt_smi_op_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/number/identity2_test.dart | dart2js | on the web a 64-bit integer loses its last bits, and every NaN is the same
+js | tests/language/number/int64_literal_runtime_test.dart | dart2js | 64-bit integers; skipped in language_dart2js.status
+js | tests/language/operator/bit_operations_test_04.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/identity/mint_identical_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/optimize/deopt_inlined_function_lazy_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/unsorted/guess_cid_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/unsorted/mint_compares_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/operator/mint_arithmetic_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/operator/bit_operations_test_03.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/const/switch_test_02.dart | dart2js | on the web 1 and 1.0 are the same number
+js | tests/language/number/infinity_test.dart | dart2js | on the web 1 and 1.0 are the same number
+js | tests/language/nosuchmethod_forwarding/nosuchmethod_forwarding_arguments_test.dart | dart2js | on the web 1 and 1.0 are the same number
+js | tests/language/nnbd/syntax/late_modifier_runtime_error_test.dart | dart2js | reads the name of the field in the error, which production JavaScript does not keep
+js | tests/language/constructor/external_constructor_test.dart | dart2js | external members are only for JS interop; by design in language_dart2js.status
+js | tests/language/external_abstract_fields/external_fields_test.dart | dart2js | external members are only for JS interop; by design in language_dart2js.status
 js | tests/language/inference_update_2/external_field_test.dart | dart2js | external members are only for JS interop; by design in language_dart2js.status
 js | tests/language/stack_trace/full1_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/stack_trace/full3_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/stack_trace/full2_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/stack_trace/demangle_ctors_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/regress/regress21795_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/stack_trace/stack_trace_test.dart | apart: Expect.contains('issue12940' // Expect.contains('issue12940' | looks for the names of the functions in the stack of a minified program
+js-O2 | tests/language/stack_trace/rethrow_error_test_none.dart | stack | reads the lines of a VM stack trace
+js-O4 | tests/language/stack_trace/rethrow_error_test_none.dart | apart: Cannot read properties of undefined // Cannot read properties of undefined | reads the lines of a VM stack trace, which are not there
+js-O4 | tests/language/stack_trace/rethrow_nonerror_test.dart | apart: Cannot read properties of undefined // Cannot read properties of undefined | reads the lines of a VM stack trace, which are not there
+js-O2 | tests/language/stack_trace/rethrow_error_test_withtraceparameter.dart | stack | reads the lines of a VM stack trace
+js-O4 | tests/language/stack_trace/rethrow_error_test_withtraceparameter.dart | apart: Cannot read properties of undefined // Cannot read properties of undefined | reads the lines of a VM stack trace, which are not there
 js | tests/language/stack_trace/rethrow_nonerror_test.dart | stack | reads the lines of a VM stack trace
 js | tests/language/private/private3_test.dart | text | prints the stack trace of a NoSuchMethodError
+js | tests/language/private/mixin_exception_throw_test.dart | text | prints a stack trace
 js | tests/language/regress/regress46816_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/regress/regress34034_test.dart | text | prints a function; dart2js prints another text too
 js | tests/language/sync_star/generator2_test_none.dart | text | prints a function; dart2js prints another text too
-js | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
-static | tests/language/const_functions/*_test.dart | refused: unknown experiment 'const-functions' | an experiment that Dart never released; without its option the CFE of 3.6.2 refuses these programs too, and that of 3.14.5 refuses them with it
+js | tests/language/const/primitive_equality_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/override/method_with_field_runtime_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/record_literal_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/regress/regress46276_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/static/field_test_none.dart | text | prints a function; dart2js prints another text too
+native js | tests/language/unsorted/savannah_test.dart | numbers | prints identity hash codes
+native js | tests/language/patterns/non_interface_object_pattern_test.dart | numbers | prints identity hash codes
+native | tests/language/unsorted/disassemble_test.dart | text | prints the path of the executable that runs the test
+native js | tests/language/static_weak_reference_test.dart | passes | a weak reference to a function that is not used is null only in an executable and in JavaScript; `dart run` keeps the function
+native js | tests/language/main/no_main_test_01.dart | crash | no main: everyone refuses it, and `dart run` answers 253
+native js | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
+native js | tests/language/least_upper_bound/least_upper_bound_greatest_closure_2_test.dart | crash | the stack of the official front end and of `dart analyze` overflows on this program, which has no error
+native | tests/language/private/private3_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/private/mixin_exception_throw_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/vm/async_await_catch_stacktrace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/vm/lazy_deopt_with_exception_and_stacktrace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/stack_trace/stack_trace_test.dart | text | prints a stack trace, whose last frames are the ones of `dart run`; an official executable prints others too
+native | tests/language/vm/reflect_core_vm_test.dart | thrown: Unexpected 'Instance of 'UnsupportedError'' | executables have no dart:mirrors; the official compiler refuses the import, and here a program that imports it without using it runs (N157)
 static | tests/language/operator/bit_operations_test_*.dart | refused: can't be represented exactly in JavaScript | the development target is JavaScript; dart2js refuses the same literals
 static | tests/language/main/no_main_test_01.dart | accepted | no main: dartdevc compiles it as a library; production and the executable refuse it, as dart2js and the VM do
 static | tests/language/value_class/inherits_non_value_class_error_test.dart | accepted | the only error of the CFE is that there is no main, which dartdevc accepts

@@ -75,6 +75,15 @@ class SelectionTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 self.assertEqual(suite.test_kind(rel, text), kind)
 
+    def test_an_unreleased_experiment_reaches_no_tool(self):
+        with tempfile.TemporaryDirectory() as sdk, patch.object(suite, "SDK", sdk):
+            for name, options, expected in (
+                ("a", "const-functions", []),
+                ("b", "const-functions,variance", ["--enable-experiment=variance"])):
+                Path(sdk, name).write_text("// SharedOptions=--enable-experiment=%s\nvoid main() {}\n" % options)
+                self.assertEqual(suite.experiment_flags(name), expected)
+                self.assertEqual(suite.forge_experiment_flags(name), (["--language-version=3.6"] if expected else []) + expected)
+
     def test_front_ends_agree_only_on_the_same_verdict(self):
         refused, accepted, crashed = result(254), result(0), result(101)
         ours = lambda code, err="": {"code": code, "out": "", "err": err, "errors": []}
@@ -262,6 +271,14 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(why("t.dart", result(out="f1\n"), result(), result(out="f2\n")), "text: r")
         self.assertIsNone(why("t.dart", result(1, "f1\n"), result(), result(out="f2\n")))
         self.assertIsNone(why("t.dart", result(out="f1\n"), result(), result()))
+        same_text = [("native", "n.dart", "numbers", "r"), ("native", "p.dart", "passes", "r")]
+        native = lambda test, r, vm_r: suite.known_reason("native", test, r, vm_r, None, same_text)
+        self.assertEqual(native("n.dart", result(out="hash 12 a\n"), result(out="hash 7 a\n")), "numbers: r")
+        self.assertIsNone(native("n.dart", result(out="hash 12 b\n"), result(out="hash 7 a\n")))
+        self.assertIsNone(native("n.dart", result(1, "hash 12 a\n"), result(out="hash 7 a\n")))
+        self.assertEqual(native("p.dart", result(), result(255)), "passes: r")
+        self.assertIsNone(native("p.dart", result(1), result(255)))
+        self.assertIsNone(native("p.dart", result(), result()))
         self.assertEqual(why("s.dart", thrown("RangeError: 23: 23"), result(), web("RangeError: 11: 11")), "stack: r")
         words = [("static", "a.dart", "refused: unknown experiment", "r")]
         for err, expected in (("error: unknown experiment 'x'\n", "refused: unknown experiment: r"), ("error: another\n", None)):
@@ -287,6 +304,13 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(suite.clip("start" + "x" * 9000 + "end")[:5] + suite.clip("start" + "x" * 9000 + "end")[-3:], "startend")
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
         self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
+
+    def test_a_thrown_error_is_known_by_its_words(self):
+        known = [("native", "a.dart", "thrown: no mirrors", "r")]
+        why = lambda r, vm_r: suite.known_reason("native", "a.dart", r, vm_r, None, known)
+        self.assertEqual(why(result(255, err="no mirrors here\n"), result()), "thrown: no mirrors: r")
+        for r, vm_r in ((result(255, err="another\n"), result()), (result(255, err="no mirrors\n"), result(255)), (result(0, err="no mirrors\n"), result())):
+            self.assertIsNone(why(r, vm_r))
 
     def test_known_differences_of_the_repository_are_valid(self):
         self.assertTrue(suite.known_differences())

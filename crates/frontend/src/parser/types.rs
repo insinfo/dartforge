@@ -51,6 +51,10 @@ enum TrailingQuestion {
     /// After `is`/`as` in an expression: `?` only belongs to the type if the
     /// next token cannot start a conditional's `then` branch.
     AfterIsOrAs,
+    /// The type of a declaration, before its name: `Always`, and a `Function(…)` tail
+    /// without a name after it is not part of the type (`int Function() => 1;`
+    /// declares a function named `Function`).
+    BeforeName,
 }
 
 /// Built-in identifiers (§17.1) that cannot serve as a type name without
@@ -93,14 +97,20 @@ impl<'s, 'i> Parser<'s, 'i> {
     }
 
     /// A type where fasta calls `ensureTypeNotVoid` (`extends`, `implements`,
-    /// `on`, the superclass of a named mixin application): a lone `void` is
+    /// `on`, the superclass of a named mixin application, the bound of a type
+    /// parameter, the type of a `catch`): a lone `void` is
     /// `EXPECTED_TYPE_NAME` (`messageInvalidVoid`) at it, and is then read as the
     /// type name it stands for (the `ResolutionVisitor` reports the clause).
     pub(crate) fn parse_type_not_void(&mut self) -> PResult<TypeId> {
+        self.check_type_not_void();
+        self.parse_type()
+    }
+
+    /// The error of [`Parser::parse_type_not_void`] at the cursor.
+    pub(crate) fn check_type_not_void(&mut self) {
         if self.at_kw(Keyword::Void) && !self.at_ident_at(1, "Function") {
             self.error(codes::parser::EXPECTED_TYPE_NAME, &[]);
         }
-        self.parse_type()
     }
 
     /// Type after `is`/`as` in an expression: like [`Parser::parse_type`], but a
@@ -110,6 +120,11 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// leaves the `?` to the conditional, as in the SDK.
     pub(crate) fn parse_type_after_is_or_as(&mut self) -> PResult<TypeId> {
         self.parse_type_with(TrailingQuestion::AfterIsOrAs)
+    }
+
+    /// The type of a declaration, before its name.
+    pub(crate) fn parse_type_before_name(&mut self) -> PResult<TypeId> {
+        self.parse_type_with(TrailingQuestion::BeforeName)
     }
 
     fn parse_type_with(&mut self, mode: TrailingQuestion) -> PResult<TypeId> {
@@ -123,14 +138,15 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// applying `?` where the grammar allows it.
     fn parse_type_inner(&mut self, mode: TrailingQuestion) -> PResult<TypeId> {
         let start = self.span();
-        let mut ty = if self.at_function_tail(self.pos) {
+        let named = mode == TrailingQuestion::BeforeName;
+        let mut ty = if self.at_type_tail(self.pos, named) {
             self.parse_function_tail(None, start)?
         } else {
             self.parse_non_function_type()?
         };
         loop {
             if self.at_op(Op::Question) && !self.is_bare_void(ty) {
-                if self.at_function_tail(self.pos + 1) {
+                if self.at_type_tail(self.pos + 1, named) {
                     // `int? Function()` or `int Function()? Function()`.
                     self.advance();
                     self.mark_nullable(ty);
@@ -146,7 +162,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 self.mark_nullable(ty);
                 break;
             }
-            if self.at_function_tail(self.pos) {
+            if self.at_type_tail(self.pos, named) {
                 ty = self.parse_function_tail(Some(ty), start)?;
                 continue;
             }
@@ -177,10 +193,10 @@ impl<'s, 'i> Parser<'s, 'i> {
             return self.parse_record_type();
         }
         if self.at_identifier() {
-            let mut name = vec![self.identifier()];
+            let mut name = vec![self.word()];
             if self.at_op(Op::Dot) && self.at_identifier_at(1) {
                 self.advance();
-                name.push(self.identifier());
+                name.push(self.word());
             }
             let args = self.parse_type_arguments_opt()?;
             let span = self.span_from(start);
@@ -267,7 +283,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             self.parse_metadata_opt()?;
             let ty = self.parse_type()?;
             if self.at_identifier() {
-                self.identifier();
+                self.word();
             }
             positional.push(ty);
             if self.eat_op(Op::Comma) {
@@ -320,8 +336,21 @@ impl<'s, 'i> Parser<'s, 'i> {
             )
     }
 
-    /// After `is`/`as`, the token at `pos` (the one after the `?`) lets the `?`
-    /// be part of the type. The list of `computeTypeAfterIsOrAs` in the SDK.
+    /// [`Parser::at_function_tail`] for a type; with `named`, the type of a declaration,
+    /// only with a name (also `this` or `super`) after the parameters and a `?`:
+    /// `computeRest` of a type that is not `required` (`type_info_impl.dart`).
+    fn at_type_tail(&self, pos: usize, named: bool) -> bool {
+        self.at_function_tail(pos)
+            && (!named
+                || self.skip_function_tail(pos, 0).is_some_and(|end| {
+                    let end = end + usize::from(self.kind_of(end) == Kind::Op(Op::Question));
+                    matches!(
+                        self.kind_of(end),
+                        Kind::Ident | Kind::Keyword(Keyword::This | Keyword::Super)
+                    )
+                }))
+    }
+
     /// After `is T` / `as T`, the `?` is a suffix of the type only when the next
     /// token cannot start a conditional's true branch. It is the list of the
     /// SDK parser's `computeTypeAfterIsOrAs` (`parser_impl.dart`): closers,
@@ -345,6 +374,9 @@ impl<'s, 'i> Parser<'s, 'i> {
                 | Op::AmpAmp,
             )
             | Kind::Keyword(Keyword::Is)
+            // The `}` of an interpolation is in the next piece of the string.
+            | Kind::StrMid(..)
+            | Kind::StrEnd(..)
             | Kind::Eof => true,
             Kind::Op(Op::LBrace) => !self.conditional_parses_at(pos),
             Kind::Ident => match self.text_of(pos) {
@@ -505,7 +537,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             synthetic = s;
             let bound = if self.eat_kw(Keyword::Extends) {
                 synthetic = false;
-                Some(self.parse_type()?)
+                Some(self.parse_type_not_void()?)
             } else {
                 None
             };
@@ -554,7 +586,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 || self.looks_like_statement_start(pos);
             // …except when it looks like the start of something else.
             if !(segue && self.word_style_of(pos) == Some(WordStyle::BuiltIn)) {
-                return (self.identifier(), false);
+                return (self.word(), false);
             }
         }
         let name_follows = matches!(
@@ -582,7 +614,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         if let Kind::Keyword(_) = self.kind() {
             let text = self.text().to_string();
             self.error(codes::parser::EXPECTED_IDENTIFIER_BUT_GOT_KEYWORD, &[&text]);
-            return (self.identifier(), false);
+            return (self.word(), false);
         }
         self.error(codes::parser::MISSING_IDENTIFIER, &[]);
         self.advance();
@@ -920,7 +952,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 Some(self.expect_identifier()?)
             }
         } else if self.at_identifier() {
-            Some(self.identifier())
+            Some(self.expect_identifier()?)
         } else if in_function_type && ty.is_some() && kind == ParameterKind::Named {
             // Named in an unnamed function type (`Function({int})`): the type read and
             // `MISSING_IDENTIFIER` at the next token (the name is required,
@@ -1203,7 +1235,17 @@ impl<'s, 'i> Parser<'s, 'i> {
         self.skip_type_at(pos, 0)
     }
 
+    /// [`Parser::skip_type`] for the type of a declaration
+    /// ([`Parser::parse_type_before_name`]).
+    pub(crate) fn skip_type_before_name(&self, pos: usize) -> Option<usize> {
+        self.skip_type_with(pos, 0, true)
+    }
+
     fn skip_type_at(&self, pos: usize, depth: u32) -> Option<usize> {
+        self.skip_type_with(pos, depth, false)
+    }
+
+    fn skip_type_with(&self, pos: usize, depth: u32, named: bool) -> Option<usize> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -1214,7 +1256,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 pos + 1
             }
             Kind::Op(Op::LParen) => self.skip_record_type(pos, depth)?,
-            Kind::Ident if self.at_function_tail(pos) => pos,
+            Kind::Ident if self.at_type_tail(pos, named) => pos,
             Kind::Ident => {
                 // `computeType`: a built-in followed by `<…>` and a name is a type
                 // (recovery, `import<int> x = [];`).
@@ -1238,14 +1280,14 @@ impl<'s, 'i> Parser<'s, 'i> {
             _ => return None,
         };
         loop {
-            if self.at_function_tail(p) {
+            if self.at_type_tail(p, named) {
                 p = self.skip_function_tail(p, depth)?;
                 bare_void = false;
                 continue;
             }
             if self.kind_of(p) == Kind::Op(Op::Question)
                 && !bare_void
-                && self.at_function_tail(p + 1)
+                && self.at_type_tail(p + 1, named)
             {
                 p += 1;
                 continue;
@@ -1435,7 +1477,7 @@ impl<'s, 'i> Parser<'s, 'i> {
     }
 
     fn looks_like_type_then_identifier_with(&self, pos: usize, closer_counts: bool) -> bool {
-        let Some(end) = self.skip_type(pos) else {
+        let Some(end) = self.skip_type_before_name(pos) else {
             return false;
         };
         // `looksLikeName`: `typedef` followed by an identifier is not a name

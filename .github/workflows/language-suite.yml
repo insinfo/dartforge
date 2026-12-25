@@ -8,8 +8,10 @@
 # name (proof/lang-suite), or run this workflow by hand on main once.
 #
 # Targets:
-#   native   executables (`aot --optimize`) against `dart run`: every program
-#            but those with errors to report
+#   native   executables (`aot --optimize --stack-trace symbolic`) against
+#            `dart run`: every program but those with errors to report
+#   native-stack  the programs of scripts/language-suite-stack.txt, which read a
+#            stack trace, without that option: what the default does not print
 #   js-O2    production JS against `dart run` and dart2js -O2
 #   js-O4    the same at -O4, where checks are removed: dart2js -O4 decides
 #   static   the multitests and the programs with errors to report: what the
@@ -52,6 +54,14 @@ jobs:
           generate-dart-sdk-js: 'true'
       - name: Tests of the runner
         run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
+      # Before anything else is written in target: with the cache of another
+      # Cargo.lock, rust-cache clears the files of the folders in there.
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
       # Only the folders that `setup` reads; the packages meta and collection
       # come from pub.dev, at the versions the script pins.
       - name: tests/language of the Dart SDK ${{ env.DART_TAG }}
@@ -64,14 +74,9 @@ jobs:
           cat list.txt list-language-multi.txt list-language-vm.txt list-language-platform.txt > part-native.txt
           cat list.txt list-language-multi.txt > part-js.txt
           cat list-language-multi.txt list-language-static.txt > part-static.txt
+          cp ../../scripts/language-suite-stack.txt part-native-stack.txt
           wc -l part-*.txt
       - uses: ./.github/actions/llvm-apt
-      - name: Pinned Rust (rust-toolchain.toml)
-        run: rustup toolchain install 1.98.1 --profile minimal
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: ci-unix
-          save-if: 'false'
       - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
       # The runtime's static libraries are in the OUT_DIR of emit_native, at
       # the path the binary knows; tar also keeps the permission to execute.
@@ -80,6 +85,7 @@ jobs:
           set -euo pipefail
           find target/release/build -path '*/dartforge-emit-native-*/out/dartforge_*.a' > runtime.txt
           [ -s runtime.txt ]
+          [ -s target/language-suite/part-native.txt ]
           tar -czf suite.tgz target/release/dartforge target/release/dartforge-jsprod target/language-suite runtime/ddc/dart_sdk.js -T runtime.txt
           ls -l suite.tgz
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -104,6 +110,7 @@ jobs:
           - { target: native, part: 2/4 }
           - { target: native, part: 3/4 }
           - { target: native, part: 4/4 }
+          - { target: native-stack, part: 1/1 }
           - { target: js-O2, part: 1/3 }
           - { target: js-O2, part: 2/3 }
           - { target: js-O2, part: 3/3 }
@@ -155,7 +162,7 @@ jobs:
           }
           case "$TARGET" in
             static) run kernel kernel ;;
-            native) run vm vm ;;
+            native*) run vm vm ;;
             js-*) run vm vm; run dart2js dart2js --js-level "-${TARGET#js-}" ;;
           esac
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -174,7 +181,8 @@ jobs:
           select="--out $out --list target/language-suite/part-$LIST.txt --shard $PART $LIMITS"
           case "$TARGET" in
             static) suite static $select ;;
-            native) suite native $select ;;
+            native) suite native --stack-trace symbolic $select ;;
+            native-stack) suite native $select ;;
             js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
           esac 2>&1 | cut -c1-300 | tee counts.txt
           grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || {
@@ -206,12 +214,12 @@ jobs:
           pattern: part-*
           path: parts
           merge-multiple: true
-      - name: One list for the four targets
+      - name: One list for all the targets
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for target in native js-O2 js-O4 static; do
-            files=(parts/$target-*.differences.txt)
+          for target in native native-stack js-O2 js-O4 static; do
+            files=(parts/$target-[0-9]*.differences.txt)
             [ ${#files[@]} -gt 0 ] || { echo "== $target: no part finished"; echo; continue; }
             programs=$(awk '/^== /{for (i = 1; i < NF; i++) if ($(i + 1) == "programs,") n += $i} END{print n + 0}' "${files[@]}")
             differ=$(awk '/^== /{n += $(NF - 1)} END{print n + 0}' "${files[@]}")
