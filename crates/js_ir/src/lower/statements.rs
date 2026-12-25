@@ -268,6 +268,10 @@ impl<'a> Lower<'a> {
 
     /// The iterable of a `for`-in, and whether its elements are `dynamic`.
     fn iterable(&mut self, e: ast::ExprId) -> Lowered<(ExprId, bool)> {
+        // Each element becomes a function before the variable takes it.
+        if self.types.written_functions.contains_key(&e) {
+            return refuse("converted loop element");
+        }
         let value = self.expr(e)?;
         let ty = self.body.ty(value);
         if self.is_dynamic(ty) {

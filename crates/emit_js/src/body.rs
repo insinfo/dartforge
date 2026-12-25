@@ -39,6 +39,8 @@ pub struct Local {
     /// arguments included (a covariant field written through it needs no
     /// check, `crate::module::checked_setter_key`).
     pub exact: bool,
+    /// A `const` local: its value is a canonical constant.
+    pub constant: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,6 +389,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_final: false,
                 array: false,
                 exact: false,
+                constant: false,
             },
         );
         js
@@ -450,17 +453,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 late_final: false,
                 array: false,
                 exact: false,
+                constant: false,
             },
         );
     }
     /// The local `loc` again, under the promoted type `ty`: still a proven
     /// array (`crate::proven_array`) if it was one.
     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
-        let (array, exact) = (loc.array, loc.exact);
+        let (array, exact, constant) = (loc.array, loc.exact, loc.constant);
         self.declare_js(sym, loc.js, ty);
         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
             l.array = array;
             l.exact = exact;
+            l.constant = constant;
         }
     }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
@@ -1537,6 +1542,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         late_final: false,
                         array: false,
                         exact: false,
+                        constant: false,
                     },
                 );
             }
@@ -1686,6 +1692,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     None => self.emit_expr(*e, Some(&expected)),
                 };
+                let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
                 self.returns.push(ty);
                 if matches!(self.async_kind, AsyncKind::None | AsyncKind::Async) {
                     // `void f() => e` still returns the value of `e`.
@@ -2172,6 +2179,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         _ => expected,
                     };
                     let (js, ty) = self.emit_expr(*e, Some(&expected));
+                    let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
                     self.returns.push(ty);
                     crate::emit_line!(self.w, "return {};", js.code);
                 }
@@ -2357,6 +2365,12 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                        if list.const_
+                            && let Some(l) =
+                                self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
+                        {
+                            l.constant = true;
+                        }
                         // A fresh list literal, or (without a declared type,
                         // so the same element type) a read already proven an
                         // array (`final views = containers[i].views;`).
@@ -2617,15 +2631,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 Some(_) => {
                     if let ast::ForInTarget::Expression(e) = target {
-                        let value =
-                            self.checked_target_value(*e, &format!("{it}.current"), &elem_ty);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
+                        let current = format!("{it}.current");
+                        let (value, ty) =
+                            self.checked_target_value(iterable, *e, &current, &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
                 None => {
-                    let value =
-                        self.checked_loop_value(&format!("{it}.current"), &elem_ty, &decl_ty);
+                    let current = format!("{it}.current");
+                    let value = self.checked_loop_value(iterable, &current, &elem_ty, &decl_ty);
                     crate::emit_line!(self.w, "let {var_js} = {value};");
                 }
             }
@@ -2651,19 +2666,20 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         None => crate::open_block!(self.w, "for (let {var_js} of {}) {{", ijs.code),
                     }
                     if let ast::ForInTarget::Expression(e) = target {
-                        let value = self.checked_target_value(*e, &var_js, &elem_ty);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
+                        let (value, ty) =
+                            self.checked_target_value(iterable, *e, &var_js, &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
                 None => match &source {
                     Some(cur) => {
-                        let value = self.checked_loop_value(cur, &elem_ty, &decl_ty);
+                        let value = self.checked_loop_value(iterable, cur, &elem_ty, &decl_ty);
                         crate::emit_line!(self.w, "let {var_js} = {value};");
                     }
                     None => {
                         crate::open_block!(self.w, "for (let {var_js} of {}) {{", ijs.code);
-                        let value = self.checked_loop_value(&var_js, &elem_ty, &decl_ty);
+                        let value = self.checked_loop_value(iterable, &var_js, &elem_ty, &decl_ty);
                         if value != var_js {
                             crate::emit_line!(self.w, "{var_js} = {value};");
                         }

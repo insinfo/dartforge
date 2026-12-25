@@ -3,3 +3,14 @@
 # change fails for any other (scripts/check-native-report.sh). Remove a line with
 # the fix.
 533_private_symbols_in_invocations N80
+593_constant_tear_offs_through_type_aliases N81
+569_constant_instantiations_read_from_constants N83, N92
+624_one_constant_under_two_names N83
+625_one_constant_under_two_names_in_a_deferred_library N83
+626_null_where_a_generic_function_is_instantiated N98
+627_functions_that_return_a_converted_parameter N98
+630_a_callable_type_variable_as_a_function N100
+632_operators_on_super N101
+633_tear_offs_of_extension_members N106
+637_loop_elements_converted_to_functions N108
+638_operator_results_converted_to_functions N108
