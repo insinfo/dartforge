@@ -1349,6 +1349,60 @@ void main() {
         }).unwrap().join().unwrap();
     }
 
+    /// `DateTime.==` takes an `Object` in the public declaration and a `dynamic`
+    /// in the patch. An override is compared with the public one: what fits it is
+    /// accepted and what does not is refused, as in the CFE.
+    #[test]
+    fn an_override_of_a_patched_sdk_member_is_compared_with_its_public_declaration() {
+        const REST: &str = "int get hashCode => 1; dynamic noSuchMethod(Invocation i) => 0;";
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let entry = dir.path().join("main.dart");
+                let sdk = sdk_tests();
+                let compile = |classes: &str| {
+                    std::fs::write(&entry, format!("{classes}\nvoid main() {{}}\n")).unwrap();
+                    let options = CompileOptions {
+                        contracts: crate::contracts::ContractMode::Verify,
+                        sdk: Some(sdk),
+                        packages: None,
+                        timings: false,
+                        optimize: false,
+                        defines: Vec::new(),
+                        language_version: None,
+                        experiments: Vec::new(),
+                        debug: false,
+                        generator: None,
+                        cpu: None,
+                    };
+                    emit_ir(&entry, &options).map(|_| ())
+                };
+                for valid in [
+                    format!("class A implements DateTime {{ bool operator ==(Object o) => true; {REST} }}"),
+                    format!("class A implements DateTime {{ bool operator ==(dynamic o) => true; {REST} }}"),
+                    format!("class A implements DateTime {{ bool operator ==(covariant A o) => true; {REST} }}"),
+                    // The inherited `Object.==` implements it.
+                    "class A implements DateTime { dynamic noSuchMethod(Invocation i) => 0; }".into(),
+                ] {
+                    compile(&valid).unwrap_or_else(|e| panic!("valid program refused: {valid}\n{e}"));
+                }
+                for invalid in [
+                    format!("class A implements DateTime {{ bool operator ==(int o) => true; {REST} }}"),
+                    format!("class A implements DateTime {{ bool operator ==(A o) => true; {REST} }}"),
+                    format!("class A implements DateTime {{ int operator ==(Object o) => 1; {REST} }}"),
+                    // Also a member that the patch declares like the public class.
+                    format!("class A implements DateTime {{ bool isAfter(int o) => true; {REST} }}"),
+                ] {
+                    let error = compile(&invalid).expect_err(&invalid);
+                    assert!(error.contains("'DateTime."), "{invalid}: {error}");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     #[test]
     fn constant_validation_preserves_local_bindings_and_sdk_public_const_factories() {
         std::thread::Builder::new()
