@@ -1390,6 +1390,10 @@ pub fn write_with_options(
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
 ///   `operations.dart`, `sdk_patches`).
+/// * a dynamic access finds the members of `int` only on an integer, though
+///   `double` shares the prototype (`sdk_patches::lacks_int_member`), and
+///   `Uri.base` throws where there is no `location`, as in the production
+///   profile.
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1425,8 +1429,22 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
         ),
+        (
+            "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
+            "    return dart.global.location?.href ?? null;",
+        ),
     ];
+    // The lookup of a dynamic access on a native object, `_canonicalMember`.
+    const LOOKUP: &str = "  if (obj != null && obj[dart._extensionType] != null) {\n";
+    const FOUND: &str = "    return dartx[name];";
     let mut out = std::borrow::Cow::Borrowed(text);
+    if let Some((_, body)) = text.split_once(LOOKUP)
+        && body.starts_with(FOUND)
+    {
+        let guard = sdk_patches::lacks_int_member("obj", "name");
+        let guard = format!("    if ({guard}) return null;\n");
+        (out.to_mut()).insert_str(text.len() - body.len(), &guard);
+    }
     for (old, new) in EDITS {
         if out.contains(old) {
             out = std::borrow::Cow::Owned(out.replacen(old, new, 1));
