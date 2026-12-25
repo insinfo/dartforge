@@ -2,12 +2,6 @@
 // time zone and entropy (the VM's `runtime/lib/date.cc`, `stopwatch.cc`,
 // `math.cc`). Table in `crates/emit_native/src/nativos.rs`.
 
-/// The starting instant of the process's monotonic clock.
-fn monotonic_start() -> crate::clock::Instant {
-    static START: std::sync::OnceLock<crate::clock::Instant> = std::sync::OnceLock::new();
-    *START.get_or_init(crate::clock::Instant::now)
-}
-
 /// `Stopwatch_frequency`: ticks per second of the `Stopwatch_now` clock
 /// (nanoseconds, like the VM on Linux and macOS).
 #[unsafe(no_mangle)]
@@ -18,7 +12,7 @@ pub extern "C" fn dartforge_native_Stopwatch_frequency() -> i64 {
 /// `Stopwatch_now`: the monotonic clock, in nanoseconds.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stopwatch_now() -> i64 {
-    monotonic_start().elapsed().as_nanos() as i64
+    crate::clock::monotonic_nanos()
 }
 
 /// `DateTime_currentTimeMicros`: microseconds since the Unix epoch (UTC).
@@ -158,6 +152,28 @@ pub extern "C" fn dartforge_native_Object_toString(this: i64) -> i64 {
         if let Some(t) = t {
             return dartforge_rti_string(t);
         }
+    }
+    // Typed data and the core lists, by the VM's own `ToCString`: the text of a
+    // `ByteData`, and what `Error.safeToString` gives for the lists.
+    let core_text = {
+        use crate::layout::cid;
+        let name = || CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned());
+        match i32::try_from(cid) {
+            Ok(c) if cid::is_typed(c) => name(),
+            Ok(cid::GROWABLE_LIST) => {
+                let length = HEAP.with(|h| h.borrow().list_len(this));
+                Some(format!("Instance(length:{length}) of '_GrowableList'"))
+            }
+            Ok(c) if cid::is_fixed_list(c) => {
+                let length = HEAP.with(|h| h.borrow().list_len(this));
+                let name = if c == cid::LIST { "_List" } else { "_ImmutableList" };
+                Some(format!("{name} len:{length}"))
+            }
+            _ => None,
+        }
+    };
+    if let Some(text) = core_text {
+        return HEAP.with(|h| h.borrow_mut().allocate_str(&text));
     }
     // A generic with reified arguments: the name includes the arguments
     // (`Instance of 'Caixa<int>'`), like the VM; without arguments, the class's
