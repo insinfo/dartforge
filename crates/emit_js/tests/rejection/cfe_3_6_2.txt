@@ -3010,3 +3010,43 @@ void main() {}
 === accepted
 extension type const E(int c) { const E.t(int a) : this(a + 1); }
 void main() {}
+=== accepted
+// The superclass of each class is the application of a mixin.
+class A {}
+mixin M {}
+mixin N {}
+typedef TA = A;
+class C1 extends A with M implements A {}
+class C2 extends A with M implements TA {}
+class C3 extends A with M, N implements A, M {}
+class C4 = A with M, N implements A, N;
+class C5 = A with M implements M;
+class C6 extends Object with M implements Object {}
+class C7 with M implements Object {}
+class C8 extends A implements Object {}
+abstract class C9 extends A {}
+enum E with M implements Object { a }
+extension type X(A a) implements A, Object {}
+void main() {}
+=== accepted
+class A {}
+class B {}
+mixin M1 on A, B implements A, Object {}
+mixin M2 on A implements B, Object {}
+mixin M3 implements A {}
+void main() {}
+=== every 5 6 7 8 9 10 11 12 13
+class A {}
+class G<T> {}
+mixin M {}
+typedef TA = A;
+class C1 extends A implements A {}
+class C2 extends TA implements A {}
+class C3 = A with M implements TA;
+class C4 = G<int> with M implements G<int>;
+class C5 implements Object {}
+mixin M1 implements Object {}
+mixin M2 on A implements A {}
+mixin M3 on G<int> implements G<int> {}
+abstract interface class C6 extends Object implements Object {}
+void main() {}
