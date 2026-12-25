@@ -367,7 +367,8 @@ impl Ctx<'_> {
     /// The type of an overridden `operator ==(dynamic)` as the 3.6.2 CFE compares
     /// it: with `Object` as the operand, which is what no other member has (not
     /// even one that takes `dynamic`, nor `==(Object?)`). The analyzer refuses the
-    /// override. The VM's `DateTime.==` is one, by its patch.
+    /// override, and so does the CFE from 3.14 on. The VM's `DateTime.==` is one,
+    /// by its patch.
     fn dynamic_operand_as_object(&mut self, sig: TypeId) -> TypeId {
         match self.table.get(sig).clone() {
             Type::Function {
@@ -473,7 +474,12 @@ impl Ctx<'_> {
             if self.kind(finding.function) != Some(the_kind) {
                 continue;
             }
-            let expected = if the_name == "==" && self.table.for_compile {
+            let expected = if the_name == "=="
+                && self.table.for_compile
+                && !self
+                    .program
+                    .platform_since(dartforge_frontend::LanguageVersion::DART_3_14)
+            {
                 self.dynamic_operand_as_object(from_super)
             } else {
                 from_super

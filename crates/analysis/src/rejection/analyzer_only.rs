@@ -11,6 +11,7 @@ use dartforge_diagnostics::{Diagnostic, Span};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionRef, LibraryId, Program, UnitId,
 };
+use dartforge_frontend::LanguageVersion;
 use dartforge_frontend::ast::{self, DeclKind, MemberKind, TypeKind};
 use dartforge_intern::Interner;
 
@@ -46,19 +47,21 @@ pub(super) fn analyzer_only(
         return !unnamed_super_takes_positional(program, interner, unit, d.span);
     }
     if is(c::PREFIX_COLLIDES_WITH_TOP_LEVEL_MEMBER) {
-        return only_a_setter_collides(program, interner, u.library, text(&u.source, d.span));
+        // From 3.14 on a setter collides too.
+        return !program.platform_since(LanguageVersion::DART_3_14)
+            && only_a_setter_collides(program, interner, u.library, text(&u.source, d.span));
     }
     // `($2,)`-like names of the positional fields of a record type.
     if is(c::INVALID_FIELD_NAME_POSITIONAL) {
         return !named_record_field(a, d.span);
     }
-    // `static final Object? v;` of an extension: it is null. The fields that
-    // cannot be null have an error of their own.
+    // `static final Object? v;` of an extension: it is null until 3.14, which
+    // refuses it. The fields that cannot be null have an error of their own.
     if is(c::FINAL_NOT_INITIALIZED) {
-        return a
-            .decls
-            .iter()
-            .any(|x| matches!(x.kind, DeclKind::Extension(_)) && contains(x.span, d.span));
+        return !program.platform_since(LanguageVersion::DART_3_14)
+            && a.decls
+                .iter()
+                .any(|x| matches!(x.kind, DeclKind::Extension(_)) && contains(x.span, d.span));
     }
     if is(c::TYPE_ANNOTATION_DEFERRED_CLASS) {
         return inside(&outline_only(a), d.span);

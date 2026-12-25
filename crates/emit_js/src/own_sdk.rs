@@ -2805,10 +2805,15 @@ pub(crate) fn emit_sdk_module(
     // DDC warms the universe with `Object*`, `Object?` and `Never*` at load.
     // `Object?` must come first (evaluating a nullable type tests it); the
     // legacy two are left out when the production world proved no legacy
-    // type exists (`Liveness::legacy_types`).
+    // type exists (`Liveness::legacy_types`). The runtime of 3.14 has no legacy
+    // types and refuses the `*` of a recipe.
+    let legacy_types = !ctx
+        .program
+        .platform_since(dartforge_frontend::LanguageVersion::DART_3_14)
+        && ctx.filter.is_none_or(|f| f.legacy_types());
     if ctx.filter.is_some_and(|f| !f.rti_live()) {
         // No recipe is ever evaluated: nothing to warm up.
-    } else if ctx.filter.is_none_or(|f| f.legacy_types()) {
+    } else if legacy_types {
         out.push_str(&format!("dart_rti.findType(\"{object_recipe}*\");\ndart_rti.findType(\"{object_recipe}?\");\ndart_rti.findType(\"0&*\");\n"));
     } else {
         out.push_str(&format!("dart_rti.findType(\"{object_recipe}?\");\n"));

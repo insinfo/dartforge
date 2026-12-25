@@ -1,7 +1,7 @@
 //! Language version per library (`docs/VERSOES-LINGUAGEM.md` §2): the
 //! `// @dart = x.y` marker wins over the package's `languageVersion`, which
-//! wins over the current version; parts follow the library; `dart:*` stays
-//! at the floor.
+//! wins over the current version; parts follow the library; `dart:*` has the
+//! version of the SDK, or the floor when the SDK does not declare one.
 use dartforge_elements::load::load_lenient;
 use dartforge_elements::model::Program;
 use dartforge_elements::sdk::SdkLayout;
@@ -185,4 +185,71 @@ fn feature_disabled_by_version_is_parser_diagnostic() {
     fs::write(&main, "// @dart=3.8\nvar l = [?null];\nvoid main() {}").unwrap();
     let (_, d) = load_lenient(&main, &sdk, None, &mut Interner::new());
     assert!(d.is_empty(), "{d:?}");
+}
+
+/// The `dart:` libraries, their patches and their parts have the language version
+/// of the SDK, and a part may name its library by its `dart:` URI.
+#[test]
+fn platform_libraries_have_the_version_of_the_sdk() {
+    let tmp = tempdir().unwrap();
+    fake_sdk(tmp.path());
+    let lib = tmp.path().join("lib");
+    fs::write(
+        lib.join("core/core.dart"),
+        "library dart.core;\npart 'part.dart';\nclass Object {} class int {} class String {} class bool {}",
+    )
+    .unwrap();
+    let part = "part of \"dart:core\";\nfinal l = [?null];";
+    fs::write(lib.join("core/part.dart"), part).unwrap();
+    let main = tmp.path().join("main.dart");
+    fs::write(&main, "void main() {}").unwrap();
+    let load = || {
+        let sdk = SdkLayout::load(&lib, "dartdevc").unwrap();
+        load_lenient(&main, &sdk, None, &mut Interner::new())
+    };
+
+    let (p, d) = load();
+    assert_eq!(version_of(&p, "dart:core"), LanguageVersion::FLOOR);
+    assert!(d.len() == 1 && d[0].message.contains("'null-aware-elements'"));
+
+    fs::write(tmp.path().join("version"), "3.14.5").unwrap();
+    let (p, d) = load();
+    assert!(d.is_empty(), "{d:?}");
+    assert_eq!(version_of(&p, "dart:core"), v(3, 14));
+    assert_eq!(version_of(&p, "main.dart"), v(3, 14));
+
+    fs::write(lib.join("core/part.dart"), "part of \"dart:async\";").unwrap();
+    let (_, d) = load();
+    assert!(
+        d.len() == 1
+            && d[0].message.contains(
+                "directive points to 'dart:async', but the declaring library is 'dart:core'"
+            ),
+        "{d:?}"
+    );
+}
+
+/// The same with a `package:` URI, which is not a path either.
+#[test]
+fn a_part_may_name_its_library_by_its_package_uri() {
+    let tmp = tempdir().unwrap();
+    let sdk = fake_sdk(tmp.path());
+    fs::create_dir_all(tmp.path().join(".dart_tool")).unwrap();
+    fs::create_dir_all(tmp.path().join("lib/src")).unwrap();
+    fs::write(
+        tmp.path().join(".dart_tool/package_config.json"),
+        r#"{ "configVersion": 2, "packages": [
+            { "name": "app", "rootUri": "../", "packageUri": "lib/", "languageVersion": "3.6" }
+        ] }"#,
+    )
+    .unwrap();
+    let main = tmp.path().join("lib/a.dart");
+    fs::write(&main, "part 'src/b.dart';\nvoid main() {}").unwrap();
+    let part = tmp.path().join("lib/src/b.dart");
+    fs::write(&part, "part of 'package:app/a.dart';").unwrap();
+    let (_, d) = load_lenient(&main, &sdk, None, &mut Interner::new());
+    assert!(d.is_empty(), "{d:?}");
+    fs::write(&part, "part of 'package:app/c.dart';").unwrap();
+    let (_, d) = load_lenient(&main, &sdk, None, &mut Interner::new());
+    assert_eq!(d.len(), 1, "{d:?}");
 }

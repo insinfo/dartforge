@@ -1726,6 +1726,15 @@ impl<'a> Engine<'a> {
         }
     }
 
+    /// Is `a!` constant? The analyzer refuses it, and so does the CFE from 3.14
+    /// on; the earlier one evaluates it.
+    pub(super) fn constant_null_check(&self) -> bool {
+        self.table.for_compile
+            && !self
+                .program
+                .platform_since(dartforge_frontend::LanguageVersion::DART_3_14)
+    }
+
     fn unary(&mut self, cx: &Ctx, e: ExprId, op: UnaryOp, operand: ExprId, in_const: bool) -> R {
         let u = cx.unit;
         if let Some(code) = self.is_of_extension(u, e) {
@@ -1735,8 +1744,7 @@ impl<'a> Engine<'a> {
         // (`visitNode`): the generic error at the node. `visitPrefixExpression`:
         // the operand first (its error wins); only then are `++`/`--` the
         // generic error.
-        // The CFE evaluates `a!`.
-        if op == UnaryOp::NullAssert && self.table.for_compile {
+        if op == UnaryOp::NullAssert && self.constant_null_check() {
             return match self.evaluate(cx, operand, in_const) {
                 Constant::Value(v) if v.state.is_null() => {
                     self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION)
