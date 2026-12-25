@@ -33,6 +33,7 @@ use crate::vm::{
     WrittenBootstrap, artifact_is_valid, date_from_start, depfile_deps, write_bootstrap,
 };
 use dartforge_dfexec::ProcessChannel;
+use dartforge_elements::cache_dir::{Names, entries_of_tool};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -229,7 +230,8 @@ impl NativeExecutor {
         let t0 = Instant::now();
         let start = SystemTime::now();
         let temporary = t.join(format!(
-            "executor-{key}.tmp{}",
+            "executor-{key}.{}.tmp{}",
+            dartforge_elements::cache_dir::unique(),
             std::env::consts::EXE_SUFFIX
         ));
         let mut cmd = std::process::Command::new(&self.cfg.compiler);
@@ -257,6 +259,7 @@ impl NativeExecutor {
             .output()
             .map_err(|e| format!("could not run {}: {e}", self.cfg.compiler.display()))?;
         if !output.status.success() || !temporary.is_file() {
+            let _ = std::fs::remove_file(&temporary);
             return Err(format!(
                 "the native compilation of the builder executor failed:\n{}{}",
                 String::from_utf8_lossy(&output.stdout),
@@ -275,15 +278,19 @@ impl NativeExecutor {
         let referenced = std::fs::read(&exe)
             .map(|b| referenced_libraries(&b))
             .unwrap_or_default();
-        if let Ok(ls) = std::fs::read_dir(t) {
-            for e in ls.flatten() {
-                let n = e.file_name().to_string_lossy().to_string();
-                let old_exe = n.starts_with("executor-") && !n.contains(&key);
-                let old_lib = n.starts_with("libdfsdk_")
-                    && !referenced.is_empty()
-                    && !referenced.contains(&n);
-                if old_exe || old_lib {
-                    let _ = std::fs::remove_file(e.path());
+        const EXECUTORS: [Names; 4] = [
+            Names::files("executor-", 16, std::env::consts::EXE_SUFFIX),
+            Names::files("executor-", 16, ".d"),
+            Names::files("executor-", 16, ".*.tmp"),
+            Names::files("executor-", 16, ".*.tmp.exe"),
+        ];
+        const LIBRARIES: Names = Names::files("libdfsdk_", 16, ".*");
+        crate::vm::remove_other_keys(t, &EXECUTORS, &key);
+        if !referenced.is_empty() {
+            for (path, _) in entries_of_tool(t, &LIBRARIES) {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                if !referenced.iter().any(|r| *r == name) {
+                    let _ = std::fs::remove_file(&path);
                 }
             }
         }

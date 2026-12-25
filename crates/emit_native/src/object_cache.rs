@@ -24,6 +24,7 @@
 
 use crate::cache::native_cache_dir;
 use crate::summary::Fnv128;
+use dartforge_elements::cache_dir;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,13 +44,14 @@ pub const DEFAULT_CAP_MB: u64 = 2048;
 /// Every how many insertions the pruning runs again.
 const PRUNE_EVERY: usize = 16;
 
-/// Temporaries older than this are leftovers of a process that died.
-const ORPHAN_TEMP_AGE: Duration = Duration::from_secs(3600);
-
 /// An object used less than this ago is not pruned: another process may have
 /// just obtained it and not linked yet (the link of a large program
 /// takes minutes).
 pub const MIN_AGE_TO_PRUNE: Duration = Duration::from_secs(10 * 60);
+
+const OBJECTS: cache_dir::Names = cache_dir::Names::files("", 32, ".obj");
+/// The folder of an object being created, of [`ObjectCache::get_or_create`].
+const TEMPORARIES: cache_dir::Names = cache_dir::Names::folders("", 32, ".#.#");
 
 /// The whole `clang --version` (version, target, thread model, installation
 /// directory), once per Clang path and per process.
@@ -125,6 +127,8 @@ impl ObjectCache {
             tmp_counter: AtomicUsize::new(0),
             in_use: Mutex::new(HashSet::new()),
         };
+        // Made with its mark: only what is in a folder of ours is pruned.
+        let _ = cache_dir::make(&c.dir);
         c.prune();
         c
     }
@@ -236,26 +240,12 @@ impl ObjectCache {
     /// Deletes the least used objects until the total fits the cap, and orphaned
     /// temporaries of processes that died.
     pub fn prune(&self) {
-        let now = SystemTime::now();
-        if let Ok(tmps) = std::fs::read_dir(self.dir.join("tmp")) {
-            for t in tmps.flatten() {
-                // `DARTFORGE_NATIVE_CACHE` may name a folder with an `obj/tmp`
-                // of the user's: only what `get_or_create` made goes.
-                let name = t.file_name();
-                let ours = name.to_str().is_some_and(is_temporary_name)
-                    && t.file_type().is_ok_and(|k| k.is_dir());
-                if !ours {
-                    continue;
-                }
-                let old_one = t
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .is_ok_and(|m| now.duration_since(m).is_ok_and(|d| d > ORPHAN_TEMP_AGE));
-                if old_one {
-                    let _ = std::fs::remove_dir_all(t.path());
-                }
-            }
+        if !cache_dir::ours(&self.dir) {
+            return;
         }
+        cache_dir::tidy_older_versions();
+        let now = SystemTime::now();
+        cache_dir::remove_unfinished(&self.dir.join("tmp"), &TEMPORARIES);
         let mut objects: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
         let in_use = self
             .in_use
@@ -266,27 +256,17 @@ impl ObjectCache {
             return;
         };
         for sub in subdirs.flatten() {
-            // The type of a link is not that of what it leads to.
             let first = sub.file_name();
-            let Some(first) = first.to_str().filter(|n| is_key(n, 2)) else {
+            let Some(first) = first.to_str().filter(|n| n.len() == 2) else {
                 continue;
             };
-            if !sub.file_type().is_ok_and(|k| k.is_dir()) {
-                continue;
-            }
-            let Ok(files) = std::fs::read_dir(sub.path()) else {
-                continue;
-            };
-            for a in files.flatten() {
-                let p = a.path();
-                let ours = a.file_name().to_str().is_some_and(|n| {
-                    n.starts_with(first) && n.strip_suffix(".obj").is_some_and(|k| is_key(k, 32))
-                });
-                if ours
-                    && let Ok(m) = a.metadata()
-                    && m.is_file()
-                {
-                    objects.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p));
+            for (path, m) in cache_dir::entries_of_tool(&sub.path(), &OBJECTS) {
+                let in_its_place = path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(first));
+                if in_its_place {
+                    let date = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    objects.push((date, m.len(), path));
                 }
             }
         }
@@ -305,7 +285,8 @@ impl ObjectCache {
             if recent || in_use.contains(&p) {
                 continue;
             }
-            if std::fs::remove_file(&p).is_ok() {
+            cache_dir::remove(&p);
+            if !p.exists() {
                 total -= size;
             }
         }
@@ -329,21 +310,6 @@ impl Drop for InProgress<'_> {
     }
 }
 
-/// Exactly `digits` hexadecimal digits, as [`ObjectCache::path`] writes them.
-fn is_key(name: &str, digits: usize) -> bool {
-    name.len() == digits
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-/// `<key>.<process>.<number>`, of [`ObjectCache::get_or_create`].
-fn is_temporary_name(name: &str) -> bool {
-    let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-    matches!(name.split('.').collect::<Vec<_>>()[..], [key, process, n]
-        if is_key(key, 32) && number(process) && number(n))
-}
-
 fn whole_exists(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
 }
@@ -364,6 +330,7 @@ mod tests {
         move |p: &Path| std::fs::write(p, content).map_err(|e| e.to_string())
     }
 
+    /// The objects and temporaries below `dir`: all but the mark of the folder.
     fn files_in(dir: &Path) -> Vec<PathBuf> {
         let mut v = Vec::new();
         if let Ok(es) = std::fs::read_dir(dir) {
@@ -371,7 +338,7 @@ mod tests {
                 let p = e.path();
                 if p.is_dir() {
                     v.extend(files_in(&p));
-                } else {
+                } else if e.file_name() != cache_dir::MARK {
                     v.push(p);
                 }
             }
@@ -506,7 +473,7 @@ mod tests {
     fn prune_removes_only_its_own_names() {
         let dir = tempfile::tempdir().unwrap();
         let key = "0123456789abcdef0123456789abcdef";
-        let old = SystemTime::now() - Duration::from_secs(365 * 24 * 3600);
+        let old = SystemTime::now() - Duration::from_secs(200 * 24 * 3600);
         let make = |relative: String| {
             let path = dir.path().join(relative);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -523,12 +490,21 @@ mod tests {
             make("obj/tmp/build/result.txt".into()),
             make(format!("obj/tmp/{key}/x")),
             make("obj/tmp/notes.1.2".into()),
+            make(format!("obj/tmp/{key}.{}.0/x", std::process::id())),
             make("obj/ab/main.obj".into()),
             make(format!("obj/ab/{key}.obj")),
             make(format!("obj/Debug/{key}.obj")),
         ];
         let object = make(format!("obj/01/{key}.obj"));
-        let temporary = make(format!("obj/tmp/{key}.12.0/part.ll"));
+        let temporary = make(format!("obj/tmp/{key}.999999996.0/part.ll"));
+        // Not even our names go from a folder that was already there...
+        ObjectCache::new(dir.path().to_path_buf(), 0);
+        assert!(object.is_file() && temporary.is_file());
+        // ... and only they go from one of ours.
+        let mark = dir.path().join("obj").join(cache_dir::MARK);
+        let other = tempfile::tempdir().unwrap();
+        cache_dir::make(&other.path().join("ours")).unwrap();
+        std::fs::copy(other.path().join("ours").join(cache_dir::MARK), mark).unwrap();
         ObjectCache::new(dir.path().to_path_buf(), 0);
         for path in kept {
             assert!(path.is_file(), "{} removed", path.display());

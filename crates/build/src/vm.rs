@@ -26,6 +26,7 @@ use crate::executor::{
     ExecutorError, ExtensionsRequest, RuntimeExtensions,
 };
 use dartforge_dfexec::ProcessChannel;
+use dartforge_elements::cache_dir;
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -425,7 +426,7 @@ impl VmExecutor {
         } else {
             let t0 = Instant::now();
             let start = SystemTime::now();
-            let temporary = t.join(format!("bootstrap-{key}.dill.tmp"));
+            let temporary = t.join(format!("bootstrap-{key}.{}.tmp", cache_dir::unique()));
             let output = std::process::Command::new(&self.cfg.dart)
                 .current_dir(&self.cfg.root)
                 .arg("compile")
@@ -439,6 +440,7 @@ impl VmExecutor {
                 .output()
                 .map_err(|e| format!("could not run {}: {e}", self.cfg.dart.display()))?;
             if !output.status.success() {
+                let _ = std::fs::remove_file(&temporary);
                 return Err(format!(
                     "compiling the builder bootstrap failed:\n{}{}",
                     String::from_utf8_lossy(&output.stdout),
@@ -448,14 +450,12 @@ impl VmExecutor {
             date_from_start(&temporary, start)?;
             std::fs::rename(&temporary, &dill).map_err(|e| error(&dill, e))?;
             // Kernels with old keys are no longer useful.
-            if let Ok(ls) = std::fs::read_dir(t) {
-                for e in ls.flatten() {
-                    let n = e.file_name().to_string_lossy().to_string();
-                    if n.starts_with("bootstrap-") && !n.contains(&key) {
-                        let _ = std::fs::remove_file(e.path());
-                    }
-                }
-            }
+            const KERNELS: [cache_dir::Names; 3] = [
+                cache_dir::Names::files("bootstrap-", 16, ".dill"),
+                cache_dir::Names::files("bootstrap-", 16, ".d"),
+                cache_dir::Names::files("bootstrap-", 16, ".*.tmp"),
+            ];
+            remove_other_keys(t, &KERNELS, &key);
             self.measurement.compilation = t0.elapsed();
         }
         let mut cmd = std::process::Command::new(&self.cfg.dart);
@@ -584,6 +584,24 @@ impl DartExecutor for VmExecutor {
     }
 }
 
+/// Removes from the work directory the files with these names and another key.
+/// A temporary one may be of a process still at work: it goes when old.
+pub(crate) fn remove_other_keys(dir: &Path, names: &[cache_dir::Names], key: &str) {
+    for names in names {
+        for (path, metadata) in cache_dir::entries_of_tool(dir, names) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let at_work = name.contains(".tmp")
+                && !metadata.modified().is_ok_and(|date| {
+                    date.elapsed()
+                        .is_ok_and(|age| age > Duration::from_secs(3600))
+                });
+            if names.key(&name) != Some(key) && !at_work {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,7 +623,11 @@ mod tests {
             std::fs::write(file, "").unwrap();
         }
         let list = |files: &[&Path]| {
-            let names: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+            // Backslashes escaped, as `dart compile` and the native executor do.
+            let names: Vec<_> = files
+                .iter()
+                .map(|f| f.to_string_lossy().replace('\\', "\\\\"))
+                .collect();
             std::fs::write(&dep, format!("x.dill: {}\n", names.join(" "))).unwrap();
         };
         let at = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);

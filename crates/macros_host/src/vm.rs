@@ -14,6 +14,7 @@
 use crate::applications::Application;
 use crate::executor::DfexecExecutor;
 use crate::protocol::ProcessChannel;
+use dartforge_elements::cache_dir;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -151,11 +152,12 @@ pub fn start(
     std::fs::create_dir_all(&cfg.work_dir)
         .map_err(|e| format!("{}: {e}", cfg.work_dir.display()))?;
     let main = cfg.work_dir.join("bootstrap.dart");
-    std::fs::write(&main, bootstrap(apps)).map_err(|e| format!("{}: {e}", main.display()))?;
+    cache_dir::write(&main, bootstrap(apps).as_bytes())
+        .map_err(|e| format!("{}: {e}", main.display()))?;
     let pc = cfg.work_dir.join("package_config.json");
     let json = package_config(project_package_config, &cfg.api)?;
-    std::fs::write(&pc, serde_json::to_string_pretty(&json).unwrap_or_default())
-        .map_err(|e| format!("{}: {e}", pc.display()))?;
+    let json = serde_json::to_string_pretty(&json).unwrap_or_default();
+    cache_dir::write(&pc, json.as_bytes()).map_err(|e| format!("{}: {e}", pc.display()))?;
     let mut cmd = std::process::Command::new(&cfg.dart);
     cmd.arg("--enable-experiment=macros")
         .arg(format!("--packages={}", pc.display()))

@@ -16,8 +16,7 @@ mod test_runner;
 #[global_allocator]
 static ALLOCATOR: dartforge_allocator::PoolAllocator = dartforge_allocator::PoolAllocator;
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+fn run(args: Vec<std::ffi::OsString>) -> Result<(), Box<dyn std::error::Error>> {
     if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
         println!("dartforge {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
@@ -33,7 +32,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.is_empty() || args[0] == "--help" {
         println!(
-            "DartForge - Dart to JavaScript compiler\nUsage: dartforge --version\n       dartforge compile-js <input.dart> -o <dir> [--sdk <lib>] [--packages <cfg>] [--timings]\n       dartforge dev <input.dart> -o <dir> [--packages <cfg>] [--sdk <lib>] [--interval <ms>] [--once]
+            "DartForge - Dart to JavaScript compiler\nUsage: dartforge [--cache-dir <dir>] <command> ...\n       dartforge --version\n       dartforge compile-js <input.dart> -o <dir> [--sdk <lib>] [--packages <cfg>] [--timings]\n       dartforge dev <input.dart> -o <dir> [--packages <cfg>] [--sdk <lib>] [--interval <ms>] [--once]
        dartforge serve <input.dart> -o <dir> [--web <dir>] [--port N] [--packages <cfg>]\n       dartforge build [<input.dart>] [--root <dir>] [--plan] [--compare] [--release] [--strict] [--workers N] [--write-cache <dir>] [--dart <exe>] [--state]\n       dartforge aot|abi-info ...  (build with --features native)
        dartforge ngx [<package directory>] [--protocol] [--partial] [--sass] [--threads <n>]  (the .ngx.dart files of ngx_next)
        dartforge compile-wasm <input.dart> -o <module.wasm>  (WebAssembly, build with --features native)
@@ -98,7 +97,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// Turns the command's result into a message and the process exit code.
 fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
+    let mut args: Vec<_> = env::args_os().skip(1).collect();
+    match dartforge_elements::cache_dir::take_option(&mut args) {
+        Ok(Some(dir)) => {
+            // SAFETY: the first thing `main` does, before any other thread exists.
+            #[allow(unsafe_code)]
+            unsafe {
+                env::set_var(dartforge_elements::cache_dir::VARIABLE, dir);
+            }
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(64);
+        }
+    }
+    let code = command(args);
+    dartforge_elements::cache_dir::finish();
+    code
+}
+
+/// Runs the command `args` name.
+fn command(args: Vec<std::ffi::OsString>) -> ExitCode {
     if args.first().is_some_and(|a| a == "test") {
         return match test_runner::run(&args[1..]) {
             Ok(code) => code,
@@ -130,7 +150,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    match run() {
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");

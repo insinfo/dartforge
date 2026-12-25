@@ -8,6 +8,7 @@
 #![allow(clippy::too_many_arguments, clippy::collapsible_if)]
 
 pub mod augmentation;
+pub mod cache_dir;
 pub mod config;
 pub mod distribution;
 pub mod environment;

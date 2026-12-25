@@ -866,7 +866,9 @@ impl SysrootWindows {
                 return Ok(SysrootWindows { dir });
             }
             let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
+            use dartforge_elements::cache_dir::{Names, remove, remove_unfinished};
+            remove_unfinished(&root, &Names::folders("", 16, "-????????.tmp.#"));
+            remove(&tmp);
             generate(&tmp, &CrtCompiler::Generator(&generator))?;
             std::fs::write(tmp.join("pronto"), b"").map_err(|e| e.to_string())?;
             if std::fs::rename(&tmp, &dir).is_err() {

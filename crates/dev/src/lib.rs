@@ -509,7 +509,7 @@ impl Session {
     /// resolves its outline.
     fn load(&mut self, rel: &mut Report) -> Result<World, Failure> {
         let t = Instant::now();
-        // The SDK comes from the artifact in `target/dartforge` on the first
+        // The SDK comes from the artifact in the shared cache on the first
         // compilation; afterwards its units are already in the session cache.
         let sdk_cache = if self.units.is_empty() {
             SdkCache::open_or_build(&self.sdk, "dartdevc")

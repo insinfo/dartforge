@@ -437,16 +437,22 @@ fn compile_suite(args: &[OsString]) -> Result<ExitCode, Box<dyn std::error::Erro
     };
     let cached = directory.join(&key).join(executable_name("suite"));
     if cached.is_file() && fs::copy(&cached, &output).is_ok() {
+        dartforge_elements::cache_dir::used(&directory.join(&key));
         return Ok(ExitCode::SUCCESS);
     }
     let status = compile()?;
     if status.success() && output.is_file() {
         let target = directory.join(&key);
         if fs::create_dir_all(&target).is_ok() {
-            let partial = target.join(format!("suite.{}", std::process::id()));
-            if fs::copy(&output, &partial).is_ok() && fs::rename(&partial, &cached).is_err() {
+            let partial = target.join(format!("suite.{}", dartforge_elements::cache_dir::unique()));
+            if fs::copy(&output, &partial)
+                .and_then(|_| fs::rename(&partial, &cached))
+                .is_err()
+            {
                 let _ = fs::remove_file(&partial);
             }
+            // The suites of earlier versions of the sources.
+            dartforge_elements::cache_dir::tidy(&directory, &SUITES, SUITES_KEPT, Some(&target));
         }
     }
     Ok(ExitCode::from(
@@ -456,6 +462,11 @@ fn compile_suite(args: &[OsString]) -> Result<ExitCode, Box<dyn std::error::Erro
             .unwrap_or(1),
     ))
 }
+
+/// How many compiled suites a project keeps.
+const SUITES_KEPT: usize = 256;
+const SUITES: dartforge_elements::cache_dir::Names =
+    dartforge_elements::cache_dir::Names::folders("", 32, "");
 
 /// The cache key of a suite compilation and the cache directory, or `None`
 /// when some input cannot be read.
@@ -524,7 +535,9 @@ fn suite_key(bootstrap: &Path, arguments: &[OsString]) -> Option<(String, PathBu
         .take(16)
         .map(|b| format!("{b:02x}"))
         .collect();
-    Some((key, config.parent()?.join("dartforge/test-suites")))
+    let project = dartforge_elements::cache_dir::project(&suite, Some(&config)).ok()?;
+    let directory = dartforge_elements::cache_dir::own(&project.join("test-suites"))?;
+    Some((key, directory))
 }
 
 /// Feeds the path and identity (size, modification time) of every file below `root`

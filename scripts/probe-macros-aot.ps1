@@ -5,8 +5,7 @@ $trabalho = Join-Path $raiz 'target/macros-aot-probe'
 $binario = Join-Path $raiz 'target/release/dartforge.exe'
 $dart = (Get-Command dart).Source
 $entrada = Join-Path $caso 'main.dart'
-$bootstrap = Join-Path $caso '.dart_tool/dartforge/macros/bootstrap.dart'
-$pacotes = Join-Path $caso '.dart_tool/dartforge/macros/package_config.json'
+$macros = Join-Path $caso '.dart_tool/dartforge/macros'
 $log = Join-Path $trabalho 'compile-native.txt'
 
 New-Item -ItemType Directory -Force -Path $trabalho | Out-Null
@@ -24,6 +23,14 @@ try {
 finally {
     Pop-Location
 }
+# Uma pasta por programa de entrada: a que acabou de ser usada.
+$pasta = Get-ChildItem -LiteralPath $macros -Directory | Where-Object {
+    Test-Path -LiteralPath (Join-Path $_.FullName 'bootstrap.dart')
+} | Sort-Object { (Get-Item -LiteralPath (Join-Path $_.FullName 'bootstrap.dart')).LastWriteTime } |
+    Select-Object -Last 1
+if (!$pasta) { throw 'pasta do dfexec/1 ausente' }
+$bootstrap = Join-Path $pasta.FullName 'bootstrap.dart'
+$pacotes = Join-Path $pasta.FullName 'package_config.json'
 if (!(Test-Path -LiteralPath $bootstrap) -or !(Test-Path -LiteralPath $pacotes)) {
     throw 'bootstrap ou package_config do dfexec/1 ausente'
 }

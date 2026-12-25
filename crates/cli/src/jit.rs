@@ -314,7 +314,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
         );
     }
     if report.entry.exit_code != 0 {
-        std::process::exit(report.entry.exit_code);
+        exit(report.entry.exit_code);
     }
     Ok(())
 }
@@ -506,10 +506,13 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
     }
     let root = reload_source_root(&input).to_path_buf();
     let own_exe = std::env::current_exe()?;
-    let temp = GenerationsDir(
-        std::env::temp_dir().join(format!("dartforge-reload-{}", std::process::id())),
-    );
-    std::fs::create_dir_all(&temp.0)?;
+    let temp = std::env::temp_dir().join(format!(
+        "dartforge-reload-{}",
+        dartforge_elements::cache_dir::unique()
+    ));
+    // It is removed at the end: one that is already there is not ours.
+    std::fs::create_dir(&temp)?;
+    let temp = GenerationsDir(temp);
 
     let mut generation = 0u32;
     let mut child: Option<std::process::Child> = None;
@@ -592,7 +595,7 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
                 if once {
                     if code != 0 {
                         drop(temp);
-                        std::process::exit(code);
+                        exit(code);
                     }
                     return Ok(());
                 }
@@ -651,7 +654,7 @@ fn supervise(args: &[std::ffi::OsString], program_args: &[String]) -> Outcome {
         match status.code() {
             Some(RESTART_CODE) => eprintln!("[reload] restarting the program with the new code"),
             Some(0) => return Ok(()),
-            Some(code) => std::process::exit(code),
+            Some(code) => exit(code),
             None => return Err("the reload session ended by a signal".into()),
         }
     }
@@ -668,7 +671,7 @@ fn watch_supervisor(port: u16) -> Outcome {
             let mut byte = [0u8; 1];
             // Nothing is written on this connection: `read` only returns when it closes.
             let _ = connection.read(&mut byte);
-            std::process::exit(RESTART_CODE + 1);
+            exit(RESTART_CODE + 1);
         })?;
     Ok(())
 }
@@ -680,7 +683,13 @@ fn watch_supervisor(port: u16) -> Outcome {
 fn request_restart() -> ! {
     use std::io::Write;
     let _ = std::io::stdout().flush();
-    std::process::exit(RESTART_CODE);
+    exit(RESTART_CODE);
+}
+
+/// Ends the process here, without unwinding.
+fn exit(code: i32) -> ! {
+    dartforge_elements::cache_dir::finish();
+    std::process::exit(code)
 }
 
 /// Milliseconds, for the reports.
@@ -817,7 +826,7 @@ fn live_reload(
     use std::io::Write;
     let _ = std::io::stdout().flush();
     if code != 0 {
-        std::process::exit(code);
+        exit(code);
     }
     Ok(())
 }

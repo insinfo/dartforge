@@ -1,5 +1,6 @@
 //! Cache of the analyzed SDK: the units (`source + AST`) of each `dart:x`,
-//! serialized once into `target/dartforge/sdk-<hash>.bin`.
+//! serialized once into `sdk-<hash>.bin`, in the folder every project shares
+//! ([`crate::cache_dir`]).
 //!
 //! What is saved is reading and parsing ~180 SDK files on every compilation;
 //! the outline (`build_outline`) and type resolution still run over the
@@ -28,6 +29,11 @@ use std::path::{Path, PathBuf};
 
 /// Format version; changing it invalidates every cache.
 const FORMAT: u32 = 4; // 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
+
+/// How many files are kept: SDK versions, target sections and sets of `-D`
+/// definitions, about 15 MB each.
+const MOST_FILES: usize = 12;
+const NAMES: crate::cache_dir::Names = crate::cache_dir::Names::files("sdk-", 16, ".bin");
 
 /// An already analyzed SDK unit.
 #[derive(Serialize, Deserialize)]
@@ -164,29 +170,18 @@ impl SdkCache {
         format!("{h:016x}")
     }
 
-    /// Cache directory: `DARTFORGE_CACHE_DIR`; otherwise the `target/` the
-    /// executable runs from (`target/release/dartforge.exe`, tests in
-    /// `target/debug/deps/`) plus `dartforge/`; otherwise `target/dartforge` in
-    /// the current directory.
-    pub fn directory() -> PathBuf {
-        if let Some(d) = std::env::var_os("DARTFORGE_CACHE_DIR") {
-            return PathBuf::from(d);
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            let mut p = exe.as_path();
-            while let Some(parent) = p.parent() {
-                if parent.file_name().is_some_and(|n| n == "target") {
-                    return parent.join("dartforge");
-                }
-                p = parent;
-            }
-        }
-        PathBuf::from("target").join("dartforge")
+    /// Path of the cache file for this SDK and section; `None` when the system
+    /// has no place for it ([`crate::cache_dir::shared`]).
+    pub fn path(sdk: &SdkLayout, target: &str) -> Option<PathBuf> {
+        let name = format!("sdk-{}.bin", Self::hash(sdk, target));
+        Some(crate::cache_dir::shared()?.join(name))
     }
 
-    /// Path of the cache file for this SDK and section.
-    pub fn path(sdk: &SdkLayout, target: &str) -> PathBuf {
-        Self::directory().join(format!("sdk-{}.bin", Self::hash(sdk, target)))
+    /// Removes the cache file of this SDK and section (the tests' own SDKs).
+    pub fn remove(sdk: &SdkLayout, target: &str) {
+        if let Some(path) = Self::path(sdk, target) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Reads and decodes the header of `path`; `None` if it does not exist or
@@ -200,7 +195,18 @@ impl SdkCache {
     /// with a new `Interner` and writes the cache to `path`.
     ///
     /// Returns the cache ready for use (without rereading the file).
+    ///
+    /// # Errors
+    /// The SDK cannot be analyzed, or the file cannot be written.
     pub fn build_and_write(sdk: &SdkLayout, path: &Path) -> Result<SdkCache, String> {
+        let cache = Self::build(sdk)?;
+        crate::cache_dir::write(path, &cache.bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(cache)
+    }
+
+    /// Analyzes the whole SDK, without writing anything.
+    fn build(sdk: &SdkLayout) -> Result<SdkCache, String> {
         let mut interner = Interner::new();
         let mut names_: Vec<&String> = sdk.libraries.keys().collect();
         names_.sort();
@@ -273,27 +279,28 @@ impl SdkCache {
             };
             postcard::to_allocvec(&cab).map_err(|e| format!("serializing the SDK cache: {e}"))?
         };
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        }
-        // Atomic write: another process may be reading the file.
-        let tmp = path.with_extension(format!("bin.{}", std::process::id()));
-        std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        Self::from_bytes_(bytes)
-            .ok_or_else(|| "freshly written SDK cache does not decode".to_string())
+        Self::from_bytes_(bytes).ok_or_else(|| "fresh SDK cache does not decode".to_string())
     }
 
     /// Opens the cache of `sdk` (at [`SdkCache::path`]) or builds and writes
-    /// it. `Err` only when not even the SDK could be analyzed.
+    /// it. One that cannot be written is only built again the next time: `Err`
+    /// only when not even the SDK could be analyzed.
     pub fn open_or_build(sdk: &SdkLayout, target: &str) -> Result<(SdkCache, bool), String> {
         let path = Self::path(sdk, target);
-        if let Some(c) = Self::open(&path) {
+        if let Some(path) = &path
+            && let Some(c) = Self::open(path)
+        {
+            crate::cache_dir::used(path);
             return Ok((c, true));
         }
-        Self::build_and_write(sdk, &path).map(|c| (c, false))
+        let cache = Self::build(sdk)?;
+        if let Some(path) = &path
+            && crate::cache_dir::write(path, &cache.bytes).is_ok()
+            && let Some(dir) = path.parent()
+        {
+            crate::cache_dir::tidy(dir, &NAMES, MOST_FILES, Some(path));
+        }
+        Ok((cache, false))
     }
 
     /// Interns the cache's symbols into `interner`, in the original order. Fails

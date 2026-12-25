@@ -2300,18 +2300,28 @@ fn run_index_child(exe: &std::path::Path, request: &IndexRequest) -> Option<Vec<
     output.status.success().then_some(output.stdout)
 }
 
-/// Where the index of `root` is kept between sessions (the user's cache).
+/// Where the index of `root` is kept between sessions: beside the package
+/// configuration of the project it describes.
 fn index_cache_path(root: &std::path::Path, sdk: &std::path::Path) -> Option<std::path::PathBuf> {
     let key = format!("{}\n{}", root.display(), sdk.display());
     let name = format!(
         "reference-index-{:016x}.bin",
         crate::reference_index::text_stamp(&key)
     );
-    Some(
-        dartforge_elements::distribution::user_cache()?
-            .join("lsp")
-            .join(name),
-    )
+    let project = dartforge_elements::cache_dir::project(&root.join("pubspec.yaml"), None).ok()?;
+    Some(dartforge_elements::cache_dir::own(&project.join("lsp"))?.join(name))
+}
+
+/// Keeps `bytes` as the index at `path`, and removes the indexes nobody reads
+/// any more (those of other SDKs).
+fn keep_index(path: &std::path::Path, bytes: &[u8]) {
+    use dartforge_elements::cache_dir;
+    const NAMES: cache_dir::Names = cache_dir::Names::files("reference-index-", 16, ".bin");
+    if cache_dir::write(path, bytes).is_ok()
+        && let Some(dir) = path.parent()
+    {
+        cache_dir::tidy(dir, &NAMES, 8, Some(path));
+    }
 }
 
 /// The index of `root` kept by an earlier session, when its SDK and package
@@ -2536,9 +2546,8 @@ impl SemanticAnalyzer {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let bytes = run_index_child(&exe, &request);
-                    if let (Some(b), Some(c)) = (&bytes, cache) {
-                        let _ = c.parent().map(std::fs::create_dir_all);
-                        let _ = std::fs::write(c, b);
+                    if let (Some(bytes), Some(path)) = (&bytes, cache) {
+                        keep_index(&path, bytes);
                     }
                     let _ = sender.send(bytes);
                 });

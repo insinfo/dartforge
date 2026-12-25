@@ -314,3 +314,35 @@ jobs:
             progress-*.txt
           retention-days: 7
           if-no-files-found: ignore
+
+  caches:
+    name: caches (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - name: Elements
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked --release --no-fail-fast -p dartforge-elements
+      - name: Place of the caches
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked --release --no-fail-fast -p dartforge-cli --test cache_location
+      - name: Production, macros, build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked --release --no-fail-fast -p dartforge-emit-js-production -p dartforge-macros-host -p dartforge-build --lib
+      - name: Object and SDK caches
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: cargo test --locked --release --no-fail-fast -p dartforge-emit-native --lib -- object_cache sdk_module::tests::prune sdk_module::tests::a_failed

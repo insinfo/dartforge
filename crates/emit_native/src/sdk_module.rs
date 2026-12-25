@@ -13,6 +13,7 @@
 //! zero before the lowering compiles them.
 
 use crate::generator::{Format, Generation, Generator};
+use dartforge_elements::cache_dir;
 use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
 use dartforge_elements::sdk::SdkLayout;
 use std::path::{Path, PathBuf};
@@ -177,9 +178,8 @@ pub fn measure_sdk_inference(lib_dir: &Path) -> Result<Vec<LibraryInference>, St
     use dartforge_types::table::{CoreTypes, TypeTable};
 
     let sdk = sdk_sources_layout(load_native_sdk(lib_dir)?);
-    let tmp = std::env::temp_dir().join(format!("dartforge-medir-sdk-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let entry = tmp.join("main.dart");
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary folder: {e}"))?;
+    let entry = tmp.path().join("main.dart");
     let mut source = String::new();
     for b in source_libraries() {
         source.push_str(&format!("import 'dart:{b}';\n"));
@@ -190,7 +190,7 @@ pub fn measure_sdk_inference(lib_dir: &Path) -> Result<Vec<LibraryInference>, St
     let mut interner = Interner::new();
     let (program, load_diags) =
         dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(tmp);
     if let Some(d) = load_diags.first() {
         return Err(format!(
             "loading the SDK with the overlay: {} ({} diagnostics)",
@@ -329,13 +329,8 @@ fn load_source_libraries(
     if let Some(environment) = environment {
         environment.install(&mut sdk);
     }
-    let tmp = std::env::temp_dir().join(format!(
-        "dartforge-sdk-fonte-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let entry = tmp.join("main.dart");
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary folder: {e}"))?;
+    let entry = tmp.path().join("main.dart");
     let mut source = String::new();
     for b in source_libraries() {
         source.push_str(&format!("import 'dart:{b}';\n"));
@@ -345,7 +340,7 @@ fn load_source_libraries(
     let mut interner = dartforge_intern::Interner::new();
     let (program, load_diags) =
         dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(tmp);
     if let Some(d) = load_diags.first() {
         return Err(format!("loading the SDK with the overlay: {}", d.message));
     }
@@ -396,7 +391,10 @@ pub fn sdk_class_ids(
         .ok()
         .and_then(|t| IdTable::from_string(&t))
     {
-        Some(t) => t,
+        Some(t) => {
+            cache_dir::used(&file);
+            t
+        }
         None => {
             let lib_dir_c = lib_dir.to_path_buf();
             let t = std::thread::Builder::new()
@@ -420,14 +418,15 @@ pub fn sdk_class_ids(
                 .map_err(|e| e.to_string())?
                 .join()
                 .map_err(|_| "panic while numbering the SDK classes".to_string())??;
-            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             // Atomic publication: another process may be writing the same
             // key (the content is the same).
-            let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
-            std::fs::write(&tmp, t.to_text()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-            if std::fs::rename(&tmp, &file).is_err() {
-                let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = cache_dir::write(&file, t.to_text().as_bytes())
+                && !file.is_file()
+            {
+                return Err(format!("{}: {e}", file.display()));
             }
+            const TABLES: cache_dir::Names = cache_dir::Names::files("", 32, ".tsv");
+            cache_dir::tidy(&dir, &TABLES, 32, Some(&file));
             t
         }
     };
@@ -1222,7 +1221,13 @@ pub fn compiled_sdk_for(
             .write(true)
             .open(dir.join("pronto"))
         {
+            let last = f.metadata().and_then(|m| m.modified());
             let _ = f.set_modified(std::time::SystemTime::now());
+            // After a pause: the SDK that a process was compiling when it was
+            // killed is there until somebody looks.
+            if last.is_ok_and(|d| d.elapsed().is_ok_and(|d| d.as_secs() > 3600)) {
+                cache_dir::remove_unfinished(&root, &UNFINISHED);
+            }
         }
         return Ok(ready(&dir, None));
     }
@@ -1233,8 +1238,9 @@ pub fn compiled_sdk_for(
     };
     let t0 = std::time::Instant::now();
     let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    cache_dir::remove(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let _unfinished = Unfinished(&tmp);
     let libs = std::thread::Builder::new()
         .stack_size(256 << 20)
         .spawn({
@@ -1546,7 +1552,6 @@ pub fn compiled_sdk_for(
     .map_err(|e| e.to_string())?;
     if std::fs::rename(&tmp, &dir).is_err() {
         // Another process finished first: its result stays.
-        let _ = std::fs::remove_dir_all(&tmp);
         if !dir.join("pronto").is_file() {
             return Err(format!(
                 "could not install the compiled SDK in {}",
@@ -1558,6 +1563,22 @@ pub fn compiled_sdk_for(
     Ok(ready(&dir, Some(t0.elapsed())))
 }
 
+/// `<key>.tmp.<process>`, the folder of an SDK being compiled.
+const UNFINISHED: cache_dir::Names = cache_dir::Names::folders("", 32, ".tmp.#");
+
+/// The folder in which this process compiles the SDK. After an error nothing
+/// uses it any more; after the installation it has another name.
+struct Unfinished<'a>(&'a Path);
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        // With `DARTFORGE_KEEP_IR` it is what shows the error.
+        if std::env::var_os("DARTFORGE_KEEP_IR").is_none() {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+}
+
 /// Removes from the cache the compiled SDKs of previous dartforge versions
 /// (each one exceeds 1 GB): the four most recent ones stay (the development
 /// and production profiles of this version and of the previous one), and none
@@ -1565,21 +1586,11 @@ pub fn compiled_sdk_for(
 /// process may be linking against it. A
 /// removal that fails (the library open on Windows) is left for the next time.
 fn prune_old_sdks(root: &Path, current: &Path) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .flatten()
-        .map(|e| e.path())
-        // The folder may be one of the user's: only a real directory whose name
-        // is a key, as [`sdk_key`] writes it, is ours.
-        .filter(|p| {
-            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n.len() == 32
-                    && n.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            }) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
-        })
+    cache_dir::remove_unfinished(root, &UNFINISHED);
+    const SDKS: cache_dir::Names = cache_dir::Names::folders("", 32, "");
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = cache_dir::entries(root, &SDKS)
+        .into_iter()
+        .map(|(p, _)| p)
         .filter(|p| p != current && p.join("pronto").is_file())
         .filter_map(|p| {
             Some((
@@ -1592,7 +1603,7 @@ fn prune_old_sdks(root: &Path, current: &Path) {
     let hour = std::time::Duration::from_secs(3600);
     for (when, dir) in dirs.into_iter().skip(3) {
         if when.elapsed().is_ok_and(|d| d > hour) {
-            let _ = std::fs::remove_dir_all(&dir);
+            cache_dir::remove(&dir);
         }
     }
 }
@@ -1613,9 +1624,8 @@ pub fn measure_sdk_lowering(lib_dir: &Path) -> Result<Vec<SdkMember>, String> {
     use dartforge_types::table::{CoreTypes, TypeTable};
 
     let sdk = sdk_sources_layout(load_native_sdk(lib_dir)?);
-    let tmp = std::env::temp_dir().join(format!("dartforge-lower-sdk-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let entry = tmp.join("main.dart");
+    let tmp = tempfile::tempdir().map_err(|e| format!("temporary folder: {e}"))?;
+    let entry = tmp.path().join("main.dart");
     let mut source = String::new();
     for b in source_libraries() {
         source.push_str(&format!("import 'dart:{b}';\n"));
@@ -1625,7 +1635,7 @@ pub fn measure_sdk_lowering(lib_dir: &Path) -> Result<Vec<SdkMember>, String> {
     let mut interner = Interner::new();
     let (program, load_diags) =
         dartforge_elements::load::load_lenient(&entry, &sdk, None, &mut interner);
-    let _ = std::fs::remove_dir_all(&tmp);
+    drop(tmp);
     if let Some(d) = load_diags.first() {
         return Err(format!("loading the SDK with the overlay: {}", d.message));
     }
@@ -1900,6 +1910,80 @@ pub(crate) fn context_in_tsd(attribute: &str, single_image: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The cache may be in a folder of the user's, with other compiled things.
+    #[test]
+    fn prune_removes_only_the_oldest_sdk_of_ours() {
+        let base = tempfile::tempdir().unwrap();
+        let base = dartforge_elements::config::canonicalize(base.path()).unwrap();
+        let hours =
+            |n: u64| std::time::SystemTime::now() - std::time::Duration::from_secs(n * 3600);
+        let make = |dir: PathBuf, date| {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("core.o"), "object").unwrap();
+            let file = std::fs::File::create(dir.join("pronto")).unwrap();
+            file.set_modified(date).unwrap();
+            dir
+        };
+        let fill = |root: &Path| {
+            let ours: Vec<_> = (1..=5u64)
+                .map(|k| make(root.join(format!("{k:032x}")), hours(k * 24)))
+                .collect();
+            let long = hours(200 * 24);
+            let theirs: Vec<_> = ["mine", "Release", "3.6.2", "0123456789abcdef"]
+                .into_iter()
+                .map(String::from)
+                .chain([
+                    format!("{:032X}", 0xabcu32),
+                    format!("{}-copy", "a".repeat(32)),
+                ])
+                .map(|name| make(root.join(name), long))
+                .collect();
+            let away = make(root.with_extension("away"), long);
+            let link = root.join("f".repeat(32));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&away, &link).unwrap();
+            #[cfg(windows)]
+            assert!(
+                std::process::Command::new("cmd")
+                    .args(["/c", "mklink", "/J"])
+                    // A `/` in a path would be an option.
+                    .args([&link, &away].map(|p| p.components().collect::<PathBuf>()))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+            (ours, [theirs, vec![away, link]].concat())
+        };
+        let whole = |dir: &PathBuf| dir.join("pronto").is_file() && dir.join("core.o").is_file();
+
+        let root = cache_dir::own(&base.join("cache/sdk")).unwrap();
+        let (ours, theirs) = fill(&root);
+        prune_old_sdks(&root, &ours[0]);
+        assert!(ours[..4].iter().all(whole), "one in use removed");
+        assert!(!ours[4].exists(), "the oldest one stays");
+        assert!(theirs.iter().all(whole), "a folder of the user's removed");
+
+        // Not even ours from a folder that this program did not make.
+        let root = base.join("found/sdk");
+        let (ours, theirs) = fill(&root);
+        prune_old_sdks(&root, &ours[0]);
+        assert!(ours.iter().chain(&theirs).all(whole));
+    }
+
+    #[test]
+    fn a_failed_compile_leaves_no_folder() {
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("sdk.tmp");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("core.o"), "object").unwrap();
+        drop(Unfinished(&dir));
+        assert_eq!(
+            dir.exists(),
+            std::env::var_os("DARTFORGE_KEEP_IR").is_some()
+        );
+    }
 
     /// With debug info the attribute goes before the `!dbg` attachment,
     /// which LLVM only accepts after the attributes.
