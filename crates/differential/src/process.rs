@@ -107,6 +107,11 @@ pub fn run_with_env(
     env: &[(&str, &str)],
 ) -> Output {
     let mut cmd = Command::new(program);
+    // A program that allocates without end stops at a small heap, long before the
+    // time limit and before it takes the machine's memory.
+    if std::env::var_os("DARTFORGE_HEAP_MAX_MB").is_none() {
+        cmd.env("DARTFORGE_HEAP_MAX_MB", "256");
+    }
     cmd.args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())

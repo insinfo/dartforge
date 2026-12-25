@@ -242,6 +242,11 @@ fn allocate_range_error(message: &str) -> i64 {
 /// Registers the pending exception; references must be alive and rooted.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
+    // The Dart code that builds the runtime's errors may fail itself (no stack or
+    // no memory left) and gives no error: its own exception is the one that goes up.
+    if bits == 0 && tag == 3 && dartforge_exception_pending() != 0 {
+        return;
+    }
     // §13.14: the return addresses of the throw, before any allocation (the
     // explicit stack trace of `Error.throwWithStackTrace` is already the current
     // stack trace).
@@ -538,17 +543,19 @@ pub extern "C" fn dartforge_no_such_method_error_new(name: i64) -> i64 {
     allocate_error_with_trace(1012, vec![(name, true)])
 }
 
-/// The signature lookup is used only in the VM's detailed formatting. For an
-/// invocation built by `Invocation.method`, the SDK's `toString` follows
-/// `_toStringPlain` and does not consult this native; null is the "no signature
-/// found" contract in the other cases.
+/// The signature that the message of a `NoSuchMethodError` gives of a function
+/// that exists: that of a closure. The official AOT compiler, unlike the JIT, keeps
+/// no signature of a method, and its message has none (null).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_NoSuchMethodError_existingMethodSignature(
-    _receiver: i64,
+    receiver: i64,
     _method_name: i64,
     _invocation_type: i64,
 ) -> i64 {
-    0
+    if HEAP.with(|h| h.borrow().closure(receiver).is_none()) {
+        return 0;
+    }
+    error_text(&closure_signature(receiver))
 }
 
 // Core error getters

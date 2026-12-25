@@ -1,0 +1,9 @@
+field(5) NoSuchMethodError
+field.call(5) 6
+(field.call)(5) 6
+getter(5) NoSuchMethodError
+getter.call(5) 6
+(getter.call)(5) 6
+method(5) 6
+method.call(5) 6
+(method.call)(5) 6

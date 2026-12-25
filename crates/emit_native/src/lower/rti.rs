@@ -1063,8 +1063,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// table), checks each argument against the type of the parameter before
     /// converting it, like the VM: "type 'S' is not a subtype of type 'T' of
     /// 'name'". The parameters of a class, function, record or `FutureOr`
-    /// type and the class covariant ones; the others (`dynamic`, `Object?`
-    /// and type parameters of the function) keep the usual conversion.
+    /// type and the class covariant ones; the others (`dynamic`, `Object?`)
+    /// keep the usual conversion, and those that mention the type parameters of
+    /// the function are left to [`Self::check_method_type_arguments`].
     pub fn check_entry_arguments(&mut self, fid: usize, vals: &[Operand]) {
         self.check_entry_arguments_with(fid, vals, false);
     }
@@ -1078,6 +1079,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         vals: &[Operand],
         only_covariants: bool,
     ) {
+        let own: Vec<TypeParamId> = if self.generic_function(fid) {
+            self.ctx.outline.functions[fid].type_params.to_vec()
+        } else {
+            Vec::new()
+        };
         for (i, (p, v)) in self.ctx.outline.functions[fid]
             .parameters
             .clone()
@@ -1085,7 +1091,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .zip(vals)
             .enumerate()
         {
-            if !super::typed_entry::checked_at_entry(self.ctx, fid, p.ty) {
+            if !super::typed_entry::checked_at_entry(self.ctx, fid, p.ty)
+                || !only_covariants && self.mentions_params(p.ty, &own)
+            {
                 continue;
             }
             if only_covariants && !super::typed_entry::covariant_parameter(self.ctx, fid, i) {
@@ -1180,8 +1188,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// In the uniform entry of the generic method `fid`, with the call's type
     /// argument tuple: checks each parameter whose type mentions the method's
-    /// own type variables (`S x` of `m<S>`), which the class-level checks
-    /// ([`Self::check_entry_arguments`]) leave out — a dynamic call is checked
+    /// own type variables (`S x` of `m<S>`, and `T Function(T, E)` of `fold`,
+    /// which mixes them with the class's), which
+    /// [`Self::check_entry_arguments`] leaves out — a dynamic call is checked
     /// against the instantiation it passes, like the VM's dynamic entry.
     pub fn check_method_type_arguments(
         &mut self,
@@ -1191,22 +1200,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         tuple: Operand,
     ) {
         let own: Vec<TypeParamId> = self.ctx.outline.functions[fid].type_params.to_vec();
-        // The class's type variables are the class-level checks' (seen through
-        // the receiver's type in that declaring class); a type that mixes both
-        // (`T Function(T, E)` of `fold`) stays with them.
-        let class_params: Vec<TypeParamId> = self.ctx.program.functions[fid]
-            .class
-            .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
-            .map(|d| d.type_params.to_vec())
-            .unwrap_or_default();
         let checks: Vec<(usize, TypeId, String)> = self.ctx.outline.functions[fid]
             .parameters
             .iter()
             .enumerate()
             .filter(|(_, p)| {
-                !super::typed_entry::is_top(self.ctx, p.ty)
-                    && self.mentions_params(p.ty, &own)
-                    && !self.mentions_params(p.ty, &class_params)
+                !super::typed_entry::is_top(self.ctx, p.ty) && self.mentions_params(p.ty, &own)
             })
             .map(|(i, p)| {
                 let name = p
@@ -1229,10 +1228,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         });
     }
 
-    /// The type argument tuple a call of the generic function `fid` passed
-    /// (`own`), or, when it passed none, the instantiation to bounds of `fid`'s
-    /// own type parameters (`dynamic` without a bound), as the VM's dynamic
-    /// call does.
+    /// In the entry of a constructor tear-off whose function type has the type
+    /// parameters `params`: the type arguments of the call (`own`, the hidden
+    /// slot) checked against their bounds, or the instantiation to bounds when it
+    /// passed none. They become the current tuple.
+    pub(super) fn constructor_type_arguments(
+        &mut self,
+        own: Operand,
+        params: &[TypeParamId],
+    ) -> Operand {
+        let tuple = self.arguments_or_bounds(params, own.clone());
+        self.type_tuple = Some(tuple.clone());
+        // They are read by identity: a bound may name another one (`B extends
+        // List<A>`), and there is no receiver to read those of the class from.
+        let scope = params.iter().enumerate();
+        let scope = scope.map(|(i, &p)| (self.ctx.table.param(p).name, p, i));
+        let saved = std::mem::replace(&mut self.local_params, scope.collect());
+        self.check_passed_type_argument_bounds(own, params);
+        self.local_params = saved;
+        tuple
+    }
+
     /// [`Self::tuple_or_bounds`] in the type of the receiver `recv` of the
     /// method `fid` (the bounds that use the class's type parameters).
     pub fn tuple_or_bounds_of(&mut self, fid: usize, own: Operand, recv: &Operand) -> Operand {
@@ -1249,17 +1265,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         t
     }
 
+    /// The type argument tuple a call of the generic function `fid` passed
+    /// (`own`), or, when it passed none, the instantiation to bounds of `fid`'s
+    /// own type parameters (`dynamic` without a bound), as the VM's dynamic
+    /// call does.
     pub fn tuple_or_bounds(&mut self, fid: usize, own: Operand) -> Operand {
+        let params = self.ctx.outline.functions[fid].type_params.to_vec();
+        self.arguments_or_bounds(&params, own)
+    }
+
+    /// [`Self::tuple_or_bounds`] of the type parameters `params`.
+    fn arguments_or_bounds(&mut self, params: &[TypeParamId], own: Operand) -> Operand {
         let mut text = String::from("L<");
         let mut variables = false;
-        let params = self.ctx.outline.functions[fid].type_params.to_vec();
         // The instantiation to bounds, as the VM's dynamic call without type
         // arguments (`Q2 extends Q1` takes `Q1`'s). A bound that uses the
         // class's type parameters (`Q1 extends P`) is read in the receiver's
         // type when there is one (`this_param`): `A<int>().foo()` gives `Q1`
         // = `int`; without a receiver it stays `dynamic`.
         let receiver = self.this_param.is_some() && !self.class_by_tuple;
-        for (k, r) in self.bounds_instantiation(&params).into_iter().enumerate() {
+        for (k, r) in self.bounds_instantiation(params).into_iter().enumerate() {
             if k > 0 {
                 text.push(',');
             }
@@ -1311,9 +1336,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `params` (in scope, through the current tuple) against their bounds:
     /// a `TypeError` "type 'S' is not a subtype of type 'B' of 'U'", as the
     /// VM's dynamic entry.
-    /// [`Self::check_type_argument_bounds`] only when the call passed a tuple
-    /// (`own` nonzero): without type arguments the instantiation to bounds
-    /// needs no check.
+    /// [`Self::check_type_argument_bounds`] of all of them when the call passed a
+    /// tuple (`own` nonzero). Without one, the instantiation to bounds satisfies
+    /// every bound but those in a cycle: `T extends Iterable<T>` gives
+    /// `Iterable<dynamic>`, which is no `Iterable<Iterable<dynamic>>`.
     pub fn check_passed_type_argument_bounds(&mut self, own: Operand, params: &[TypeParamId]) {
         if params.iter().all(|&p| {
             let d = self.ctx.table.param(p);
@@ -1321,17 +1347,35 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }) {
             return;
         }
+        let in_a_cycle: Vec<TypeParamId> = (params.iter().copied())
+            .filter(|&p| {
+                (self.bounds_reached(p, params).iter())
+                    .any(|&q| self.mentions_params(self.ctx.table.param(q).bound, &[p]))
+            })
+            .collect();
         let passed = self.emit(
             Instruction::ICmp(ICmpOp::Ne, own, Operand::Constant(Constant::Int(0))),
             Type::I1,
         );
         let b_check = self.new_block();
         let b_end = self.new_block();
+        let b_bounds = if in_a_cycle.is_empty() {
+            b_end
+        } else {
+            self.new_block()
+        };
         self.terminate(Terminator::CondBranch {
             cond: passed,
             then_block: b_check,
-            else_block: b_end,
+            else_block: b_bounds,
         });
+        if b_bounds != b_end {
+            self.set_block(b_bounds);
+            self.check_type_argument_bounds(&in_a_cycle);
+            if !self.is_terminated() {
+                self.terminate(Terminator::Branch(b_end));
+            }
+        }
         self.set_block(b_check);
         self.check_type_argument_bounds(params);
         if !self.is_terminated() {
@@ -1831,7 +1875,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// constructor tear-off whose static type (`ty`) is already instantiated by
     /// inference (`C<int> Function()`, without type parameters of its own);
     /// `None` for a non-generic class or a generic tear-off.
-    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Operand, Operand)> {
+    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Recipe, Recipe)> {
         let n = self
             .ctx
             .outline
@@ -1865,14 +1909,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             variables |= r.variables;
             strings.push(r.text);
         }
-        let object = self.recipe_rti(&Recipe {
+        let object = Recipe {
             text: format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
             variables,
-        });
-        let tuple = self.recipe_rti(&Recipe {
+        };
+        let tuple = Recipe {
             text: format!("L<{}>", strings.join(",")),
             variables,
-        });
+        };
         Some((object, tuple))
     }
 
@@ -2248,6 +2292,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(join);
     }
 
+    /// The type that the class `c`, written in an expression, denotes with the
+    /// type arguments `args`. `Null` is the `Null`
+    /// type, the one `null.runtimeType` is, and `FutureOr<T>`, declared as a
+    /// class, is a union: the runtime normalizes it (`FutureOr<dynamic>` is
+    /// `dynamic`). An extension type is the type it is on, with the arguments in
+    /// place of its parameters.
+    pub(super) fn class_recipe(&self, c: ClassId, args: Vec<Recipe>) -> Recipe {
+        let class = &self.ctx.program.classes[c.0 as usize];
+        if self.ctx.is_extension_type(c)
+            && let Some(representation) = class
+                .representation
+                .and_then(|v| self.ctx.outline.variables.get(v.0 as usize)?.declared_type)
+            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
+        {
+            let subst = data.type_params.iter().copied().zip(args).collect();
+            return self.substituted_type_recipe(representation, &subst);
+        }
+        let args = Recipe {
+            text: (args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>()).join(","),
+            variables: args.iter().any(|a| a.variables),
+        };
+        let text = if Some(c) == self.ctx.core.null_class {
+            "U".to_string()
+        } else if Some(class.library) == self.ctx.core.async_library
+            && self.ctx.symbol_name(class.name) == "FutureOr"
+        {
+            format!("O<{}>", args.text)
+        } else if args.text.is_empty() {
+            format!("C{}", self.ctx.id_rti(c))
+        } else {
+            format!("C{}<{}>", self.ctx.id_rti(c), args.text)
+        };
+        let variables = args.variables;
+        Recipe { text, variables }
+    }
+
     /// The instantiation to bounds of `params`, as recipes (the type literal
     /// of a generic class written without arguments, `C` for `C<num>`): a
     /// parameter without a bound is `dynamic`; one with a bound, the bound
@@ -2281,23 +2361,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             // Only parameters in a cycle, or that depend on one: a cycle whose
             // bounds mention no other pending parameter goes first.
-            let reaches = |p: TypeParamId| {
-                let mut reached = vec![p];
-                let mut i = 0;
-                while let Some(&q) = reached.get(i) {
-                    let bound = self.ctx.table.param(q).bound;
-                    for &x in &pending {
-                        if !reached.contains(&x) && self.mentions_params(bound, &[x]) {
-                            reached.push(x);
-                        }
-                    }
-                    i += 1;
-                }
-                reached
-            };
             let Some(cycle) = pending
                 .iter()
-                .map(|&p| reaches(p))
+                .map(|&p| self.bounds_reached(p, &pending))
                 .min_by_key(std::vec::Vec::len)
             else {
                 break;
@@ -2310,6 +2376,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         params.iter().map(|p| map[p].clone()).collect()
+    }
+
+    /// `p` and the parameters of `among` that its bound mentions, by itself or
+    /// through the bound of another of them.
+    fn bounds_reached(&self, p: TypeParamId, among: &[TypeParamId]) -> Vec<TypeParamId> {
+        let mut reached = vec![p];
+        let mut i = 0;
+        while let Some(&q) = reached.get(i) {
+            let bound = self.ctx.table.param(q).bound;
+            for &x in among {
+                if !reached.contains(&x) && self.mentions_params(bound, &[x]) {
+                    reached.push(x);
+                }
+            }
+            i += 1;
+        }
+        reached
     }
 
     /// The bounds of the type parameters of a generic function type, after
@@ -2352,14 +2435,75 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `extra`: the parameters a forwarding stub of the receiver's class makes
     /// covariant besides those of `fid`.
     fn tearoff_recipe(&self, sig: TypeId, fid: usize, extra: &[usize]) -> Recipe {
-        let covariant: Vec<usize> = match self.ctx.outline.functions.get(fid) {
+        let covariant = self.reified_covariant(fid, extra);
+        self.tearoff_recipe_with(sig, fid, &covariant, &[])
+    }
+
+    /// The type of the function `fid` as declared, reified like that of its
+    /// tear-off; that of a constructor is generic in the parameters of the class.
+    pub(super) fn tearoff_declared_recipe(&self, fid: usize) -> Option<Recipe> {
+        let sig = self.ctx.outline.functions.get(fid)?.signature;
+        let class = self.ctx.program.functions[fid].class;
+        Some(
+            match class.filter(|_| super::closure_names::is_constructor(self.ctx, fid)) {
+                Some(c) => {
+                    let params = &self.ctx.outline.classes[c.0 as usize].type_params;
+                    self.tearoff_recipe_with(sig, fid, &[], params)
+                }
+                None => self.tearoff_recipe(sig, fid, &[]),
+            },
+        )
+    }
+
+    /// The type of the primary constructor of the extension type `c`, of
+    /// representation `rep`: `<P…>(rep) => rep`.
+    pub(super) fn primary_constructor_recipe(&self, c: ClassId, rep: TypeId) -> Recipe {
+        let params = self.ctx.outline.classes[c.0 as usize].type_params.to_vec();
+        let mut linked_set = params.clone();
+        let subst = HashMap::new();
+        let mut r = Recipe {
+            text: format!("F<{}", params.len()),
+            variables: false,
+        };
+        self.write_bounds(&params, &mut linked_set, &subst, &mut r);
+        r.text.push(';');
+        self.write_type(rep, &mut linked_set, &subst, &mut r);
+        r.text.push_str(";1;");
+        self.write_type(rep, &mut linked_set, &subst, &mut r);
+        r.text.push_str(";>");
+        r
+    }
+
+    /// The recipe of the function type `t`, that of a tear-off of `fid` (whose
+    /// type parameters or those of its class it may have instantiated).
+    pub(super) fn tearoff_type_recipe(&self, t: TypeId, fid: usize) -> Recipe {
+        self.tearoff_recipe_with(t, fid, &[], &[])
+    }
+
+    /// The parameters of `fid` whose reified type is `Object?`.
+    fn reified_covariant(&self, fid: usize, extra: &[usize]) -> Vec<usize> {
+        match self.ctx.outline.functions.get(fid) {
             Some(o) => (0..o.parameters.len())
                 .filter(|&i| {
                     extra.contains(&i) || super::typed_entry::covariant_parameter(self.ctx, fid, i)
                 })
                 .collect(),
             None => Vec::new(),
-        };
+        }
+    }
+
+    /// The recipe of the function type `sig` of a tear-off of `fid`, with
+    /// `Object?` in the parameters `covariant`. The named parameters keep the
+    /// order of the declaration, as in the VM, where that of any other function
+    /// type is alphabetical: `=` before them tells the runtime. `class`: type
+    /// parameters to bind besides those of `sig`, none of which it has itself.
+    fn tearoff_recipe_with(
+        &self,
+        sig: TypeId,
+        fid: usize,
+        covariant: &[usize],
+        class: &[TypeParamId],
+    ) -> Recipe {
         let T::Function {
             type_params,
             ret,
@@ -2371,10 +2515,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         else {
             return self.type_recipe(sig);
         };
-        if covariant.is_empty() {
-            return self.type_recipe(sig);
-        }
-        let params = &self.ctx.outline.functions[fid].parameters;
+        let params = match self.ctx.outline.functions.get(fid) {
+            Some(o) => &o.parameters[..],
+            None => &[],
+        };
         // The index in the declaration of each parameter of the signature.
         let positional_index: Vec<usize> = params
             .iter()
@@ -2387,8 +2531,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .iter()
                 .position(|p| p.kind == ast::ParameterKind::Named && p.external_name == Some(name))
         };
+        let mut named = named.to_vec();
+        named.sort_by_key(|n| named_index(n.0));
+        let alphabetical = named.is_sorted_by_key(|n| self.ctx.symbol_name(n.0))
+            || named.iter().any(|n| named_index(n.0).is_none());
+        if covariant.is_empty() && alphabetical && class.is_empty() {
+            return self.type_recipe(sig);
+        }
         let top = self.type_recipe(self.ctx.core.object_nullable).text;
-        let mut linked_set: Vec<TypeParamId> = type_params.to_vec();
+        let mut linked_set: Vec<TypeParamId> = [class, &type_params[..]].concat();
+        let type_params = linked_set.clone();
         let subst = HashMap::new();
         let mut r = Recipe {
             text: format!("F<{}", type_params.len()),
@@ -2411,7 +2563,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.write_type(*p, &mut linked_set, &subst, &mut r);
             }
         }
-        r.text.push(';');
+        r.text.push_str(if alphabetical { ";" } else { ";=" });
         for (i, (name, p, required)) in named.iter().enumerate() {
             if i > 0 {
                 r.text.push(',');
@@ -2630,9 +2782,12 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         // The `Type` object created in the runtime has no ClassElement of the
         // program. The RTI knows its type, but the nominal tests of the source
         // use the separate table of `dartforge_is_subclass`.
-        if let Some(ty) = core_class(ctx, "Type").and_then(|c| ctx.class_id_of(c)) {
-            module.subtyping_edges.push((TYPE_CLASS as u32, ty));
-            if ty != TYPE_CLASS as u32 {
+        // The source tests also the private class (`_receiver is _Type`).
+        for name in ["Type", "_Type"] {
+            if let Some(ty) = core_class(ctx, name).and_then(|c| ctx.class_id_of(c))
+                && ty != TYPE_CLASS as u32
+            {
+                module.subtyping_edges.push((TYPE_CLASS as u32, ty));
                 module.pruning_class_ids.insert(TYPE_CLASS as u32);
             }
         }
@@ -2751,6 +2906,8 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         entry
             .lines
             .push_str(&format!("B{id} {uri} {}\n", ctx.symbol_name(class.name)));
+        entry.lines.extend(super::unsendable::line(ctx, c));
+        entry.lines.extend(super::identity_text::line(ctx, c));
         if let Some(d) = ctx.outline.hierarchy.get(c) {
             let mut sups: Vec<(i64, TypeId)> = d
                 .supertypes
@@ -2818,7 +2975,7 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
     );
     table.roots.sort_unstable();
     table.roots.dedup();
-    let (bytes, compressed) = table_bytes(&table, None, true);
+    let (bytes, compressed) = table_bytes(&table, None, &['B', 'U']);
     let data = b.emit(Instruction::ConstArray(table_words(&bytes)), Type::Ptr);
     b.emit(
         Instruction::CallRuntime {
@@ -2852,24 +3009,21 @@ pub fn table_entry(compressed: bool) -> &'static str {
 }
 
 /// The bytes of `table` with only the classes of `keep` (all of them without
-/// it) and, unless `libraries`, without the `B` lines (the library of each
-/// class, which only `dart:mirrors` reads), compressed from the threshold on,
-/// and whether they are compressed.
+/// it), compressed from the threshold on, and whether they are compressed. Of
+/// the lines that only some natives read, `B` (the library of each class, for
+/// `dart:mirrors`) and `U` (the classes no message carries, for the ports),
+/// only the kinds in `optional` stay.
 pub fn table_bytes(
     table: &RtiTable,
     keep: Option<&std::collections::HashSet<i64>>,
-    libraries: bool,
+    optional: &[char],
 ) -> (Vec<u8>, bool) {
     let mut text = table.head.clone();
     for c in &table.classes {
         if keep.is_none_or(|k| k.contains(&c.id)) {
-            if libraries {
-                text.push_str(&c.lines);
-            } else {
-                for l in c.lines.split_inclusive('\n') {
-                    if !l.starts_with('B') {
-                        text.push_str(l);
-                    }
+            for l in c.lines.split_inclusive('\n') {
+                if !l.starts_with(['B', 'U']) || l.starts_with(optional) {
+                    text.push_str(l);
                 }
             }
         }

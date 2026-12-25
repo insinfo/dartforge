@@ -30,13 +30,18 @@ pub(crate) mod universal_parent;
 /// First line of a summary; the number changes with the format.
 const HEADER: &str = "dartforge-poda\t11";
 
+/// The selector of an object called as a function (`d(1)`): the entry of its
+/// *method* `call`. A field or a getter `call` has only `c:call`, which is what
+/// `d.call(1)` looks up.
+pub const CALL_OF_OBJECT: &str = "f:call";
+
 /// Selectors that live in every live class, without a call in the IR (§3.6):
-/// `c:call` the runtime looks up by text (`dartforge_closure_entry`, the
+/// [`CALL_OF_OBJECT`] the runtime looks up by text (`dartforge_closure_entry`, the
 /// callable class and `Function.apply`); the others are the protocol of
 /// `Object` that the runtime reaches through SDK helpers — cheap, because
 /// almost every live class already has them live.
 pub const ROOT_SELECTORS: &[&str] = &[
-    "c:call",
+    CALL_OF_OBJECT,
     "c:toString",
     "c:==",
     "g:hashCode",
@@ -979,6 +984,19 @@ fn class_citation_text(cited: &[i64]) -> String {
     s
 }
 
+/// The [`Summary::recipes`] text of the constant text `t`, one that may be a
+/// recipe: itself for a function type, whose signature the native calls need
+/// too, and its citations for any other. The text of a closure entry
+/// (`lower/closure_names.rs`) has a function type inside, but only describes the
+/// closure in a message.
+fn recipe_text(t: &str) -> Option<String> {
+    if t.contains("F<") && !t.contains(['\t', '\n', '\r']) {
+        return Some(t.to_string());
+    }
+    let cited = crate::lower::rti::class_citations(t);
+    (!cited.is_empty()).then(|| class_citation_text(&cited))
+}
+
 /// The summary of a module from its IR (§3.3). `module` is the prefix
 /// of the local names; `externals` are the tables that the module cites, but does not
 /// define (the production SDK, with `with_tables_at_link`): `(cid,
@@ -1046,20 +1064,10 @@ pub fn summarize(ir: &str, module: &str, externals: &[ModuleTable]) -> Summary {
                 && let Some(d) = selector_descriptor(rest)
             {
                 descriptors.insert(n, d);
-            } else if (rest.contains("F\\3C") || rest.contains("F<"))
-                && let Some(t) = constant_text(l)
-                && t.contains("F<")
+            } else if let Some(t) = constant_text(l)
+                && let Some(t) = recipe_text(t.trim_end_matches('\0'))
             {
-                // `F<` in the IR: `F\3C` in the private strings
-                // (`emit_string_constants`), `F<` in the static objects.
-                recipes.push((n, t.trim_end_matches('\0').to_string()));
-            } else if let Some(t) = constant_text(l) {
-                // Any other text that may be a recipe: only the classes it
-                // cites, which the RTI table keeps (`prune_rti_table`).
-                let cited = crate::lower::rti::class_citations(&t);
-                if !cited.is_empty() {
-                    recipes.push((n, class_citation_text(&cited)));
-                }
+                recipes.push((n, t));
             }
         }
     }
@@ -2303,7 +2311,7 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
                 match inst {
                     // The RTI recipes with a function type (§3.14).
                     Instruction::Const(Constant::String(t)) if t.contains("F<") => {
-                        recipes.push(t.clone())
+                        recipes.extend(recipe_text(t))
                     }
                     Instruction::AllocObject { class_id, .. }
                         if m.closed_class_tables.is_some() =>
@@ -2365,7 +2373,7 @@ fn hir_summary_body(m: &crate::hir::Module) -> Summary {
                 crate::optimize::operands::operands(inst, &mut |o| match o {
                     Operand::Constant(Constant::Function(s)) => functions.push(s.clone()),
                     Operand::Constant(Constant::String(t)) if t.contains("F<") => {
-                        recipes.push(t.clone())
+                        recipes.extend(recipe_text(t))
                     }
                     _ => {}
                 });
@@ -3076,7 +3084,7 @@ define i32 @main() {
 
     #[test]
     fn root_selector_keeps_the_pair() {
-        let methods = vec![("c:call".to_string(), "C.call$c".to_string())];
+        let methods = vec![(CALL_OF_OBJECT.to_string(), "C.call$c".to_string())];
         let ir = "define i64 @aloca() {\n  %v = call i64 @dartforge_object_new_t(i64 200, i64 0, ptr @df.mt.C)\n  ret i64 %v\n}\n";
         let s = summarize(ir, "dart:x", &[(200, "df.mt.C".to_string(), methods)]);
         let m = assemble(&program("c:outro"), &[&s], true).unwrap();
@@ -3180,6 +3188,19 @@ mod ffi_tests {
         let texts: Vec<&str> = r.recipes.iter().map(|(_, t)| t.as_str()).collect();
         assert_eq!(texts, vec!["C1057"]);
         assert_eq!(r.names[r.recipes[0].0 as usize], "df.s.95c");
+    }
+
+    /// The text of a closure entry, with a tab and one line for each
+    /// implementation, is kept as its citations, and the summary can be read back.
+    #[test]
+    fn closure_entry_texts_go_to_summary_as_citations() {
+        let ir = "@.str.4 = private unnamed_addr constant [30 x i8] c\"m\\090,0/F<0;C7;0;;>\\0A3\\09n\\090,0/F<0;C9;0;;>\"\n\
+                  define i64 @f() {\n  %a = call i64 @g(ptr @.str.4)\n  ret i64 %a\n}\n";
+        let r = summarize(ir, "m", &[]);
+        assert_eq!(r.recipes.len(), 1);
+        assert_eq!(r.recipes[0].1, "C7 C9");
+        let again = Summary::from_string(&r.to_text()).expect("a summary that can be read");
+        assert_eq!(again.recipes, r.recipes);
     }
 }
 

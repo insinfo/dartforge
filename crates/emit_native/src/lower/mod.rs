@@ -3,13 +3,16 @@
 //! The contract between this lowering, the emitter and the runtime is in
 //! `docs/NATIVO-PLANO.md` §6 (R, E, N, G).
 
+mod alias_tearoffs;
 pub mod assignment;
 pub mod async_sm;
 /// The inline members of boxes, closures and records (P2 of the unified space).
 pub mod boxes;
+mod byte_data;
 pub mod calls;
 pub mod capture;
 pub mod cascade;
+mod closure_names;
 pub mod closures;
 pub mod constants;
 mod deferred;
@@ -25,6 +28,7 @@ pub mod extensions;
 pub mod externals;
 pub mod ffi;
 pub mod fn_builder;
+mod identity_text;
 pub mod inheritance;
 pub mod intrinsics;
 pub mod js_interop;
@@ -54,6 +58,7 @@ pub mod strings;
 mod sync_native_callable;
 pub mod typed_entry;
 pub mod typed_items;
+mod unsendable;
 mod value_keys;
 pub mod verifier;
 
@@ -114,23 +119,27 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
     }
 }
 
-/// The owner of a member in the symbol: the class, the extension (`ext:<name>`) or
-/// empty for the top level.
+/// The owner of a member in the symbol: the class, the extension type
+/// (`type:<name>`: its constructors are functions, also in a stack trace), the
+/// extension (`ext:<name>`) or empty for the top level.
 fn owner_in_symbol(
     ctx: &Context,
     class: Option<dartforge_elements::model::ClassId>,
     ext: Option<dartforge_elements::model::ExtensionId>,
 ) -> String {
     if let Some(c) = class {
-        return ctx
-            .symbol_name(ctx.program.classes[c.0 as usize].name)
-            .to_string();
+        let name = ctx.symbol_name(ctx.program.classes[c.0 as usize].name);
+        return if ctx.is_extension_type(c) {
+            format!("type:{name}")
+        } else {
+            name.to_string()
+        };
     }
     if let Some(e) = ext {
         let x = ctx.program.extension(e);
         return match x.name {
             Some(n) => format!("ext:{}", ctx.symbol_name(n)),
-            None => format!("ext:@{}", x.decl.decl.0),
+            None => format!("ext:{}", closure_names::unnamed_extension(ctx, e)),
         };
     }
     String::new()

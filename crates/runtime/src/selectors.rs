@@ -442,6 +442,12 @@ fn name_hash(name: &str) -> i64 {
     h as i64
 }
 
+/// The text of the `Symbol` that a private name of `library` is
+/// (`emit_native/src/context.rs`, `symbol_text`): `#_x` of that library is equal to it.
+fn symbol_name(name: &str, library: &str) -> String {
+    format!("{name}@{:016x}", name_hash(library) as u64)
+}
+
 /// The entry of a selector that the receiver's class does not have: as in the VM,
 /// the receiver's `noSuchMethod` receives the `Invocation` (`Object`'s throws
 /// `NoSuchMethodError`; a class may override it and return a value).
@@ -465,7 +471,10 @@ extern "C" fn dartforge_nsm_selector(recv: i64, args: *const i64, desc: *const i
 fn nsm_selector_borrowed(recv: i64, args: *const i64, desc: *const i64) -> i64 {
     let text = MISSING_SELECTOR.with(|s| s.borrow().clone());
     let (ty, name) = text.split_once(':').unwrap_or(("c", text.as_str()));
-    let name = name.split_once('@').map_or(name, |(n, _)| n);
+    let (name, member) = match name.split_once('@') {
+        Some((name, library)) => (name, symbol_name(name, library)),
+        None => (name, name.to_string()),
+    };
     let code = match ty {
         "g" => 1,
         "s" => 3,
@@ -487,17 +496,18 @@ fn nsm_selector_borrowed(recv: i64, args: *const i64, desc: *const i64) -> i64 {
         let table = argument_names().read().unwrap_or_else(|e| e.into_inner());
         hashes.iter().map(|h| table.get(h).cloned().unwrap_or_default()).collect()
     };
-    let n = with_roots(&[recv], || HEAP.with(|h| h.borrow_mut().allocate_str(name)));
+    let n = with_roots(&[recv], || HEAP.with(|h| h.borrow_mut().allocate_str(&member)));
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     if let Some(r) = with_roots(&[n], || invoke_no_such_method(recv, code, n, &value_list, npos, &names, tuple)) {
         return r;
     }
+    let n = HEAP.with(|h| h.borrow_mut().allocate_str(name));
     let error = with_roots(&[n], || dartforge_no_such_method_error_new(n));
     with_roots(&[error], || dartforge_exception_throw(error, 3));
     0
 }
 
-/// A dynamic call to the method `name` (a `String`; `code` 0 method, 1 getter,
+/// A dynamic call to the method `name` (the `String` of its symbol; `code` 0 method, 1 getter,
 /// 2 setter) of `recv` whose arguments do not match its parameters: as in the
 /// VM, the receiver's `noSuchMethod` receives the `Invocation` (`Object`'s
 /// throws the `NoSuchMethodError`); its result is the call's.

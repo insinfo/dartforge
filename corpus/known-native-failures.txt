@@ -2,4 +2,3 @@
 # wrong, with the row of docs/PENDENCIAS.md that follows each one. The proof of a
 # change fails for any other (scripts/check-native-report.sh). Remove a line with
 # the fix.
-533_private_symbols_in_invocations N80
