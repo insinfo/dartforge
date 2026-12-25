@@ -1812,6 +1812,30 @@ pub const EXTERNS: &[Extern] = &[
         effects: ALLOCATES_WITHOUT_THROWING,
     },
     Extern {
+        // (length, shape): the list of a literal, written in place or appended to.
+        decl: "declare i64 @dartforge_list_literal(i64, i64) nounwind",
+        effects: ALLOCATES_WITHOUT_THROWING,
+    },
+    Extern {
+        // (list): room for one more element (`@df.list_literal_append_word`).
+        decl: "declare void @dartforge_list_literal_grow(i64) nounwind",
+        effects: ALLOCATES_WITHOUT_THROWING,
+    },
+    Extern {
+        // (list, source): 1 if the source was a core list, already copied.
+        decl: "declare zeroext i8 @dartforge_list_literal_spread(i64, i64) nounwind",
+        effects: ALLOCATES_WITHOUT_THROWING,
+    },
+    Extern {
+        // (list, data, width): the elements of a list of constant numbers.
+        decl: "declare void @dartforge_list_literal_words(i64, ptr, i64) nounwind",
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
+    },
+    Extern {
         // (start, end): the section of the static objects of an image (P0).
         decl: "declare void @dartforge_register_image(ptr, ptr) nounwind",
         effects: Effects {

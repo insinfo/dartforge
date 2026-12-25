@@ -67,6 +67,9 @@ fn typed_fields_reinitialize_at_allocation_point_and_reject_mixed_bits() {
         (Type::F64, Constant::Double(0.0), Constant::Double(-0.0)),
         (Type::I1, Constant::Bool(false), Constant::Bool(true)),
         (Type::I8, Constant::Int(0), Constant::Int(255)),
+        // A new object in each iteration: also what always started zeroed.
+        (Type::I64, Constant::Int(0), Constant::Int(7)),
+        (Type::Ref, Constant::Null, Constant::String("hi".into())),
     ] {
         let mut f = Function {
             symbol: "local_tipado".into(),
@@ -147,9 +150,12 @@ fn typed_fields_reinitialize_at_allocation_point_and_reject_mixed_bits() {
             ],
             ret_ty: Type::Void,
         };
-        let before = format!("{mixed:?}");
-        assert!(!escape::replace_objects(&mut mixed));
-        assert_eq!(format!("{mixed:?}"), before);
+        // That call writes the bits of an `int`: in an `int` field nothing is mixed.
+        if ty != Type::I64 {
+            let before = format!("{mixed:?}");
+            assert!(!escape::replace_objects(&mut mixed));
+            assert_eq!(format!("{mixed:?}"), before);
+        }
         assert!(escape::replace_objects(&mut f));
         assert!(matches!(f.blocks[0].instructions.as_slice(),
             [(_, Instruction::Alloca(t), Type::Ptr)] if *t == ty));
@@ -163,6 +169,39 @@ fn typed_fields_reinitialize_at_allocation_point_and_reject_mixed_bits() {
 
 /// `p = Point(a, b); return p.x + p.y` in the shape the lowering produces: the
 /// object vanishes, and the sum of the arguments remains.
+#[test]
+fn a_helper_without_a_result_stays() {
+    // `@df.list_literal_word` writes and has no "write" in its name.
+    let call = |v: u32, name: &str, ret_ty: Type| {
+        let args = vec![(Operand::Val(ValueId(0)), Type::Ref)];
+        let name = name.to_string();
+        (
+            ValueId(v),
+            Instruction::CallRuntime { name, args, ret_ty },
+            ret_ty,
+        )
+    };
+    let mut f = Function {
+        symbol: "f".into(),
+        name: "f".into(),
+        debug_info: None,
+        params: vec![(ValueId(0), "list".into(), Type::Ref)],
+        return_ty: Type::Void,
+        blocks: vec![BasicBlock {
+            id: BlockId(0),
+            instructions: vec![
+                call(1, "df.list_len", Type::I64),
+                call(2, "df.list_literal_word", Type::Void),
+                call(3, "df.list_literal_append_ref", Type::Void),
+            ],
+            terminator: Terminator::Return(None),
+        }],
+    };
+    assert!(simplify::remove_dead(&mut f));
+    let left: Vec<u32> = (f.blocks[0].instructions.iter()).map(|i| i.0.0).collect();
+    assert_eq!(left, [2, 3]);
+}
+
 #[test]
 fn temporary_object_vanishes() {
     let v = ValueId;

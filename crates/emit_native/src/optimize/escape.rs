@@ -178,24 +178,24 @@ pub fn replace_objects(func: &mut Function) -> bool {
         next += 1;
         addresses.insert(k, ValueId(next));
         allocas.push((ValueId(next), Instruction::Alloca(locals[&k]), Type::Ptr));
-        if matches!(locals[&k], Type::F64 | Type::I1 | Type::I8) {
-            // Reinitializes at the allocation point, not at the entry: an allocation
-            // inside a loop starts zeroed in each iteration.
-            let val = match locals[&k] {
-                Type::F64 => Operand::Constant(Constant::Double(0.0)),
-                Type::I1 => Operand::Constant(Constant::Bool(false)),
-                _ => Operand::Constant(Constant::Int(0)),
-            };
-            next += 1;
-            initializations.entry(k.0).or_default().push((
-                ValueId(next),
-                Instruction::Store {
-                    ptr: Operand::Val(addresses[&k]),
-                    val,
-                },
-                Type::Void,
-            ));
-        }
+        // Every field starts zeroed at the allocation point, not at the entry: an
+        // allocation in a loop is a new object in each iteration, and a field that
+        // it does not write must not read the value of the iteration before.
+        let val = match locals[&k] {
+            Type::Ref => Operand::Constant(Constant::Null),
+            Type::F64 => Operand::Constant(Constant::Double(0.0)),
+            Type::I1 => Operand::Constant(Constant::Bool(false)),
+            _ => Operand::Constant(Constant::Int(0)),
+        };
+        next += 1;
+        initializations.entry(k.0).or_default().push((
+            ValueId(next),
+            Instruction::Store {
+                ptr: Operand::Val(addresses[&k]),
+                val,
+            },
+            Type::Void,
+        ));
     }
     let accepted: std::collections::HashSet<ValueId> = accepted.into_iter().collect();
     for b in &mut func.blocks {
