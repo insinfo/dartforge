@@ -1237,6 +1237,7 @@ fn source_sdk_dll_of(ir: &str) -> Result<PathBuf, String> {
         &dartforge_emit_native::driver::NativeDriverOptions::default().clang,
         dartforge_emit_native::sdk_module::SdkProfile::Development,
         flags,
+        dartforge_emit_native::sdk_module::ProgramClasses::Any,
         environment.as_ref(),
     )?;
     Ok(sdk.dll)

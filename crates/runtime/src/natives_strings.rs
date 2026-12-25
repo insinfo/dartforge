@@ -978,10 +978,11 @@ mod latin1_core_list_tests {
 
 /// A new string of `len` zeroed units (`two` ≠ 0: `_TwoByteString`): the slow
 /// path of `@df.string_allocate` (above 16 words, or an exhausted TLAB). Does not
-/// throw.
+/// throw: a length that does not fit (nor does a negative one, a sum that
+/// overflowed) ends the process, never a string shorter than its caller writes.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_string_allocate(len: i64, two: i64) -> i64 {
-    let len = usize::try_from(len).unwrap_or(0);
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
     HEAP.with(|heap| heap.borrow_mut().new_string(len, two != 0))
 }
 
@@ -996,7 +997,7 @@ pub extern "C" fn dartforge_string_allocate(len: i64, two: i64) -> i64 {
 /// ```
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_arc_string_allocate_owned_v1(len: i64, two: i64) -> i64 {
-    let len = usize::try_from(len).unwrap_or(0);
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         let s = heap.new_string(len, two != 0);

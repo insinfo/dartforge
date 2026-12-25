@@ -482,6 +482,10 @@ fn pure(inst: &Instruction) -> bool {
         | Instruction::CellGet { .. } => true,
         Instruction::Unbox { to, .. } => to.is_vector(),
         Instruction::Simd { op, .. } => *op != OpSimd::Writes,
+        // A call without a result is there for what it does.
+        Instruction::CallRuntime {
+            ret_ty: Type::Void, ..
+        } => false,
         Instruction::CallRuntime { name, .. } | Instruction::DeclaredFieldCall { name, .. } => {
             matches!(
                 name.as_str(),

@@ -91,6 +91,15 @@ fn selected_sdk_multiply_proof_and_runtime_guards_are_real() {
                     )),
                     "unknown operands retain original selector fallback: {function:#?}"
                 );
+                // With a `double` on a side there is no product of integers.
+                let scaled = (module.functions.iter())
+                    .find(|f| f.name == "multiplyByDouble")
+                    .unwrap();
+                let has = |wanted: fn(&Instruction) -> bool| {
+                    (scaled.blocks.iter().flat_map(|b| &b.instructions)).any(|(_, i, _)| wanted(i))
+                };
+                assert!(has(|i| matches!(i, Instruction::FMul(..))));
+                assert!(!has(|i| matches!(i, Instruction::Mul(..))), "{scaled:#?}");
             });
             with_context(
                 &fixture(),

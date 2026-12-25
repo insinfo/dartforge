@@ -662,6 +662,7 @@ dependencies = [
  "dartforge-wasm-gate",
  "dartforge-world",
  "object 0.39.1",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tempfile",
