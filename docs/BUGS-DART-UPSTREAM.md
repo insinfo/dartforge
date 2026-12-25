@@ -77,6 +77,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP47 | dart2js | resultado errado sem aviso | `f<int> == f<String>` vale `true` em execução quando o tipo das duas funções é o mesmo | continua no 3.14.5 | parecida, fechada como corrigida: [#47054](https://github.com/dart-lang/sdk/issues/47054) |
 | UP48 | VM (AOT) | resultado errado sem aviso | no executável, `NativeFinalizer(p).callback` devolve `null`, que o tipo não aceita | só no 3.14.5: o membro não existe no 3.6.2 | não buscado |
 | UP49 | Compilador comum (CFE) | programa inválido aceito | padrão constante `case T<int>.new():` sem `const` é aceito | continua no 3.14.5 | não buscado |
+| UP50 | dart2js | resultado errado sem aviso | `void main({int x = 3})`: o valor padrão de um parâmetro nomeado de `main` se perde quando ela não tem posicionais | continua no 3.14.5 | não buscado |
+| UP51 | dart2js, dartdevc | resultado errado sem aviso | `await` de um `Future` escrito pelo programa aceita um valor de outro tipo: um `String` fica com `10` | continua no 3.14.5 (dart2js); dartdevc só visto no 3.6.2 | não buscado |
+| UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1046,6 +1049,74 @@ void main() {
 - **Actual:** `dart run` and `dart compile js -O2`, 3.6.2 and 3.14.5, compile the program and it prints `matched`. A named constructor (`case T<int>.n():`) is accepted too. Without the parentheses, `case T<int>.new:` is refused, as it should be.
 - **Notes:** `dart analyze` 3.6.2 and 3.14.5 reports `constant_pattern_with_non_constant_expression`.
 - *Origem:* padrões com destaque de construtor (FE28), 24/12/2026.
+
+### UP50
+
+**dart2js: the default value of a named parameter of `main` is lost**
+
+```dart
+void main({int x = 3}) => print(x);
+```
+
+- **Expected:** `3`, as `dart run` prints. The specification lets `main` have optional parameters, and one that receives no argument has its default value.
+- **Actual:** `dart compile js`, 3.6.2 and 3.14.5: `null` at `-O0`, `-O1` and `-O2`, `undefined` at `-O3` and `-O4`, in a variable of type `int`.
+- **Notes:** The entry calls `main` without the stub that fills in the default values. In `pkg/compiler/lib/src/js_emitter/main_call_stub_generator.dart` the branch for a `main` with named parameters and no positional ones carries the comment "We should not get here".
+- *Origem:* formas de `main` (JS115), 24/12/2026.
+
+### UP51
+
+**dart2js, dartdevc: `await` on a user-defined future accepts a value of the wrong type**
+
+```dart
+import 'dart:async';
+
+class Wrong implements Future<String> {
+  @override
+  Future<R> then<R>(FutureOr<R> Function(String) onValue, {Function? onError}) {
+    try {
+      (onValue as FutureOr<R> Function(dynamic))(10);
+      print('delivered');
+    } on TypeError {
+      print('refused');
+    }
+    return Future<R>.value();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+Future<void> main() async {
+  final String s = await Wrong();
+  print(s);
+}
+```
+
+- **Expected:** `refused`, as `dart run` 3.6.2 and 3.14.5 prints: the function that `then` receives takes a `String`, so the cast throws a `TypeError` and the code after the `await` does not run.
+- **Actual:** `dart compile js` at `-O0` to `-O4`, 3.6.2 and 3.14.5, prints `10` and `delivered`: a variable of type `String` holds an `int`. `dartdevc` 3.6.2 does the same.
+- **Notes:** `_awaitOnObject` in `sdk/lib/_internal/js_runtime/lib/async_patch.dart` passes a `(dynamic) => void`. The VM gives the callback the type argument of the future (`_awaitUserDefinedFuture`). The official test is `tests/language/async/await_user_defined_future_soundness_test.dart`. It names <https://github.com/dart-lang/sdk/issues/49345>, about the VM, which was corrected.
+- *Origem:* testes oficiais de linguagem (JS116), 24/12/2026.
+
+### UP52
+
+**dartdevc: the iterators of a `sync*` function share its named parameters**
+
+```dart
+Iterable<int> next({int i = 0}) sync* {
+  i++;
+  yield i;
+}
+
+void main() {
+  final values = next();
+  print([values.toList(), values.toList()]);
+}
+```
+
+- **Expected:** `[[1], [1]]`, as `dart run` and `dart compile js -O2`, 3.6.2 and 3.14.5, print: each iterator runs the body from the start, with the arguments of the call.
+- **Actual:** `[[1], [2]]` with the `dartdevc` of 3.6.2 and of 3.14.5.
+- **Notes:** With a positional parameter the output is right. The generated function copies the positional parameters inside the closure that makes an iterator (`let i = i$;`); of the named ones it copies only the `opts` object, and the variables read from it stay outside.
+- *Origem:* testes oficiais de linguagem (JS118), 24/12/2026.
 
 ## Como repetir
 
