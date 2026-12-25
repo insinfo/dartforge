@@ -1425,6 +1425,32 @@ void main() {
     }
 
     #[test]
+    fn null_assert_pattern_uses_the_null_check_error() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let entry = dir.path().join("main.dart");
+                std::fs::write(
+                    &entry,
+                    "void check(dynamic x) { if (x case var v!) print(v); }\nvoid main() { check(null); }",
+                )
+                .unwrap();
+                let ir = emit(&entry).text;
+                let start = ir
+                    .lines()
+                    .find(|l| l.starts_with("define ") && l.contains("@df.main$2edart..check("))
+                    .unwrap();
+                let body = ir[ir.find(start).unwrap()..].split("\n}").next().unwrap();
+                assert!(body.contains("null_check_error_new"), "{body}");
+                assert!(!body.contains("type_error_new"), "{body}");
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn bigint_operator_excludes_smi_without_removing_num_and_dynamic_path() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
             let dir = tempfile::tempdir().unwrap();

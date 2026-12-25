@@ -105,6 +105,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP86 | `dart analyze` e CFE | os dois discordam sobre um programa válido | `d() ?? 9007199254740993`, com `d()` do tipo `double?`: o CFE compila (o literal fica `int`), o analisador recusa | continua no 3.14.5 | não buscado |
 | UP89 | dart2js | comportamento incoerente | `bool.fromEnvironment` e `bool.hasEnvironment` sem `const` respondem na condição de `if` e de `?:`, e lançam `UnsupportedError` em qualquer outro lugar | continua no 3.14.5 | não buscado |
 | UP90 | dart2js | resultado errado sem aviso | `-0.0 + 0.0` dá `-0.0`; a VM dá `0.0` | continua no 3.14.5 | não buscado |
+| UP77 | CFE | programa válido recusado | uma classe que herda, para um membro privado de outra biblioteca, uma implementação sem o tipo da interface é recusada; pela especificação o membro lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
+| UP78 | dart analyze | programa válido recusado | o membro de um mixin não herda o `covariant` do membro que sobrescreve: um parâmetro mais estreito dá `invalid_override`, que o CFE não dá | continua no 3.14.5 | não buscado |
+| UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1764,6 +1767,80 @@ void main() {
 - **Actual:** `dart compile js`, `-O1` to `-O4`, 3.6.2 and 3.14.5, prints `true`. With `1.5` in place of `1` it prints `false`.
 - **Notes:** `visitAdd` of `ssa/optimize.dart` replaces `x + 0` by `x` when both are integers, "as it is not valid for -0.0", but `-0.0` is an integer for the type analysis.
 - *Origem:* found next to DartFuzz seed 90.
+
+### UP77
+
+**CFE: a class is refused for the type of an inherited private member of another library**
+
+```dart
+// lib.dart
+class A { num get _m => 1; }
+abstract class I { int get _m; }
+int read(I i) => i._m;
+
+// main.dart
+import 'lib.dart';
+class F extends A implements I {}
+void main() => print(read(F()));
+```
+
+- **Expected:** the program compiles, and `read` throws `NoSuchMethodError`. The language specification asks a concrete class to implement the members of its interface that are accessible to its library ("Fully Implementing an Interface"), and forwards a private one that no superclass implements with a correct override ("The Method noSuchMethod", *forced by privacy*).
+- **Actual:** 3.6.2 (VM and dart2js) reports "The implementation of '_m' in the non-abstract class 'F' does not conform to its interface". The analyzer of 3.6.2 accepts the program.
+- **Notes:** Fixed in 3.14.5, where `F` gets the forwarder.
+- *Origem:* FE42/JS161, `corpus/js/706_private_implementation_of_another_type`, 25/12/2026.
+
+### UP78
+
+**Analyzer: the member of a mixin does not inherit `covariant` from the member it overrides**
+
+```dart
+class A {
+  int m(covariant num n) => 1;
+}
+
+mixin M {
+  int m(int n) => 2;
+}
+
+class F extends A with M {}
+
+void main() {
+  print(F().m(1));
+}
+```
+
+- **Expected:** no error, as for `class F extends A { int m(int n) => 2; }`: a parameter is covariant when the corresponding one of a superinterface is (language specification, "Covariant Parameters").
+- **Actual:** `invalid_override` at `M`, in 3.6.2 and 3.14.5. The same with a field `covariant num x` overridden by a setter or field of type `int`. The VM and dart2js accept the program and check the argument.
+- **Notes:** The other way round, the analyzer accepts, and the CFE refuses, a parameter of the mixin written `covariant` with a type unrelated to the overridden one (`int m(covariant String n)` over `int m(num n)`), which the specification does not allow.
+- *Origem:* FE42, `corpus/js/705_private_members_of_a_mixin_of_another_library`, 25/12/2026.
+
+### UP94
+
+**dartdevc: a private field of a mixin applied in another library is the field of the superclass**
+
+```dart
+// lib.dart
+class A {
+  num _f = 1;
+  num get seen => _f;
+}
+
+mixin M {
+  num _f = 2;
+}
+
+// main.dart
+import 'lib.dart';
+
+class C extends A with M {}
+
+void main() => print(C().seen);
+```
+
+- **Expected:** `2`, as the VM and dart2js print, and as dartdevc prints when `C` is in `lib.dart`: the getter `_f` that `M` brings overrides the one of `A`.
+- **Actual:** `1`, in 3.6.2 and 3.14.5. Both fields are the property `[_f]` of the object, and the constructor of the application stores the value of the mixin first and that of `A` after it.
+- **Notes:** With `covariant num _f = 1;` in `A` and `int _f = 2;` in `M`, the application gets a setter that checks the type and then does `return this[_f] = value`, which calls itself: `RangeError: Maximum call stack size exceeded` when the object is created.
+- *Origem:* FE42, `corpus/js/705_private_members_of_a_mixin_of_another_library`, 25/12/2026.
 
 ## Como repetir
 
