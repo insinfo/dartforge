@@ -17,6 +17,7 @@ impl<'a> Lower<'a> {
         let mut body = Body::new(owner, unit, this_class);
         body.functions.push(Function {
             parent: None,
+            source: None,
             modifier: ast::AsyncModifier::None,
             positional: List::EMPTY,
             required: 0,
@@ -89,7 +90,7 @@ pub fn lower_field(input: Input<'_>, v: VariableId) -> Lowered<Body> {
     }
     if let Some(e) = list.variables[index].initializer {
         l.body.value = Some(if element.const_ {
-            l.constant(ConstValue::Opaque, Some(e), ty)
+            l.constant_context(e, ty)?
         } else {
             l.coerced(e, ty)?
         });
@@ -304,6 +305,7 @@ impl<'a> Lower<'a> {
                 if p.kind != ast::ParameterKind::Required
                     && !p.required
                     && p.default_value.is_none()
+                    && !self.input.facts.only_read()
                     && self.has_default(target, named.then_some(key), at)
                 {
                     return refuse("inherited default value");
@@ -375,13 +377,14 @@ impl<'a> Lower<'a> {
                     .ok_or(Refusal("target of a redirecting factory"))?;
             let of = program.function(f).class;
             let generic = |c: ClassId| !program.class(c).type_params.is_empty();
-            if generic(class) || of.is_none_or(generic) {
+            let only_read = self.input.facts.only_read();
+            if !only_read && (generic(class) || of.is_none_or(generic)) {
                 return refuse("redirecting factory of a generic class");
             }
             self.supported_class(class)?;
             let target = self.find_constructor(class, name);
             f = target.ok_or(Refusal("target of a redirecting factory"))?;
-            if program.function(f).class != Some(class) {
+            if program.function(f).class != Some(class) && !only_read {
                 return refuse("constructor of a mixin application");
             }
         }
@@ -398,14 +401,15 @@ impl<'a> Lower<'a> {
         let target = self.find_constructor(class, name);
         let target = target.ok_or(Refusal("target of a redirecting factory"))?;
         let element = program.function(target);
-        if element.class != Some(class) {
+        let only_read = self.input.facts.only_read();
+        if element.class != Some(class) && !only_read {
             return refuse("constructor of a mixin application");
         }
         let count = self.input.outline.classes[class.0 as usize]
             .type_params
             .len();
         let types: &[TypeId] = match self.ast.ty(r.ty).kind {
-            _ if count == 0 => &[],
+            _ if count == 0 || only_read => &[],
             // Without written ones the front end infers them.
             ast::TypeKind::Named { ref args, .. } if !args.is_empty() => {
                 match self.get(self.annotation(r.ty)?) {
@@ -430,6 +434,7 @@ impl<'a> Lower<'a> {
             let name = name.filter(|_| p.kind == ast::ParameterKind::Named);
             if p.kind != ast::ParameterKind::Required
                 && !p.required
+                && !only_read
                 && self.has_default(target, name, at)
             {
                 return refuse("inherited default value");

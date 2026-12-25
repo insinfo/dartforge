@@ -74,6 +74,11 @@ com rótulo e `try` são nós que possuem regiões (`graph.rs`).
   numa variável de tipo mais largo não conta como `this`. Nas outras, o texto é o
   do emissor direto, com a checagem dele. Vale para `=`, `op=`, `++` e `??=`, e
   para o campo `late`, o herdado e o que veio de um mixin.
+- **Parâmetro.** Vale o tipo declarado, em todos os níveis. Só o JavaScript pode
+  chamar uma função com um argumento de outro tipo, e só uma que perdeu o tipo de
+  função. Em `-O1` e `-O2` essa função confere os argumentos na entrada
+  (`entry_checks.rs`, JS58 em `PENDENCIAS.md`); em `-O3` e `-O4` o programa
+  promete que eles estão certos, como no dart2js.
 - **Criação de objeto.** É uma chamada ao construtor escrito pelo emissor
   direto, com o efeito de uma chamada qualquer. A ordem entre inicializadores,
   `super` e corpo é a dele. O grafo só cuida da ordem dos argumentos.

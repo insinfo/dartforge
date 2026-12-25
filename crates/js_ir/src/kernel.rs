@@ -190,6 +190,8 @@ pooled! {
 #[derive(Debug, Clone, Copy)]
 pub struct Function {
     pub parent: Option<FuncId>,
+    /// A closure or local function; `None` is the member itself.
+    pub source: Option<ast::FunctionId>,
     pub modifier: ast::AsyncModifier,
     /// Positional parameters, the required ones first.
     pub positional: List<VarId>,

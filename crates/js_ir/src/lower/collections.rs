@@ -6,6 +6,18 @@
 
 use super::*;
 
+fn is_plain(x: &CollectionElement) -> bool {
+    matches!(
+        x,
+        CollectionElement::Expression(_)
+            | CollectionElement::MapEntry {
+                null_aware_key: false,
+                null_aware_value: false,
+                ..
+            }
+    )
+}
+
 impl<'a> Lower<'a> {
     pub(super) fn set_or_map(
         &mut self,
@@ -45,6 +57,9 @@ impl<'a> Lower<'a> {
         list: bool,
         offset: u32,
     ) -> Lowered<ExprId> {
+        if self.input.facts.only_read() && !elements.iter().all(is_plain) {
+            return self.elements(elements, ty, element, None, offset);
+        }
         let mut items = Vec::with_capacity(elements.len());
         let mut rest = elements;
         while let Some((CollectionElement::Expression(x), tail)) = rest.split_first() {
@@ -71,6 +86,9 @@ impl<'a> Lower<'a> {
         value: TypeId,
         offset: u32,
     ) -> Lowered<ExprId> {
+        if self.input.facts.only_read() && !elements.iter().all(is_plain) {
+            return self.elements(elements, ty, key, Some(value), offset);
+        }
         let mut entries = Vec::with_capacity(elements.len());
         for x in elements {
             let CollectionElement::MapEntry {

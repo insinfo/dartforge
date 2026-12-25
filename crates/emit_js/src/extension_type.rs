@@ -31,6 +31,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, static_member_name};
 use crate::ctx::Ctx;
+use crate::entry_checks::Callable;
 use crate::js::{self, Js, P_ASSIGN, P_PRIMARY, Writer};
 use crate::module::{ModState, finish_body, flush_stmts, function_text, indent};
 use crate::ty::Ty;
@@ -1313,11 +1314,12 @@ fn member_text(ctx: &Ctx, m: &ModState, c: ClassId, fid: FunctionElementId, head
     }
     let sig = ctx.fn_ty(fid);
     let params: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue, names) = e.declare_params_with_names(params, Some(&sig));
+    let (pjs, mut prologue, names) = e.declare_params_with_names(params, Some(&sig));
     let written = e.written_parameters(af, &names);
     if !pjs.is_empty() {
         ps.push(pjs);
     }
+    prologue.push_str(&e.entry_checks(Callable::Member(fid), params));
     e.emit_body(&af.body);
     let body = finish_body(&mut e);
     let head = format!("{head}({}) {{", ps.join(", "));
@@ -1350,10 +1352,11 @@ pub(crate) fn constructor_text(
         );
     }
     let sig = ctx.fn_ty(fid);
-    let (pjs, prologue) = e.declare_params(&ctor.parameters, Some(&sig));
+    let (pjs, mut prologue) = e.declare_params(&ctor.parameters, Some(&sig));
     if !pjs.is_empty() {
         ps.push(pjs);
     }
+    prologue.push_str(&e.entry_checks(Callable::Member(fid), &ctor.parameters));
     let head = format!("static {}({}) {{", js::prop_key(&name), ps.join(", "));
     if ctor.factory {
         e.ret_ty = this_ty.clone();

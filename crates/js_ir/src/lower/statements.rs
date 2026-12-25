@@ -5,7 +5,7 @@ use super::*;
 impl<'a> Lower<'a> {
     // --- Statements ---------------------------------------------------------
 
-    fn stmts(&mut self, list: &'a [ast::StmtId]) -> Lowered<List<StmtId>> {
+    pub(super) fn stmts(&mut self, list: &'a [ast::StmtId]) -> Lowered<List<StmtId>> {
         let mut out = Vec::with_capacity(list.len());
         for &s in list {
             match &self.ast.stmt(s).kind {
@@ -17,7 +17,11 @@ impl<'a> Lower<'a> {
         Ok(self.body.add_list(&out))
     }
 
-    fn variables(&mut self, list: &'a ast::VariableList, out: &mut Vec<StmtId>) -> Lowered<()> {
+    pub(super) fn variables(
+        &mut self,
+        list: &'a ast::VariableList,
+        out: &mut Vec<StmtId>,
+    ) -> Lowered<()> {
         for v in list.variables.iter() {
             let ty = self
                 .types
@@ -25,7 +29,7 @@ impl<'a> Lower<'a> {
                 .ok_or(Refusal("local without type"))?;
             let value = match v.initializer {
                 // Only the emitter evaluates a constant context.
-                Some(e) if list.const_ => Some(self.constant(ConstValue::Opaque, Some(e), ty)),
+                Some(e) if list.const_ => Some(self.constant_context(e, ty)?),
                 Some(e) => Some(self.coerced(e, ty)?),
                 None => None,
             };
@@ -43,7 +47,7 @@ impl<'a> Lower<'a> {
     }
 
     /// A statement that is not in a block has a scope of its own.
-    fn inner(&mut self, s: ast::StmtId) -> Lowered<StmtId> {
+    pub(super) fn inner(&mut self, s: ast::StmtId) -> Lowered<StmtId> {
         self.scoped(|l| l.stmt(s))
     }
 
@@ -57,9 +61,17 @@ impl<'a> Lower<'a> {
             }
             StmtKind::Expression(e) => Stmt::Expression(self.effect(*e)?),
             StmtKind::If {
-                case_pattern: Some(_),
-                ..
-            } => return refuse("pattern"),
+                condition,
+                case_pattern: Some(p),
+                guard,
+                then,
+                else_,
+            } => {
+                if !self.input.facts.only_read() {
+                    return refuse("pattern");
+                }
+                self.if_case((*condition, *p, *guard), *then, *else_)?
+            }
             StmtKind::If {
                 condition,
                 then,
@@ -82,7 +94,9 @@ impl<'a> Lower<'a> {
                 },
             },
             StmtKind::For { await_: true, .. } => return refuse("await for"),
-            StmtKind::ForIn { await_: true, .. } => return refuse("await for"),
+            StmtKind::ForIn { await_: true, .. } if !self.input.facts.only_read() => {
+                return refuse("await for");
+            }
             StmtKind::For { .. }
             | StmtKind::ForIn { .. }
             | StmtKind::While { .. }
@@ -97,6 +111,9 @@ impl<'a> Lower<'a> {
                     | StmtKind::ForIn { await_: false, .. }
                     | StmtKind::While { .. }
                     | StmtKind::DoWhile { .. } => self.a_loop(*body, names),
+                    StmtKind::ForIn { .. } if self.input.facts.only_read() => {
+                        self.a_loop(*body, names)
+                    }
                     StmtKind::ForIn { .. } | StmtKind::For { .. } => refuse("await for"),
                     StmtKind::Switch { value, cases } => self.a_switch(*value, cases, names),
                     _ => {
@@ -150,8 +167,19 @@ impl<'a> Lower<'a> {
                 },
             },
             StmtKind::Empty => Stmt::Empty,
-            StmtKind::PatternVariables { .. } => return refuse("pattern"),
+            StmtKind::PatternVariables { pattern, value, .. } => {
+                if !self.input.facts.only_read() {
+                    return refuse("pattern");
+                }
+                let mut out = Vec::new();
+                self.pattern_variables(*pattern, *value, &mut out)?;
+                Stmt::Block(self.body.add_list(&out))
+            }
             StmtKind::Function(f) => self.local_function(*f)?,
+            StmtKind::Yield { value, star } if self.input.facts.only_read() => Stmt::Yield {
+                value: self.expr(*value)?,
+                star: *star,
+            },
             StmtKind::Yield { .. } => return refuse("async or generator"),
             StmtKind::Try {
                 body,
@@ -242,6 +270,11 @@ impl<'a> Lower<'a> {
                         vars.push(self.body.add_stmt(Stmt::Variable { var, value }));
                     }
                     Some(ForInit::Variables(list)) => self.variables(list, &mut vars)?,
+                    Some(ForInit::Pattern { pattern, value, .. })
+                        if self.input.facts.only_read() =>
+                    {
+                        self.pattern_variables(*pattern, *value, &mut vars)?;
+                    }
                     Some(ForInit::Pattern { .. }) => return refuse("pattern"),
                 }
                 let vars = self.body.add_list(&vars);
@@ -269,6 +302,9 @@ impl<'a> Lower<'a> {
     /// The iterable of a `for`-in, and whether its elements are `dynamic`.
     fn iterable(&mut self, e: ast::ExprId) -> Lowered<(ExprId, bool)> {
         let value = self.expr(e)?;
+        if self.input.facts.only_read() {
+            return Ok((value, false));
+        }
         let ty = self.body.ty(value);
         if self.is_dynamic(ty) {
             let class = self
@@ -295,9 +331,27 @@ impl<'a> Lower<'a> {
     }
 
     fn for_in(&mut self, s: ast::StmtId, iterable: ExprId, dynamic: bool) -> Lowered<Stmt> {
-        let StmtKind::ForIn { target, body, .. } = &self.ast.stmt(s).kind else {
+        let StmtKind::ForIn {
+            target,
+            body,
+            await_,
+            ..
+        } = &self.ast.stmt(s).kind
+        else {
             return refuse("loop");
         };
+        if self.input.facts.only_read() {
+            let mut out = Vec::new();
+            let var = self.for_target(target, &mut out)?;
+            out.push(self.loop_body(*body)?);
+            let body = self.body.add_list(&out);
+            return Ok(Stmt::ForIn {
+                var,
+                iterable,
+                body: self.body.add_stmt(Stmt::Block(body)),
+                is_async: *await_,
+            });
+        }
         // The variable written, its type, and the one the source declares.
         let (written, ty, declared) = match target {
             ForInTarget::Declared {
@@ -406,7 +460,8 @@ impl<'a> Lower<'a> {
     /// A closure or local function of static type `ty`.
     pub(super) fn closure(&mut self, f: ast::FunctionId, ty: TypeId) -> Lowered<FuncId> {
         let source = self.ast.function(f);
-        if source.modifier != ast::AsyncModifier::None {
+        let is_plain = source.modifier == ast::AsyncModifier::None;
+        if !is_plain && !self.input.facts.only_read() {
             return refuse("async or generator");
         }
         let Type::Function {
@@ -418,19 +473,27 @@ impl<'a> Lower<'a> {
         let id = FuncId(self.body.functions.len() as u32);
         self.body.functions.push(Function {
             parent: Some(self.function),
+            source: Some(f),
             modifier: source.modifier,
             positional: List::EMPTY,
             required: 0,
             named: List::EMPTY,
             generic: !type_params.is_empty(),
             return_type: *ret,
-            emitted_type: *ret,
+            emitted_type: if is_plain { *ret } else { self.emitted(*ret) },
             body: None,
             uses_this: false,
         });
         let outer = (
             std::mem::replace(&mut self.function, id),
-            std::mem::replace(&mut self.return_type, *ret),
+            std::mem::replace(
+                &mut self.return_type,
+                if is_plain {
+                    *ret
+                } else {
+                    self.input.core.dynamic_
+                },
+            ),
             std::mem::replace(&mut self.uses_this, false),
             std::mem::replace(&mut self.loops, 0),
             std::mem::replace(&mut self.catches, 0),
@@ -518,6 +581,9 @@ impl<'a> Lower<'a> {
         source: &'a [ast::SwitchCase],
         names: Vec<SymbolId>,
     ) -> Lowered<StmtId> {
+        if self.input.facts.only_read() {
+            return self.switch_statement(value, source, names);
+        }
         let value = self.expr(value)?;
         let core = self.input.core;
         let primitive = match self.get(self.body.ty(value)) {

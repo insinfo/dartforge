@@ -18,6 +18,7 @@ mod const_slots;
 mod counter_loops;
 pub mod ctx;
 mod deferred;
+mod entry_checks;
 pub mod expr;
 pub mod extension_type;
 mod field_writes;

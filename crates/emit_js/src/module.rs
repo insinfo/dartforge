@@ -4,6 +4,7 @@
 use crate::Emitted;
 use crate::body::{AsyncKind, FnEmitter, js_member_name, static_member_name};
 use crate::ctx::Ctx;
+use crate::entry_checks::Callable;
 use crate::js::{self, Js, P_ASSIGN, Writer};
 use crate::ty::Ty;
 use dartforge_diagnostics::Diagnostic;
@@ -1607,6 +1608,7 @@ pub(crate) fn function_text(
         extra_prologue.push_str(&crate::own_sdk::null_checks(&e, ps));
     }
     extra_prologue.push_str(&crate::own_sdk::user_covariance_checks(&e, fid, ps));
+    extra_prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
     e.sdk_number_comparison = crate::own_sdk::modulo_number_comparison(&mut e, fid);
     let body = if let Some(body) = crate::ssa::body_text(&mut e, fid) {
         body
@@ -1956,11 +1958,12 @@ fn function_text_ext(
         }
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let (pjs, mut prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
     let written = e.written_parameters(af, &names);
     if !pjs.is_empty() {
         params_js.push(pjs);
     }
+    prologue.push_str(&e.entry_checks(Callable::Member(fid), ps));
     e.emit_body(&af.body);
     let body = finish_body(&mut e);
     let head = format!("function({}) {{", params_js.join(", "));
@@ -5991,6 +5994,11 @@ fn emit_constructor(
     if generic {
         body.line("this.$ti = this.$ti || _ti || dart.getReifiedType(this);");
     }
+    if let Some(f) = fid {
+        for line in (e.entry_checks(Callable::Member(f), &ctor.parameters)).lines() {
+            body.line(line);
+        }
+    }
     // Redirection `: this(...)`.
     let redirect = ctor.initializers.iter().find_map(|i| match i {
         ast::Initializer::Redirect {
@@ -6430,9 +6438,12 @@ fn emit_factory(
         return;
     }
     let sig = fid.map(|f| ctx.fn_ty(f));
-    let (pjs, prologue) = e.declare_params(&ctor.parameters, sig.as_ref());
+    let (pjs, mut prologue) = e.declare_params(&ctor.parameters, sig.as_ref());
     if !pjs.is_empty() {
         params.push(pjs);
+    }
+    if let Some(f) = fid {
+        prologue.push_str(&e.entry_checks(Callable::Member(f), &ctor.parameters));
     }
     let ret_ty = ctx.this_ty(c);
     e.ret_ty = ret_ty.clone();

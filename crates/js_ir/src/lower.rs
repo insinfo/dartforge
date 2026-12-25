@@ -30,6 +30,7 @@ mod collections;
 mod lookup;
 mod members;
 mod place;
+mod reading;
 mod statements;
 
 use lookup::ElementType;
@@ -55,6 +56,11 @@ pub trait Facts {
     fn asserts(&self) -> bool;
     /// Some class has `c` as a mixin: its `super` is another one in each.
     fn mixed_in(&self, c: ClassId) -> bool;
+    /// The body is read, not written: it may have what no part of the pipeline
+    /// writes (`async`, the members of an extension type).
+    fn only_read(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -90,7 +96,7 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
         return refuse("extension type member");
     }
     let source = input.program.unit(unit).ast.function(function);
-    if source.modifier != ast::AsyncModifier::None {
+    if source.modifier != ast::AsyncModifier::None && !input.facts.only_read() {
         return refuse("async or generator");
     }
     let data = &input.outline.functions[f.0 as usize];
@@ -103,6 +109,11 @@ pub fn lower_function(input: Input<'_>, f: FunctionElementId) -> Lowered<Body> {
         data.return_type,
     )?;
     l.body.functions[0].generic = !data.type_params.is_empty();
+    if source.modifier != ast::AsyncModifier::None {
+        l.body.functions[0].modifier = source.modifier;
+        l.body.functions[0].emitted_type = l.emitted(data.return_type);
+        l.return_type = input.core.dynamic_;
+    }
     l.parameters(
         source.parameters.as_deref().unwrap_or(&[]),
         f,
@@ -299,8 +310,22 @@ impl<'a> Lower<'a> {
     /// The members this lowering does not model.
     fn supported_class(&self, c: ClassId) -> Lowered<()> {
         match self.input.program.class(c).kind {
-            ClassKind::ExtensionType => refuse("extension type member"),
+            ClassKind::ExtensionType if !self.input.facts.only_read() => {
+                refuse("extension type member")
+            }
             _ => Ok(()),
+        }
+    }
+
+    /// `emittedValueType`: of `Future<T>`, `Stream<T>`, `Iterable<T>`.
+    fn emitted(&self, t: TypeId) -> TypeId {
+        match self.get(t) {
+            Type::Interface { args, .. } => match args[..] {
+                [a] => a,
+                _ => self.input.core.dynamic_,
+            },
+            Type::FutureOr { arg, .. } => *arg,
+            _ => self.input.core.dynamic_,
         }
     }
 
@@ -558,7 +583,7 @@ impl<'a> Lower<'a> {
                 }
             }
             if let Some(e) = p.default_value {
-                let value = self.constant(ConstValue::Opaque, Some(e), d.ty);
+                let value = self.constant_context(e, d.ty)?;
                 self.body.vars[var.index()].default = Some(value);
             }
         }
@@ -598,7 +623,7 @@ impl<'a> Lower<'a> {
                 }
             }
             if let Some(e) = p.default_value {
-                let value = self.constant(ConstValue::Opaque, Some(e), ty);
+                let value = self.constant_context(e, ty)?;
                 self.body.vars[var.index()].default = Some(value);
             }
         }
@@ -749,7 +774,7 @@ impl<'a> Lower<'a> {
             ExprKind::InstanceCreation {
                 keyword: Some(CreationKeyword::Const),
                 ..
-            } => self.opaque(e),
+            } if !self.input.facts.only_read() => self.opaque(e),
             ExprKind::InstanceCreation { arguments, .. } => match self.resolved(e) {
                 Some(Resolved::Constructor(f)) => self.construct(e, *f, arguments),
                 _ => refuse("constructor not recorded"),
@@ -825,7 +850,11 @@ impl<'a> Lower<'a> {
             }
             ExprKind::List { const_: true, .. }
             | ExprKind::SetOrMap { const_: true, .. }
-            | ExprKind::Record { const_: true, .. } => self.opaque(e),
+            | ExprKind::Record { const_: true, .. }
+                if !self.input.facts.only_read() =>
+            {
+                self.opaque(e)
+            }
             ExprKind::List { elements, .. } => {
                 let ty = self.type_of(e)?;
                 let Type::Interface { args, .. } = self.get(ty) else {
@@ -837,15 +866,42 @@ impl<'a> Lower<'a> {
                 self.collection(elements, ty, element, true, offset)
             }
             ExprKind::SetOrMap { elements, .. } => self.set_or_map(e, elements),
+            ExprKind::Record {
+                positional, named, ..
+            } if self.input.facts.only_read() => {
+                let ty = self.type_of(e)?;
+                let positional =
+                    (positional.iter().map(|&x| self.expr(x))).collect::<Lowered<Vec<_>>>()?;
+                let named = (named.iter().map(|&(n, x)| Ok((n.sym, self.expr(x)?))))
+                    .collect::<Lowered<Vec<_>>>()?;
+                let positional = self.body.add_list(&positional);
+                let named = self.body.add_list(&named);
+                let literal = Expr::RecordLiteral { positional, named };
+                Ok(self.body.add_expr(literal, ty, offset))
+            }
             ExprKind::Record { .. } => refuse("record"),
             ExprKind::FunctionExpression(f) => {
                 let ty = self.type_of(e)?;
                 let f = self.closure(*f, ty)?;
                 Ok(self.body.add_expr(Expr::Function(f), ty, offset))
             }
+            ExprKind::TypeArguments { target, type_args } if self.input.facts.only_read() => {
+                self.type_arguments_of(e, *target, type_args)
+            }
+            ExprKind::PatternAssign { pattern, value } if self.input.facts.only_read() => {
+                self.pattern_assignment(e, *pattern, *value)
+            }
+            ExprKind::Switch { value, cases } if self.input.facts.only_read() => {
+                self.switch_expression(e, *value, cases)
+            }
             ExprKind::TypeArguments { .. } => refuse("explicit instantiation"),
             ExprKind::PatternAssign { .. } => refuse("pattern"),
             ExprKind::Switch { .. } => refuse("switch expression"),
+            ExprKind::Await(x) if self.input.facts.only_read() => {
+                let value = self.expr(*x)?;
+                let ty = self.type_of(e)?;
+                Ok(self.body.add_expr(Expr::Await(value), ty, offset))
+            }
             ExprKind::Await(_) => refuse("await"),
             // Only the clause of the same function: a closure has none.
             ExprKind::Rethrow if self.catches == 0 => refuse("rethrow outside a catch"),
@@ -853,6 +909,14 @@ impl<'a> Lower<'a> {
             ExprKind::Super => refuse("super operator"),
             ExprKind::DotShorthand { .. } => refuse("dot shorthand"),
         }
+    }
+
+    /// An expression in a constant context, which only the emitter evaluates.
+    fn constant_context(&mut self, e: ast::ExprId, ty: TypeId) -> Lowered<ExprId> {
+        if self.input.facts.only_read() {
+            return self.coerced(e, ty);
+        }
+        Ok(self.constant(ConstValue::Opaque, Some(e), ty))
     }
 
     /// A constant that only the emitter evaluates.
@@ -913,7 +977,7 @@ impl<'a> Lower<'a> {
                 self.instance_get(e, this, m, true)
             }
             Some(Resolved::Member { .. }) => refuse("super member"),
-            Some(Resolved::TypeParameter(_)) => refuse("type literal"),
+            Some(Resolved::TypeParameter(_)) => self.type_literal(e),
             Some(Resolved::ExtensionMember { member, .. }) => self.extension_get(e, *member, None),
             Some(
                 Resolved::Prefix(_)
@@ -932,16 +996,26 @@ impl<'a> Lower<'a> {
                 let m = self.function_member(f);
                 self.static_get(e, m)
             }
-            Element::Class(_) | Element::Typedef(_) => refuse("type literal"),
+            Element::Class(_) | Element::Typedef(_) => self.type_literal(e),
             Element::Extension(_) | Element::Prefix(..) => refuse("identifier not recorded"),
         }
+    }
+
+    fn type_literal(&mut self, e: ast::ExprId) -> Lowered<ExprId> {
+        if !self.input.facts.only_read() {
+            return refuse("type literal");
+        }
+        let ty = self.type_of(e)?;
+        Ok(self.unknown(ty))
     }
 
     fn static_get(&mut self, e: ast::ExprId, target: Member) -> Lowered<ExprId> {
         self.supported(target)?;
         let (ty, offset) = (self.type_of(e)?, self.at(e));
         match target {
-            Member::Field(v) if self.input.program.variable(v).const_ => {
+            Member::Field(v)
+                if self.input.program.variable(v).const_ && !self.input.facts.only_read() =>
+            {
                 Ok(self.constant(ConstValue::Opaque, Some(e), ty))
             }
             Member::Function(f) if self.kind_of(f) == ElementKind::Function => Ok(self
@@ -1059,6 +1133,17 @@ impl<'a> Lower<'a> {
             Some(Resolved::Member { member, .. }) => self.super_get(e, self.member(*member)),
             Some(Resolved::ExtensionMember { member, .. }) => {
                 self.extension_get(e, *member, Some((target, *name, null_aware)))
+            }
+            Some(
+                &(Resolved::Constructor(target)
+                | Resolved::ForwardedConstructor {
+                    constructor: target,
+                    ..
+                }),
+            ) if self.input.facts.only_read() => {
+                let (ty, offset) = (self.type_of(e)?, self.at(e));
+                let tear = Expr::ConstructorTearOff { target };
+                Ok(self.body.add_expr(tear, ty, offset))
             }
             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {
                 refuse("constructor tear-off")
@@ -1395,11 +1480,16 @@ impl<'a> Lower<'a> {
         let count = self.input.outline.classes[class.0 as usize]
             .type_params
             .len();
-        let types = self.exact_type_arguments(args, count)?;
+        let types = if self.input.facts.only_read() {
+            self.type_arguments(args)
+        } else {
+            self.exact_type_arguments(args, count)?
+        };
         let (ty, offset) = (self.type_of(e)?, self.at(e));
         // `class C = S with M;` has the constructors of `S`, and makes a `C`.
         if !element.factory
             && !redirected
+            && !self.input.facts.only_read()
             && !matches!(self.get(ty), Type::Interface { class: made, .. } if *made == class)
         {
             return refuse("constructor of a mixin application");
@@ -1564,6 +1654,10 @@ impl<'a> Lower<'a> {
             Type::Dynamic => {
                 let call = self.symbol("call")?;
                 return self.call_dynamic(e, function, call, args, source);
+            }
+            // The callee may take any argument.
+            _ if self.input.facts.only_read() => {
+                (FunctionKind::Function, self.type_arguments(args))
             }
             _ => return refuse("call of a value that is not a function type"),
         };

@@ -1162,12 +1162,9 @@ pub fn user_covariance_checks(
     fid: dartforge_elements::model::FunctionElementId,
     params: &[ast::Parameter],
 ) -> String {
-    let Some(c) = e.class else {
+    let Some(c) = e.class.filter(|_| writes_covariance_checks(e)) else {
         return String::new();
     };
-    if e.is_static || e.ctx.libs[e.lib.0 as usize].is_sdk || checks_omitted(e) {
-        return String::new();
-    }
     let ctx = e.ctx;
     let class_param_ids: HashSet<u32> = ctx.covariant_param_ids(c);
     let mut out = String::new();
@@ -1197,17 +1194,34 @@ pub fn user_covariance_checks(
         let Some(l) = e.param_local(n) else {
             continue;
         };
-        if is_top(ctx, &l.ty) {
-            continue;
-        }
-        let covariant = p.covariant
-            || occurs_covariantly(&l.ty, &class_param_ids, true)
-            || overrides_covariant(ctx, c, fid, i, p);
-        if covariant {
+        if checks_covariance(e, fid, i, p, &l.ty) {
             out.push_str(&format!("{1}[_as]({0});\n", l.js, e.rti(&l.ty)));
         }
     }
     out
+}
+
+/// The members of a class of the program check their covariant parameters.
+fn writes_covariance_checks(e: &FnEmitter) -> bool {
+    !e.is_static && !e.ctx.libs[e.lib.0 as usize].is_sdk && !checks_omitted(e)
+}
+
+/// Whether [`user_covariance_checks`] checks parameter `i` of `fid`, whose type
+/// is `ty`.
+pub(crate) fn checks_covariance(
+    e: &FnEmitter,
+    fid: dartforge_elements::model::FunctionElementId,
+    i: usize,
+    p: &ast::Parameter,
+    ty: &Ty,
+) -> bool {
+    let Some(c) = e.class.filter(|_| writes_covariance_checks(e)) else {
+        return false;
+    };
+    !is_top(e.ctx, ty)
+        && (p.covariant
+            || occurs_covariantly(ty, &e.ctx.covariant_param_ids(c), true)
+            || overrides_covariant(e.ctx, c, fid, i, p))
 }
 
 /// Whether the generic method `fid` of `c` overrides a supertype method

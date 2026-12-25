@@ -141,6 +141,8 @@ pub struct Facts {
     /// The classes in the prototype chain of a native peer (the peer, its
     /// superclasses and their mixins), computed on first use.
     native_chain: std::sync::OnceLock<HashSet<ClassId>>,
+    /// [`Ctx::function_uses`], computed on first use.
+    function_uses: std::sync::OnceLock<crate::entry_checks::Uses>,
     /// The instance member names of every class, and whether a class other
     /// than `Object` declares `noSuchMethod` ([`Ctx::unanswered_selector`]).
     member_names: std::sync::OnceLock<(HashSet<SymbolId>, bool)>,
@@ -199,6 +201,8 @@ struct EmissionFacts {
     setter_stubs: std::sync::OnceLock<crate::own_sdk::SetterStubs>,
     /// The answers of `accessor_inline::single_target`.
     single_targets: std::sync::Mutex<HashMap<(ClassId, ClassId, SymbolId), bool>>,
+    /// [`Ctx::checked_on_entry`], computed on first use.
+    checked_on_entry: std::sync::OnceLock<crate::entry_checks::Checked>,
     /// [`Ctx::ssa_program`], computed on first use.
     ssa_program: std::sync::OnceLock<Option<crate::ssa::Program>>,
 }
@@ -288,6 +292,16 @@ impl<'a> Seed<'a> {
     where
         'a: 'c,
     {
+        let mut ctx = self.whole();
+        ctx.filter = Some(filter);
+        ctx
+    }
+
+    /// A context without a filter: of the whole program.
+    pub(crate) fn whole<'c>(&self) -> Ctx<'c>
+    where
+        'a: 'c,
+    {
         let mut ctx = Ctx::with_facts(
             self.program,
             self.interner,
@@ -299,7 +313,6 @@ impl<'a> Seed<'a> {
         );
         ctx.emission = self.emission.clone();
         ctx.sdk = self.sdk.clone();
-        ctx.filter = Some(filter);
         ctx
     }
 }
@@ -437,6 +450,22 @@ impl<'a> Ctx<'a> {
             bodies: self.bodies,
             sdk: self.sdk.clone(),
         }
+    }
+
+    /// What the functions of the program do with functions, read once.
+    pub(crate) fn function_uses(
+        &self,
+        read: impl FnOnce() -> crate::entry_checks::Uses,
+    ) -> &crate::entry_checks::Uses {
+        self.facts.function_uses.get_or_init(read)
+    }
+
+    /// The functions that check their arguments in this emission.
+    pub(crate) fn checked_on_entry(
+        &self,
+        find: impl FnOnce() -> crate::entry_checks::Checked,
+    ) -> &crate::entry_checks::Checked {
+        self.emission.checked_on_entry.get_or_init(find)
     }
 
     /// The facts while they are being computed, when nothing else holds them.

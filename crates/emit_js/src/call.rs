@@ -2,6 +2,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, static_member_name};
 use crate::ctx::MemberKind;
+use crate::entry_checks::Callable;
 use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
@@ -2023,8 +2024,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue, names) =
+        let (param_js, mut prologue, names) =
             self.declare_params_with_names(params, expected_fn.as_ref());
+        prologue.push_str(&self.entry_checks(Callable::Closure(self.unit, fid), params));
         let written = self.written_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);
