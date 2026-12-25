@@ -154,8 +154,7 @@ fn double_remainder(a: f64, b: f64) -> f64 {
 pub extern "C" fn dartforge_dyn_op(op: i64, a: i64, b: i64) -> i64 {
     if op == OP_ADD && e_string(a) {
         if !e_string(b) {
-            let e = dartforge_type_error_new();
-            with_roots(&[e], || dartforge_exception_throw(e, 3));
+            throw_type_error(b, "String", CastContext::Parameter("other"));
             return 0;
         }
         return dartforge_string_concat(a, b);
@@ -254,7 +253,7 @@ pub extern "C" fn dartforge_iteravel_get_ref(h: i64, i: i64) -> i64 {
     match iterable_element(h, i) {
         Some(v) => HEAP.with(|heap| heap.borrow_mut().to_ref(v)),
         None => {
-            throw_type_error();
+            throw_type_error(h, "Iterable<dynamic>", CastContext::Implicit);
             0
         }
     }
@@ -269,7 +268,7 @@ pub extern "C" fn dartforge_iteravel_get_bits(h: i64, i: i64) -> i64 {
         Some(crate::heap::Value::Double(d)) => d.to_bits() as i64,
         Some(crate::heap::Value::Bool(b)) => i64::from(b),
         None => {
-            throw_type_error();
+            throw_type_error(h, "Iterable<dynamic>", CastContext::Implicit);
             0
         }
     }
