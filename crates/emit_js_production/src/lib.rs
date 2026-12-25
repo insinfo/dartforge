@@ -607,7 +607,7 @@ pub fn assemble_with_index(
     let sdk_before = sdk_text.len();
     let t = Instant::now();
     let (sdk_pruned, units, live) = if op.prune_sdk {
-        let roots = sdk::user_roots(&modules);
+        let roots = sdk::user_roots(&modules, bundle::entry_arguments(&emitted.entry));
         sdk::prune_with_index(sdk_text, index, &roots)
     } else {
         (bundle::sdk_without_export(sdk_text), 0, 0)

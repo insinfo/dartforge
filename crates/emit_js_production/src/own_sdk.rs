@@ -892,18 +892,25 @@ fn fixed_point(
         crate::timing::add("fixed point: emission", time);
         let t = Instant::now();
         let sdk = format!("{}{}", e.bootstrap, e.sdk);
-        // The texts of the round, the SDK's last.
+        // The texts of the round: the modules, the entry when it passes arguments to
+        // `main` (they create a `List<String>`), and the SDK.
+        let entry = Some(bundle::entry_arguments(&e.emitted.entry)).filter(|t| !t.is_empty());
         let texts: Vec<&str> = (e.emitted.modules.iter().map(|(_, t)| t.as_str()))
+            .chain(entry)
             .chain([sdk.as_str()])
             .collect();
         let reader = verify::Reader::new(&libs, a.program, a.interner, ids.as_deref());
         let mut scans = reader.scan(&texts, jobs);
         let sdk_scan = scans.pop().expect("the SDK text");
+        let entry_scan = entry.map(|_| scans.pop().expect("the text of the entry"));
         let mut modules = last.unwrap_or_default();
         modules
             .scans
             .extend((e.emitted.modules.iter().map(|(p, _)| p.clone())).zip(scans));
-        let all: Vec<&verify::Scan> = modules.scans.values().chain([&sdk_scan]).collect();
+        let all: Vec<&verify::Scan> = (modules.scans.values())
+            .chain(&entry_scan)
+            .chain([&sdk_scan])
+            .collect();
         let missing = verify::missing(&all, &libs, a.program, a.interner, &world);
         let time = t.elapsed();
         report.verify_time += time;
