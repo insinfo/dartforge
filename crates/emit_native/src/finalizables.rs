@@ -144,6 +144,7 @@ mod tests {
         let promoted = table.intern(Type::Intersection {
             param,
             bound: target,
+            nullable: false,
         });
         assert_eq!(
             classify(&table, &hierarchy, Some(marker), promoted),

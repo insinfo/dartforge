@@ -199,7 +199,7 @@ impl FnEmitter<'_, '_> {
             );
         }
 
-        if !self.ctx.is_subtype(&Ty::iface(class), element)
+        if !self.ctx.proves_subtype(&Ty::iface(class), element)
             || self.ctx.program.library(c.library).uri.starts_with("dart:")
             || !c.type_params.is_empty()
             || !c.mixins.is_empty()

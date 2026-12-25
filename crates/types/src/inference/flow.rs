@@ -8,8 +8,9 @@
 use super::BodyInferrer;
 use super::body::{Base, Body};
 use crate::field_promotion::WhyNotPromoted;
+use crate::ops::{contains_type, same_type};
 use crate::resolved::LocalId;
-use crate::table::{Type, TypeId};
+use crate::table::{Type, TypeId, TypeTable};
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::FunctionElementId;
 use dartforge_intern::SymbolId;
@@ -250,7 +251,7 @@ impl<'a> BodyInferrer<'a> {
         for i in 0..n {
             vars.push(match (&a.vars[i], &b.vars[i]) {
                 (Some(x), Some(y)) => {
-                    let m = join_model(x, y);
+                    let m = join_model(x, y, self.table);
                     if x.version != y.version {
                         rejoined.push((LocalId(i as u32), x.version, y.version, m.version));
                     }
@@ -276,7 +277,14 @@ impl<'a> BodyInferrer<'a> {
                     continue;
                 }
                 let base = Base::Local(id);
-                join_properties(cx, a, b, &mut r, (base, va), (base, vb), (base, v));
+                join_properties(
+                    cx,
+                    self.table,
+                    a,
+                    b,
+                    &mut r,
+                    [(base, va), (base, vb), (base, v)],
+                );
             }
         }
         r
@@ -448,7 +456,7 @@ impl<'a> BodyInferrer<'a> {
             return this.to_vec();
         };
         for (i, &t) in this.iter().enumerate() {
-            if t != other && self.sub(t, other) {
+            if !same_type(t, other, self.table) && self.sub(t, other) {
                 let mut r = base.to_vec();
                 r.extend_from_slice(&this[i..]);
                 return r;
@@ -500,9 +508,9 @@ impl<'a> BodyInferrer<'a> {
         // `tryPromoteToType` gives `T` when `T <: S`, and only does not promote
         // when the result is the previous type itself. Mutual and different
         // subtypes (`dynamic Function()` and `void Function()`) promote.
-        if t == s {
+        if same_type(t, s, self.table) {
             // The same type: does not promote, but records the type of interest.
-            if !m.tested.contains(&the_tested)
+            if !contains_type(&m.tested, the_tested, self.table)
                 && let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize)
             {
                 mm.tested.push(the_tested);
@@ -514,24 +522,34 @@ impl<'a> BodyInferrer<'a> {
         } else {
             // S is X (bound R) or X & R: promotes to X & T if T <: R.
             match self.table.get(s).clone() {
-                // `X?` too, when `T` has no `?` (`_promotedTypeParameterTypeNullability`,
-                // 6.11 `type_system.dart:2104-2121`: the intersection with a
-                // non-nullable type is non-nullable). With `T?` the result would
-                // be `(X & T)?`, which the table does not represent: no promotion.
-                Type::TypeParameter { param, nullable }
-                    if param != self.core.unknown_param
-                        && (!nullable || !self.table.get(t).is_declared_nullable()) =>
-                {
+                // `X?` too (`_promotedTypeParameterTypeNullability`, 6.11
+                // `type_system.dart:2104-2121`): the result is only nullable when both
+                // are, so that `X? & int` without the promotion is `X` (`dynamic` and `void` are nullable).
+                Type::TypeParameter { param, nullable } if param != self.core.unknown_param => {
                     let b = self.table.param(param).bound;
                     if self.sub(t, b) {
-                        Some(self.table.intern(Type::Intersection { param, bound: t }))
+                        let nullable = nullable && self.sub(self.core.null, t);
+                        Some(self.table.intern(Type::Intersection {
+                            param,
+                            bound: t,
+                            nullable,
+                        }))
                     } else {
                         None
                     }
                 }
-                Type::Intersection { param, bound } => {
+                Type::Intersection {
+                    param,
+                    bound,
+                    nullable,
+                } => {
                     if self.sub(t, bound) {
-                        Some(self.table.intern(Type::Intersection { param, bound: t }))
+                        let nullable = nullable && self.sub(self.core.null, t);
+                        Some(self.table.intern(Type::Intersection {
+                            param,
+                            bound: t,
+                            nullable,
+                        }))
                     } else {
                         None
                     }
@@ -540,7 +558,7 @@ impl<'a> BodyInferrer<'a> {
             }
         };
         if let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize) {
-            if !mm.tested.contains(&the_tested) {
+            if !contains_type(&mm.tested, the_tested, self.table) {
                 mm.tested.push(the_tested);
             }
             if let Some(t1) = t1 {
@@ -571,7 +589,7 @@ impl<'a> BodyInferrer<'a> {
             return;
         }
         if let Some(Some(mm)) = flow.vars.get_mut(id.0 as usize) {
-            if !mm.tested.contains(&the_tested) {
+            if !contains_type(&mm.tested, the_tested, self.table) {
                 mm.tested.push(the_tested);
             }
             if let Some(t) = factored {
@@ -623,7 +641,11 @@ impl<'a> BodyInferrer<'a> {
                 let b = self.table.param(param).bound;
                 let nb = self.non_null_promotion(b);
                 if nb != b && !matches!(self.table.get(b), Type::Dynamic) {
-                    self.table.intern(Type::Intersection { param, bound: nb })
+                    self.table.intern(Type::Intersection {
+                        param,
+                        bound: nb,
+                        nullable: false,
+                    })
                 } else {
                     self.table.intern(Type::TypeParameter {
                         param,
@@ -655,12 +677,14 @@ impl<'a> BodyInferrer<'a> {
             let mut c = c.clone();
             let before = (c.chain.len(), c.tested.len());
             for &t in &g.chain {
-                if !c.chain.contains(&t) && c.chain.last().is_none_or(|&l| self.sub(t, l)) {
+                if !contains_type(&c.chain, t, self.table)
+                    && c.chain.last().is_none_or(|&l| self.sub(t, l))
+                {
                     c.chain.push(t);
                 }
             }
             for &t in &g.tested {
-                if !c.tested.contains(&t) {
+                if !contains_type(&c.tested, t, self.table) {
                     c.tested.push(t);
                 }
             }
@@ -748,7 +772,7 @@ impl<'a> BodyInferrer<'a> {
                 }
             } else if self.sub(written, declared) {
                 let provisional = chain.last().copied().unwrap_or(declared);
-                if written != provisional {
+                if !same_type(written, provisional, self.table) {
                     let mut interesting: Vec<TypeId> = Vec::new();
                     let nn = self.non_null_promotion(declared);
                     if nn != declared {
@@ -759,14 +783,16 @@ impl<'a> BodyInferrer<'a> {
                         let nt = self.non_null_promotion(t);
                         interesting.push(nt);
                     }
-                    interesting.retain(|t| *t != provisional);
+                    interesting.retain(|&t| !same_type(t, provisional, self.table));
                     interesting.dedup();
-                    if interesting.contains(&written) {
+                    if contains_type(&interesting, written, self.table) {
                         chain.push(written);
                     } else {
                         let mut p3: Vec<TypeId> = Vec::new();
                         for &t in &interesting {
-                            if self.sub(written, t) && self.sub(t, provisional) && !p3.contains(&t)
+                            if self.sub(written, t)
+                                && self.sub(t, provisional)
+                                && !contains_type(&p3, t, self.table)
                             {
                                 p3.push(t);
                             }
@@ -818,12 +844,11 @@ fn flow_slot(f: &mut Flow, id: LocalId) -> &mut Option<VarModel> {
 /// paths have one, and the same for its own properties.
 fn join_properties(
     cx: &mut Body,
+    table: &TypeTable,
     a: &Flow,
     b: &Flow,
     r: &mut Flow,
-    first: (Base, u32),
-    second: (Base, u32),
-    joined: (Base, u32),
+    [first, second, joined]: [(Base, u32); 3],
 ) {
     let mut names: Vec<(SymbolId, LocalId, LocalId)> = Vec::new();
     for (&(base, version, name), &x) in cx.fields.iter() {
@@ -840,17 +865,10 @@ fn join_properties(
         cx.locals.push(local);
         cx.fields.insert((joined.0, joined.1, name), id);
         if let (Some(mx), Some(my)) = (a.model(x), b.model(y)) {
-            *flow_slot(r, id) = Some(join_model(mx, my));
+            *flow_slot(r, id) = Some(join_model(mx, my, table));
         }
-        join_properties(
-            cx,
-            a,
-            b,
-            r,
-            (Base::Local(x), 0),
-            (Base::Local(y), 0),
-            (Base::Local(id), 0),
-        );
+        let bases = [x, y, id].map(|l| (Base::Local(l), 0));
+        join_properties(cx, table, a, b, r, bases);
     }
 }
 
@@ -867,8 +885,8 @@ fn same_model(x: &VarModel, r: &VarModel) -> bool {
 /// `joinPM`: chains by the longest common subsequence, tested types by the
 /// union. The history is only kept when the result is one of the two models
 /// (`PromotionModel.join` returns `first` or `second` unchanged).
-fn join_model(a: &VarModel, b: &VarModel) -> VarModel {
-    let mut r = join_model_without_history(a, b);
+fn join_model(a: &VarModel, b: &VarModel, table: &TypeTable) -> VarModel {
+    let mut r = join_model_without_history(a, b, table);
     r.history = if same_model(a, &r) {
         a.history.clone()
     } else if same_model(b, &r) {
@@ -879,16 +897,16 @@ fn join_model(a: &VarModel, b: &VarModel) -> VarModel {
     r
 }
 
-fn join_model_without_history(a: &VarModel, b: &VarModel) -> VarModel {
+fn join_model_without_history(a: &VarModel, b: &VarModel, table: &TypeTable) -> VarModel {
     let chain: Vec<TypeId> = a
         .chain
         .iter()
         .copied()
-        .filter(|t| b.chain.contains(t))
+        .filter(|&t| contains_type(&b.chain, t, table))
         .collect();
     let mut tested = a.tested.clone();
     for t in &b.tested {
-        if !tested.contains(t) {
+        if !contains_type(&tested, *t, table) {
             tested.push(*t);
         }
     }

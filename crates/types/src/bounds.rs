@@ -7,7 +7,7 @@
 //! The rules are evaluated top to bottom, in the order of the document; the
 //! first one that matches decides.
 
-use crate::ops::{non_nullable, nullable};
+use crate::ops::{contains_type, non_nullable, nullable, same_type};
 use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{Type, TypeId, TypeParamId, Variance};
 use std::collections::HashMap;
@@ -383,11 +383,38 @@ pub fn up(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
     up_depth(t1, t2, env, 0)
 }
 
+/// The nesting of UP and DOWN: every level but that of a type variable
+/// ([`up_through_bound`]) takes a type constructor off the operands, so only a type
+/// nested deeper than this is approximated, by a type that is still a bound of it.
+const BOUND_DEPTH: u32 = 256;
+
+/// **UP** of the `pair` whose type variable `param` neither side bounds: that of the
+/// greatest closure of its bound with respect to it. Variables bounded by each other
+/// (`X extends FutureOr<Y>`, `Y extends FutureOr<X>`) may come back to the same pair,
+/// and then UP has no finite value: `Object?` stands for that occurrence.
+fn up_through_bound(
+    pair: (TypeId, TypeId),
+    param: TypeParamId,
+    env: &mut SubtypeEnv,
+    depth: u32,
+    up: impl FnOnce(TypeId, &mut SubtypeEnv, u32) -> TypeId,
+) -> TypeId {
+    if env.bounding.contains(&pair) {
+        return env.core.object_nullable;
+    }
+    env.bounding.push(pair);
+    let bound = env.table.param(param).bound;
+    let bound = greatest_closure(bound, &[param], env);
+    let r = up(bound, env, depth + 1);
+    env.bounding.pop();
+    r
+}
+
 fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId {
-    if t1 == t2 {
+    if same_type(t1, t2, env.table) {
         return t1;
     }
-    if depth > 32 {
+    if depth > BOUND_DEPTH {
         return env.core.object_nullable;
     }
     // Esquemas: UP(T, _) = T.
@@ -418,11 +445,13 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         return t1;
     }
     // X1 & B1: handled before nullability (changelog of 2023.10.27).
-    if let Type::Intersection { param, bound } = env.table.get(t1).clone() {
-        let x1 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = env.table.get(t1).clone()
+    {
+        let x1 = env.table.intern(Type::TypeParameter { param, nullable });
         if sub_up(x1, t2, env) {
             return t2;
         }
@@ -432,11 +461,13 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         let b = greatest_closure(bound, &[param], env);
         return up_depth(b, t2, env, depth + 1);
     }
-    if let Type::Intersection { param, bound } = env.table.get(t2).clone() {
-        let x2 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = env.table.get(t2).clone()
+    {
+        let x2 = env.table.intern(Type::TypeParameter { param, nullable });
         if sub_up(t1, x2, env) {
             return x2;
         }
@@ -497,9 +528,9 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         if sub_up(t2, t1, env) {
             return t1;
         }
-        let b = env.table.param(param).bound;
-        let b = greatest_closure(b, &[param], env);
-        return up_depth(b, t2, env, depth + 1);
+        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
+            up_depth(b, t2, env, depth)
+        });
     }
     if let Type::TypeParameter { param, .. } = ty2 {
         if sub_up(t1, t2, env) {
@@ -508,9 +539,9 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId 
         if sub_up(t2, t1, env) {
             return t1;
         }
-        let b = env.table.param(param).bound;
-        let b = greatest_closure(b, &[param], env);
-        return up_depth(t1, b, env, depth + 1);
+        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
+            up_depth(t1, b, env, depth)
+        });
     }
     // Functions.
     let function_class = env.core.function_class;
@@ -764,7 +795,7 @@ fn interface_lub(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
                         env.table.get(si),
                         Type::Interface { .. } | Type::ExtensionType { .. }
                     )
-                    && !out.contains(&si)
+                    && !contains_type(&out, si, env.table)
                 {
                     out.push(si);
                 }
@@ -787,7 +818,10 @@ fn interface_lub(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
     };
     let s1 = supers(t1, env);
     let s2 = supers(t2, env);
-    let common: Vec<TypeId> = s1.into_iter().filter(|x| s2.contains(x)).collect();
+    let common: Vec<TypeId> = s1
+        .into_iter()
+        .filter(|&x| contains_type(&s2, x, env.table))
+        .collect();
     let mut by_depth: HashMap<u32, Vec<TypeId>> = HashMap::new();
     for c in common {
         // Depth: `Object?` 0, `Object` 1, the others their hierarchy depth + 1
@@ -827,7 +861,8 @@ type FnParts<'x> = (
     &'x [(dartforge_intern::SymbolId, TypeId, bool)],
 );
 
-/// Renames the type parameters of `b` to those of `a` (same bounds).
+/// Renames the type parameters of `b` to those of `a`, whose bounds have to be
+/// subtypes of each other (`dynamic`, `Object?` and no bound are).
 fn align_generics(
     a: &[TypeParamId],
     b: &[TypeParamId],
@@ -848,7 +883,7 @@ fn align_generics(
         let ba = env.table.param(pa).bound;
         let bb = env.table.param(pb).bound;
         let bb = crate::ops::substitute(bb, &map, env.table);
-        if ba != bb {
+        if !(ba == bb || (is_subtype(ba, bb, env) && is_subtype(bb, ba, env))) {
             return None;
         }
     }
@@ -1002,10 +1037,10 @@ pub fn down(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
 }
 
 fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId {
-    if t1 == t2 {
+    if same_type(t1, t2, env.table) {
         return t1;
     }
-    if depth > 32 {
+    if depth > BOUND_DEPTH {
         return env.core.never;
     }
     if env.core.is_unknown(env.table, t1) {
