@@ -4492,6 +4492,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (tjs, tty, mut guards) = self.emit_target(*target);
+                let tty = self.index_target_ty(*target, tty, "[]");
                 let (recv, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -4594,12 +4595,31 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .unwrap_or(Ty::Dynamic)
     }
 
-    /// The type of `super` for the member `name`: the superclass, or — when
-    /// the member comes from a mixin applied to the class (`extends B with M`)
-    /// — the last mixin that declares it. Without this, `super.m()` of a mixin
-    /// member fell into `dart.dsend(super, …)`, which is not even valid JS.
+    /// The type of `super` for the member `name`: the last mixin applied to the
+    /// class that has it (`extends B with M`), since a mixin covers the
+    /// superclass, or else the superclass. The key of the access comes from this
+    /// type: a mixin outside a native interface has only the plain name.
     pub fn super_ty_for(&self, name: &str, setter: bool) -> Ty {
         let base = self.super_ty();
+        let Some(c) = self.class else { return base };
+        let this = self.ctx.this_ty(c);
+        for mx in self.ctx.applied_mixins(c).into_iter().rev() {
+            // A private name of another library is another member.
+            let visible = !name.starts_with('_') || self.ctx.program.class(mx).library == self.lib;
+            let concrete = match self.ctx.declared_member(mx, name, setter) {
+                Some(MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f)) => {
+                    !self.ctx.program.function(f).abstract_
+                }
+                Some(MemberKind::Field(_)) => true,
+                None => false,
+            };
+            if visible
+                && concrete
+                && let Some(t) = self.ctx.as_super(&this, mx)
+            {
+                return t;
+            }
+        }
         if self
             .ctx
             .lookup_member(&base, name, setter, self.lib)
@@ -4607,9 +4627,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return base;
         }
-        let Some(c) = self.class else { return base };
+        // An abstract declaration of a mixin: `noSuchMethod` answers it.
         let mixins = self.ctx.mixins_of(c);
-        let supers = self.ctx.direct_supers(&self.ctx.this_ty(c));
+        let supers = self.ctx.direct_supers(&this);
         for t in supers.iter().rev() {
             if t.class().is_some_and(|k| mixins.contains(&k))
                 && self.ctx.lookup_member(t, name, setter, self.lib).is_some()
@@ -4618,6 +4638,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         base
+    }
+
+    /// The type that has the `operator` (`[]` or `[]=`) of an index over
+    /// `target`, of type `ty`: over `super`, that of [`Self::super_ty_for`].
+    fn index_target_ty(&self, target: ExprId, ty: Ty, operator: &str) -> Ty {
+        if matches!(self.expr(target).kind, ExprKind::Super) {
+            self.super_ty_for(operator, false)
+        } else {
+            ty
+        }
     }
 
     /// `super` cannot be written here (an `async` body, a constructor):
@@ -7060,6 +7090,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 null_aware,
             } => {
                 let (rjs, rty, mut guards) = self.emit_target(*recv);
+                let rty = self.index_target_ty(*recv, rty, "[]=");
                 let (recv_js, recv_ty) = if *null_aware {
                     let t = self.temp();
                     guards.push(Guard {
@@ -7848,11 +7879,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (rjs, rty, guards) = self.emit_target(*recv);
                 self.compound_guards.extend(guards);
                 let rty = if *null_aware { rty.non_null() } else { rty };
+                let rty2 = self.index_target_ty(*recv, rty.clone(), "[]=");
+                let rty = self.index_target_ty(*recv, rty, "[]");
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let explicit = self.forced_ext;
                 let forced = explicit.or_else(|| self.compound_extension(target));
                 self.forced_ext = forced;
-                let written = self.index_operand_ty(&rty, "[]=");
+                let written = self.index_operand_ty(&rty2, "[]=");
                 self.forced_ext = explicit.or_else(|| self.operator_extension(target));
                 let read = self.index_operand_ty(&rty, "[]");
                 let cast = self.index_write_cast(*index, read, written);
@@ -7865,7 +7898,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     &Js::prim(idx_js.clone()),
                     Some(target),
                 );
-                let rty2 = rty.clone();
                 let discarded = self.discarded_index_target == Some(target);
                 (
                     r,
