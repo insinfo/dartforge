@@ -1250,7 +1250,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || !vty.is_nullable()
             || matches!(vty, Ty::Null | Ty::Void)
             || t.is_nullable()
-            || !self.ctx.is_subtype(&vty.non_null(), t)
+            || !self.ctx.proves_subtype(&vty.non_null(), t)
             || dartforge_elements::env_switch!("DARTFORGE_JSPROD_NON_NULL_CASTS")
                 .is_some_and(|x| x == "0")
         {
@@ -1654,9 +1654,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::As { value, ty } => {
                 let t = self.resolve_type(*ty);
-                let (v, vty) = self.emit_expr(*value, Some(&t));
+                // The type written is not the context of the operand (as in
+                // the CFE, `visitAsExpression`): no implicit conversion comes
+                // before the test, not the tear-off of `call`, not the
+                // instantiation of a generic function (JS117).
+                let (v, vty) = self.emit_expr(*value, None);
                 // `dart2js:as:trust`: the value is assumed to have the type.
-                if (self.ctx.is_subtype(&vty, &t) && !vty.is_dynamic())
+                if (self.ctx.proves_subtype(&vty, &t) && !vty.is_dynamic())
                     || !self.checks.explicit_casts
                 {
                     return (v, t);
@@ -5358,9 +5362,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !self.checks.downcasts || !self.common_type(index)?.is_dynamic() {
             return None;
         }
-        // `is_subtype` says yes of `dynamic`.
-        let fits =
-            |write: &Ty| read.is_some_and(|r| !r.is_dynamic() && self.ctx.is_subtype(&r, write));
+        let fits = |write: &Ty| read.is_some_and(|r| self.ctx.proves_subtype(&r, write));
         write.filter(|w| !fits(w))
     }
 

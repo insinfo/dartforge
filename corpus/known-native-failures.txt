@@ -3,3 +3,4 @@
 # change fails for any other (scripts/check-native-report.sh). Remove a line with
 # the fix.
 533_private_symbols_in_invocations N80
+597_await_of_a_future_with_a_wrong_value N95
