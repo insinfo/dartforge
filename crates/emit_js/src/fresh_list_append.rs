@@ -443,7 +443,7 @@ impl FnEmitter<'_, '_> {
         {
             return None;
         }
-        if !self.ctx.is_subtype(&Ty::iface(class), &fact.element) {
+        if !self.ctx.proves_subtype(&Ty::iface(class), &fact.element) {
             return None;
         }
         Some(fact)

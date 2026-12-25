@@ -7,7 +7,7 @@ use crate::body::FnEmitter;
 use crate::expr::IdentTarget;
 use crate::js::{self, Js};
 use crate::ty::Ty;
-use dartforge_frontend::ast::{ExprId, ExprKind, TypeKind};
+use dartforge_frontend::ast::{self, ExprId, ExprKind, TypeKind};
 use dartforge_intern::SymbolId;
 
 impl FnEmitter<'_, '_> {
@@ -81,11 +81,24 @@ impl FnEmitter<'_, '_> {
         if let Some(inner) = inner {
             self.deferred_checked.insert(inner);
         }
-        Some(format!(
+        Some(self.prefix_check(p))
+    }
+
+    /// `dart.checkDeferredIsLoaded(library, prefix)`.
+    fn prefix_check(&self, p: SymbolId) -> String {
+        format!(
             "dart.checkDeferredIsLoaded({}, {})",
             js::string_literal(&self.ctx.program.library(self.lib).uri),
             js::string_literal(self.name(p))
-        ))
+        )
+    }
+
+    /// The statement that starts the body of a redirecting factory whose target
+    /// is in a deferred library (`factory C() = p.D;`); empty for the others.
+    pub(crate) fn redirect_check(&self, redirect: &ast::RedirectTarget) -> String {
+        dartforge_types::redirection::deferred_prefix(self.ctx.program, self.unit, redirect)
+            .map(|p| format!("{}; ", self.prefix_check(p)))
+            .unwrap_or_default()
     }
 
     /// `p.loadLibrary()`: the runtime's `loadLibrary`, which marks the prefix

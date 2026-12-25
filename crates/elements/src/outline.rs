@@ -14,6 +14,7 @@ use crate::frozen::Checkpoint;
 use crate::model::*;
 use dartforge_diagnostics::{Diagnostic, Span};
 use dartforge_frontend::ast::{self, DeclKind, MemberKind};
+use dartforge_frontend::features::LanguageVersion;
 use dartforge_intern::{Interner, SymbolId};
 use std::collections::{HashMap, HashSet};
 
@@ -241,6 +242,7 @@ pub(crate) fn build_outline_from_reordered(
     let object_sym = interner.intern("Object");
     let core_id = program.core;
 
+    forget_function_supertypes(program, interner, from.classes);
     for class_idx in from.classes..program.classes.len() {
         let class_id = ClassId(class_idx as u32);
         let lib_id = program.classes[class_idx].library;
@@ -325,6 +327,44 @@ pub(crate) fn build_outline_from_reordered(
     }
     compute_homonym_owners(program, from.libraries);
     program.times.outline_supertypes += t_phase.elapsed();
+}
+
+/// `extends`, `implements`, `with` and `on Function` mean nothing in a library before
+/// 3.0: the class is not a `Function` (`d is Function` is false), and one that extends
+/// it extends `Object`. From 3.0 on they are errors, and the clause stays. The written
+/// clause remains in the AST.
+fn forget_function_supertypes(program: &mut Program, interner: &mut Interner, from: usize) {
+    let (function_sym, core) = (interner.intern("Function"), program.core);
+    for i in from..program.classes.len() {
+        let class = &program.classes[i];
+        let library = program.library(class.library);
+        if library.features.version() >= LanguageVersion::new(3, 0)
+            || Some(class.library) == core
+            || class.supertype.is_none()
+                && class.mixins.is_empty()
+                && class.interfaces.is_empty()
+                && class.on.is_empty()
+        {
+            continue;
+        }
+        let kept = |&(unit, ast_id): &(UnitId, ast::TypeId)| {
+            // A type that does not resolve gives its diagnostic in the resolution below.
+            resolve_type_to_class(program, class.library, unit, ast_id, &mut Vec::new()).is_none_or(
+                |c| {
+                    let c = program.class(c);
+                    c.name != function_sym || Some(c.library) != core
+                },
+            )
+        };
+        let supertype = class.supertype.filter(kept);
+        let [mixins, interfaces, on] = [&class.mixins, &class.interfaces, &class.on]
+            .map(|refs| refs.iter().copied().filter(kept).collect::<Vec<_>>());
+        let class = &mut program.classes[i];
+        class.supertype = supertype;
+        class.mixins = mixins;
+        class.interfaces = interfaces;
+        class.on = on;
+    }
 }
 
 /// Phase 1 for one library: creates the elements its units declare, after those
@@ -2179,6 +2219,10 @@ fn sdk_element(program: &Program, el: Element) -> bool {
 /// "Imports"): if one comes from a system library (`dart:`) and the other
 /// does not, the system one is hidden — there is no ambiguity.
 fn merge_binding_with(entry: &mut Binding, incoming: Binding, from_sdk: &dyn Fn(Element) -> bool) {
+    // An import prefix hides the imported names, whatever the order of the imports.
+    if matches!(entry.getter, Some(Element::Prefix(..))) {
+        return;
+    }
     let join = |current: &mut Option<Element>, new_: Option<Element>, ambiguous: &mut bool| match (
         *current, new_,
     ) {
