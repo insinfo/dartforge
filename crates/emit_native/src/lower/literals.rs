@@ -17,6 +17,11 @@ use dartforge_types::table::TypeId;
 /// From how many elements a constant literal goes in chunks
 /// (`FnBuilder::fill_in_chunks`).
 const CHUNK_THRESHOLD: usize = 256;
+/// Up to how many elements a list literal is allocated at once (`AllocList`), with
+/// all its elements in the frame: about 40 bytes for each one at `-O0`. A larger one
+/// appends them one by one, and its frame does not grow with a buffer: at once,
+/// 25 000 elements would take the 1 MiB of the main thread on Windows.
+pub(super) const LITERAL_AT_ONCE: usize = 1024;
 /// How many elements each auxiliary function of a chunked literal evaluates.
 const LITERAL_CHUNK: usize = 128;
 

@@ -1618,7 +1618,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
     /// library). Its runtime type is that of the value with the type arguments, or
-    /// `typ`, the static one.
+    /// `typ`, the static one. A `null` value stays `null`.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
@@ -1680,6 +1680,52 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         let value = self.coerce(value, Type::Ref);
+        if value == Operand::Constant(Constant::Null) {
+            return value;
+        }
+        // `null` stays `null` (`int Function(int)? g = f;` with a nullable `f`,
+        // `h?.f`): only a function is instantiated.
+        let is_null = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Eq,
+                value.clone(),
+                Operand::Constant(Constant::Int(0)),
+            ),
+            Type::I1,
+        );
+        let function = self.new_block();
+        let join = self.new_block();
+        let mut entries = vec![(self.current_block, Operand::Constant(Constant::Null))];
+        self.terminate(Terminator::CondBranch {
+            cond: is_null,
+            then_block: join,
+            else_block: function,
+        });
+        self.set_block(function);
+        let instantiated = self.instantiate_function_value(value, tuple, typ, symbol);
+        if !self.is_terminated() {
+            entries.push((self.current_block, instantiated));
+            self.terminate(Terminator::Branch(join));
+        }
+        self.set_block(join);
+        self.emit(
+            Instruction::Phi {
+                incoming: entries,
+                ty: Type::Ref,
+            },
+            Type::Ref,
+        )
+    }
+
+    /// The closure of [`Self::instantiate_closure_value`], with the entry
+    /// `symbol`, for a value that is not `null`.
+    fn instantiate_function_value(
+        &mut self,
+        value: Operand,
+        tuple: Operand,
+        typ: Option<TypeId>,
+        symbol: String,
+    ) -> Operand {
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void

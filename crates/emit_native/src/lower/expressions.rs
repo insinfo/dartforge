@@ -274,18 +274,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return value;
         }
-        let Some(dartforge_types::table::Type::Interface { class, .. }) = self
-            .ctx
-            .get_type(self.unit_id, expr_id)
-            .map(|t| self.ctx.table.get(t))
-        else {
-            return value;
-        };
-        let Some(call) = self.interface_member(*class, "call") else {
-            return value;
-        };
         let span = ast.expr(expr_id).span;
-        let tearoff = self.method_tearoff(value, call, span);
+        let tearoff = if let Some((call, receiver)) = self.implicit_call_te(ast, expr_id) {
+            self.read_member_te(value, call, receiver, span)
+        } else if let Some(call) = self.call_member_of(expr_id) {
+            self.method_tearoff(value, call, span)
+        } else {
+            return value;
+        };
         // A generic `call` where a function that is not generic is expected: the
         // tear-off with the type arguments of the context.
         let bodies = &self.ctx.bodies.units[self.unit_id.0 as usize];
@@ -355,13 +351,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The `call` of the class of `e`'s static type, or of the bound of the type
+    /// variable that this type is.
+    fn call_member_of(&self, e: ExprId) -> Option<usize> {
+        let t = self.bound_of(self.ctx.get_type_raw(self.unit_id, e)?);
+        match self.ctx.table.get(self.ctx.erase(t)) {
+            dartforge_types::table::Type::Interface { class, .. } => {
+                self.interface_member(*class, "call")
+            }
+            _ => None,
+        }
+    }
+
     /// The generic `call` method of the class of `e`'s static type, if any.
     fn generic_call_member(&self, e: ExprId) -> Option<usize> {
-        let t = self.ctx.get_type(self.unit_id, e)?;
-        let dartforge_types::table::Type::Interface { class, .. } = self.ctx.table.get(t) else {
-            return None;
-        };
-        let call = self.interface_member(*class, "call")?;
+        let call = self.call_member_of(e)?;
         let f = &self.ctx.program.functions[call];
         (f.kind == dartforge_elements::model::FunctionKind::Function
             && !f.static_
@@ -1693,13 +1697,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
             }
-            // With control elements, or large and constant (the chunked
-            // path of `literals.rs`, which does not put a buffer of `n`
-            // words and `n` live values in the frame).
+            // With control elements, or large (the chunked path of `literals.rs`
+            // for constants; the others, appended one by one): neither puts a
+            // buffer of `n` words and `n` live values in the frame.
             ExprKind::List { elements, .. }
                 if !elements
                     .iter()
                     .all(|e| matches!(e, ast::CollectionElement::Expression(_)))
+                    || elements.len() > super::literals::LITERAL_AT_ONCE
                     || self.large_literal_is_constant(ast, elements) =>
             {
                 let expected = self.literal_element_types(expr_id);
