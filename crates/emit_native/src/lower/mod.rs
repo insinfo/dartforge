@@ -1090,6 +1090,11 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                         // as they are (positionals in order, named ones by
                         // name) to the target constructor.
                         let span = ast.member(member).span;
+                        if let Some(p) =
+                            dartforge_types::redirection::deferred_prefix(ctx.program, unit, r)
+                        {
+                            builder.check_deferred_prefix(p, span);
+                        }
                         match builder.redirect_target(unit, r) {
                             Some((t, concrete)) => {
                                 let mut evaluated = Vec::new();

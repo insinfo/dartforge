@@ -564,6 +564,14 @@ pub struct Library {
     pub group_owner: HashMap<ClassId, ClassId>,
 }
 
+/// The `show` and `hide` of an import or export let `name` through.
+fn shown(combinators: &[ast::Combinator], name: SymbolId) -> bool {
+    combinators.iter().all(|c| match c {
+        ast::Combinator::Show(names) => names.iter().any(|n| n.sym == name),
+        ast::Combinator::Hide(names) => names.iter().all(|n| n.sym != name),
+    })
+}
+
 /// Top-level name scope of a unit (see [`Library::unit_scopes`]).
 #[derive(Debug, Clone, Default)]
 pub struct UnitScope {
@@ -1132,6 +1140,54 @@ impl Program {
         self.prefixes_in_unit(unit)
             .get(&prefix)
             .and_then(|ns| ns.get(&name).copied())
+    }
+
+    /// `name`, which is `dynamic` or `Never`, is visible in the unit (as `prefix.name`
+    /// with a prefix). `dart:core` exports the two like its classes, but they have no
+    /// element, so no namespace of this model holds them: an import that hides `dynamic`
+    /// or that only shows other names takes it out of the scope, and a library that
+    /// exports `dart:core` gives it.
+    pub fn core_type_visible(
+        &self,
+        unit: UnitId,
+        prefix: Option<SymbolId>,
+        name: SymbolId,
+    ) -> bool {
+        let id = self.unit(unit).library;
+        let library = self.library(id);
+        // Only an import of the library file replaces the implicit one (see
+        // `outline::build_scope`): the `import 'dart:core' as prefix0;` of an
+        // augmentation does not hide the library's `dynamic`.
+        if prefix.is_none() {
+            let main = library.units.first();
+            let explicit = |i: &Import| Some(i.library) == self.core && Some(&i.unit) == main;
+            if self.core == Some(id) || !library.imports.iter().any(explicit) {
+                return true;
+            }
+        }
+        library.imports.iter().any(|i| {
+            i.prefix == prefix
+                && shown(&i.combinators, name)
+                && self.exports_core_type(i.library, name)
+        })
+    }
+
+    /// `library` exports `dart:core`'s `dynamic` or `Never` (`name`).
+    fn exports_core_type(&self, library: LibraryId, name: SymbolId) -> bool {
+        let mut seen = vec![library];
+        let mut next = 0;
+        while let Some(&id) = seen.get(next) {
+            if self.core == Some(id) {
+                return true;
+            }
+            next += 1;
+            for export in &self.library(id).exports {
+                if shown(&export.combinators, name) && !seen.contains(&export.library) {
+                    seen.push(export.library);
+                }
+            }
+        }
+        false
     }
 
     /// The constructor name written in a creation of `ty`, with `constructor`
