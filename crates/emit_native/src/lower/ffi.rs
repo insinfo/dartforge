@@ -37,6 +37,7 @@ use crate::hir::*;
 use dartforge_elements::model::ClassId;
 use dartforge_frontend::ast::{self, ParameterKind};
 use dartforge_types::TypeId;
+use dartforge_types::phase_ffi::LayoutAnnotation;
 use dartforge_types::table::Type as T;
 
 /// The name of the target ABI in the `Abi` enum of `dart:ffi` (the key of the
@@ -793,7 +794,7 @@ fn flatten(
             let inside = layout_c(ctx, *c)?;
             leaves.extend(inside.leaves.iter().map(|(o, tc)| (base + o, *tc)));
         }
-        FieldType::Array { elem, dims } => {
+        FieldType::Array { elem, dims, .. } => {
             let step = size_of(ctx, elem);
             for i in 0..dims.iter().product::<usize>() {
                 flatten(ctx, elem, base + i * step, leaves)?;
@@ -833,10 +834,13 @@ pub enum Redirection {
 pub enum FieldType {
     Prim(CType),
     Composite(ClassId),
-    /// `@Array(d0, d1…)` of `elem` elements (the innermost type).
+    /// `@Array(d0, d1…)` of `elem` elements (the innermost type). With
+    /// `variable`, the first dimension only counts for the size of the struct:
+    /// an index of it is not checked.
     Array {
         elem: Box<FieldType>,
         dims: Vec<usize>,
+        variable: bool,
     },
 }
 
@@ -926,7 +930,7 @@ impl Computation<'_, '_> {
         match t {
             FieldType::Prim(tc) => Some((tc.c_size(), tc.c_size())),
             FieldType::Composite(c) => self.layout(*c).map(|l| (l.size, l.alignment)),
-            FieldType::Array { elem, dims } => {
+            FieldType::Array { elem, dims, .. } => {
                 let (t, a) = self.measure(elem)?;
                 Some((t * dims.iter().product::<usize>(), a))
             }
@@ -949,8 +953,8 @@ impl Computation<'_, '_> {
 
     fn compute(&mut self, c: ClassId) -> Option<Composite> {
         let ctx = self.ctx;
-        let packed = full_annotation(ctx, c, "Packed");
         let union_ = self.is_union(c);
+        let packed = (!union_).then(|| packing(ctx, c)).flatten();
         let mut offset = 0usize;
         let mut largest_alignment = 1usize;
         let mut max_size = 0usize;
@@ -992,34 +996,26 @@ impl Computation<'_, '_> {
             return None;
         };
         let u = ctx.program.unit(unit);
-        let ast = &u.ast;
-        for an in ast.members[member.0 as usize].metadata.iter() {
-            // The class that the annotation names, through the library scope: an
-            // alias (`typedef DWORD = Uint32;` and `@DWORD()`, the Win32
-            // structures of prometheus_client in new_sali/backend) and a prefix
-            // (`@ffi.Int32()`) lead to the `dart:ffi` class. By the text, the
-            // field had no type, the struct no layout and `.ref` threw
-            // "struct or union not registered" (docs/NATIVO-PROJETOS-REAIS.md, C13).
-            let name_str = match self.annotation_class(u.library, an) {
-                Some(c) => ctx.symbol_name(ctx.program.classes[c.0 as usize].name),
-                None => ctx.interner.resolve(an.name.first()?.sym),
+        for an in u.ast.members[member.0 as usize].metadata.iter() {
+            // The value of the annotation, however it is written: an alias
+            // (`typedef DWORD = Uint32;` and `@DWORD()`, the Win32 structures of
+            // prometheus_client in new_sali/backend), a prefix (`@ffi.Int32()`), a
+            // constant (`@size`). By the text, the field had no type, the struct no
+            // layout and `.ref` threw "struct or union not registered"
+            // (docs/NATIVO-PROJETOS-REAIS.md, C13).
+            let Some(value) = ctx.ffi_annotations.get(&(unit, an.span.start)) else {
+                continue;
             };
-            if name_str == "Array" {
-                let dims = array_dimensions(&u.source, ast, an)?;
+            if Some(value.class) == self.types.array {
+                let (dims, variable) = array_size(value)?;
                 let elem = self.array_element(declared)?;
                 return Some(FieldType::Array {
                     elem: Box::new(elem),
                     dims,
+                    variable,
                 });
             }
-            if let Some(tc) = primitive(name_str) {
-                return Some(FieldType::Prim(tc));
-            }
-            if let Some((_, tc)) =
-                self.types.classes.iter().find(|(c, _)| {
-                    ctx.symbol_name(ctx.program.classes[c.0 as usize].name) == name_str
-                })
-            {
+            if let Some(tc) = self.types.classes.get(&value.class) {
                 return Some(FieldType::Prim(*tc));
             }
         }
@@ -1032,41 +1028,6 @@ impl Computation<'_, '_> {
             }
             _ => None,
         }
-    }
-
-    /// The class named by an annotation `@Name()`, `@p.Name()` or
-    /// `@Alias()` (an alias of a class), through the library scope.
-    fn annotation_class(
-        &self,
-        lib: dartforge_elements::model::LibraryId,
-        an: &ast::Annotation,
-    ) -> Option<ClassId> {
-        use dartforge_elements::model::Element;
-        let ctx = self.ctx;
-        let cls = |el: Option<Element>| match el? {
-            Element::Class(c) => Some(c),
-            Element::Typedef(td) => match ctx
-                .table
-                .get(ctx.outline.typedefs.get(td.0 as usize)?.target_type)
-            {
-                T::Interface { class, .. } => Some(*class),
-                _ => None,
-            },
-            _ => None,
-        };
-        // `@Name()`/`@Name.ctor()`, otherwise `@p.Name()`/`@p.Name.ctor()`.
-        let first_one = an.name.first()?;
-        cls(ctx
-            .program
-            .lookup(lib, first_one.sym)
-            .and_then(|b| b.getter))
-        .or_else(|| {
-            let n = an.name.get(1)?;
-            cls(ctx
-                .program
-                .lookup_prefixed(lib, first_one.sym, n.sym)
-                .and_then(|b| b.getter))
-        })
     }
 
     /// The innermost type of `Array<Array<…<E>>>`.
@@ -1088,6 +1049,26 @@ impl Computation<'_, '_> {
         }
         None
     }
+}
+
+/// The dimensions of an `@Array`, and whether the first one is variable. Only
+/// after a first dimension of 0 can one be negative (`layout_annotations`): it
+/// keeps its bits, and the size is 0.
+fn array_size(value: &LayoutAnnotation) -> Option<(Vec<usize>, bool)> {
+    let (dims, variable) = value.dimensions.as_ref()?;
+    Some((dims.iter().map(|d| *d as usize).collect(), *variable))
+}
+
+/// The largest alignment of the fields of `c` (`@Packed(1)`).
+fn packing(ctx: &Context, c: ClassId) -> Option<i64> {
+    let decl = ctx.program.classes[c.0 as usize].decl?;
+    let u = ctx.program.unit(decl.unit);
+    let metadata = &u.ast.decls[decl.decl.0 as usize].metadata;
+    metadata.iter().find_map(|an| {
+        ctx.ffi_annotations
+            .get(&(decl.unit, an.span.start))?
+            .packing
+    })
 }
 
 /// The innermost element of `Array<Array<…<E>>>` with `n` levels (the
@@ -1114,53 +1095,6 @@ fn native_array_element(
         .composites
         .contains(class)
         .then_some(FieldType::Composite(*class))
-}
-
-/// The dimensions of `@Array(2, 3)` or `@Array.multi([2, 3])`.
-fn array_dimensions(source: &str, ast: &ast::Ast, an: &ast::Annotation) -> Option<Vec<usize>> {
-    let args = &an.arguments.as_ref()?.args;
-    let integer =
-        |e: ast::ExprId| integer_literal(source, ast, e).and_then(|n| usize::try_from(n).ok());
-    if an.name.len() > 1 {
-        // `Array.multi([…])`.
-        let ast::ExprKind::List { elements, .. } = &ast.expr(args.first()?.value).kind else {
-            return None;
-        };
-        return elements
-            .iter()
-            .map(|el| match el {
-                ast::CollectionElement::Expression(e) => integer(*e),
-                _ => None,
-            })
-            .collect();
-    }
-    args.iter().map(|a| integer(a.value)).collect()
-}
-
-/// The integer argument of a class annotation (`@Packed(1)`).
-fn full_annotation(ctx: &Context, c: ClassId, name_str: &str) -> Option<i64> {
-    let decl = ctx.program.classes[c.0 as usize].decl?;
-    let u = ctx.program.unit(decl.unit);
-    for an in u.ast.decls[decl.decl.0 as usize].metadata.iter() {
-        if an.name.last().map(|n| ctx.interner.resolve(n.sym)) != Some(name_str) {
-            continue;
-        }
-        let arg = an.arguments.as_ref()?.args.first()?;
-        return integer_literal(&u.source, &u.ast, arg.value);
-    }
-    None
-}
-
-/// The value of an integer literal (decimal or hexadecimal).
-fn integer_literal(source: &str, ast: &ast::Ast, e: ast::ExprId) -> Option<i64> {
-    let ast::ExprKind::Int(span) = &ast.expr(e).kind else {
-        return None;
-    };
-    let text = source.get(span.start..span.end)?.replace('_', "");
-    match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-        Some(h) => i64::from_str_radix(h, 16).ok(),
-        None => text.parse().ok(),
-    }
 }
 
 impl CType {
@@ -1269,8 +1203,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
                 Type::Ref,
             ),
-            FieldType::Array { dims, elem } => {
-                // `Array._(base, offset, first dimension, the rest)`.
+            FieldType::Array {
+                dims,
+                elem,
+                variable,
+            } => {
+                // `Array._(base, offset, first dimension, the rest)`; a variable
+                // first dimension other than 0 goes as its complement.
+                let first = dims[0] as i64;
+                let first = if variable && first != 0 {
+                    !first
+                } else {
+                    first
+                };
                 let mut table = Vec::new();
                 for &n in &dims[1..] {
                     table.push(b'i');
@@ -1309,7 +1254,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let args = vec![
                     (None, base),
                     (None, d),
-                    (None, Operand::Constant(Constant::Int(dims[0] as i64))),
+                    (None, Operand::Constant(Constant::Int(first))),
                     (None, rest),
                     (None, Operand::Constant(Constant::Int(bytes))),
                 ];
@@ -1465,12 +1410,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `@Array(d0, d1…)` on the variable: the data is the C vector, with the
         // elements of the declared type (`Array<Array<…<E>>>`), like an `@Array`
         // field of a struct.
-        if let Some(arr) = u.ast.decls[decl.0 as usize]
+        if let Some(size) = u.ast.decls[decl.0 as usize]
             .metadata
             .iter()
-            .find(|an| an.name.first().map(|n| self.ctx.interner.resolve(n.sym)) == Some("Array"))
+            .filter_map(|an| self.ctx.ffi_annotations.get(&(unit, an.span.start)))
+            .find(|value| types.array == Some(value.class))
         {
-            let Some(dims) = array_dimensions(&u.source, &u.ast, arr).filter(|d| !d.is_empty())
+            let Some((dims, variable)) = array_size(size).filter(|(dims, _)| !dims.is_empty())
             else {
                 return Some(Err(
                     "@Array of an @Native variable without constant dimensions".to_string(),
@@ -1487,6 +1433,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 FieldType::Array {
                     elem: Box::new(elem),
                     dims,
+                    variable,
                 },
             )));
         }
@@ -1632,7 +1579,7 @@ fn size_of(ctx: &Context, t: &FieldType) -> usize {
         FieldType::Composite(c) => composites(ctx)
             .and_then(|x| x.classes.get(c))
             .map_or(0, |l| l.size),
-        FieldType::Array { elem, dims } => size_of(ctx, elem) * dims.iter().product::<usize>(),
+        FieldType::Array { elem, dims, .. } => size_of(ctx, elem) * dims.iter().product::<usize>(),
     }
 }
 

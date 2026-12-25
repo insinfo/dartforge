@@ -129,10 +129,34 @@ struct Instance {
     list: Option<Vec<i64>>,
     /// `dimension1` a `dimension5`.
     dimensions: [Option<i64>; 5],
-    /// `variableLength`.
+    /// Whether the first dimension is variable (`variableLength` up to 3.6).
     variable: Option<bool>,
+    /// `variableDimension` (3.7 on): the first dimension of a `variableMulti`,
+    /// 0 when there is no such field or argument.
+    variable_dimension: i64,
     /// The types of the values of `mapping`.
     map: Option<Vec<TypeId>>,
+}
+
+impl Instance {
+    /// `arraySizeDimensions`: the dimensions of an `Array`, and whether the first
+    /// one is variable.
+    fn size(&self) -> Option<(Vec<i64>, bool)> {
+        let variable = self.variable?;
+        Some(match &self.list {
+            Some(l) => {
+                let first = variable.then_some(self.variable_dimension);
+                (
+                    first.into_iter().chain(l.iter().copied()).collect(),
+                    variable,
+                )
+            }
+            None => (
+                self.dimensions.iter().flatten().copied().collect(),
+                variable,
+            ),
+        })
+    }
 }
 
 /// The element an annotation refers to (`Annotation.element`).
@@ -242,50 +266,17 @@ pub fn verify<'a>(
     the_inferred: &'a HashSet<LibraryId>,
     u: UnitId,
 ) -> Result<Vec<Diagnostic>, AnalyzerCrash> {
-    let Some(ffi) = program
-        .libraries
-        .iter()
-        .position(|l| library_name(interner, l) == "dart.ffi")
-        .map(|i| LibraryId(i as u32))
-    else {
-        return Ok(Vec::new());
-    };
-    let typed_data = program
-        .libraries
-        .iter()
-        .position(|l| library_name(interner, l) == "dart.typed_data")
-        .map(|i| LibraryId(i as u32));
-    let Some(body) = bodies.units.get(u.0 as usize) else {
-        return Ok(Vec::new());
-    };
-    let unit_id = program.unit(u);
-    let a = &unit_id.ast;
-    let bracket_indices = a
-        .exprs
-        .iter()
-        .filter(|e| matches!(e.kind, ExprKind::Index { .. }))
-        .map(|e| e.span)
-        .collect();
-    let mut v = V {
+    let Some(mut v) = V::of_unit(
         program,
         interner,
+        table,
         core,
         outline,
         bodies,
         the_inferred,
-        body,
         u,
-        a,
-        source: &unit_id.source,
-        ffi,
-        typed_data,
-        t: Table::Free(table),
-        out: Vec::new(),
-        cascades: crate::phase_catch_error::cascade_targets(a),
-        parents: crate::typed_lints::unit_parents(program, u),
-        indices: None,
-        bracket_indices,
-        the_break: false,
+    ) else {
+        return Ok(Vec::new());
     };
     v.declarations();
     if v.the_break {
@@ -298,8 +289,364 @@ pub fn verify<'a>(
     Ok(v.out)
 }
 
+/// What an annotation of `dart:ffi` says about the memory of the compound, of
+/// the field or of the native variable it is on, read from its constant value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutAnnotation {
+    /// The class of the value: `Int32`, `Array`, `Packed`, a subclass of
+    /// `AbiSpecificInteger`…
+    pub class: ClassId,
+    /// Of an `Array`: the dimensions, and whether the first one is variable.
+    pub dimensions: Option<(Vec<i64>, bool)>,
+    /// Of a `Packed`: the largest alignment.
+    pub packing: Option<i64>,
+}
+
+/// The values of the annotations by (unit, offset of the annotation), and why
+/// the official front end refuses the declarations it refuses.
+#[derive(Debug, Default)]
+pub struct LayoutAnnotations {
+    /// The annotations that have a constant value.
+    pub values: HashMap<(UnitId, usize), LayoutAnnotation>,
+    /// The position is the name of the field or of the class.
+    pub errors: Vec<(UnitId, Span, String)>,
+}
+
+/// The layout annotations of `libraries`: of their compounds, of the fields of
+/// these and of their native variables. The value is what counts, not the way it
+/// is written (`_checkFieldAnnotations` and `ensureArraySizeAnnotation` of the
+/// VM's FFI transformer): `@Array(4)`, `@ffi.Array(n)`, `@Array(b ? 4 : 8)` and
+/// `@size` with `const size = Array<Uint8>(4)` are the same annotation.
+///
+/// ```
+/// use dartforge_types::phase_ffi::LayoutAnnotations;
+/// assert!(LayoutAnnotations::default().errors.is_empty());
+/// ```
+#[allow(clippy::too_many_arguments)]
+pub fn layout_annotations(
+    program: &Program,
+    interner: &Interner,
+    table: &mut TypeTable,
+    core: &CoreTypes,
+    outline: &OutlineTypes,
+    bodies: &BodyTypes,
+    the_inferred: &HashSet<LibraryId>,
+    libraries: &[LibraryId],
+) -> LayoutAnnotations {
+    let mut found = LayoutAnnotations::default();
+    if !program.libraries.iter().any(|l| l.uri == "dart:ffi") {
+        return found;
+    }
+    // By unit: the compounds and the native variables.
+    let mut units: std::collections::BTreeMap<UnitId, (Vec<ClassId>, Vec<VariableId>)> =
+        Default::default();
+    for (i, class) in program.classes.iter().enumerate() {
+        let of_ffi = class.supertype_class.is_some_and(|s| {
+            let s = program.class(s);
+            program.library(s.library).uri == "dart:ffi"
+                && matches!(interner.resolve(s.name), "Struct" | "Union")
+        });
+        if of_ffi
+            && libraries.contains(&class.library)
+            && let Some(decl) = class.decl
+        {
+            let of_unit = units.entry(decl.unit).or_default();
+            of_unit.0.push(ClassId(i as u32));
+        }
+    }
+    for (i, variable) in program.variables.iter().enumerate() {
+        if variable.external
+            && libraries.contains(&variable.library)
+            && let VariableRef::TopLevel { unit, .. } = variable.node
+        {
+            units.entry(unit).or_default().1.push(VariableId(i as u32));
+        }
+    }
+    for (unit, (compounds, variables)) in units {
+        let Some(mut v) = V::of_unit(
+            program,
+            interner,
+            table,
+            core,
+            outline,
+            bodies,
+            the_inferred,
+            unit,
+        ) else {
+            continue;
+        };
+        for c in compounds {
+            v.compound_layout(c, &mut found);
+        }
+        for variable in variables {
+            v.native_variable_layout(variable, &mut found);
+        }
+    }
+    found
+}
+
 impl<'a> V<'a> {
     // -- Infraestrutura --------------------------------------------------------
+
+    /// The verifier of unit `u`: `None` when the program does not have `dart:ffi`
+    /// or the unit has no inferred body.
+    #[allow(clippy::too_many_arguments)]
+    fn of_unit(
+        program: &'a Program,
+        interner: &'a Interner,
+        table: &'a mut TypeTable,
+        core: &'a CoreTypes,
+        outline: &'a OutlineTypes,
+        bodies: &'a BodyTypes,
+        the_inferred: &'a HashSet<LibraryId>,
+        u: UnitId,
+    ) -> Option<V<'a>> {
+        let Some(ffi) = program
+            .libraries
+            .iter()
+            .position(|l| library_name(interner, l) == "dart.ffi")
+            .map(|i| LibraryId(i as u32))
+        else {
+            return None;
+        };
+        let typed_data = program
+            .libraries
+            .iter()
+            .position(|l| library_name(interner, l) == "dart.typed_data")
+            .map(|i| LibraryId(i as u32));
+        let Some(body) = bodies.units.get(u.0 as usize) else {
+            return None;
+        };
+        let unit_id = program.unit(u);
+        let a = &unit_id.ast;
+        let bracket_indices = a
+            .exprs
+            .iter()
+            .filter(|e| matches!(e.kind, ExprKind::Index { .. }))
+            .map(|e| e.span)
+            .collect();
+        Some(V {
+            program,
+            interner,
+            core,
+            outline,
+            bodies,
+            the_inferred,
+            body,
+            u,
+            a,
+            source: &unit_id.source,
+            ffi,
+            typed_data,
+            t: Table::Free(table),
+            out: Vec::new(),
+            cascades: crate::phase_catch_error::cascade_targets(a),
+            parents: crate::typed_lints::unit_parents(program, u),
+            indices: None,
+            bracket_indices,
+            the_break: false,
+        })
+    }
+
+    // -- Layout --------------------------------------------------------------
+
+    /// Records the value of each annotation of `metadata` in `found` and gives
+    /// them in order.
+    fn layout_values(
+        &mut self,
+        metadata: &'a [ast::Annotation],
+        found: &mut LayoutAnnotations,
+    ) -> Vec<LayoutAnnotation> {
+        let mut values = Vec::new();
+        for m in metadata {
+            let Some(i) = self.annotation_instance(self.u, m) else {
+                continue;
+            };
+            let value = LayoutAnnotation {
+                class: i.class,
+                dimensions: i.size(),
+                packing: i.alignment,
+            };
+            values.push(value.clone());
+            found.values.insert((self.u, m.span.start), value);
+        }
+        values
+    }
+
+    /// `_checkCompoundClass` (the packing) and `_checkFieldAnnotations` of `c`.
+    fn compound_layout(&mut self, c: ClassId, found: &mut LayoutAnnotations) {
+        let class = self.program.class(c);
+        let Some(decl) = class.decl else { return };
+        let decl = &self.a.decls[decl.decl.0 as usize];
+        let span = match &decl.kind {
+            DeclKind::Class(k) => k.name.span,
+            _ => decl.span,
+        };
+        let packings: Vec<Option<i64>> = self
+            .layout_values(&decl.metadata, found)
+            .iter()
+            .filter(|v| self.ffi_class(v.class, "Packed"))
+            .map(|v| v.packing)
+            .collect();
+        let of_struct = class
+            .supertype_class
+            .is_some_and(|s| self.ffi_class(s, "Struct"));
+        // In a union the annotation has no effect.
+        if of_struct && !packings.is_empty() {
+            if packings.len() > 1 {
+                found.errors.push((
+                    self.u,
+                    span,
+                    format!(
+                        "Struct '{}' must have at most one 'Packed' annotation.",
+                        self.name(class.name)
+                    ),
+                ));
+            }
+            if !matches!(packings[0], Some(1 | 2 | 4 | 8 | 16)) {
+                found.errors.push((
+                    self.u,
+                    span,
+                    "Only packing to 1, 2, 4, 8, and 16 bytes is supported.".to_string(),
+                ));
+            }
+        }
+        let fields: Vec<VariableId> = class
+            .fields
+            .iter()
+            .copied()
+            .filter(|v| {
+                let v = self.program.variable(*v);
+                v.external && !v.static_
+            })
+            .collect();
+        for &v in &fields {
+            let VariableRef::Field {
+                unit,
+                member,
+                index,
+            } = self.program.variable(v).node
+            else {
+                continue;
+            };
+            if unit != self.u {
+                continue;
+            }
+            let member = self.a.member(member);
+            let MemberKind::Field(list) = &member.kind else {
+                continue;
+            };
+            let Some(name) = list.variables.get(index).map(|v| v.name) else {
+                continue;
+            };
+            let values = self.layout_values(&member.metadata, found);
+            let last = fields.last() == Some(&v);
+            self.field_layout(v, name.span, &values, last, found);
+        }
+    }
+
+    fn native_variable_layout(&mut self, v: VariableId, found: &mut LayoutAnnotations) {
+        let VariableRef::TopLevel { decl, index, .. } = self.program.variable(v).node else {
+            return;
+        };
+        let decl = &self.a.decls[decl.0 as usize];
+        let DeclKind::Variables(list) = &decl.kind else {
+            return;
+        };
+        let Some(name) = list.variables.get(index).map(|v| v.name) else {
+            return;
+        };
+        let values = self.layout_values(&decl.metadata, found);
+        let native = values.iter().any(|v| self.ffi_class(v.class, "Native"));
+        if native && self.is_ffi_t(self.variable_type(v), "Array") {
+            self.field_layout(v, name.span, &values, false, found);
+        }
+    }
+
+    /// The annotations `values` of the field or native variable `v`, against its
+    /// type.
+    fn field_layout(
+        &mut self,
+        v: VariableId,
+        span: Span,
+        values: &[LayoutAnnotation],
+        last: bool,
+        found: &mut LayoutAnnotations,
+    ) {
+        let name = self.name(self.program.variable(v).name);
+        let declared = self.variable_type(v);
+        let mut refuse = |message: String| found.errors.push((self.u, span, message));
+        if self.is_ffi_t(declared, "Array") {
+            let sizes: Vec<&LayoutAnnotation> = values
+                .iter()
+                .filter(|v| self.ffi_class(v.class, "Array"))
+                .collect();
+            let [size] = sizes[..] else {
+                return refuse(format!(
+                    "Field '{name}' must have exactly one 'Array' annotation."
+                ));
+            };
+            let (dimensions, variable) = size.dimensions.clone().unwrap_or_default();
+            if dimensions.len() != self.array_dimensions(declared) {
+                refuse(format!(
+                    "Field '{name}' must have an 'Array' annotation that matches the dimensions."
+                ));
+            }
+            if variable && !last {
+                refuse(
+                    "Variable length 'Array's must only occur as the last field of Structs."
+                        .to_string(),
+                );
+            }
+            if variable && dimensions.first().is_some_and(|d| *d < 0) {
+                refuse(
+                    "The variable dimension of a variable-length array must be non-negative."
+                        .to_string(),
+                );
+            }
+            // Up to 3.6, whose variable first dimension is always 0, the front end
+            // does not look at the other ones.
+            if (!variable || self.has_variable_dimension())
+                && dimensions
+                    .iter()
+                    .skip(usize::from(variable))
+                    .any(|d| *d <= 0)
+            {
+                refuse("Array dimensions must be positive numbers.".to_string());
+            }
+        } else if self.is_int(declared) || self.is_double(declared) || self.is_bool(declared) {
+            let native = values.iter().filter(|v| self.native_value(v.class)).count();
+            if native != 1 {
+                refuse(format!(
+                    "Field '{name}' requires exactly one annotation to declare its native type, \
+                     which cannot be Void. dart:ffi Structs and Unions cannot have regular Dart \
+                     fields."
+                ));
+            }
+        }
+    }
+
+    /// The library has `Array.variableWithVariableDimension` (3.7 on).
+    fn has_variable_dimension(&self) -> bool {
+        self.interner
+            .lookup("variableWithVariableDimension")
+            .zip(self.ffi_class_by_name("Array"))
+            .is_some_and(|(name, array)| {
+                let array = self.program.class(array);
+                array.constructors.contains_key(&name)
+            })
+    }
+
+    /// A class that declares a number or a `bool` of C (`_getFieldType` and
+    /// `_isUserAbiSpecificInteger`).
+    fn native_value(&self, c: ClassId) -> bool {
+        let k = self.program.class(c);
+        let name = self.name(k.name);
+        k.supertype_class
+            .is_some_and(|s| self.ffi_class(s, "AbiSpecificInteger"))
+            || self.of_ffi(c)
+                && (FIXED_INTEGERS.contains(&name) || matches!(name, "Float" | "Double" | "Bool"))
+    }
 
     fn table(&mut self) -> &mut TypeTable {
         match &mut self.t {
@@ -1261,6 +1608,7 @@ impl<'a> V<'a> {
             list: None,
             dimensions: [None; 5],
             variable: None,
+            variable_dimension: 0,
             map: None,
         })
     }
@@ -1297,6 +1645,7 @@ impl<'a> V<'a> {
             list: None,
             dimensions: [None; 5],
             variable: None,
+            variable_dimension: 0,
             map: None,
         };
         if !self.of_ffi(c) {
@@ -1359,9 +1708,22 @@ impl<'a> V<'a> {
                 }
                 i.variable = Some(true);
             }
+            ("Array", "variableWithVariableDimension") => {
+                for k in 0..5 {
+                    i.dimensions[k] = positional_args.get(k).and_then(integer);
+                }
+                // `variableDimension = dimension1`: without the argument the
+                // length is not variable.
+                i.variable = Some(i.dimensions[0].is_some());
+            }
             ("Array", "variableMulti") => {
                 i.list = positional_args.first().and_then(list);
                 i.variable = Some(true);
+                i.variable_dimension = named_args
+                    .iter()
+                    .find(|(n, _)| self.name(*n) == "variableDimension")
+                    .and_then(|(_, v)| integer(v))
+                    .unwrap_or(0);
             }
             ("AbiSpecificIntegerMapping", "") => {
                 i.map = positional_args.first().and_then(|v| match &v.state {
@@ -2227,26 +2589,10 @@ impl<'a> V<'a> {
             self.report(cf::EXTRA_SIZE_ANNOTATION_CARRAY, m.span, &[]);
         }
         // `arraySizeDimensions`.
-        let (dimensions, variable) = match self.annotation_instance(u, the_first) {
-            Some(i) => {
-                let variable = i.variable.unwrap_or(false);
-                match i.list {
-                    Some(l) => {
-                        let mut d = Vec::new();
-                        if variable {
-                            d.push(0);
-                        }
-                        d.extend(l);
-                        (d, variable)
-                    }
-                    None => (
-                        i.dimensions.iter().flatten().copied().collect::<Vec<i64>>(),
-                        variable,
-                    ),
-                }
-            }
-            None => (Vec::new(), false),
-        };
+        let (dimensions, variable) = self
+            .annotation_instance(u, the_first)
+            .and_then(|i| i.size())
+            .unwrap_or_default();
         if dimensions.len() != expected_dimensions {
             self.report(cf::SIZE_ANNOTATION_DIMENSIONS, the_first.span, &[]);
         }
@@ -2255,8 +2601,18 @@ impl<'a> V<'a> {
         }
         // The argument nodes: the elements of the single list, or the arguments.
         let mut nodes: Vec<Span> = Vec::new();
+        // `@Array.variableMulti([…], variableDimension: …)`: every error is at the
+        // value of the named argument.
+        let mut variable_node = None;
         if let Some(args) = &the_first.arguments {
             match &args.args[..] {
+                [x, y]
+                    if x.name.is_none()
+                        && y.name.is_some()
+                        && matches!(self.a.expr(x.value).kind, ExprKind::List { .. }) =>
+                {
+                    variable_node = Some(self.span(y.value));
+                }
                 [x] if x.name.is_none()
                     && matches!(self.a.expr(x.value).kind, ExprKind::List { .. }) =>
                 {
@@ -2269,7 +2625,7 @@ impl<'a> V<'a> {
                 }
                 xs => {
                     for x in xs {
-                        nodes.push(self.argument_span(x));
+                        nodes.push(self.span(x.value));
                     }
                 }
             }
@@ -2282,12 +2638,15 @@ impl<'a> V<'a> {
         // that exists up to `i`, and the annotation when there are no arguments.
         let reference_313 =
             self.program.reference(self.u) == dartforge_diagnostics::AnalyzerReference::V3_13;
-        let mut error_node = the_first.span;
+        let mut error_node = variable_node.unwrap_or(the_first.span);
         for (i, d) in dimensions.iter().enumerate() {
             if reference_313 && let Some(&s) = nodes.get(i) {
                 error_node = s;
             }
             if i == 0 && variable {
+                if *d < 0 {
+                    self.report(cf::NEGATIVE_VARIABLE_DIMENSION, error_node, &[]);
+                }
                 continue;
             }
             if *d <= 0 {
