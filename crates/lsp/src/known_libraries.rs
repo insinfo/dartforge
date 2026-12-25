@@ -14,6 +14,7 @@
 
 use crate::DocumentStore;
 use dartforge_elements::config::PackageConfig;
+use dartforge_elements::file_mark::FileMark;
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_frontend::ast::{self, DeclKind, DirectiveKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -48,7 +49,7 @@ pub(crate) const OF_TYPE: &[Kind] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Fingerprint {
     Open(i32, usize),
-    Disk(Option<(SystemTime, u64)>),
+    Disk(FileMark),
 }
 
 /// A public top-level name: the kind, the start of the declaration and, for
@@ -277,6 +278,11 @@ pub(crate) struct Resolver<'a> {
 
 impl Resolver<'_> {
     pub(crate) fn path(&self, from: &Path, uri: &str) -> Option<PathBuf> {
+        let path = self.written_path(from, uri)?;
+        Some(dartforge_elements::file_name::on_disk(&path).into_owned())
+    }
+
+    fn written_path(&self, from: &Path, uri: &str) -> Option<PathBuf> {
         if let Some(name) = uri.strip_prefix("dart:") {
             return self.sdk?.libraries.get(name).map(|l| l.path.clone());
         }
@@ -301,25 +307,22 @@ impl LibraryIndex {
         let open = uri
             .as_ref()
             .and_then(|u| Some((documents.version(u.as_str())?, documents.get(u.as_str())?)));
-        let fingerprint = match open {
-            Some((v, t)) => Fingerprint::Open(v, t.len()),
-            None => Fingerprint::Disk(
-                std::fs::metadata(path)
-                    .ok()
-                    .and_then(|m| Some((m.modified().ok()?, m.len()))),
-            ),
+        let valid = match (open, self.summaries.get_mut(path)) {
+            (Some((v, t)), Some((f, _))) => *f == Fingerprint::Open(v, t.len()),
+            (None, Some((Fingerprint::Disk(mark), _))) => mark.still(path),
+            _ => false,
         };
-        let valid = self
-            .summaries
-            .get(path)
-            .is_some_and(|(i, _)| *i == fingerprint);
         if !valid {
-            let text = match open {
-                Some((_, t)) => t.to_string(),
-                None => std::fs::read_to_string(path).ok()?,
+            let entry = match open {
+                Some((v, t)) => (Fingerprint::Open(v, t.len()), summarize(t)),
+                None => {
+                    let since = SystemTime::now();
+                    let text = std::fs::read_to_string(path).ok()?;
+                    let mark = FileMark::of_text(path, &text, since);
+                    (Fingerprint::Disk(mark), summarize(&text))
+                }
             };
-            self.summaries
-                .insert(path.to_path_buf(), (fingerprint, summarize(&text)));
+            self.summaries.insert(path.to_path_buf(), entry);
         }
         self.summaries.get(path).map(|(_, r)| r)
     }

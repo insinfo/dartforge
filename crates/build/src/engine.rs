@@ -24,6 +24,7 @@ use crate::packages::PackageGraph;
 use crate::plan::{Configs, Phase, Plan, TargetNode, phases};
 use crate::query::{Digest, Query, SemanticDb, digest_bytes};
 use dartforge_elements::config::PackageConfig;
+use dartforge_elements::file_mark::{Check, FileMark};
 use dartforge_elements::generated::{Generation, GenerationBuilder, key};
 use dartforge_elements::model::Program;
 use dartforge_elements::unit_cache::FileStamp;
@@ -32,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Debug, Clone)]
 pub struct EngineOptions {
@@ -292,7 +293,9 @@ pub struct Engine {
     dirs: Vec<PathBuf>,
     /// Configuration files: when one changes, the plan is rebuilt.
     config_files: Vec<PathBuf>,
-    marks: HashMap<PathBuf, Option<FileStamp>>,
+    marks: HashMap<PathBuf, FileMark>,
+    /// When the current update started: what its actions read, they read after.
+    since: SystemTime,
     /// What [`Engine::changes`] looks at (recomputed on every update).
     watched: Vec<PathBuf>,
     generation: Arc<Generation>,
@@ -504,6 +507,7 @@ impl Engine {
             dirs,
             config_files,
             marks: HashMap::new(),
+            since: SystemTime::now(),
             watched: Vec::new(),
             generation: Arc::new(Generation::default()),
             warned: HashSet::new(),
@@ -516,7 +520,7 @@ impl Engine {
         };
         m.request_by_filters();
         for c in m.config_files.iter().chain(&m.dirs) {
-            m.marks.insert(c.clone(), FileStamp::read(c));
+            m.marks.insert(c.clone(), FileMark::read(c));
         }
         m.recompute_watched();
         if m.options.persist {
@@ -571,10 +575,26 @@ impl Engine {
         let v = self.compute_watched();
         for p in &v {
             if !self.marks.contains_key(p) {
-                self.marks.insert(p.clone(), FileStamp::read(p));
+                let mut mark = FileMark::read_since(p, self.since);
+                // Written about when an action read it, and not what it read.
+                if mark.is_recent() && !self.is_as_read(p) {
+                    mark = FileMark::default();
+                }
+                self.marks.insert(p.clone(), mark);
             }
         }
         self.watched = v;
+    }
+
+    /// The file at `p` has the content the actions read.
+    fn is_as_read(&self, p: &Path) -> bool {
+        let now = crate::query::digest_file(p);
+        self.records
+            .iter()
+            .flatten()
+            .flat_map(|r| r.queries.iter())
+            .chain(self.package_rounds.values().flat_map(|p| p.queries.iter()))
+            .all(|(q, read)| !matches!(q, Query::File(f) if f == p) || *read == now)
     }
 
     fn compute_watched(&self) -> Vec<PathBuf> {
@@ -606,7 +626,7 @@ impl Engine {
         p.starts_with(self.package_graph.root_dir.join(".dart_tool"))
     }
 
-    /// Watched paths whose mark changed since the last look (mtime and size).
+    /// Watched paths whose mark changed since the last look.
     pub fn changes(&mut self) -> Vec<PathBuf> {
         // One `stat` per watched path, in parallel like `AnalyzedUnitCache` (on
         // Windows each `stat` goes through the antivirus).
@@ -615,16 +635,16 @@ impl Engine {
             .map(|n| n.get())
             .unwrap_or(4)
             .min(8);
-        let now: Vec<Option<FileStamp>> = if paths.len() < 64 || threads < 2 {
-            paths.iter().map(|p| FileStamp::read(p)).collect()
+        let marks = &self.marks;
+        let look = |p: &PathBuf| marks.get(p).map_or(Check::Changed, |m| m.check(p));
+        let now: Vec<Check> = if paths.len() < 64 || threads < 2 {
+            paths.iter().map(look).collect()
         } else {
             let chunk = paths.len().div_ceil(threads);
             std::thread::scope(|s| {
                 let hs: Vec<_> = paths
                     .chunks(chunk)
-                    .map(|c| {
-                        s.spawn(move || c.iter().map(|p| FileStamp::read(p)).collect::<Vec<_>>())
-                    })
+                    .map(|c| s.spawn(move || c.iter().map(look).collect::<Vec<_>>()))
                     .collect();
                 hs.into_iter()
                     .flat_map(|h| h.join().unwrap_or_default())
@@ -632,14 +652,16 @@ impl Engine {
             })
         };
         let mut v = Vec::new();
-        for (p, m) in self.watched.iter().zip(now) {
-            match self.marks.get(p) {
-                Some(before) if *before == m => {}
-                _ => {
+        for (p, check) in self.watched.iter().zip(now) {
+            let mark = match check {
+                Check::Same => continue,
+                Check::Settled(mark) => mark,
+                Check::Changed => {
                     v.push(p.clone());
-                    self.marks.insert(p.clone(), m);
+                    FileMark::read(p)
                 }
-            }
+            };
+            self.marks.insert(p.clone(), mark);
         }
         v
     }
@@ -870,7 +892,7 @@ impl Engine {
         for d in &dirs {
             self.marks
                 .entry(d.clone())
-                .or_insert_with(|| FileStamp::read(d));
+                .or_insert_with(|| FileMark::read(d));
         }
         self.graph = graph;
         self.per_phase = per_phase;
@@ -889,6 +911,7 @@ impl Engine {
         changed: &[PathBuf],
         demand: Demand,
     ) -> Result<Update, String> {
+        self.since = SystemTime::now();
         let mut at = self.update_pass(ctx, changed, demand)?;
         // `--build-filter`: a step that ran read the output of an action that
         // was not requested — the official tool builds it on the spot

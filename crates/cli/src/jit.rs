@@ -319,10 +319,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
     Ok(())
 }
 
-/// Stamp of the Dart sources under `root` and of the package configuration
-/// used by the loader: names, modification instants and sizes in a stable
-/// order. It changes when a file changes, appears, disappears or is renamed,
-/// even if the sum of sizes and dates stays the same.
+/// The Dart sources under `root` and the package configuration used by the
+/// loader, as they were when last looked at: a file that changes, appears,
+/// disappears or is renamed is a change.
 ///
 /// It is deliberately simple: R0 recompiles the whole program on every
 /// change, so knowing **which** file changed is of no use yet. The root is
@@ -330,57 +329,57 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
 /// `.dart_tool`, `build` and hidden directories are
 /// left out of the source scan. `package_config.json` is watched separately.
 #[cfg(any(feature = "jit", test))]
-fn stamp(root: &Path, packages: Option<&Path>) -> (u64, usize) {
-    use std::hash::{Hash, Hasher};
+#[derive(Default)]
+struct Sources {
+    /// In a stable order; the configuration is the last one.
+    marks: Vec<(PathBuf, dartforge_elements::file_mark::FileMark)>,
+    looked: bool,
+}
 
-    fn walk(dir: &Path, sources: &mut Vec<(PathBuf, u128, u64)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let path = e.path();
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            let Ok(kind) = e.file_type() else { continue };
-            if kind.is_dir() {
-                if !name.starts_with('.') && name != "build" {
-                    walk(&path, sources);
+#[cfg(any(feature = "jit", test))]
+impl Sources {
+    /// Looks at the disk again: whether something changed since the last look
+    /// (the first one always finds a change).
+    fn changed(&mut self, root: &Path, packages: Option<&Path>) -> bool {
+        fn walk(dir: &Path, sources: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                let Ok(kind) = e.file_type() else { continue };
+                if kind.is_dir() {
+                    if !name.starts_with('.') && name != "build" {
+                        walk(&e.path(), sources);
+                    }
+                } else if kind.is_file() && name.ends_with(".dart") {
+                    sources.push(e.path());
                 }
-            } else if name.ends_with(".dart") {
-                let Ok(meta) = e.metadata() else { continue };
-                if !meta.is_file() {
-                    continue;
-                }
-                let t = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                sources.push((path, t, meta.len()));
             }
         }
+        let mut paths = Vec::new();
+        walk(root, &mut paths);
+        paths.sort_unstable();
+        paths.extend(
+            packages
+                .map(Path::to_path_buf)
+                .or_else(|| dartforge_elements::config::PackageConfig::discover(root)),
+        );
+        let same = std::mem::replace(&mut self.looked, true)
+            && self.marks.iter().map(|(p, _)| p).eq(&paths)
+            && self.marks.iter_mut().all(|(p, mark)| mark.still(p));
+        if !same {
+            self.marks = paths
+                .into_iter()
+                .map(|p| {
+                    let mark = dartforge_elements::file_mark::FileMark::read(&p);
+                    (p, mark)
+                })
+                .collect();
+        }
+        !same
     }
-    let mut sources = Vec::new();
-    walk(root, &mut sources);
-    sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
-    sources.hash(&mut hash);
-    let config = packages
-        .map(Path::to_path_buf)
-        .or_else(|| dartforge_elements::config::PackageConfig::discover(root));
-    config.hash(&mut hash);
-    if let Some(config) = config {
-        let state = std::fs::metadata(&config).ok().map(|meta| {
-            let modified = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos());
-            (modified, meta.len())
-        });
-        state.hash(&mut hash);
-    }
-    (hash.finish(), sources.len())
 }
 
 /// Directory of the `reload` IR generations, removed on any exit that
@@ -515,11 +514,9 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
     let mut generation = 0u32;
     let mut child: Option<std::process::Child> = None;
     let mut end_reported = false;
-    let mut last = None;
+    let mut sources = Sources::default();
     loop {
-        let now = stamp(&root, packages.as_deref());
-        if last != Some(now) {
-            last = Some(now);
+        if sources.changed(&root, packages.as_deref()) {
             let start = std::time::Instant::now();
             match emit(&input, sdk.as_deref(), packages.as_deref(), &language) {
                 Err(error) => {
@@ -708,11 +705,9 @@ fn live_reload(
     // The first generation: the session depends on the IR (the embedded
     // runtime or the source-built SDK library). A first compilation that
     // fails waits for the next edit.
-    let mut last = None;
+    let mut sources = Sources::default();
     let (mut session, ir) = loop {
-        let now = stamp(root, packages);
-        if last != Some(now) {
-            last = Some(now);
+        if sources.changed(root, packages) {
             match emit(input, sdk, packages, language) {
                 Ok(ir) => {
                     let sdk_dll = sdk_library(&ir.text, sdk)?;
@@ -745,9 +740,7 @@ fn live_reload(
                 }
                 eprintln!("[reload] the program ended with code {}; waiting for edits", end.exit_code);
             }
-            let now = stamp(root, packages);
-            if last != Some(now) {
-                last = Some(now);
+            if sources.changed(root, packages) {
                 let start = std::time::Instant::now();
                 let ir = match emit_generation(input, sdk, packages, language, Some(live_ir.clone())) {
                     Ok(ir) => ir,
@@ -831,7 +824,7 @@ fn live_reload(
 
 #[cfg(test)]
 mod argument_tests {
-    use super::{reload_source_root, runtime_package_config, split_program_arguments, stamp};
+    use super::{Sources, reload_source_root, runtime_package_config, split_program_arguments};
     use std::ffi::OsString;
 
     #[test]
@@ -874,13 +867,28 @@ mod argument_tests {
         let library = root.join("example/lib/view.dart");
         std::fs::write(&library, "int value() => 1;\n").unwrap();
         assert_eq!(reload_source_root(&input), root.join("example"));
-        let before = stamp(reload_source_root(&input), None);
+        let mut sources = Sources::default();
+        assert!(sources.changed(reload_source_root(&input), None));
+        assert!(!sources.changed(reload_source_root(&input), None));
         std::fs::write(&library, "int value() => 123456;\n").unwrap();
-        assert_ne!(
-            before,
-            stamp(reload_source_root(&input), None),
+        assert!(
+            sources.changed(reload_source_root(&input), None),
             "ordinary bin entry must notice sibling lib edits"
         );
+        // Two edits of one length within the second of a coarse file system.
+        let set_date = |date| {
+            let file = std::fs::File::options().write(true).open(&library).unwrap();
+            file.set_modified(date).unwrap();
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(now.as_secs() + 600);
+        set_date(second);
+        assert!(sources.changed(reload_source_root(&input), None));
+        std::fs::write(&library, "int value() => 654321;\n").unwrap();
+        set_date(second);
+        assert!(sources.changed(reload_source_root(&input), None));
         std::fs::remove_file(root.join("example/pubspec.yaml")).unwrap();
         assert_eq!(reload_source_root(&input), root);
         std::fs::remove_file(root.join("pubspec.yaml")).unwrap();

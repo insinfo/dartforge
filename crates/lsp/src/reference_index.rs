@@ -368,6 +368,11 @@ fn line_table(text: &str) -> (Vec<u32>, Vec<(u32, u32)>) {
     (lines, wide)
 }
 
+/// The date of a record whose file was written too recently for its date to
+/// tell a later change ([`dartforge_elements::file_mark`]): no file has it, so
+/// the text is always compared.
+const RECENT: u64 = u64::MAX;
+
 /// The modification time (nanoseconds since the epoch, 0 when unknown) and
 /// the size of a file.
 pub(crate) fn file_date(path: &Path) -> (u64, Option<u64>) {
@@ -713,7 +718,10 @@ impl Emit<'_> {
                 .collect();
             referenced.sort_unstable();
             let frozen = !inside(&path, root);
-            let (modified, disk_length) = file_date(&path);
+            let asked = std::time::SystemTime::now();
+            let (date, disk_length) = file_date(&path);
+            let settled = dartforge_elements::file_mark::is_settled(u128::from(date), asked);
+            let modified = if settled { date } else { RECENT };
             // Dependencies can also have unsaved overlays from another open
             // project. Equal lengths do not establish that their text is the
             // disk's, and this flag must remain valid after closing an overlay.

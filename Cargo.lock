@@ -581,6 +581,7 @@ dependencies = [
  "dartforge-diagnostics",
  "dartforge-frontend",
  "dartforge-intern",
+ "icu_normalizer",
  "postcard",
  "serde",
  "serde_json",

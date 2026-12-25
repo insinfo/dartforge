@@ -57,6 +57,11 @@ pub struct SdkLayout {
     /// (the native and WebAssembly targets), off for the entries that load the
     /// SDK's own libraries.
     pub refuses_private_imports: bool,
+    /// Records the files of a program by the names the disk lists
+    /// ([`crate::file_name::on_disk`]), not as the directives spell them: on
+    /// for the analysis, which compares them with folder listings and with the
+    /// editor's documents. A compilation keeps the spelling of the source.
+    pub disk_names: bool,
 }
 
 /// Command-line language options: `--language-version x.y` (the current
@@ -188,6 +193,7 @@ impl SdkLayout {
             replacements: HashMap::new(),
             user_import_errors: HashMap::new(),
             refuses_private_imports: false,
+            disk_names: false,
         })
     }
 
@@ -276,6 +282,7 @@ impl SdkLayout {
             replacements: HashMap::new(),
             user_import_errors: HashMap::new(),
             refuses_private_imports: false,
+            disk_names: false,
         })
     }
 

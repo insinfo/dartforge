@@ -1329,9 +1329,11 @@ pub fn write_with_options(
     static PATCHED_LENGTHS: std::sync::Mutex<Vec<PatchedLength>> =
         std::sync::Mutex::new(Vec::new());
     let dest = dir.join("dart_sdk.js");
+    let asked = std::time::SystemTime::now();
     let meta =
         std::fs::metadata(dart_sdk_js).map_err(|e| format!("{}: {e}", dart_sdk_js.display()))?;
     let key = (meta.len(), meta.modified().ok());
+    let stamp = dartforge_elements::unit_cache::FileStamp::of(&meta);
     let known = PATCHED_LENGTHS.lock().ok().and_then(|v| {
         v.iter()
             .find(|(p, l, m, _)| p == dart_sdk_js && (*l, *m) == key)
@@ -1346,7 +1348,9 @@ pub fn write_with_options(
             std::fs::write(&dest, patched.as_bytes())
                 .map_err(|e| format!("{} → {}: {e}", dart_sdk_js.display(), dest.display()))?;
         }
-        if let Ok(mut v) = PATCHED_LENGTHS.lock() {
+        if dartforge_elements::file_mark::is_settled(stamp.mtime_ns, asked)
+            && let Ok(mut v) = PATCHED_LENGTHS.lock()
+        {
             v.retain(|(p, ..)| p != dart_sdk_js);
             v.push((
                 dart_sdk_js.to_path_buf(),

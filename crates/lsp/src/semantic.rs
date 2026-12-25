@@ -97,7 +97,11 @@ impl SemanticAnalyzer {
     /// let a = dartforge_lsp::SemanticAnalyzer::new(None);
     /// assert_eq!(a.session_stats().loaded, 0);
     /// ```
-    pub fn new(sdk: Option<SdkLayout>) -> Self {
+    pub fn new(mut sdk: Option<SdkLayout>) -> Self {
+        // The programs are compared with folder listings and open documents.
+        if let Some(sdk) = &mut sdk {
+            sdk.disk_names = true;
+        }
         let display_reference = sdk.as_ref().map_or(
             crate::query::DisplayReference::default(),
             crate::query::DisplayReference::for_sdk,
@@ -1250,7 +1254,8 @@ pub(crate) fn owning_library(
             return dartforge_elements::config::PackageConfig::load(&config)
                 .ok()?
                 .resolve_package_uri(&uri)
-                .ok();
+                .ok()
+                .map(|p| key(&p));
         }
         return Some(key(&path.parent()?.join(uri)));
     }

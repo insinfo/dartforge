@@ -26,6 +26,7 @@ use crate::dartdoc;
 use crate::query::Query;
 use crate::semantic::SemanticAnalyzer;
 use dartforge_diagnostics::Span;
+use dartforge_elements::file_mark::FileMark;
 use dartforge_elements::model::{
     ClassId, Element, ExtensionId, FunctionElementId, FunctionKind, FunctionRef, LibraryId,
     Program, UnitId, VariableId, VariableRef,
@@ -321,17 +322,17 @@ pub(crate) fn symbol_context_files(root: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> 
     output
 }
 
-/// The folders [`project_files`] walks (the root included), each with its
-/// modification time: a `.dart` file created, renamed or deleted in one changes
-/// that time, so comparing them tells whether the list of files changed without
-/// walking the tree again (`stat` per folder instead of reading every folder).
-pub(crate) fn project_dirs(root: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+/// The folders [`project_files`] walks (the root included), each with its mark:
+/// a `.dart` file created, renamed or deleted in one changes the mark, so
+/// checking them tells whether the list of files changed without walking the
+/// tree again (`stat` per folder instead of reading every folder).
+pub(crate) fn project_dirs(root: &Path) -> Vec<(PathBuf, FileMark)> {
     let mut output = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let modified = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
+        let mark = FileMark::read(&dir);
         let Ok(entries) = std::fs::read_dir(&dir) else {
-            output.push((dir, modified));
+            output.push((dir, mark));
             continue;
         };
         for e in entries.flatten() {
@@ -345,9 +346,9 @@ pub(crate) fn project_dirs(root: &Path) -> Vec<(PathBuf, Option<std::time::Syste
                 stack.push(path);
             }
         }
-        output.push((dir, modified));
+        output.push((dir, mark));
     }
-    output.sort();
+    output.sort_by(|a, b| a.0.cmp(&b.0));
     output
 }
 

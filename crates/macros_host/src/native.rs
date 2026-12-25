@@ -128,15 +128,9 @@ pub fn compile(
 /// does).
 fn cache_key(cfg: &NativeConfig, main: &Path, pc: &Path) -> Result<String, String> {
     let mut h = blake3::Hasher::new();
-    let meta =
-        std::fs::metadata(&cfg.compiler).map_err(|e| format!("{}: {e}", cfg.compiler.display()))?;
-    let date = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    h.update(format!("{}|{}|{date}\n", cfg.compiler.display(), meta.len()).as_bytes());
+    let compiler = dartforge_elements::file_mark::identity(&cfg.compiler)
+        .map_err(|e| format!("{}: {e}", cfg.compiler.display()))?;
+    h.update(format!("{}|{compiler}\n", cfg.compiler.display()).as_bytes());
     h.update(cfg.sdk_lib.to_string_lossy().as_bytes());
     let mut sdk = dartforge_elements::sdk::SdkLayout::load(&cfg.sdk_lib, "vm")?;
     sdk.current_version = dartforge_frontend::LanguageVersion::new(3, 6);

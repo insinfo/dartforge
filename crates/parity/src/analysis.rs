@@ -1227,8 +1227,15 @@ impl Resident {
         {
             return Some(*part);
         }
+        let seen = std::time::SystemTime::now();
         let part = is_part(&std::fs::read_to_string(c).ok()?);
-        self.context_parts.insert(c.to_path_buf(), (stamp, part));
+        // A file written this recently may change again and keep its date: it is
+        // read at the next analysis too.
+        if dartforge_elements::file_mark::is_settled(stamp.mtime_ns, seen) {
+            self.context_parts.insert(c.to_path_buf(), (stamp, part));
+        } else {
+            self.context_parts.remove(c);
+        }
         Some(part)
     }
 
@@ -1747,6 +1754,7 @@ fn generated_by_build(c: &dartforge_elements::PackageConfig, target: &Path) -> b
 impl Engine {
     pub fn new(sdk_lib: &Path) -> Result<Engine, String> {
         let mut sdk = SdkLayout::load(sdk_lib, "dartdevc")?;
+        sdk.disk_names = true;
         // `dart analyze` uses no compilation profile: it sees every public
         // library of the platform, from source and without patches. Those the
         // DDC profile lacks (`dart:ffi`, `dart:mirrors`, `dart:cli`,

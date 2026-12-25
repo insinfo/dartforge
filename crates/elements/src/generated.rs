@@ -35,7 +35,8 @@ pub struct Generation {
 
 /// Normalizes the path to serve as a key: lexically (without touching the
 /// disk, since the file does not exist) and without Windows' verbatim
-/// prefix.
+/// prefix. Only names outside ASCII are looked up on macOS, where a file has
+/// two spellings ([`crate::file_name::on_disk`]).
 pub fn key(path: &Path) -> PathBuf {
     key_of(path).into_owned()
 }
@@ -55,7 +56,7 @@ pub fn key_of(path: &Path) -> std::borrow::Cow<'_, Path> {
                 .all(|c| !c.is_empty() && c != b"." && c != b"..")
             && path.to_str().is_some()
         {
-            return std::borrow::Cow::Borrowed(path);
+            return crate::file_name::on_disk(path);
         }
     }
     // On Windows, a drive path with `\` separators only (`C:\a\b.dart`, as the
@@ -80,9 +81,8 @@ pub fn key_of(path: &Path) -> std::borrow::Cow<'_, Path> {
             return std::borrow::Cow::Borrowed(path);
         }
     }
-    std::borrow::Cow::Owned(crate::config::without_verbatim(crate::load::normalize(
-        path,
-    )))
+    let plain = crate::config::without_verbatim(crate::load::normalize(path));
+    std::borrow::Cow::Owned(crate::file_name::on_disk(&plain).into_owned())
 }
 
 impl Generation {

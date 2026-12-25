@@ -29,7 +29,9 @@ use crate::executor::{
     ExecutorError, ExtensionsRequest, RuntimeExtensions,
 };
 use crate::executor_deps::DEPENDENCIES;
-use crate::vm::{WrittenBootstrap, depfile_deps, write_bootstrap};
+use crate::vm::{
+    WrittenBootstrap, artifact_is_valid, date_from_start, depfile_deps, write_bootstrap,
+};
 use dartforge_dfexec::ProcessChannel;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -100,21 +102,6 @@ pub fn missing_dependencies(package_config: &Path) -> Result<Vec<&'static str>, 
         .map(|(n, _)| *n)
         .filter(|d| !names.contains(d))
         .collect())
-}
-
-/// Modification time, if the file exists.
-fn mtime(p: &Path) -> Option<SystemTime> {
-    std::fs::metadata(p).and_then(|m| m.modified()).ok()
-}
-
-/// Is the executable still valid? It exists, and no file that the bootstrap
-/// program loads is newer than it (or gone).
-fn executable_is_valid(exe: &Path, depfile: &Path) -> bool {
-    let (Some(t), Ok(text)) = (mtime(exe), std::fs::read_to_string(depfile)) else {
-        return false;
-    };
-    let deps = depfile_deps(&text);
-    !deps.is_empty() && deps.iter().all(|d| mtime(d).is_some_and(|m| m <= t))
 }
 
 /// The `libdfsdk_…` names (the source SDK library) that an executable's bytes
@@ -225,15 +212,9 @@ impl NativeExecutor {
             package_config: pc,
             mut hasher,
         } = write_bootstrap(t, &project_config, script)?;
-        let meta = std::fs::metadata(&self.cfg.compiler)
+        let compiler = dartforge_elements::file_mark::identity(&self.cfg.compiler)
             .map_err(|e| format!("{}: {e}", self.cfg.compiler.display()))?;
-        let date = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos());
-        hasher
-            .update(format!("{}|{}|{date}\n", self.cfg.compiler.display(), meta.len()).as_bytes());
+        hasher.update(format!("{}|{compiler}\n", self.cfg.compiler.display()).as_bytes());
         if let Some(s) = &self.cfg.sdk_lib {
             hasher.update(s.to_string_lossy().as_bytes());
         }
@@ -241,11 +222,12 @@ impl NativeExecutor {
         let exe = t.join(format!("executor-{key}{}", std::env::consts::EXE_SUFFIX));
         let dep = t.join(format!("executor-{key}.d"));
         self.measurement = NativeMeasurement::default();
-        if executable_is_valid(&exe, &dep) {
+        if artifact_is_valid(&exe, &dep, t) {
             self.measurement.executable_reused = true;
             return Ok((exe, key));
         }
         let t0 = Instant::now();
+        let start = SystemTime::now();
         let temporary = t.join(format!(
             "executor-{key}.tmp{}",
             std::env::consts::EXE_SUFFIX
@@ -281,6 +263,7 @@ impl NativeExecutor {
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
+        date_from_start(&temporary, start)?;
         std::fs::rename(&temporary, &exe).map_err(|e| format!("{}: {e}", exe.display()))?;
         let deps = program_files(&main, &pc, self.cfg.sdk_lib.as_deref())?;
         std::fs::write(&dep, depfile(&exe, &deps))

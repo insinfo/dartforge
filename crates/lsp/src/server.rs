@@ -283,6 +283,8 @@ pub struct Server<A = SyntacticAnalyzer> {
     work_progress: bool,
     /// The typed analysis is running and the client has already been notified.
     analyzing: bool,
+    /// The file names the editor spells otherwise than the disk.
+    spellings: crate::spelling::Spellings,
     /// Messages to the client produced outside `pump` (the start of the
     /// analysis), delivered on the next pass.
     pending_outputs: Vec<Value>,
@@ -498,6 +500,7 @@ impl<A: Analyzer> Server<A> {
             closing_labels: false,
             work_progress: false,
             analyzing: false,
+            spellings: Default::default(),
             pending_outputs: Vec::new(),
             formatting_jobs: Vec::new(),
             formatting_budget: FORMATTING_BUDGET,
@@ -713,6 +716,9 @@ impl<A: Analyzer> Server<A> {
                 v.extend(self.roots.iter().map(|r| r.join(p)));
             }
         }
+        for folder in &mut v {
+            *folder = dartforge_elements::file_name::on_disk(folder).into_owned();
+        }
         v
     }
 
@@ -827,7 +833,9 @@ impl<A: Analyzer> Server<A> {
         if let Some(t) = &self.typed {
             t.wait_idle(limit);
         }
-        self.drain_typed()
+        let mut outputs = self.drain_typed();
+        self.spell_for_editor(&mut outputs);
+        outputs
     }
 
     /// Waits for the typed analysis to go idle without publishing the result
@@ -1110,13 +1118,56 @@ impl<A: Analyzer> Server<A> {
     /// ignored: among them the client's responses to the server's only request
     /// (`workspace/diagnostic/refresh`), which carry no data.
     pub fn pump(&mut self) -> Vec<Value> {
+        let mut outputs = self.step();
+        self.spell_for_editor(&mut outputs);
+        outputs
+    }
+
+    /// Gives the editor back its own spelling of the files it named.
+    fn spell_for_editor(&self, outputs: &mut [Value]) {
+        for output in outputs {
+            self.spellings.outgoing(output);
+        }
+    }
+
+    /// The next message, with the file names as the disk spells them.
+    fn next_message(&mut self, outputs: &mut Vec<Value>) -> Option<Value> {
+        let mut message = self.queue.pop_front()?;
+        self.spellings.incoming(&mut message);
+        // A document opened before its file existed, by another spelling than
+        // the one the disk now lists: it goes on under that one.
+        let moved: Vec<(String, String)> = self
+            .documents
+            .uris()
+            .filter_map(|uri| Some((uri.to_owned(), crate::spelling::on_disk(uri)?)))
+            .collect();
+        for (uri, listed) in moved {
+            let (Some(version), Some(text)) =
+                (self.documents.version(&uri), self.documents.get(&uri))
+            else {
+                continue;
+            };
+            let open = json!({"method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": listed, "version": version, "text": text}
+            }});
+            let close = json!({"method": "textDocument/didClose", "params": {
+                "textDocument": {"uri": uri}
+            }});
+            outputs.extend(self.handle_notification(&close));
+            outputs.extend(self.handle_notification(&open));
+        }
+        Some(message)
+    }
+
+    /// The step of [`Server::pump`], with the disk's spellings.
+    fn step(&mut self) -> Vec<Value> {
         self.apply_cancellations();
         let mut outputs = Vec::new();
         while let Some(next) = self.queue.front() {
             if is_request(next) {
                 break;
             }
-            let message = self.queue.pop_front().expect("non-empty queue");
+            let message = self.next_message(&mut outputs).expect("non-empty queue");
             // A panic in a notification: the Dart server's `showMessage` and
             // `logMessage` (`lsp_analysis_server.dart`, `sendErrorResponse` and
             // `logException`), and the semantic session drops.
@@ -1150,7 +1201,7 @@ impl<A: Analyzer> Server<A> {
                 return outputs;
             }
         }
-        if let Some(request) = self.queue.pop_front() {
+        if let Some(request) = self.next_message(&mut outputs) {
             debug_assert!(is_request(&request));
             // A panic in a query does not bring the server down (Dart's never goes down
             // because of a request): the response is an internal error and the semantic

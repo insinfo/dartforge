@@ -91,14 +91,8 @@ pub fn executable_identity() -> String {
     let Ok(exe) = std::env::current_exe() else {
         return "?".into();
     };
-    let meta = std::fs::metadata(&exe).ok();
-    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let date = meta
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{}|{size}|{date}", exe.display())
+    let identity = dartforge_elements::file_mark::identity(&exe).unwrap_or_else(|_| "0|0".into());
+    format!("{}|{identity}", exe.display())
 }
 
 fn hex(d: &Digest) -> String {
