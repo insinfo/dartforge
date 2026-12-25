@@ -216,28 +216,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         let f = ast.function(fid);
         // Free variables that are locals visible here.
-        let (mut free_set, _) = capture::free_set(self.ctx, self.unit_id, ast, fid);
+        let mut captures: Vec<(SymbolId, super::locals::Local)> =
+            capture::free_set(self.ctx, self.unit_id, ast, fid)
+                .names
+                .into_iter()
+                .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
+                .collect();
         // A captured `late` local with an initializer: the closure may run the
-        // initializer, so it also captures what the initializer reads.
-        let mut k = 0;
-        while k < free_set.len() {
-            if let Some(local) = self.lookup_local(free_set[k])
-                && let Some(late) = &local.late
-                && let Some((unit, init)) = late.initializer
-            {
-                let init_ast = &self.ctx.program.unit(unit).ast;
-                for s in capture::expression_free_set(self.ctx, unit, init_ast, init) {
-                    if !free_set.contains(&s) {
-                        free_set.push(s);
-                    }
-                }
-            }
-            k += 1;
-        }
-        let captures: Vec<(SymbolId, super::locals::Local)> = free_set
-            .into_iter()
-            .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
-            .collect();
+        // initializer, so it also captures what the initializer reads. Only the
+        // first `named` captures are visible by name in the body.
+        let named = captures.len();
+        super::locals::add_late_dependencies(&mut captures);
         let with_this = self.this_param.is_some();
         let base = usize::from(with_this);
 
@@ -344,7 +333,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
-        b.local_const_keys = self.local_const_keys.clone();
+        b.local_consts = self.local_consts.clone();
+        b.in_try_or_local_function = true;
         if f.modifier == AsyncModifier::None {
             b.return_context = typ.and_then(|t| match self.ctx.table.get(t) {
                 dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
@@ -414,12 +404,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.finalizable_this = self.finalizable_this;
             b.enclosing_class = self.enclosing_class;
         }
-        for (i, (sym, l)) in captures.iter().enumerate().filter(|_| !direct) {
-            let cell = matches!(l.mode, Mode::Cell(_) | Mode::Environment { cell: true, .. });
+        if !direct {
             // A captured SIMD vector goes into the environment boxed (the position
             // has 64 bits).
-            let ty = if l.ty.is_vector() { Type::Ref } else { l.ty };
-            b.bind_env(*sym, env_b.clone(), base + i, cell, ty, l);
+            let places: Vec<(usize, Type)> = captures
+                .iter()
+                .enumerate()
+                .map(|(i, (_, l))| (base + i, if l.ty.is_vector() { Type::Ref } else { l.ty }))
+                .collect();
+            let bound = b.locals_in_env(&env_b, &captures, &places);
+            for ((sym, _), local) in captures.iter().zip(bound).take(named) {
+                b.bind_local_as(*sym, local);
+            }
         }
         // RTI: the closure sees the type variables of its creator (`T` of the
         // enclosing generic function: the tuple goes at the end of the environment).
@@ -524,7 +520,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             readable,
             Type::Ref,
         );
-        e.local_const_keys = self.local_const_keys.clone();
+        e.local_consts = self.local_consts.clone();
         let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
         let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
@@ -1622,7 +1618,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
     /// library). Its runtime type is that of the value with the type arguments, or
-    /// `typ`, the static one.
+    /// `typ`, the static one. A `null` value stays `null`.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
@@ -1684,6 +1680,52 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         let value = self.coerce(value, Type::Ref);
+        if value == Operand::Constant(Constant::Null) {
+            return value;
+        }
+        // `null` stays `null` (`int Function(int)? g = f;` with a nullable `f`,
+        // `h?.f`): only a function is instantiated.
+        let is_null = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Eq,
+                value.clone(),
+                Operand::Constant(Constant::Int(0)),
+            ),
+            Type::I1,
+        );
+        let function = self.new_block();
+        let join = self.new_block();
+        let mut entries = vec![(self.current_block, Operand::Constant(Constant::Null))];
+        self.terminate(Terminator::CondBranch {
+            cond: is_null,
+            then_block: join,
+            else_block: function,
+        });
+        self.set_block(function);
+        let instantiated = self.instantiate_function_value(value, tuple, typ, symbol);
+        if !self.is_terminated() {
+            entries.push((self.current_block, instantiated));
+            self.terminate(Terminator::Branch(join));
+        }
+        self.set_block(join);
+        self.emit(
+            Instruction::Phi {
+                incoming: entries,
+                ty: Type::Ref,
+            },
+            Type::Ref,
+        )
+    }
+
+    /// The closure of [`Self::instantiate_closure_value`], with the entry
+    /// `symbol`, for a value that is not `null`.
+    fn instantiate_function_value(
+        &mut self,
+        value: Operand,
+        tuple: Operand,
+        typ: Option<TypeId>,
+        symbol: String,
+    ) -> Operand {
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void

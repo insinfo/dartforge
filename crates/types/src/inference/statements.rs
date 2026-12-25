@@ -1526,21 +1526,6 @@ pub(crate) fn for_in_header(
     expr::void_use(inf, cx, iterable, t);
     // `ForResolver._forEachParts` (`for_resolver.dart:164-169`).
     expr::nullable_dereference(inf, cx, iterable, t, dartforge_diagnostics::codes::compile_time_error::UNCHECKED_USE_OF_NULLABLE_VALUE_AS_ITERATOR);
-    let valid_parts = for_in_invalid_type(inf, cx, target, iterable, t, written, await_);
-    // `visitForEachPartsWithDeclaration` (`error_verifier.dart:912-921`): with
-    // `_checkForEachParts` without error, the variable's `const`.
-    if valid_parts
-        && let ast::ForInTarget::Declared {
-            const_: Some(keyword),
-            ..
-        } = target
-    {
-        inf.warning_with_code(
-            dartforge_diagnostics::codes::compile_time_error::FOR_IN_WITH_CONST_VARIABLE,
-            *keyword,
-            &[],
-        );
-    }
     // `_computeForEachElementType` (`for_resolver.dart:92-116`): a `dynamic`
     // iterable gives `dynamic`; what is not an `Iterable`/`Stream` (including
     // `InvalidType` itself) gives `InvalidType`, and the element's uses do
@@ -1555,6 +1540,38 @@ pub(crate) fn for_in_header(
             None => inf.table.invalid(inf.core.dynamic_),
         }
     };
+    // The compilers convert the element to the type written, the declared one of
+    // a local whatever it is promoted to.
+    let write = match target {
+        ast::ForInTarget::Expression(e) => match &inf.program.unit(cx.unit).ast.expr(*e).kind {
+            ExprKind::Identifier(n) => match cx.lookup(n.sym) {
+                Some(MemberName::Local(id)) => Some(cx.local(id).ty),
+                _ => existing,
+            },
+            _ => None,
+        },
+        _ => written,
+    };
+    let el = match write {
+        Some(w) => expr::convert_written(inf, cx, iterable, el, w),
+        None => el,
+    };
+    let valid_parts =
+        for_in_invalid_type(inf, cx, target, iterable, t, (written, write, el), await_);
+    // `visitForEachPartsWithDeclaration` (`error_verifier.dart:912-921`): with
+    // `_checkForEachParts` without error, the variable's `const`.
+    if valid_parts
+        && let ast::ForInTarget::Declared {
+            const_: Some(keyword),
+            ..
+        } = target
+    {
+        inf.warning_with_code(
+            dartforge_diagnostics::codes::compile_time_error::FOR_IN_WITH_CONST_VARIABLE,
+            *keyword,
+            &[],
+        );
+    }
     // A `dynamic` element written to an existing variable: the backends convert
     // it to the declared type, by the target's expression.
     if let ast::ForInTarget::Expression(e) = target
@@ -1744,7 +1761,7 @@ fn for_in_invalid_type(
     target: &ast::ForInTarget,
     iterable: ExprId,
     t: TypeId,
-    written: Option<TypeId>,
+    (written, write, converted): (Option<TypeId>, Option<TypeId>, TypeId),
     await_: bool,
 ) -> bool {
     use dartforge_diagnostics::codes::compile_time_error as ce;
@@ -1835,6 +1852,25 @@ fn for_in_invalid_type(
         inf.warning_with_code(ce::FOR_IN_OF_INVALID_TYPE, sp, &[&tt, the_name]);
         return false;
     }
+    // The compilers check the converted element, also when a field, a setter or
+    // a top-level variable is written.
+    if inf.table.for_compile {
+        if let Some(write) = write
+            && !inf.assignable(converted, write)
+        {
+            inf.warning_with_args(
+                ce::FOR_IN_OF_INVALID_ELEMENT_TYPE,
+                sp,
+                &[
+                    crate::display::Arg::Type_(base),
+                    crate::display::Arg::Text(the_name.into()),
+                    crate::display::Arg::Type_(write),
+                ],
+            );
+            return false;
+        }
+        return true;
+    }
     // The variable's type: the written one, or that of the existing local in
     // `for (x in …)`.
     let var = match target {
@@ -1923,6 +1959,7 @@ fn return_(
     match e {
         Some(e) => {
             let t = infer(inf, cx, e, fc.return_context);
+            let t = super::functions::async_return_value(inf, cx, &fc, e, t);
             match fc.the_return {
                 Some(_) => {
                     let _ = span;

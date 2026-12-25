@@ -49,6 +49,62 @@ fn invalid_value_is_rejected_before_loading_the_source() {
     }
 }
 
+/// `tests/fixtures/stack_overflow.dart`: recursion without end is a
+/// `StackOverflowError` the program catches, in both models of exceptions. (The
+/// JIT has only the checked one.) The expected output is the VM's.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn endless_recursion_is_an_error_the_program_catches() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/overflow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = root.join("tests/fixtures/stack_overflow.dart");
+    let expected = std::fs::read_to_string(source.with_extension("txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    // Every combination runs, and the failure names all that differ.
+    let mut wrong = Vec::new();
+    let mut compare = |name: String, output: Output| {
+        let text = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+        if !output.status.success() || text != expected {
+            let error = String::from_utf8_lossy(&output.stderr);
+            wrong.push(format!("{name}: {}\n{text}{error}", output.status));
+        }
+    };
+    // Reference counting has plans of its own for the exceptions by tables.
+    for (memory, exceptions) in [
+        ("tracing", "check"),
+        ("tracing", "tables"),
+        ("arc", "tables"),
+    ] {
+        for optimize in [&[][..], &["--optimize"]] {
+            let name = format!("{memory}, {exceptions}, {optimize:?}");
+            let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+            let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+                .arg("compile-native")
+                .arg(&source)
+                .args(["--memory", memory, "--exceptions", exceptions])
+                .args(optimize)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            compare(name, Command::new(&exe).output().unwrap());
+        }
+    }
+    if cfg!(feature = "jit") {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        compare("JIT".into(), run.arg("run").arg(&source).output().unwrap());
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 #[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
 fn aot_only_enables_arc_with_an_explicit_option() {

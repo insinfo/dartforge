@@ -116,6 +116,14 @@ pub(crate) fn disabled() -> bool {
     std::env::var("DARTFORGE_OPTIMIZE_HIR").is_ok_and(|v| v == "0")
 }
 
+/// The functions of the module that cannot leave a pending exception
+/// (`effects::do_not_throw`), for the emission. The passes that drop the check
+/// after a call only make the module throw less, so every callee whose check they
+/// dropped is still here.
+pub(crate) fn cannot_throw(module: &Module) -> std::collections::HashSet<String> {
+    effects::do_not_throw(module)
+}
+
 fn clear(func: &mut Function, do_not_throw: &std::collections::HashSet<String>) {
     // In a function that does not throw, the exception is never pending: the
     // `dartforge_exception_clear` of the `return` (which discards the pending one when

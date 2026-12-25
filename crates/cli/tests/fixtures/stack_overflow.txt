@@ -1,0 +1,28 @@
+far: StackOverflowError
+true
+beside: StackOverflowError
+mutual: StackOverflowError
+far: StackOverflowError
+true
+beside: StackOverflowError
+mutual: StackOverflowError
+far: StackOverflowError
+true
+beside: StackOverflowError
+mutual: StackOverflowError
+wrong: 0
+true
+finally: StackOverflowError
+true
+rethrow: StackOverflowError
+true
+interface: StackOverflowError
+closure: StackOverflowError
+getter: StackOverflowError
+operator: StackOverflowError
+toString: StackOverflowError
+noSuchMethod: StackOverflowError
+constructor: StackOverflowError
+sort: StackOverflowError
+putIfAbsent: StackOverflowError
+end
