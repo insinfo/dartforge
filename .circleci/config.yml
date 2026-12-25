@@ -127,17 +127,45 @@ jobs:
       - save
 
   check:
+    # Proof only: what the change costs, in instructions, and the official tests of the libraries it touches.
     executor: rust
     steps:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Both compilers and the programs
+          no_output_timeout: 60m
+          command: |
+            git worktree add /tmp/base HEAD^
+            build() { (cd $2 && CARGO_TARGET_DIR=/tmp/target-$1 cargo build --locked --release -p dartforge-cli --features dartforge-cli/native,dartforge-cli/jit); /tmp/target-$1/release/dartforge aot .ci-loops/loops.dart /tmp/loops-$1 --optimize; }
+            build base /tmp/base; build new $PWD
       - save
+      - run:
+          name: The size of the WebAssembly modules
+          when: always
+          command: |
+            for t in base new; do for p in hello timers; do
+              /tmp/target-$t/release/dartforge compile-wasm tests/wasm/w3/$p.dart -o /tmp/$p-$t.wasm --optimize > /tmp/wasm.log 2>&1 || tail -5 /tmp/wasm.log
+              echo "$p $t $(stat -c %s /tmp/$p-$t.wasm)"
+            done; done
+      - run:
+          name: The new program against the VM, in every mode
+          when: always
+          no_output_timeout: 20m
+          command: |
+            f=/tmp/target-new/release/dartforge; p=$(ls corpus/native/535_*.dart); bad=0; dart run $p > /tmp/want
+            $f aot $p /tmp/p1; $f aot $p /tmp/p2 --optimize
+            for c in "/tmp/p1" "/tmp/p2" "$f run $p"; do
+              start=$SECONDS; timeout 300 $c > /tmp/got 2>&1; e=$?
+              if cmp /tmp/want /tmp/got; then echo "ok $((SECONDS - start)) s: $c"; else echo "DIFFERENT exit $e: $c"; diff /tmp/want /tmp/got | head -20; bad=1; fi
+            done; exit $bad
+      - run:
+          name: Instructions
+          when: always
+          no_output_timeout: 60m
+          command: |
+            sudo apt-get install -y -qq valgrind
+            python3 .ci-loops/cost.py
 
   web:
     # Node.js runs the generated programs.

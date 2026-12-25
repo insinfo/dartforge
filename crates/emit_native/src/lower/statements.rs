@@ -382,9 +382,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 ..
             } => {
                 // A counted loop ends by itself: no safepoint in the
-                // iterations (what stays in an infinite loop is in a callee, which
-                // has its own), and LLVM remains free to vectorize it.
-                let counted = self.counted_loop(ast, init.as_ref(), *condition, updates, *body);
+                // iterations, only between chunks of them ([`Chunks`]), and LLVM
+                // remains free to vectorize it.
+                let (counted, chunks) =
+                    match self.counted_loop(ast, init.as_ref(), *condition, updates, *body) {
+                        Some((counted, chunks)) => (Some(counted), chunks),
+                        None => (None, None),
+                    };
+                let trips = Trips::Counted(chunks);
                 // The `for` variable lives in an `alloca` (R6): before it was only
                 // an SSA value in the by-name map, and the condition, lowered before
                 // the `i++`, read the initial value forever.
@@ -534,7 +539,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             *condition,
                             updates,
                             *body,
-                            true,
+                            trips,
                             &label_list,
                         );
                         self.fixed_lists.pop();
@@ -546,7 +551,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             *condition,
                             updates,
                             *body,
-                            false,
+                            Trips::Free,
                             &label_list,
                         );
                         self.terminate(Terminator::Branch(join));
@@ -559,6 +564,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         updates,
                         *body,
                         &t,
+                        trips,
                         &label_list,
                     ),
                     _ => {
@@ -568,7 +574,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             *condition,
                             updates,
                             *body,
-                            counted.is_some(),
+                            if counted.is_some() {
+                                trips
+                            } else {
+                                Trips::Free
+                            },
                             &label_list,
                         );
                     }
@@ -1257,8 +1267,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The iterations of a `for` (the condition, the body and the updates), after
-    /// the initialization; ends at the exit block. `counted`: the loop ends
-    /// by itself and the iterations carry no safepoint (J01).
+    /// the initialization; ends at the exit block. A counted loop ends by itself
+    /// and its iterations carry no safepoint (J01); a long one has it between chunks:
+    /// the condition compares the counter with the end of the chunk, which is never
+    /// past the bound, and the exit of a chunk before the bound goes to the next one.
     #[allow(clippy::too_many_arguments)]
     fn for_iterations(
         &mut self,
@@ -1267,7 +1279,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         condition: Option<ExprId>,
         updates: &[ExprId],
         body: StmtId,
-        counted: bool,
+        trips: Trips,
         label_list: &[SymbolId],
     ) {
         let loop_header = self.new_block();
@@ -1280,10 +1292,50 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.labeled_continue_targets.insert(lbl, loop_update);
         }
 
+        let chunks = match trips {
+            Trips::Counted(chunks) => chunks,
+            Trips::Free => None,
+        };
+        let chunks = chunks.map(|chunks| {
+            let end = self.entry_alloca(Type::I64);
+            self.store_chunk_end(ast, &chunks, end.clone());
+            (chunks, end)
+        });
         self.terminate(Terminator::Branch(loop_header));
         self.set_block(loop_header);
 
-        if let Some(cond_id) = &condition {
+        if let Some((chunks, end_slot)) = &chunks {
+            let end_slot = end_slot.clone();
+            let i = self.counter_of(chunks);
+            let end = self.emit(
+                Instruction::Load {
+                    ptr: end_slot.clone(),
+                    ty: Type::I64,
+                },
+                Type::I64,
+            );
+            let goes_on = self.emit(Instruction::ICmp(chunks.op, i, end), Type::I1);
+            let chunk_exit = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: goes_on,
+                then_block: loop_body,
+                else_block: chunk_exit,
+            });
+            self.set_block(chunk_exit);
+            let i = self.counter_of(chunks);
+            let limit = self.limit_of(ast, chunks);
+            let more = self.emit(Instruction::ICmp(chunks.op, i, limit), Type::I1);
+            let next_chunk = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: more,
+                then_block: next_chunk,
+                else_block: exit_block,
+            });
+            self.set_block(next_chunk);
+            self.emit_safepoint();
+            self.store_chunk_end(ast, chunks, end_slot);
+            self.terminate(Terminator::Branch(loop_header));
+        } else if let Some(cond_id) = &condition {
             let cond_op = self.lower_expr(ast, *cond_id);
             let cond_op = self.to_bool(cond_op);
             self.terminate(Terminator::CondBranch {
@@ -1299,7 +1351,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.continue_targets.push(loop_update);
 
         self.set_block(loop_body);
-        if !counted {
+        if matches!(trips, Trips::Free) {
             self.emit_safepoint();
         }
         self.lower_body(ast, body);
@@ -1329,6 +1381,112 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(exit_block);
     }
 
+    fn counter_of(&mut self, chunks: &Chunks) -> Operand {
+        let i = self
+            .read_local_by_name(chunks.counter)
+            .expect("declared counter");
+        self.coerce(i, Type::I64)
+    }
+
+    fn limit_of(&mut self, ast: &ast::Ast, chunks: &Chunks) -> Operand {
+        let limit = self.lower_expr(ast, chunks.limit);
+        self.coerce(limit, Type::I64)
+    }
+
+    /// Stores in `end` the bound of the next chunk: the counter plus the span of a
+    /// chunk, or the bound of the loop when that is nearer. The minimum is written
+    /// against the bound itself, so that LLVM still knows that the counter stays
+    /// inside it.
+    fn store_chunk_end(&mut self, ast: &ast::Ast, chunks: &Chunks, end: Operand) {
+        let int = |x: i64| Operand::Constant(Constant::Int(x));
+        let limit = self.limit_of(ast, chunks);
+        self.emit(
+            Instruction::Store {
+                ptr: end.clone(),
+                val: limit.clone(),
+            },
+            Type::Void,
+        );
+        let i = self.counter_of(chunks);
+        let increasing = matches!(chunks.op, ICmpOp::Slt | ICmpOp::Sle);
+        // The end of a chunk that would overflow is past every bound.
+        let (reaches, farthest, inside) = if increasing {
+            (ICmpOp::Sle, i64::MAX - chunks.span, ICmpOp::Slt)
+        } else {
+            (ICmpOp::Sge, i64::MIN + chunks.span, ICmpOp::Sgt)
+        };
+        let exists = self.emit(
+            Instruction::ICmp(reaches, i.clone(), int(farthest)),
+            Type::I1,
+        );
+        let (compares, shorter, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.terminate(Terminator::CondBranch {
+            cond: exists,
+            then_block: compares,
+            else_block: join,
+        });
+        self.set_block(compares);
+        let near = self.emit(
+            if increasing {
+                Instruction::Add(i, int(chunks.span))
+            } else {
+                Instruction::Sub(i, int(chunks.span))
+            },
+            Type::I64,
+        );
+        let nearer = self.emit(Instruction::ICmp(inside, near.clone(), limit), Type::I1);
+        self.terminate(Terminator::CondBranch {
+            cond: nearer,
+            then_block: shorter,
+            else_block: join,
+        });
+        self.set_block(shorter);
+        self.emit(
+            Instruction::Store {
+                ptr: end,
+                val: near,
+            },
+            Type::Void,
+        );
+        self.terminate(Terminator::Branch(join));
+        self.set_block(join);
+    }
+
+    /// How many iterations of a counted loop go by between two safepoints: few
+    /// when the body has another loop, whose own iterations may have none.
+    fn chunk_length(&self, ast: &ast::Ast, body: StmtId, i: SymbolId) -> i64 {
+        fn has_loop(ast: &ast::Ast, s: StmtId) -> bool {
+            let sub = |x: &StmtId| has_loop(ast, *x);
+            match &ast.stmt(s).kind {
+                StmtKind::For { .. }
+                | StmtKind::ForIn { .. }
+                | StmtKind::While { .. }
+                | StmtKind::DoWhile { .. } => true,
+                StmtKind::Block(ss) => ss.iter().any(sub),
+                StmtKind::If { then, else_, .. } => sub(then) || else_.as_ref().is_some_and(sub),
+                StmtKind::Switch { cases, .. } => cases.iter().any(|c| c.body.iter().any(sub)),
+                StmtKind::Try {
+                    body,
+                    catches,
+                    finally_,
+                } => {
+                    sub(body)
+                        || catches.iter().any(|c| sub(&c.body))
+                        || finally_.as_ref().is_some_and(sub)
+                }
+                StmtKind::Labeled { body, .. } => sub(body),
+                _ => false,
+            }
+        }
+        if has_loop(ast, body) {
+            1 << 6
+        } else if self.body_without_calls(ast, body, i, i) {
+            1 << 16
+        } else {
+            1 << 10
+        }
+    }
+
     /// `for (int i = a; i < L; i++)` and its variations (`<=`, `>`, `>=`;
     /// `i += c`, `i -= c` with a positive literal `c` in the direction of the condition),
     /// with `i` not written elsewhere in the body nor in the condition, and the bound `L`
@@ -1336,8 +1494,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `v.length` of such a local `v` whose list has a fixed length (the
     /// `dart:typed_data` lists). `i` also cannot overflow when
     /// going past the last value: with an arbitrary `L`, only `<`/`>` with step 1.
-    /// Such a loop ends: the back safepoint (J01) is dropped,
-    /// as HotSpot drops that of counted loops.
+    /// Such a loop ends: the back safepoint (J01) is dropped, and a long one has
+    /// it between chunks of iterations, as in HotSpot's counted loops.
     fn counted_loop(
         &self,
         ast: &ast::Ast,
@@ -1345,7 +1503,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         condition: Option<ExprId>,
         updates: &[ExprId],
         body: StmtId,
-    ) -> Option<Counted> {
+    ) -> Option<(Counted, Option<Chunks>)> {
         let Some(ast::ForInit::Variables(list)) = init else {
             return None;
         };
@@ -1461,6 +1619,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
             })
         };
+        // Provably short, or with a step that leaves few: no safepoint at all.
+        let length = self.chunk_length(ast, body, i);
+        let short = step > 1 << 40
+            || var
+                .initializer
+                .and_then(literal)
+                .zip(literal(limit))
+                .is_some_and(|(first, last)| last.abs_diff(first) / step as u64 <= length as u64);
+        let chunks = (!short).then(|| Chunks {
+            counter: i,
+            limit,
+            span: length * step,
+            op: match (increasing, strict) {
+                (true, true) => ICmpOp::Slt,
+                (true, false) => ICmpOp::Sle,
+                (false, true) => ICmpOp::Sgt,
+                (false, false) => ICmpOp::Sge,
+            },
+        });
         let simple = match &ast.expr(limit).kind {
             ExprKind::Int(_) => literal(limit).is_some_and(without_overflow),
             // An arbitrary value: only a strict step of 1 never overflows.
@@ -1496,10 +1673,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         .is_some_and(|l| matches!(l.mode, super::locals::Mode::Memory(_)))
                     && self.body_without_calls(ast, body, n.sym, i)
                 {
-                    return Some(Counted::CoreList {
+                    let list = Counted::CoreList {
                         target: *target,
                         local: n.sym,
-                    });
+                    };
+                    return Some((list, chunks));
                 }
                 increasing
                     && step <= 1 << 60
@@ -1522,9 +1700,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && step <= 1 << 60
             && let Some(t) = self.typed_loop(ast, i, limit, body, &stored_set)
         {
-            return Some(Counted::TypedSet(t));
+            return Some((Counted::TypedSet(t), chunks));
         }
-        Some(Counted::Simple)
+        Some((Counted::Simple, chunks))
     }
 
     /// The locals declared outside a loop that its body or its condition write,
@@ -1810,6 +1988,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         updates: &[ExprId],
         body: StmtId,
         t: &TypedRoundTrips,
+        trips: Trips,
         label_list: &[SymbolId],
     ) {
         use super::fn_builder::ProvenTyped;
@@ -1818,7 +1997,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.lookup_local(t.counter).map(|l| l.mode)
         else {
             // In a cell (captured): the usual iterations.
-            self.for_iterations(ast, init, condition, updates, body, true, label_list);
+            self.for_iterations(ast, init, condition, updates, body, trips, label_list);
             return;
         };
         let fast = self.new_block();
@@ -1875,12 +2054,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(fast);
         let before = self.proven_typed.len();
         self.proven_typed.extend(proven_set);
-        self.for_iterations(ast, init, condition, updates, body, true, label_list);
+        self.for_iterations(ast, init, condition, updates, body, trips, label_list);
         self.proven_typed.truncate(before);
         self.terminate(Terminator::Branch(join));
 
         self.set_block(general);
-        self.for_iterations(ast, init, condition, updates, body, true, label_list);
+        self.for_iterations(ast, init, condition, updates, body, trips, label_list);
         self.terminate(Terminator::Branch(join));
         self.set_block(join);
     }
@@ -1897,6 +2076,28 @@ pub(super) enum Counted {
     Simple,
     CoreList { target: ExprId, local: SymbolId },
     TypedSet(TypedRoundTrips),
+}
+
+/// The iterations of a `for`: a safepoint in each one, or a counted loop.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Trips {
+    Free,
+    Counted(Option<Chunks>),
+}
+
+/// The chunks of a long counted loop. Between two of them there is a safepoint,
+/// so that an immediate `kill`, a pause and the publication of a JIT reload do not
+/// wait for the end of the loop; inside, the iterations have none and stay
+/// vectorizable.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Chunks {
+    counter: SymbolId,
+    /// The `L` of the condition.
+    limit: ExprId,
+    /// The iterations of a chunk times the step.
+    span: i64,
+    /// The comparison of the condition, with the counter on the left.
+    op: ICmpOp,
 }
 
 /// A loop versioned by typed lists (`typed_loop`).
