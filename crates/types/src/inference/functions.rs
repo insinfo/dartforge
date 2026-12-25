@@ -2232,12 +2232,18 @@ fn call_constructor_of(
         .filter(|&n| Some(n) != inf.sym.new_)
         .or(inf.sym.empty);
     let tgt = tgt.map(|(c, targs)| forwarding_superclass(inf, c, targs));
-    let f = tgt
-        .as_ref()
-        .and_then(|(c, _)| key.and_then(|k| inf.program.class(*c).constructors.get(&k).copied()));
-    match (tgt, f) {
-        (Some((c, targs)), Some(f)) => {
-            let sig = inf.outline.functions[f.0 as usize].signature;
+    let sig = tgt.as_ref().and_then(|&(c, _)| {
+        let key = key?;
+        match inf.program.class(c).constructors.get(&key) {
+            Some(f) => Some(inf.outline.functions[f.0 as usize].signature),
+            // The primary constructor of an extension type is not an element.
+            None => {
+                (inf.constructor_or_primary(c, key)?.is_none()).then(|| inf.primary_signature(c))
+            }
+        }
+    });
+    match (tgt, sig) {
+        (Some((c, targs)), Some(sig)) => {
             let ps = inf.outline.classes[c.0 as usize].type_params.clone();
             let sig = if ps.len() == targs.len() {
                 let map = inf.map(&ps, &targs);
