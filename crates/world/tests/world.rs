@@ -276,7 +276,9 @@ fn always_null_parameters() {
         None,
         &Default::default(),
         None,
-        true,
+        dartforge_emit_js::SdkBodies::Inferred {
+            legacy_browsers: false,
+        },
         |a| {
             let e = WorldInput {
                 program: a.program,
