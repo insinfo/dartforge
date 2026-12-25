@@ -103,6 +103,15 @@ fn hello_world_executable_stays_small() {
         size <= HELLO_NATIVE_BUDGET,
         "hello world: a {size}-byte executable, over the budget of {HELLO_NATIVE_BUDGET}"
     );
+    // A function of dart:core or dart:io that searches with a `RegExp` keeps
+    // the engine and the Unicode data in every program.
+    let bytes = std::fs::read(&executable).unwrap();
+    for text in ["Unterminated character class", "Extended_Pictographic"] {
+        assert!(
+            !bytes.windows(text.len()).any(|w| w == text.as_bytes()),
+            "hello world: the regular expression engine is in it ({text})"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
