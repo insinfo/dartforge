@@ -186,13 +186,18 @@ pub fn sdk_without_export(sdk: &str) -> String {
 /// `main.mjs` the emitter generated (`import { X as m } from './p.js'`).
 pub fn entry_from_mjs(mjs: &str, modules: &[Module]) -> Option<String> {
     let ns = entry_namespace(mjs, modules)?;
-    // The arguments `m.main(…)` receives in the development entry
-    // (`emit_js::module::main_arguments`): the same text runs here.
-    let args = mjs
-        .lines()
+    Some(format!("{ns}.main({})", entry_arguments(mjs)))
+}
+
+/// The arguments `m.main(…)` receives in the development entry
+/// (`emit_js::module::main_arguments`): the same text runs in the bundle. It is
+/// the only code of the entry that cites the SDK, and no module has it, so
+/// whoever looks for what the program uses reads it too. Empty when `main` takes
+/// no argument.
+pub fn entry_arguments(mjs: &str) -> &str {
+    mjs.lines()
         .find_map(|l| l.strip_prefix("m.main(")?.strip_suffix(");"))
-        .unwrap_or("");
-    Some(format!("{ns}.main({args})"))
+        .unwrap_or("")
 }
 
 /// The namespace variable of the module that exports `main`.
@@ -281,6 +286,16 @@ pub fn assemble(sdk: &str, modules: &[Module], entry: &str, preamble: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arguments_of_the_entry() {
+        let start = |call: &str| format!("import {{ dart }} from './dart_sdk.js';\n{call}\n");
+        assert_eq!(entry_arguments(&start("m.main();")), "");
+        assert_eq!(
+            entry_arguments(&start("m.main(_interceptors.JSArray.of(t, []), null);")),
+            "_interceptors.JSArray.of(t, []), null"
+        );
+    }
 
     #[test]
     fn resolves_relative_paths() {
