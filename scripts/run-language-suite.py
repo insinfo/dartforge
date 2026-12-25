@@ -20,7 +20,12 @@ with `--suites language,corelib,lib,web` the same lists for each suite
 the lists (`--list`), and compares only the static errors: the program the CFE
 refuses must be refused, the one it accepts must be accepted. The errors
 (file, line, column, message) stay in the results; the number of programs whose
-error lines are the same is printed apart and is not a failure.
+error lines are the same is printed apart and is not a failure; `report` lists
+the lines that only one of them has.
+
+A compiler that ends with a message that is not about the program (a file
+missing on the machine) gave no answer: `report` counts it apart, and when 100
+programs end with the same one the run stops, state `failed`, exit 3.
 
 usage:
   run-language-suite.py setup --checkout DIR [--tag 3.6.2] [--suites A,B] [--meta DIR] [--collection DIR]
@@ -558,10 +563,34 @@ def static(test):
                   os.path.join(SDK, ".dart_tool/package_config.json")] + forge_experiment_flags(test), output)
 
 
+VERDICT = re.compile(r"\bError: |language error: |compile error: |compilation error\(s\)|unsupported ")
+
+
+def no_verdict(r):
+    """The last message of a compiler that ended without a result and without an
+    error of the program (a missing file, for example), or None. That is a
+    failure of the run, not an answer about the program."""
+    if r["code"] not in (1, -1000) or r.get("compile_code", 1) not in (1, 2) or r.get("errors"):
+        return None
+    lines = [line.strip() for line in r["err"].splitlines() if line.strip()]
+    if r["code"] == 1 and "errors" not in r or any(VERDICT.search(line) for line in lines):
+        return None
+    return lines[-1] if lines and lines[-1].startswith("error: ") else None
+
+
+# The same failure in this many programs is not about them: the run stops.
+SAME_FAILURE_LIMIT = 100
+
+
+class RunFailure(Exception):
+    """The run cannot answer: what is missing is in the machine, not in the programs."""
+
+
 def static_match(ref, r):
     """`refused` or `accepted` when the CFE and DartForge agree, else None. The
-    CFE refuses with 254; a crash or timeout on either side never agrees."""
-    if ref["code"] not in (0, 254) or r["code"] not in (0, 1):
+    CFE refuses with 254; a crash, a timeout or an end without a verdict on
+    either side never agrees."""
+    if ref["code"] not in (0, 254) or r["code"] not in (0, 1) or no_verdict(r):
         return None
     if (ref["code"] == 0) != (r["code"] == 0):
         return None
@@ -929,7 +958,7 @@ def outcome(r):
 
 
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "language-suite-known.txt")
-KNOWN_RULES = ("dart2js", "text", "stack", "crash")
+KNOWN_RULES = ("dart2js", "text", "stack", "crash", "refused", "accepted")
 
 
 def known_differences(path=KNOWN):
@@ -940,7 +969,8 @@ def known_differences(path=KNOWN):
             if not line.strip() or line.startswith("#"):
                 continue
             fields = [x.strip() for x in line.split("|")]
-            if len(fields) != 4 or not all(fields) or fields[2] not in KNOWN_RULES:
+            rule, _, words = fields[2].partition(":") if len(fields) == 4 else ("", "", "")
+            if len(fields) != 4 or not all(fields) or rule not in KNOWN_RULES or (rule == "refused") != bool(words.strip()):
                 raise ValueError("%s:%d: expected `targets | program | rule | reason`" % (path, number))
             found.append(tuple(fields))
     return found
@@ -977,7 +1007,13 @@ def known_reason(tool, test, r, vm_r, web_r, known):
             continue
         differs = web_r is not None and not same(web_r, vm_r) and limit_reached(web_r) is None
         failed = lambda x: x["code"] == -1000 or x["code"] > 0
-        if rule == "dart2js":
+        if rule.startswith("refused:"):
+            words = rule.partition(":")[2].strip()
+            said = [e[3] for e in r.get("errors", [])] or [line for line in r["err"].splitlines() if line.startswith("error: ")]
+            holds = vm_r["code"] == 0 and r["code"] in (1, -1000) and said and all(words in m for m in said)
+        elif rule == "accepted":
+            holds = tool == "static" and vm_r["code"] == 254 and r["code"] == 0
+        elif rule == "dart2js":
             holds = (differs and failed(r) and failed(web_r) and (r["code"] == -1000) == (web_r["code"] == -1000)
                      and error_messages(r) & error_messages(web_r))
         elif rule == "stack":
@@ -1006,8 +1042,12 @@ def report(name, ref_name="vm", alt_name=None):
     known = known_differences()
     reasons = {t: known_reason(tool, t, results[t], ref.get(t), alt.get(t), known) for t in bad}
     bad, accepted = [t for t in bad if not reasons[t]], [t for t in bad if reasons[t]]
-    print("== %s: %s, %d programs, %d known, %d differ" % (
-        name, status["state"], len(status["selected"]), len(accepted), len(bad)))
+    lost = [t for t in bad if no_verdict(results[t])]
+    bad = [t for t in bad if t not in lost]
+    print("== %s: %s, %d programs, %d known, %d without an answer, %d differ" % (
+        name, status["state"], len(status["selected"]), len(accepted), len(lost), len(bad)))
+    if status.get("message"):
+        print(status["message"])
     for t in bad:
         r, others = results[t], [("reference", ref.get(t)), (default_alt(tool), alt.get(t))]
         print("%s: %s" % (t, ", ".join([outcome(r)] + ["%s %s" % (n, outcome(o)) for n, o in others if o])))
@@ -1023,6 +1063,29 @@ def report(name, ref_name="vm", alt_name=None):
         print("-- %s: %d known, no defect of DartForge" % (name, len(accepted)))
         for t in accepted:
             print("%s: %s" % (t, reasons[t]))
+    if lost:
+        print("-- %s: %d without an answer, the run failed and not the program" % (name, len(lost)))
+        for t in lost:
+            print("%s: %s" % (t, no_verdict(results[t])[:200]))
+    if tool == "static":
+        report_lines(name, status["selected"], results, ref)
+
+
+def report_lines(name, tests, results, ref):
+    """The programs that both refuse with errors on other lines: each line that
+    only one of them has, with its first message."""
+    moved = [t for t in tests if t in results and static_match(ref[t], results[t]) == "refused"
+             and error_lines(results[t]) != error_lines(ref[t])]
+    print("-- %s: %d refused by both with errors on other lines" % (name, len(moved)))
+    for t in moved:
+        print(t)
+        for title, one, other in (("CFE", ref[t], results[t]), ("DartForge", results[t], ref[t])):
+            places = set(map(tuple, error_lines(other)))
+            shown = set()
+            for file, line, _, message in one.get("errors", []):
+                if (file, line) not in places and (file, line) not in shown:
+                    shown.add((file, line))
+                    print("  only %s: %s%d: %s" % (title, "" if file == t else file + ":", line, message[:160]))
 
 
 def write_json(path, value):
@@ -1193,6 +1256,7 @@ def main(argv=None):
         with open(os.path.join(RES, out + ".journal.jsonl"), "a" if limit is not None else "w", encoding="utf-8") as journal:
             with cf.ThreadPoolExecutor(jobs) as ex:
                 pending = {ex.submit(fn, t): t for t in todo}
+                failures = {}
                 try:
                     for future in cf.as_completed(pending):
                         t = pending[future]
@@ -1201,6 +1265,13 @@ def main(argv=None):
                         status["completed"].append(t)
                         journal.write(json.dumps({"test": t, "result": r}) + "\n")
                         journal.flush()
+                        failure = no_verdict(r) if ours else None
+                        if failure:
+                            failure = failure.replace(os.path.basename(t), "<program>").replace(t, "<program>")
+                            failures[failure] = failures.get(failure, 0) + 1
+                            if failures[failure] == SAME_FAILURE_LIMIT:
+                                raise RunFailure("%s: stopped, %d programs ended with the same failure, which is not about them: %s" % (
+                                    tool, SAME_FAILURE_LIMIT, failure))
                         if matches(tool, t, r, ref, alt):
                             shutil.rmtree(os.path.join(WORK, tool, hashlib.md5(t.encode()).hexdigest()[:12]), ignore_errors=True)
                         if len(status["completed"]) % 50 == 0:
@@ -1211,8 +1282,10 @@ def main(argv=None):
                     # Without this, the pool would run what is left and record none of it.
                     ex.shutdown(wait=False, cancel_futures=True)
                     raise
-    except BaseException:
-        status["state"] = "interrupted"
+    except BaseException as error:
+        status["state"] = "failed" if isinstance(error, RunFailure) else "interrupted"
+        if isinstance(error, RunFailure):
+            status["message"] = str(error)
         write_json(path, results)
         write_json(status_path, status)
         raise
@@ -1280,5 +1353,8 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except RunFailure as error:
+        print(error, flush=True)
+        sys.exit(3)
     except (ValueError, IndexError, KeyError) as error:
         sys.exit("invalid invocation: " + str(error))

@@ -10,6 +10,9 @@
 #   text     exit code of the VM; only the text printed is another
 #   stack    an uncaught error with the same words as dart2js's, numbers apart
 #   crash    the official compiler crashes on the program (exit 252 or 253)
+#   refused: <words>  every error of DartForge has these words; the reason says
+#            who else refuses the program
+#   accepted the front end refuses what the development compiler accepts
 js | tests/language/canonicalize/const2_test.dart | dart2js | on the web 1 and 1.0 are the same number
 js | tests/language/const/switch_test_04.dart | dart2js | on the web 1 and 1.0 are the same number
 js | tests/language/regress/regress24283_test.dart | dart2js | on the web the bit operations are of 32 bits, without sign
@@ -25,3 +28,7 @@ js | tests/language/private/private3_test.dart | text | prints the stack trace o
 js | tests/language/regress/regress46816_test.dart | text | prints a function; dart2js prints another text too
 js | tests/language/sync_star/generator2_test_none.dart | text | prints a function; dart2js prints another text too
 js | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
+static | tests/language/const_functions/*_test.dart | refused: unknown experiment 'const-functions' | an experiment that Dart never released; without its option the CFE of 3.6.2 refuses these programs too, and that of 3.14.5 refuses them with it
+static | tests/language/operator/bit_operations_test_*.dart | refused: can't be represented exactly in JavaScript | the development target is JavaScript; dart2js refuses the same literals
+static | tests/language/main/no_main_test_01.dart | accepted | no main: dartdevc compiles it as a library; production and the executable refuse it, as dart2js and the VM do
+static | tests/language/value_class/inherits_non_value_class_error_test.dart | accepted | the only error of the CFE is that there is no main, which dartdevc accepts

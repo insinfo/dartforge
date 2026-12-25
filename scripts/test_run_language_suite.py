@@ -77,7 +77,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_front_ends_agree_only_on_the_same_verdict(self):
         refused, accepted, crashed = result(254), result(0), result(101)
-        ours = lambda code: {"code": code, "out": "", "err": "", "errors": []}
+        ours = lambda code, err="": {"code": code, "out": "", "err": err, "errors": []}
+        self.assertIsNone(suite.matches("static", "a", ours(1, "error: dart_sdk.js: No such file or directory\n"), {"a": refused}, {}))
         self.assertEqual(suite.matches("static", "a", ours(1), {"a": refused}, {}), "refused")
         self.assertEqual(suite.matches("static", "a", ours(0), {"a": accepted}, {}), "accepted")
         for reference, code in ((refused, 0), (accepted, 1), (crashed, 1), (refused, 101), (refused, suite.OVER_TIME)):
@@ -202,8 +203,43 @@ class RunnerTests(unittest.TestCase):
         with contextlib.redirect_stdout(text):
             self.assertEqual(suite.main(["report", "native"]), 0)
         self.assertEqual(text.getvalue().splitlines(), [
-            "== native: complete, 2 programs, 0 known, 1 differ", "b.dart: exit 0, reference exit 0",
+            "== native: complete, 2 programs, 0 known, 0 without an answer, 1 differ", "b.dart: exit 0, reference exit 0",
             "  - 2", "  + 3", "  | some error"])
+
+    def test_failure_that_is_not_of_the_program_stops_the_run(self):
+        names = ["t%d.dart" % i for i in range(500)]
+        (self.root / "list.txt").write_text("".join(n + "\n" for n in names))
+        self.reference("kernel")
+        (self.root / "results/kernel.json").write_text(json.dumps({n: result() for n in names}))
+        missing = "warning: %s is long\nerror: runtime/dart_sdk.js: No such file or directory\n"
+        located = "%s:1:2: Error: Undefined name 'x'.\nerror: 1 compilation error(s)\n"
+        answer = lambda err: lambda test: dict(result(1, "", err % test), errors=[])
+        with patch.object(suite, "static", side_effect=answer(missing)):
+            with self.assertRaisesRegex(suite.RunFailure, "100 programs .*dart_sdk.js: No such file"):
+                suite.main(["static", "--jobs", "1"])
+        status = self.read("static.run.json")
+        self.assertEqual((status["state"], len(status["completed"])), ("failed", 100))
+        self.assertIn("dart_sdk.js", status["message"])
+        # A refusal of the same program text many times is an answer.
+        with patch.object(suite, "static", side_effect=answer(located)):
+            self.assertEqual(suite.main(["static", "--out", "refusals"]), 1)
+        self.assertEqual(self.read("refusals.run.json")["state"], "complete")
+
+    def test_report_separates_answers_from_failures_of_the_run(self):
+        error = lambda line: ["a.dart", line, 1, "message %d" % line]
+        refused = lambda *lines: dict(result(254, "", ""), errors=[error(n) for n in lines])
+        (self.root / "results/kernel.json").write_text(json.dumps({"a.dart": refused(3, 5), "b.dart": result()}))
+        ours = {"a.dart": dict(refused(3, 9), code=1), "b.dart": dict(result(1, "", "error: no such file\n"), errors=[])}
+        with patch.object(suite, "static", side_effect=ours.get):
+            suite.main(["static"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            suite.main(["report", "static"])
+        self.assertEqual(text.getvalue().splitlines(), [
+            "== static: complete, 2 programs, 0 known, 1 without an answer, 0 differ",
+            "-- static: 1 without an answer, the run failed and not the program", "b.dart: error: no such file",
+            "-- static: 1 refused by both with errors on other lines", "a.dart",
+            "  only CFE: 5: message 5", "  only DartForge: 9: message 9"])
 
     def test_known_differences_keep_their_rule(self):
         known = [("js", "a*.dart", "dart2js", "r"), ("js", "t.dart", "text", "r"),
@@ -227,6 +263,13 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(why("t.dart", result(1, "f1\n"), result(), result(out="f2\n")))
         self.assertIsNone(why("t.dart", result(out="f1\n"), result(), result()))
         self.assertEqual(why("s.dart", thrown("RangeError: 23: 23"), result(), web("RangeError: 11: 11")), "stack: r")
+        words = [("static", "a.dart", "refused: unknown experiment", "r")]
+        for err, expected in (("error: unknown experiment 'x'\n", "refused: unknown experiment: r"), ("error: another\n", None)):
+            r = dict(result(1, "", err), errors=[])
+            self.assertEqual(suite.known_reason("static", "a.dart", r, result(), None, words), expected)
+        library = [("static", "a.dart", "accepted", "r")]
+        for reference, expected in ((254, "accepted: r"), (0, None)):
+            self.assertEqual(suite.known_reason("static", "a.dart", result(), result(reference), None, library), expected)
         self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
         self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
 
@@ -234,6 +277,9 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(suite.known_differences())
         path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "known.txt"
         path.write_text("js | a.dart | no-such-rule | reason\n")
+        with self.assertRaisesRegex(ValueError, "known.txt:1"):
+            suite.known_differences(path)
+        path.write_text("js | a.dart | refused | reason\n")
         with self.assertRaisesRegex(ValueError, "known.txt:1"):
             suite.known_differences(path)
 

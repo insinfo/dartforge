@@ -46,7 +46,10 @@ jobs:
       CARGO_BUILD_JOBS: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # The development compiler of the target static reads runtime/ddc/dart_sdk.js.
       - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
       - name: Tests of the runner
         run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
       # Only the folders that `setup` reads; the packages meta and collection
@@ -77,7 +80,7 @@ jobs:
           set -euo pipefail
           find target/release/build -path '*/dartforge-emit-native-*/out/dartforge_*.a' > runtime.txt
           [ -s runtime.txt ]
-          tar -czf suite.tgz target/release/dartforge target/release/dartforge-jsprod target/language-suite -T runtime.txt
+          tar -czf suite.tgz target/release/dartforge target/release/dartforge-jsprod target/language-suite runtime/ddc/dart_sdk.js -T runtime.txt
           ls -l suite.tgz
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -174,10 +177,12 @@ jobs:
             native) suite native $select ;;
             js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
           esac 2>&1 | cut -c1-300 | tee counts.txt
-          grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || exit 1
+          grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || {
+            echo "::error title=$TARGET $PART::$(tail -1 counts.txt)"; exit 1; }
           mkdir -p report
           mv counts.txt "report/$out.counts.txt"
           suite report "$out" > "report/$out.differences.txt"
+          [ "$TARGET" != static ] || cp target/language-suite/results/kernel.json "report/$out.reference.json"
           cp "target/language-suite/results/$out.json" "target/language-suite/results/$out.run.json" report/
           { echo "### $TARGET $PART"; echo '```text'; head -c 60000 "report/$out.differences.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=$TARGET $PART::$(head -1 "report/$out.differences.txt")"
