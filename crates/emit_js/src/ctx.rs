@@ -129,6 +129,9 @@ pub struct Facts {
     /// `dart:_interceptors::JSObject`: target of the erasure of interop
     /// extension types in rti recipes (it is what the DDC emits).
     pub js_object_ic: Option<ClassId>,
+    /// `dart:_interceptors::JavaScriptObject`: what a `@staticInterop` class is
+    /// in the rti ([`Ctx::interop_erasure`]).
+    pub javascript_object: Option<ClassId>,
     /// Interop extension types that are kept (not erased to their
     /// representation): those of `dart:js_interop` and of `@JS()` libraries.
     pub interop_ext_types: HashSet<ClassId>,
@@ -504,6 +507,7 @@ impl<'a> Ctx<'a> {
             invocation_: find_class("dart:core", "Invocation"),
             future_or: find_class("dart:async", "FutureOr"),
             js_object_ic: find_class("dart:_interceptors", "JSObject"),
+            javascript_object: find_class("dart:_interceptors", "JavaScriptObject"),
             ..Facts::default()
         };
         // Interop comes before the hierarchy: interop extension types are not
@@ -944,6 +948,30 @@ impl<'a> Ctx<'a> {
             map.insert(p.id, a.clone());
         }
         Some(self.ty_of(t).subst_prop(&map))
+    }
+
+    /// What the interop type `class<args>` is in the rti: an extension type is
+    /// its representation, and a `@staticInterop` class is any JavaScript object
+    /// (`StaticInteropClassEraser` of the SDK), so that `is` and `as` accept every
+    /// one. `None` for the other classes, which have a recipe of their own.
+    pub fn interop_erasure(&self, class: ClassId, args: &[Ty]) -> Option<Ty> {
+        if self.interop_ext_types.contains(&class) {
+            return self.erase_ext(class, args);
+        }
+        if self.is_static_interop_class(class) {
+            return self.javascript_object.map(|class| Ty::Iface {
+                class,
+                args: Vec::new(),
+                nullable: false,
+            });
+        }
+        None
+    }
+
+    /// A class, not an extension type, with `@staticInterop`.
+    pub fn is_static_interop_class(&self, class: ClassId) -> bool {
+        (self.js_classes.get(&class)).is_some_and(|j| j.static_interop)
+            && self.program.class(class).kind != ClassKind::ExtensionType
     }
 
     /// Reachability level of the class; without a filter, `Instantiated` (everything emitted).
