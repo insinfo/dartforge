@@ -684,7 +684,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    fn double_intrinsic(&mut self, v: Operand, shape: &str) -> Operand {
+    pub(super) fn double_intrinsic(&mut self, v: Operand, shape: &str) -> Operand {
         let boxed = v.clone();
         let x = self.coerce(v, Type::F64);
         let bits = |s: &mut Self, x: Operand| {
@@ -756,8 +756,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Type::F64,
                 )
             }
-            // `toInt`/`truncate`: in [-2^63, 2^63) the `fptosi`; outside (and NaN),
-            // the SDK member, which throws the `UnsupportedError`.
+            // `toInt`/`truncate`: in [-2^63, 2^63) the `fptosi`; outside, the SDK
+            // member, which saturates, and throws `UnsupportedError` for NaN and
+            // the infinities.
             _ => {
                 let lo = self.emit(
                     Instruction::FCmp(
