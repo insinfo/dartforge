@@ -7,7 +7,10 @@ use crate::ty::{ParameterTypes, Ty};
 use dartforge_elements::model::{
     ClassId, Element, FunctionElementId, FunctionKind, LibraryId, UnitId,
 };
-use dartforge_frontend::ast::{self, Ast, ExprId, FunctionBody, StmtId, StmtKind};
+use dartforge_frontend::ast::{
+    self, Ast, CollectionElement, ExprId, ExprKind, ForInTarget, FunctionBody, PatternKind, StmtId,
+    StmtKind, UnaryOp,
+};
 use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -18,7 +21,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 /// let declaration: ParameterDeclaration = (String::new(), String::new(), vec![]);
 /// assert!(declaration.2.is_empty());
 /// ```
-pub type ParameterDeclaration = (String, String, Vec<(ast::ParameterKind, String, String)>);
+pub type ParameterDeclaration = (String, String, Vec<ParameterName>);
+
+/// A declared parameter: its kind, its Dart name and its JS name.
+pub type ParameterName = (ast::ParameterKind, String, String);
 
 /// Local variable in scope.
 #[derive(Clone, Debug)]
@@ -830,23 +836,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (None, name[0].sym)
                 };
                 let n = self.name(sym);
-                if lib.is_none() {
-                    match n {
-                        "dynamic" => return Ty::Dynamic,
-                        "void" => return Ty::Void,
-                        "Never" => return if nullable { Ty::Null } else { Ty::Never },
-                        "Null" => return Ty::Null,
-                        _ => {}
-                    }
-                    if let Some(p) = self.type_param_by_name(n) {
-                        return p.with_nullable(nullable);
-                    }
-                }
                 let binding = match lib {
                     Some(p) => self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym),
                     None => self.ctx.program.lookup_in_unit(self.unit, sym),
                 };
-                match binding.and_then(|b| b.getter) {
+                let element = binding.and_then(|b| b.getter);
+                if lib.is_none()
+                    && let Some(p) = self.type_param_by_name(n)
+                {
+                    return p.with_nullable(nullable);
+                }
+                // `dart:core`'s names without an element; a declaration of the program
+                // with the name comes first (`class Never {}`).
+                match (element, n) {
+                    (None, "dynamic") => return Ty::Dynamic,
+                    (None, "void") => return Ty::Void,
+                    (None, "Never") => return if nullable { Ty::Null } else { Ty::Never },
+                    (Some(Element::Class(c)), _) if Some(c) == self.ctx.core.null_class => {
+                        return Ty::Null;
+                    }
+                    _ => {}
+                }
+                match element {
                     Some(Element::Class(c)) => {
                         let class = self.ctx.program.class(c);
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType
@@ -871,6 +882,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             };
                         }
                         let nparams = self.ctx.class_params[c.0 as usize].len();
+                        if args.is_empty()
+                            && nparams > 0
+                            && let Some(raw) = self.recorded_type(t)
+                        {
+                            return raw;
+                        }
                         let mut args = args;
                         while args.len() < nparams {
                             // Raw type: instantiation to bounds. The implicit
@@ -912,6 +929,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(Element::Typedef(tid)) => {
                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
+                        if args.is_empty()
+                            && !data.type_params.is_empty()
+                            && let Some(raw) = self.recorded_type(t)
+                        {
+                            return raw;
+                        }
                         let mut map = HashMap::default();
                         for (p, a) in data.type_params.iter().zip(args.iter()) {
                             map.insert(p.0, a.clone());
@@ -980,6 +1003,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
+    }
+
+    /// The type that the analysis gave to an annotation. A raw generic name
+    /// takes it from here: its arguments are the default types of the
+    /// parameters, whose bounds may depend on each other.
+    fn recorded_type(&self, t: ast::TypeId) -> Option<Ty> {
+        let body = self.ctx.bodies.units.get(self.unit.0 as usize);
+        let recorded = body
+            .and_then(|b| b.annotation_types.get(&t))
+            .or_else(|| self.ctx.outline.written_types.get(&(self.unit, t)))?;
+        Some(self.ctx.ty_of(*recorded))
     }
 
     /// Lightweight copy of the emitter with extra type parameters in scope (only for resolving types).
@@ -1468,7 +1502,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         params: &[ast::Parameter],
         tys: Option<&Ty>,
     ) -> ParameterDeclaration {
-        let mut names: Vec<(ast::ParameterKind, String, String)> = Vec::new();
+        let mut names: Vec<ParameterName> = Vec::new();
         let mut js_params: Vec<String> = Vec::new();
         let mut prologue = String::new();
         let mut has_named = false;
@@ -1573,6 +1607,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             js_params.push("opts".to_string());
         }
         (js_params.join(", "), prologue, names)
+    }
+
+    /// The JS names of the parameters of the `sync*` function `f` that its body
+    /// writes, directly or in a closure; empty for another kind of function.
+    /// `names` are the declared ones ([`Self::declare_params_with_names`]). The
+    /// scan goes by name: a local that hides a parameter may add a copy.
+    pub fn written_parameters(&self, f: &ast::Function, names: &[ParameterName]) -> Vec<String> {
+        if f.modifier != ast::AsyncModifier::SyncStar || names.is_empty() {
+            return Vec::new();
+        }
+        let span = match &f.body {
+            FunctionBody::Block(s) => self.ast().stmt(*s).span,
+            FunctionBody::Expression(e) => self.ast().expr(*e).span,
+            _ => return Vec::new(),
+        };
+        let written = names_written_in(self.ast(), span);
+        let parameters = f.parameters.iter().flat_map(|p| p.iter());
+        parameters
+            .filter_map(|p| p.name)
+            .zip(names)
+            .filter(|(name, _)| written.contains(&name.sym))
+            .map(|(_, (_, _, js))| js.clone())
+            .collect()
     }
 
     /// The code of the default value of the optional parameter `p`, of index `i`
@@ -1703,11 +1760,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Builds the full text of a function: `head` is the header
     /// (`function(a) {`, `(a) => {`, `m(a) {`); applies the async/generator transformation.
+    ///
+    /// `written` are the parameters that a `sync*` body writes
+    /// ([`Self::written_parameters`]): each of its iterators has its own.
     pub fn wrap_async_head(
         &self,
         kind: AsyncKind,
         head: &str,
         prologue: &str,
+        written: &[String],
         body: &str,
         ret_ty: &Ty,
     ) -> String {
@@ -1815,10 +1876,14 @@ return async._streamOfController(t$controller);\n}}"
             AsyncKind::SyncStar => {
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
+                // They go as arguments of the generator, a copy for each
+                // iterator (JS118).
+                let copies: String = written.iter().map(|js| format!(", {js}")).collect();
+                let own = copies.strip_prefix(", ").unwrap_or_default();
                 format!(
                     "{head}\n{prologue}let t$self = this;\n\
 return async._makeSyncStarIterable({rti}, () => {{\n\
-  let t$gen = (function*() {{\n{body}}}).call(t$self);\n\
+  let t$gen = (function*({own}) {{\n{body}}}).call(t$self{copies});\n\
   return (t$it, t$code, t$err) => {{\n\
     let t$r;\n\
     try {{ t$r = t$code === 1 ? t$gen.throw(t$err) : t$gen.next(); }}\n\
@@ -3359,6 +3424,69 @@ fn is_reserved_property(name: &str) -> bool {
                 .bytes()
                 .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
     })
+}
+
+/// The names that some node inside `span` writes: assignments, `++` and `--`,
+/// the variables of patterns and the target of a `for (x in …)`.
+fn names_written_in(ast: &Ast, span: dartforge_diagnostics::Span) -> HashSet<SymbolId> {
+    fn target(ast: &Ast, e: ExprId, out: &mut HashSet<SymbolId>) {
+        if let ExprKind::Identifier(n) = &ast.expr(e).kind {
+            out.insert(n.sym);
+        }
+    }
+    fn element(ast: &Ast, e: &CollectionElement, out: &mut HashSet<SymbolId>) {
+        match e {
+            CollectionElement::If { then, else_, .. } => {
+                element(ast, then, out);
+                if let Some(e) = else_ {
+                    element(ast, e, out);
+                }
+            }
+            CollectionElement::For { body, .. } => element(ast, body, out),
+            CollectionElement::ForIn {
+                target: t, body, ..
+            } => {
+                if let ForInTarget::Expression(e) = t {
+                    target(ast, *e, out);
+                }
+                element(ast, body, out);
+            }
+            _ => {}
+        }
+    }
+    let inside = |s: dartforge_diagnostics::Span| span.start <= s.start && s.end <= span.end;
+    let mut out = HashSet::default();
+    for e in ast.exprs.iter().filter(|e| inside(e.span)) {
+        match &e.kind {
+            ExprKind::Assign { target: t, .. } => target(ast, *t, &mut out),
+            ExprKind::Unary {
+                op:
+                    UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
+                operand,
+            } => target(ast, *operand, &mut out),
+            ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
+                for e in elements.iter() {
+                    element(ast, e, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in ast.stmts.iter().filter(|s| inside(s.span)) {
+        if let StmtKind::ForIn {
+            target: ForInTarget::Expression(e),
+            ..
+        } = &s.kind
+        {
+            target(ast, *e, &mut out);
+        }
+    }
+    for p in ast.patterns.iter().filter(|p| inside(p.span)) {
+        if let PatternKind::Variable { name, .. } = &p.kind {
+            out.insert(name.sym);
+        }
+    }
+    out
 }
 
 /// Property name of a top-level element (the same as in Dart).

@@ -68,3 +68,8 @@
 3	444_private_covariance_through_a_foreign_implementer	parameter check	the thrower of a private member of another library no longer checks a covariant parameter: `NoSuchMethodError` instead of `TypeError`
 3	438_functions_given_to_javascript	parameter check	the arguments that JavaScript passes to a function given with `.toJS` or `allowInterop` are no longer checked, as in dart2js
 3	493_forwarded_constructor_tear_offs_dynamic	dynamic-call argument check	every "wrong" line calls a constructor tear-off dynamically with an argument of another type, which no longer throws `TypeError`
+3	521_function_as_a_supertype_before_3_0	implicit downcast	an object with a `call` method assigned from `dynamic` to a `Function` variable no longer throws `TypeError`
+3	571_default_type_arguments	parameter check	the default type arguments of dynamic generic calls are no longer checked against their bounds
+3	587_checked_conversion_of_a_constant	implicit downcast	every line converts a constant `dynamic` of another type, which no longer throws `TypeError`
+3	590_default_types_by_position	parameter check	the default type arguments of dynamic generic calls are no longer checked against their bounds
+3	597_await_of_a_future_with_a_wrong_value	dynamic-call argument check	every wrong value reaches the continuation of the `await` through a dynamic call, which no longer throws `TypeError` (at -O4 the cast of the continuation no longer throws either)

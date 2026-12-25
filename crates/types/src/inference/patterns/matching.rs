@@ -544,6 +544,49 @@ fn variables_missing_in_or(inf: &mut BodyInferrer<'_>, cx: &Body, x: PatternId, 
     }
 }
 
+/// `_finishJoinedPatternVariables` (`type_analyzer.dart:2455-2521`) of a whole pattern,
+/// whose variables are the locals from `first` on: those with one name, on the sides of a
+/// `||`, have one type (after `NORM`) and one finality. The first one that differs in each
+/// reports.
+fn inconsistent_variables(inf: &mut BodyInferrer<'_>, cx: &Body, first: usize) {
+    let written: Vec<usize> = (first..cx.locals.len())
+        .filter(|&i| cx.locals[i].offset != 0)
+        .collect();
+    for (k, &i) in written.iter().enumerate() {
+        let name = cx.locals[i].name;
+        if written[..k].iter().any(|&j| cx.locals[j].name == name) {
+            continue;
+        }
+        let (mut same_type, mut same_finality) = (true, true);
+        let of_first = crate::ops::demote(cx.locals[i].ty, inf.table);
+        let of_first = crate::ops::normalize(of_first, inf.table, inf.core);
+        for &j in &written[k + 1..] {
+            let other = &cx.locals[j];
+            if other.name != name {
+                continue;
+            }
+            let t = crate::ops::demote(other.ty, inf.table);
+            let t = crate::ops::normalize(t, inf.table, inf.core);
+            let type_differs = same_type && !crate::ops::same_type(of_first, t, inf.table);
+            let finality_differs = same_finality && other.final_ != cx.locals[i].final_;
+            same_type &= !type_differs;
+            same_finality &= !finality_differs;
+            if type_differs || finality_differs {
+                let text = inf.interner.resolve(name).to_string();
+                let start = other.offset;
+                inf.warning_with_code(
+                    dartforge_diagnostics::codes::compile_time_error::INCONSISTENT_PATTERN_VARIABLE_LOGICAL_OR,
+                    Span {
+                        start,
+                        end: start + text.len(),
+                    },
+                    &[&text],
+                );
+            }
+        }
+    }
+}
+
 /// `duplicateRestPattern` (`shared_type_analyzer.dart:83-96`): each `...`
 /// after the first in a list, at the element (the `...` and the
 /// subpattern).
@@ -712,6 +755,9 @@ pub(crate) fn type_check(
                 }
                 match expr::resolve_name(inf, cx, name.sym, false) {
                     expr::NameRef::None_ => expr::undefined_name_without_this(inf, cx, name),
+                    expr::NameRef::Ambiguous => {
+                        expr::ambiguous_import(inf, cx.unit, None, name);
+                    }
                     // A type parameter as a constant type literal: outside a `const`
                     // constructor there is no lexical environment, and `_getConstantValue`
                     // gives `CONST_TYPE_PARAMETER` at the name (3.6.2
@@ -754,6 +800,9 @@ pub(crate) fn type_check(
                     | expr::NameRef::Forward(_)
                     | expr::NameRef::None_ => {
                         expr::undefined_name_without_this(inf, cx, name);
+                    }
+                    expr::NameRef::Ambiguous => {
+                        expr::ambiguous_import(inf, cx.unit, None, name);
                     }
                     _ => {
                         inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::PATTERN_ASSIGNMENT_NOT_LOCAL_VARIABLE, name.span, &[]);
@@ -1386,6 +1435,7 @@ pub(crate) fn the_case(
     let mut not_ = match_(inf, cx, r, |inf, cx| {
         type_check(inf, cx, p, false, false, false)
     });
+    inconsistent_variables(inf, cx, first_local);
     cx.pattern_hidden.truncate(base_hidden);
     cx.refutable_pattern = refutable_before;
     cx.forced_refutable = forced_before;
@@ -1430,7 +1480,9 @@ pub(crate) fn irrefutable(
         version: None,
         base: None,
     };
+    let first_local = cx.locals.len();
     let _ = match_(inf, cx, r, |inf, cx| {
         type_check(inf, cx, p, final_, assignment, false)
     });
+    inconsistent_variables(inf, cx, first_local);
 }

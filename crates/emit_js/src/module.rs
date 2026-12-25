@@ -1592,7 +1592,8 @@ pub(crate) fn function_text(
         e.extension_this = Some(t.clone());
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue) = e.declare_params(ps, Some(&sig_ty));
+    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let written = e.written_parameters(af, &names);
     // SDK mode: `@rest` on the last parameter.
     let pjs = crate::own_sdk::with_rest(&e, ps, pjs);
     if !pjs.is_empty() {
@@ -1619,7 +1620,7 @@ pub(crate) fn function_text(
         None => format!("function({}) {{", params_js.join(", ")),
     };
     (
-        e.wrap_async_head(kind, &head, &extra_prologue, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &extra_prologue, &written, &body, &ret_ty),
         kind,
     )
 }
@@ -1954,7 +1955,8 @@ fn function_text_ext(
         }
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue) = e.declare_params(ps, Some(&sig_ty));
+    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let written = e.written_parameters(af, &names);
     if !pjs.is_empty() {
         params_js.push(pjs);
     }
@@ -1962,7 +1964,7 @@ fn function_text_ext(
     let body = finish_body(&mut e);
     let head = format!("function({}) {{", params_js.join(", "));
     (
-        e.wrap_async_head(kind, &head, &prologue, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty),
         kind,
     )
 }
@@ -2221,20 +2223,25 @@ pub(crate) fn late_accessors(
     (getter, setter)
 }
 
+/// Whether every JavaScript function has a property `name` of its own that is
+/// read-only, or an inherited one that throws when read or written (`caller`,
+/// `arguments`): on a class only a definition shadows it, not an assignment.
+fn owned_by_functions(name: &str) -> bool {
+    matches!(
+        name,
+        "length" | "name" | "prototype" | "caller" | "arguments"
+    )
+}
+
 /// Production profile: the literal that a static or top-level variable's
 /// initializer text (`return null;`, `return 0;`, `return "a";`) returns,
 /// when there is nothing else in it. Such a variable needs no lazy getter:
 /// evaluating the literal at load has no effect, so `C.x = literal` reads and
 /// writes the same. `None` in development, for any other initializer and for
-/// the names a JS function owns or guards (`length`, `caller`…), which an
+/// the names a JS function owns or guards ([`owned_by_functions`]), which an
 /// assignment on a class cannot shadow.
 pub(crate) fn eager_literal(ctx: &Ctx, init: &str, name: &str) -> Option<String> {
-    if !ctx.production()
-        || matches!(
-            name,
-            "length" | "name" | "prototype" | "caller" | "arguments"
-        )
-    {
+    if !ctx.production() || owned_by_functions(name) {
         return None;
     }
     let lit = init.strip_prefix("return ")?.strip_suffix(';')?;
@@ -2830,29 +2837,13 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                     .iter()
                                     .map(|p| p.id)
                                     .collect();
-                                let mut defaults: Vec<Ty> = Vec::new();
-                                for tp in &own {
-                                    let map: HashMap<u32, Ty> = own
-                                        .iter()
-                                        .zip(
-                                            defaults
-                                                .iter()
-                                                .cloned()
-                                                .chain(std::iter::repeat(Ty::Dynamic)),
-                                        )
-                                        .map(|(q, d)| (q.id, d))
-                                        .collect();
-                                    let bound = tp.bound.subst(&map);
+                                let mut defaults = ctx.default_type_args(&own);
+                                for d in &mut defaults {
                                     let mut free = Vec::new();
-                                    bound.collect_params(&mut free);
-                                    let d = if crate::own_sdk::is_top(ctx, &bound)
-                                        || free.iter().any(|id| !class_ids.contains(id))
-                                    {
-                                        Ty::Dynamic
-                                    } else {
-                                        bound
-                                    };
-                                    defaults.push(d);
+                                    d.collect_params(&mut free);
+                                    if free.iter().any(|id| !class_ids.contains(id)) {
+                                        *d = Ty::Dynamic;
+                                    }
                                 }
                                 generic_methods.push((jsname.clone(), defaults));
                             }
@@ -3053,19 +3044,15 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     // and dynamic calls read them).
                     let data = &ctx.outline.functions[fid.0 as usize];
                     if !data.type_params.is_empty() {
-                        let defaults = data
+                        let own: Vec<_> = data
                             .type_params
                             .iter()
-                            .map(|p| {
-                                // An unbounded parameter defaults to `dynamic`.
-                                let bound = *ctx.ty_param_of(*p).bound;
-                                if bound.mentions_params() || crate::own_sdk::is_top(ctx, &bound) {
-                                    Ty::Dynamic
-                                } else {
-                                    bound
-                                }
-                            })
+                            .map(|p| ctx.ty_param_of(*p))
                             .collect();
+                        let mut defaults = ctx.default_type_args(&own);
+                        for d in defaults.iter_mut().filter(|d| d.mentions_params()) {
+                            *d = Ty::Dynamic;
+                        }
                         generic_methods.push((jsname.clone(), defaults));
                     }
                     if natives.contains(&name) {
@@ -3156,9 +3143,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .filter(|p| p.kind != ast::ParameterKind::Named)
                 .count();
             let mut checks = String::new();
-            for (param, ty) in &stub.checks {
-                let rti = se.rti(ty);
-                match param {
+            for check in stub.checks.iter().filter(|check| check.tested) {
+                let rti = se.rti(&check.ty);
+                match &check.param {
                     crate::own_sdk::StubParam::Positional(i) => {
                         let a = format!("args[{}]", offset + i);
                         if data.parameters[*i].kind == ast::ParameterKind::Required {
@@ -3185,14 +3172,17 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 let access = se.member_access(&this_ty, &stub.name, false);
                 (js_member_name(&stub.name), access)
             };
-            cw.line(&format!(
-                "{}(...args) {{ {checks}return super{access}(...args); }}",
-                if access.starts_with('[') {
-                    access.clone()
-                } else {
-                    js::prop_key(&jsname)
-                }
-            ));
+            // Without a test, only the type of the tear-off changes.
+            if !checks.is_empty() {
+                cw.line(&format!(
+                    "{}(...args) {{ {checks}return super{access}(...args); }}",
+                    if access.starts_with('[') {
+                        access.clone()
+                    } else {
+                        js::prop_key(&jsname)
+                    }
+                ));
+            }
             // Reified with the checked parameters as `Object?`.
             let object_q = ctx.t_object_q();
             let reified = match stub.signature {
@@ -3228,7 +3218,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                 })
                             })
                             .collect();
-                    for param in stub.checks.iter().map(|(p, _)| p).chain(own.iter()) {
+                    for param in stub
+                        .checks
+                        .iter()
+                        .map(|check| &check.param)
+                        .chain(own.iter())
+                    {
                         match param {
                             crate::own_sdk::StubParam::Positional(i) => {
                                 if *i < pos.len() {
@@ -3433,19 +3428,19 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     method_sigs.push((jsname.clone(), ty));
                     let data = &ctx.outline.functions[fid.0 as usize];
                     if !data.type_params.is_empty() {
-                        let defaults = data
-                            .type_params
-                            .iter()
+                        let own: Vec<_> = (data.type_params.iter())
                             .map(|p| {
-                                let tp = ctx.ty_param_of(*p);
-                                let bound = tp.bound.subst(&member.subst);
-                                if bound.mentions_params() || crate::own_sdk::is_top(ctx, &bound) {
-                                    Ty::Dynamic
-                                } else {
-                                    bound
+                                let p = ctx.ty_param_of(*p);
+                                crate::ty::TyParam {
+                                    bound: Box::new(p.bound.subst(&member.subst)),
+                                    ..p
                                 }
                             })
                             .collect();
+                        let mut defaults = ctx.default_type_args(&own);
+                        for d in defaults.iter_mut().filter(|d| d.mentions_params()) {
+                            *d = Ty::Dynamic;
+                        }
                         generic_methods.push((jsname, defaults));
                     }
                 }
@@ -4253,10 +4248,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         Some(a) if !a.args.is_empty() => {
                             e.common_instantiation(a, params.len()).unwrap_or_default()
                         }
-                        _ => params
-                            .iter()
-                            .map(|p| e.default_type_arg(&p.bound))
-                            .collect(),
+                        _ => ctx.default_type_args(&params),
                     };
                 }
                 while tys.len() < params.len() {
@@ -4281,7 +4273,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // module adds only at its end (with `--enable-asserts`, two enums
             // with the same index and name were one object); each value is
             // created once, here, so it is canonical by construction.
-            // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters.
+            // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters, and so does
+            // a value called `length`, `caller` or `arguments`, which the
+            // assignment does not define (JS119).
             //
             // Creating the value early must run no code of the program, which
             // could read what is not defined yet (another enum, a `static
@@ -4291,6 +4285,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // ([`enum_construction_runs_no_code`]).
             if ctx.production()
                 && !generic
+                && !owned_by_functions(&static_member_name(&n))
                 && enum_construction_runs_no_code(ctx, c)
                 && ec.arguments.is_none()
                 && ctor_name.is_empty()
@@ -6278,10 +6273,12 @@ fn emit_factory(
         params.push("_ti".into());
         e.factory_ti = true;
     }
-    if ctor.redirect.is_some() {
+    if let Some(redirect) = &ctor.redirect {
         // Redirection: direct calls already resolve the target; the body forwards
-        // to serve the tear-offs (`C.new` as a value).
-        let body = match fid.and_then(|f| e.factory_redirect_target_type(f)) {
+        // to serve the tear-offs (`C.new` as a value) and the calls of a factory
+        // that redirects to a deferred library.
+        let check = e.redirect_check(redirect);
+        let body = match fid.and_then(|f| e.factory_body_target(f)) {
             Some((tclass, tname, is_target_factory, target_ty)) => {
                 let tref = e.class_ref(tclass);
                 let tjs = if tname.is_empty() {
@@ -6305,7 +6302,7 @@ fn emit_factory(
         let mut ps = params.clone();
         ps.push("...args".into());
         cw.line(&format!(
-            "static {}({}) {{ {body} }}",
+            "static {}({}) {{ {check}{body} }}",
             js::prop_key(&name),
             ps.join(", ")
         ));
@@ -6321,7 +6318,7 @@ fn emit_factory(
     e.emit_body(&ctor.body);
     let body = finish_body(&mut e);
     let head = format!("static {}({}) {{", js::prop_key(&name), params.join(", "));
-    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &body, &ret_ty);
+    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &[], &body, &ret_ty);
     for line in text.lines() {
         cw.line(line);
     }

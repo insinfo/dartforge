@@ -57,4 +57,8 @@ for suite in js native; do
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
 done
+# This branch only: every line that the levels without checks change.
+for f in corpus/js/597_*.dart corpus/js/695_*.dart; do b=$(basename "$f" .dart); dart run "$f" > "$reports/$b.vm" 2>&1
+  for level in 2 3 4; do target/release/dartforge-jsprod "$f" "-O$level" -o "$reports/$b.js" > /dev/null 2>&1; node "$reports/$b.js" > "$reports/$b.O$level.out" 2>&1
+    echo "== $b -O$level: $(diff "$reports/$b.vm" "$reports/$b.O$level.out" | grep -c '^[<>]') changed lines"; done; done
 exit $bad
