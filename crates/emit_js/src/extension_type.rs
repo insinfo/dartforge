@@ -1220,14 +1220,15 @@ fn member_text(ctx: &Ctx, m: &ModState, c: ClassId, fid: FunctionElementId, head
     }
     let sig = ctx.fn_ty(fid);
     let params: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue) = e.declare_params(params, Some(&sig));
+    let (pjs, prologue, names) = e.declare_params_with_names(params, Some(&sig));
+    let written = e.written_parameters(af, &names);
     if !pjs.is_empty() {
         ps.push(pjs);
     }
     e.emit_body(&af.body);
     let body = finish_body(&mut e);
     let head = format!("{head}({}) {{", ps.join(", "));
-    e.wrap_async_head(kind, &head, &prologue, &body, &ret_ty)
+    e.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty)
 }
 
 /// `static n(T…, params) { … }` of a constructor. The generative one computes the
@@ -1295,7 +1296,7 @@ pub(crate) fn constructor_text(
         e.ret_ty = this_ty.clone();
         e.emit_body(&ctor.body);
         let body = finish_body(&mut e);
-        return e.wrap_async_head(AsyncKind::None, &head, &prologue, &body, &this_ty);
+        return e.wrap_async_head(AsyncKind::None, &head, &prologue, &[], &body, &this_ty);
     }
     // Generative. In an interop type (`package:web`), `this` is the extension
     // type itself: its `external` members, read and written through the
