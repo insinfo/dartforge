@@ -94,6 +94,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP69 | dart2js e dartdevc | resultado errado sem aviso | o mesmo *mixin* duas vezes na cadeia de superclasses tem um só conjunto de campos, em vez de um por aplicação | continua no 3.14.5 | não buscado |
 | UP70 | dart2js e dartdevc | parada de programa válido | `d.call(5)`, com `d` dinâmico e `call` campo ou *getter*, dá `NoSuchMethodError`; no dart2js, uma leitura de `call` em outro ponto do programa muda o resultado | continua no 3.14.5 | não buscado |
 | UP71 | VM | resultado errado sem aviso | o tipo de `void f({int? b, int? a}) {}` é diferente de `void Function({int? b, int? a})`: a VM guarda a ordem declarada dos parâmetros nomeados e compara por ela | continua no 3.14.5 | não buscado |
+| UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
+| UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1522,6 +1524,49 @@ void main() {
 - **Actual:** `dart run` and `dart compile exe`, 3.6.2 and 3.14.5, print `false`, `({int? b, int? a}) => void` and `({int? a, int? b}) => void`. The two types also have different hash codes, so a `Set` or a `Map` keeps both. `dart compile js -O2` prints `true`.
 - **Notes:** The same happens to the tear-offs of static, instance and extension methods and of constructors. The type of a local function, and one written in the program, have the names in alphabetical order. `f is F` is `true`.
 - *Origem:* `corpus/native/367_named_parameters_in_another_order.dart`.
+
+### UP73
+
+**`Stream.cast` ignores `cancelOnError`: `first` completes its future twice**
+
+```dart
+import 'dart:async';
+
+Future<void> main() async {
+  final controller = StreamController<Object>()
+    ..add('text')
+    ..close();
+  try {
+    print(await controller.stream.cast<int>().first);
+  } on TypeError {
+    print('TypeError');
+  }
+}
+```
+
+- **Expected:** `TypeError`, and the program ends. With `map<int>((x) => x as int)` in place of `cast<int>()` it does.
+- **Actual:** in 3.6.2 and in 3.14.5, the VM, `dart compile exe` and dart2js print `TypeError` and then stop with an uncaught error: `type 'AsyncError' is not a subtype of type '_FutureListener<dynamic, dynamic>?'`. dartdevc, whose library has the assertions on, stops at `assert(!_isComplete)` in `Future._completeError`.
+- **Notes:** `Stream.first` listens with `cancelOnError: true`. `CastStreamSubscription._onData` (`sdk/lib/internal/async_cast.dart`) gives the error of the failed cast to the error handler itself and does not cancel the source, as the subscription of `map` does. The done event then arrives, and `first` completes its future with "No element" after the error.
+- *Origem:* N117, `corpus/native/703`, 25/12/2026.
+
+### UP76
+
+**CFE: a redirection to the primary constructor of an extension type takes any number of arguments**
+
+```dart
+extension type E(int c) {
+  E.t() : this();
+}
+
+void main() {
+  print(E.t().c);
+}
+```
+
+- **Expected:** a compile-time error, `this()` needs one positional argument. 3.14.5 and the analyzer of 3.6.2 report it.
+- **Actual:** in 3.6.2 the VM compiles the program, and the call throws `NoSuchMethodError`. dart2js crashes ("The compiler crashed when compiling this element"). The same with `this(c: 1)`; with `this(1, 2)` dart2js compiles too.
+- **Notes:** Fixed in 3.14.5.
+- *Origem:* N117, `crates/emit_js/tests/rejection/cfe_3_6_2.txt`, 25/12/2026.
 
 ## Como repetir
 

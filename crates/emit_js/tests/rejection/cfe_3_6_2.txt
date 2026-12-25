@@ -2971,3 +2971,42 @@ void main() { switch (1.0) { case 1.0: break; } }
 === refused 2
 // @dart = 2.19
 void main() { switch (0.5) { case 0.5: break; } }
+=== refused 1
+extension type E(int c) { E.t(String s) : this(s); }
+void main() {}
+=== accepted
+extension type E(int c) { E.t(int s) : this(s); }
+void main() {}
+=== accepted
+extension type E(int c) { E.t(dynamic s) : this(s); }
+void main() {}
+=== refused 2
+// The CFE of 3.6.2 accepts it, and the call throws; 3.14.5 refuses it (UP76).
+extension type E(int c) { E.t() : this(); }
+void main() {}
+=== refused 2
+// The CFE of 3.6.2 accepts it, and the call throws; 3.14.5 refuses it (UP76).
+extension type E(int c) { E.t(int a) : this(a, 2); }
+void main() {}
+=== refused 2
+// The CFE of 3.6.2 accepts it, and the call throws; 3.14.5 refuses it (UP76).
+extension type E(int c) { E.t(int a) : this(c: a); }
+void main() {}
+=== refused 1
+extension type E.p(int c) { E(String s) : this.p(s); }
+void main() {}
+=== accepted
+extension type E.p(int c) { E(num s) : this.p(s.toInt()); }
+void main() {}
+=== accepted
+extension type E<T>(List<T> v) { E.a() : this([]); }
+void main() {}
+=== refused 1
+extension type E<T>(List<T> v) { E.a() : this(<String>[]); }
+void main() {}
+=== accepted
+extension type E(double c) { E.t() : this(1); }
+void main() {}
+=== accepted
+extension type const E(int c) { const E.t(int a) : this(a + 1); }
+void main() {}
