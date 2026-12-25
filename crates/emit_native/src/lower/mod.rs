@@ -3,6 +3,7 @@
 //! The contract between this lowering, the emitter and the runtime is in
 //! `docs/NATIVO-PLANO.md` §6 (R, E, N, G).
 
+mod alias_tearoffs;
 pub mod assignment;
 pub mod async_sm;
 /// The inline members of boxes, closures and records (P2 of the unified space).
@@ -34,6 +35,7 @@ mod layouts_arc;
 pub mod lists;
 pub mod literals;
 pub mod locals;
+mod match_cache;
 pub mod members;
 mod native_pump;
 pub mod operators;

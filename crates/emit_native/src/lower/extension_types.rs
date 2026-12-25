@@ -18,13 +18,13 @@
 //!   representation, called like a factory (the creation tuple at the end);
 //! * statics → like those of a class.
 
-use super::closures::{DefaultValue, EntryParam, hash_name};
+use super::closures::{DefaultValue, EntryParam};
 use super::fn_builder::FnBuilder;
 use super::rti::Recipe;
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
-use dartforge_elements::model::{ClassId, Element, FunctionRef, LibraryId};
+use dartforge_elements::model::{ClassId, Element, FunctionRef, LibraryId, TypedefId};
 use dartforge_frontend::ast::{self, DeclKind, ExprId, ExprKind, ParameterKind};
 use dartforge_intern::SymbolId;
 use dartforge_types::resolved::{MemberRef, Resolved};
@@ -278,23 +278,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The tuple of the type arguments `args`, in the current environment.
-    fn fixed_type_arguments(&mut self, args: &[TypeId]) -> Operand {
+    fn fixed_type_arguments(&mut self, args: &[TypeId]) -> Recipe {
         let recipes: Vec<Recipe> = (args.iter())
             .map(|&a| self.type_recipe(self.ctx.erase(a)))
             .collect();
         let texts: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
-        self.recipe_rti(&Recipe {
+        Recipe {
             text: format!("L<{}>", texts.join(",")),
             variables: recipes.iter().any(|r| r.variables),
-        })
+        }
     }
 
     /// Tear-off of an extension type constructor (`E.new`, `E.name`): the
     /// primary one returns the argument; the others are those of an ordinary constructor.
+    /// `alias`: the type alias that names `c`, without type arguments
+    /// (`alias_tearoffs.rs`).
     pub fn constructor_tearoff_te(
         &mut self,
         expr: ExprId,
         c: ClassId,
+        alias: Option<TypedefId>,
         name_str: SymbolId,
         span: Span,
     ) -> Operand {
@@ -315,6 +318,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .map(|i| format!("M{i}"))
             .collect();
         let fixed = own.is_empty() && !args.is_empty();
+        let alias = alias.filter(|&td| !own.is_empty() && !self.is_proper_rename(td));
         let class_args: Vec<String> = if fixed {
             vars.clone()
         } else {
@@ -330,13 +334,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 return self.unsupported("extension type constructor not found", span);
             };
             let f = f.0 as usize;
-            let in_order = class_args.iter().enumerate().all(|(i, a)| *a == vars[i]);
             return if fixed {
                 // It is called as a factory: only the tuple counts.
                 let tuple = self.fixed_type_arguments(&args);
-                self.instantiated_constructor_tearoff(f, None, tuple.clone(), tuple, sig, span)
-            } else if let Some(sig) = sig.filter(|_| !in_order) {
-                self.generic_constructor_tearoff(f, c, &own, &args, sig, span)
+                self.instantiated_constructor_tearoff(f, None, &tuple, &tuple, sig, span)
+            } else if let Some((sig, td)) = sig.zip(alias) {
+                self.generic_constructor_tearoff(f, c, td, &own, &args, sig, span)
             } else {
                 self.constructor_tearoff(f, None, span)
             };
@@ -347,13 +350,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             crate::context::escape_str(&self.ctx.library_name(class.library)),
             crate::context::escape_str(self.ctx.symbol_name(class.name))
         );
+        // The compiler of the VM lowers the constructors to top-level functions.
+        let name = match alias {
+            Some(td) => {
+                symbol_ent.push_str(&self.alias_suffix(td));
+                self.alias_tearoff_name(td, name_str)
+            }
+            None => {
+                let name = match self.ctx.symbol_name(name_str) {
+                    "" => "new",
+                    name => name,
+                };
+                let class = self.ctx.symbol_name(class.name);
+                format!("{class}|constructor#_#{name}#tearOff")
+            }
+        };
         if fixed {
             symbol_ent.push('i');
-        } else if !args.is_empty() {
-            // An alias (`typedef A<T> = E<List<T>>`) has an entry of its own.
-            let text = class_args.join(",");
-            symbol_ent.push_str(&format!("a{:08x}", hash_name(&text) as u64 as u32));
         }
+        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
             let rep = class
@@ -417,8 +432,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             return t;
         }
-        // One closure per constructor and type arguments, as in the VM.
         let tuple = self.fixed_type_arguments(&args);
+        let constant = !tuple.variables;
+        let tuple = self.recipe_rti(&tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -436,14 +452,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(ty) = signature {
             self.define_rti(t.clone(), ty);
         }
-        self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_canonical_tearoff".to_string(),
-                args: vec![(t, Type::Ref)],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        )
+        if constant {
+            self.canonical_tearoff(t)
+        } else {
+            t
+        }
     }
 }
 

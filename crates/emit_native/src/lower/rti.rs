@@ -1832,7 +1832,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// constructor tear-off whose static type (`ty`) is already instantiated by
     /// inference (`C<int> Function()`, without type parameters of its own);
     /// `None` for a non-generic class or a generic tear-off.
-    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Operand, Operand)> {
+    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Recipe, Recipe)> {
         let n = self
             .ctx
             .outline
@@ -1866,14 +1866,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             variables |= r.variables;
             strings.push(r.text);
         }
-        let object = self.recipe_rti(&Recipe {
+        let object = Recipe {
             text: format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
             variables,
-        });
-        let tuple = self.recipe_rti(&Recipe {
+        };
+        let tuple = Recipe {
             text: format!("L<{}>", strings.join(",")),
             variables,
-        });
+        };
         Some((object, tuple))
     }
 
@@ -2247,6 +2247,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.define_rti(clo, ty);
         self.terminate(Terminator::Branch(join));
         self.set_block(join);
+    }
+
+    /// The type that the class `c`, written in an expression, denotes with the
+    /// type arguments `args`. `Null` is the `Null`
+    /// type, the one `null.runtimeType` is, and `FutureOr<T>`, declared as a
+    /// class, is a union: the runtime normalizes it (`FutureOr<dynamic>` is
+    /// `dynamic`). An extension type is the type it is on, with the arguments in
+    /// place of its parameters.
+    pub(super) fn class_recipe(&self, c: ClassId, args: Vec<Recipe>) -> Recipe {
+        let class = &self.ctx.program.classes[c.0 as usize];
+        if self.ctx.is_extension_type(c)
+            && let Some(representation) = class
+                .representation
+                .and_then(|v| self.ctx.outline.variables.get(v.0 as usize)?.declared_type)
+            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
+        {
+            let subst = data.type_params.iter().copied().zip(args).collect();
+            return self.substituted_type_recipe(representation, &subst);
+        }
+        let args = Recipe {
+            text: (args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>()).join(","),
+            variables: args.iter().any(|a| a.variables),
+        };
+        let text = if Some(c) == self.ctx.core.null_class {
+            "U".to_string()
+        } else if Some(class.library) == self.ctx.core.async_library
+            && self.ctx.symbol_name(class.name) == "FutureOr"
+        {
+            format!("O<{}>", args.text)
+        } else if args.text.is_empty() {
+            format!("C{}", self.ctx.id_rti(c))
+        } else {
+            format!("C{}<{}>", self.ctx.id_rti(c), args.text)
+        };
+        let variables = args.variables;
+        Recipe { text, variables }
     }
 
     /// The instantiation to bounds of `params`, as recipes (the type literal

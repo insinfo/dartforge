@@ -25,6 +25,7 @@
 //!    (`sdk_module`), with the reason, and never emitted wrong.
 
 use super::fn_builder::FnBuilder;
+use super::match_cache::Matched;
 use super::members::{Evaluated, linearization, subclass_of};
 use crate::context::Context;
 use crate::hir::*;
@@ -74,15 +75,88 @@ pub fn closed_class(ctx: &Context, cid: ClassId) -> bool {
     })
 }
 
-/// The member `name` of `cid` can only be overridden inside its
-/// library (the closed world of `members.rs` holds for it).
+/// The implementations of the member `name` of `cid` this module knows are all
+/// there are: for a private name of the SDK, no other library can override it,
+/// but a class that only implements `cid` does not have it.
 pub fn closed_member(ctx: &Context, cid: ClassId, name_str: &str) -> bool {
     let class = &ctx.program.classes[cid.0 as usize];
     if !ctx.program.library(class.library).is_sdk {
         // Program class: the program knows all its subtypes.
         return true;
     }
-    name_str.starts_with('_') || closed_class(ctx, cid) || class_closed_by_modifier(ctx, cid)
+    name_str.starts_with('_') && !implementable_outside(ctx, cid)
+        || closed_class(ctx, cid)
+        || class_closed_by_modifier(ctx, cid)
+}
+
+/// The classes of `dart:core` no class can implement, whatever its language
+/// version. (`implements Function` has no effect, and every enum extends the
+/// SDK's `_Enum`.)
+const NEVER_IMPLEMENTED: [&str; 9] = [
+    "Enum", "Function", "Null", "Record", "String", "bool", "double", "int", "num",
+];
+
+/// Is the SDK class `cid` one that no library, of any version, implements?
+fn never_implemented(ctx: &Context, cid: ClassId) -> bool {
+    let c = &ctx.program.classes[cid.0 as usize];
+    match ctx.program.library(c.library).uri.as_str() {
+        "dart:core" => NEVER_IMPLEMENTED.contains(&ctx.symbol_name(c.name)),
+        "dart:ffi" | "dart:typed_data" => c.modifiers.final_ || c.modifiers.base,
+        _ => false,
+    }
+}
+
+/// Lowering the SDK alone, may a program have a class that implements `cid`
+/// without extending it, so without its private members? Not `Object`, which
+/// every class extends. A library before 3.0 ignores the modifiers of the SDK's
+/// classes, but for those of `dart:ffi` and `dart:typed_data` and `sealed`: the
+/// SDK for a program with such a class ([`program_classes`]) is another one.
+pub fn implementable_outside(ctx: &Context, cid: ClassId) -> bool {
+    use crate::sdk_module::ProgramClasses;
+    ctx.sdk_library
+        && Some(cid) != ctx.core.object_class
+        && ctx.subtypes(cid).iter().any(|&k| {
+            let c = &ctx.program.classes[k.0 as usize];
+            let m = &c.modifiers;
+            let closed =
+                ctx.program_classes == ProgramClasses::FollowModifiers && (m.final_ || m.base);
+            !ctx.symbol_name(c.name).starts_with('_')
+                && !m.sealed
+                && !closed
+                && !never_implemented(ctx, k)
+        })
+}
+
+/// What the classes of the program do with those of the SDK: any subtype of a
+/// `final` one, or one that implements a `base` class without extending it,
+/// needs the SDK that assumes nothing of the modifiers. (A class that extends
+/// a `base` one, allowed in every version, has its private members.)
+pub fn program_classes(ctx: &Context) -> crate::sdk_module::ProgramClasses {
+    use crate::sdk_module::ProgramClasses;
+    let ignores = |c: ClassId| {
+        let Some(data) = ctx.outline.hierarchy.get(c) else {
+            return false;
+        };
+        let mut extended = None;
+        data.supertypes.keys().any(|&s| {
+            let class = &ctx.program.classes[s.0 as usize];
+            let m = &class.modifiers;
+            (m.final_ || m.base)
+                && ctx.program.library(class.library).is_sdk
+                && !never_implemented(ctx, s)
+                && (m.final_
+                    || !extended
+                        .get_or_insert_with(|| super::members::full_linearization(ctx, c))
+                        .contains(&s))
+        })
+    };
+    let outside = (ctx.program.classes.iter().enumerate())
+        .filter(|(_, c)| !ctx.program.library(c.library).is_sdk);
+    if outside.map(|(i, _)| ClassId(i as u32)).any(ignores) {
+        ProgramClasses::Any
+    } else {
+        ProgramClasses::FollowModifiers
+    }
 }
 
 /// The Dart 3 class modifiers close `cid` in its library:
@@ -94,6 +168,11 @@ pub fn closed_member(ctx: &Context, cid: ClassId, name_str: &str) -> bool {
 /// checks the arguments in the RTI (writing the headers of `dart:_http`
 /// made hundreds of those calls per request).
 pub fn class_closed_by_modifier(ctx: &Context, cid: ClassId) -> bool {
+    modifiers_close(ctx, cid) && !implementable_outside(ctx, cid)
+}
+
+/// [`class_closed_by_modifier`] for the libraries that follow the modifiers.
+fn modifiers_close(ctx: &Context, cid: ClassId) -> bool {
     let class = &ctx.program.classes[cid.0 as usize];
     if !(class.modifiers.final_ || class.modifiers.sealed) {
         return false;
@@ -373,6 +452,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.call_by_selector(recv, s, evaluated)
     }
 
+    /// The member `name` of the SDK class `cid`, on the receiver `recv`, is closed
+    /// ([`closed_member`]); a private one is on `this` too, whatever the program
+    /// implements: a body of `cid`, or of a class that extends it, only runs
+    /// with an object that has the members of `cid`.
+    fn closed_member_of(&self, recv: &Operand, cid: ClassId, name: &str) -> bool {
+        closed_member(self.ctx, cid, name)
+            || name.starts_with('_')
+                && self.this_param.as_ref() == Some(recv)
+                && self.this_extension.is_none()
+                && self.this_ext_type.is_none()
+                && self
+                    .enclosing_class
+                    .is_some_and(|c| super::members::full_linearization(self.ctx, c).contains(&cid))
+    }
+
+    /// The member `name` of the SDK class `cid`, when it is not closed
+    /// ([`Self::closed_member_of`]), has in all but a few programs only the
+    /// implementations of the SDK: the class of the receiver tells
+    /// ([`Self::class_dispatch`]).
+    fn almost_closed_member(&self, cid: ClassId, name: &str) -> bool {
+        name.starts_with('_') || modifiers_close(self.ctx, cid)
+    }
+
     /// Hook of `call_member` (source SDK): the instance member of an
     /// SDK class goes through the selector, unless only its library
     /// can override it and it has **one** implementation, which is a method
@@ -422,9 +524,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.ctx.sdk_class("core", "_Record"),
             ]
             .contains(&Some(cid));
-        if is_sdk
-            && !open_record
-            && closed_member(self.ctx, cid, &name_str)
+        let closed = is_sdk && self.closed_member_of(&recv, cid, &name_str);
+        if !open_record
+            && closed
             && let [Implementation::Function(target)] = implementations(self.ctx, cid, &key)[..]
         {
             // The `this` of an SDK member is always `Ref`: a scalar `int`
@@ -448,12 +550,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             FunctionKind::ImplicitAccessor => AccessKind::Read,
             _ => AccessKind::Call,
         };
-        if is_sdk && !open_record && closed_member(self.ctx, cid, &name_str) {
+        if !open_record && (closed || is_sdk && self.almost_closed_member(cid, &name_str)) {
             let ret = match self.return_repr(decl_fid) {
                 Type::Void => Type::Ref,
                 t => t,
             };
-            if let Some(r) = self.class_dispatch(&recv, cid, &key, ty, f.library, evaluated, ret) {
+            let r = self.class_dispatch(&recv, cid, &key, ty, f.library, evaluated, ret, closed);
+            if let Some(r) = r {
                 let void = matches!(self.return_repr(decl_fid), Type::Void);
                 return Some(if void {
                     Operand::Constant(Constant::Null)
@@ -496,8 +599,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// know). Without this, each access went through the selector and the uniform
     /// entry, which checks the arguments (the `_index`, `_data`,
     /// `_usedData` of maps and sets: two hierarchies in
-    /// `compact_hash.dart`). `None`: no dispatch by class (the caller
-    /// goes on through the selector).
+    /// `compact_hash.dart`). A member that a class of the program may lack or
+    /// override is not `closed`: a single implementation is tested for too. `None`: no
+    /// dispatch by class (the caller goes on through the selector).
     #[allow(clippy::too_many_arguments)]
     fn class_dispatch(
         &mut self,
@@ -508,8 +612,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         library: dartforge_elements::model::LibraryId,
         evaluated: &[Evaluated],
         ret: Type,
+        closed: bool,
     ) -> Option<Operand> {
-        let by_class = implementations_by_class(self.ctx, cid, key)?;
+        let mut by_class = implementations_by_class(self.ctx, cid, key)?;
+        if !closed {
+            by_class.retain(|(_, i)| *i != Implementation::NoSuchMethod);
+        }
         let mut distinct: Vec<Implementation> = Vec::new();
         for (_, i) in &by_class {
             if !distinct.contains(i) {
@@ -518,7 +626,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // A class that only implements the interface answers through its
         // `noSuchMethod`: the selector reaches its forwarder.
-        if distinct.len() < 2
+        if distinct.len() < if closed { 2 } else { 1 }
             || distinct.len() > FEW_TARGETS
             || distinct.contains(&Implementation::NoSuchMethod)
         {
@@ -658,8 +766,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 return None;
             }
         }
-        if is_sdk
-            && closed_member(self.ctx, cid, &name_str)
+        let closed = is_sdk && self.closed_member_of(&obj, cid, &name_str);
+        if closed
             && implementations(self.ctx, cid, &name_str)
                 .iter()
                 .all(|i| *i == Implementation::Field(vid))
@@ -667,12 +775,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let repr = self.field_repr(vid);
-        if is_sdk
-            && closed_member(self.ctx, cid, &name_str)
-            && let Some(r) =
-                self.class_dispatch(&obj, cid, &name_str, AccessKind::Read, v.library, &[], repr)
-        {
-            return Some(r);
+        if closed || is_sdk && self.almost_closed_member(cid, &name_str) {
+            let (ty, lib) = (AccessKind::Read, v.library);
+            let r = self.class_dispatch(&obj, cid, &name_str, ty, lib, &[], repr, closed);
+            if r.is_some() {
+                return r;
+            }
         }
         let s = selector_string(self.ctx, AccessKind::Read, &name_str, v.library);
         let r = self.call_by_selector(obj, s, &[]);
@@ -700,11 +808,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let only_this_field = implementations(self.ctx, cid, &format!("{name_str}_="))
             .iter()
             .all(|i| *i == Implementation::Field(vid));
-        if only_this_field && (!is_sdk || closed_member(self.ctx, cid, &name_str)) {
+        let closed = is_sdk && self.closed_member_of(&obj, cid, &name_str);
+        if only_this_field && (!is_sdk || closed) {
             return false;
         }
-        if is_sdk
-            && closed_member(self.ctx, cid, &name_str)
+        if (closed || is_sdk && self.almost_closed_member(cid, &name_str))
             && self
                 .class_dispatch(
                     &obj,
@@ -714,6 +822,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     v.library,
                     &[(None, value.clone())],
                     Type::Ref,
+                    closed,
                 )
                 .is_some()
         {
@@ -2180,6 +2289,8 @@ fn generate_nsm_forwarder(
 ) {
     let f = &ctx.program.functions[fid];
     let name_str = ctx.symbol_name(f.name).to_string();
+    // What the `Invocation` names.
+    let member = ctx.symbol_text(&name_str, f.library);
     let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
     // The error belongs to the generated forwarder in the implementing class,
     // rather than to the private interface member in another library.
@@ -2219,7 +2330,7 @@ fn generate_nsm_forwarder(
             let infos = b.function_params(fid);
             // Arguments that do not match (a dynamic call) go to
             // `noSuchMethod` as they are, also for the inaccessible member.
-            b.nsm_on_mismatch = Some((this.clone(), name_str.clone(), 0));
+            b.nsm_on_mismatch = Some((this.clone(), member.clone(), 0));
             let unpacked = b.unpack(&infos, args.clone(), desc.clone());
             b.nsm_on_mismatch = None;
             let Some(vals) = unpacked else {
@@ -2324,7 +2435,7 @@ fn generate_nsm_forwarder(
     }
     let env = b.emit(Instruction::AllocEnv { values: fields }, Type::Ref);
     let (this_value, tuple_value) = (this.clone(), tuple.clone());
-    let text = b.emit(Instruction::Const(Constant::String(name_str)), Type::Ref);
+    let text = b.emit(Instruction::Const(Constant::String(member)), Type::Ref);
     let r = b.emit_call_with_check(
         Instruction::CallRuntime {
             name: "dartforge_forward_nsm".to_string(),
@@ -2481,7 +2592,8 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
             }
             _ => {
                 let infos = b.function_params(fid);
-                b.nsm_on_mismatch = Some((recv.clone(), ctx.symbol_name(f.name).to_string(), 0));
+                let member = ctx.symbol_text(ctx.symbol_name(f.name), f.library);
+                b.nsm_on_mismatch = Some((recv.clone(), member.clone(), 0));
                 let unpacked = b.unpack(&infos, args.clone(), desc.clone());
                 b.nsm_on_mismatch = None;
                 let Some(vals) = unpacked else {
@@ -2560,7 +2672,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     });
                     b.set_block(b_nsm);
                     let name = b.emit(
-                        Instruction::Const(Constant::String(ctx.symbol_name(f.name).to_string())),
+                        Instruction::Const(Constant::String(member.clone())),
                         Type::Ref,
                     );
                     let r = b.emit_call_with_check(
@@ -2613,7 +2725,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     });
                     b.set_block(b_nsm);
                     let name = b.emit(
-                        Instruction::Const(Constant::String(ctx.symbol_name(f.name).to_string())),
+                        Instruction::Const(Constant::String(member.clone())),
                         Type::Ref,
                     );
                     let r = b.emit_call_with_check(
@@ -3008,6 +3120,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeMessageResources",
     "_dartforgeNoSuchMethod",
     "_dartforgeOSError",
+    "_dartforgeOutOfMemoryError",
     "_dartforgePointer",
     "_dartforgePortAndCapabilities",
     "_dartforgeRangeError",
@@ -3975,104 +4088,137 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// List pattern with the source SDK (§19.4.6 "List pattern"): the value is
     /// a `List`, and `length`, `[]` and `sublist` go through the selector.
-    #[allow(clippy::too_many_arguments)]
-    pub fn match_source_list(
+    /// Nothing is read that does not decide the match: not the length of
+    /// `[...]`, not an element that a wildcard matches.
+    pub(super) fn match_source_list(
         &mut self,
         ast: &dartforge_frontend::ast::Ast,
         elements: &[dartforge_frontend::ast::ListPatternElement],
-        value: Operand,
+        value: Matched,
         failure: BlockId,
         linkage: super::patterns::Linkage,
         linked: &mut std::collections::HashSet<dartforge_intern::SymbolId>,
-        origin: dartforge_frontend::ast::ExprId,
     ) {
         use dartforge_frontend::ast::ListPatternElement;
+        let Matched { value, origin, key } = value;
+        let int = |n: usize| Operand::Constant(Constant::Int(n as i64));
         let v = self.coerce(value, Type::Ref);
         let e = self.is_core_instance(v.clone(), "List");
         self.require_source(e, failure);
-        let len = self.call_by_selector(v.clone(), "g:length".to_string(), &[]);
-        let len = self.coerce(len, Type::I64);
         let rest = elements
             .iter()
             .position(|e| matches!(e, ListPatternElement::Rest(_)));
         let n_fixed = elements.len() - usize::from(rest.is_some());
-        let ok = self.emit(
-            Instruction::ICmp(
-                if rest.is_some() {
-                    ICmpOp::Sge
-                } else {
-                    ICmpOp::Eq
-                },
-                len.clone(),
-                Operand::Constant(Constant::Int(n_fixed as i64)),
-            ),
-            Type::I1,
-        );
-        self.require_source(ok, failure);
+        let mut len = int(0);
+        if rest.is_none() || n_fixed > 0 {
+            let key = self.match_path(key, Some(".length".to_string()));
+            len = self.read_once(key, |b| {
+                let len = b.call_by_selector(v.clone(), "g:length".to_string(), &[]);
+                b.coerce(len, Type::I64)
+            });
+            len = self.coerce(len, Type::I64);
+            let op = if rest.is_some() {
+                ICmpOp::Sge
+            } else {
+                ICmpOp::Eq
+            };
+            let ok = self.emit(Instruction::ICmp(op, len.clone(), int(n_fixed)), Type::I1);
+            self.require_source(ok, failure);
+        }
         for (i, el) in elements.iter().enumerate() {
-            match (el, rest) {
-                (ListPatternElement::Pattern(sp), r) => {
-                    let idx = match r {
-                        Some(r) if i > r => {
-                            let after = (elements.len() - i) as i64;
-                            self.emit(
-                                Instruction::Sub(
-                                    len.clone(),
-                                    Operand::Constant(Constant::Int(after)),
-                                ),
-                                Type::I64,
-                            )
-                        }
-                        _ => Operand::Constant(Constant::Int(i as i64)),
-                    };
-                    let x = self.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, idx)]);
-                    self.match_pattern(ast, *sp, (x, origin), failure, linkage, linked);
-                }
-                (ListPatternElement::Rest(Some(sp)), _) => {
-                    let after = (elements.len() - i - 1) as i64;
-                    let end = self.emit(
-                        Instruction::Sub(len.clone(), Operand::Constant(Constant::Int(after))),
-                        Type::I64,
-                    );
-                    let sub = self.call_by_selector(
-                        v.clone(),
-                        "c:sublist".to_string(),
-                        &[
-                            (None, Operand::Constant(Constant::Int(i as i64))),
-                            (None, end),
-                        ],
-                    );
-                    self.match_pattern(ast, *sp, (sub, origin), failure, linkage, linked);
-                }
-                (ListPatternElement::Rest(None), _) => {}
+            let (ListPatternElement::Pattern(sp) | ListPatternElement::Rest(Some(sp))) = el else {
+                continue;
+            };
+            if !Self::pattern_reads(ast, *sp) {
+                continue;
             }
+            // How many elements come after this one, from the end of the list.
+            let after = elements.len() - i - 1;
+            let (step, method) = match (el, rest) {
+                (ListPatternElement::Rest(_), _) => (format!("[{i}..{after}]"), "c:sublist"),
+                (_, Some(r)) if i > r => (format!("[-{}]", after + 1), "c:[]"),
+                _ => (format!("[{i}]"), "c:[]"),
+            };
+            let key = self.match_path(key, Some(step));
+            let x = self.read_once(key, |b| {
+                let mut from_end =
+                    |n: usize| b.emit(Instruction::Sub(len.clone(), int(n)), Type::I64);
+                let args = match (el, rest) {
+                    (ListPatternElement::Rest(_), _) if after > 0 => {
+                        vec![(None, int(i)), (None, from_end(after))]
+                    }
+                    (ListPatternElement::Pattern(_), Some(r)) if i > r => {
+                        vec![(None, from_end(after + 1))]
+                    }
+                    _ => vec![(None, int(i))],
+                };
+                b.call_by_selector(v.clone(), method.to_string(), &args)
+            });
+            let x = Matched {
+                value: x,
+                origin,
+                key,
+            };
+            self.match_pattern(ast, *sp, x, failure, linkage, linked);
         }
     }
 
     /// Map pattern with the source SDK (§19.4.7 "Map pattern"): the value is
-    /// a `Map`, and each key exists (`containsKey`) and matches (`[]`).
+    /// a `Map`, and the value of each key (`[]`) is not null or, where it may be
+    /// (`nullable`), the key exists (`containsKey`); then it matches.
     #[allow(clippy::too_many_arguments)]
-    pub fn match_source_map(
+    pub(super) fn match_source_map(
         &mut self,
         ast: &dartforge_frontend::ast::Ast,
         entries: &[dartforge_frontend::ast::MapPatternEntry],
-        value: Operand,
+        nullable: bool,
+        value: Matched,
         failure: BlockId,
         linkage: super::patterns::Linkage,
         linked: &mut std::collections::HashSet<dartforge_intern::SymbolId>,
-        origin: dartforge_frontend::ast::ExprId,
     ) {
+        let Matched { value, origin, key } = value;
         let v = self.coerce(value, Type::Ref);
         let e = self.is_core_instance(v.clone(), "Map");
         self.require_source(e, failure);
         for en in entries {
-            let k = self.lower_expr(ast, en.key);
-            let has =
-                self.call_by_selector(v.clone(), "c:containsKey".to_string(), &[(None, k.clone())]);
-            let has = self.coerce(has, Type::I1);
-            self.require_source(has, failure);
-            let x = self.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, k)]);
-            self.match_pattern(ast, en.value, (x, origin), failure, linkage, linked);
+            let k = self.lower_in_const_context(ast, en.key);
+            let constant = self.constant_key(ast, en.key, true);
+            let read = self.match_path(key, constant.as_ref().map(|k| format!("[{k}]")));
+            let x = self.read_once(read, |b| {
+                b.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, k.clone())])
+            });
+            let x = self.coerce(x, Type::Ref);
+            let found = self.emit(
+                Instruction::ICmp(ICmpOp::Ne, x.clone(), Operand::Constant(Constant::Int(0))),
+                Type::I1,
+            );
+            if nullable {
+                let absent = self.new_block();
+                let present = self.new_block();
+                self.terminate(Terminator::CondBranch {
+                    cond: found,
+                    then_block: present,
+                    else_block: absent,
+                });
+                self.set_block(absent);
+                let contains = self.match_path(key, constant.map(|k| format!("has {k}")));
+                let has = self.read_once(contains, |b| {
+                    b.call_by_selector(v.clone(), "c:containsKey".to_string(), &[(None, k)])
+                });
+                let has = self.coerce(has, Type::I1);
+                self.require_source(has, failure);
+                self.terminate(Terminator::Branch(present));
+                self.set_block(present);
+            } else {
+                self.require_source(found, failure);
+            }
+            let x = Matched {
+                value: x,
+                origin,
+                key: read,
+            };
+            self.match_pattern(ast, en.value, x, failure, linkage, linked);
         }
     }
 }

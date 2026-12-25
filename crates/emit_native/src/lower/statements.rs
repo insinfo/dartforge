@@ -6,6 +6,19 @@ use crate::hir::*;
 use dartforge_frontend::ast::{self, ExprId, ExprKind, StmtId, StmtKind};
 use dartforge_intern::SymbolId;
 
+/// The locals from outside a loop that its iterations may write.
+struct StoredInLoop {
+    names: std::collections::HashSet<SymbolId>,
+    by_functions: Vec<super::locals::Local>,
+}
+
+impl StoredInLoop {
+    /// Local `l`, which `name` denotes before the loop, is one of them.
+    fn stores(&self, name: SymbolId, l: &super::locals::Local) -> bool {
+        self.names.contains(&name) || self.by_functions.iter().any(|x| x.same_variable(l))
+    }
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `assert(cond, msg)`: throws a catchable `AssertionError` when the
     /// asserts are on (`Context::enable_asserts`: the `dart run
@@ -176,12 +189,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // A captured one keeps its state in the cell, and the
                     // initializer runs on the first read, wherever it is.
                     let late_local = var_list.late;
-                    if var_list.const_
-                        && let Some(init_id) = var.initializer
-                        && let Some(k) = self.constant_key(ast, init_id, true)
-                    {
-                        self.local_const_keys.insert(sym, (k, init_id));
-                    }
+                    let const_key = var
+                        .initializer
+                        .filter(|_| var_list.const_)
+                        .map(|i| (i, self.constant_key(ast, i, true)));
                     let elided = var.initializer.is_some_and(|expr| {
                         self.ctx
                             .world
@@ -235,6 +246,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Self::zero_value(ty)
                     };
                     self.declare_variable(sym, var.name.span.start, ty, init_op);
+                    if let Some((init, key)) = const_key {
+                        self.declare_local_const(sym, init, key);
+                    }
                     if late_local {
                         self.configure_late_local(sym, var_list.final_, var.initializer);
                     }
@@ -1421,23 +1435,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if step <= 0 {
             return None;
         }
-        let stored_set =
-            super::capture::stored_from_outside(self.ctx, self.unit_id, ast, body, &[cond]);
-        if stored_set.contains(&i) {
+        let stored_set = self.stored_in_loop(ast, body, cond);
+        if stored_set.names.contains(&i) {
             return None;
         }
         // A local that neither the body, nor the condition, nor any closure
         // writes: without a cell (`capture.rs`), the value does not change in the loop.
         let fixed_local = |e: ExprId| match &ast.expr(e).kind {
             ExprKind::Identifier(n) => {
-                !stored_set.contains(&n.sym)
+                n.sym != i
                     && self.lookup_local(n.sym).is_some_and(|l| {
-                        matches!(
-                            l.mode,
-                            super::locals::Mode::Memory(_)
-                                | super::locals::Mode::Value(_)
-                                | super::locals::Mode::Environment { cell: false, .. }
-                        )
+                        !stored_set.stores(n.sym, &l)
+                            && matches!(
+                                l.mode,
+                                super::locals::Mode::Memory(_)
+                                    | super::locals::Mode::Value(_)
+                                    | super::locals::Mode::Environment { cell: false, .. }
+                            )
                     })
             }
             _ => false,
@@ -1529,6 +1543,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(Counted::Simple)
     }
 
+    /// The locals declared outside a loop that its body or its condition write,
+    /// also through the direct local functions they call, which write the
+    /// variable by address (`direct_functions.rs`).
+    fn stored_in_loop(&self, ast: &ast::Ast, body: StmtId, condition: ExprId) -> StoredInLoop {
+        let free = super::capture::free_of_loop(self.ctx, self.unit_id, ast, body, condition);
+        let by_functions = free
+            .names
+            .iter()
+            .filter_map(|&s| self.local_direct(&self.lookup_local(s)?))
+            .flat_map(|d| d.captures)
+            .filter(|c| c.written)
+            .map(|c| c.local)
+            .collect();
+        StoredInLoop {
+            names: free.stored,
+            by_functions,
+        }
+    }
+
     /// Loop versioning for typed lists: in an increasing, strict counted
     /// loop (`for (var i = a; i < L; i += p)`, `L` fixed during the
     /// iterations), the accesses `x[i]` to `dart:typed_data` lists kept in
@@ -1547,7 +1580,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         i: SymbolId,
         limit: ExprId,
         body: StmtId,
-        stored_set: &std::collections::HashSet<SymbolId>,
+        stored_set: &StoredInLoop,
     ) -> Option<TypedRoundTrips> {
         use super::typed_items::Indexable;
         if self.async_state.is_some() || versioning_disabled() {
@@ -1572,12 +1605,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ExprKind::Identifier(n) = &ast.expr(target).kind else {
                 continue;
             };
-            if stored_set.contains(&n.sym) {
-                continue;
-            }
             let Some(local) = self.lookup_local(n.sym) else {
                 continue;
             };
+            if stored_set.stores(n.sym, &local) {
+                continue;
+            }
             if local.late.is_some() || !matches!(local.mode, super::locals::Mode::Memory(_)) {
                 continue;
             }

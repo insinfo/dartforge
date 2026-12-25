@@ -216,28 +216,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     ) -> Operand {
         let f = ast.function(fid);
         // Free variables that are locals visible here.
-        let (mut free_set, _) = capture::free_set(self.ctx, self.unit_id, ast, fid);
+        let mut captures: Vec<(SymbolId, super::locals::Local)> =
+            capture::free_set(self.ctx, self.unit_id, ast, fid)
+                .names
+                .into_iter()
+                .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
+                .collect();
         // A captured `late` local with an initializer: the closure may run the
-        // initializer, so it also captures what the initializer reads.
-        let mut k = 0;
-        while k < free_set.len() {
-            if let Some(local) = self.lookup_local(free_set[k])
-                && let Some(late) = &local.late
-                && let Some((unit, init)) = late.initializer
-            {
-                let init_ast = &self.ctx.program.unit(unit).ast;
-                for s in capture::expression_free_set(self.ctx, unit, init_ast, init) {
-                    if !free_set.contains(&s) {
-                        free_set.push(s);
-                    }
-                }
-            }
-            k += 1;
-        }
-        let captures: Vec<(SymbolId, super::locals::Local)> = free_set
-            .into_iter()
-            .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
-            .collect();
+        // initializer, so it also captures what the initializer reads. Only the
+        // first `named` captures are visible by name in the body.
+        let named = captures.len();
+        super::locals::add_late_dependencies(&mut captures);
         let with_this = self.this_param.is_some();
         let base = usize::from(with_this);
 
@@ -344,7 +333,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
-        b.local_const_keys = self.local_const_keys.clone();
+        b.local_consts = self.local_consts.clone();
         if f.modifier == AsyncModifier::None {
             b.return_context = typ.and_then(|t| match self.ctx.table.get(t) {
                 dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
@@ -414,12 +403,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.finalizable_this = self.finalizable_this;
             b.enclosing_class = self.enclosing_class;
         }
-        for (i, (sym, l)) in captures.iter().enumerate().filter(|_| !direct) {
-            let cell = matches!(l.mode, Mode::Cell(_) | Mode::Environment { cell: true, .. });
+        if !direct {
             // A captured SIMD vector goes into the environment boxed (the position
             // has 64 bits).
-            let ty = if l.ty.is_vector() { Type::Ref } else { l.ty };
-            b.bind_env(*sym, env_b.clone(), base + i, cell, ty, l);
+            let places: Vec<(usize, Type)> = captures
+                .iter()
+                .enumerate()
+                .map(|(i, (_, l))| (base + i, if l.ty.is_vector() { Type::Ref } else { l.ty }))
+                .collect();
+            let bound = b.locals_in_env(&env_b, &captures, &places);
+            for ((sym, _), local) in captures.iter().zip(bound).take(named) {
+                b.bind_local_as(*sym, local);
+            }
         }
         // RTI: the closure sees the type variables of its creator (`T` of the
         // enclosing generic function: the tuple goes at the end of the environment).
@@ -524,7 +519,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             readable,
             Type::Ref,
         );
-        e.local_const_keys = self.local_const_keys.clone();
+        e.local_consts = self.local_consts.clone();
         let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
         let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
@@ -1622,11 +1617,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
     /// library). Its runtime type is that of the value with the type arguments, or
-    /// `typ`, the static one.
+    /// `typ`, the static one. `constant`: `e` is a constant, and so is its
+    /// instantiation when the type arguments have no type variables.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
-        tuple: Operand,
+        constant: bool,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let lib = self.ctx.program.unit(self.unit_id).library;
@@ -1683,7 +1680,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.instantiation_entries.insert(symbol.clone());
             self.absorb(e);
         }
+        let constant = constant && !tuple.variables;
         let value = self.coerce(value, Type::Ref);
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void
@@ -1719,7 +1718,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_rti(c.clone(), typ);
-        c
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
     }
 
     /// Records the tear-off entry `symbol` of `fid` (`Module::tearoff_names`):
@@ -2094,7 +2097,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
-        tuple: Operand,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
@@ -2144,6 +2147,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
+        let constant = !tuple.variables;
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2159,7 +2164,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per function and type arguments, as in the VM.
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
+    }
+
+    /// The constant that the instantiated tear-off `c` of a static function is: one
+    /// per function and type arguments (`identical(f<int>, f<int>)`). Type arguments
+    /// with type variables make no constant, and each evaluation a closure.
+    pub(super) fn canonical_tearoff(&mut self, c: Operand) -> Operand {
         self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_canonical_tearoff".to_string(),
@@ -2177,8 +2192,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &mut self,
         fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
-        object: Operand,
-        tuple: Operand,
+        object: &super::rti::Recipe,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
         span: Span,
     ) -> Operand {
@@ -2245,7 +2260,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The type of the object and the tuple go raw (`I64`), as the entry reads them.
+        let constant = !tuple.variables;
+        let object = self.recipe_rti(object);
         let object = self.coerce(object, Type::I64);
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2261,16 +2279,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per constructor and type arguments, as in the VM
-        // (`identical(GGen<int>.new, GGen<int>.new)`).
-        self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_canonical_tearoff".to_string(),
-                args: vec![(c, Type::Ref)],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        )
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
     }
 
     /// The reified type of an instantiated tear-off: the static type of the
@@ -2357,15 +2370,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Constructor tear-off (`C.new`, `C.name`): canonical, and the entry
     /// builds the object with the received arguments.
-    /// Generic tear-off of the constructor `fid` of the class `c` whose static type
+    /// Generic tear-off of the constructor `fid` of the class `c` through the alias
+    /// `alias`, a function of the alias's own, whose static type
     /// is `C<A…> Function<P…>(…)` (`ty`, the `P`s in `params`, the `A`s in
     /// `args`): the call passes the `P`s in the hidden slot, and the object is born
-    /// `C<A…>` with `P` replaced by them (an alias `typedef F<T> = C<int, T>`
+    /// `C<A…>` with `P` replaced by them (`typedef F<T> = C<int, T>`
     /// gives `C<int, T>`).
+    #[allow(clippy::too_many_arguments)]
     pub fn generic_constructor_tearoff(
         &mut self,
         fid: usize,
         c: dartforge_elements::model::ClassId,
+        alias: dartforge_elements::model::TypedefId,
         params: &[dartforge_types::table::TypeParamId],
         args: &[TypeId],
         typ: TypeId,
@@ -2381,13 +2397,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .map(|a| self.type_recipe_with(*a, params, &vars).text)
             .collect();
-        let string_object = format!("C{}<{}>", self.ctx.id_rti(c), strings.join(","));
+        let string_object = match strings.as_slice() {
+            [] => format!("C{}", self.ctx.id_rti(c)),
+            _ => format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
+        };
         let tuple_text = format!("L<{}>", strings.join(","));
         let target = self.constructor_tearoff_target(fid, concrete);
-        let symbol_ent = format!(
-            "{target}$teara{:08x}",
-            (hash_name(&string_object) as u64) as u32
-        );
+        let symbol_ent = format!("{target}$tear{}", self.alias_suffix(alias));
+        let name = self.alias_tearoff_name(alias, self.ctx.program.functions[fid].name);
+        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
             let infos = self.function_params(fid);

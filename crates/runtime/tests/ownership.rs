@@ -470,6 +470,7 @@ fn arc_contracts_cover_exports_without_inventing_contracts_for_other_externs() {
                         | "dartforge_rti_as_with_context"
                         | "dartforge_is_subclass"
                         | "dartforge_nsm_call"
+                        | "dartforge_string_check_room"
                         | "dartforge_unbox_int"
                         | "dartforge_unbox_double"
                         | "dartforge_unbox_bool"

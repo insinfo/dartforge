@@ -213,10 +213,12 @@ pub struct FnBuilder<'a, 'c> {
     /// arguments of a `const C(…)`): `C(…)`, `[…]` and `{…}` are constants.
     pub in_const_context: bool,
     /// The value key (`constants.rs`) of each visible `const` local.
-    pub local_const_keys: HashMap<SymbolId, (String, ExprId)>,
+    pub local_consts: super::locals::LocalConsts,
     /// The current pattern is a matching one (`case`, `if-case`): a bare name
     /// in it is a constant pattern, not a new variable.
     pub refutable_pattern: bool,
+    /// What the construct with patterns being lowered has read (`match_cache.rs`).
+    pub(crate) match_cache: Option<Box<super::match_cache::MatchCache>>,
     /// The current type test is that of an `as` (checks only the class).
     pub cast_by_class_only: bool,
     // --- P5c (source SDK, δ) ---
@@ -507,8 +509,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             extension_access: None,
             field_application: None,
             in_const_context: false,
-            local_const_keys: HashMap::new(),
+            local_consts: super::locals::LocalConsts::default(),
             refutable_pattern: false,
+            match_cache: None,
             cast_by_class_only: false,
             in_adapter: false,
             guaranteed_arity: false,

@@ -2,8 +2,4 @@
 # wrong, with the row of docs/PENDENCIAS.md that follows each one. The proof of a
 # change fails for any other (scripts/check-native-report.sh). Remove a line with
 # the fix.
-533_private_symbols_in_invocations N80
-458_defaults_of_super_parameters N58
-492_forwarded_constructor_tear_offs N58
-494_chains_of_mixin_applications N58
 182_tear_off_de_aplicacao_de_mixin JS109

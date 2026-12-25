@@ -1755,6 +1755,11 @@ pub const EXTERNS: &[Extern] = &[
         effects: ALLOCATES_WITHOUT_THROWING,
     },
     Extern {
+        // (len, two): `OutOfMemoryError` before a long string that does not fit.
+        decl: "declare void @dartforge_string_check_room(i64, i64)",
+        effects: CONSERVATIVE,
+    },
+    Extern {
         // (len, two): the slow path of `@df.string_allocate` (P1).
         decl: "declare i64 @dartforge_string_allocate(i64, i64) nounwind",
         effects: ALLOCATES_WITHOUT_THROWING,

@@ -953,4 +953,61 @@ fn private_symbol_constants_keep_their_library() {
     assert_eq!(engine.identical(&local, &other), Some(false));
     assert_eq!(engine.identical(&local, &unscoped), Some(false));
     assert_eq!(engine.identical(&nested, &same), Some(false));
+/// `types::alias_rename`: the answers are those of the CFE 3.6.2 to
+/// `Alias.new == C.new`.
+#[test]
+fn type_alias_that_is_another_name_of_its_class() {
+    let tmp = tempdir().unwrap();
+    let sdk = mock_sdk(tmp.path());
+    let mut interner = Interner::new();
+    let main_dart = tmp.path().join("main.dart");
+    let source = "
+class G<T> {}
+class A {}
+class P<K, V> {}
+class N<T extends num> {}
+class F<T extends List<T>> {}
+class B<T, S extends Map<T, S>> {}
+class Q<T extends void Function<X extends T>(X, dynamic)> {}
+typedef YesDynamic<T extends dynamic> = G<T>;
+typedef YesObject<T extends Object?> = G<T>;
+typedef YesPair<X, Y> = P<X, Y>;
+typedef YesBound<X extends num> = N<X>;
+typedef YesOfAlias<X> = YesObject<X>;
+typedef YesRecursive<X extends List<X>> = F<X>;
+typedef YesBoth<X, Y extends Map<X, Y>> = B<X, Y>;
+typedef YesFunction<Y extends void Function<Z extends Y>(Z, Object?)> = Q<Y>;
+typedef YesPlain = A;
+typedef NoBound<T extends num> = G<T>;
+typedef NoObject<T extends Object> = G<T>;
+typedef NoOrder<X, Y> = P<Y, X>;
+typedef NoTwice<X> = P<X, X>;
+typedef NoUnused<X, Y> = G<X>;
+typedef NoParameter<X> = A;
+typedef NoArgument = G<int>;
+typedef NoList<X> = G<List<X>>;
+typedef NoNullable<X> = G<X?>;
+typedef NoStricter<X extends int> = N<X>;
+typedef NoFunction<Y extends void Function<Z extends Y>(Object?, Object?)> = Q<Y>;
+typedef NoOfAlias<X extends num> = NoBound<X>;
+typedef NoFunctionType<X> = X Function();
+";
+    fs::write(&main_dart, source).unwrap();
+    let (prog, _) = dartforge_elements::load::load_lenient(&main_dart, &sdk, None, &mut interner);
+    let mut table = TypeTable::new();
+    let core = CoreTypes::init(&mut table, &prog, &interner);
+    let (outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
+    let mut seen = 0;
+    for (i, t) in prog.typedefs.iter().enumerate() {
+        let name = interner.resolve(t.name);
+        let expected = name.starts_with("Yes");
+        if !expected && !name.starts_with("No") {
+            continue;
+        }
+        seen += 1;
+        let td = TypedefId(i as u32);
+        let actual = dartforge_types::alias_rename::is_proper_rename(td, &outline, &table, &core);
+        assert_eq!(actual, expected, "{name}");
+    }
+    assert_eq!(seen, 22);
 }
