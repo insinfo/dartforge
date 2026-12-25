@@ -51,19 +51,32 @@ jobs:
         with:
           generate-dart-sdk-js: 'true'
       - name: Tests of the runner
-        run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
+        run: python3 scripts/test_suite_status.py && python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
       # Only the folders that `setup` reads; the packages meta and collection
       # come from pub.dev, at the versions the script pins.
       - name: tests/language of the Dart SDK ${{ env.DART_TAG }}
         run: |
           set -euo pipefail
           git clone -q --depth 1 --branch "$DART_TAG" --filter=blob:none --sparse https://github.com/dart-lang/sdk.git "$RUNNER_TEMP/dart"
-          git -C "$RUNNER_TEMP/dart" sparse-checkout set tests/language pkg/expect pkg/async_helper
-          python3 scripts/run-language-suite.py setup --checkout "$RUNNER_TEMP/dart" --tag "$DART_TAG"
+          git -C "$RUNNER_TEMP/dart" sparse-checkout set tests/corelib tests/lib pkg/expect pkg/async_helper pkg/js
+          python3 scripts/run-language-suite.py setup --checkout "$RUNNER_TEMP/dart" --tag "$DART_TAG" --suites corelib,lib
+          work=target/language-suite
+          # Many tests of lib/js import package:js, of the same checkout.
+          mkdir -p "$work/sdk/pkg/js"
+          cp -R "$RUNNER_TEMP/dart/pkg/js/lib" "$RUNNER_TEMP/dart/pkg/js/pubspec.yaml" "$work/sdk/pkg/js/"
+          python3 - "$work/sdk" <<'PY'
+          import json, re, sys
+          sdk = sys.argv[1]; path = sdk + "/.dart_tool/package_config.json"
+          config = json.load(open(path))
+          version = re.search(r"^\s+sdk:\s*['\"]?(?:\^|>=)\s*(\d+\.\d+)", open(sdk + "/pkg/js/pubspec.yaml").read(), re.M)[1]
+          config["packages"].append({"name": "js", "rootUri": "../pkg/js", "packageUri": "lib/", "languageVersion": version})
+          json.dump(config, open(path, "w"), indent=1)
+          PY
+          lists() { for s in corelib lib; do echo "$work/list-$s.txt"; for k in multi static platform vm; do echo "$work/list-$s-$k.txt"; done; done; }
+          status() { python3 scripts/suite-status.py --sdk "$work/sdk" --out "$work/part-$1.txt" --skipped "$work/skipped-$1.tsv" mode=product arch=x64 system=linux "${@:2}" -- $(lists); }
+          status js compiler=dart2js runtime=d8 jscl=true | tee -a "$GITHUB_STEP_SUMMARY"
+          status native compiler=dartkp runtime=dart_precompiled | tee -a "$GITHUB_STEP_SUMMARY"
           cd target/language-suite
-          cat list.txt list-language-multi.txt list-language-vm.txt list-language-platform.txt > part-native.txt
-          cat list.txt list-language-multi.txt > part-js.txt
-          cat list-language-multi.txt list-language-static.txt > part-static.txt
           wc -l part-*.txt
       - uses: ./.github/actions/llvm-apt
       - name: Pinned Rust (rust-toolchain.toml)
@@ -100,18 +113,12 @@ jobs:
       matrix:
         # The number after the slash is the number of parts of the target.
         include:
-          - { target: native, part: 1/4 }
-          - { target: native, part: 2/4 }
-          - { target: native, part: 3/4 }
-          - { target: native, part: 4/4 }
-          - { target: js-O2, part: 1/3 }
-          - { target: js-O2, part: 2/3 }
-          - { target: js-O2, part: 3/3 }
-          - { target: js-O4, part: 1/3 }
-          - { target: js-O4, part: 2/3 }
-          - { target: js-O4, part: 3/3 }
-          - { target: static, part: 1/2 }
-          - { target: static, part: 2/2 }
+          - { target: native, part: 1/2 }
+          - { target: native, part: 2/2 }
+          - { target: js-O2, part: 1/2 }
+          - { target: js-O2, part: 2/2 }
+          - { target: js-O4, part: 1/2 }
+          - { target: js-O4, part: 2/2 }
     env:
       TARGET: ${{ matrix.target }}
       PART: ${{ matrix.part }}
@@ -140,7 +147,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: target/language-suite/results
-          key: language-${{ env.DART_TAG }}-${{ runner.os }}-${{ matrix.target }}-${{ steps.names.outputs.part }}-node${{ env.NODE_VERSION }}-${{ hashFiles('scripts/run-language-suite.py') }}
+          key: corelib-lib-${{ env.DART_TAG }}-${{ runner.os }}-${{ matrix.target }}-${{ steps.names.outputs.part }}-node${{ env.NODE_VERSION }}-${{ hashFiles('scripts/run-language-suite.py') }}
       - name: References
         if: steps.references.outputs.cache-hit != 'true'
         env:
@@ -155,7 +162,7 @@ jobs:
           }
           case "$TARGET" in
             static) run kernel kernel ;;
-            native) run vm vm ;;
+            native) run vm vm; run dartaot dartaot ;;
             js-*) run vm vm; run dart2js dart2js --js-level "-${TARGET#js-}" ;;
           esac
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -183,7 +190,9 @@ jobs:
           mv counts.txt "report/$out.counts.txt"
           suite report "$out" > "report/$out.differences.txt"
           [ "$TARGET" != static ] || cp target/language-suite/results/kernel.json "report/$out.reference.json"
-          cp "target/language-suite/results/$out.json" "target/language-suite/results/$out.run.json" report/
+          mkdir -p "report/$out"
+          cp target/language-suite/results/*.json "report/$out/"
+          cp target/language-suite/skipped-$LIST.tsv report/
           { echo "### $TARGET $PART"; echo '```text'; head -c 60000 "report/$out.differences.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           echo "::notice title=$TARGET $PART::$(head -1 "report/$out.differences.txt")"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -210,7 +219,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for target in native js-O2 js-O4 static; do
+          for target in native js-O2 js-O4; do
             files=(parts/$target-*.differences.txt)
             [ ${#files[@]} -gt 0 ] || { echo "== $target: no part finished"; echo; continue; }
             programs=$(awk '/^== /{for (i = 1; i < NF; i++) if ($(i + 1) == "programs,") n += $i} END{print n + 0}' "${files[@]}")
