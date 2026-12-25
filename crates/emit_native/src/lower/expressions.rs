@@ -887,7 +887,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         return self.super_equality(*op, rop, expr.span);
                     }
                     let name_str = super::dispatch::operator(*op).map_or("?", |(n, _)| n);
-                    return self.super_operator(name_str, rop, expr.span);
+                    let r = self.super_operator(name_str, rop, expr.span);
+                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                    return self.coerce(r, repr);
                 }
                 // `d < e` with a `dynamic` `d` is `dynamic` (a user `<` may
                 // return anything): the result of the dispatch, not a `bool`.
@@ -1030,6 +1032,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         };
                     }
                     _ => {}
+                }
+                // `-super`/`~super`.
+                if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
+                    && matches!(ast.expr(*operand).kind, ExprKind::Super)
+                {
+                    let name = super::dispatch::unary_operator(*op);
+                    let r = match self.ctx.interner.lookup(name) {
+                        Some(sym) => self.call_super_method(sym, &[], expr.span),
+                        None => self.unsupported(&format!("`super.{name}`"), expr.span),
+                    };
+                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                    return self.coerce(r, repr);
                 }
                 // Extension `-x`/`~x` (P4): a direct call to the member.
                 if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
