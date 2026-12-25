@@ -202,8 +202,40 @@ class RunnerTests(unittest.TestCase):
         with contextlib.redirect_stdout(text):
             self.assertEqual(suite.main(["report", "native"]), 0)
         self.assertEqual(text.getvalue().splitlines(), [
-            "== native: complete, 2 programs, 1 differ", "b.dart: exit 0, reference exit 0",
+            "== native: complete, 2 programs, 0 known, 1 differ", "b.dart: exit 0, reference exit 0",
             "  - 2", "  + 3", "  | some error"])
+
+    def test_known_differences_keep_their_rule(self):
+        known = [("js", "a*.dart", "dart2js", "r"), ("js", "t.dart", "text", "r"),
+                 ("js native", "c.dart", "crash", "r"), ("js", "s.dart", "stack", "r")]
+        why = lambda test, r, vm_r, web_r, tool="jsprod": suite.known_reason(tool, test, r, vm_r, web_r, known)
+        thrown = lambda text, code=255: result(code, "", "Unhandled exception:\nError: %s\n" % text)
+        web = lambda text: result(1, "", "main.js:9\nthrow A.a(x)\n\n%s\n    at Object.a (main.js:9:1)\n" % text)
+        refused = lambda text: suite.compile_failure(1, "", "a.dart:1:2: Error: %s\n" % text)
+        big = "The integer literal %s can't be represented exactly in JavaScript.%s"
+        self.assertEqual(why("a.dart", thrown("Expect.equals(1, 2) fails."), result(), web("Expect.equals(1, 2) fails.")), "dart2js: r")
+        self.assertEqual(why("a.dart", refused(big % (7, " Try another.")), result(), refused(big % (8, ""))), "dart2js: r")
+        # Another message, a program that dart2js runs, the VM's own failure, a limit and another target.
+        self.assertIsNone(why("a.dart", thrown("Expect.equals(1, 3) fails."), result(), web("Expect.equals(1, 2) fails.")))
+        self.assertIsNone(why("a.dart", thrown("TypeError: x"), result(), result()))
+        self.assertIsNone(why("a.dart", refused("Undefined name 'x'."), result(), refused("Undefined name 'y'.")))
+        self.assertIsNone(why("a.dart", thrown("same message"), result(), refused("same message")))
+        self.assertIsNone(why("a.dart", result(-999), result(), web("same message")))
+        self.assertIsNone(why("a.dart", thrown("same message"), result(), web("same message"), "native"))
+        self.assertIsNone(why("b.dart", thrown("same message"), result(), web("same message")))
+        self.assertEqual(why("t.dart", result(out="f1\n"), result(), result(out="f2\n")), "text: r")
+        self.assertIsNone(why("t.dart", result(1, "f1\n"), result(), result(out="f2\n")))
+        self.assertIsNone(why("t.dart", result(out="f1\n"), result(), result()))
+        self.assertEqual(why("s.dart", thrown("RangeError: 23: 23"), result(), web("RangeError: 11: 11")), "stack: r")
+        self.assertEqual(why("c.dart", refused("x"), result(252), None, "native"), "crash: r")
+        self.assertIsNone(why("c.dart", refused("x"), result(254), None, "native"))
+
+    def test_known_differences_of_the_repository_are_valid(self):
+        self.assertTrue(suite.known_differences())
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "known.txt"
+        path.write_text("js | a.dart | no-such-rule | reason\n")
+        with self.assertRaisesRegex(ValueError, "known.txt:1"):
+            suite.known_differences(path)
 
     def test_production_requires_all_reference_results(self):
         self.reference()

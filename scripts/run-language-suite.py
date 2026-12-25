@@ -51,6 +51,8 @@ the SDK test runner. An incomplete test fails without changing its raw status.
 shards cover it once (.github/workflows/language-suite.yml). `report` prints, for
 finished results, only the programs that failed: the exit codes of the reference and
 of the tool, the first line of the output that differs and the start of the error.
+The differences with a reason in scripts/language-suite-known.txt are counted apart
+and listed after the others, by name, while the rule of the file still holds.
 
 `--limit N` runs at most N of the selected programs that `--out` does not have
 yet, merges them and prints the counts over everything selected and present
@@ -152,7 +154,7 @@ target/language-suite), DART_SDK (default: `dart` on PATH), NODE (default:
 `node` on PATH), FORGE (default target/release/dartforge), WASM_RUN (default
 dartforge-wasm-run next to FORGE).
 """
-import ctypes, glob, json, os, re, signal, subprocess, sys, tempfile, hashlib, shutil, tarfile, io, time, concurrent.futures as cf
+import ctypes, fnmatch, glob, json, os, re, signal, subprocess, sys, tempfile, hashlib, shutil, tarfile, io, time, concurrent.futures as cf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.environ.get("DARTFORGE_LANG_WORK", os.path.join(ROOT, "target", "language-suite"))
@@ -926,6 +928,70 @@ def outcome(r):
     return "does not compile (%s)" % r.get("compile_code") if r["code"] == -1000 else "exit %s" % r["code"]
 
 
+KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "language-suite-known.txt")
+KNOWN_RULES = ("dart2js", "text", "stack", "crash")
+
+
+def known_differences(path=KNOWN):
+    """The lines of language-suite-known.txt: (targets, program, rule, reason)."""
+    found = []
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            fields = [x.strip() for x in line.split("|")]
+            if len(fields) != 4 or not all(fields) or fields[2] not in KNOWN_RULES:
+                raise ValueError("%s:%d: expected `targets | program | rule | reason`" % (path, number))
+            found.append(tuple(fields))
+    return found
+
+
+def error_messages(r):
+    """The messages of a refusal or of an uncaught error, without place, prefix or
+    the integer literals they cite (the compilers may stop at another one)."""
+    found = set()
+    for line in r["err"].splitlines():
+        line = line.strip()
+        if r["code"] == -1000:
+            quoted = re.search(r"(The integer literal .* can't be represented exactly in JavaScript"
+                               r"|Only JS interop members may be 'external')", line)
+            line = quoted[1] if quoted else (re.split(r"\bError: ", line, maxsplit=1)[1:] or [""])[0]
+            line = re.sub(r"(integer literal) \S+", r"\1", line)
+        else:
+            # dart2js: the message alone, or after the class; its stack frames start with `at`.
+            line = "" if line.startswith(("at ", "node:", "/")) or line == "Unhandled exception:" else line
+            line = re.sub(r"^(Uncaught )?Error: ", "", line)
+        if len(line) > 8:
+            found.add(line)
+    return found
+
+
+def known_reason(tool, test, r, vm_r, web_r, known):
+    """Why the difference of `test` is not a defect, or None: the reason of its
+    line in language-suite-known.txt, if the line's rule still holds."""
+    target = {"jsprod": "js"}.get(tool, tool)
+    for targets, program, rule, reason in known:
+        if target not in targets.split() or not fnmatch.fnmatchcase(test, program):
+            continue
+        if limit_reached(r) is not None or vm_r is None:
+            continue
+        differs = web_r is not None and not same(web_r, vm_r) and limit_reached(web_r) is None
+        failed = lambda x: x["code"] == -1000 or x["code"] > 0
+        if rule == "dart2js":
+            holds = (differs and failed(r) and failed(web_r) and (r["code"] == -1000) == (web_r["code"] == -1000)
+                     and error_messages(r) & error_messages(web_r))
+        elif rule == "stack":
+            words = lambda x: {re.sub(r"\d+", "0", m) for m in error_messages(x)}
+            holds = differs and r["code"] > 0 and web_r["code"] > 0 and words(r) & words(web_r)
+        elif rule == "text":
+            holds = r["code"] == vm_r["code"] and (web_r is None or differs)
+        else:
+            holds = vm_r["code"] in (252, 253)
+        if holds:
+            return "%s: %s" % (rule, reason)
+    return None
+
+
 def report(name, ref_name="vm", alt_name=None):
     """The failures of a finished result, each with what differs from the reference."""
     status = read_json(os.path.join(RES, name + ".run.json"))
@@ -937,7 +1003,11 @@ def report(name, ref_name="vm", alt_name=None):
     alt_path = os.path.join(RES, (alt_name or default_alt(tool)) + ".json")
     alt = read_json(alt_path) if tool in ("wasm", "forge", "jsprod") and os.path.exists(alt_path) else {}
     bad = [t for t in status["selected"] if t in status.get("failures", ())]
-    print("== %s: %s, %d programs, %d differ" % (name, status["state"], len(status["selected"]), len(bad)))
+    known = known_differences()
+    reasons = {t: known_reason(tool, t, results[t], ref.get(t), alt.get(t), known) for t in bad}
+    bad, accepted = [t for t in bad if not reasons[t]], [t for t in bad if reasons[t]]
+    print("== %s: %s, %d programs, %d known, %d differ" % (
+        name, status["state"], len(status["selected"]), len(accepted), len(bad)))
     for t in bad:
         r, others = results[t], [("reference", ref.get(t)), (default_alt(tool), alt.get(t))]
         print("%s: %s" % (t, ", ".join([outcome(r)] + ["%s %s" % (n, outcome(o)) for n, o in others if o])))
@@ -949,6 +1019,10 @@ def report(name, ref_name="vm", alt_name=None):
                 print("  %s %s" % (sign, lines[k][:200] if k < len(lines) else "(end)"))
         for line in [x for x in r["err"].splitlines() if x.strip()][:3]:
             print("  | " + line[:200])
+    if accepted:
+        print("-- %s: %d known, no defect of DartForge" % (name, len(accepted)))
+        for t in accepted:
+            print("%s: %s" % (t, reasons[t]))
 
 
 def write_json(path, value):

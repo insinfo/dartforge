@@ -1,0 +1,27 @@
+# Differences from the VM that are not defects of DartForge, for the command
+# `report` of run-language-suite.py. They stay in the report, counted and named
+# apart; a program that is not here counts as a difference.
+#
+#   targets | program (`*` matches anything) | rule | reason
+#
+# Rules, checked on every report, so that a new defect in one of these programs
+# shows up again:
+#   dart2js  dart2js fails too, with the same message or the same refusal
+#   text     exit code of the VM; only the text printed is another
+#   stack    an uncaught error with the same words as dart2js's, numbers apart
+#   crash    the official compiler crashes on the program (exit 252 or 253)
+js | tests/language/canonicalize/const2_test.dart | dart2js | on the web 1 and 1.0 are the same number
+js | tests/language/const/switch_test_04.dart | dart2js | on the web 1 and 1.0 are the same number
+js | tests/language/regress/regress24283_test.dart | dart2js | on the web the bit operations are of 32 bits, without sign
+js | tests/language/number/int64_literal_runtime_*_test.dart | dart2js | 64-bit integers; skipped in language_dart2js.status
+js | tests/language/number/identity_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/operator/arithmetic_int64_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/operator/bit_operations_test_none.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/optimize/deopt_smi_op_test.dart | dart2js | an integer literal that a JavaScript number cannot hold
+js | tests/language/inference_update_2/external_field_test.dart | dart2js | external members are only for JS interop; by design in language_dart2js.status
+js | tests/language/stack_trace/full1_test.dart | dart2js | looks for the names of the functions in the stack of a minified program
+js | tests/language/stack_trace/rethrow_nonerror_test.dart | stack | reads the lines of a VM stack trace
+js | tests/language/private/private3_test.dart | text | prints the stack trace of a NoSuchMethodError
+js | tests/language/regress/regress46816_test.dart | text | prints a function; dart2js prints another text too
+js | tests/language/sync_star/generator2_test_none.dart | text | prints a function; dart2js prints another text too
+js | tests/language/augmentation_libraries/class_augmentation_test.dart | crash | uses macros, which were abandoned
