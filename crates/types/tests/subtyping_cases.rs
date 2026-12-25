@@ -4,7 +4,8 @@
 
 use dartforge_elements::model::{ClassId, ClassKind, Element, LibraryId, Program};
 use dartforge_intern::Interner;
-use dartforge_types::hierarchy::build_class_hierarchy;
+use dartforge_types::bounds::up;
+use dartforge_types::hierarchy::{ClassHierarchy, build_class_hierarchy};
 use dartforge_types::subtyping::{SubtypeEnv, is_subtype};
 use dartforge_types::table::{
     CoreTypes, Type, TypeId, TypeParamId, TypeParamOwner, TypeTable, Variance,
@@ -584,4 +585,72 @@ fn test_table_60_normative_subtyping_cases() {
         passed + failed
     );
     assert!(passed >= 60, "Expected at least 60 cases, ran {}", passed);
+}
+
+/// Bounds that come back to their own variable: every query ends, and what the rules do
+/// not derive does not hold (`tests/language/least_upper_bound/
+/// least_upper_bound_greatest_closure_2_test.dart`, on which the 3.6.2 CFE overflows).
+#[test]
+fn bounds_that_name_their_variable() {
+    let mut h = TestHarness::new();
+    let hierarchy = ClassHierarchy::default();
+    let set_bound = |h: &mut TestHarness, x: TypeId, bound: TypeId| {
+        let Type::TypeParameter { param, .. } = *h.table.get(x) else {
+            panic!("not a type variable")
+        };
+        h.table.set_type_param_bound(param, bound);
+    };
+    let (object, any, int) = (h.core.object, h.core.object_nullable, h.core.int);
+    let or_object = h.future_or_type(object, false);
+    let or_object_null = h.future_or_type(object, true);
+    let or_any = h.future_or_type(any, false);
+    // `X extends FutureOr<X>` and `N extends FutureOr<N?>`: both may be `int?`.
+    let x = h.type_param("X", any);
+    let or_x = h.future_or_type(x, false);
+    set_bound(&mut h, x, or_x);
+    let n = h.type_param("N", any);
+    let n_null = dartforge_types::ops::nullable(n, &mut h.table);
+    let or_n = h.future_or_type(n_null, false);
+    set_bound(&mut h, n, or_n);
+    // `Y extends FutureOr<Z>`, `Z extends FutureOr<Y>`.
+    let y = h.type_param("Y", any);
+    let or_y = h.future_or_type(y, false);
+    let z = h.type_param("Z", or_y);
+    let or_z = h.future_or_type(z, false);
+    set_bound(&mut h, y, or_z);
+    // `List<List<…int…>>` and `List<List<…String…>>`, each deeper than the other limits.
+    let string = h.class_type("String", &[], false);
+    let nest = |h: &mut TestHarness, mut t: TypeId, levels: usize| {
+        for _ in 0..levels {
+            t = h.class_type("List", &[t], false);
+        }
+        t
+    };
+    let deep = [int, object, string].map(|t| nest(&mut h, t, 900));
+    let shallow = [int, string, object].map(|t| nest(&mut h, t, 60));
+
+    let mut env = SubtypeEnv::new(&mut h.table, &hierarchy, &h.core);
+    for v in [x, n, y, z] {
+        assert!(!is_subtype(v, object, &mut env));
+        assert!(!is_subtype(v, or_object, &mut env));
+        assert!(is_subtype(v, or_any, &mut env));
+        // `resources/type-system/upper-lower-bounds.md` of dart-lang/language, before the
+        // rule of the type variables: "UP(T1, T2) where OBJECT(T2) = T2 if T1 is
+        // non-nullable […], T2? otherwise". The test of the SDK writes that type as
+        // `FutureOr<Object?>`, a subtype and a supertype of it.
+        assert_eq!(up(v, or_object, &mut env), or_object_null);
+        assert_eq!(up(or_object, v, &mut env), or_object_null);
+        // An upper bound, also where the definition has no finite one.
+        let r = up(v, int, &mut env);
+        assert!(is_subtype(v, r, &mut env) && is_subtype(int, r, &mut env));
+        assert_eq!(up(v, env.core.never, &mut env), v);
+    }
+    assert!(is_subtype(or_any, or_object_null, &mut env));
+    assert!(is_subtype(or_object_null, or_any, &mut env));
+    assert!(is_subtype(x, or_x, &mut env));
+    assert_eq!(up(x, or_x, &mut env), or_x);
+    assert_eq!(up(or_n, n, &mut env), or_n);
+    assert!(is_subtype(deep[0], deep[1], &mut env));
+    assert!(!is_subtype(deep[0], deep[2], &mut env));
+    assert_eq!(up(shallow[0], shallow[1], &mut env), shallow[2]);
 }

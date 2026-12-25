@@ -1,0 +1,23 @@
+seen: NoSuchMethodError
+interface: NoSuchMethodError
+seen: NoSuchMethodError
+interface: NoSuchMethodError
+seen: NoSuchMethodError
+interface: NoSuchMethodError
+seen: NoSuchMethodError
+interface: NoSuchMethodError
+the class itself: 1.5
+field, own: NoSuchMethodError
+field, interface: NoSuchMethodError
+field, write: written
+the field class itself: 3.5
+method, own: NoSuchMethodError
+method, interface: NoSuchMethodError
+method, tear-off: NoSuchMethodError
+the method class itself: 1.5
+setter, own: NoSuchMethodError
+setter, interface: NoSuchMethodError
+setter, getter beside it: 0
+the setter class itself: 6
+fits, getter: 8
+fits, method: 8

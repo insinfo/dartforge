@@ -242,6 +242,10 @@ pub struct UnitBodyTypes {
     /// written type arguments or the inferred ones. For a backend, those that
     /// the CFE gives.
     pub redirect_types: std::collections::HashMap<ast::TypeId, TypeId>,
+    /// Of each `await e`: `flatten(S)`, with `S` the type of `e`, and whether a backend
+    /// tests that the value is a `Future` of that before awaiting it (the CFE's
+    /// `AwaitExpression.runtimeCheckType`); a value that is not is the result itself.
+    pub awaits: std::collections::HashMap<ast::ExprId, (TypeId, bool)>,
 }
 
 impl UnitBodyTypes {
@@ -294,6 +298,7 @@ impl UnitBodyTypes {
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
             redirect_types: std::collections::HashMap::new(),
+            awaits: std::collections::HashMap::new(),
         }
     }
 
@@ -333,6 +338,7 @@ impl UnitBodyTypes {
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()
             && self.redirect_types.is_empty()
+            && self.awaits.is_empty()
     }
 
     /// Allocates the vectors of tables created lazily (see [`Self::new`]).
@@ -442,6 +448,26 @@ impl UnitBodyTypes {
     /// Gets the resolved semantic target of an expression.
     pub fn get_resolved(&self, expr: ast::ExprId) -> Option<&Resolved> {
         self.resolved.get(expr.0 as usize).and_then(|r| r.as_ref())
+    }
+}
+
+impl UnitBodyTypes {
+    /// The name in the type literal `p.dynamic` or `p.Never`, with `p` an import prefix:
+    /// `dart:core`'s two names without an element, so `e` has no resolution.
+    pub fn prefixed_core_type<'n>(
+        &self,
+        ast: &ast::Ast,
+        interner: &'n dartforge_intern::Interner,
+        e: ast::ExprId,
+    ) -> Option<&'n str> {
+        let ast::ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
+            return None;
+        };
+        let name = interner.resolve(name.sym);
+        (matches!(name, "dynamic" | "Never")
+            && matches!(self.get_resolved(*target), Some(Resolved::Prefix(_)))
+            && self.get_resolved(e).is_none())
+        .then_some(name)
     }
 }
 

@@ -1,0 +1,14 @@
+N<double>
+N<double>
+N<double>
+Pair<String, int>
+Pair<dynamic, dynamic>
+Holder<List<int>>
+Holder<List<dynamic>>
+Pair<String, int>
+Two<N<double>>
+true
+true
+true
+false
+[N<double>, Pair<String, int>]

@@ -16,7 +16,15 @@ pub struct SubtypeEnv<'a> {
     pub hierarchy: &'a ClassHierarchy,
     pub core: &'a CoreTypes,
     visiting: HashSet<(TypeId, TypeId)>,
+    /// The type variable steps of the upper bound in progress (`bounds::up`).
+    pub(crate) bounding: Vec<(TypeId, TypeId)>,
 }
+
+/// The nesting at which a query is given up: each level takes off one type constructor,
+/// one bound or one superinterface, so a type of a real program is far below it, and a
+/// query that gets there is one that grows (`class C<X> implements D<C<C<X>>>`, with a
+/// contravariant `D`), for which the rules have no answer either.
+const SUBTYPE_DEPTH: usize = 1000;
 
 impl<'a> SubtypeEnv<'a> {
     pub fn new(
@@ -29,6 +37,7 @@ impl<'a> SubtypeEnv<'a> {
             hierarchy,
             core,
             visiting: HashSet::new(),
+            bounding: Vec::new(),
         }
     }
 }
@@ -55,9 +64,11 @@ pub fn is_subtype(t0: TypeId, t1: TypeId, env: &mut SubtypeEnv) -> bool {
         return true;
     }
 
-    if !env.visiting.insert((t0, t1)) {
-        // Avoids infinite recursion in cyclic F-bounds
-        return true;
+    // `T0 <: T1` holds when the rules derive it: a derivation that needs itself is
+    // none. With `X extends FutureOr<X>`, `X <: Object` asks for `FutureOr<X> <:
+    // Object` and that for `X <: Object`; the answer is no, since `X` may be `int?`.
+    if env.visiting.len() >= SUBTYPE_DEPTH || !env.visiting.insert((t0, t1)) {
+        return false;
     }
 
     let result = is_subtype_inner(t0, t1, env);
@@ -95,18 +106,22 @@ fn is_subtype_inner(t0_id: TypeId, t1_id: TypeId, env: &mut SubtypeEnv) -> bool 
     }
 
     // Promoted variables `X & S` (subtyping.md, "Right/Left Promoted Variable").
-    if let Type::Intersection { param, bound } = t1 {
-        let x1 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = t1
+    {
+        let x1 = env.table.intern(Type::TypeParameter { param, nullable });
         return is_subtype(t0_id, x1, env) && is_subtype(t0_id, bound, env);
     }
-    if let Type::Intersection { param, bound } = t0 {
-        let x0 = env.table.intern(Type::TypeParameter {
-            param,
-            nullable: false,
-        });
+    if let Type::Intersection {
+        param,
+        bound,
+        nullable,
+    } = t0
+    {
+        let x0 = env.table.intern(Type::TypeParameter { param, nullable });
         return is_subtype(x0, t1_id, env) || is_subtype(bound, t1_id, env);
     }
 
