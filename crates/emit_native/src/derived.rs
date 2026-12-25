@@ -301,7 +301,32 @@ pub(crate) struct Lasting {
     crossed: HashMap<ValueId, Rc<Vec<Point>>>,
     /// What the branch at the end of a block decides.
     decided: HashMap<usize, Rc<Decided>>,
+    /// The instructions of each block that [`stays`], in order, with the number
+    /// of their [`Effect`].
+    stops: Vec<Vec<(usize, u32)>>,
+    /// The first [`Instruction::Store`] of each block.
+    stores: Vec<Option<usize>>,
+    /// [`Self::ahead`], by the effects that do not stop a path.
+    ahead: HashMap<Rc<[u32]>, HashMap<usize, Ahead>>,
+    /// [`Self::gone_ahead`], by what the answer depends on.
+    gone_ahead: HashMap<Asked, HashMap<usize, bool>>,
+    /// Walks every path to its end at each branch, instead of remembering what is
+    /// ahead: the reference that the tests compare with.
+    pub(crate) whole: bool,
 }
+
+/// What the paths from the start of a block find before they stop, without going
+/// back: the effects where they stop, and whether a variable is written.
+#[derive(Clone, Default)]
+struct Ahead {
+    effects: Vec<u32>,
+    stored: bool,
+}
+
+/// What decides if a collection point finds the object of a read without a root:
+/// the objects, whether they may be those of another turn, the loop where the
+/// question is asked, and the effects that do not stop a path.
+type Asked = (Vec<ValueId>, bool, Option<usize>, Rc<[u32]>);
 
 /// Where a read needs a use that LLVM cannot move, to stay before the
 /// collections that may free its object.
@@ -327,6 +352,11 @@ struct Decided {
     /// The collections on the way there: LLVM moves what the arms have in
     /// common out of them, to before the choice.
     points: Vec<Point>,
+    /// The blocks where the only arm still running goes on, and the effects that
+    /// do not stop it: the collections from there on count too. They are not
+    /// listed, since a long function would list its whole rest at every branch.
+    rest: Vec<usize>,
+    shared: Rc<[u32]>,
 }
 
 /// What a number reaches: the values, and whether the function returns one of
@@ -360,11 +390,23 @@ impl Lasting {
         let mut uses: HashMap<ValueId, Vec<(usize, usize)>> = HashMap::new();
         let mut phis: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
         let mut collections = Vec::with_capacity(f.blocks.len());
+        let mut stops = Vec::with_capacity(f.blocks.len());
+        let mut stores = Vec::with_capacity(f.blocks.len());
+        let mut effects: HashMap<Effect, u32> = HashMap::new();
         for (b, block) in f.blocks.iter().enumerate() {
             let end = block.instructions.len();
             let mut points = Vec::new();
+            let mut stopping = Vec::new();
+            stores.push(
+                (block.instructions.iter())
+                    .position(|(_, i, _)| matches!(i, Instruction::Store { .. })),
+            );
             for (k, (v, inst, _)) in block.instructions.iter().enumerate() {
                 definition.insert(*v, (b, k));
+                if stays(inst) {
+                    let next = effects.len() as u32;
+                    stopping.push((k, *effects.entry(effect(inst)).or_insert(next)));
+                }
                 if let Instruction::Phi { incoming, .. } = inst {
                     for (from, value) in incoming {
                         if let (Operand::Val(x), Some(&p)) = (value, position.get(from)) {
@@ -393,6 +435,7 @@ impl Lasting {
                 points.push(end);
             }
             collections.push(points);
+            stops.push(stopping);
         }
         let (loops, irreducible) = loops(f, &cfg, &order);
         Lasting {
@@ -407,6 +450,11 @@ impl Lasting {
             addresses: owners(f),
             crossed: HashMap::new(),
             decided: HashMap::new(),
+            stops,
+            stores,
+            ahead: HashMap::new(),
+            gone_ahead: HashMap::new(),
+            whole: false,
         }
     }
 
@@ -577,7 +625,11 @@ impl Lasting {
                     Terminator::CondBranch { .. } | Terminator::Switch { .. } => {
                         let decided = self.decided_by(f, b);
                         let chooses = decided.returned || !decided.values.is_empty();
-                        if decided.stored || chooses && decided.points.iter().any(gone) {
+                        if decided.stored
+                            || chooses
+                                && (decided.points.iter().any(gone)
+                                    || self.gone_ahead(&decided, &objects, old, within, &gone))
+                        {
                             return None;
                         }
                         returned |= decided.returned;
@@ -656,10 +708,10 @@ impl Lasting {
     /// paths from different arms meet, and the value returned. A path stops at an
     /// instruction that [`stays`], since the branch stays with it, unless another
     /// arm has the same one: LLVM then runs it once, before the choice.
-    fn meetings(&self, f: &Function, b: usize) -> Decided {
-        let mut shared = Vec::new();
+    fn meetings(&mut self, f: &Function, b: usize) -> Decided {
+        let mut shared: Vec<u32> = Vec::new();
         loop {
-            let (found, stops) = self.arms(f, b, &shared);
+            let (found, stops) = self.arms(f, b, &Rc::from(shared.as_slice()));
             let before = shared.len();
             for (k, (arm, effect)) in stops.iter().enumerate() {
                 if !shared.contains(effect)
@@ -671,17 +723,35 @@ impl Lasting {
             if shared.len() == before {
                 return found;
             }
+            shared.sort_unstable();
         }
+    }
+
+    /// Where a path that enters block `b` stops, when only the effects `shared`
+    /// do not stop it: the instruction and its effect.
+    fn stop(&self, b: usize, shared: &[u32]) -> Option<(usize, u32)> {
+        (self.stops[b].iter())
+            .find(|(_, e)| !shared.contains(e))
+            .copied()
+    }
+
+    /// The collection points of block `b` that such a path goes through.
+    fn points_until(&self, b: usize, stop: Option<(usize, u32)>) -> impl Iterator<Item = Point> {
+        (self.collections[b].iter())
+            .take_while(move |k| stop.is_none_or(|(at, _)| **k < at))
+            .map(move |k| (b, *k))
+    }
+
+    /// The successors of `b` that come after it in the order of the graph.
+    fn onward(&self, b: usize) -> impl Iterator<Item = usize> {
+        (self.cfg.successors[b].iter())
+            .copied()
+            .filter(move |s| self.order[*s] > self.order[b])
     }
 
     /// One pass of [`Self::meetings`], which goes on after the effects `shared`,
     /// and the effect where each path stopped, with its arm.
-    fn arms<'f>(
-        &self,
-        f: &'f Function,
-        b: usize,
-        shared: &[Effect<'f>],
-    ) -> (Decided, Vec<(usize, Effect<'f>)>) {
+    fn arms(&mut self, f: &Function, b: usize, shared: &Rc<[u32]>) -> (Decided, Vec<(usize, u32)>) {
         let mut found = Decided::default();
         let mut stops = Vec::new();
         // The arms that reach each block, by the order of the graph; a block
@@ -712,25 +782,35 @@ impl Lasting {
             };
             let one = |s: &BTreeSet<usize>| s.iter().all(|a| *a == arm);
             if returned.iter().all(|(a, _)| *a == arm)
-                && stops.iter().all(|(a, _)| *a == arm)
                 && waiting.values().all(one)
                 && behind.values().all(one)
             {
-                break;
-            }
-            let block = &f.blocks[x];
-            let mut stop = block.instructions.len() + 1;
-            for (k, (_, inst, _)) in block.instructions.iter().enumerate() {
-                found.stored |= matches!(inst, Instruction::Store { .. });
-                if stays(inst) && !shared.contains(&effect(inst)) {
-                    stops.push((arm, effect(inst)));
-                    stop = k;
+                if stops.iter().all(|(a, _)| *a == arm) {
+                    break;
+                }
+                let remember = !self.whole;
+                // The other arms stopped, so nothing meets from here on. What is
+                // left is the same for every branch before this place.
+                if remember {
+                    found.rest.push(x);
+                    found
+                        .rest
+                        .extend(waiting.keys().map(|at| self.cfg.rpo[*at]));
+                    found.shared = shared.clone();
+                    for &x in &found.rest {
+                        let ahead = self.ahead(x, shared);
+                        found.stored |= ahead.stored;
+                        stops.extend(ahead.effects.iter().map(|e| (arm, *e)));
+                    }
                     break;
                 }
             }
-            let points = self.collections[x].iter().take_while(|k| **k < stop);
-            found.points.extend(points.map(|k| (x, *k)));
-            if stop <= block.instructions.len() {
+            let block = &f.blocks[x];
+            let stop = self.stop(x, shared);
+            found.stored |= self.stores[x].is_some_and(|k| stop.is_none_or(|(at, _)| k < at));
+            found.points.extend(self.points_until(x, stop));
+            if let Some((_, effect)) = stop {
+                stops.push((arm, effect));
                 continue;
             }
             if let Terminator::Return(Some(value)) = &block.terminator {
@@ -754,6 +834,108 @@ impl Lasting {
             }
         }
         (found, stops)
+    }
+
+    /// What the paths from the start of block `x` find. Each block is looked at
+    /// once for each `shared`, however many branches come before it.
+    fn ahead(&mut self, x: usize, shared: &Rc<[u32]>) -> Ahead {
+        let mut known = self.ahead.remove(shared).unwrap_or_default();
+        // The order of the graph grows along the paths, so none comes back.
+        let mut pending = vec![x];
+        while let Some(&b) = pending.last() {
+            if known.contains_key(&b) {
+                pending.pop();
+                continue;
+            }
+            let stop = self.stop(b, shared);
+            let mut found = Ahead {
+                effects: stop.iter().map(|(_, e)| *e).collect(),
+                stored: self.stores[b].is_some_and(|k| stop.is_none_or(|(at, _)| k < at)),
+            };
+            if stop.is_none() {
+                let before = pending.len();
+                for s in self.onward(b) {
+                    match known.get(&s) {
+                        Some(next) => {
+                            found.effects.extend(&next.effects);
+                            found.stored |= next.stored;
+                        }
+                        None => pending.push(s),
+                    }
+                }
+                if pending.len() > before {
+                    continue;
+                }
+                found.effects.sort_unstable();
+                found.effects.dedup();
+            }
+            known.insert(b, found);
+            pending.pop();
+        }
+        let found = known[&x].clone();
+        self.ahead.insert(shared.clone(), known);
+        found
+    }
+
+    /// Whether some collection point from [`Decided::rest`] on is `gone`, for the
+    /// read of `objects`; `old` and `within` as in [`Self::reaches`]. Each block is
+    /// looked at once for each question.
+    fn gone_ahead(
+        &mut self,
+        decided: &Decided,
+        objects: &[ValueId],
+        old: bool,
+        within: Option<usize>,
+        gone: &dyn Fn(&Point) -> bool,
+    ) -> bool {
+        if decided.rest.is_empty() {
+            return false;
+        }
+        let shared = &decided.shared;
+        let asked = (objects.to_vec(), old, within, shared.clone());
+        let mut known = self.gone_ahead.remove(&asked).unwrap_or_default();
+        let mut found = false;
+        'rest: for &x in &decided.rest {
+            // The path to the block in hand, each with what is left of its
+            // successors.
+            let mut path: Vec<(usize, Vec<usize>)> = Vec::new();
+            let mut next = Some(x);
+            loop {
+                if let Some(b) = next.take() {
+                    let stop = self.stop(b, shared);
+                    let lost = match known.get(&b) {
+                        Some(lost) => *lost,
+                        None if self.points_until(b, stop).any(|p| gone(&p)) => {
+                            known.insert(b, true);
+                            true
+                        }
+                        None => {
+                            let left = match stop {
+                                Some(_) => Vec::new(),
+                                None => self.onward(b).collect(),
+                            };
+                            path.push((b, left));
+                            false
+                        }
+                    };
+                    if lost {
+                        known.extend(path.iter().map(|(b, _)| (*b, true)));
+                        found = true;
+                        break 'rest;
+                    }
+                }
+                let Some((b, left)) = path.last_mut() else {
+                    break;
+                };
+                next = left.pop();
+                if next.is_none() {
+                    known.insert(*b, false);
+                    path.pop();
+                }
+            }
+        }
+        self.gone_ahead.insert(asked, known);
+        found
     }
 
     /// Adds the values that the loops that `b` leaves give to the code after them.
@@ -1325,6 +1507,192 @@ mod tests {
             ]);
             assert_eq!(outlasts(&f, 3), expected);
         }
+    }
+
+    /// A function with two lists read at its start, and a random graph of
+    /// blocks without effects, with effects that stop a path, with variables, with
+    /// collections, and with `phi`s and returns that depend on the reads.
+    fn random_function(random: &mut dyn FnMut(usize) -> usize) -> Function {
+        let count = 3 + random(12);
+        let any = |random: &mut dyn FnMut(usize) -> usize| {
+            [val(1), val(2), val(5), int(0), int(1)][random(5)].clone()
+        };
+        let next = |random: &mut dyn FnMut(usize) -> usize, b: usize| {
+            // Mostly forwards; the first block has no predecessor.
+            if random(8) == 0 {
+                1 + random(count - 1)
+            } else {
+                (b + 1 + random(3)).min(count - 1)
+            }
+        };
+        let mut terminators = Vec::new();
+        for b in 0..count {
+            let out = if b == count - 1 { 0 } else { random(12) };
+            terminators.push(match out {
+                0 | 1 if b > 0 => match random(3) {
+                    0 => Terminator::Return(None),
+                    _ => Terminator::Return(Some(any(random))),
+                },
+                2 | 3 => Terminator::Branch(BlockId(next(random, b) as u32)),
+                _ => {
+                    let cond = [3, 6, 7][random(3)];
+                    branch(cond, next(random, b) as u32, next(random, b) as u32)
+                }
+            });
+        }
+        let successors = |t: &Terminator| match t {
+            Terminator::Branch(a) => vec![a.0],
+            Terminator::CondBranch {
+                then_block,
+                else_block,
+                ..
+            } => vec![then_block.0, else_block.0],
+            _ => Vec::new(),
+        };
+        let mut into = vec![BTreeSet::new(); count];
+        for (b, t) in terminators.iter().enumerate() {
+            for s in successors(t) {
+                into[s as usize].insert(b as u32);
+            }
+        }
+        let made = runtime("dartforge_gc_test", Vec::new(), Type::Ref);
+        let length_of = |list: u32| {
+            let args = vec![(val(list), Type::Ref)];
+            (runtime("df.typed_len", args, Type::I64), Type::I64)
+        };
+        let mut blocks = Vec::new();
+        for (b, terminator) in terminators.into_iter().enumerate() {
+            let mut code = Vec::new();
+            if b == 0 {
+                // 1 and 2 are read from the parameter, 5 from the new list 4.
+                code = vec![
+                    length_of(0),
+                    length_of(0),
+                    below(1),
+                    (made.clone(), Type::Ref),
+                ];
+                code.extend([length_of(4), below(2), below(5)]);
+            } else {
+                if random(2) == 0 && !into[b].is_empty() {
+                    code.push(phi(into[b].iter().map(|p| (*p, any(random))).collect()));
+                }
+                for _ in 0..random(4) {
+                    code.push(match random(14) {
+                        0 => gc(),
+                        1 | 2 => write(1),
+                        3 => length_of(0),
+                        4 => length_of(4),
+                        5 => (
+                            Instruction::StoreGlobal {
+                                symbol: "g".into(),
+                                val: int(1),
+                                ty: Type::I64,
+                                root: None,
+                            },
+                            Type::Void,
+                        ),
+                        6 if random(4) == 0 => (
+                            Instruction::Store {
+                                ptr: int(8),
+                                val: int(1),
+                            },
+                            Type::Void,
+                        ),
+                        7 | 8 => (
+                            Instruction::CallStatic {
+                                symbol: "g".into(),
+                                args: Vec::new(),
+                                ret_ty: Type::Void,
+                            },
+                            Type::Void,
+                        ),
+                        _ => (Instruction::Add(int(1), int(2)), Type::I64),
+                    });
+                }
+            }
+            blocks.push((code, terminator));
+        }
+        function(blocks)
+    }
+
+    /// What is remembered of the rest of a function gives the answers of the walk
+    /// of the whole rest at each branch.
+    #[test]
+    fn what_is_ahead_is_that_of_the_whole_walk() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % n
+        };
+        let frees = |i: &Instruction| collects(i) || matches!(i, Instruction::CallStatic { .. });
+        let (mut remembered, mut asked, mut pinned, mut free) = (0, 0, 0, 0);
+        for round in 0..30_000 {
+            let f = random_function(&mut random);
+            let types = crate::optimize::operands::function_types(&f);
+            let roots = crate::llvm::roots::analyze(&f, &types, &frees, &|_| false);
+            for roots in [Some(&roots), None] {
+                let mut one = Lasting::new(&f, &frees, &|_| false);
+                let mut whole = Lasting::new(&f, &frees, &|_| false);
+                whole.whole = true;
+                for v in [1, 2, 5, 1] {
+                    let found = one.pins(&f, &types, roots, ValueId(v));
+                    let expected = whole.pins(&f, &types, roots, ValueId(v));
+                    assert_eq!(found, expected, "round {round}, value {v}: {f:?}");
+                    match found.0 {
+                        Pins::None => free += 1,
+                        _ => pinned += 1,
+                    }
+                }
+                remembered += (one.decided.values().any(|d| !d.rest.is_empty())) as usize;
+                asked += (!one.gone_ahead.is_empty()) as usize;
+            }
+        }
+        // The functions exercise what they are for.
+        for n in [remembered, asked, pinned, free] {
+            assert!(n > 500, "{remembered} {asked} {pinned} {free}");
+        }
+    }
+
+    /// A long function with a branch at each step is read in time proportional to
+    /// its length: the walks from each branch to the end would be 200 million
+    /// blocks.
+    #[test]
+    fn a_long_function_is_not_walked_again_at_each_branch() {
+        let steps = 20_000_u32;
+        let mut blocks = Vec::new();
+        for k in 0..steps {
+            let at = 2 * k;
+            let v = 3 * k + 1;
+            // A length, its test, and a call; the other arm stops.
+            blocks.push((
+                vec![
+                    read(),
+                    below(v),
+                    (
+                        Instruction::CallStatic {
+                            symbol: "g".into(),
+                            args: Vec::new(),
+                            ret_ty: Type::Void,
+                        },
+                        Type::Void,
+                    ),
+                ],
+                branch(v + 1, at + 1, at + 2),
+            ));
+            blocks.push((Vec::new(), Terminator::Throw(int(0))));
+        }
+        blocks.push((vec![read()], end()));
+        let f = function(blocks);
+        let types = crate::optimize::operands::function_types(&f);
+        let mut lasting = Lasting::new(&f, &collects, &|_| false);
+        for k in 0..steps {
+            let (pins, _) = lasting.pins(&f, &types, None, ValueId(3 * k + 1));
+            assert_eq!(pins, Pins::None);
+        }
+        let looked: usize = lasting.ahead.values().map(HashMap::len).sum();
+        assert!(looked <= f.blocks.len(), "{looked}");
     }
 
     #[test]

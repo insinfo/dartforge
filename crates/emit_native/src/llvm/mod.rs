@@ -243,6 +243,7 @@ pub struct LlvmEmitter<'a> {
     pinned_at: std::collections::HashMap<BlockId, Vec<(u32, Type)>>,
     /// How long the numbers of the current function are used, once asked.
     lasting: Option<crate::derived::Lasting>,
+    lasting_whole: Option<crate::derived::Lasting>,
     /// The function returns what LLVM may compute from such a read: every `ret`
     /// holds its value, for the callers that inline the function.
     holds_returned: bool,
@@ -536,6 +537,7 @@ impl<'a> LlvmEmitter<'a> {
             object_reads: object_reads::ObjectReads::default(),
             pinned_at: std::collections::HashMap::new(),
             lasting: None,
+            lasting_whole: None,
             holds_returned: false,
             elided_drops: std::collections::HashSet::new(),
             current_label: String::new(),
@@ -1415,6 +1417,16 @@ impl<'a> LlvmEmitter<'a> {
         });
         let roots = (!counted).then_some(&self.function_roots);
         let (pins, returned) = lasting.pins(func, &self.types, roots, v);
+        let mut whole = self.lasting_whole.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            let mut l =
+                crate::derived::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0));
+            l.whole = true;
+            l
+        });
+        assert_eq!(whole.pins(func, &self.types, roots, v), (pins.clone(), returned));
+        self.lasting_whole = Some(whole);
         self.holds_returned |= returned;
         match pins {
             Pins::None => {}
@@ -1667,6 +1679,7 @@ impl<'a> LlvmEmitter<'a> {
         self.slots = std::mem::take(&mut analysis.slots);
         self.function_roots = analysis;
         self.lasting = None;
+        self.lasting_whole = None;
         self.pinned_at.clear();
         self.holds_returned = false;
         if crate::derived::verifies()
