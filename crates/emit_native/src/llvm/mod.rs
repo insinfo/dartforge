@@ -658,12 +658,19 @@ impl<'a> LlvmEmitter<'a> {
         }
     }
 
-    /// The registration of the `dart:async` fields that the stack trace walks (§13.14).
+    /// The stack trace field positions, independent of image section registration.
     fn trace_field_registration_calls(&self) -> String {
         let mut s = String::new();
+        let symbolic = self.vm_stack_trace.is_some() && !self.stack_trace_in_jit;
         for (cid, name_str, position) in &self.module.trace_fields {
+            if !symbolic && name_str != "Error._stackTrace" {
+                continue;
+            }
             let idx = self.string_const_index(name_str.as_bytes()).unwrap_or(0);
             writeln!(s, "  call void @dartforge_register_stack_trace_field(i64 {cid}, ptr @.str.{idx}, i64 {}, i64 {position})", name_str.len()).unwrap();
+        }
+        if !symbolic {
+            return s;
         }
         // The tear-off entries of the stream branches.
         // Only those that survived pruning (the entry disappears with its creator).
@@ -5583,9 +5590,8 @@ impl<'a> LlvmEmitter<'a> {
         }
         if let Some(c) = self.trace_registration_call() {
             self.out.push_str(&c);
-            let fields = self.trace_field_registration_calls();
-            self.out.push_str(&fields);
         }
+        self.out.push_str(&self.trace_field_registration_calls());
         // Registers the subtyping graph
         for (sub, sup) in &self.module.subtyping_edges {
             writeln!(
