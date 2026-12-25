@@ -3,6 +3,7 @@
 //! `rejection/cfe_3_6_2.txt` has programs with the verdict the official compiler
 //! gave them. The ones it accepts must pass with no error, which matters more
 //! than the rest: they are the programs an analyzer-like checker would refuse.
+//! What comes after a line `// lib.dart` is the library `lib.dart` of the program.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -75,7 +76,15 @@ fn check() {
     for (i, case) in cases.split("\n=== ").skip(1).enumerate() {
         let (verdict, source) = case.split_once('\n').unwrap();
         let file = dir.join(format!("case_{i}.dart"));
-        std::fs::write(&file, source).unwrap();
+        let library = format!("case_{i}_lib.dart");
+        let main = match source.split_once("// lib.dart\n") {
+            Some((main, text)) => {
+                std::fs::write(dir.join(&library), text).unwrap();
+                main.replace("lib.dart", &library)
+            }
+            None => source.to_string(),
+        };
+        std::fs::write(&file, main).unwrap();
         files.push(file);
         verdicts.push((verdict, source));
     }

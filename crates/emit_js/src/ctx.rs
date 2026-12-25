@@ -2831,6 +2831,13 @@ impl<'a> Ctx<'a> {
         library: LibraryId,
     ) -> bool {
         let private = name.starts_with('_');
+        if private
+            && self
+                .unfit_private_member(c, name, setter, library)
+                .is_some()
+        {
+            return false;
+        }
         let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
@@ -2865,6 +2872,28 @@ impl<'a> Ctx<'a> {
             }
         }
         false
+    }
+
+    /// The member of `c`'s interface that `c` answers with a thrower because what
+    /// it inherits as the implementation does not have its type
+    /// (`OutlineTypes::unfit_private_members`).
+    fn unfit_private_member(
+        &self,
+        c: ClassId,
+        name: &str,
+        setter: bool,
+        library: LibraryId,
+    ) -> Option<FunctionElementId> {
+        let unfit = &self.outline.unfit_private_members;
+        if unfit.is_empty() {
+            return None;
+        }
+        let key = if setter {
+            self.sym(&format!("{name}_="))?
+        } else {
+            self.sym(name)?
+        };
+        unfit.get(&(c, key, library)).copied()
     }
 
     /// The instance variable `v` is declared `abstract` (`abstract int x;`):
@@ -3048,6 +3077,11 @@ impl<'a> Ctx<'a> {
                 if self.has_concrete_member(c, &name, setter, f.library) {
                     continue;
                 }
+                // The thrower has the signature of the interface's member.
+                let (fid, f) = match self.unfit_private_member(c, &name, setter, f.library) {
+                    Some(required) => (required, self.program.function(required)),
+                    None => (fid, f),
+                };
                 let mk = match f.kind {
                     FunctionKind::Getter => MemberKind::Getter(fid),
                     FunctionKind::Setter => MemberKind::Setter(fid),
