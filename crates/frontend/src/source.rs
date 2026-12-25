@@ -957,7 +957,12 @@ impl<'a> Printer<'a> {
             return;
         }
         match init {
-            Some(ForInit::Variables(l)) => self.variable_list(l),
+            Some(i @ ForInit::Variables(l)) => {
+                if let Some(v) = i.loop_variable() {
+                    self.metadata(self.a.metadata_of_loop(v));
+                }
+                self.variable_list(l)
+            }
             Some(ForInit::Expression(e)) => self.expr(*e),
             _ => {}
         }

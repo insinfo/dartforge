@@ -17,8 +17,8 @@
 
 use crate::ast::{
     Annotation, Arguments, Ast, CollectionElement, CompilationUnit, CreationKeyword, DeclKind,
-    ExprId, ExprKind, ForInTarget, ForInit, MemberKind, Parameter, PatternId, PatternKind,
-    StmtKind, TypeKind, TypeParameter, TypedefKind, VariableList,
+    ExprId, ExprKind, ForInTarget, ForInit, LoopVariable, MemberKind, Parameter, PatternId,
+    PatternKind, StmtKind, TypeKind, TypeParameter, TypedefKind, VariableList,
 };
 
 /// Every annotation written in the unit (what a recursive visitor's
@@ -97,6 +97,12 @@ pub fn all_annotations<'a>(a: &'a Ast, unit: &'a CompilationUnit) -> Vec<&'a Ann
     }
     for (_, ms) in a.local_metadata.iter() {
         v.extend(ms.iter());
+    }
+    // The analyzer 3.6.2 does not resolve the metadata of a loop pattern.
+    for (x, ms) in a.loop_metadata.iter() {
+        if let LoopVariable::Name(_) = x {
+            v.extend(ms.iter());
+        }
     }
     for s in a.stmts.iter() {
         if let StmtKind::ForIn {
@@ -475,6 +481,9 @@ impl Constructor<'_> {
             }
         }
         for (_, ms) in a.local_metadata.iter() {
+            self.annotations(ms);
+        }
+        for (_, ms) in a.loop_metadata.iter() {
             self.annotations(ms);
         }
         for s in a.stmts.iter() {

@@ -1326,6 +1326,13 @@ pub fn check(
                 ctx.annotation(m, target, None);
             }
         }
+        for (v, meta) in a.loop_metadata.iter() {
+            if let ast::LoopVariable::Name(_) = v {
+                for m in meta.iter() {
+                    ctx.annotation(m, Target::Other, None);
+                }
+            }
+        }
         for s in a.stmts.iter() {
             if let StmtKind::ForIn {
                 target: ast::ForInTarget::Declared { metadata, .. },

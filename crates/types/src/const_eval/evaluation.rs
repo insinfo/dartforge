@@ -3199,6 +3199,16 @@ impl<'a> Engine<'a> {
     /// target class and explicit type substitution; an unavailable generic
     /// alias instantiation remains unknown.
     pub fn evaluate_annotation(&mut self, u: UnitId, m: &ast::Annotation) -> Option<Value> {
+        self.annotation_result(u, m)?.0.value().cloned()
+    }
+
+    /// [`Self::evaluate_annotation`] with the error, and whether the type
+    /// arguments of the class are known (`dynamic` stands for them otherwise).
+    pub(super) fn annotation_result(
+        &mut self,
+        u: UnitId,
+        m: &ast::Annotation,
+    ) -> Option<(Constant, bool)> {
         let lib = self.program.unit(u).library;
         if let Some(offset) = self
             .body
@@ -3214,10 +3224,7 @@ impl<'a> Engine<'a> {
                 self.unit_locals.insert(u, constant_locals(self.ast(u)));
             }
             let &(stmt, index) = self.unit_locals.get(&u)?.get(&offset)?;
-            return match self.declared_local_value(u, lib, stmt, index) {
-                Constant::Value(value) => Some(value),
-                Constant::Invalid(_) => None,
-            };
+            return Some((self.declared_local_value(u, lib, stmt, index), true));
         }
         let cx = Ctx::simple(u, lib);
         let names: Vec<SymbolId> = m.name.iter().map(|n| n.sym).collect();
@@ -3245,7 +3252,27 @@ impl<'a> Engine<'a> {
         };
         // A constructor alias denotes the target class with the alias's type
         // substitution, rather than a class whose name happens to match it.
+        let recorded = m.arguments.as_ref().and_then(|args| {
+            let unit = self.body.units.get(u.0 as usize)?;
+            unit.instantiation(args.span.start).map(<[_]>::to_vec)
+        });
+        let through_alias = |td: TypedefId| {
+            recorded.as_ref()?;
+            match self
+                .table
+                .get(self.outline.typedefs[td.0 as usize].target_type)
+            {
+                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
+                    Some(*class)
+                }
+                _ => None,
+            }
+        };
         let (target, alias_type) = match tgt? {
+            // What inference recorded for the creation.
+            Element::Typedef(td) if through_alias(td).is_some() => {
+                (Element::Class(through_alias(td)?), None)
+            }
             Element::Typedef(td) if m.arguments.is_some() => {
                 let alias = &self.outline.typedefs[td.0 as usize];
                 let explicit = m
@@ -3267,11 +3294,16 @@ impl<'a> Engine<'a> {
                 }
                 let map = alias.type_params.iter().copied().zip(explicit).collect();
                 let typ = crate::ops::substitute(alias.target_type, &map, self.table);
-                let Type::Interface {
+                let (Type::Interface {
                     class,
                     nullable: false,
                     ..
-                } = self.table.get(typ)
+                }
+                | Type::ExtensionType {
+                    decl: class,
+                    nullable: false,
+                    ..
+                }) = self.table.get(typ)
                 else {
                     return None;
                 };
@@ -3284,58 +3316,46 @@ impl<'a> Engine<'a> {
                 let the_key = mem
                     .filter(|name| self.interner.resolve(*name) != "new")
                     .or_else(|| self.interner.lookup(""))?;
-                let f = *self.program.class(c).constructors.get(&the_key)?;
-                let n = self.program.class(c).type_params.len();
-                let args_list: Vec<TypeId> = match self
-                    .body
-                    .units
-                    .get(u.0 as usize)
-                    .and_then(|b| b.instantiation(args.span.start))
-                {
-                    Some(v) if v.len() == n => v.to_vec(),
-                    _ => vec![self.core.dynamic_; n],
-                };
+                // Through a mixin application, the constructor it forwards.
+                let (f, _) = self.program.constructor_or_forwarded(c, the_key)?;
+                let class = self.program.class(c);
+                let n = class.type_params.len();
+                let recorded = recorded.filter(|v| v.len() == n);
+                let known = n == 0 || alias_type.is_some() || recorded.is_some();
                 let typ = alias_type.unwrap_or_else(|| {
-                    self.table.intern(Type::Interface {
-                        class: c,
-                        args: args_list.into_boxed_slice(),
-                        nullable: false,
-                    })
+                    let args = (recorded.unwrap_or_else(|| vec![self.core.dynamic_; n])).into();
+                    self.table
+                        .intern(if class.kind == ClassKind::ExtensionType {
+                            Type::ExtensionType {
+                                decl: c,
+                                args,
+                                nullable: false,
+                            }
+                        } else {
+                            Type::Interface {
+                                class: c,
+                                args,
+                                nullable: false,
+                            }
+                        })
                 });
                 let error = ErrorAt {
                     unit: u,
                     span: m.span,
                 };
-                match self.evaluate_call(
-                    &cx,
-                    error,
-                    (f, typ),
-                    &CallArguments::Ast(args),
-                    None,
-                    true,
-                ) {
-                    Constant::Value(v) => Some(v),
-                    Constant::Invalid(_) => None,
-                }
+                let args = CallArguments::Ast(args);
+                let r = self.evaluate_call(&cx, error, (f, typ), &args, None, true);
+                Some((r, known))
             }
             (Element::Class(c), None) => {
                 let v = self.static_variable_member(c, mem?)?;
-                match self.variable_value(v)? {
-                    Constant::Value(x) => Some(x),
-                    Constant::Invalid(_) => None,
-                }
+                Some((self.variable_value(v)?, true))
             }
-            (Element::Variable(v), None) => match self.variable_value(v)? {
-                Constant::Value(x) => Some(x),
-                Constant::Invalid(_) => None,
-            },
+            (Element::Variable(v), None) => Some((self.variable_value(v)?, true)),
             (Element::Function(g), None) => {
                 // Reading a top-level variable through the synthetic getter.
                 let v = self.program.function(g).variable?;
-                match self.variable_value(v)? {
-                    Constant::Value(x) => Some(x),
-                    Constant::Invalid(_) => None,
-                }
+                Some((self.variable_value(v)?, true))
             }
             _ => None,
         }

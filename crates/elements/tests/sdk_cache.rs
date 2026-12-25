@@ -150,3 +150,42 @@ fn invalid_cache_is_ignored() {
         SdkCache::hash(&sdk, "dart2js")
     );
 }
+
+/// A file of another format version is written again, not decoded with the
+/// layout of this one; the annotations of a loop header are in the new file.
+#[test]
+fn a_cache_of_another_format_is_rebuilt() {
+    let tmp = tempdir().unwrap();
+    let lib = tmp.path().join("lib");
+    fs::create_dir_all(lib.join("core")).unwrap();
+    fs::write(
+        lib.join("libraries.json"),
+        r#"{"dartdevc": {"libraries": {"core": {"uri": "core/core.dart"}}}}"#,
+    )
+    .unwrap();
+    fs::write(
+        lib.join("core/core.dart"),
+        "library dart.core;\nconst a = 1;\nvoid f() { for (@a var i = 0;;) { [for (@a var (x) = 0;;) x]; } }\n",
+    )
+    .unwrap();
+    let entry = tmp.path().join("main.dart");
+    fs::write(&entry, "void main() {}\n").unwrap();
+    let sdk = SdkLayout::load(&lib, "dartdevc").unwrap();
+    // The key has the folder of the SDK, so the file is of this test only.
+    let path = SdkCache::path(&sdk, "dartdevc");
+    let reused = || SdkCache::open_or_build(&sdk, "dartdevc").unwrap().1;
+    assert!(!reused());
+    assert!(reused());
+    // The version is the first number of the file.
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[0] -= 1;
+    fs::write(&path, &bytes).unwrap();
+    assert!(SdkCache::open(&path).is_none());
+    assert!(!reused());
+    let cache = SdkCache::open(&path).unwrap();
+    let mut interner = Interner::new();
+    let (program, _) = load_lenient_with_cache(&entry, &sdk, None, &mut interner, Some(cache));
+    let core = program.units.iter().find(|u| u.uri == "dart:core").unwrap();
+    assert_eq!(core.ast.loop_metadata.len(), 2);
+    fs::remove_file(&path).unwrap();
+}

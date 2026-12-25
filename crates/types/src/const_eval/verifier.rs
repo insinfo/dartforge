@@ -18,7 +18,7 @@ use dartforge_frontend::ast::{
     self, CollectionElement, DeclKind, ExprId, ExprKind, MemberKind, PatternId, PatternKind,
     StmtId, StmtKind,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The codes more specific than the default (`_reportError`): reported as
 /// they are, instead of the default code at the point of use.
@@ -361,11 +361,79 @@ pub fn the_verify(m: &mut Engine<'_>, lib: LibraryId) -> Vec<(UnitId, Diagnostic
         }
         // `visitAnnotation`: the arguments of an annotation that creates with a
         // `const` constructor (`_validateConstantArguments`).
+        let skipped = if v.m.table.for_compile {
+            skipped_by_the_cfe(a)
+        } else {
+            HashSet::new()
+        };
         for m in dartforge_frontend::parents::all_annotations(a, &program.unit(u).unit) {
-            v.annotation(m);
+            v.annotation(m, !skipped.contains(&m.span.start));
+        }
+        if v.m.table.for_compile {
+            // The CFE resolves the metadata of a loop pattern, but does not
+            // evaluate it.
+            for (x, ms) in &a.loop_metadata {
+                if let ast::LoopVariable::Pattern(_) = x {
+                    ms.iter().for_each(|m| v.annotation(m, false));
+                }
+            }
         }
     }
     v.output
+}
+
+/// The annotations of `a` that the CFE does not evaluate, by offset: those in
+/// the parameters of a function type, of a parameter written as a function and
+/// of an old `typedef`, and those of a pattern declaration.
+fn skipped_by_the_cfe(a: &ast::Ast) -> HashSet<usize> {
+    fn types(ts: &[ast::TypeParameter], out: &mut HashSet<usize>) {
+        out.extend(ts.iter().flat_map(|t| &t.metadata).map(|m| m.span.start));
+    }
+    fn inner(ps: &[ast::Parameter], out: &mut HashSet<usize>) {
+        for p in ps {
+            types(&p.function_type_params, out);
+            if let Some(fs) = &p.function_parameters {
+                all(fs, out);
+            }
+        }
+    }
+    fn all(ps: &[ast::Parameter], out: &mut HashSet<usize>) {
+        out.extend(ps.iter().flat_map(|p| &p.metadata).map(|m| m.span.start));
+        inner(ps, out);
+    }
+    let mut out = HashSet::new();
+    for t in &a.types {
+        if let ast::TypeKind::Function {
+            type_params,
+            parameters,
+            ..
+        } = &t.kind
+        {
+            types(type_params, &mut out);
+            all(parameters, &mut out);
+        }
+    }
+    for f in &a.functions {
+        inner(f.parameters.as_deref().unwrap_or_default(), &mut out);
+    }
+    for m in &a.members {
+        if let ast::MemberKind::Constructor(k) = &m.kind {
+            inner(&k.parameters, &mut out);
+        }
+    }
+    for d in &a.decls {
+        if let DeclKind::Typedef(t) = &d.kind
+            && let ast::TypedefKind::Legacy { parameters, .. } = &t.kind
+        {
+            all(parameters, &mut out);
+        }
+    }
+    for (s, ms) in &a.local_metadata {
+        if matches!(a.stmt(*s).kind, StmtKind::PatternVariables { .. }) {
+            out.extend(ms.iter().map(|m| m.span.start));
+        }
+    }
+    out
 }
 
 impl Verifier<'_, '_> {
@@ -504,7 +572,10 @@ impl Verifier<'_, '_> {
     /// `ConstantVerifier.visitAnnotation`: the element is a `const` constructor
     /// with an argument list; each argument is evaluated, and one that is not
     /// constant is `CONST_WITH_NON_CONSTANT_ARGUMENT`.
-    fn annotation(&mut self, m: &ast::Annotation) {
+    ///
+    /// The CFE evaluates the creation too, where `evaluated`, and refuses the
+    /// program when it fails (`@A(0)` with an `assert` that is false).
+    fn annotation(&mut self, m: &ast::Annotation, evaluated: bool) {
         let Some(args) = &m.arguments else { return };
         let program = self.m.program;
         let interner = self.m.interner;
@@ -541,8 +612,28 @@ impl Verifier<'_, '_> {
         if name.and_then(|n| self.const_constructor(cls, n)) != Some(true) {
             return;
         }
+        let mut valid = true;
         for x in args.args.iter() {
-            self.evaluate_and_report(x.value, true, c::CONST_WITH_NON_CONSTANT_ARGUMENT);
+            let r = self.evaluate_and_report(x.value, true, c::CONST_WITH_NON_CONSTANT_ARGUMENT);
+            valid &= matches!(r, Constant::Value(_));
+        }
+        if !(evaluated && valid && self.m.table.for_compile) {
+            return;
+        }
+        // Without the type arguments of the creation nothing is refused.
+        if let Some((Constant::Invalid(i), true)) = self.m.annotation_result(self.unit, m) {
+            let code = if i.exception {
+                c::CONST_EVAL_THROWS_EXCEPTION
+            } else {
+                c::INVALID_CONSTANT
+            };
+            if i.exception {
+                if !i.avoid_report {
+                    self.report(code, m.span, Vec::new());
+                }
+            } else {
+                self.report_invalid(&i, Some(code));
+            }
         }
     }
 
