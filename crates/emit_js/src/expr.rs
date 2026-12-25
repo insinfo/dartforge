@@ -3428,13 +3428,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             )
                         }
                         FunctionKind::Setter => (Js::prim(js), Ty::Dynamic),
-                        _ => (
-                            Js::prim(format!(
-                                "dart.tearoffInterop({js}, {})",
-                                self.ctx.js_null_checkable(&MemberKind::Method(fid))
-                            )),
-                            ty,
-                        ),
+                        _ => (self.js_static_tearoff(fid, &js), ty),
                     };
                 }
                 match f.kind {
@@ -3515,6 +3509,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Calling through the path preserves the JS receiver and the actual arity.
+    fn js_static_tearoff(
+        &self,
+        fid: dartforge_elements::model::FunctionElementId,
+        path: &str,
+    ) -> Js {
+        let check = self.ctx.js_null_checkable(&MemberKind::Method(fid));
+        let f = self.ctx.program.function(fid);
+        if f.class.is_none()
+            && !self
+                .ctx
+                .js_libs
+                .get(&f.library)
+                .is_some_and(Option::is_some)
+            && !self
+                .ctx
+                .fn_js
+                .get(&fid)
+                .and_then(Option::as_ref)
+                .is_some_and(|n| n.contains('.'))
+        {
+            return Js::prim(format!("dart.tearoffInterop({path}, {check})"));
+        }
+        self.m.note_const_record(self.lib);
+        let lib = self.lib_var(self.lib);
+        Js::prim(format!(
+            "{lib}.$C({}, () => dart.tearoffInterop((...args) => {path}(...args), {check}))",
+            js::string_literal(&format!("interop:{path}"))
+        ))
+    }
+
     /// Tearoff of a static/top-level function: `dart.fn(f, rti)` or `dart.gFn`.
     pub fn tearoff_static(&mut self, js: &str, ty: &Ty) -> Js {
         match ty {
@@ -3561,13 +3586,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .ctx
                 .js_static_ref(Some(c), self.ctx.lib_of_class(c), &mk, n);
             return match mk {
-                MemberKind::Method(fid) => (
-                    Js::prim(format!(
-                        "dart.tearoffInterop({js}, {})",
-                        self.ctx.js_null_checkable(&mk)
-                    )),
-                    self.ctx.fn_ty(fid),
-                ),
+                MemberKind::Method(fid) => (self.js_static_tearoff(fid, &js), self.ctx.fn_ty(fid)),
                 MemberKind::Getter(fid) => {
                     let ret = self
                         .ctx
@@ -3755,14 +3774,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             _ => {}
         }
         if recv_ty.is_dynamic() && member.is_none() {
-            return (
-                Js::prim(format!(
-                    "dart.dload({}, {})",
-                    recv.code,
-                    self.dynamic_member_key(name)
-                )),
-                Ty::Dynamic,
-            );
+            return (self.dynamic_property(recv, name, None), Ty::Dynamic);
         }
         let Some(m) = member else {
             // A record's own field wins over an extension's getter.
@@ -3922,8 +3934,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         if let Some(js_name) = self.ctx.interop_extension_member(fid) {
             let ty = self.ctx.fn_ty(fid).subst_prop(&subst);
-            let read = format!("{}{}", recv.at(P_PRIMARY), js::prop_access(&js_name));
+            let read = format!("{}{}", recv.at(P_PRIMARY), js::path_access(&js_name));
             return match f.kind {
+                FunctionKind::ImplicitAccessor => {
+                    let field = MemberKind::Field(f.variable?);
+                    Some((self.js_null_check(Js::prim(read), &field, &ty), ty))
+                }
                 FunctionKind::Getter => {
                     let ret = match &ty {
                         Ty::Fn { ret, .. } => (**ret).clone(),
@@ -4027,7 +4043,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 format!(
                     "{}{} = {}",
                     recv.at(P_PRIMARY),
-                    js::prop_access(&js_name),
+                    js::path_access(&js_name),
                     v.at(P_ASSIGN)
                 ),
                 P_ASSIGN,
@@ -5492,6 +5508,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         write.filter(|w| !fits(w))
     }
 
+    pub(crate) fn js_index_get(
+        &self,
+        recv: &Js,
+        idx: &Js,
+        member: &MemberKind,
+        ty: Ty,
+    ) -> (Js, Ty) {
+        let read = Js::prim(format!("{}[{}]", recv.at(P_PRIMARY), idx.code));
+        (self.js_null_check(read, member, &ty), ty)
+    }
+
+    pub(crate) fn js_index_set(recv: &Js, idx: &Js, value: &Js) -> Js {
+        Js::new(
+            format!(
+                "{}[{}] = {}",
+                recv.at(P_PRIMARY),
+                idx.code,
+                value.at(P_ASSIGN)
+            ),
+            P_ASSIGN,
+        )
+    }
+
     /// `recv[i]`; `node` is the index expression in the source, when there is
     /// one (the operator is the one the common resolution recorded for it,
     /// [`Self::access_member`]).
@@ -5520,6 +5559,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Ty::Fn { ret, .. } => (*ret).clone(),
                     _ => Ty::Dynamic,
                 };
+                if self.ctx.is_js_member_kind(&m.kind) {
+                    return self.js_index_get(recv, idx, &m.kind, ty);
+                }
                 // Trusted index bounds (`-O4`, `dart2js:index-bounds:trust`)
                 // on a receiver the world proves an indexable primitive: the
                 // JavaScript element, without the range check.
@@ -5585,13 +5627,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let found = self.find_extension_member(recv_ty, "[]", false);
                 self.forced_ext = None;
                 if let Some((ext, fid, subst)) = found {
-                    let e = self.ctx.program.extension(ext);
-                    let lib_var = self.lib_var(e.library);
-                    let ext_name = self.extension_js_name(ext);
                     let ty = match self.ctx.fn_ty(fid).subst_prop(&subst) {
                         Ty::Fn { ret, .. } => (*ret).clone(),
                         _ => Ty::Dynamic,
                     };
+                    if self.ctx.is_js_member(fid) {
+                        return self.js_index_get(recv, idx, &MemberKind::Method(fid), ty);
+                    }
+                    let e = self.ctx.program.extension(ext);
+                    let lib_var = self.lib_var(e.library);
+                    let ext_name = self.extension_js_name(ext);
                     let mut args = self.ext_type_args(ext, &subst);
                     args.push(recv.code.clone());
                     args.push(idx.code.clone());
@@ -6656,6 +6701,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         i: usize,
     ) -> Option<Ty> {
         let (_, fid, subst) = self.find_extension_member(recv_ty, name, setter)?;
+        if setter && let Some(v) = self.ctx.program.function(fid).variable {
+            return Some(self.ctx.var_ty(v).subst_prop(&subst));
+        }
         let p = self.ctx.outline.functions[fid.0 as usize]
             .parameters
             .get(i)?;
@@ -7026,12 +7074,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             P_ASSIGN,
                         )
                     } else {
-                        Js::prim(format!(
-                            "dart.dput({}, {}, {})",
-                            recv_js.code,
-                            self.dynamic_member_key(&n),
-                            v.code
-                        ))
+                        self.dynamic_property(&recv_js, &n, Some(v))
                     }
                 } else if let Some(js) = self.inline_setter(&recv_js, &recv_ty, &n, v) {
                     js
@@ -7285,6 +7328,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if let Some(js) = self.trusted_index_set(recv, recv_ty, idx, v) {
             return js;
         }
+        let dynamic = recv_ty.is_dynamic() && self.forced_ext.is_none();
+        let member = if !dynamic && self.forced_ext.is_none() {
+            self.lookup_member_here(recv_ty, "[]=", false)
+        } else {
+            None
+        };
+        let extension = if !dynamic && member.is_none() {
+            let found = self.find_extension_member(recv_ty, "[]=", false);
+            self.forced_ext = None;
+            found
+        } else {
+            None
+        };
+        if member
+            .as_ref()
+            .is_some_and(|m| self.ctx.is_js_member_kind(&m.kind))
+            || extension
+                .as_ref()
+                .is_some_and(|(_, f, _)| self.ctx.is_js_member(*f))
+        {
+            return Self::js_index_set(recv, idx, v);
+        }
         if self.ctx.production()
             && dartforge_elements::env_switch!("DARTFORGE_JSPROD_COMPACT_INDEX_SET")
                 .is_none_or(|x| x != "0")
@@ -7297,24 +7362,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             };
             let index = idx.at(P_ASSIGN).into_owned();
             let recv_js = recv.at(P_PRIMARY).into_owned();
-            let call = if recv_ty.is_dynamic() && self.forced_ext.is_none() {
+            let call = if dynamic {
                 format!(
                     "dart.dsend({}, '_set', [{index}, {value}])",
                     recv.at(P_ASSIGN)
                 )
-            } else if self.forced_ext.is_none()
-                && self
-                    .ctx
-                    .lookup_member(recv_ty, "[]=", false, self.lib)
-                    .is_some()
-            {
+            } else if member.is_some() {
                 let access = self.member_access(recv_ty, "[]=", false);
                 format!("{recv_js}{access}({index}, {value})")
-            } else if let Some((ext, _, subst)) = {
-                let found = self.find_extension_member(recv_ty, "[]=", false);
-                self.forced_ext = None;
-                found
-            } {
+            } else if let Some((ext, _, subst)) = extension {
                 let e = self.ctx.program.extension(ext);
                 let lib_var = self.lib_var(e.library);
                 let ext_name = self.extension_js_name(ext);
@@ -7350,21 +7406,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         parts.push(format!("{index} = {}", idx.code));
         let value = self.temp();
         parts.push(format!("{value} = {}", v.code));
-        let call = if recv_ty.is_dynamic() && self.forced_ext.is_none() {
+        let call = if dynamic {
             format!("dart.dsend({recv_js}, '_set', [{index}, {value}])")
-        } else if self.forced_ext.is_none()
-            && self
-                .ctx
-                .lookup_member(recv_ty, "[]=", false, self.lib)
-                .is_some()
-        {
+        } else if member.is_some() {
             let access = self.member_access(recv_ty, "[]=", false);
             format!("{recv_js}{access}({index}, {value})")
-        } else if let Some((ext, _, subst)) = {
-            let found = self.find_extension_member(recv_ty, "[]=", false);
-            self.forced_ext = None;
-            found
-        } {
+        } else if let Some((ext, _, subst)) = extension {
             let e = self.ctx.program.extension(ext);
             let lib_var = self.lib_var(e.library);
             let ext_name = self.extension_js_name(ext);
@@ -7712,8 +7759,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             s.emit_assign_to(target, v, &Ty::Dynamic).0
                         }),
                     )
-                } else if let Some((sjs, _)) = self.try_static_lvalue(*recv, &n) {
-                    let (read, rt) = match self.compound_getter(target) {
+                } else if let Some((sjs, interop)) = self.try_static_lvalue(*recv, &n) {
+                    let getter = self.compound_getter(target).or_else(|| {
+                        interop
+                            .then(|| self.try_static_property(*recv, &n))
+                            .flatten()
+                    });
+                    let (read, rt) = match getter {
                         Some(read) => read,
                         None => (Js::prim(sjs.clone()), self.type_of(target)),
                     };
@@ -7815,11 +7867,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         &Ty::Dynamic,
                                     );
                                 }
-                                Js::prim(format!(
-                                    "dart.dput({recv_js}, {}, {})",
-                                    s.dynamic_member_key(&n2),
-                                    v.code
-                                ))
+                                s.dynamic_property(&Js::prim(recv_js.clone()), &n2, Some(v))
                             } else if let Some(js) =
                                 s.inline_setter(&Js::prim(recv_js.clone()), &recv_ty2, &n2, v)
                             {
@@ -8565,6 +8613,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             t => (vec![], t),
         };
         let _ = ctor_tps;
+        let anonymous = self.ctx.js_classes.get(&class).is_some_and(|j| j.anonymous)
+            && fid.is_some_and(|f| self.ctx.program.function(f).external);
         let mut subst: HashMap<u32, Ty> = HashMap::default();
         let mut targs: Vec<Ty> = Vec::new();
         // Without written arguments, the instantiation the common inference
@@ -8605,8 +8655,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             let saved_interop = self.interop_args;
             self.interop_args = fid.is_some_and(|f| self.ctx.is_js_member(f));
-            let (arg_js, _arg_tys) =
-                self.emit_args_infer(&ctor_fn, arguments, &free, &mut subst, expected);
+            let (arg_js, _arg_tys) = self
+                .emit_args_with_keys(&ctor_fn, arguments, &free, &mut subst, expected, anonymous);
             self.interop_args = saved_interop;
             self.constrain_by_bounds(params, &free, &mut subst);
             for p in params {
@@ -8621,12 +8671,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let saved_interop = self.interop_args;
         self.interop_args = fid.is_some_and(|f| self.ctx.is_js_member(f));
-        let (arg_js, _) = self.emit_args_infer(
+        let (arg_js, _) = self.emit_args_with_keys(
             &ctor_fn.subst(&subst),
             arguments,
             &[],
             &mut HashMap::default(),
             expected,
+            anonymous,
         );
         self.interop_args = saved_interop;
         self.finish_ctor_call(class, targs, fid, ctor_name, arg_js, is_const)
