@@ -11,6 +11,8 @@ como motivo para ler, não como previsão de ganho.
 
 ## 1. Regras
 
+A ordem das prioridades está em [FILOSOFIA.md](FILOSOFIA.md).
+
 1. **Correção primeiro.** A etapa 0 fecha antes de qualquer passe novo entrar.
 2. Todo passe novo nasce com: argumento de correção escrito, casos no corpus (inclusive os
    que ele tem de **recusar**), chave para desligar e prova com o verificador ligado.

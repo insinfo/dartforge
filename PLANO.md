@@ -16,6 +16,9 @@ Não assumir que a branch HEAD do SDK equivale ao Dart exigido pelo ngdart escol
 
 ## Princípios técnicos
 
+A ordem das prioridades, para quando dois objetivos entram em conflito, está em
+[docs/FILOSOFIA.md](docs/FILOSOFIA.md).
+
 1. Correção antes de alegações de velocidade: recurso não implementado gera diagnóstico explícito.
 2. Dart não é TypeScript: remover tipos não preserva construtores, operadores, coleções,
    igualdade, casts, runtime types, null safety, async, isolates ou bibliotecas padrão.
