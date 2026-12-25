@@ -22,7 +22,17 @@ impl ProgramResult {
     ///     production: None, production_vm: None, jit: None, alternative: None };
     /// assert!(result.oracle_failure().is_none());
     /// ```
+    ///
+    /// On a `// sdk-wrong:` program the three tools are wrong, and one may refuse
+    /// or stop a valid program: only a tool that did not run invalidates it.
     pub fn oracle_failure(&self) -> Option<String> {
+        if self.program.sdk_wrong.is_some() {
+            return [("Dart VM", &self.dart), ("DDC", &self.ddc)]
+                .into_iter()
+                .take(if self.native { 1 } else { 2 })
+                .find(|(_, output)| did_not_run(output))
+                .map(|(executor, output)| failure(executor, output));
+        }
         if !self.native && self.ddc.code != 0 && self.program.ddc_wrong.is_none() {
             return Some(failure("DDC", &self.ddc));
         }
@@ -38,17 +48,27 @@ impl ProgramResult {
 }
 
 impl ProgramResult {
-    /// The checks of the `// vm-wrong:` marker that need no other executor
-    /// than the VM, which every mode runs (the report applies them too): an
-    /// expected output file without the marker, a missing or empty expected
-    /// output, or a VM that prints it (the marker is obsolete). `None` when
-    /// none fails, and for a program with neither marker nor file.
-    pub fn vm_wrong_marker_failure(&self) -> Option<String> {
+    /// Whether DDC and the VM relate as the header declares: they differ on a
+    /// declared web divergence or DDC defect, match on every other program,
+    /// and are not compared on a `// sdk-wrong:` one, where both are wrong.
+    pub fn ddc_as_declared(&self) -> bool {
+        self.program.sdk_wrong.is_some()
+            || self.ddc_vs_dart().is_none() != self.program.expects_ddc_difference()
+    }
+
+    /// The checks of the `// vm-wrong:` and `// sdk-wrong:` markers that need
+    /// no other executor than those the mode runs (the report applies them
+    /// too): an expected output file without the marker, a missing or empty
+    /// expected output, or a VM that prints it (the marker is obsolete). For
+    /// `sdk-wrong`, also a header that excludes it, an incomplete text, and,
+    /// outside the native mode, a DDC that prints the expected output. `None`
+    /// when none fails, and for a program with neither marker nor file.
+    pub fn marker_failure(&self) -> Option<String> {
         let path = || crate::corpus::expected_path(&self.program.entry);
         if let Some(orphan) = &self.program.expected_orphan {
-            return Some(if self.program.vm_wrong.is_none() {
+            return Some(if self.program.expected_marker().is_none() {
                 format!(
-                    "{} exists but the header has no vm-wrong marker",
+                    "{} exists but the header has no vm-wrong or sdk-wrong marker",
                     orphan.display()
                 )
             } else {
@@ -59,17 +79,41 @@ impl ProgramResult {
                 )
             });
         }
-        self.program.vm_wrong.as_ref()?;
+        let marker = self.program.expected_marker()?;
+        if let Some(text) = &self.program.sdk_wrong {
+            for (other, declared) in [
+                ("vm-wrong", &self.program.vm_wrong),
+                ("ddc-wrong", &self.program.ddc_wrong),
+                ("diverge-ddc", &self.program.diverge_ddc),
+            ] {
+                if declared.is_some() {
+                    return Some(format!("declares sdk-wrong and {other}: only one applies"));
+                }
+            }
+            if let Some(failure) = crate::corpus::sdk_wrong_text_failure(text) {
+                return Some(format!("declares sdk-wrong but {failure}"));
+            }
+        }
         let expected = match self.expected() {
             Some(e) if !e.stdout.is_empty() => e,
             _ => {
                 return Some(format!(
-                    "declares vm-wrong but {} is missing or empty",
+                    "declares {marker} but {} is missing or empty",
                     path().display()
                 ));
             }
         };
-        if crate::report::compare(&expected, &self.dart).is_none() {
+        let prints = |output: &Output| crate::report::compare(&expected, output).is_none();
+        if self.program.sdk_wrong.is_some() {
+            return if prints(&self.dart) {
+                Some(obsolete_sdk_wrong("the VM"))
+            } else if !self.native && prints(&self.ddc) {
+                Some(obsolete_sdk_wrong("dartdevc"))
+            } else {
+                None
+            };
+        }
+        if prints(&self.dart) {
             return Some(
                 "declares vm-wrong but the VM prints the expected output (obsolete marker)"
                     .to_string(),
@@ -78,8 +122,60 @@ impl ProgramResult {
         None
     }
 
+    /// Why the `// sdk-wrong:` marker of the program does not hold, if it does
+    /// not: one of [`ProgramResult::marker_failure`], a tool that did not run,
+    /// or `dart2js -O2` (`dart2js`) printing the expected output; `registered`
+    /// says whether a defect (`UP30`) is in `docs/BUGS-DART-UPSTREAM.md`.
+    /// `None` for a program without the marker.
+    ///
+    /// ```
+    /// use dartforge_differential::{Output, Program, ProgramResult};
+    /// let out = |s: &str| Output { stdout: s.into(), stderr: String::new(), code: 0 };
+    /// let mut program = Program::test("example");
+    /// program.sdk_wrong = Some("UP30, language specification, \"Types\": reason".into());
+    /// program.expected = Some(out("right\n"));
+    /// let result = ProgramResult { program, dart: out("wrong\n"), ddc: out("wrong\n"),
+    ///     forge: None, native: false, production: None, production_vm: None,
+    ///     jit: None, alternative: None };
+    /// let known = |number: &str| number == "UP30";
+    /// assert!(result.sdk_wrong_failure(Some(&out("wrong\n")), known).is_none());
+    /// assert!(result.sdk_wrong_failure(Some(&out("right\n")), known).is_some());
+    /// ```
+    pub fn sdk_wrong_failure(
+        &self,
+        dart2js: Option<&Output>,
+        registered: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        if let Some(failure) = self.marker_failure() {
+            return Some(failure);
+        }
+        let number = crate::corpus::upstream_number(self.program.sdk_wrong.as_ref()?)?;
+        if !registered(number) {
+            return Some(format!(
+                "declares sdk-wrong but {number} is not in {UPSTREAM_DEFECTS}"
+            ));
+        }
+        let expected = self.program.expected.as_ref()?;
+        let Some(dart2js) = dart2js else {
+            return Some("declares sdk-wrong but dart2js -O2 was not run".to_string());
+        };
+        let mut tools = vec![("the VM", &self.dart), ("dart2js -O2", dart2js)];
+        if !self.native {
+            tools.push(("dartdevc", &self.ddc));
+        }
+        if let Some((tool, output)) = tools.into_iter().find(|(_, output)| did_not_run(output)) {
+            return Some(format!(
+                "declares sdk-wrong but {tool} did not run ({})",
+                output.first_stderr_line()
+            ));
+        }
+        crate::report::compare(expected, dart2js)
+            .is_none()
+            .then(|| obsolete_sdk_wrong("dart2js -O2"))
+    }
+
     /// Why the `// vm-wrong:` marker of the program does not hold, if it
-    /// does not: one of [`ProgramResult::vm_wrong_marker_failure`], or
+    /// does not: one of [`ProgramResult::marker_failure`], or
     /// `dart2js -O2` (`dart2js`, which supports it) does not print exactly
     /// the expected output. `None` for a program without the marker.
     ///
@@ -95,7 +191,7 @@ impl ProgramResult {
     /// assert!(result.vm_wrong_failure(Some(&out("TypeError\n"))).is_none());
     /// ```
     pub fn vm_wrong_failure(&self, dart2js: Option<&Output>) -> Option<String> {
-        if let Some(failure) = self.vm_wrong_marker_failure() {
+        if let Some(failure) = self.marker_failure() {
             return Some(failure);
         }
         self.program.vm_wrong.as_ref()?;
@@ -112,16 +208,44 @@ impl ProgramResult {
     }
 }
 
-/// Runs `dart2js -O2` on a `// vm-wrong:` program and returns why its marker
-/// does not hold ([`ProgramResult::vm_wrong_failure`]); `None` without the
-/// marker.
-pub fn check_vm_wrong(env: &crate::Environment, r: &ProgramResult) -> Option<String> {
-    if let Some(failure) = r.vm_wrong_marker_failure() {
+/// Runs `dart2js -O2` on a `// vm-wrong:` or `// sdk-wrong:` program and
+/// returns why its marker does not hold ([`ProgramResult::vm_wrong_failure`],
+/// [`ProgramResult::sdk_wrong_failure`]); `None` without either marker.
+pub fn check_marker(env: &crate::Environment, r: &ProgramResult) -> Option<String> {
+    if let Some(failure) = r.marker_failure() {
         return Some(failure);
     }
-    r.program.vm_wrong.as_ref()?;
+    r.program.expected_marker()?;
     let d = crate::oracles::dart2js_oracle(env, &r.program, &env.output_dir("dart2js", &r.program));
-    r.vm_wrong_failure(Some(&d))
+    if r.program.sdk_wrong.is_none() {
+        return r.vm_wrong_failure(Some(&d));
+    }
+    let defects = std::fs::read_to_string(env.root.join(UPSTREAM_DEFECTS)).unwrap_or_default();
+    r.sdk_wrong_failure(Some(&d), |number| is_registered(&defects, number))
+}
+
+/// The register of the defects of the official Dart tools.
+const UPSTREAM_DEFECTS: &str = "docs/BUGS-DART-UPSTREAM.md";
+
+/// Whether the register `defects` has the entry of `number` (`### UP30`).
+pub fn is_registered(defects: &str, number: &str) -> bool {
+    defects.lines().any(|line| {
+        line.strip_prefix("### ")
+            .is_some_and(|title| title.split_whitespace().next() == Some(number))
+    })
+}
+
+/// What a tool that now prints the expected output of a `// sdk-wrong:`
+/// program asks for.
+fn obsolete_sdk_wrong(tool: &str) -> String {
+    format!(
+        "declares sdk-wrong but {tool} prints the expected output: change the marker to vm-wrong, or remove it"
+    )
+}
+
+/// The harness could not run the tool, or stopped it at the time limit.
+fn did_not_run(output: &Output) -> bool {
+    output.code < 0
 }
 
 fn failure(executor: &str, output: &Output) -> String {
@@ -234,7 +358,7 @@ mod tests {
     fn programs_without_the_marker_have_no_vm_wrong_failure() {
         let r = result(out("ok\n"), out("ok\n"), false, false);
         assert_eq!(r.vm_wrong_failure(None), None);
-        assert_eq!(r.vm_wrong_marker_failure(), None);
+        assert_eq!(r.marker_failure(), None);
     }
 
     #[test]
@@ -243,8 +367,11 @@ mod tests {
         r.forge = Some(out("ok\n"));
         assert!(r.ok());
         r.program.expected_orphan = Some("x.expected.txt".into());
-        let failure = r.vm_wrong_marker_failure().unwrap();
-        assert!(failure.contains("no vm-wrong marker"), "{failure}");
+        let failure = r.marker_failure().unwrap();
+        assert!(
+            failure.contains("no vm-wrong or sdk-wrong marker"),
+            "{failure}"
+        );
         assert!(r.vm_wrong_failure(None).is_some());
         assert!(!r.ok());
     }
@@ -277,6 +404,134 @@ mod tests {
         r.dart = out("TypeError\n");
         r.forge = Some(out("TypeError\n"));
         assert!(!r.ok());
+    }
+
+    const SPEC: &str = "UP30, language specification, \"Type Aliases\": the alias is lost";
+
+    fn sdk_wrong(dart: Output, ddc: Output) -> ProgramResult {
+        let mut r = result(dart, ddc, false, false);
+        r.program.sdk_wrong = Some(SPEC.into());
+        r.program.expected = Some(out("right\n"));
+        r
+    }
+
+    fn sdk_failure(r: &ProgramResult, dart2js: &Output) -> Option<String> {
+        r.sdk_wrong_failure(Some(dart2js), |number| number == "UP30")
+    }
+
+    #[test]
+    fn sdk_wrong_holds_when_none_of_the_three_tools_prints_the_expected_output() {
+        let mut r = sdk_wrong(out("wrong\n"), out("other\n"));
+        assert_eq!(sdk_failure(&r, &out("wrong\n")), None);
+        assert_eq!(r.oracle_failure(), None);
+        // The VM and DDC are both wrong: they are not compared.
+        assert!(r.ddc_vs_dart().is_some() && r.ddc_as_declared());
+        // The reference of every mode.
+        assert_eq!(*r.reference(), out("right\n"));
+        assert_eq!(r.production_reference().as_ref(), &out("right\n"));
+        r.forge = Some(out("right\n"));
+        r.production = Some(out("right\n"));
+        assert!(r.ok());
+        r.production = Some(out("wrong\n"));
+        assert!(!r.ok());
+        r.production = None;
+        r.native = true;
+        assert!(r.ok());
+        r.forge = Some(out("wrong\n"));
+        assert!(!r.ok());
+        // The output of dart2wasm is no substitute for it.
+        r.alternative = Some(out("wrong\n"));
+        assert!(!r.ok());
+    }
+
+    #[test]
+    fn sdk_wrong_accepts_tools_that_refuse_or_stop_the_valid_program() {
+        let refused = output(254, "main.dart:3:4: Error: The type argument is missing.");
+        let r = sdk_wrong(refused.clone(), output(255, "TypeError"));
+        assert_eq!(r.oracle_failure(), None);
+        assert_eq!(sdk_failure(&r, &refused), None);
+    }
+
+    #[test]
+    fn sdk_wrong_fails_when_one_of_the_tools_prints_the_expected_output() {
+        let (wrong, right) = (out("wrong\n"), out("right\n"));
+        for (vm, dart2js, ddc, tool) in [
+            (&right, &wrong, &wrong, "the VM"),
+            (&wrong, &right, &wrong, "dart2js -O2"),
+            (&wrong, &wrong, &right, "dartdevc"),
+        ] {
+            let r = sdk_wrong(vm.clone(), ddc.clone());
+            let failure = sdk_failure(&r, dart2js).unwrap();
+            assert!(failure.contains(&format!("{tool} prints")), "{failure}");
+            assert!(
+                failure.contains("change the marker to vm-wrong"),
+                "{failure}"
+            );
+            // The report, which runs no dart2js, sees the other two.
+            assert_eq!(r.marker_failure().is_some(), tool != "dart2js -O2");
+        }
+    }
+
+    #[test]
+    fn sdk_wrong_requires_that_the_three_tools_ran() {
+        let (wrong, missing) = (out("wrong\n"), output(-1, "missing tool"));
+        for (vm, dart2js, ddc) in [
+            (&missing, &wrong, &wrong),
+            (&wrong, &missing, &wrong),
+            (&wrong, &wrong, &missing),
+            (&wrong, &wrong, &output(TIMEOUT_CODE, "timeout")),
+        ] {
+            let r = sdk_wrong(vm.clone(), ddc.clone());
+            let failure = sdk_failure(&r, dart2js).unwrap();
+            assert!(failure.contains("did not run"), "{failure}");
+        }
+        let r = sdk_wrong(wrong.clone(), missing);
+        assert!(r.oracle_failure().unwrap().starts_with("DDC"));
+        assert!(
+            r.sdk_wrong_failure(None, |_| true)
+                .unwrap()
+                .contains("not run")
+        );
+    }
+
+    #[test]
+    fn sdk_wrong_requires_a_registered_defect_and_the_specification() {
+        let wrong = out("wrong\n");
+        let mut r = sdk_wrong(wrong.clone(), wrong.clone());
+        r.program.sdk_wrong = Some(SPEC.replace("UP30", "UP3"));
+        let failure = sdk_failure(&r, &wrong).unwrap();
+        assert!(failure.contains("UP3 is not in docs/"), "{failure}");
+        r.program.sdk_wrong = Some("UP30, the three tools are wrong".into());
+        assert!(r.marker_failure().unwrap().contains("cite"));
+        r.program.sdk_wrong = Some("the three tools are wrong".into());
+        assert!(r.marker_failure().unwrap().contains("UPnn"));
+        let register = "| UP3 | row |\n### UP30\ntext UP31\n### UP902 title\n";
+        assert!(is_registered(register, "UP30") && is_registered(register, "UP902"));
+        assert!(!is_registered(register, "UP3") && !is_registered(register, "UP31"));
+    }
+
+    #[test]
+    fn sdk_wrong_excludes_the_other_markers_and_needs_the_expected_output() {
+        for other in ["vm-wrong", "ddc-wrong", "diverge-ddc"] {
+            let mut r = sdk_wrong(out("wrong\n"), out("wrong\n"));
+            let reason = Some("reason".to_string());
+            match other {
+                "vm-wrong" => r.program.vm_wrong = reason,
+                "ddc-wrong" => r.program.ddc_wrong = reason,
+                _ => r.program.diverge_ddc = reason,
+            }
+            r.forge = Some(out("right\n"));
+            let failure = r.marker_failure().unwrap();
+            assert!(
+                failure.contains(&format!("sdk-wrong and {other}")),
+                "{failure}"
+            );
+            assert!(!r.ok());
+        }
+        let mut r = sdk_wrong(out("wrong\n"), out("wrong\n"));
+        r.program.expected = Some(out(""));
+        let failure = r.marker_failure().unwrap();
+        assert!(failure.contains("declares sdk-wrong but") && failure.contains("missing"));
     }
 
     fn rejection() -> Output {

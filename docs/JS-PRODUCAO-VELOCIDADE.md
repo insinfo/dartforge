@@ -4334,17 +4334,38 @@ nativo (AOT e JIT). Há quatro falhas:
    marcador.
 
 As três primeiras só precisam da VM. Por isso o relatório comum também as
-aplica (`vm_wrong_marker_failure`): a linha `VMWRONG!` diz o motivo, o
+aplica (`marker_failure`): a linha `VMWRONG!` diz o motivo, o
 programa sai como `FAIL` e não conta no placar, e a execução falha mesmo
 para um programa de `PENDENTES`. A CI as pega no relatório de
 desenvolvimento e de produção. Um `.expected.txt` solto, sem programa de
 mesmo nome, não é visto. A quarta roda o
 `dart2js` e fica no `verify` e no teste `ddc_matches_dart_run` da prova
-(`check_vm_wrong`). O passo `verify` da CI pesada só registra o resultado,
+(`check_marker`). O passo `verify` da CI pesada só registra o resultado,
 como para os outros oráculos. Testes de unidade cobrem as quatro falhas,
 o relatório sem `dart2js`, a referência do nativo e o programa sem
 marcador. O cabeçalho é lido como os outros marcadores (nas 20 primeiras
 linhas), e um BOM antes do comentário não esconde o marcador.
+
+**Harness: o marcador `sdk-wrong`.** O `vm-wrong` exige que o `dart2js`
+imprima a saída certa. Quando a VM, o `dart2js` e o `dartdevc` erram os três,
+o cabeçalho é `// sdk-wrong: UPnn, motivo`. A referência é a mesma: a saída
+esperada ao lado da entrada, em todos os modos. O marcador é só para quando
+o texto da especificação decide sozinho; na dúvida, o projeto segue as
+ferramentas oficiais. O harness confere:
+1. o texto começa com o número do defeito e cita a especificação
+   (`specification`) com o título de uma seção entre aspas;
+2. o número existe em `docs/BUGS-DART-UPSTREAM.md` (`### UPnn`);
+3. não há `vm-wrong`, `ddc-wrong` nem `diverge-ddc` no mesmo cabeçalho;
+4. as três ferramentas rodaram e nenhuma deu a saída esperada. Uma delas pode
+   recusar o programa ou parar no meio, mas ferramenta que falta ou que passou
+   do tempo não vale. Quando uma passa a dar a saída certa, a mensagem manda
+   trocar o marcador por `vm-wrong` ou retirá-lo.
+
+O relatório comum não roda o `dart2js` nem lê o registro: aplica o resto
+(linha `SDKWRONG!`), sem comparar o DDC com a VM nesses programas. O `verify`
+e o teste `ddc_matches_dart_run` aplicam tudo. O teste
+`sdk_wrong_markers_name_registered_defects` confere o texto e o número em todo
+o corpus sem precisar do Dart.
 
 Limites do formato. A saída esperada é só a saída padrão, com código 0 e
 sem stderr. O mesmo arquivo serve ao desenvolvimento, a `-O1` e a `-O2`.

@@ -4,7 +4,10 @@
 //! cargo test -p dartforge-differential --test corpus -- --ignored --nocapture
 //! ```
 
-use dartforge_differential::{Environment, Options, format_report, list, run_corpus};
+use dartforge_differential::corpus::{sdk_wrong_text_failure, upstream_number};
+use dartforge_differential::{
+    Environment, Options, format_report, is_registered, list, run_corpus,
+};
 
 fn programs(env: &Environment) -> Vec<dartforge_differential::Program> {
     let p = list(&env.root.join("corpus/js"), None);
@@ -14,6 +17,26 @@ fn programs(env: &Environment) -> Vec<dartforge_differential::Program> {
         p.len()
     );
     p
+}
+
+/// Every `// sdk-wrong:` marker names a registered official defect and cites
+/// the specification (the check that needs no `dart` or `node`).
+#[test]
+fn sdk_wrong_markers_name_registered_defects() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let defects = std::fs::read_to_string(root.join("docs/BUGS-DART-UPSTREAM.md")).unwrap();
+    let mut problems = Vec::new();
+    for dir in ["corpus/js", "corpus/modern", "corpus/native"] {
+        for p in list(&root.join(dir), None) {
+            let Some(text) = &p.sdk_wrong else { continue };
+            if let Some(failure) = sdk_wrong_text_failure(text) {
+                problems.push(format!("{}: {failure}", p.name));
+            } else if !upstream_number(text).is_some_and(|n| is_registered(&defects, n)) {
+                problems.push(format!("{}: {text}: not registered", p.name));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
 /// The whole harness on the corpus: prints the report (DartForge included when
@@ -53,9 +76,11 @@ fn corpus_has_valid_oracles() {
 
 /// `dartdevc`+Node reproduces the VM on 100% of the corpus, except the
 /// programs whose header declares `// diverge-ddc: reason` or
-/// `// ddc-wrong: reason` — those must actually diverge. A `// vm-wrong:`
-/// program's marker must hold too: the VM differs from the expected output
-/// and `dart2js -O2` prints it exactly.
+/// `// ddc-wrong: reason` — those must actually diverge — and the
+/// `// sdk-wrong:` ones, where both are wrong. The markers with an expected
+/// output must hold too: the VM differs from it and `dart2js -O2` prints it
+/// exactly (`vm-wrong`), or none of the three official tools prints it
+/// (`sdk-wrong`).
 #[test]
 #[ignore]
 fn ddc_matches_dart_run() {
@@ -77,8 +102,11 @@ fn ddc_matches_dart_run() {
             problems.push(format!("{}: {failure}", r.program.name));
             continue;
         }
-        if let Some(failure) = dartforge_differential::check_vm_wrong(&env, r) {
+        if let Some(failure) = dartforge_differential::check_marker(&env, r) {
             problems.push(format!("{}: {failure}", r.program.name));
+        }
+        if r.program.sdk_wrong.is_some() {
+            continue;
         }
         let declared = r
             .program

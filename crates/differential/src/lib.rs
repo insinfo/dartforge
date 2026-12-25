@@ -14,7 +14,7 @@ pub mod process;
 pub mod report;
 
 pub use corpus::{Program, list};
-pub use oracle_validation::check_vm_wrong;
+pub use oracle_validation::{check_marker, is_registered};
 pub use oracles::{
     Environment, dart_oracle, dart2js_oracle, dart2wasm_oracle, dartforge, dartforge_jit,
     dartforge_native, dartforge_native_ir, dartforge_production, ddc_oracle,

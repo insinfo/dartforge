@@ -672,8 +672,8 @@ pub fn run_node(env: &Environment, dir: &Path) -> Output {
 }
 
 /// `dart compile js -O2` + Node: the executor that supports the expected
-/// output of a `// vm-wrong:` program (`ProgramResult::vm_wrong_failure`).
-/// Not cached: only those few programs run it, and only in `verify` and in
+/// output of a `// vm-wrong:` program (`ProgramResult::vm_wrong_failure`), and
+/// that must not print the one of a `// sdk-wrong:` program. Not cached: only those few programs run it, and only in `verify` and in
 /// the oracle test.
 pub fn dart2js_oracle(env: &Environment, program: &Program, dir: &Path) -> Output {
     let sdk = match env.oracle(program) {

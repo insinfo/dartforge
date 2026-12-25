@@ -203,7 +203,8 @@ fn first_differing_line(a: &str, b: &str) -> usize {
 impl ProgramResult {
     /// DartForge's reference output (the VM, or DDC if the header declares a
     /// divergence, or, in every mode, the versioned expected output of a
-    /// `// vm-wrong:` program: the VM is the one that violates the language).
+    /// `// vm-wrong:` or `// sdk-wrong:` program: the VM, or every official
+    /// tool, is the one that violates the language).
     pub fn reference(&self) -> Cow<'_, Output> {
         if let Some(expected) = self.expected() {
             expected
@@ -214,9 +215,10 @@ impl ProgramResult {
         }
     }
 
-    /// The versioned expected output of a `// vm-wrong:` program, with the line
-    /// ending of the main executor: the native VM on Windows writes `print`
-    /// with `\r\n`, and so does the native back end; the file has `\n`.
+    /// The versioned expected output of a `// vm-wrong:` or `// sdk-wrong:`
+    /// program, with the line ending of the main executor: the native VM on
+    /// Windows writes `print` with `\r\n`, and so does the native back end;
+    /// the file has `\n`.
     pub fn expected(&self) -> Option<Cow<'_, Output>> {
         let expected = self.program.expected.as_ref()?;
         Some(if self.native && self.dart.stdout.contains("\r\n") {
@@ -238,6 +240,10 @@ impl ProgramResult {
     pub fn forge_vs_reference(&self) -> Option<Divergence> {
         let forge = self.forge.as_ref()?;
         let divergence = compare(&self.reference(), forge)?;
+        // Every official tool is wrong, dart2wasm included.
+        if self.program.sdk_wrong.is_some() {
+            return Some(divergence);
+        }
         match &self.alternative {
             Some(other) if compare(other, forge).is_none() => None,
             Some(other) if fails_like(&self.reference(), other, forge) => None,
@@ -309,12 +315,21 @@ impl ProgramResult {
     /// were run.
     pub fn ok(&self) -> bool {
         self.forge.is_some()
-            && self.vm_wrong_marker_failure().is_none()
+            && self.marker_failure().is_none()
             && self.forge_vs_reference().is_none()
             && self.production.as_ref().is_none_or(|_| {
                 self.production_vs_reference().is_none()
                     || crate::levels::excluded(&self.program.name).is_some()
             })
+    }
+}
+
+/// The column of the expected output, with the marker that declares it.
+fn expected_title(program: &crate::Program) -> &'static str {
+    if program.sdk_wrong.is_some() {
+        "expected (sdk-wrong)"
+    } else {
+        "expected (vm-wrong)"
     }
 }
 
@@ -425,8 +440,13 @@ pub fn format_report(results: &[ProgramResult]) -> String {
         {
             let _ = writeln!(out, "ORACLE! {name} ({failure})");
         }
-        if let Some(failure) = r.vm_wrong_marker_failure() {
-            let _ = writeln!(out, "VMWRONG! {name} ({failure})");
+        if let Some(failure) = r.marker_failure() {
+            let tag = if r.program.sdk_wrong.is_some() {
+                "SDKWRONG!"
+            } else {
+                "VMWRONG!"
+            };
+            let _ = writeln!(out, "{tag} {name} ({failure})");
         }
         if r.dart.code != 0 {
             let _ = writeln!(
@@ -436,7 +456,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                 truncate(r.dart.first_stderr_line(), 90)
             );
         }
-        if !native {
+        if !native && r.program.sdk_wrong.is_none() {
             match (r.ddc_vs_dart(), r.program.expects_ddc_difference()) {
                 (Some(d), false) => {
                     ddc_warnings += 1;
@@ -473,14 +493,15 @@ pub fn format_report(results: &[ProgramResult]) -> String {
             }
         }
         let Some(forge) = &r.forge else { continue };
-        // A `// vm-wrong:` marker that does not hold (the `VMWRONG!` line
-        // above says why) fails the program in both profiles, whatever the
+        // A `// vm-wrong:` or `// sdk-wrong:` marker that does not hold (the
+        // `VMWRONG!` or `SDKWRONG!` line above says why) fails the program in both profiles, whatever the
         // outputs, pending or excluded: no comparison against an expected
         // output that is not the reference, and no place in the scoreboards.
-        if r.vm_wrong_marker_failure().is_some() {
-            let _ = writeln!(out, "FAIL   {name}  (vm-wrong marker)");
+        if r.marker_failure().is_some() {
+            let marker = r.program.expected_marker().unwrap_or("vm-wrong");
+            let _ = writeln!(out, "FAIL   {name}  ({marker} marker)");
             groups
-                .entry("vm-wrong marker".to_string())
+                .entry(format!("{marker} marker"))
                 .or_default()
                 .push(name.clone());
             continue;
@@ -524,7 +545,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                     ]
                 };
                 if let Some(expected) = &r.program.expected {
-                    columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
+                    columns.insert(0, (expected_title(&r.program), &expected.stdout));
                 }
                 let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
                 let codes = if native {
@@ -606,7 +627,7 @@ pub fn format_report(results: &[ProgramResult]) -> String {
                     ("dartforge prod", &prod.stdout),
                 ];
                 if let Some(expected) = &r.program.expected {
-                    columns.insert(0, ("expected (vm-wrong)", &expected.stdout));
+                    columns.insert(0, (expected_title(&r.program), &expected.stdout));
                 }
                 let _ = write!(out, "{}", side_by_side(&columns, focus(d)));
                 let _ = writeln!(
@@ -687,19 +708,13 @@ pub fn format_report(results: &[ProgramResult]) -> String {
         );
     }
     if !native {
+        let not_compared =
+            |r: &ProgramResult| r.program.expects_ddc_difference() || r.program.sdk_wrong.is_some();
         let _ = writeln!(
             out,
             "DDC×VM: {}/{total} match (not counting {} with a declared divergence or DDC defect)",
-            total
-                - ddc_warnings
-                - results
-                    .iter()
-                    .filter(|r| r.program.expects_ddc_difference())
-                    .count(),
-            results
-                .iter()
-                .filter(|r| r.program.expects_ddc_difference())
-                .count()
+            total - ddc_warnings - results.iter().filter(|r| not_compared(r)).count(),
+            results.iter().filter(|r| not_compared(r)).count()
         );
     }
     // Two groupings, because the causes differ: a failure of the main
@@ -1240,6 +1255,41 @@ mod tests {
         assert!(text.contains("ok     vmw"), "{text}");
     }
 
+    /// A `// sdk-wrong:` program: the VM and DDC are not compared with each
+    /// other, and a tool that prints the expected output fails the program.
+    #[test]
+    fn a_program_that_every_official_tool_gets_wrong() {
+        let mut program = Program::test("sdkw");
+        program.sdk_wrong = Some("UP30, language specification, \"Types\": reason".into());
+        program.expected = Some(s("right\n", 0));
+        let mut r = ProgramResult {
+            program,
+            dart: s("wrong\n", 0),
+            ddc: s("other\n", 0),
+            forge: Some(s("right\n", 0)),
+            native: false,
+            production: Some(s("wrong\n", 0)),
+            production_vm: None,
+            jit: None,
+            alternative: None,
+        };
+        let text = format_report(std::slice::from_ref(&r));
+        assert!(!text.contains("DDC≠VM"), "{text}");
+        assert!(text.contains("DDC×VM: 0/1 match (not counting 1"), "{text}");
+        assert!(text.contains("PROD!  sdkw"), "{text}");
+        assert!(text.contains("expected (sdk-wrong)"), "{text}");
+        r.production = Some(s("right\n", 0));
+        let text = format_report(std::slice::from_ref(&r));
+        assert!(text.contains("ok     sdkw"), "{text}");
+        r.ddc = s("right\n", 0);
+        let text = format_report(&[r]);
+        assert!(
+            text.contains("SDKWRONG! sdkw (declares sdk-wrong but dartdevc prints"),
+            "{text}"
+        );
+        assert!(text.contains("FAIL   sdkw  (sdk-wrong marker)"), "{text}");
+    }
+
     #[test]
     fn report_groups() {
         let p = Program::test;
@@ -1337,12 +1387,12 @@ mod tests {
             alternative: None,
         };
         assert!(r.ok());
-        assert_eq!(r.vm_wrong_marker_failure(), None);
+        assert_eq!(r.marker_failure(), None);
         r.forge = Some(s("TypeError\nok\n", 0));
         assert_eq!(r.forge_vs_reference(), Some(Divergence::Line(1)));
         // The marker is obsolete when the VM prints the expected output.
         r.dart = s("TypeError\r\nok\r\n", 0);
-        assert!(r.vm_wrong_marker_failure().is_some());
+        assert!(r.marker_failure().is_some());
     }
 
     fn ir(name: &str, result: Result<&str, &str>) -> ProgramIr {

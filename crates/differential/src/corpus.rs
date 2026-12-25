@@ -24,6 +24,15 @@
 //!   the versioned expected output next to the entry (`<entry
 //!   stem>.expected.txt`, see [`expected_path`]), which `dart2js -O2` must
 //!   print exactly and the VM must not (`verify` checks both);
+//! * `// sdk-wrong: UPnn, reason` — the VM, dart2js and dartdevc all violate
+//!   the language on this program, and the text of the specification alone
+//!   decides (in doubt, the official tools are followed). `UPnn` is the
+//!   defect's number in `docs/BUGS-DART-UPSTREAM.md`, and the reason cites
+//!   the specification with the quoted title of its section
+//!   ([`sdk_wrong_text_failure`]). The reference of every mode is the
+//!   versioned expected output, as for `vm-wrong`; `verify` checks that none
+//!   of the three tools prints it. It excludes `vm-wrong`, `ddc-wrong` and
+//!   `diverge-ddc`;
 //! * `// diverge-hosts: reason` — the WebAssembly hosts (the browser and the
 //!   executor) print, by definition of the host ABI, different things: the
 //!   browser cross-check (`DARTFORGE_BROWSER`) does not apply.
@@ -66,12 +75,17 @@ pub struct Program {
     /// Reason declared in the header (`// vm-wrong: …`) when the VM violates
     /// the language on the program: [`Program::expected`] is the reference.
     pub vm_wrong: Option<String>,
-    /// With `vm_wrong`: the versioned expected output ([`expected_path`]),
-    /// exit code 0 and no stderr. A missing file gives an empty stdout, which
-    /// no executor matches.
+    /// Text declared in the header (`// sdk-wrong: UPnn, …`) when the VM,
+    /// dart2js and dartdevc all violate the language on the program:
+    /// [`Program::expected`] is the reference.
+    pub sdk_wrong: Option<String>,
+    /// With `vm_wrong` or `sdk_wrong`: the versioned expected output
+    /// ([`expected_path`]), exit code 0 and no stderr. A missing file gives an
+    /// empty stdout, which no executor matches.
     pub expected: Option<Output>,
     /// An expected output file the harness does not read: the header has no
-    /// `// vm-wrong:`, or the file has another name than [`expected_path`]
+    /// `// vm-wrong:` nor `// sdk-wrong:`, or the file has another name than
+    /// [`expected_path`]
     /// (`dir/<dir>.expected.txt`, or `<dir>.expected.txt` next to the
     /// directory). The harness reports it as an error.
     pub expected_orphan: Option<PathBuf>,
@@ -99,14 +113,15 @@ pub struct Header {
     pub diverge_hosts: Option<String>,
     pub ddc_wrong: Option<String>,
     pub vm_wrong: Option<String>,
+    pub sdk_wrong: Option<String>,
     pub requires: Option<LanguageVersion>,
     pub compile_error: bool,
     pub experiments: Vec<String>,
     pub defines: Vec<String>,
 }
 
-/// The expected output of a `// vm-wrong:` program: next to the entry, with
-/// its stem (`374_x.dart` → `374_x.expected.txt`, `dir/main.dart` →
+/// The expected output of a `// vm-wrong:` or `// sdk-wrong:` program: next to
+/// the entry, with its stem (`374_x.dart` → `374_x.expected.txt`, `dir/main.dart` →
 /// `dir/main.expected.txt`).
 pub fn expected_path(entry: &Path) -> PathBuf {
     let stem = entry
@@ -114,6 +129,36 @@ pub fn expected_path(entry: &Path) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     entry.with_file_name(format!("{stem}.expected.txt"))
+}
+
+/// The number of the official defect that starts the text of `// sdk-wrong:`
+/// (`UP30` of `UP30, …`).
+pub fn upstream_number(text: &str) -> Option<&str> {
+    let (number, _) = text.split_once(',')?;
+    let digits = number.strip_prefix("UP")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(number)
+}
+
+/// Why the text of a `// sdk-wrong:` marker is not complete, if it is not: it
+/// starts with the number of the official defect and cites the language
+/// specification with the title of a section between double quotes.
+pub fn sdk_wrong_text_failure(text: &str) -> Option<&'static str> {
+    if upstream_number(text).is_none() {
+        return Some("its text does not start with the number of the official defect (`UPnn, `)");
+    }
+    let cites = text.contains("specification")
+        && text
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .any(|title| !title.trim().is_empty())
+        && text.matches('"').count() >= 2;
+    if !cites {
+        return Some(
+            "its text does not cite the language specification with the quoted title of a section",
+        );
+    }
+    None
 }
 
 /// Reads the harness headers in the first lines of the file.
@@ -136,6 +181,8 @@ pub fn read_header(source: &str) -> Header {
             c.ddc_wrong.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("vm-wrong:") {
             c.vm_wrong.get_or_insert_with(|| m.trim().to_string());
+        } else if let Some(m) = rest.strip_prefix("sdk-wrong:") {
+            c.sdk_wrong.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(v) = rest.strip_prefix("requer-dart:") {
             c.requires = c.requires.or(LanguageVersion::parse(v));
         } else if rest.trim_end() == "erro-de-compilacao" {
@@ -178,10 +225,11 @@ impl Program {
                 candidates.push(up.join(&file));
             }
         }
+        let has_expected = c.vm_wrong.is_some() || c.sdk_wrong.is_some();
         let expected_orphan = candidates
             .into_iter()
-            .find(|p| p.is_file() && (c.vm_wrong.is_none() || *p != canonical));
-        let expected = c.vm_wrong.as_ref().map(|_| Output {
+            .find(|p| p.is_file() && (!has_expected || *p != canonical));
+        let expected = has_expected.then(|| Output {
             stdout: std::fs::read_to_string(expected_path(&entry))
                 .unwrap_or_default()
                 .replace("\r\n", "\n"),
@@ -198,6 +246,7 @@ impl Program {
             diverge_hosts: c.diverge_hosts,
             ddc_wrong: c.ddc_wrong,
             vm_wrong: c.vm_wrong,
+            sdk_wrong: c.sdk_wrong,
             expected,
             expected_orphan,
             requires: c.requires.unwrap_or(LanguageVersion::FLOOR),
@@ -221,6 +270,7 @@ impl Program {
             diverge_hosts: None,
             ddc_wrong: None,
             vm_wrong: None,
+            sdk_wrong: None,
             expected: None,
             expected_orphan: None,
             requires: LanguageVersion::FLOOR,
@@ -270,6 +320,15 @@ impl Program {
     /// DDC defect.
     pub fn expects_ddc_difference(&self) -> bool {
         self.diverge_ddc.is_some() || self.ddc_wrong.is_some()
+    }
+
+    /// The name of the header that makes [`Program::expected`] the reference.
+    pub fn expected_marker(&self) -> Option<&'static str> {
+        if self.sdk_wrong.is_some() {
+            Some("sdk-wrong")
+        } else {
+            self.vm_wrong.as_ref().map(|_| "vm-wrong")
+        }
     }
 }
 
@@ -446,6 +505,34 @@ mod tests {
         assert_eq!(h.vm_wrong, Some("with a BOM".into()));
     }
 
+    #[test]
+    fn sdk_defect_header() {
+        let line = "UP30, language specification, \"Redirecting Factory Constructors\": the alias";
+        let h = read_header(&format!("// sdk-wrong: {line}\nvoid main() {{}}"));
+        assert_eq!(h.sdk_wrong.as_deref(), Some(line));
+        assert_eq!((h.vm_wrong, h.ddc_wrong, h.diverge_ddc), (None, None, None));
+        assert_eq!(upstream_number(line), Some("UP30"));
+        assert_eq!(sdk_wrong_text_failure(line), None);
+        for text in [
+            "",
+            "the language specification, \"Types\"",
+            "UP, language specification, \"Types\"",
+            "UP3x, language specification, \"Types\"",
+            "UP30 language specification \"Types\"",
+        ] {
+            assert!(sdk_wrong_text_failure(text).unwrap().contains("UPnn"));
+        }
+        for text in [
+            "UP30, the three tools are wrong",
+            "UP30, the language specification",
+            "UP30, language specification, \"\"",
+            "UP30, language specification, \"Types",
+            "UP30, see \"Types\"",
+        ] {
+            assert!(sdk_wrong_text_failure(text).unwrap().contains("cite"));
+        }
+    }
+
     /// An expected output under another name than [`expected_path`], or one
     /// without the marker, is reported, not silently ignored.
     #[test]
@@ -468,6 +555,11 @@ mod tests {
         // The right name, read, with the marker; without it, an orphan.
         std::fs::write(dir.join("main.expected.txt"), "TypeError\r\n").unwrap();
         let p = load();
+        assert_eq!(p.expected_orphan, None);
+        assert_eq!(p.expected.unwrap().stdout, "TypeError\n");
+        std::fs::write(&entry, "// sdk-wrong: UP30, reason\nvoid main() {}\n").unwrap();
+        let p = load();
+        assert_eq!(p.expected_marker(), Some("sdk-wrong"));
         assert_eq!(p.expected_orphan, None);
         assert_eq!(p.expected.unwrap().stdout, "TypeError\n");
         std::fs::write(&entry, "void main() {}\n").unwrap();

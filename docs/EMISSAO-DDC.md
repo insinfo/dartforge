@@ -126,7 +126,9 @@ hash do conteúdo em `target/differential/cache/`; paralelo por núcleo.
 
 * `dartforge-differential verify` — só os oráculos (o corpus tem de rodar na VM e bater
   com o DDC; `// diverge-ddc: motivo` na linha 2 declara a exceção e faz do DDC a
-  referência do DartForge para aquele programa).
+  referência do DartForge para aquele programa). `// vm-wrong: motivo` e
+  `// sdk-wrong: UPnn, motivo` fazem da saída esperada versionada a referência
+  (`docs/JS-PRODUCAO-VELOCIDADE.md`, §16.26).
 * `dartforge-differential contract` — regenera `docs/CONTRATO-DDC.md`: o Dart e o JS do
   `dartdevc` de cada programa, sem o preâmbulo repetido. Consultar antes de emitir um
   construto.

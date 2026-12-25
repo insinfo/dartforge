@@ -50,7 +50,8 @@ const USAGE: &str = "usage:
   dartforge-differential verify [--corpus DIR] [--filter TEXT]
       only the oracles: each program must run under dart run and match ddc+node;
       a `// vm-wrong:` program's expected output must differ from the VM's and
-      be exactly what dart2js -O2 prints
+      be exactly what dart2js -O2 prints; that of a `// sdk-wrong:` program
+      must differ from what the VM, dart2js -O2 and ddc+node print
   dartforge-differential determinism [--native [--run]] [--production] [--filter TEXT] [--workers 1,4,8]
       runs the same corpus with each number of workers and requires an
       identical report. With --native it compares the LLVM IR emitted for each
@@ -466,7 +467,7 @@ fn main() {
                     "DART!"
                 } else if r.native {
                     "DART"
-                } else if r.ddc_vs_dart().is_none() != r.program.expects_ddc_difference() {
+                } else if r.ddc_as_declared() {
                     "ok"
                 } else {
                     "DDC≠VM"
@@ -519,35 +520,35 @@ fn main() {
             }
             let all_ok = if op.with_forge {
                 // A pending program (`PENDENTES`) must fail; the others, pass.
-                // A broken `// vm-wrong:` marker fails the run either way: a
+                // A broken `// vm-wrong:` or `// sdk-wrong:` marker fails the run either way: a
                 // pending program would hide it.
                 results
                     .iter()
-                    .all(|r| r.vm_wrong_marker_failure().is_none() && r.ok() != r.program.pending)
+                    .all(|r| r.marker_failure().is_none() && r.ok() != r.program.pending)
             } else if op.native {
                 let mut ok = true;
                 for r in &results {
-                    if let Some(failure) = r.vm_wrong_marker_failure() {
-                        println!("VM-WRONG {}: {failure}", r.program.name);
+                    if let Some(failure) = r.marker_failure() {
+                        println!("MARKER {}: {failure}", r.program.name);
                         ok = false;
                     }
                 }
                 ok && results.iter().all(|r| r.oracle_failure().is_none())
             } else {
-                // `verify` also checks each `// vm-wrong:` marker: the VM must
-                // still differ from the expected output, and dart2js -O2 must
-                // print it exactly.
+                // `verify` also checks each marker with an expected output: the
+                // VM must still differ from it, and dart2js -O2 must print it
+                // exactly (`// vm-wrong:`), or neither they nor dartdevc print
+                // it (`// sdk-wrong:`).
                 let mut ok = true;
                 for r in &results {
-                    if let Some(failure) = dartforge_differential::check_vm_wrong(&env, r) {
-                        println!("VM-WRONG {}: {failure}", r.program.name);
+                    if let Some(failure) = dartforge_differential::check_marker(&env, r) {
+                        println!("MARKER {}: {failure}", r.program.name);
                         ok = false;
                     }
                 }
-                ok && results.iter().all(|r| {
-                    r.oracle_failure().is_none()
-                        && (r.ddc_vs_dart().is_none() != r.program.expects_ddc_difference())
-                })
+                ok && results
+                    .iter()
+                    .all(|r| r.oracle_failure().is_none() && r.ddc_as_declared())
             };
             if !all_ok {
                 std::process::exit(1);
