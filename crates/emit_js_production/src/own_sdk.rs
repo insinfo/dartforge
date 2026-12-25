@@ -833,6 +833,7 @@ fn fixed_point(
             omit_implicit_checks: op.omit_implicit_checks,
             trust_primitives: op.trust_primitives,
             omit_late_names: op.omit_late_names,
+            legacy_browsers: op.legacy_browsers,
             identity_hash,
             runtime_equals,
             named_source_keys: named_source_keys.as_ref(),
@@ -2239,13 +2240,19 @@ pub fn assemble(
     // turns off property renaming (`names_ok` and `props`, above).
     // The minifier may cut the parts itself (`parts::prepare_cut`).
     let mut cut: Option<Vec<(u32, String)>> = None;
+    // `--legacy-browsers`: the functions to define, read by the minifier
+    // before it renames, or from the text that keeps its names.
+    let mut cited: Option<crate::polyfills::Cited> = None;
     let js = if op.minify && props && names.is_some() {
-        match minify::minify_with_properties(
+        let mut found = crate::polyfills::Cited::default();
+        match minify::minify_for(
             &js,
             names.unwrap_or(&crate::properties::Names::default()),
+            op.legacy_browsers.then_some(&mut found),
         ) {
             Ok((m, c)) => {
                 cut = c;
+                cited = Some(found);
                 m
             }
             Err(e) => {
@@ -2266,6 +2273,23 @@ pub fn assemble(
     } else {
         js
     };
+    let polyfills = if op.legacy_browsers {
+        cited
+            .map_or_else(
+                || {
+                    let mut c = crate::polyfills::Cited::of_text(&js)?;
+                    if let Some(n) = names {
+                        c.drop_members(|x| n.is_only_of_dart(x));
+                    }
+                    Ok::<_, String>(c)
+                },
+                Ok,
+            )
+            .unwrap_or_else(|_| crate::polyfills::Cited::everything())
+            .prelude()
+    } else {
+        String::new()
+    };
     // The parts cut out of the printed file (`parts::split`).
     let (js, parts) = if let Some(cut) = cut {
         (js, cut)
@@ -2282,6 +2306,13 @@ pub fn assemble(
         }
     } else {
         (js, Vec::new())
+    };
+    // Before the first statement: the parts' accessors and the `self` of the
+    // preamble read `globalThis`.
+    let js = if op.legacy_browsers {
+        format!("{}{polyfills}{js}", bundle::DEFINE_GLOBAL_THIS)
+    } else {
+        js
     };
     Production {
         js,

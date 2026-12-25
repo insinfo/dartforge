@@ -630,6 +630,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 P_PRIMARY,
             ));
         }
+        // `recv` is a name: the older form of `??` reads the field twice.
+        if self.ctx.legacy_browsers() {
+            let field = format!("{}[{store}]", recv.code);
+            return Some(Js::prim(format!("({field} == null ? {js} : {field})")));
+        }
         Some(Js::prim(format!("({}[{store}] ?? {js})", recv.code)))
     }
 

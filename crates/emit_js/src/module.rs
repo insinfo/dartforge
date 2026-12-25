@@ -6106,7 +6106,13 @@ fn emit_constructor(
                         match (opts_js, named_js.is_empty()) {
                             (Some(o), true) => all.push(o),
                             (Some(o), false) => {
-                                all.push(format!("{{...{o}, {}}}", named_js.join(", ")))
+                                let named = named_js.join(", ");
+                                all.push(if ctx.legacy_browsers() {
+                                    // `o` is a literal, a new object.
+                                    format!("Object.assign({o}, {{{named}}})")
+                                } else {
+                                    format!("{{...{o}, {named}}}")
+                                })
                             }
                             (None, false) => all.push(format!("{{{}}}", named_js.join(", "))),
                             (None, true) => {}

@@ -2920,7 +2920,17 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     .filter_map(|c| c.pattern)
                     .any(|p| self.may_match_null(p))
             {
-                vjs = Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN);
+                vjs = if !self.ctx.legacy_browsers() {
+                    Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN)
+                } else if crate::expr::is_simple(&vjs.code) {
+                    Js::prim(format!("({0} == null ? null : {0})", vjs.code))
+                } else {
+                    let t = self.temp();
+                    Js::prim(format!(
+                        "({t} = {}, {t} == null ? null : {t})",
+                        vjs.at(js::P_ASSIGN)
+                    ))
+                };
             }
             if has_case_labels {
                 // `continue label` to another case: a loop with a state variable.
