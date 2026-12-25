@@ -18,7 +18,7 @@ use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Code, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program,
-    UnitId, VariableId, VariableRef,
+    TypedefId, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::{Interner, SymbolId};
@@ -307,6 +307,13 @@ impl<'a> Engine<'a> {
         self.the_inferred.contains(&self.program.unit(u).library)
     }
 
+    /// The resolved type of the annotation `ty` written in `u`, when recorded.
+    fn recorded_type(&self, u: UnitId, ty: ast::TypeId) -> Option<TypeId> {
+        let in_body =
+            (self.body.units.get(u.0 as usize)).and_then(|b| b.annotation_types.get(&ty).copied());
+        in_body.or_else(|| self.outline.written_types.get(&(u, ty)).copied())
+    }
+
     /// Static type of `e` (`dynamic` in a unit that was not inferred).
     pub fn the_static(&self, u: UnitId, e: ExprId) -> TypeId {
         self.body
@@ -590,19 +597,26 @@ impl<'a> Engine<'a> {
             return self.inv(u, e, c::CONST_WITH_TYPE_PARAMETERS_FUNCTION_TEAROFF);
         }
         let InstanceState::Function {
-            element: Function::Element(f),
+            element: Function::Element(f) | Function::Forwarded { constructor: f, .. },
+            alias,
             ..
         } = val.state
         else {
             return Constant::Value(val);
         };
-        let Some(sig) = self
-            .outline
-            .functions
-            .get(f.0 as usize)
-            .map(|d| d.signature)
-        else {
-            return Constant::Value(val);
+        // The signature of a constructor has no type parameters: its tear-off
+        // has those of the class, or of the type alias it goes through.
+        let constructor = matches!(
+            self.program.function(f).kind,
+            FunctionKind::Constructor | FunctionKind::SyntheticConstructor
+        );
+        let sig = if constructor {
+            val.ty
+        } else {
+            let Some(d) = self.outline.functions.get(f.0 as usize) else {
+                return Constant::Value(val);
+            };
+            d.signature
         };
         let Type::Function {
             type_params,
@@ -636,7 +650,93 @@ impl<'a> Engine<'a> {
             Some(m) => crate::ops::substitute(t, m, self.table),
             None => t,
         };
+        if let InstanceState::Function { element, .. } = val.state {
+            val.state = InstanceState::Function {
+                element,
+                args: self.instantiation(cx, &args),
+                alias,
+            };
+        }
         Constant::Value(val)
+    }
+
+    /// The type arguments `args` of a function value, as types of the run time.
+    fn instantiation(&mut self, cx: &Ctx, args: &[TypeId]) -> Option<Rc<[TypeId]>> {
+        if args.is_empty() {
+            return None;
+        }
+        let args = args.iter().map(|&t| {
+            let t = match &cx.types {
+                Some(m) => crate::ops::substitute(t, m, self.table),
+                None => t,
+            };
+            self.erase(t)
+        });
+        Some(args.collect())
+    }
+
+    /// The value of the constructor tear-off `e` (`visitConstructorReference`):
+    /// `C.new`, `C<int>.new`, or through a type alias.
+    fn constructor_reference(&mut self, cx: &Ctx, e: ExprId, element: Function) -> Value {
+        let t = self.the_static(cx.unit, e);
+        let (mut args, mut alias) = (None, None);
+        if let Type::Function {
+            type_params, ret, ..
+        } = self.table.get(t).clone()
+        {
+            if !type_params.is_empty() {
+                alias = self.alias_that_changes_the_class(cx.unit, e);
+            } else if let Type::Interface { args: a, .. } | Type::ExtensionType { args: a, .. } =
+                self.table.get(ret).clone()
+            {
+                args = self.instantiation(cx, &a);
+            }
+        }
+        self.value(
+            t,
+            InstanceState::Function {
+                element,
+                args,
+                alias,
+            },
+        )
+    }
+
+    /// The type alias that the tear-off `e` goes through, unless it is only
+    /// another name of the class (`isProperRename`): the same number of type
+    /// parameters with the same bounds, passed on in order.
+    fn alias_that_changes_the_class(&mut self, u: UnitId, e: ExprId) -> Option<TypedefId> {
+        let ExprKind::Property { target, .. } = &self.ast(u).expr(e).kind else {
+            return None;
+        };
+        let Some(&Resolved::Element(Element::Typedef(td))) = self.resolved(u, *target) else {
+            return None;
+        };
+        let data = &self.outline.typedefs[td.0 as usize];
+        let (Type::Interface { class, args, .. }
+        | Type::ExtensionType {
+            decl: class, args, ..
+        }) = self.table.get(data.target_type).clone()
+        else {
+            return Some(td);
+        };
+        let of_class = &self.outline.classes[class.0 as usize].type_params;
+        if of_class.len() != data.type_params.len() {
+            return Some(td);
+        }
+        let map: HashMap<TypeParamId, TypeId> =
+            of_class.iter().copied().zip(args.iter().copied()).collect();
+        let rename = (data.type_params.iter().zip(of_class)).zip(args.iter());
+        let rename = rename.into_iter().all(|((&p, &q), &a)| {
+            let passed = matches!(
+                self.table.get(a),
+                Type::TypeParameter { param, nullable: false } if *param == p
+            );
+            let (bound, of_class) = (self.table.param(p).bound, self.table.param(q).bound);
+            let of_class = crate::ops::substitute(of_class, &map, self.table);
+            passed && self.sub(bound, of_class) && self.sub(of_class, bound)
+        });
+        (!rename).then_some(td)
     }
 
     fn evaluate_at(&mut self, cx: &Ctx, e: ExprId, in_const: bool) -> R {
@@ -940,7 +1040,7 @@ impl<'a> Engine<'a> {
                         InstanceState::Type(_) => {
                             Constant::Value(Value::new(self.core.type_, InstanceState::Type(None)))
                         }
-                        InstanceState::Function { element, .. } => {
+                        InstanceState::Function { element, alias, .. } => {
                             // `visitFunctionReference` (3.6.2 `evaluation.dart:884-896`):
                             // a written argument that names a type parameter outside
                             // the constructor's lexical environment (`_getConstantValue`
@@ -951,15 +1051,7 @@ impl<'a> Engine<'a> {
                                 >= dartforge_frontend::features::LanguageVersion::new(2, 15)
                             {
                                 for &ty in type_args.iter() {
-                                    let Some(t) = self
-                                        .body
-                                        .units
-                                        .get(u.0 as usize)
-                                        .and_then(|b| b.annotation_types.get(&ty).copied())
-                                        .or_else(|| {
-                                            self.outline.written_types.get(&(u, ty)).copied()
-                                        })
-                                    else {
+                                    let Some(t) = self.recorded_type(u, ty) else {
                                         continue;
                                     };
                                     if let Type::TypeParameter { param, .. } = self.table.get(t)
@@ -981,11 +1073,16 @@ impl<'a> Engine<'a> {
                                 Some(m) => crate::ops::substitute(t, m, self.table),
                                 None => t,
                             };
+                            let args: Vec<TypeId> = (type_args.iter())
+                                .map(|ty| self.recorded_type(u, *ty).unwrap_or(self.core.dynamic_))
+                                .collect();
+                            let args = self.instantiation(cx, &args);
                             Constant::Value(self.value(
                                 t,
                                 InstanceState::Function {
                                     element,
-                                    args: None,
+                                    args,
+                                    alias,
                                 },
                             ))
                         }
@@ -1117,11 +1214,7 @@ impl<'a> Engine<'a> {
     /// The resolved type of the annotation `ty` written in `u` (the static type
     /// of `e` when it was not recorded).
     fn written_type(&mut self, u: UnitId, ty: ast::TypeId, e: ExprId) -> TypeId {
-        self.body
-            .units
-            .get(u.0 as usize)
-            .and_then(|b| b.annotation_types.get(&ty).copied())
-            .or_else(|| self.outline.written_types.get(&(u, ty)).copied())
+        self.recorded_type(u, ty)
             .unwrap_or_else(|| self.the_static(u, e))
     }
 
@@ -1948,10 +2041,33 @@ impl<'a> Engine<'a> {
         if (l.ty == int && r.ty == double) || (l.ty == double && r.ty == int) {
             return None;
         }
-        if l.ty != r.ty {
+        if l.ty != r.ty && !self.both_functions(l, r) {
             return Some(false);
         }
         self.identical_state(&l.state, &r.state)
+    }
+
+    /// Whether the states of `l` and `r` alone tell the two values apart: for a
+    /// compiler, the type of a function follows from the function and its type
+    /// arguments, and one type can be written in more than one way.
+    fn both_functions(&self, l: &Value, r: &Value) -> bool {
+        self.table.for_compile
+            && matches!(l.state, InstanceState::Function { .. })
+            && matches!(r.state, InstanceState::Function { .. })
+    }
+
+    /// Whether two function values have the same type arguments.
+    fn same_instantiation(&mut self, a: Option<&[TypeId]>, b: Option<&[TypeId]>) -> bool {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                a.len() == b.len()
+                    && (a.iter().zip(b)).all(|(&a, &b)| {
+                        crate::ops::runtime_types_equal(a, b, self.table, self.core)
+                    })
+            }
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// `InstanceState.isIdentical` (and `equalEqual`, which is the same here).
@@ -2015,13 +2131,15 @@ impl<'a> Engine<'a> {
                 InstanceState::Function {
                     element: a,
                     args: x,
+                    alias: p,
                 },
                 b,
             ) => match b {
                 InstanceState::Function {
                     element: b,
                     args: y,
-                } => Some(a == b && x == y),
+                    alias: q,
+                } => Some(a == b && p == q && self.same_instantiation(x.as_deref(), y.as_deref())),
                 _ => Some(false),
             },
             (InstanceState::List { unknown, .. }, b)
@@ -2057,7 +2175,9 @@ impl<'a> Engine<'a> {
         let numbers =
             |v: &Value| matches!(v.state, InstanceState::Int(_) | InstanceState::Double(_));
         let records = |v: &Value| matches!(v.state, InstanceState::Record { .. });
-        (a.ty == b.ty || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b)))))
+        (a.ty == b.ty
+            || self.both_functions(a, b)
+            || (web && ((numbers(a) && numbers(b)) || (records(a) && records(b)))))
             && self.equal_states(&a.state, &b.state, web)
     }
 
@@ -2088,12 +2208,14 @@ impl<'a> Engine<'a> {
                 InstanceState::Function {
                     element: x,
                     args: p,
+                    alias: s,
                 },
                 InstanceState::Function {
                     element: y,
                     args: q,
+                    alias: t,
                 },
-            ) => x == y && p == q,
+            ) => x == y && s == t && self.same_instantiation(p.as_deref(), q.as_deref()),
             (InstanceState::List { elements: x, .. }, InstanceState::List { elements: y, .. })
             | (InstanceState::Set { elements: x, .. }, InstanceState::Set { elements: y, .. }) => {
                 x.len() == y.len()
@@ -2236,14 +2358,7 @@ impl<'a> Engine<'a> {
     ) -> R {
         let u = cx.unit;
         if let Some(k) = self.extension_primary_tearoff(u, e) {
-            let t = self.the_static(u, e);
-            return Constant::Value(self.value(
-                t,
-                InstanceState::Function {
-                    element: Function::Primary(k),
-                    args: None,
-                },
-            ));
+            return Constant::Value(self.constructor_reference(cx, e, Function::Primary(k)));
         }
         let a = self.ast(u);
         let simple_target = matches!(a.expr(tgt).kind, ExprKind::Identifier(_));
@@ -2834,23 +2949,23 @@ impl<'a> Engine<'a> {
                         InstanceState::Function {
                             element: Function::Element(f),
                             args: None,
+                            alias: None,
                         },
                     ));
                 }
             }
-            // The type tells a forwarded constructor from the superclass's, and
-            // from another application's: it returns the application.
-            Some(
-                Resolved::Constructor(f) | Resolved::ForwardedConstructor { constructor: f, .. },
-            ) => {
-                let t = self.the_static(u, e);
-                return Constant::Value(self.value(
-                    t,
-                    InstanceState::Function {
-                        element: Function::Element(f),
-                        args: None,
-                    },
-                ));
+            Some(Resolved::Constructor(f)) => {
+                return Constant::Value(self.constructor_reference(cx, e, Function::Element(f)));
+            }
+            Some(Resolved::ForwardedConstructor {
+                application,
+                constructor,
+            }) => {
+                let element = Function::Forwarded {
+                    application,
+                    constructor,
+                };
+                return Constant::Value(self.constructor_reference(cx, e, element));
             }
             Some(Resolved::Element(Element::Class(k))) => {
                 let n = self.program.class(k).type_params.len();
