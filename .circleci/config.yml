@@ -60,6 +60,28 @@ commands:
             - cargo-{{ .Environment.CIRCLE_JOB }}-{{ checksum "Cargo.lock" }}
             - cargo-{{ .Environment.CIRCLE_JOB }}-
 
+  llvm:
+    steps:
+      - run:
+          name: LLVM 22 from apt.llvm.org (libLLVM-22.so)
+          command: |
+            curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+            . /etc/os-release
+            echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq clang-22 lld-22 llvm-22-dev libpolly-22-dev libzstd-dev
+            echo 'export DARTFORGE_CLANG=/usr/lib/llvm-22/bin/clang DARTFORGE_LLVM_DIR=/usr/lib/llvm-22 LLVM_SYS_221_PREFIX=/usr/lib/llvm-22 DARTFORGE_LLVM_LINK=shared' >> "$BASH_ENV"
+
+  dart_sdk_js:
+    steps:
+      # The command of scripts/generate-dart-sdk.ps1; the image has no pwsh.
+      - run:
+          name: runtime/ddc/dart_sdk.js
+          command: >-
+            dart /opt/dart-sdk/bin/snapshots/dartdevc.dart.snapshot
+            --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk
+            -o runtime/ddc/dart_sdk.js /opt/dart-sdk/lib/_internal/ddc_platform.dill
+
   save:
     steps:
       - run:
@@ -108,15 +130,7 @@ jobs:
     executor: rust
     steps:
       - prepare
-      - run:
-          name: LLVM 22 from apt.llvm.org (libLLVM-22.so)
-          command: |
-            curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
-            . /etc/os-release
-            echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq clang-22 lld-22 llvm-22-dev libpolly-22-dev libzstd-dev
-            echo 'export DARTFORGE_CLANG=/usr/lib/llvm-22/bin/clang DARTFORGE_LLVM_DIR=/usr/lib/llvm-22 LLVM_SYS_221_PREFIX=/usr/lib/llvm-22 DARTFORGE_LLVM_LINK=shared' >> "$BASH_ENV"
+      - llvm
       - run:
           name: cargo check
           no_output_timeout: 30m
@@ -133,13 +147,7 @@ jobs:
     steps:
       - prepare
       - run: node --version
-      # The command of scripts/generate-dart-sdk.ps1; the image has no pwsh.
-      - run:
-          name: runtime/ddc/dart_sdk.js
-          command: >-
-            dart /opt/dart-sdk/bin/snapshots/dartdevc.dart.snapshot
-            --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk
-            -o runtime/ddc/dart_sdk.js /opt/dart-sdk/lib/_internal/ddc_platform.dill
+      - dart_sdk_js
       - run:
           name: web tests
           no_output_timeout: 60m
@@ -149,6 +157,29 @@ jobs:
             -p dartforge-emit-js -p dartforge-emit-js-production
             -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
       - save
+
+  short:
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
+    steps:
+      - prepare
+      - llvm
+      - dart_sdk_js
+      - run:
+          name: Build dartforge and the harness
+          no_output_timeout: 40m
+          command: >-
+            cargo build --locked --release -p dartforge-cli -p dartforge-differential
+            -p dartforge-jit -p dartforge-emit-js-production
+            --features dartforge-cli/native,dartforge-cli/jit,dartforge-differential/embedded-llvm
+      - save
+      - run:
+          name: The programs of the change against the VM
+          no_output_timeout: 30m
+          command: bash scripts/short-corpus.sh
+      - store_artifacts:
+          path: short-reports
 
 workflows:
   tests:
@@ -171,3 +202,11 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - check
+  # The programs that a change adds, before its long proof: circle/short-<name>.
+  short:
+    when:
+      matches:
+        pattern: ^circle/short-.+$
+        value: << pipeline.git.branch >>
+    jobs:
+      - short
