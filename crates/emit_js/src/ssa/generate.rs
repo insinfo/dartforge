@@ -1029,7 +1029,7 @@ impl Generator<'_, '_, '_> {
             Op::As(t, c) => {
                 let from = Some(TypeOf(self.g.calls[c.index()].input_types[0]));
                 let (from, to) = (self.ty(input(0), from), ctx.ty_of(t));
-                if ctx.is_subtype(&from, &to) && !from.is_dynamic() {
+                if ctx.proves_subtype(&from, &to) && !from.is_dynamic() {
                     return Ok(texts.swap_remove(0));
                 }
                 match self.e.non_null_cast(&texts[0], &from, &to) {

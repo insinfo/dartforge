@@ -32,6 +32,12 @@ js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/nati
 echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
 [ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }
 bad=0
+curl -sSfL -o /tmp/dart14.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip && unzip -q /tmp/dart14.zip -d /tmp/dart14 || bad=1
+for sdk in "$DARTFORGE_DART_SDK" /tmp/dart14/dart-sdk; do
+  echo "== declarations, $(cat "$sdk/version")"
+  DARTFORGE_DART_SDK=$sdk cargo test --locked --release -p dartforge-emit-js-production --test compiler_declarations -- --ignored 2>&1 | grep -E "^test |^error|panicked|left|right" | cut -c1-600
+  [ "${PIPESTATUS[0]}" = 0 ] || bad=1
+done
 # run <title> <accepts known native failures: 0|1> <arguments>...
 run() {
   local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"

@@ -99,7 +99,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             PatternKind::Wildcard { ty } => match ty {
                 Some(t) => {
                     let t = self.resolve_type(*t);
-                    if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
+                    if self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic() {
                         "true".into()
                     } else {
                         self.is_test(&v, &t).code
@@ -129,7 +129,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (test, bty) = match ty {
                     Some(t) => {
                         let t = self.resolve_type(*t);
-                        if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
+                        if self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic() {
                             (None, t)
                         } else {
                             (Some(self.is_test(&v, &t).code), t)
@@ -281,7 +281,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 let list_ty = self.ctx.t_list(elem_ty.clone());
                 let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &list_ty) && !vty.is_dynamic()) {
+                if !(self.ctx.proves_subtype(vty, &list_ty) && !vty.is_dynamic()) {
                     conds.push(self.is_test(&v, &list_ty).code);
                 }
                 let rest_idx = elements
@@ -360,7 +360,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 let map_ty = self.ctx.t_map(kt.clone(), vt.clone());
                 let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &map_ty) && !vty.is_dynamic()) {
+                if !(self.ctx.proves_subtype(vty, &map_ty) && !vty.is_dynamic()) {
                     conds.push(self.is_test(&v, &map_ty).code);
                 }
                 let contains = self.member_access(&map_ty, "containsKey", false);
@@ -448,7 +448,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             PatternKind::Object { ty, fields } => {
                 let t = self.resolve_type(*ty);
                 let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &t) && !vty.is_dynamic()) {
+                if !(self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic()) {
                     conds.push(self.is_test(&v, &t).code);
                 }
                 for f in fields.iter() {

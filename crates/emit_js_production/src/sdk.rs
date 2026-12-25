@@ -1074,9 +1074,12 @@ fn classify(src: &str, per_member: bool) -> (Vec<Slice>, Vec<String>) {
     (slices, roots)
 }
 
-/// Symbols and selectors that our modules use — the roots of reachability.
-pub fn user_roots(modules: &[Module]) -> Vec<String> {
+/// Symbols and selectors that our modules use, and the arguments of the entry
+/// (`bundle::entry_arguments`) — the roots of reachability.
+pub fn user_roots(modules: &[Module], entry: &str) -> Vec<String> {
     let mut v = Vec::new();
+    references(entry, &mut v, true);
+    selectors(entry, &mut v);
     for m in modules {
         references(&m.body, &mut v, true);
         selectors(&m.body, &mut v);
