@@ -914,6 +914,16 @@ fn natives_by_interface(
     out
 }
 
+/// `NativeByteData` from `dart:_native_typed_data`.
+fn native_byte_data(e: &WorldInput<'_>, natives: &HashSet<ClassId>) -> Option<ClassId> {
+    let p = e.program;
+    natives.iter().copied().find(|&c| {
+        let class = p.class(c);
+        e.interner.resolve(class.name) == "NativeByteData"
+            && p.library(class.library).uri == "dart:_native_typed_data"
+    })
+}
+
 /// `int` and `num` from `dart:core`.
 fn int_num(e: &WorldInput<'_>) -> Option<(ClassId, ClassId)> {
     let core = e.program.core?;
@@ -1069,6 +1079,7 @@ impl<'a> Computation<'a> {
             m.int_num = int_num(&e);
             m.str_num = has_str_num(&e);
             m.natives_by_interface = natives_by_interface(&e, &m.natives);
+            m.byte_data = native_byte_data(&e, &m.natives);
             m.dartx_classes = dartx_classes(&e, &m.natives);
             m.constants = Some(Constants::new(e, op.without_asserts));
             if let Some(c) = &m.constants {
@@ -1262,6 +1273,7 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
         m.int_num = int_num(&e);
         m.str_num = has_str_num(&e);
         m.natives_by_interface = natives_by_interface(&e, &m.natives);
+        m.byte_data = native_byte_data(&e, &m.natives);
         m.dartx_classes = dartx_classes(&e, &m.natives);
         m.object_selectors = object_selectors_enabled();
     }
@@ -1284,6 +1296,14 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
                 .uri
                 .as_str(),
         )
+    });
+    // The hold is not in the world: a live interface without the class shows it.
+    let live =
+        |c: ClassId| (m.classes.get(c.0 as usize)).is_some_and(|level| *level != ClassLevel::Dead);
+    m.held_byte_data = m.byte_data.is_some_and(|b| {
+        !live(b)
+            && (m.natives_by_interface.iter())
+                .any(|(interface, ns)| ns.contains(&b) && live(*interface))
     });
     m.var_live = world.variables.clone();
     m.tearoff = world.tearoffs.clone();
@@ -1514,6 +1534,13 @@ pub(crate) struct Engine<'a> {
     /// Natives live as a type while [`Engine::foreign_open`] is false: they
     /// are instantiated when it opens.
     held_natives: Vec<ClassId>,
+    /// `NativeByteData` (`dart:_native_typed_data`). `TypedData`, which every
+    /// typed list implements, reaches it with no `ByteData` in the program.
+    byte_data: Option<ClassId>,
+    /// Whether [`Engine::byte_data`] was reached by an interface alone. Its
+    /// objects are born in its own constructors, which make it live by name, or
+    /// in foreign code: until [`Engine::interop_open`], it is held.
+    held_byte_data: bool,
     /// Names written in `JS()` *templates* that are not (yet) ordinary
     /// selectors ([`Engine::new_template_selector`]).
     template_sel: HashSet<String>,
@@ -1766,6 +1793,8 @@ impl<'a> Engine<'a> {
             foreign_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_GATE")
                 .is_some_and(|v| v == "0"),
             held_natives: Vec::new(),
+            byte_data: None,
+            held_byte_data: false,
             template_sel: HashSet::default(),
             template_calls: HashSet::default(),
             dartx_classes: HashSet::default(),
@@ -1920,6 +1949,11 @@ impl<'a> Engine<'a> {
             let saved = self.cause;
             self.cause = Cause::Function(f);
             self.open_object_members();
+            if std::mem::take(&mut self.held_byte_data)
+                && let Some(c) = self.byte_data
+            {
+                self.mark_type(c);
+            }
             self.cause = saved;
         }
         if !self.dom_open
@@ -1948,6 +1982,12 @@ impl<'a> Engine<'a> {
         // Foreign code may hand Dart a JavaScript error (a rejected
         // promise, a callback argument).
         self.open_js_errors();
+    }
+
+    /// Whether a `DataView` can come from code that does not name
+    /// [`Engine::byte_data`].
+    fn byte_data_open(&self) -> bool {
+        self.foreign_open && (self.interop_open || !self.object_selectors)
     }
 
     /// A JavaScript exception can become a Dart value: a `catch` (through
@@ -2622,7 +2662,9 @@ impl<'a> Engine<'a> {
             for n in ns {
                 // With the gate closed no native object exists, so the
                 // interface does not make the native live, not even as a type.
-                if self.foreign_open || is_builtin_native(p, n) {
+                if self.byte_data == Some(n) && !self.byte_data_open() {
+                    self.held_byte_data = true;
+                } else if self.foreign_open || is_builtin_native(p, n) {
                     self.mark_type(n);
                 } else if !self.held_natives.contains(&n) {
                     self.held_natives.push(n);
