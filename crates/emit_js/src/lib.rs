@@ -384,6 +384,10 @@ pub mod ty;
 /// [`compile_with`]; see `docs/VERSOES-LINGUAGEM.md`.
 pub use dartforge_elements::sdk::LanguageOptions;
 
+/// What `dartdevc` declares for `fromEnvironment` (`addGeneratedVariables`),
+/// over a definition of the user: the development profile runs the asserts.
+pub const DEVELOPMENT_DECLARATION: &str = "dart.web.assertions_enabled=true";
+
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::Program;
 use dartforge_intern::Interner;

@@ -550,7 +550,11 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
                 if nb == b {
                     t
                 } else {
-                    self.m.table.intern(Type::Intersection { param, bound: nb })
+                    self.m.table.intern(Type::Intersection {
+                        param,
+                        bound: nb,
+                        nullable: false,
+                    })
                 }
             }
             Type::Dynamic | Type::Void => t,
@@ -2548,7 +2552,7 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
 
     /// `isAlwaysExhaustive` (`an611:src/dart/element/type_system.dart:832-874`).
     pub(crate) fn always_exhaustive(&mut self, t: TypeId, prof: u32) -> bool {
-        if prof > 32 {
+        if prof > crate::table::MAX_NESTING {
             return false;
         }
         match self.m.table.get(t).clone() {
@@ -2564,7 +2568,7 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
                 a != t && self.always_exhaustive(a, prof + 1)
             }
             Type::FutureOr { arg, .. } => self.always_exhaustive(arg, prof + 1),
-            Type::Intersection { param, bound } => {
+            Type::Intersection { param, bound, .. } => {
                 self.always_exhaustive(bound, prof + 1) || {
                     let b = self.m.table.param(param).bound;
                     self.m.table.param(param).explicit && self.always_exhaustive(b, prof + 1)

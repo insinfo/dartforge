@@ -1549,11 +1549,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(last_one) = name.last() else {
             return self.unsupported("type test", ast_ty.span);
         };
-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
+        // Empty for a type of the program, even if named `num`.
+        let name_str = self.core_type_name(name);
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
             let r = matches!(
-                (name_str.as_str(), repr),
+                (name_str, repr),
                 ("int", Type::I64)
                     | ("double", Type::F64)
                     | ("bool", Type::I1 | Type::I8)
@@ -1582,12 +1583,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::I1,
             )
         };
-        let base = match name_str.as_str() {
+        let base = match name_str {
             "dynamic" => Operand::Constant(Constant::Bool(true)),
             "Object" => self.emit(Instruction::LNot(is_null.clone()), Type::I1),
             "Null" => is_null.clone(),
             // No value is a `Never` (`Never?` accepts `null`, below).
-            "Never" if name.len() == 1 => Operand::Constant(Constant::Bool(false)),
+            "Never" => Operand::Constant(Constant::Bool(false)),
             "num" => {
                 let i = equal(self, -9);
                 let d = equal(self, -10);
@@ -1605,7 +1606,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     _ => None,
                 });
                 let Some(id) = cid.and_then(|c| self.class_id_of(c)) else {
-                    return self.unsupported(&format!("type test `{name_str}`"), ast_ty.span);
+                    return self.unsupported(
+                        &format!("type test `{}`", self.ctx.symbol_name(last_one.sym)),
+                        ast_ty.span,
+                    );
                 };
                 if id < 0 {
                     equal(self, id)

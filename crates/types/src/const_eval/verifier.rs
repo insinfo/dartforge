@@ -459,7 +459,7 @@ impl Verifier<'_, '_> {
         the_key: dartforge_intern::SymbolId,
         prof: u32,
     ) -> Option<bool> {
-        if prof > 32 {
+        if prof > crate::table::MAX_NESTING {
             return None;
         }
         let program = self.m.program;
