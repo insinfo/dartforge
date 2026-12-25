@@ -9,6 +9,7 @@ use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{Element, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId};
+use dartforge_types::resolved::ExtensionSite;
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 /// The right-hand side of an assignment: an expression, the `1` of
@@ -135,7 +136,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     _ => None,
                 });
                 let receiver = read.and_then(|t| self.ctx.get_type_raw(self.unit_id, t));
-                self.extension_access = self.active_compound;
+                self.extension_access = self.active_compound.map(ExtensionSite::Expression);
                 let v = self.call_extension(
                     cur,
                     fid,
@@ -298,6 +299,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn assign_extension(
         &mut self,
         ast: &ast::Ast,
+        access: ExprId,
         op: ast::AssignOp,
         recv: Option<ExprId>,
         member: dartforge_elements::model::FunctionElementId,
@@ -311,9 +313,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let m = member.0 as usize;
         let setter_key = self.ctx.interner.lookup(&format!("{name}_="));
         let setter = setter_key.and_then(|k| self.accessor_of_same_owner(m, k));
-        let getter = self
-            .accessor_of_same_owner(m, sym)
-            .filter(|&g| self.ctx.program.functions[g.0 as usize].kind == FunctionKind::Getter);
         let Some(setter) = setter else {
             return self.unsupported(&format!("assignment to `{name}` without a setter"), span);
         };
@@ -330,14 +329,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ),
         };
         let cur = if matches!(op, ast::AssignOp::Compound(_)) {
-            let Some(g) = getter else {
+            let alternate = self.ctx.bodies.units[self.unit_id.0 as usize]
+                .compound_extension_members
+                .get(&access);
+            let getter = alternate
+                .and_then(|(r, _)| match r {
+                    Resolved::ExtensionMember { member, .. } => Some(MemberRef::Function(*member)),
+                    _ => self.resolved_member_te(Some(r)),
+                })
+                .or_else(|| self.accessor_of_same_owner(m, sym).map(MemberRef::Function));
+            let Some(getter) = getter else {
                 return self.unsupported(&format!("read of `{name}` without a getter"), span);
             };
-            Some(self.call_extension(recv_op.clone(), g.0 as usize, &[], receiver, None, span))
+            self.extension_access = Some(ExtensionSite::Compound(access));
+            let read = self.read_member_te(recv_op.clone(), getter, receiver, span);
+            self.extension_access = None;
+            Some(read)
         } else {
             None
         };
         let v = self.combine(ast, op, cur, value);
+        self.extension_access = Some(ExtensionSite::Expression(access));
         self.call_extension(
             recv_op,
             setter.0 as usize,
@@ -554,7 +566,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             Some(MemberRef::Function(f))
                                 if !self.is_representation(MemberRef::Function(f)) =>
                             {
-                                self.assign_extension(ast, op, None, f, sym, value, span)
+                                self.assign_extension(ast, target, op, None, f, sym, value, span)
                             }
                             _ => self.unsupported(
                                 "assignment to the representation of an extension type",
@@ -568,7 +580,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(Resolved::ExtensionMember { member, .. })
                         if !self.ctx.program.functions[member.0 as usize].static_ =>
                     {
-                        self.assign_extension(ast, op, None, member, sym, value, span)
+                        self.assign_extension(ast, target, op, None, member, sym, value, span)
                     }
                     // A static member of the enclosing extension named without
                     // the extension: its field, or its setter (with its getter
@@ -743,9 +755,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // Extension type setter: like the extension one.
                 if let Some(m) = self.member_te(target) {
                     return match m {
-                        MemberRef::Function(f) if !self.is_representation(m) => {
-                            self.assign_extension(ast, op, Some(*recv), f, name.sym, value, span)
-                        }
+                        MemberRef::Function(f) if !self.is_representation(m) => self
+                            .assign_extension(
+                                ast,
+                                target,
+                                op,
+                                Some(*recv),
+                                f,
+                                name.sym,
+                                value,
+                                span,
+                            ),
                         _ => self.unsupported(
                             "assignment to the representation of an extension type",
                             span,
@@ -760,6 +780,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     return self.assign_extension(
                         ast,
+                        target,
                         op,
                         Some(*recv),
                         member,
@@ -883,30 +904,59 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.compound_index_casts(*index, &i_op, composite && discarded, if_null);
                 // Extension `[]=` (inference resolves the index to the
                 // `[]` of the extension; the `[]=` is that of the same extension).
-                if let Some(get) = self.extension_operator(target) {
-                    let set = self
-                        .ctx
-                        .interner
-                        .lookup("[]=")
-                        .and_then(|k| self.accessor_of_same_owner(get, k));
+                if let Some(member) = self.extension_operator(target) {
+                    let alternate = self.ctx.bodies.units[self.unit_id.0 as usize]
+                        .compound_extension_members
+                        .get(&target);
+                    let set = alternate
+                        .and_then(|(r, _)| match r {
+                            Resolved::ExtensionMember { member, .. }
+                            | Resolved::Member {
+                                member: MemberRef::Function(member),
+                                ..
+                            } => Some(*member),
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            self.ctx
+                                .interner
+                                .lookup("[]=")
+                                .and_then(|k| self.accessor_of_same_owner(member, k))
+                        });
                     let Some(set) = set else {
                         return self.unsupported("missing extension operator []=", span);
                     };
                     let receiver = self.ctx.get_type_raw(self.unit_id, *t);
-                    let cur = composite.then(|| {
-                        self.call_extension(
+                    let cur = if composite {
+                        let Some(get) = self
+                            .ctx
+                            .interner
+                            .lookup("[]")
+                            .and_then(|k| self.accessor_of_same_owner(member, k))
+                        else {
+                            return self.unsupported("missing extension operator []", span);
+                        };
+                        self.extension_access = Some(ExtensionSite::Expression(target));
+                        Some(self.call_extension(
                             t_op.clone(),
-                            get,
+                            get.0 as usize,
                             &[(None, i_op.clone())],
                             receiver,
                             None,
                             span,
-                        )
-                    });
+                        ))
+                    } else {
+                        None
+                    };
                     let v = self.combine(ast, op, cur, value);
                     if late {
                         self.implicit_index_write_cast(*index, &i_op);
                     }
+                    self.extension_access = Some(if alternate.is_some() {
+                        ExtensionSite::Compound(target)
+                    } else {
+                        ExtensionSite::Expression(target)
+                    });
                     self.call_extension(
                         t_op,
                         set.0 as usize,

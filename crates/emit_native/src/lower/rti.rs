@@ -1370,13 +1370,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Runs `body` with the type context of the member `fid` of the receiver
     /// `recv` (its class's type variables and, with `tuple`, the method's own):
     /// what a uniform entry needs to type a check as the member's body would.
-    pub fn with_member_type_context(
+    pub fn with_member_type_context<R>(
         &mut self,
         fid: usize,
         recv: Option<Operand>,
         tuple: Option<Operand>,
-        body: impl FnOnce(&mut Self),
-    ) {
+        body: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let saved = (
             self.type_tuple.take(),
             std::mem::take(&mut self.function_type_params),
@@ -1395,13 +1395,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if super::extension_types::instance_owner(self.ctx, fid).is_none() {
             self.enclosing_class = self.ctx.program.functions[fid].class;
         }
-        body(self);
+        let result = body(self);
         (
             self.type_tuple,
             self.function_type_params,
             self.this_param,
             self.enclosing_class,
         ) = saved;
+        result
     }
 
     /// `t` mentions one of the type parameters `params`.
@@ -1454,6 +1455,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         receiver: Option<TypeId>,
         call: Option<(ast::ExprId, &ast::Arguments)>,
     ) {
+        let access = self.extension_access.take();
         if !self.generic_function(fid) {
             return;
         }
@@ -1466,13 +1468,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // access (the least upper bound when the `on` type mentions a parameter
         // twice, `E4<T> on Pair<T, T>` with a `Pair<int, double>` gives `num`);
         // without them, matched against the receiver's type.
-        let solved = self.extension_access.take().and_then(|e| {
-            self.ctx.bodies.units[self.unit_id.0 as usize]
-                .extension_arguments
-                .get(&e)
-                .filter(|a| a.len() == n_ext)
-                .cloned()
-        });
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        let solved = access
+            .and_then(|site| unit.extension_arguments_at(site))
+            .filter(|args| args.len() == n_ext);
         if let Some(solved) = solved {
             for (i, t) in solved.iter().enumerate() {
                 found_items[i] = Some(*t);

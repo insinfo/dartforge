@@ -242,6 +242,10 @@ pub struct Roots {
     pub variables: Vec<VariableId>,
     /// Instantiated by code we do not see.
     pub instantiated_classes: Vec<ClassId>,
+    /// Instantiated by code we do not see, given only their type: from the
+    /// moment the program mentions them (`Struct.create<T>()`, `pointer.ref`,
+    /// the parameter of an FFI callback).
+    pub classes_created_by_type: Vec<ClassId>,
     /// At least type identity (shell and rti rules).
     pub type_classes: Vec<ClassId>,
     /// Instantiated and with **all** members live (`@JSExport`).
@@ -1147,6 +1151,9 @@ impl<'a> Computation<'a> {
 
 fn seed(m: &mut Engine<'_>, r: &Roots) {
     m.cause = Cause::Root;
+    // Before anything that marks a type.
+    m.created_by_type
+        .extend(r.classes_created_by_type.iter().copied());
     for s in {
         let mut v = r.selectors.clone();
         v.sort();
@@ -1530,6 +1537,8 @@ pub(crate) struct Engine<'a> {
     js_errors_open: bool,
     /// [`Roots::js_error_classes`] waiting for it.
     held_js_errors: Vec<ClassId>,
+    /// [`Roots::classes_created_by_type`].
+    created_by_type: HashSet<ClassId>,
 }
 
 /// Libraries whose code creates or receives objects of the native classes
@@ -1771,6 +1780,7 @@ impl<'a> Engine<'a> {
             js_errors_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_JS_ERRORS_GATE")
                 .is_some_and(|v| v == "0"),
             held_js_errors: Vec::new(),
+            created_by_type: HashSet::default(),
         }
     }
 
@@ -2564,6 +2574,9 @@ impl<'a> Engine<'a> {
         self.cause_class[i] = Some(self.cause);
         let p = self.e.program;
         let class = p.class(c);
+        if self.created_by_type.contains(&c) {
+            self.instantiate(c);
+        }
         // A referenced enum: the constants exist with the class.
         if class.kind == ClassKind::Enum {
             self.instantiate(c);

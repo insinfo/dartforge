@@ -34,6 +34,7 @@ mod layouts_arc;
 pub mod lists;
 pub mod literals;
 pub mod locals;
+mod match_cache;
 pub mod members;
 mod native_pump;
 pub mod operators;
@@ -53,6 +54,7 @@ pub mod strings;
 mod sync_native_callable;
 pub mod typed_entry;
 pub mod typed_items;
+mod value_keys;
 pub mod verifier;
 
 use crate::context::Context;
@@ -1133,23 +1135,25 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                                     target_rti,
                                     target_tuple,
                                 );
+                                let r = builder.coerce(r, builder.func.return_ty);
                                 builder.terminate(Terminator::Return(Some(r)));
                             }
-                            // `factory E.x(R v) = E;` for the primary one of an
-                            // extension type: the argument itself.
-                            // (`= Ext1.name0` is read as a two-part type name.)
-                            None if ctx.is_extension_type(cid)
-                                && extension_types::primary_name(ctx, cid)
-                                    == r.constructor
-                                        .map(|n| n.sym)
-                                        .or_else(|| match &ast.ty(r.ty).kind {
-                                            dartforge_frontend::ast::TypeKind::Named {
-                                                name,
-                                                ..
-                                            } if name.len() == 2 => Some(name[1].sym),
-                                            _ => None,
-                                        })
-                                        .or_else(|| ctx.interner.lookup(""))
+                            // A primary extension type constructor is the identity.
+                            None if dartforge_types::redirection::aliased_class_and_constructor(
+                                ctx.program,
+                                ctx.outline,
+                                ctx.table,
+                                unit,
+                                r,
+                            )
+                            .is_some_and(|(target, name)| {
+                                let key = name
+                                    .map(|n| n.sym)
+                                    .filter(|n| ctx.symbol_name(*n) != "new")
+                                    .or_else(|| ctx.interner.lookup(""));
+                                ctx.is_extension_type(target)
+                                    && extension_types::primary_name(ctx, target) == key
+                            })
                                 && let Some(v) = ctx.outline.functions[f_idx]
                                     .parameters
                                     .first()
@@ -1450,8 +1454,8 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         builder.finish(&mut module);
     }
 
-    // Default `toString()` of the program enums (`Enum.value`), when the
-    // enum does not declare its own.
+    // Default `toString()` of the enums of the module (`Enum.value`), when
+    // neither the enum nor a mixin of it declares one.
     for (c_idx, class) in ctx.program.classes.iter().enumerate() {
         let cid = dartforge_elements::model::ClassId(c_idx as u32);
         if !enums::is_enum(ctx, cid) || !ctx.library_in_module(class.library) {
@@ -1460,11 +1464,7 @@ fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
         let Some(id) = ctx.class_id_of(cid) else {
             continue;
         };
-        if module
-            .classes
-            .iter()
-            .any(|c| c.id == id && c.to_string_symbol.is_some())
-        {
+        if enums::overrides_to_string(ctx, cid) {
             continue;
         }
         let Some(decl) = class.decl else { continue };

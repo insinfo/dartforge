@@ -6,6 +6,7 @@
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, UnaryOp};
+use dartforge_types::resolved::ExtensionSite;
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -759,6 +760,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             .clone()
                             .unwrap_or(Operand::Constant(Constant::Null));
                         let receiver = self.implicit_receiver();
+                        self.extension_access = Some(ExtensionSite::Expression(expr_id));
                         return self.read_extension(this, member.0 as usize, receiver, span);
                     }
                     _ => {}
@@ -768,8 +770,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 // A local `const` seen from inside the getter of a canonical
                 // constant: its initializer, again.
-                if let Some((_, init)) = self.local_const_keys.get(&sym).cloned() {
-                    return self.lower_in_const_context(ast, init);
+                if let Some(c) = self.local_consts.get(sym) {
+                    let (init, outer) = (c.initializer(), c.outer.clone());
+                    return self
+                        .with_local_consts(outer, |b| b.lower_in_const_context(ast, init));
                 }
                 // `$this` in an interpolation arrives as an identifier.
                 if self.ctx.symbol_name(sym) == "this"
@@ -913,6 +917,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let rop = self.lower_expr(ast, *right);
                     self.implicit_argument_cast(*right, &rop);
                     let receiver = self.ctx.get_type_raw(self.unit_id, *left);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r =
                         self.call_extension(lop, fid, &[(None, rop)], receiver, None, expr.span);
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
@@ -1032,6 +1037,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 {
                     let v = self.lower_expr(ast, *operand);
                     let receiver = self.ctx.get_type_raw(self.unit_id, *operand);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.call_extension(v, fid, &[], receiver, None, expr.span);
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
@@ -1551,17 +1557,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && crate::lower::user_function(self.ctx, member.0 as usize)
                 {
                     let receiver = self.ctx.get_type_raw(self.unit_id, *target);
-                    self.extension_access = Some(expr_id);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.read_extension(target_op, member.0 as usize, receiver, span);
                     self.extension_access = None;
                     return r;
                 }
                 // `r.$1`/`r.name`: a field of a record (a runtime positional
                 // one, or one of a shape with a named field).
-                let positional_arg = prop_name
-                    .strip_prefix('$')
-                    .and_then(|d| d.parse::<i64>().ok())
-                    .is_some_and(|k| k >= 1);
+                let positional_arg = dartforge_frontend::ast::record_position(prop_name).is_some();
                 if positional_arg || !self.shapes_with_field(prop_name).is_empty() {
                     let name_str = prop_name.to_string();
                     let target = *target;
@@ -1604,6 +1607,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.implicit_argument_cast(*index, &idx_op);
                 if let Some(fid) = self.extension_operator(expr_id) {
                     let receiver = self.ctx.get_type_raw(self.unit_id, *target);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.call_extension(
                         target_op,
                         fid,

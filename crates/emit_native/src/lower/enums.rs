@@ -254,6 +254,25 @@ pub fn is_enum(ctx: &Context, cid: ClassId) -> bool {
     c.kind == ClassKind::Enum && ctx.compiled_library(c.library)
 }
 
+/// The enum `cid` has a `toString` with a body, declared in it or in one of its
+/// mixins: the generated `Enum.value` must not replace it. The answer comes from
+/// the program, not from `ClassDef::to_string_symbol`, which nobody records for
+/// a mixin member nor for a function of the SDK (lowered in a module of its own).
+pub fn overrides_to_string(ctx: &Context, cid: ClassId) -> bool {
+    let Some(name) = ctx.interner.lookup("toString") else {
+        return false;
+    };
+    std::iter::once(cid)
+        .chain(super::members::applied_mixins(ctx, cid))
+        .any(|c| {
+            ctx.program
+                .class(c)
+                .instance_members
+                .get(&name)
+                .is_some_and(|&f| super::members::has_body(ctx, f.0 as usize))
+        })
+}
+
 /// The enum `cid` has an instance member `name` of its own, declared or from a
 /// mixin, and not only the one the element model adds (no node and no field).
 fn declares_name(ctx: &Context, cid: ClassId) -> bool {

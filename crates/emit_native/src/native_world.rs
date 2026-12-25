@@ -134,6 +134,7 @@ pub(crate) fn compute_with_weak_references(
     names_written_in_sdk(program, interner, &mut names);
     js_exported_names(program, interner, table, bodies, &mut names);
     r.selectors = names.into_iter().collect();
+    r.classes_created_by_type = ffi_compounds(program, interner);
     Some(dartforge_world::compute_with_weak_references(
         input, &r, weak, options,
     ))
@@ -226,6 +227,39 @@ pub(crate) fn entry_points(
         }
     }
     r
+}
+
+/// The `Struct` and `Union` classes of the program. No constructor call creates
+/// their objects: the runtime does, from the type (`Struct.create<T>()`,
+/// `pointer.ref`, the argument of a callback). Without them in the world, a member
+/// reached only through an interface or `dynamic` was pruned.
+fn ffi_compounds(
+    program: &Program,
+    interner: &Interner,
+) -> Vec<dartforge_elements::model::ClassId> {
+    let bases: Vec<_> = program
+        .classes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            matches!(interner.resolve(c.name), "Struct" | "Union")
+                && program.library(c.library).uri == "dart:ffi"
+        })
+        .map(|(i, _)| dartforge_elements::model::ClassId(i as u32))
+        .collect();
+    if bases.is_empty() {
+        return Vec::new();
+    }
+    program
+        .classes
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            !program.library(c.library).is_sdk
+                && c.supertype_class.is_some_and(|s| bases.contains(&s))
+        })
+        .map(|(i, _)| dartforge_elements::model::ClassId(i as u32))
+        .collect()
 }
 
 /// Every member name written in the SDK libraries.

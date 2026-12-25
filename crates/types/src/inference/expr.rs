@@ -188,17 +188,22 @@ pub(crate) fn record_type(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, t: T
     inf.body_types.units[cx.unit.0 as usize].set_type(e, t);
 }
 
-pub(crate) fn resolver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, r: Resolved) {
-    if let Resolved::ExtensionMember { extension, member } = &r
-        && let Some((x, f, args)) = &inf.last_extension_arguments
-        && x == extension
-        && f == member
-    {
-        let args = args.clone();
-        inf.body_types.units[cx.unit.0 as usize]
-            .extension_arguments
-            .insert(e, args);
+pub(crate) fn resolve_member(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    m: &InterfaceMember,
+) {
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].extension_arguments;
+    if !m.extension_arguments.is_empty() {
+        recorded.insert(e, m.extension_arguments.clone());
+    } else if !recorded.is_empty() {
+        recorded.remove(&e);
     }
+    resolver(inf, cx, e, m.resolved.clone());
+}
+
+pub(crate) fn resolver(inf: &mut BodyInferrer<'_>, cx: &Body, e: ExprId, r: Resolved) {
     let table = &mut inf.body_types.units[cx.unit.0 as usize];
     if inf.record_locals
         && let Resolved::Local(id) = &r
@@ -278,6 +283,15 @@ pub(crate) fn resolve_name(
             {
                 return NameRef::LexicalMember(f, static_);
             }
+        }
+        if cx.this_type.is_some()
+            && !cx.the_static
+            && cx
+                .class
+                .and_then(|c| inf.program.class(c).representation)
+                .is_some_and(|v| inf.program.variable(v).name == the_name)
+        {
+            return NameRef::ImplicitThis;
         }
         if let Some(c) = cx.class
             && let Some(&v) = inf
@@ -1228,6 +1242,34 @@ fn read_element(inf: &mut BodyInferrer<'_>, el: Element) -> TypeId {
     }
 }
 
+fn resolve_lexical_member(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    node: ExprId,
+    f: dartforge_elements::model::FunctionElementId,
+    static_: bool,
+) {
+    let resolved = lexical_member_resolved(inf, cx, f, static_);
+    if !static_ && let Resolved::ExtensionMember { extension, .. } = resolved {
+        let params = &inf.outline.extensions[extension.0 as usize].type_params;
+        if !params.is_empty() {
+            let args = params
+                .iter()
+                .map(|&param| {
+                    inf.table.intern(Type::TypeParameter {
+                        param,
+                        nullable: false,
+                    })
+                })
+                .collect();
+            inf.body_types.units[cx.unit.0 as usize]
+                .extension_arguments
+                .insert(node, args);
+        }
+    }
+    resolver(inf, cx, node, resolved);
+}
+
 pub(crate) fn lexical_member_resolved(
     inf: &BodyInferrer<'_>,
     cx: &Body,
@@ -1339,8 +1381,7 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
             read_element(inf, el)
         }
         NameRef::LexicalMember(f, static_) => {
-            let r = lexical_member_resolved(inf, cx, f, static_);
-            resolver(inf, cx, e, r);
+            resolve_lexical_member(inf, cx, e, f, static_);
             let only_setter = inf.program.function(f).kind == FunctionKind::Setter;
             // `isInstanceMember` (3.6.2 `extensions.dart:109-119`) only applies to a
             // member of an `InterfaceElement`: an extension member found in the lexical
@@ -1359,7 +1400,7 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                     // read is the interface's (inherited) getter, not the setter (the
                     // backends invoke the node's `Resolved`).
                     if only_setter {
-                        resolver(inf, cx, e, m.resolved.clone());
+                        resolve_member(inf, cx, e, &m);
                     }
                     return field_read(inf, cx, e, Base::This, m.ty);
                 }
@@ -1421,7 +1462,7 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
                 let nn = inf.non_null(this);
                 return match inf.lookup_member(cx.lib, nn, n.sym, false) {
                     Search::Finding(m) => {
-                        resolver(inf, cx, e, m.resolved.clone());
+                        resolve_member(inf, cx, e, &m);
                         m.ty
                     }
                     _ => inf.core.dynamic_,
@@ -1429,7 +1470,7 @@ fn identifier(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, n: ast::Name
             }
             match inf.lookup_member(cx.lib, this, n.sym, false) {
                 Search::Finding(m) => {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     field_read(inf, cx, e, Base::This, m.ty)
                 }
                 // Ambiguous extensions (`ThisLookup.lookupGetter` →
@@ -3708,7 +3749,7 @@ fn property(
     inf.report_extension_ambiguity(name.span);
     let t = match search {
         Search::Finding(m) => {
-            resolver(inf, cx, e, m.resolved.clone());
+            resolve_member(inf, cx, e, &m);
             match base {
                 Some(b) => field_read(inf, cx, e, b, m.ty),
                 None => m.ty,
@@ -3717,7 +3758,7 @@ fn property(
         Search::Missing if check_null => {
             match inf.instance_access_to_static(cx.lib, recv, name.sym, false, name.span) {
                 Some(m) => {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     m.ty
                 }
                 None => inf.core.dynamic_,
@@ -3754,7 +3795,7 @@ fn property(
                     inf.core.never
                 }
                 Some(m) => {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     m.ty
                 }
                 None => {
@@ -3784,7 +3825,7 @@ fn property(
             }
             if let Some(m) = inf.instance_access_to_static(cx.lib, recv, name.sym, false, name.span)
             {
-                resolver(inf, cx, e, m.resolved.clone());
+                resolve_member(inf, cx, e, &m);
                 return (m.ty, short_circuit);
             }
             let msg = format!(
@@ -3908,7 +3949,7 @@ fn static_access(
     match rt {
         TypeRef::Extension(x) => match inf.extension_static_member(x, name.sym, false) {
             Some(m) => {
-                resolver(inf, cx, e, m.resolved.clone());
+                resolve_member(inf, cx, e, &m);
                 m.ty
             }
             None => {
@@ -3955,7 +3996,7 @@ fn static_access(
                     warn_static_instantiation(inf, cx, e, name);
                     return inf.core.dynamic_;
                 }
-                resolver(inf, cx, e, m.resolved.clone());
+                resolve_member(inf, cx, e, &m);
                 return m.ty;
             }
             let args = targs.map(|v| {
@@ -3976,7 +4017,7 @@ fn static_access(
                     warn_static_instantiation(inf, cx, e, name);
                     return inf.core.dynamic_;
                 }
-                resolver(inf, cx, e, m.resolved.clone());
+                resolve_member(inf, cx, e, &m);
                 return m.ty;
             }
             if !explicit_instance
@@ -4635,6 +4676,7 @@ pub(crate) fn lookup_super_operator(inf: &mut BodyInferrer<'_>, cx: &Body, op: S
             method: true,
             function: Some(f),
             of_extension: false,
+            extension_arguments: Box::default(),
         });
     }
     let o = inf.core.object;
@@ -5015,7 +5057,7 @@ fn binary_operator_with_target_member(
     m: InterfaceMember,
 ) -> (TypeId, Option<InterfaceMember>) {
     if let Some(n) = no {
-        resolver(inf, cx, n, m.resolved.clone());
+        resolve_member(inf, cx, n, &m);
     }
     let (param, ret) = match inf.table.get(m.ty).clone() {
         Type::Function {
@@ -5459,7 +5501,7 @@ fn unary(
             if let Some((x, args)) = cx.overlays.get(&operand).cloned() {
                 if let Some(m) = sym.and_then(|s| inf.explicit_extension_member(x, &args, s, false))
                 {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     return match inf.table.get(m.ty) {
                         Type::Function { ret, .. } => *ret,
                         _ => inf.core.dynamic_,
@@ -5500,7 +5542,7 @@ fn unary(
             inf.report_extension_ambiguity(sp_operand);
             match search {
                 Search::Finding(m) => {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     match inf.table.get(m.ty) {
                         Type::Function { ret, .. } => *ret,
                         _ => inf.core.dynamic_,
@@ -5560,7 +5602,7 @@ fn unary(
             }
             let res = match sym.map(|s| inf.lookup_member(cx.lib, read, s, false)) {
                 Some(Search::Finding(m)) => {
-                    resolver(inf, cx, e, m.resolved.clone());
+                    resolve_member(inf, cx, e, &m);
                     let (ret, param) = match inf.table.get(m.ty) {
                         Type::Function {
                             ret, positional, ..
@@ -5768,6 +5810,29 @@ fn warn_member_without_setter(
     }
 }
 
+fn save_compound_extension(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    target: ExprId,
+    member: Option<&InterfaceMember>,
+) {
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let resolved = member
+        .map(|m| &m.resolved)
+        .or_else(|| unit.get_resolved(target));
+    let Some(resolved) = resolved.filter(|r| r.is_extension_member(inf.program)) else {
+        unit.compound_extension_members.remove(&target);
+        return;
+    };
+    let args = member
+        .map(|m| &m.extension_arguments)
+        .or_else(|| unit.extension_arguments.get(&target))
+        .cloned()
+        .unwrap_or_default();
+    unit.compound_extension_members
+        .insert(target, (resolved.clone(), args));
+}
+
 /// For `x op= e` / `x++`: reads the target, returning `(typ lido, typ of write, local)`.
 /// `short_circuit` becomes true when the target is in a `?.`/`?[` chain (the
 /// expression's result is then nullable: `a?.x += 1` is null with `a`
@@ -5794,6 +5859,7 @@ fn read_for_write(
                 }
                 _ => {
                     let read = identifier(inf, cx, tgt, n);
+                    save_compound_extension(inf, cx, tgt, None);
                     let write = name_write_type(inf, cx, tgt, n);
                     (read, write, None)
                 }
@@ -5806,6 +5872,7 @@ fn read_for_write(
         } => {
             let (target, name, null_aware) = (*target, *name, *null_aware);
             let (read, short_circuit_read) = property(inf, cx, tgt, target, name, null_aware);
+            save_compound_extension(inf, cx, tgt, None);
             let recv_read = inf.body_types.units[cx.unit.0 as usize]
                 .get_type(target)
                 .map(|t| {
@@ -5855,6 +5922,7 @@ fn read_for_write(
                     .and_then(|s| inf.explicit_extension_member(x, &args, s, false))
                 {
                     Some(m) => {
+                        save_compound_extension(inf, cx, tgt, Some(&m));
                         if let Some((p0, p1)) = parameters(inf, m.ty) {
                             takes = Some(p0);
                             write = p1;
@@ -5901,6 +5969,7 @@ fn read_for_write(
                     && let Search::Finding(m) = inf.lookup_member(cx.lib, r, op, false)
                     && let Some((p0, p1)) = parameters(inf, m.ty)
                 {
+                    save_compound_extension(inf, cx, tgt, Some(&m));
                     takes = Some(p0);
                     write = p1;
                 }
@@ -6054,8 +6123,7 @@ pub(crate) fn name_write_type(
             inf.core.dynamic_
         }
         NameRef::LexicalMember(f, static_) => {
-            let r = lexical_member_resolved(inf, cx, f, static_);
-            resolver(inf, cx, tgt, r);
+            resolve_lexical_member(inf, cx, tgt, f, static_);
             let fe = inf.program.function(f);
             // An instance setter written where `this` is not available (static
             // method, factory, initializer): the write element is it
@@ -6154,7 +6222,7 @@ pub(crate) fn name_write_type(
                 let nn = inf.non_null(this);
                 return match inf.lookup_member(cx.lib, nn, n.sym, true) {
                     Search::Finding(m) => {
-                        resolver(inf, cx, tgt, m.resolved.clone());
+                        resolve_member(inf, cx, tgt, &m);
                         m.ty
                     }
                     _ => inf.core.dynamic_,
@@ -6162,7 +6230,7 @@ pub(crate) fn name_write_type(
             }
             match inf.lookup_member(cx.lib, this, n.sym, true) {
                 Search::Finding(m) => {
-                    resolver(inf, cx, tgt, m.resolved.clone());
+                    resolve_member(inf, cx, tgt, &m);
                     m.ty
                 }
                 Search::Missing => {
@@ -6170,7 +6238,7 @@ pub(crate) fn name_write_type(
                         && let Some(f) = getter.function
                         && warn_member_without_setter(inf, n, f)
                     {
-                        resolver(inf, cx, tgt, getter.resolved);
+                        resolve_member(inf, cx, tgt, &getter);
                         return getter.ty;
                     }
                     undefined_written_name(inf, cx, n);
@@ -6669,7 +6737,7 @@ fn property_write(
                         &[&text],
                     );
                 }
-                resolver(inf, cx, tgt, m.resolved.clone());
+                resolve_member(inf, cx, tgt, &m);
                 m.ty
             }
             None => {
@@ -6731,7 +6799,7 @@ fn property_write(
                     && let Some(f) = getter.function
                     && warn_member_without_setter(inf, name, f)
                 {
-                    resolver(inf, cx, tgt, getter.resolved);
+                    resolve_member(inf, cx, tgt, &getter);
                     return getter.ty;
                 }
                 if missing_getter && let TypeRef::Extension(x) = rt {
@@ -6813,7 +6881,7 @@ fn property_write(
     // `undefined_extension_setter`, even if the extension has a getter `m`.
     if let Some((x, args)) = cx.overlays.get(&target).cloned() {
         if let Some(m) = inf.explicit_extension_member(x, &args, name.sym, true) {
-            resolver(inf, cx, tgt, m.resolved);
+            resolve_member(inf, cx, tgt, &m);
             return m.ty;
         }
         if inf.extension_static_member(x, name.sym, true).is_some() {
@@ -6879,7 +6947,7 @@ fn property_write(
             .is_some_and(|f| inf.program.function(f).kind == FunctionKind::Function)
     {
         warn_write_to_method(inf, name);
-        resolver(inf, cx, tgt, m.resolved);
+        resolve_member(inf, cx, tgt, &m);
         // `setWriteElement`: a write to a method has type `InvalidType`.
         return inf.table.invalid(inf.core.dynamic_);
     }
@@ -6887,14 +6955,14 @@ fn property_write(
     inf.report_extension_ambiguity(name.span);
     match search {
         Search::Finding(m) => {
-            resolver(inf, cx, tgt, m.resolved.clone());
+            resolve_member(inf, cx, tgt, &m);
             m.ty
         }
         Search::Missing => {
             // The recovered static setter (`lookupStaticSetter`).
             if let Some(m) = inf.instance_access_to_static(cx.lib, recv, name.sym, true, name.span)
             {
-                resolver(inf, cx, tgt, m.resolved);
+                resolve_member(inf, cx, tgt, &m);
                 return m.ty;
             }
             if check_null {
@@ -6912,7 +6980,7 @@ fn property_write(
                             let m = inf.static_member(owner, name.sym, false);
                             warn_write_to_method(inf, name);
                             if let Some(m) = m {
-                                resolver(inf, cx, tgt, m.resolved);
+                                resolve_member(inf, cx, tgt, &m);
                                 return inf.table.invalid(inf.core.dynamic_);
                             }
                             return inf.core.dynamic_;
@@ -6926,7 +6994,7 @@ fn property_write(
             if let Some(getter) = getter {
                 if let Some(f) = getter.function {
                     if warn_member_without_setter(inf, name, f) {
-                        resolver(inf, cx, tgt, getter.resolved);
+                        resolve_member(inf, cx, tgt, &getter);
                         return getter.ty;
                     }
                 } else if let Resolved::Member {
@@ -6937,7 +7005,7 @@ fn property_write(
                     // An enum constant (`static const`): `ASSIGNMENT_TO_CONST`.
                     if inf.program.variable(v).const_ {
                         inf.warning(ASSIGNMENT_TO_CONST.template.to_string(), name.span);
-                        resolver(inf, cx, tgt, getter.resolved);
+                        resolve_member(inf, cx, tgt, &getter);
                         return getter.ty;
                     }
                 }
@@ -7031,7 +7099,7 @@ fn index_write(
     };
     match search {
         Search::Finding(m) => {
-            resolver(inf, cx, tgt, m.resolved.clone());
+            resolve_member(inf, cx, tgt, &m);
             let (pi, pv) = match inf.table.get(m.ty).clone() {
                 Type::Function { positional, .. } => {
                     (positional.first().copied(), positional.get(1).copied())
@@ -7770,7 +7838,7 @@ fn binary_condition(
                             ARGUMENT_TYPE_NOT_ASSIGNABLE.template,
                         );
                     }
-                    resolver(inf, cx, e, m.resolved);
+                    resolve_member(inf, cx, e, &m);
                 }
             } else if let Some(eq) = inf.sym.equal
                 && let Search::Finding(m) = inf.lookup_member(cx.lib, tl, eq, false)
@@ -7809,7 +7877,7 @@ fn binary_condition(
                         ARGUMENT_TYPE_NOT_ASSIGNABLE.template,
                     );
                 }
-                resolver(inf, cx, e, m.resolved);
+                resolve_member(inf, cx, e, &m);
             }
             let (the_equal, different) = equality_flows(inf, cx, left, right, tl, tr);
             if op == BinaryOp::Eq {
