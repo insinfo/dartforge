@@ -336,6 +336,30 @@ pub fn ident(name: &str) -> String {
     }
 }
 
+/// The escape used by package:js for Dart keywords and private names.
+///
+/// ```
+/// assert_eq!(dartforge_emit_js::js::legacy_name("JS$class"), "class");
+/// ```
+pub fn legacy_name(name: &str) -> &str {
+    name.strip_prefix("JS$").unwrap_or(name)
+}
+
+/// A computed key defines an own property even for the prototype setter.
+pub(crate) fn legacy_literal_key(name: &str) -> String {
+    let key = legacy_name(name);
+    if key != name {
+        format!("[{}]", string_literal(key))
+    } else {
+        prop_key(key)
+    }
+}
+
+/// The access to a path of properties (`a.b`) from an object.
+pub fn path_access(path: &str) -> String {
+    path.split('.').map(prop_access).collect()
+}
+
 /// JS property access: a plain identifier or `['...']`.
 pub fn prop_access(name: &str) -> String {
     bump(&NAMES, 1);
