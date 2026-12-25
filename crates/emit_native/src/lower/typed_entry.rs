@@ -385,6 +385,7 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
         if !ctx.compiled_library(class_ref.library)
             || class_ref.modifiers.abstract_
             || super::members::is_mixin(ctx, kid)
+            || super::sdk_source::unfit_private_member(ctx, kid, fid).is_some()
         {
             continue;
         }

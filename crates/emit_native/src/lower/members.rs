@@ -1850,6 +1850,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if (class_ref.modifiers.abstract_ && kid != cdecl) || is_mixin(ctx, kid) {
                 continue;
             }
+            // The class answers with a member that throws.
+            if super::sdk_source::unfit_private_member(ctx, kid, decl_fid).is_some() {
+                open = true;
+                continue;
+            }
             let mut found = false;
             let lin = full_linearization(self.ctx, kid);
             for (pos, &c) in lin.iter().enumerate() {
