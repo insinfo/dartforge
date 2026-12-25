@@ -1,0 +1,3 @@
+-p dartforge-runtime --lib
+-p dartforge-emit-native --lib double_identity
+-p dartforge-emit-native --lib

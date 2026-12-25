@@ -287,13 +287,15 @@ impl Production {
 /// `hasEnvironment` (3.6.2 `options.dart`, `deriveOptions`), after those of the
 /// user, which they replace. `package:expect` reads in them which checks the
 /// level removes, and a program may choose its code by them. dart2js declares
-/// one name more since 3.9: false at every level that this profile has.
+/// one name more since 3.9: false at every level that this profile has. The
+/// platform-private libraries are open to the libraries of `dart2js`.
 fn with_compiler_declarations(
     language: &dartforge_elements::sdk::LanguageOptions,
     sdk_lib: Option<&std::path::Path>,
     op: Options,
 ) -> dartforge_elements::sdk::LanguageOptions {
     let mut language = language.clone();
+    language.private_library_access = Some(dartforge_elements::PrivateLibraryAccess::Dart2js);
     language.defines.extend([
         format!("dart.web.assertions_enabled={}", op.asserts),
         "dart.tool.dart2js=true".into(),

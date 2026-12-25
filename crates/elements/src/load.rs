@@ -513,6 +513,7 @@ fn load_lenient_(
         .map(|(name, _)| name.clone())
         .collect();
     program.compilation_environment = sdk.compilation_environment.clone();
+    program.private_library_access = sdk.private_library_access();
     let mut uri_to_library: HashMap<String, LibraryId> = program
         .libraries
         .iter()
@@ -1859,11 +1860,10 @@ fn resolve_directive_target(
         return Ok((base_uri.to_string(), base_path.map(Path::to_path_buf)));
     }
     if let Some(sdk_name) = uri_str.strip_prefix("dart:") {
-        // Like the CFE: the platform's private libraries (`dart:_internal`,
-        // `dart:_js_helper`…) are only for the platform's own libraries.
+        // Check access before availability, as the CFE does on the VM.
         if sdk.refuses_private_imports
             && sdk_name.starts_with('_')
-            && !base_uri.starts_with("dart:")
+            && !sdk.private_library_access().allows(base_uri)
         {
             return Err("Can't access platform private library.".to_string());
         }

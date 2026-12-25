@@ -10,6 +10,76 @@ use dartforge_frontend::{Feature, LanguageVersion};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+/// Target rules for imports and exports of platform-private libraries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrivateLibraryAccess {
+    #[default]
+    Analyzer,
+    Dartdevc,
+    Dart2js,
+    Vm,
+    SdkOnly,
+}
+
+impl PrivateLibraryAccess {
+    /// Dart 3.6.2 `Target.allowPlatformPrivateLibraryAccess` and its overrides.
+    ///
+    /// ```
+    /// use dartforge_elements::PrivateLibraryAccess;
+    /// assert!(PrivateLibraryAccess::Dart2js.allows("package:js/js.dart"));
+    /// assert!(!PrivateLibraryAccess::Vm.allows("package:js/js.dart"));
+    /// ```
+    pub fn allows(self, importer: &str) -> bool {
+        if importer.starts_with("dart:") {
+            return true;
+        }
+        // The analyzer exempts pairs of libraries (`internal_and_deferred_directives`).
+        if matches!(self, Self::Analyzer | Self::SdkOnly) {
+            return false;
+        }
+        if let Some(package) = importer.strip_prefix("package:") {
+            if package.starts_with("dart_internal/") || package.starts_with("dynamic_modules/") {
+                return true;
+            }
+            if self != Self::Vm
+                && (package.starts_with("dart2js_runtime_metrics/") || package == "js/js.dart")
+            {
+                return true;
+            }
+        }
+        let path = importer.split_once(':').map_or(importer, |(_, path)| path);
+        match self {
+            Self::Dartdevc => {
+                importer.starts_with("dev-dart-app:")
+                    || importer == "package:eval_test/test.dart"
+                    || path.contains("tests/dartdevc")
+                    || path.contains("tests/web/native")
+                    || path.contains("tests/web/internal")
+            }
+            Self::Dart2js => {
+                // dart2js excludes generated copies except for two specific tests.
+                ["tests/web/native", "tests/web/internal"]
+                    .iter()
+                    .any(|pattern| {
+                        path.match_indices(pattern)
+                            .any(|(i, _)| !path[..i].ends_with("generated_"))
+                    })
+                    || path.contains("generated_tests/web/native/native_test")
+                    || path.contains("generated_tests/web/internal/deferred_url_test")
+                    || path.contains("pkg/front_end/testcases/dart2js/native")
+            }
+            Self::Vm => {
+                path.contains("runtime/observatory/tests")
+                    || path.contains("runtime/tests/vm/dart")
+                    || path.contains("tests/standalone/io")
+                    || path.contains("test-lib")
+                    || path.contains("tests/ffi")
+            }
+            Self::Analyzer | Self::SdkOnly => false,
+        }
+    }
+}
+
 /// A `dart:` library of the SDK.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SdkLibrary {
@@ -77,6 +147,9 @@ pub struct LanguageOptions {
     /// refuse. It has no command-line option: it is for the tests of the SDK's
     /// intrinsics, as the directories of native tests `dart2js` exempts.
     pub internal_libraries: bool,
+    /// The rules of another compiler of the same target, for the libraries that
+    /// may use the platform-private ones.
+    pub private_library_access: Option<PrivateLibraryAccess>,
 }
 
 impl LanguageOptions {
@@ -165,6 +238,22 @@ impl LanguageOptions {
 }
 
 impl SdkLayout {
+    pub(crate) fn private_library_access(&self) -> PrivateLibraryAccess {
+        use crate::environment::EnvironmentTarget;
+        match self
+            .compilation_environment
+            .as_ref()
+            .map(|env| env.target())
+        {
+            Some(EnvironmentTarget::NativeJit | EnvironmentTarget::NativeAot) => {
+                PrivateLibraryAccess::Vm
+            }
+            Some(EnvironmentTarget::JavaScript) => PrivateLibraryAccess::Dartdevc,
+            None if self.refuses_private_imports => PrivateLibraryAccess::SdkOnly,
+            None => PrivateLibraryAccess::Analyzer,
+        }
+    }
+
     /// Reads `<lib>/libraries.json` and the `target` section (`dartdevc` or
     /// `dart2js`).
     ///
@@ -526,6 +615,56 @@ impl SdkLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn platform_private_access_depends_on_the_importer() {
+        use PrivateLibraryAccess::{Analyzer, Dart2js, Dartdevc, Vm};
+        assert!(Analyzer.allows("dart:core"));
+        for uri in ["package:js/js.dart", "package:dart_internal/src/a.dart"] {
+            assert!(!Analyzer.allows(uri), "{uri}");
+        }
+        for target in [Dartdevc, Dart2js, Vm] {
+            for uri in [
+                "dart:core",
+                "package:dart_internal/src/a.dart",
+                "package:dynamic_modules/b.dart",
+            ] {
+                assert!(target.allows(uri), "{target:?}: {uri}");
+            }
+            for uri in [
+                "package:js/js.dart",
+                "package:dart2js_runtime_metrics/src/metrics.dart",
+            ] {
+                assert_eq!(target.allows(uri), target != Vm, "{target:?}: {uri}");
+            }
+            for uri in [
+                "package:user/js.dart",
+                "package:js/src/js.dart",
+                "package:js/js.dart.old",
+                "file:///js/js.dart",
+                "package:dart_internal_extra/a.dart",
+                "package:dynamic_modules_extra/b.dart",
+                "package:dart2js_runtime_metrics_extra/c.dart",
+                "package:eval_test/other.dart",
+            ] {
+                assert!(!target.allows(uri), "{target:?}: {uri}");
+            }
+            assert_eq!(
+                target.allows("package:eval_test/test.dart"),
+                target == Dartdevc
+            );
+            assert_eq!(
+                target.allows("file:///tests/dartdevc/a.dart"),
+                target == Dartdevc
+            );
+            assert_eq!(target.allows("file:///tests/ffi/a.dart"), target == Vm);
+        }
+        assert!(Dartdevc.allows("dev-dart-app:/a.dart"));
+        assert!(Dartdevc.allows("file:///generated_tests/web/native/a.dart"));
+        assert!(!Dart2js.allows("file:///generated_tests/web/native/a.dart"));
+        assert!(Dart2js.allows("file:///generated_tests/web/native/native_test.dart"));
+        assert!(Dart2js.allows("file:///tests/web/internal/a.dart"));
+    }
 
     #[test]
     fn reads_dartdevc_section_of_local_sdk() {

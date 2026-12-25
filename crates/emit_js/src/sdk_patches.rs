@@ -6,8 +6,9 @@
 //! through `dart.dload`/`dart.dsend`. Those helpers pull in the whole
 //! `noSuchMethod` path (`InvocationImpl`, `Map.fromIterable`, the map
 //! classes): in a closed world every program pays for it, `print('hi')`
-//! included. Each patch here states the static type the code already has by
-//! contract, without changing what it computes:
+//! included. Most patches state the static type the code already has by
+//! contract, without changing what it computes. The others, which say so,
+//! give the runtime of the development compiler the behavior of dart2js:
 //!
 //! * `diagnoseIndexError(indexable, index)` reads `indexable.length`. Every
 //!   caller passes a JavaScript indexable (`JSArray`, `JSString`, a typed
@@ -24,15 +25,109 @@
 //! The patched file replaces the original through the overlay of
 //! [`SdkLayout`] (the content changes, the path stays), so the SDK cache key
 //! covers it. A patch whose text is not found (another SDK) is skipped: the
-//! original is still correct, only larger.
+//! original is still correct, only larger, or it behaves as in development.
 
 use dartforge_elements::sdk::SdkLayout;
 use std::path::{Path, PathBuf};
+
+/// The implementation of `dart:developer`.
+const DEVELOPER: &str = "_internal/js_dev_runtime/patch/developer_patch.dart";
 
 /// (switch, file under the SDK's `lib/`, original text, replacement). The
 /// switch is an environment variable that, set to `0`, leaves the patch out
 /// (`DARTFORGE_JSPROD_SDK_PATCHES=0` leaves them all out).
 const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    // `Uri.base` where there is no `location`, such as in Node: `null`, as in
+    // dart2js, which makes `Uri.base` throw an `UnsupportedError`; not `''`,
+    // which it took for a URI.
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_helper.dart",
+        r#"  static String currentUri() {
+    // In a browser return self.location.href.
+    if (JS<bool>('!', '!!#.location', dart.global_)) {
+      return JS<String>('!', '#.location.href', dart.global_);
+    }
+
+    // TODO(vsm): Consider supporting properly in non-browser settings.
+    return '';
+  }"#,
+        r#"  static String? currentUri() =>
+      JS<String?>('', '#.location?.href ?? null', dart.global_);"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "    String uri = Primitives.currentUri();",
+        "    String? uri = Primitives.currentUri();",
+    ),
+    // `dart:developer` in production, as in the `developer_patch.dart` of
+    // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
+    // extension is registered without a debugger attached (twice is an error),
+    // and `Timeline` does nothing where the host has no User Timing API. The
+    // hooks of `package:dwds` serve only the development profile. `debugger`
+    // and the arguments of a `Timeline` event stay as they are: there, dart2js
+    // calls a JavaScript function that does not exist and loses the arguments.
+    (
+        None,
+        DEVELOPER,
+        r#"Object? inspect(Object? object) {
+  // Note: this log level does not show up by default in Chrome.
+  // This is used for communication with the debugger service.
+  JS('', 'console.debug("dart.developer.inspect", #)', object);
+"#,
+        "Object? inspect(Object? object) {\n",
+    ),
+    (
+        None,
+        DEVELOPER,
+        LOG_3_6,
+        "  // Nothing, as in dart2js 3.6.2.\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        LOG_3_14,
+        "  // Nothing, as in dart2js 3.14.5.\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        r#"  if (!_debuggerAttached) {
+    if (!_issuedRegisterExtensionWarning) {
+      var message = 'registerExtension() $_developerSupportWarning';
+      JS('', 'console.warn(#)', message);
+      _issuedRegisterExtensionWarning = true;
+    }
+    return;
+  }
+  // TODO(46377) Update this check when we have a documented API for DDC apps.
+  if (JS<bool>('!', r'!!#.$emitRegisterEvent', dart.global_)) {
+    _extensions[method] = handler;
+    // See hooks assigned by package:dwds:
+    // https://github.com/dart-lang/webdev/blob/de05cf9fbbfe088be74bb61df4a138289a94d902/dwds/web/client.dart#L223
+    JS('', r'#.$emitRegisterEvent(#)', dart.global_, method);
+  }
+}"#,
+        "  _extensions[method] = handler;\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        "bool get extensionStreamHasListener => _debuggerAttached;",
+        "bool get extensionStreamHasListener => false;",
+    ),
+    (
+        None,
+        DEVELOPER,
+        "bool _isDartStreamEnabled() {\n  return true;\n}",
+        r#"bool _isDartStreamEnabled() => _hasUserTiming;
+
+final bool _hasUserTiming = JS<bool>(
+    '!',
+    '((p) => p instanceof Object && p.measure != null && p.mark != null && p.clearMeasures != null && p.clearMarks != null)(#.performance)',
+    dart.global_);"#,
+    ),
     // `JSArray.addAll` of a JavaScript array: the `for`-in of the runtime
     // walks it natively, with no test of the length, so `list.addAll(list)`
     // never ended. `_addAllFromArray` of the `JSArray` of dart2js 3.14.5: the
@@ -1502,7 +1597,201 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     return _ddcNewLoadLibraryTiming ? Future(() {}) : Future.value();
   } else {"##,
     ),
+    // The text of a native object that has no `toString` of its own. DDC's
+    // interceptors take the JavaScript one (`[object DataView]`); those of
+    // dart2js, whose answers production gives, take the one of `Object`
+    // (`Instance of 'NativeByteData'`). Only the classes themselves change:
+    // `ByteBuffer` and `ByteData` here, and the native classes of `dart:html`
+    // and its relatives through the superclass that [`WEB_LIBRARIES`] gives
+    // them. An object that no class of the program describes keeps the
+    // JavaScript text, as in dart2js.
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "final class NativeByteBuffer extends JavaScriptObject implements ByteBuffer {\n",
+        r#"final class NativeByteBuffer extends JavaScriptObject implements ByteBuffer {
+  String toString() => "Instance of 'NativeByteBuffer'";
+
+"#,
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "final class NativeByteData extends NativeTypedData implements ByteData {\n",
+        r#"final class NativeByteData extends NativeTypedData implements ByteData {
+  String toString() => "Instance of 'NativeByteData'";
+
+"#,
+    ),
+    // The read-only views are classes of DDC around the list or the data; in
+    // dart2js they are the native classes, marked. Their text and their
+    // `runtimeType` are the ones of those.
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  _UnmodifiableByteDataView(ByteData data) : _data = data;\n",
+        r#"  _UnmodifiableByteDataView(ByteData data) : _data = data;
+
+  Type get runtimeType => ByteData;
+
+  String toString() => "Instance of 'NativeByteData'";
+"#,
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Uint8List _createList(int length) => Uint8List(length);\n",
+        "  Uint8List _createList(int length) => Uint8List(length);\n\n  Type get runtimeType => Uint8List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Int8List _createList(int length) => Int8List(length);\n",
+        "  Int8List _createList(int length) => Int8List(length);\n\n  Type get runtimeType => Int8List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Uint8ClampedList _createList(int length) => Uint8ClampedList(length);\n",
+        "  Uint8ClampedList _createList(int length) => Uint8ClampedList(length);\n\n  Type get runtimeType => Uint8ClampedList;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Uint16List _createList(int length) => Uint16List(length);\n",
+        "  Uint16List _createList(int length) => Uint16List(length);\n\n  Type get runtimeType => Uint16List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Int16List _createList(int length) => Int16List(length);\n",
+        "  Int16List _createList(int length) => Int16List(length);\n\n  Type get runtimeType => Int16List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Uint32List _createList(int length) => Uint32List(length);\n",
+        "  Uint32List _createList(int length) => Uint32List(length);\n\n  Type get runtimeType => Uint32List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Int32List _createList(int length) => Int32List(length);\n",
+        "  Int32List _createList(int length) => Int32List(length);\n\n  Type get runtimeType => Int32List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Uint64List _createList(int length) => Uint64List(length);\n",
+        "  Uint64List _createList(int length) => Uint64List(length);\n\n  Type get runtimeType => Uint64List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Int64List _createList(int length) => Int64List(length);\n",
+        "  Int64List _createList(int length) => Int64List(length);\n\n  Type get runtimeType => Int64List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Int32x4List _createList(int length) => Int32x4List(length);\n",
+        "  Int32x4List _createList(int length) => Int32x4List(length);\n\n  Type get runtimeType => Int32x4List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Float32x4List _createList(int length) => Float32x4List(length);\n",
+        "  Float32x4List _createList(int length) => Float32x4List(length);\n\n  Type get runtimeType => Float32x4List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Float64x2List _createList(int length) => Float64x2List(length);\n",
+        "  Float64x2List _createList(int length) => Float64x2List(length);\n\n  Type get runtimeType => Float64x2List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Float32List _createList(int length) => Float32List(length);\n",
+        "  Float32List _createList(int length) => Float32List(length);\n\n  Type get runtimeType => Float32List;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  Float64List _createList(int length) => Float64List(length);\n",
+        "  Float64List _createList(int length) => Float64List(length);\n\n  Type get runtimeType => Float64List;\n",
+    ),
+    // The buffer of a read-only view is an object of a class in dart2js too, with
+    // another name.
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "final class _UnmodifiableByteBufferView implements ByteBuffer {\n  final ByteBuffer _data;\n\n  _UnmodifiableByteBufferView(ByteBuffer data) : _data = data;\n",
+        "final class _UnmodifiableNativeByteBufferView implements ByteBuffer {\n  final ByteBuffer _data;\n\n  _UnmodifiableNativeByteBufferView(ByteBuffer data) : _data = data;\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  ByteBuffer get buffer => _UnmodifiableByteBufferView(_data.buffer);\n\n  void _unsupported() {\n    throw UnsupportedError(\"An UnmodifiableByteDataView may not be modified\");\n",
+        "  ByteBuffer get buffer => _UnmodifiableNativeByteBufferView(_data.buffer);\n\n  void _unsupported() {\n    throw UnsupportedError(\"An UnmodifiableByteDataView may not be modified\");\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "  TD asUnmodifiableView() => unsafeCast<TD>(this);\n\n  ByteBuffer get buffer => _UnmodifiableByteBufferView(_data.buffer);\n",
+        "  TD asUnmodifiableView() => unsafeCast<TD>(this);\n\n  ByteBuffer get buffer => _UnmodifiableNativeByteBufferView(_data.buffer);\n",
+    ),
+    (
+        NATIVE_TEXT,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        "/// Interceptor base class for JavaScript objects not recognized as some more\n/// specific native type.\n",
+        r#"/// Superclass, in production, of the native classes of `dart:html` and its
+/// relatives, for the text that dart2js gives their objects.
+class NativeWebObject extends JavaScriptObject {
+  const NativeWebObject();
+
+  String toString() =>
+      "Instance of '${dart.typeName(dart.getReifiedType(this))}'";
+}
+
+/// Interceptor base class for JavaScript objects not recognized as some more
+/// specific native type.
+"#,
+    ),
 ];
+
+/// The body of `log` of `dart:developer` in the SDK 3.6.2.
+const LOG_3_6: &str = r##"  Object items =
+      JS('!', '{ message: #, name: #, level: # }', message, name, level);
+  if (time != null) JS('', '#.time = #', items, time);
+  if (sequenceNumber != null) {
+    JS('', '#.sequenceNumber = #', items, sequenceNumber);
+  }
+  if (zone != null) JS('', '#.zone = #', items, zone);
+  if (error != null) JS('', '#.error = #', items, error);
+  if (stackTrace != null) JS('', '#.stackTrace = #', items, stackTrace);
+
+  JS('', 'console.debug("dart.developer.log", #)', items);
+}"##;
+
+/// The same body in the SDK 3.14.5, which formats it otherwise.
+const LOG_3_14: &str = r##"  Object items = JS(
+    '!',
+    '{ message: #, name: #, level: # }',
+    message,
+    name,
+    level,
+  );
+  if (time != null) JS('', '#.time = #', items, time);
+  if (sequenceNumber != null) {
+    JS('', '#.sequenceNumber = #', items, sequenceNumber);
+  }
+  if (zone != null) JS('', '#.zone = #', items, zone);
+  if (error != null) JS('', '#.error = #', items, error);
+  if (stackTrace != null) JS('', '#.stackTrace = #', items, stackTrace);
+
+  JS('', 'console.debug("dart.developer.log", #)', items);
+}"##;
 
 /// Edits on top of [`PATCHES`] under `--legacy-browsers`: the texts of ours
 /// that have syntax newer than ES2017, rewritten without it (the SDK's own
@@ -1524,6 +1813,23 @@ const LEGACY_PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "            'return new RegExp(#, # + # + # + # + #);'\n            '} catch (e) {'\n            'try {'\n            'return dartforgeRegExp(#, # + # + # + # + #);'\n            '} catch (_) {'\n            'return e;'\n            '}'\n            '}'\n            '})()',\n        source,\n        m,\n        i,\n        u,\n        s,\n        g,\n        source,\n        m,\n        i,\n        u,\n        s,\n        g);\n",
     ),
 ];
+
+/// The libraries whose native classes extend `NativeWebObject` in production,
+/// and not `JavaScriptObject`: every mention of the second in them is the import
+/// or an `extends`.
+const WEB_LIBRARIES: &[&str] = &[
+    "html/dart2js/html_dart2js.dart",
+    "indexed_db/dart2js/indexed_db_dart2js.dart",
+    "svg/dart2js/svg_dart2js.dart",
+    "web_audio/dart2js/web_audio_dart2js.dart",
+    "web_gl/dart2js/web_gl_dart2js.dart",
+];
+
+/// `(from, to)` of [`WEB_LIBRARIES`].
+const WEB_SUPERCLASS: (&str, &str) = ("JavaScriptObject", "NativeWebObject");
+
+/// The switch of the texts of native objects.
+const NATIVE_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_NATIVE_TEXT");
 
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list
@@ -1575,6 +1881,31 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
             sdk.replacements.insert(original, path);
         }
     }
+    if switched_off(NATIVE_TEXT) {
+        return;
+    }
+    // The superclass exists only in a patched `interceptors.dart`.
+    let interceptors =
+        normalize(&(sdk.root).join("_internal/js_dev_runtime/private/interceptors.dart"));
+    let has_superclass = (sdk.replacements.get(&interceptors))
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .is_some_and(|t| t.contains(&format!("class {} extends", WEB_SUPERCLASS.1)));
+    if !has_superclass {
+        return;
+    }
+    for file in WEB_LIBRARIES {
+        let original = normalize(&sdk.root.join(file));
+        if sdk.replacements.contains_key(&original) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&original) else {
+            continue;
+        };
+        let text = text.replace(WEB_SUPERCLASS.0, WEB_SUPERCLASS.1);
+        if let Some(path) = write_by_content(dir, file, &text) {
+            sdk.replacements.insert(original, path);
+        }
+    }
 }
 
 /// Recover the canonical source only for a byte-exact current compiler overlay.
@@ -1582,6 +1913,11 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path, legacy_browsers: bool) {
 pub(crate) fn original_if_current_patch(file: &str, selected: &str) -> Option<String> {
     if std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").is_ok_and(|v| v == "0") {
         return None;
+    }
+    if WEB_LIBRARIES.contains(&file) && !switched_off(NATIVE_TEXT) {
+        let (from, to) = WEB_SUPERCLASS;
+        let canonical = selected.replace(to, from);
+        return (canonical.replace(from, to) == selected).then_some(canonical);
     }
     let edits: Vec<_> = PATCHES
         .iter()
@@ -1658,6 +1994,28 @@ fn write_by_content(dir: &Path, file: &str, text: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::PATCHES;
+
+    /// The patches of `dart:developer` and of `Uri.base` find their text in
+    /// both SDKs, one `log` body in each.
+    #[test]
+    fn the_runtime_patches_apply_to_the_installed_sdk() {
+        let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
+            return;
+        };
+        for (_, file, old, _) in PATCHES {
+            let runtime = *file == super::DEVELOPER || old.contains("rimitives.currentUri();");
+            if !runtime || [super::LOG_3_6, super::LOG_3_14].contains(old) {
+                continue;
+            }
+            let text = std::fs::read_to_string(lib.join(file)).unwrap();
+            let text = text.replace("\r\n", "\n");
+            assert_eq!(text.matches(old).count(), 1, "{file}: {old}");
+        }
+        let text = std::fs::read_to_string(lib.join(super::DEVELOPER)).unwrap();
+        let text = text.replace("\r\n", "\n");
+        let found = [super::LOG_3_6, super::LOG_3_14].map(|b| text.matches(b).count());
+        assert_eq!(found.iter().sum::<usize>(), 1);
+    }
 
     #[test]
     fn inverse_requires_complete_exact_roundtrip() {
