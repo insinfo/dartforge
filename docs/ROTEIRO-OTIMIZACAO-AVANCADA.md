@@ -20,6 +20,7 @@ A ordem das prioridades está em [FILOSOFIA.md](FILOSOFIA.md).
    `dart compile exe`, com a máquina livre. Passe que só encurta o grafo não entra ligado.
 4. Tempo e memória de compilação e tamanho do executável são medidos junto. Nenhum deles
    pode ficar pior que o da ferramenta oficial por causa de um passe.
+   A única exceção é o futuro modo `max`, com os limites da [FILOSOFIA.md](FILOSOFIA.md).
 5. Primeiro ver como a VM do Dart (`runtime/vm/compiler`, `pkg/vm/lib/transformations`) e o
    dart2js resolvem; portar; só então ir além.
 

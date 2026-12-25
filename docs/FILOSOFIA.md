@@ -38,7 +38,19 @@ correta e rápida. Até ela existir, fica a forma correta.
 - **Compatível com Dart, livre por dentro.** A semântica é obrigatória; a arquitetura da VM e do
   dart2js não é. Primeiro se estuda e se porta o que eles fazem; depois se vai além.
 
-## O limite atual
+## O limite, e a única exceção
 
 Nenhum passe pode deixar o tempo de compilação, a memória da compilação ou o tamanho do
-executável pior que o da ferramenta oficial (regra 4 do roteiro).
+executável pior que o da ferramenta oficial. Vale para o desenvolvimento e para o `--optimize`.
+
+A exceção, decidida pelo proprietário em 25/12/2026, é um terceiro modo, `max`, que **ainda não
+existe**. Ele só é criado quando houver um passe que precise dele, e obedece a isto:
+
+- só vale quando a pessoa o pede; nunca é o padrão;
+- cada passe que só roda nele tem um ganho de execução medido, contra o `--optimize`;
+- há um teto: até duas vezes o tempo e a memória da ferramenta oficial no mesmo programa. É um
+  valor inicial, revisto com a primeira medição real;
+- a correção é a mesma, com a mesma prova completa dos outros modos.
+
+O `max` não serve de desculpa para um custo que já existe. A primeira compilação otimizada do
+nativo, com o cache vazio, usa cerca de 2,5 GB: é um problema a corrigir no `--optimize`.
