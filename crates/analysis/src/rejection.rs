@@ -633,6 +633,47 @@ fn library_errors(
             );
         }
     }
+    applications_over_factories(program, interner, lib, found);
+}
+
+/// A mixin application, named or of a `with` clause, over a class that only has
+/// factories: the CFE gives it a default constructor, whose `super()` finds none
+/// (`installForwardingConstructors`, `kernel_target.dart`). The analyzer has no
+/// message for some of them; this one is what it says of the others.
+fn applications_over_factories(
+    program: &Program,
+    interner: &Interner,
+    lib: LibraryId,
+    found: &mut Vec<(UnitId, Diagnostic)>,
+) {
+    use dartforge_elements::model::ClassKind;
+    use dartforge_frontend::ast::DeclKind;
+    for &c in &program.index().library_classes[lib.0 as usize] {
+        let class = program.class(c);
+        let (Some(d), Some(s)) = (class.decl, class.supertype_class) else {
+            continue;
+        };
+        let sup = program.class(s);
+        if class.library != lib
+            || !matches!(class.kind, ClassKind::Class | ClassKind::MixinApplication)
+            || class.mixin_classes.is_empty()
+            || sup.kind != ClassKind::Class
+            || sup.constructors.is_empty()
+            || (sup.constructors.values()).any(|&f| !program.function(f).factory)
+        {
+            continue;
+        }
+        let DeclKind::Class(k) = &program.unit(d.unit).ast.decl(d.decl).kind else {
+            continue;
+        };
+        let at = |(u, e): &(UnitId, Diagnostic)| *u == d.unit && e.span == k.name.span;
+        if !found.iter().any(at) {
+            let names = [interner.resolve(class.name), interner.resolve(sup.name)];
+            let code =
+                dartforge_diagnostics::codes::compile_time_error::NO_GENERATIVE_CONSTRUCTORS_IN_SUPERCLASS;
+            found.push((d.unit, Diagnostic::with_code(code, k.name.span, names)));
+        }
+    }
 }
 
 /// `final` fields and variables that nothing initializes, and the non-nullable

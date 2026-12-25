@@ -2536,8 +2536,8 @@ impl<'a> Engine<'a> {
     }
 
     /// `C.name(..)` / `C(..)` through the class: the declared constructor, or
-    /// — a class with no constructor at all (`class C = S with M`, abstract) —
-    /// the direct instantiation, forwarding to the superclass constructor of
+    /// — a mixin application, `class C = S with M;`, which has none — the
+    /// direct instantiation, forwarding to the superclass constructor of
     /// that name (a mixin application has every generative constructor of its
     /// superclass, named ones included).
     pub(crate) fn create(&mut self, c: ClassId, name: &str, tearoff: bool) {
@@ -3223,9 +3223,8 @@ impl<'a> Engine<'a> {
             if let Some(f) = self.constructor(s, name) {
                 return Some(f);
             }
-            // A mixin application (synthetic or `class C = S with M`) and an
-            // abstract class without a constructor: the emitter writes a `new`
-            // that only forwards to the superclass (`emit_super_call_default`).
+            // A mixin application (synthetic or `class C = S with M`): the
+            // emitter writes constructors that only forward to the superclass.
             let no_ctor = p.class(s).constructors.is_empty();
             if (p.class(s).decl.is_some() && !no_ctor) || n > 32 {
                 return None;

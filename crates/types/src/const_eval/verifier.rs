@@ -451,6 +451,26 @@ impl Verifier<'_, '_> {
         !is_const
     }
 
+    /// Whether the constructor `name` of `class` is `const`, also a forwarded one
+    /// and the primary of an extension type; `None` without that constructor.
+    fn const_constructor(&self, class: ClassId, name: dartforge_intern::SymbolId) -> Option<bool> {
+        let program = self.m.program;
+        if let Some((f, owner)) = program.constructor_or_forwarded(class, name) {
+            let const_ = program.function(program.public(f)).const_;
+            return Some(
+                const_ && (owner == class || super::forwards_const(program, self.m.table, class)),
+            );
+        }
+        let d = program.class(class).decl?;
+        match &program.unit(d.unit).ast.decl(d.decl).kind {
+            ast::DeclKind::ExtensionType(et) => {
+                let written = et.constructor.map(|n| n.sym);
+                (written.or_else(|| self.m.interner.lookup("")) == Some(name)).then_some(et.const_)
+            }
+            _ => None,
+        }
+    }
+
     /// `isConst` of constructor `the_key` as seen by class `c` (forwarded in mixin
     /// applications); `None` without a constructor.
     fn const_forwarded_constructor(
@@ -499,7 +519,7 @@ impl Verifier<'_, '_> {
                 .table
                 .get(self.m.outline.typedefs[td.0 as usize].target_type)
             {
-                Type::Interface { class, .. } => *class,
+                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => *class,
                 _ => return,
             },
             _ => return,
@@ -507,21 +527,14 @@ impl Verifier<'_, '_> {
         // The constructor: the last name, if it is a constructor of the class;
         // otherwise the unnamed one.
         let last = m.name.last().map(|n| n.sym);
-        let named_one = (m.name.len() >= 2)
-            .then_some(last)
-            .flatten()
-            .filter(|&s| {
-                interner.resolve(s) != "new"
-                    && interner.resolve(s) != interner.resolve(program.class(cls).name)
-            })
-            .and_then(|s| program.class(cls).constructors.get(&s).copied());
-        let f = named_one.or_else(|| {
-            interner
-                .lookup("")
-                .and_then(|k| program.class(cls).constructors.get(&k).copied())
+        let named_one = (m.name.len() >= 2).then_some(last).flatten().filter(|&s| {
+            interner.resolve(s) != "new"
+                && interner.resolve(s) != interner.resolve(program.class(cls).name)
         });
-        let Some(f) = f else { return };
-        if !program.function(program.public(f)).const_ {
+        let is_const = named_one
+            .and_then(|s| self.const_constructor(cls, s))
+            .or_else(|| self.const_constructor(cls, interner.lookup("")?));
+        if is_const != Some(true) {
             return;
         }
         for x in args.args.iter() {
@@ -896,11 +909,9 @@ impl Verifier<'_, '_> {
                     .flatten();
                 let non_const = match tgt {
                     Some(g) => !program.function(program.public(g)).const_,
-                    // `class E = A with M;` has the constructors of `A`.
-                    None if forwarded.is_some() => forwarded == Some(false),
-                    // A superclass without a declared constructor: the implicit
-                    // default one, which is not `const`.
-                    None => program.class(sup).constructors.is_empty() && super_name.is_none(),
+                    // `class E = A with M;` has the constructors of `A`; one that
+                    // does not exist has another message.
+                    None => forwarded == Some(false),
                 };
                 if non_const {
                     // Without a written `super(…)`, the `implicitErrorRange`: for

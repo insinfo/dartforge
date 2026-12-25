@@ -1536,10 +1536,14 @@ pub(crate) fn the_call(
             TypeRef::Extension(_) => unreachable!(),
         };
         record_reference(inf, cx, recv);
-        if !matches!(
-            inf.program.class(c).kind,
-            ClassKind::Enum | ClassKind::Mixin
-        ) {
+        if inf.program.class(c).kind == ClassKind::Mixin {
+            let sp = creation_named_type(inf, cx, recv, &[]);
+            inf.warning_with_code(
+                dartforge_diagnostics::codes::compile_time_error::MIXIN_INSTANTIATE,
+                sp,
+                &[],
+            );
+        } else if inf.program.class(c).kind != ClassKind::Enum {
             let base = match &a.expr(recv).kind {
                 ExprKind::TypeArguments { target: b, .. } => *b,
                 _ => recv,
@@ -1780,6 +1784,31 @@ pub(crate) fn the_call(
         inf.arity_target = None;
         return (t, false);
     }
+    // `C.new()` without the unnamed constructor: a method call that finds
+    // nothing (`NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT`, at the `new`). An enum
+    // always has a generative one, or an unnamed factory.
+    if ctor.is_none()
+        && let ExprKind::Property {
+            target: recv, name, ..
+        } = &a.expr(target).kind
+        && Some(name.sym) == inf.sym.new_
+        && !matches!(a.expr(*recv).kind, ExprKind::TypeArguments { .. })
+        && let Some(TypeRef::Class(c, _) | TypeRef::Alias(c, _, _)) = type_reference(inf, cx, *recv)
+        && inf.program.class(c).kind != ClassKind::Enum
+        && (inf.sym.empty).is_some_and(|v| inf.constructor_or_primary(c, v).is_none())
+    {
+        record_reference(inf, cx, *recv);
+        let class = inf.interner.resolve(inf.program.class(c).name).to_string();
+        inf.warning_with_code(
+            dartforge_diagnostics::codes::compile_time_error::NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT,
+            name.span,
+            &[&class],
+        );
+        for arg in args.args.iter() {
+            infer_free(inf, cx, arg.value);
+        }
+        return (inf.table.invalid(inf.core.dynamic_), false);
+    }
     // `E()`: the enum's implicit unnamed constructor is not in the
     // constructor table (so `target_constructor` did not find it), but it
     // exists and is generative. With an explicit name, the arm above already
@@ -1792,22 +1821,6 @@ pub(crate) fn the_call(
             TypeRef::Class(c, _) | TypeRef::Alias(c, _, _) => c,
             TypeRef::Extension(_) => unreachable!(),
         };
-        // `A()` of an abstract class without a declared constructor: the
-        // implicit default is generative (`INSTANTIATE_ABSTRACT_CLASS`).
-        {
-            let k = inf.program.class(c);
-            if matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
-                && (k.modifiers.abstract_ || k.modifiers.sealed)
-                && k.constructors.is_empty()
-            {
-                let sp = creation_named_type(inf, cx, target, &args.type_args);
-                inf.warning_with_code(
-                    dartforge_diagnostics::codes::compile_time_error::INSTANTIATE_ABSTRACT_CLASS,
-                    sp,
-                    &[],
-                );
-            }
-        }
         if inf.program.class(c).kind == ClassKind::Enum
             && inf
                 .sym
@@ -1828,12 +1841,14 @@ pub(crate) fn the_call(
         // `C()` rewritten as a creation (`ast_rewrite.dart`) without the unnamed
         // constructor, nor the implicit one: `NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT`
         // at the named type (`_checkForNewWithUndefinedConstructor`).
-        if matches!(inf.program.class(c).kind, ClassKind::Class | ClassKind::MixinApplication)
-            && inf.sym.empty.is_some_and(|v| inf.constructor_of(c, v).is_none())
+        // A mixin has none: `MIXIN_INSTANTIATE`, at the same place
+        // (`_checkForConstOrNewWithMixin`).
+        let k = inf.program.class(c);
+        if k.kind != ClassKind::Enum
+            && inf.sym.empty.is_some_and(|v| inf.constructor_or_primary(c, v).is_none())
             // A declared `A.new()` (without `constructor-tearoffs` the model keeps
             // the key `new`) is the unnamed one.
             && inf.sym.new_.is_none_or(|n| inf.constructor_of(c, n).is_none())
-            && !super::functions::without_implicit_name(inf, c)
         {
             let sp = creation_named_type(inf, cx, target, &args.type_args);
             let base = match &a.expr(target).kind {
@@ -1854,7 +1869,21 @@ pub(crate) fn the_call(
                 },
                 _ => String::new(),
             };
-            inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT, sp, &[&qualified]);
+            let n = args.type_args.len();
+            let expected = inf.outline.classes[c.0 as usize].type_params.len();
+            if n != 0 && n != expected && matches!(rt, TypeRef::Class(..)) {
+                let name = inf.interner.resolve(k.name).to_string();
+                inf.report_type_arguments(&name, expected, n, sp);
+            }
+            {
+                use dartforge_diagnostics::codes::compile_time_error as code;
+                if k.kind == ClassKind::Mixin {
+                    inf.warning_with_code(code::MIXIN_INSTANTIATE, sp, &[]);
+                } else {
+                    let code = code::NEW_WITH_UNDEFINED_CONSTRUCTOR_DEFAULT;
+                    inf.warning_with_code(code, sp, &[&qualified]);
+                }
+            }
             for arg in args.args.iter() {
                 infer_free(inf, cx, arg.value);
             }
@@ -1884,11 +1913,7 @@ pub(crate) fn the_call(
             };
             if let Some(targs) = targs {
                 let t = match alias {
-                    None => inf.table.intern(Type::Interface {
-                        class: c,
-                        args: targs.into_boxed_slice(),
-                        nullable: false,
-                    }),
+                    None => inf.class_type_with_args(c, targs),
                     Some(td) => {
                         let target_ty = inf.outline.typedefs[td.0 as usize].target_type;
                         let map = inf.map(&params, &targs);
@@ -3158,7 +3183,7 @@ pub(crate) fn inferable_alias(
 /// the class was named: the inferred parameters are the alias's and the
 /// signature is the constructor's with the arguments of the alias's target.
 #[allow(clippy::too_many_arguments)]
-fn build_with(
+pub(crate) fn build_with(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
     e: Option<ExprId>,
@@ -3764,40 +3789,12 @@ pub(crate) fn instantiation(
         return inf.core.dynamic_;
     }
     let Some(f) = f else {
-        // Without a declared constructor, the implicit unnamed one exists (the
-        // synthetic element): nothing to report for it.
-        // In a mixin application the constructors are the generative ones
-        // forwarded from the superclass: the implicit unnamed one only exists
-        // if the superclass (recursively) declares no constructor.
-        let mut owner = c;
-        let mut rounds = 0;
-        while inf.program.class(owner).kind == ClassKind::MixinApplication
-            && inf.program.class(owner).constructors.is_empty()
-            && let Some(s) = inf.program.class(owner).supertype_class
-            && rounds < 32
-        {
-            owner = s;
-            rounds += 1;
-        }
-        // `new C.new()` names the unnamed constructor.
+        // The implicit unnamed one of an enum is not an element: nothing to
+        // report for it. `new C.new()` names the unnamed constructor.
         let unnamed = constructor.is_none_or(|n| Some(n.sym) == inf.sym.new_);
-        let implicit = unnamed && inf.program.class(owner).constructors.is_empty();
-        if !implicit {
+        let k = inf.program.class(c);
+        if !(unnamed && k.kind == ClassKind::Enum && k.constructors.is_empty()) {
             undefined_constructor(inf, a, ty, name, constructor, ctor_of_name, constant);
-        }
-        // Without a declared constructor: the implicit default (generative).
-        if unnamed && inf.program.class(c).constructors.is_empty() {
-            let k = inf.program.class(c);
-            if matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
-                && (k.modifiers.abstract_ || k.modifiers.sealed)
-            {
-                let sp = a.ty(ty).span;
-                inf.warning_with_code(
-                    dartforge_diagnostics::codes::compile_time_error::INSTANTIATE_ABSTRACT_CLASS,
-                    sp,
-                    &[],
-                );
-            }
         }
         for x in args.args.iter() {
             infer_free(inf, cx, x.value);
