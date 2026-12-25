@@ -124,3 +124,126 @@ fn jit_and_reload_select_the_policy_and_keep_the_program_arguments() {
         }
     }
 }
+
+/// The programs of `tests/fixtures/lengths_*.dart`: a length whose size in bytes
+/// overflows gives an error, never an object smaller than its length.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn lengths_that_overflow_never_give_a_smaller_object() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/lengths-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["views", "padding", "insert_all"] {
+        let source = root.join(format!("tests/fixtures/lengths_{name}.dart"));
+        let expected = std::fs::read_to_string(source.with_extension("txt"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        for options in [&[][..], &["--optimize"], &["--memory=arc"]] {
+            let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+            let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+                .arg("compile-native")
+                .arg(&source)
+                .args(options)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {options:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for stress in ["0", "1"] {
+                let mut program = Command::new(&exe);
+                check(
+                    program.env("DARTFORGE_GC_STRESS", stress).output().unwrap(),
+                    &expected,
+                );
+            }
+        }
+        if cfg!(feature = "jit") {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+            check(run.arg("run").arg(&source).output().unwrap(), &expected);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `tests/fixtures/memory_exhausted.dart`: memory that runs out with small objects
+/// is an `OutOfMemoryError` the program catches, in each way it can run out.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn exhausted_memory_is_an_error_the_program_catches() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/exhausted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = root.join("tests/fixtures/memory_exhausted.dart");
+    let expected = std::fs::read_to_string(source.with_extension("txt"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for options in [
+        &[][..],
+        &["--optimize"],
+        &["--optimize", "--exceptions", "tables"],
+        &["--memory=arc"],
+    ] {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+            .arg("compile-native")
+            .arg(&source)
+            .args(options)
+            .arg("-o")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{options:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut program = Command::new(&exe);
+        check(
+            program.env("DARTFORGE_HEAP_MAX_MB", "64").output().unwrap(),
+            &expected,
+        );
+    }
+    if cfg!(feature = "jit") {
+        let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        run.env("DARTFORGE_HEAP_MAX_MB", "64");
+        check(run.arg("run").arg(&source).output().unwrap(), &expected);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `tests/fixtures/memory_live.dart` keeps more alive than the ceiling of the other
+/// tests, so it runs under one of its own, and under the default of the product.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn a_program_may_keep_hundreds_of_megabytes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/live-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+    let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .arg("compile-native")
+        .arg(root.join("tests/fixtures/memory_live.dart"))
+        .arg("--optimize")
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    for ceiling in [Some("1024"), None] {
+        let mut program = Command::new(&exe);
+        match ceiling {
+            Some(mb) => program.env("DARTFORGE_HEAP_MAX_MB", mb),
+            None => program.env_remove("DARTFORGE_HEAP_MAX_MB"),
+        };
+        check(program.output().unwrap(), "6000000 18000009633400\n");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

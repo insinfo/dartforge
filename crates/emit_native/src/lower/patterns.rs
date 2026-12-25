@@ -8,20 +8,23 @@
 //! tries the second side only if the first fails; a constant pattern matches if
 //! `constant == value` (the constant's `==`); a relational one is `value op
 //! operand`; a list one checks the exact length (or the minimum, with `...`);
-//! a map one checks `containsKey` before reading; an object one tests the type and
-//! reads the getters by name.
+//! a map one reads each key and checks `containsKey` for a null value; an object
+//! one tests the type and reads the getters by name. Each member of the matched
+//! value is read once in the whole construct (`match_cache.rs`).
 //!
 //! The statements and expressions with patterns (`switch`, `if-case`, declaration and
 //! assignment by pattern, `for-in` with a pattern) are at the end.
 
 use super::fn_builder::FnBuilder;
 use super::locals::Mode;
+use super::match_cache::Matched;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, PatternId, PatternKind, StmtId};
 use dartforge_intern::SymbolId;
-use dartforge_types::resolved::MemberRef;
+use dartforge_types::resolved::ExtensionSite;
+use dartforge_types::resolved::{MemberRef, Resolved};
 use std::collections::HashSet;
 
 /// How a pattern binds the names.
@@ -64,33 +67,63 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         linked: &mut HashSet<SymbolId>,
         span: Span,
     ) {
-        if linkage == Linkage::Assign || linked.contains(&name_str.sym) {
-            if self.store_local(name_str.sym, val_ref.clone()).is_none() {
-                // Assignment by pattern to a name that is not a local: through the
-                // lexical scope (field, global).
-                match self.resolve_by_name(name_str.sym) {
-                    Some(dartforge_types::resolved::Resolved::Element(Element::Variable(vid))) => {
-                        self.store_global(vid, val_ref, span);
-                    }
-                    Some(dartforge_types::resolved::Resolved::Member {
-                        member: dartforge_types::resolved::MemberRef::Variable(vid),
-                        ..
-                    }) if !super::is_global(self.ctx, vid) => {
-                        if let Some(this) = self.this_param.clone() {
-                            self.store_field(this, vid, val_ref, span);
-                        }
-                    }
-                    _ => {
-                        let n = self.ctx.symbol_name(name_str.sym).to_string();
-                        self.unsupported(&format!("pattern assignment to `{n}`"), span);
-                    }
+        if linkage == Linkage::Assign {
+            // As in the CFE (`hasObservableEffect`): where the program can see
+            // the variables after a failure, they keep their values until the
+            // whole pattern has matched; elsewhere each is written when matched.
+            match self.match_cache.as_mut() {
+                Some(matching) if self.in_try_or_local_function => {
+                    matching.writes.push((name_str, val_ref));
                 }
+                _ => self.write_variable(name_str, val_ref, name_str.span),
             }
+            return;
+        }
+        if linked.contains(&name_str.sym) {
+            self.write_variable(name_str, val_ref, span);
             return;
         }
         let ty = self.local_repr_of(name_str.span.start);
         self.declare_variable(name_str.sym, name_str.span.start, ty, val_ref);
         linked.insert(name_str.sym);
+    }
+
+    /// Writes a variable that already exists.
+    fn write_variable(&mut self, name_str: ast::Name, val_ref: Operand, span: Span) {
+        if self.store_local(name_str.sym, val_ref.clone()).is_none() {
+            // Assignment by pattern to a name that is not a local: through the
+            // lexical scope (field, global).
+            match self.resolve_by_name(name_str.sym) {
+                Some(dartforge_types::resolved::Resolved::Element(Element::Variable(vid))) => {
+                    self.store_global(vid, val_ref, span);
+                }
+                Some(dartforge_types::resolved::Resolved::Member {
+                    member: dartforge_types::resolved::MemberRef::Variable(vid),
+                    ..
+                }) if !super::is_global(self.ctx, vid) => {
+                    if let Some(this) = self.this_param.clone() {
+                        self.store_field(this, vid, val_ref, span);
+                    }
+                }
+                _ => {
+                    let n = self.ctx.symbol_name(name_str.sym).to_string();
+                    self.unsupported(&format!("pattern assignment to `{n}`"), span);
+                }
+            }
+        }
+    }
+
+    /// The member of an extension of the program or of an extension type that
+    /// inference resolved for a pattern.
+    fn pattern_static_member(&self, resolved: Option<&Resolved>) -> Option<MemberRef> {
+        match resolved {
+            Some(Resolved::ExtensionMember { member, .. })
+                if super::user_function(self.ctx, member.0 as usize) =>
+            {
+                Some(MemberRef::Function(*member))
+            }
+            _ => self.resolved_member_te(resolved),
+        }
     }
 
     /// The program class named by an annotated type, if it is one.
@@ -110,21 +143,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The extension member (not of an extension type) that inference resolved
-    /// for the object pattern field whose subpattern is `sub`.
-    fn pattern_extension_member(&self, sub: PatternId) -> Option<usize> {
-        let units = &self.ctx.bodies.units;
-        let u = self.unit_id.0 as usize;
-        match units.get(u)?.field_elements.get(&sub)? {
-            dartforge_types::resolved::Resolved::ExtensionMember { member, .. }
-                if super::user_function(self.ctx, member.0 as usize) =>
-            {
-                Some(member.0 as usize)
-            }
-            _ => None,
-        }
-    }
-
     /// Reads member `name` of `value` for an object pattern: through the class
     /// of the pattern when it belongs to the program, otherwise through dynamic dispatch.
     fn read_pattern_member(
@@ -136,27 +154,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
     ) -> Operand {
         let text = self.ctx.symbol_name(name_str).to_string();
-        // Extension type: its member, statically (`extension_types.rs`);
-        // what it does not declare is the representation's, through dispatch.
-        if let Some(c) = class.filter(|&c| self.ctx.is_extension_type(c))
-            && let Some(r) = self.member_te_in_class(c, name_str, self.library())
-            && let Some(m) = self.resolved_member_te(Some(&r))
-        {
-            // The getter of a generic type receives the tuple of the annotation.
-            if let (MemberRef::Function(f), Some(tuple)) = (m, self.pattern_tuple_te.clone())
-                && !self.is_representation(m)
-                && self.ctx.program.functions[f.0 as usize].kind == FunctionKind::Getter
-            {
-                let fid = f.0 as usize;
-                let r = self.static_this_repr(fid).unwrap_or(Type::Ref);
-                let recv = self.coerce(val_ref, r);
-                let saved = self.armed_tuple.replace(tuple);
-                let x = self.call_direct(fid, Some(recv), Vec::new());
-                self.armed_tuple = saved;
-                return x;
-            }
-            return self.read_member_te(val_ref, m, None, span);
-        }
         if let Some(c) = class
             && self
                 .ctx
@@ -189,10 +186,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // A field of a record (`R3<int, String, bool>(:var $1, :var $5)`): by
         // the record's shape, the other values through the selector.
-        let positional = text
-            .strip_prefix('$')
-            .and_then(|d| d.parse::<i64>().ok())
-            .is_some_and(|k| k >= 1);
+        let positional = dartforge_frontend::ast::record_position(&text).is_some();
         if class.is_none() && (positional || !self.shapes_with_field(&text).is_empty()) {
             let v = val_ref.clone();
             let name = text.clone();
@@ -207,16 +201,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Matches an operand and its source expression against pattern `p`; on failure
     /// branches to `failure`. The expression supplies SDK member resolution by name.
-    pub fn match_pattern(
+    pub(crate) fn match_pattern(
         &mut self,
         ast: &ast::Ast,
         p: PatternId,
-        value: (Operand, ExprId),
+        value: Matched,
         failure: BlockId,
         linkage: Linkage,
         linked: &mut HashSet<SymbolId>,
     ) {
-        let (val_ref, origin) = value;
+        let Matched {
+            value: val_ref,
+            origin,
+            key,
+        } = value.clone();
         let pat = ast.pattern(p);
         let span = pat.span;
         // `<int>[…]`/`<K, V>{…}`: the value must be a `List<int>`/`Map<K, V>`
@@ -288,7 +286,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                     },
                 };
-                let ok = self.operate(BinaryOp::Eq, c, val_ref, false, span);
+                let (constant, of) = self.named_constant(name.sym).unzip();
+                let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
+                let key = self.match_path(key, step);
+                let ok = self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span));
                 self.require(ok, failure);
             }
             PatternKind::Variable { ty, name, .. } => {
@@ -328,42 +329,92 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // The expression of a constant pattern is a constant (`const
                 // (<int>[42])` and `const C(42)` are canonical).
                 let c = self.lower_in_const_context(ast, *e);
-                let ok = self
-                    .enum_constant_pattern_identity(*e, c.clone(), val_ref.clone())
-                    .unwrap_or_else(|| self.operate(BinaryOp::Eq, c, val_ref, false, span));
-                self.require(ok, failure);
-            }
-            PatternKind::Relational { op, value } => {
-                let c = self.lower_expr(ast, *value);
-                let ok = match op {
-                    BinaryOp::Eq | BinaryOp::NotEq => self.operate(*op, val_ref, c, false, span),
-                    _ => {
-                        // The operator of the matched value, which may be
-                        // `dynamic` (`dynamic_invocation.rs`).
-                        self.note_dynamic_invocation("relational pattern");
-                        let v = self.coerce(val_ref, Type::Ref);
-                        let c = self.coerce(c, Type::Ref);
-                        self.operate_dynamic(*op, v, c, span)
+                let ok = match self.enum_constant_pattern_identity(*e, c.clone(), val_ref.clone()) {
+                    Some(ok) => ok,
+                    None => {
+                        let of = self.ctx.get_type(self.unit_id, *e);
+                        let step =
+                            self.comparison_step(BinaryOp::Eq, |b| b.value_key(ast, *e), of, true);
+                        let key = self.match_path(key, step);
+                        self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span))
                     }
                 };
                 self.require(ok, failure);
             }
+            PatternKind::Relational { op, value: operand } => {
+                let c = self.lower_expr(ast, *operand);
+                // `!=` negates the `==` that another pattern may have evaluated.
+                let negated = *op == BinaryOp::NotEq;
+                let op = if negated { BinaryOp::Eq } else { *op };
+                let of = self.matched_type(p);
+                let typed = of.is_some_and(|t| t != self.ctx.core.dynamic_);
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                // The operator of an extension or an extension type: another
+                // read for each list of type arguments of its owner.
+                let member = match self.pattern_static_member(unit.relational_operators.get(&p)) {
+                    Some(MemberRef::Function(f)) => Some(f.0 as usize),
+                    _ => None,
+                };
+                let site = ExtensionSite::Pattern(p);
+                let step = match member {
+                    Some(fid) => self.value_key(ast, *operand).map(|constant| {
+                        format!("{} {constant}", self.static_member_step(fid, of, site))
+                    }),
+                    None => self.comparison_step(op, |b| b.value_key(ast, *operand), of, false),
+                };
+                let key = self.match_path(key, step);
+                let ok = self.read_once(key, |b| {
+                    if let Some(fid) = member {
+                        b.implicit_argument_cast(*operand, &c);
+                        b.extension_access = Some(site);
+                        let args = [(None, c)];
+                        let ok = b.call_extension(val_ref, fid, &args, of, None, span);
+                        b.extension_access = None;
+                        if b.operand_type(&ok) != Type::I1 {
+                            b.downcast_dynamic(&ok, b.ctx.core.bool_);
+                        }
+                        return b.to_bool(ok);
+                    }
+                    if op == BinaryOp::Eq {
+                        return b.operate(op, val_ref, c, false, span);
+                    }
+                    // The operator of the matched value, which may be
+                    // `dynamic` (`dynamic_invocation.rs`).
+                    b.note_dynamic_invocation("relational pattern");
+                    let v = b.coerce(val_ref, Type::Ref);
+                    let c = b.coerce(c, Type::Ref);
+                    let ok = b.operate_dynamic(op, v, c, typed, span);
+                    b.to_bool(ok)
+                });
+                if negated {
+                    let equal = self.to_bool(ok);
+                    let different = self.new_block();
+                    self.terminate(Terminator::CondBranch {
+                        cond: equal,
+                        then_block: failure,
+                        else_block: different,
+                    });
+                    self.set_block(different);
+                } else {
+                    self.require(ok, failure);
+                }
+            }
             PatternKind::Or(a, b) => {
                 let try_b = self.new_block();
                 let end = self.new_block();
-                self.match_pattern(ast, *a, (val_ref.clone(), origin), try_b, linkage, linked);
+                self.match_pattern(ast, *a, value.clone(), try_b, linkage, linked);
                 self.terminate(Terminator::Branch(end));
                 self.set_block(try_b);
-                self.match_pattern(ast, *b, (val_ref, origin), failure, linkage, linked);
+                self.match_pattern(ast, *b, value, failure, linkage, linked);
                 self.terminate(Terminator::Branch(end));
                 self.set_block(end);
             }
             PatternKind::And(a, b) => {
-                self.match_pattern(ast, *a, (val_ref.clone(), origin), failure, linkage, linked);
-                self.match_pattern(ast, *b, (val_ref, origin), failure, linkage, linked);
+                self.match_pattern(ast, *a, value.clone(), failure, linkage, linked);
+                self.match_pattern(ast, *b, value, failure, linkage, linked);
             }
             PatternKind::Parenthesized(x) => {
-                self.match_pattern(ast, *x, (val_ref, origin), failure, linkage, linked)
+                self.match_pattern(ast, *x, value, failure, linkage, linked)
             }
             PatternKind::NullCheck(x) => {
                 if self.operand_type(&val_ref) == Type::Ref {
@@ -377,7 +428,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                     self.require(nn, failure);
                 }
-                self.match_pattern(ast, *x, (val_ref, origin), failure, linkage, linked);
+                self.match_pattern(ast, *x, value, failure, linkage, linked);
             }
             PatternKind::NullAssert(x) => {
                 if self.operand_type(&val_ref) == Type::Ref {
@@ -401,20 +452,40 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.emit_throw_op(e);
                     self.set_block(b_ok);
                 }
-                self.match_pattern(ast, *x, (val_ref, origin), failure, linkage, linked);
+                let key = self.match_path(key, Some("!".to_string()));
+                let value = Matched {
+                    value: val_ref,
+                    origin,
+                    key,
+                };
+                self.match_pattern(ast, *x, value, failure, linkage, linked);
             }
             PatternKind::Cast { pattern, ty } => {
                 let v = self.coerce(val_ref.clone(), Type::Ref);
                 self.check_type_or_throw(ast.ty(*ty), v, super::rti::CastContext::How);
-                self.match_pattern(ast, *pattern, (val_ref, origin), failure, linkage, linked);
+                let step = self.annotation_recipe(ast.ty(*ty));
+                let key = self.match_path(key, step.map(|r| format!("as {}", r.text)));
+                let value = Matched {
+                    value: val_ref,
+                    origin,
+                    key,
+                };
+                self.match_pattern(ast, *pattern, value, failure, linkage, linked);
             }
             // Lists and maps are the classes of the SDK source: through the members
             // (`length`, `[]`, `containsKey`…) of the dynamic class.
             PatternKind::List { elements, .. } => {
-                self.match_source_list(ast, elements, val_ref, failure, linkage, linked, origin);
+                self.match_source_list(ast, elements, value, failure, linkage, linked);
             }
             PatternKind::Map { entries, .. } => {
-                self.match_source_map(ast, entries, val_ref, failure, linkage, linked, origin);
+                // The type of the values says whether a null one counts.
+                let nullable = match self.pattern_type(p).map(|t| self.ctx.table.get(t)) {
+                    Some(dartforge_types::table::Type::Interface { args, .. }) => {
+                        args.get(1).is_none_or(|&v| self.may_be_null(v))
+                    }
+                    _ => true,
+                };
+                self.match_source_map(ast, entries, nullable, value, failure, linkage, linked);
             }
             PatternKind::Record { fields }
                 if fields
@@ -472,13 +543,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         }
                         Some(n) => npos + sorted.iter().position(|x| *x == n).expect("nome"),
                     };
+                    if !Self::pattern_reads(ast, sp) {
+                        continue;
+                    }
                     let x = self.shape_field(v.clone(), idx);
+                    let name = sorted.get(idx.wrapping_sub(npos));
+                    let step = name.map_or_else(|| format!(".${}", idx + 1), |n| format!(".{n}"));
+                    let key = self.match_path(key, Some(step));
+                    let x = Matched {
+                        value: x,
+                        origin,
+                        key,
+                    };
                     // `:x` declares `x` even in a matching pattern.
                     let saved = self.refutable_pattern;
                     if implicit {
                         self.refutable_pattern = false;
                     }
-                    self.match_pattern(ast, sp, (x, origin), failure, linkage, linked);
+                    self.match_pattern(ast, sp, x, failure, linkage, linked);
                     self.refutable_pattern = saved;
                 }
             }
@@ -522,6 +604,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 );
                 self.require(ok, failure);
                 for (i, f) in fields.iter().enumerate() {
+                    if !Self::pattern_reads(ast, f.pattern) {
+                        continue;
+                    }
                     let x = self.emit(
                         Instruction::CallRuntime {
                             name: "dartforge_native_DartForge_record_fieldAt".to_string(),
@@ -533,24 +618,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         },
                         Type::Ref,
                     );
-                    self.match_pattern(ast, f.pattern, (x, origin), failure, linkage, linked);
+                    let key = self.match_path(key, Some(format!(".${}", i + 1)));
+                    let x = Matched {
+                        value: x,
+                        origin,
+                        key,
+                    };
+                    self.match_pattern(ast, f.pattern, x, failure, linkage, linked);
                 }
             }
             PatternKind::Object { ty, fields } => {
                 let t = ast.ty(*ty);
                 let v = self.coerce(val_ref, Type::Ref);
-                let ok = self.test_type(t, v.clone());
+                let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+                let receiver = unit.pattern_types.get(&p).copied();
+                let ok = if let Some(ty) = receiver.filter(|t| {
+                    matches!(
+                        self.ctx.table.get(*t),
+                        dartforge_types::table::Type::ExtensionType { .. }
+                    )
+                }) {
+                    let rti = self.type_rti(ty);
+                    self.test_rti(v.clone(), rti)
+                } else {
+                    self.test_type(t, v.clone())
+                };
                 self.require(ok, failure);
                 let class = self.type_class(t);
-                // The written type arguments of a generic extension type:
-                // the tuple of its getters.
-                let tuple_te = match class {
-                    Some(c) if self.ctx.is_extension_type(c) && self.generic_class(c) => {
-                        self.annotation_tuple(t)
-                    }
-                    _ => None,
-                };
-                let saved_tuple = std::mem::replace(&mut self.pattern_tuple_te, tuple_te);
                 for f in fields.iter() {
                     let name_str = match f.name {
                         Some(n) => Some(n.sym),
@@ -560,32 +654,70 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.unsupported("object pattern field without a name", f.span);
                         continue;
                     };
-                    let x = match self.pattern_extension_member(f.pattern) {
-                        // A getter (or method) of an extension that inference resolved
-                        // for the field (`R3<…>(:var $3)` with `$3` declared by an
-                        // extension on the record type): direct, like `r.$3`.
-                        Some(fid) => {
-                            let receiver = self.ctx.bodies.units[self.unit_id.0 as usize]
-                                .pattern_types
-                                .get(&p)
-                                .copied();
-                            let r = self.read_extension(v.clone(), fid, receiver, f.span);
-                            self.coerce(r, Type::Ref)
+                    let resolved = unit.field_elements.get(&f.pattern);
+                    let member = self.pattern_static_member(resolved);
+                    let extension = matches!(resolved, Some(Resolved::ExtensionMember { .. }));
+                    let site = ExtensionSite::Pattern(f.pattern);
+                    // The path of an instance member is its name; that of a static
+                    // one (of an extension or an extension type) is the member with
+                    // its type arguments.
+                    let step = match member {
+                        Some(MemberRef::Function(m)) => {
+                            self.static_member_step(m.0 as usize, receiver, site)
                         }
-                        None => {
-                            self.read_pattern_member(v.clone(), class, name_str, origin, f.span)
+                        _ => format!(".{}", self.ctx.symbol_name(name_str)),
+                    };
+                    let key = self.match_path(key, Some(step));
+                    let x = self.read_once(key, |b| match member {
+                        Some(MemberRef::Function(m)) if extension => {
+                            b.extension_access = Some(site);
+                            let r = b.read_extension(v.clone(), m.0 as usize, receiver, f.span);
+                            b.extension_access = None;
+                            b.coerce(r, Type::Ref)
                         }
+                        Some(member) => b.read_member_te(v.clone(), member, receiver, f.span),
+                        None => b.read_pattern_member(v.clone(), class, name_str, origin, f.span),
+                    });
+                    let x = Matched {
+                        value: x,
+                        origin,
+                        key,
                     };
                     // `:x` declares `x` even in a matching pattern.
                     let saved = self.refutable_pattern;
                     if f.name.is_none() {
                         self.refutable_pattern = false;
                     }
-                    self.match_pattern(ast, f.pattern, (x, origin), failure, linkage, linked);
+                    self.match_pattern(ast, f.pattern, x, failure, linkage, linked);
                     self.refutable_pattern = saved;
                 }
-                self.pattern_tuple_te = saved_tuple;
             }
+        }
+    }
+
+    /// The type of the value that pattern `p` matches (`UnitBodyTypes::matched_types`).
+    fn matched_type(&self, p: PatternId) -> Option<dartforge_types::TypeId> {
+        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
+        types.matched_types.get(&p).copied()
+    }
+
+    /// The type that inference gave to pattern `p` (`UnitBodyTypes::pattern_types`).
+    fn pattern_type(&self, p: PatternId) -> Option<dartforge_types::TypeId> {
+        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
+        types.pattern_types.get(&p).copied()
+    }
+
+    /// A value of type `t` may be null (a type variable may stand for a nullable
+    /// type).
+    fn may_be_null(&self, t: dartforge_types::TypeId) -> bool {
+        use dartforge_types::table::Type as T;
+        match self.ctx.table.get(t) {
+            T::Interface { nullable, .. }
+            | T::ExtensionType { nullable, .. }
+            | T::Function { nullable, .. }
+            | T::Record { nullable, .. } => *nullable,
+            T::Never => false,
+            _ => true,
         }
     }
 
@@ -695,23 +827,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             for _ in cases {
                 self.open_scope();
                 successes.push(None);
-                case_scopes.push(self.scopes.pop().expect("case scope"));
+                case_scopes.push(self.take_scope());
             }
         } else {
+            let (v, outer) = self.open_match(v, value);
             for c in cases.iter() {
                 let next_item = self.new_block();
                 self.open_scope();
                 let mut linked = HashSet::new();
                 if let Some(p) = c.pattern {
                     let saved = std::mem::replace(&mut self.refutable_pattern, true);
-                    self.match_pattern(
-                        ast,
-                        p,
-                        (v.clone(), value),
-                        next_item,
-                        Linkage::Declare,
-                        &mut linked,
-                    );
+                    self.match_pattern(ast, p, v.clone(), next_item, Linkage::Declare, &mut linked);
                     self.refutable_pattern = saved;
                 }
                 if let Some(g) = c.guard {
@@ -727,10 +853,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 self.terminate(Terminator::Branch(passing.unwrap_or(body_i)));
                 successes.push(passing);
-                case_scopes.push(self.scopes.pop().expect("case scope"));
+                case_scopes.push(self.take_scope());
                 self.set_block(next_item);
             }
-            // Nenhum caso casou: sai.
+            self.close_match(outer);
+            // No case matched: leaves.
             self.terminate(Terminator::Branch(exit));
         }
         // `case A(:final x): case B(:final x): body` has a single `x`
@@ -818,7 +945,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             self.set_block(bodies[i]);
-            self.scopes.push(case_scopes[i].clone());
+            self.restore_scope(case_scopes[i].clone());
             // The statements have their own scope inside that of the pattern
             // variables (`case var x: var x = 1;` is not a collision).
             self.open_scope();
@@ -926,6 +1053,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let ty = self.expression_repr(expr_id).unwrap_or(Type::Ref);
         let join = self.new_block();
         let mut entries = Vec::new();
+        let (v, outer) = self.open_match(v, value);
         for c in cases.iter() {
             let next_item = self.new_block();
             self.open_scope();
@@ -934,7 +1062,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.match_pattern(
                 ast,
                 c.pattern,
-                (v.clone(), value),
+                v.clone(),
                 next_item,
                 Linkage::Declare,
                 &mut linked,
@@ -959,6 +1087,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.close_scope();
             self.set_block(next_item);
         }
+        self.close_match(outer);
         let msg = self.emit(
             Instruction::Const(Constant::String(
                 "switch sem caso correspondente".to_string(),
@@ -996,20 +1125,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let end = self.new_block();
         self.open_scope();
         let mut linked = HashSet::new();
+        let (v, outer) = self.open_match(v, condition);
         let saved = std::mem::replace(&mut self.refutable_pattern, true);
-        self.match_pattern(
-            ast,
-            pattern,
-            (v, condition),
-            b_else,
-            Linkage::Declare,
-            &mut linked,
-        );
+        self.match_pattern(ast, pattern, v, b_else, Linkage::Declare, &mut linked);
         self.refutable_pattern = saved;
         if let Some(g) = guard {
             let ok = self.lower_expr(ast, g);
             self.require(ok, b_else);
         }
+        self.close_match(outer);
         self.lower_body(ast, then);
         self.close_scope();
         self.terminate(Terminator::Branch(end));
@@ -1059,9 +1183,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let failure = self.new_block();
         let mut linked = HashSet::new();
+        let (value, outer) = self.open_match(val_ref, origin);
         let saved = std::mem::replace(&mut self.refutable_pattern, false);
-        self.match_pattern(ast, p, (val_ref, origin), failure, linkage, &mut linked);
+        self.match_pattern(ast, p, value, failure, linkage, &mut linked);
         self.refutable_pattern = saved;
+        let writes = self
+            .match_cache
+            .as_mut()
+            .map(|m| std::mem::take(&mut m.writes));
+        for (name, value) in writes.unwrap_or_default() {
+            self.write_variable(name, value, name.span);
+        }
+        self.close_match(outer);
         let follows = self.current_block;
         self.set_block(failure);
         let msg = self.emit(

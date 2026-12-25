@@ -387,10 +387,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     + &self.environment_key(unit, *right, depth + 1)?,
             ),
             ExprKind::Identifier(n)
-                if unit == self.unit_id && self.local_const_keys.contains_key(&n.sym) =>
+                if unit == self.unit_id && self.local_consts.get(n.sym).is_some() =>
             {
-                let (_, init) = self.local_const_keys.get(&n.sym)?;
-                self.environment_key(unit, *init, depth + 1)
+                let c = self.local_consts.get(n.sym)?;
+                self.constant_reader(unit, c.outer.clone()).environment_key(
+                    unit,
+                    c.initializer(),
+                    depth + 1,
+                )
             }
             ExprKind::Identifier(_) | ExprKind::Property { .. } => {
                 let vid = match self.ctx.get_resolved(unit, e)? {
@@ -435,10 +439,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .environment_boolean(unit, *operand, depth + 1)
                 .map(|value| !value),
             ExprKind::Identifier(n)
-                if unit == self.unit_id && self.local_const_keys.contains_key(&n.sym) =>
+                if unit == self.unit_id && self.local_consts.get(n.sym).is_some() =>
             {
-                let (_, init) = self.local_const_keys.get(&n.sym)?;
-                self.environment_boolean(unit, *init, depth + 1)
+                let c = self.local_consts.get(n.sym)?;
+                self.constant_reader(unit, c.outer.clone())
+                    .environment_boolean(unit, c.initializer(), depth + 1)
             }
             ExprKind::Call { arguments, .. } | ExprKind::InstanceCreation { arguments, .. } => {
                 let Resolved::Constructor(fid) = self.ctx.get_resolved(unit, e)? else {

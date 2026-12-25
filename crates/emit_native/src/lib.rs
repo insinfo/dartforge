@@ -208,6 +208,7 @@ fn prune_program_hir(
     production: bool,
     sdk_lib: &Path,
     flags: DartFlags,
+    classes: sdk_module::ProgramClasses,
     environment: Option<&dartforge_elements::environment::CompilationEnvironment>,
     timings: bool,
 ) -> Result<Option<pruning::HirPruning>, String> {
@@ -224,7 +225,7 @@ fn prune_program_hir(
     let clang = driver::NativeDriverOptions::default().clang;
     // The same directory, the same Clang and the same flags as the link
     // (`driver::compile_and_link`): the same cache key.
-    let sdk = sdk_module::compiled_sdk_for(sdk_lib, &clang, profile, flags, environment)?;
+    let sdk = sdk_module::compiled_sdk_for(sdk_lib, &clang, profile, flags, classes, environment)?;
     if !sdk.summaries.iter().all(|r| r.is_file()) {
         return Ok(None);
     }
@@ -611,7 +612,7 @@ fn emit_ir_internal(
     // With the build engine (DF-BUILD-009): a tolerant load without the
     // generated files serves as `BuildStep.solve`; the generation comes back in memory and
     // the real load reads it before the disk.
-    let (program, elements_diags) = match options.generator {
+    let (mut program, elements_diags) = match options.generator {
         Some(generate) => {
             let mut resolution_names = Interner::new();
             let (resolution, _) =
@@ -630,9 +631,11 @@ fn emit_ir_internal(
         None => load_lenient(entry, &sdk, options.packages, &mut interner),
     };
     if !elements_diags.is_empty() {
-        let errors = rejection::load_errors(&program, &elements_diags);
-        let count = format!("{} error(s) loading the program", errors.len());
-        return Err(refusal(&errors, &count));
+        let errors = rejection::load_errors(&mut program, &elements_diags);
+        if !errors.is_empty() {
+            let count = format!("{} error(s) loading the program", errors.len());
+            return Err(refusal(&errors, &count));
+        }
     }
     // A repeated `_` in a library without wildcard variables (before 3.7, or
     // without the experiment) is a duplicate definition, as in the CFE.
@@ -735,7 +738,7 @@ fn emit_ir_internal(
     );
     let contract_report = contracts::inspect(&normalized_annotations, &program, options.contracts)?;
 
-    let entry_roots =
+    let (entry_roots, entry_variables) =
         native_world::entry_points(&program, &interner, &mut table, &core, &outline, &bodies);
 
     let te = erasure::compute(&program, &outline, &mut table);
@@ -829,6 +832,8 @@ fn emit_ir_internal(
         return Err(compile_error(&hir_module.errors));
     }
     hir_module.arc_fixed_ancestry = prune;
+    // Which SDK the program prunes against and links with.
+    let program_classes = lower::sdk_source::program_classes(&ctx);
     // 2a. Pruning of the HIR of the program through the graph of symbols and selectors with
     // the SDK summaries (`pruning::prune_hir`): what the production link would
     // remove later leaves before optimizing and emitting. Not in the JIT (the next
@@ -842,6 +847,7 @@ fn emit_ir_internal(
             options.optimize,
             &sdk_dir,
             flags,
+            program_classes,
             environment.as_deref(),
             options.timings,
         )? && options.timings
@@ -869,9 +875,24 @@ fn emit_ir_internal(
                 options.optimize,
                 &sdk_dir,
                 flags,
+                program_classes,
                 environment.as_deref(),
                 options.timings,
             )?;
+        }
+        if options.optimize && !arc_memory && !optimize::disabled() {
+            let candidates = (0..program.variables.len() as u32)
+                .map(dartforge_elements::model::VariableId)
+                .filter(|v| {
+                    let library = program.variables[v.0 as usize].library;
+                    !program.library(library).is_sdk
+                        && ctx.library_in_module(library)
+                        && lower::is_global(&ctx, *v)
+                        && !entry_variables.contains(v)
+                })
+                .map(|v| lower::global_value_symbol(&ctx, v))
+                .collect();
+            optimize::unread::remove_unread_globals(&mut hir_module, &candidates);
         }
     }
     // 2b. HIR optimization (inlining, scalar replacement: `optimize/`).
@@ -1062,14 +1083,15 @@ fn emit_ir_internal(
     Ok(EmittedIr {
         compilation_environment: environment.clone(),
         text: format!(
-            "; DartForge contract provenance {}\n{}{llvm_ir}",
+            "; DartForge contract provenance {}\n{}{}{llvm_ir}",
             contract_report.cache_tag(),
             environment
                 .as_ref()
                 .map_or_else(String::new, |environment| format!(
                     "{ENVIRONMENT_IR_PREFIX}{}\n",
                     native_context::identity(environment, flags)
-                ))
+                )),
+            program_classes.ir_line(),
         ),
         contracts: contract_report,
         sdk_lib: sdk_dir,

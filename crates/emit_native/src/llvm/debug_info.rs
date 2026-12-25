@@ -167,12 +167,9 @@ pub(super) fn dart_name(func: &Function) -> String {
     if func.symbol == "dart_main" {
         return "main".to_string();
     }
-    func.symbol
-        .strip_prefix("df.")
-        .and_then(|rest| rest.split_once('.'))
-        .map(|(_, name)| name.trim_start_matches('.').to_string())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| func.name.clone())
+    crate::hir::path_in_library(&func.symbol)
+        .unwrap_or(&func.name)
+        .to_string()
 }
 
 /// Quoted text in the IR: `"`, `\` and anything that is not visible ASCII as `\XX`.

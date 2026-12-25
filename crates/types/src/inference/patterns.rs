@@ -444,26 +444,7 @@ fn type_check(
                 let ft = match the_name {
                     Some(nm) => match inf.lookup_member(cx.lib, obj, nm, false) {
                         Search::Finding(m) => {
-                            // A member of an extension or extension type: exhaustiveness reads it as
-                            // an `ExtensionKey` (the object's type is erased).
-                            let of_extension_type = matches!(
-                                &m.resolved,
-                                crate::resolved::Resolved::Member { class, .. }
-                                    if inf.program.class(*class).kind == dartforge_elements::model::ClassKind::ExtensionType
-                            );
-                            if m.of_extension || of_extension_type {
-                                inf.body_types.units[cx.unit.0 as usize]
-                                    .extension_fields
-                                    .insert(x, m.ty);
-                            }
-                            // The extension member the field reads (`P(:var b)` with
-                            // `b` of an extension on `P`): the native backend calls it
-                            // directly, as the analyzer's pattern flow records it.
-                            if m.of_extension {
-                                inf.body_types.units[cx.unit.0 as usize]
-                                    .field_elements
-                                    .insert(x, m.resolved.clone());
-                            }
+                            record_pattern_field(inf, cx, x, &m, false);
                             m.ty
                         }
                         Search::NeverType => inf.core.never,
@@ -474,6 +455,41 @@ fn type_check(
                 type_check(inf, cx, x, ft, final_, assignment);
             }
         }
+    }
+}
+
+fn record_pattern_field(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    p: PatternId,
+    m: &super::members::InterfaceMember,
+    all_members: bool,
+) {
+    let extension = m.resolved.is_extension_member(inf.program);
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    if all_members || extension {
+        unit.field_elements.insert(p, m.resolved.clone());
+    } else {
+        unit.field_elements.remove(&p);
+    }
+    if extension {
+        unit.extension_fields.insert(p, m.ty);
+    } else {
+        unit.extension_fields.remove(&p);
+    }
+    record_pattern_arguments(unit, p, m);
+}
+
+fn record_pattern_arguments(
+    unit: &mut crate::resolved::UnitBodyTypes,
+    p: PatternId,
+    m: &super::members::InterfaceMember,
+) {
+    if !m.extension_arguments.is_empty() {
+        unit.pattern_extension_arguments
+            .insert(p, m.extension_arguments.clone());
+    } else {
+        unit.pattern_extension_arguments.remove(&p);
     }
 }
 
@@ -752,9 +768,10 @@ fn all_subtypes(inf: &mut BodyInferrer<'_>, c: ClassId) -> Option<Vec<ClassId>> 
     Some(out)
 }
 
-/// Type of an object pattern `C(...)`: with `C` a raw generic, the arguments
-/// come from the matched type (`Option<int>` matched with `Some()` →
-/// `Some<int>`).
+/// Type of an object pattern `C(...)`: with `C` a raw generic class, extension
+/// type or type alias, the arguments come from the matched type (`Option<int>`
+/// matched with `Some()` → `Some<int>`;
+/// `downwardInferObjectPatternRequiredType`, `resolver.dart:861` in 3.14.5).
 fn object_pattern_type(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -772,19 +789,29 @@ fn object_pattern_type(
         } else {
             inf.program.lookup_in_unit(cx.unit, name[0].sym)
         };
-        if let Some(Element::Class(c)) = binding.and_then(|b| b.getter) {
-            let params = inf.outline.classes[c.0 as usize].type_params.clone();
-            if !params.is_empty() && !inf.is_dynamic(matched) {
-                let this = inf.class_this_type(c);
-                let mut gi = GenericInferrer::new(&params);
-                let mut env = inf.env();
-                gi.constrain_return(this, matched, &mut env);
-                let args = gi.choose_final(&mut env);
-                drop(env);
-                let map = inf.map(&params, &args);
-                let t = inf.subst(this, &map);
-                return if node.nullable { inf.nullable(t) } else { t };
+        let declared = match binding.and_then(|b| b.getter) {
+            Some(Element::Class(c)) => {
+                let params = inf.outline.classes[c.0 as usize].type_params.clone();
+                Some((params, inf.class_this_type(c)))
             }
+            Some(Element::Typedef(t)) => {
+                let alias = &inf.outline.typedefs[t.0 as usize];
+                Some((alias.type_params.clone(), alias.target_type))
+            }
+            _ => None,
+        };
+        if let Some((params, declared)) = declared
+            && !params.is_empty()
+            && !inf.is_dynamic(matched)
+        {
+            let mut gi = GenericInferrer::new(&params);
+            let mut env = inf.env();
+            gi.constrain_return(declared, matched, &mut env);
+            let args = gi.choose_final(&mut env);
+            drop(env);
+            let map = inf.map(&params, &args);
+            let t = inf.subst(declared, &map);
+            return if node.nullable { inf.nullable(t) } else { t };
         }
     }
     inf.type_from_annotation(cx, ty)
@@ -1180,6 +1207,7 @@ pub(crate) fn relational_pattern(
         .map(|s| inf.lookup_member(cx.lib, t, s, false))
     {
         Some(Search::Finding(m)) => {
+            record_pattern_arguments(&mut inf.body_types.units[cx.unit.0 as usize], p, &m);
             inf.body_types.units[cx.unit.0 as usize]
                 .relational_operators
                 .insert(p, m.resolved.clone());
@@ -1197,6 +1225,17 @@ pub(crate) fn relational_pattern(
         Some((p, _)) => p,
         None => u,
     };
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    if !equality
+        && unit
+            .relational_operators
+            .get(&p)
+            .is_some_and(|r| r.is_extension_member(inf.program))
+    {
+        unit.parameter_types.insert(value, ctx);
+    } else {
+        unit.parameter_types.remove(&value);
+    }
     let tv = infer(inf, cx, value, ctx);
     if let Some((parameter, return_)) = operator {
         if !inf.assignable(tv, ctx) {

@@ -534,10 +534,11 @@ fn run_isolate_loop(call: extern "C" fn(i64) -> i64) {
 }
 
 /// The safepoint of a loop iteration (J01), which generated code calls when the
-/// control port has a message (`Context::interrupt`): serves control (ping, pause,
+/// control port has a message or the heap exceeded its ceiling
+/// (`Context::interrupt`): serves control (ping, pause,
 /// listeners, `kill`) and, with an immediate `kill`, unwinds the isolate — the
 /// uncatchable pending exception goes up to the event loop, and the `finally`
-/// blocks on the way run. The publication of a JIT reload is not served here: it
+/// blocks on the way run — or throws the `OutOfMemoryError`. The publication of a JIT reload is not served here: it
 /// needs a stack without Dart frames.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_safepoint() {
@@ -547,6 +548,10 @@ pub extern "C" fn dartforge_safepoint() {
     serve_control();
     if ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down_now)) {
         begin_unwind();
+        return;
+    }
+    if dartforge_exception_pending() == 0 {
+        throw_requested_out_of_memory();
     }
 }
 
@@ -555,6 +560,14 @@ pub extern "C" fn dartforge_safepoint() {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_pending_interrupt() -> u8 {
     crate::heap::CONTEXT.with(|c| c.interrupt.load(std::sync::atomic::Ordering::Acquire))
+}
+
+/// [`dartforge_pending_interrupt`] in a loop that ends by itself: it is there only
+/// for the exceeded ceiling (`Heap::exceed_ceiling`), and the compiler drops it
+/// when nothing in the loop allocates (`optimize/loop_requests.rs`).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_pending_out_of_memory() -> u8 {
+    dartforge_pending_interrupt()
 }
 
 // ---------------------------------------------------------------------------

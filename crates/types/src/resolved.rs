@@ -14,6 +14,15 @@ use dartforge_intern::SymbolId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LocalId(pub u32);
 
+/// Origin of a statically selected extension instantiation.
+#[derive(Debug, Clone, Copy)]
+pub enum ExtensionSite {
+    Expression(ast::ExprId),
+    Compound(ast::ExprId),
+    Pattern(ast::PatternId),
+    Lexical,
+}
+
 /// Reference to a class or extension member (function/method or field/variable).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemberRef {
@@ -56,6 +65,18 @@ pub enum Resolved {
         application: ClassId,
         constructor: FunctionElementId,
     },
+}
+
+impl Resolved {
+    pub fn is_extension_member(&self, program: &dartforge_elements::model::Program) -> bool {
+        match self {
+            Self::ExtensionMember { .. } => true,
+            Self::Member { class, .. } => {
+                program.class(*class).kind == dartforge_elements::model::ClassKind::ExtensionType
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Side tables of static types and resolutions for a single compilation unit.
@@ -134,6 +155,12 @@ pub struct UnitBodyTypes {
     /// solved, which a backend reifies instead of matching the `on` type
     /// itself.
     pub extension_arguments: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
+    /// The other extension accessor of a compound target: the read of a property
+    /// or the write of an index. Each accessor has its own declaring type.
+    pub compound_extension_members:
+        std::collections::HashMap<ast::ExprId, (Resolved, Box<[TypeId]>)>,
+    /// Instantiation of the extension selected for a pattern getter or operator.
+    pub pattern_extension_arguments: std::collections::HashMap<ast::PatternId, Box<[TypeId]>>,
     /// Patterns whose written type does not resolve (`InvalidType`): the
     /// analyzer does not check the exhaustiveness of the `switch` that contains
     /// them.
@@ -176,7 +203,8 @@ pub struct UnitBodyTypes {
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
     /// operator (`a + b`, `a += b`, `a[b]`, `a[b] = c`), only the operand of
-    /// type `dynamic`, which a backend converts to it. The index of a compound
+    /// type `dynamic`, which a backend converts to it. A relational pattern
+    /// also records an extension operator’s parameter for contextual typing. The index of a compound
     /// assignment has the parameter of `[]`. The same for the `a` of an explicit
     /// `Ext(a)`, with the type the extension is on. And the element, key or
     /// value of type `dynamic` of a literal whose context a pattern gives in
@@ -213,6 +241,19 @@ pub struct UnitBodyTypes {
 }
 
 impl UnitBodyTypes {
+    pub fn extension_arguments_at(&self, site: ExtensionSite) -> Option<&[TypeId]> {
+        match site {
+            ExtensionSite::Expression(e) => self.extension_arguments.get(&e),
+            ExtensionSite::Pattern(p) => self.pattern_extension_arguments.get(&p),
+            ExtensionSite::Compound(e) => self
+                .compound_extension_members
+                .get(&e)
+                .map(|(_, args)| args),
+            ExtensionSite::Lexical => None,
+        }
+        .map(Box::as_ref)
+    }
+
     /// Creates side tables allocated with the exact size of the unit's AST expressions.
     pub fn new(num_exprs: usize, fallback_type: TypeId) -> Self {
         Self {
@@ -233,6 +274,8 @@ impl UnitBodyTypes {
             pattern_coercions: std::collections::HashMap::new(),
             extension_fields: std::collections::HashMap::new(),
             extension_arguments: std::collections::HashMap::new(),
+            compound_extension_members: Default::default(),
+            pattern_extension_arguments: std::collections::HashMap::new(),
             invalid_patterns: std::collections::HashSet::new(),
             matched_types: std::collections::HashMap::new(),
             non_constant_name_patterns: std::collections::HashSet::new(),
@@ -269,6 +312,8 @@ impl UnitBodyTypes {
             && self.pattern_coercions.is_empty()
             && self.extension_fields.is_empty()
             && self.extension_arguments.is_empty()
+            && self.compound_extension_members.is_empty()
+            && self.pattern_extension_arguments.is_empty()
             && self.invalid_patterns.is_empty()
             && self.matched_types.is_empty()
             && self.non_constant_name_patterns.is_empty()

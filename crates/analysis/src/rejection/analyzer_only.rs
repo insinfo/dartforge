@@ -7,12 +7,15 @@
 //! directions; `tests/rejection.rs` keeps them.
 
 use dartforge_diagnostics::codes::compile_time_error as c;
+use dartforge_diagnostics::codes::parser::EXPERIMENT_NOT_ENABLED;
 use dartforge_diagnostics::{Diagnostic, Span};
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, FunctionRef, LibraryId, Program, UnitId,
 };
 use dartforge_frontend::ast::{self, DeclKind, MemberKind, TypeKind};
+use dartforge_frontend::features::Feature;
 use dartforge_intern::Interner;
+use std::path::Path;
 
 /// The analyzer's compile-time errors that the CFE never gives: the programs
 /// compile and run with the official tools, so they do here.
@@ -64,6 +67,60 @@ pub(super) fn analyzer_only(
         return inside(&outline_only(a), d.span);
     }
     inside(&function_type_annotations(a), d.span) && inside(&outline_only(a), d.span)
+}
+
+/// Which `diagnostics` of a load only the analyzer gives: in a library without
+/// enhanced enums, the `;` after the constants when no member follows it, and the
+/// arguments of a constant without type arguments and constructor name (the CFE
+/// reports each member, but not the `;`, and does not read the arguments).
+pub(super) fn old_enum_syntax(program: &Program, diagnostics: &[Diagnostic]) -> Vec<bool> {
+    let only = |d: &Diagnostic| {
+        let (u, e) = enum_with(program, d)?;
+        let u = &program.units[u];
+        let DeclKind::Enum(e) = &u.ast.decls[e].kind else {
+            return None;
+        };
+        if text(&u.source, d.span) == ";" {
+            return Some(e.members.is_empty());
+        }
+        let c = e.constants.iter().find(|c| contains(c.span, d.span))?;
+        Some(c.type_args.is_empty() && c.constructor.is_none())
+    };
+    (diagnostics.iter())
+        .map(|d| only(d).unwrap_or(false))
+        .collect()
+}
+
+/// Takes from `program` the arguments of the constants of [`old_enum_syntax`].
+pub(super) fn drop_old_enum_arguments(program: &mut Program, diagnostics: &[Diagnostic]) {
+    for d in diagnostics {
+        let Some((u, e)) = enum_with(program, d) else {
+            continue;
+        };
+        if let DeclKind::Enum(e) = &mut program.units[u].ast.decls[e].kind {
+            for c in e.constants.iter_mut().filter(|c| contains(c.span, d.span)) {
+                c.arguments = None;
+            }
+        }
+    }
+}
+
+/// The unit and the enum where the load found `d`, enhanced enum syntax in a
+/// library without the feature.
+fn enum_with(program: &Program, d: &Diagnostic) -> Option<(usize, usize)> {
+    let place = d.place.as_ref()?;
+    let of_enums = d.args.first().map(|a| &**a) == Some(Feature::EnhancedEnums.name());
+    if !of_enums || d.code.map(|c| c.info().unique) != Some(EXPERIMENT_NOT_ENABLED.info().unique) {
+        return None;
+    }
+    let path = Path::new(&*place.file);
+    (program.units.iter().enumerate())
+        .filter(|(_, u)| u.path.as_deref() == Some(path))
+        .find_map(|(i, u)| {
+            let of_span =
+                |x: &ast::Decl| matches!(x.kind, DeclKind::Enum(_)) && contains(x.span, d.span);
+            Some((i, u.ast.decls.iter().position(of_span)?))
+        })
 }
 
 fn text(source: &str, span: Span) -> &str {

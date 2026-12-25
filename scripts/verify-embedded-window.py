@@ -14,6 +14,9 @@ import platform
 import subprocess
 from urllib.parse import urljoin
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED = (b"window launch failure cleanup verified\n"
             b"window registered hidden then shown; resize=192x120 event verified\n"

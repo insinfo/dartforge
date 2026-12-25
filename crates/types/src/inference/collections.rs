@@ -130,7 +130,7 @@ pub(crate) fn literal(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx:
     // literal came out as `List<dynamic>` in the native backend and the
     // default argument failed the parameter check,
     // docs/NATIVO-PROJETOS-REAIS.md C12).
-    let ctx = if const_ && type_args.is_empty() {
+    let ctx = if (const_ || cx.const_context) && type_args.is_empty() {
         const_context_closure(inf, cx, ctx)
     } else {
         ctx
@@ -1468,6 +1468,19 @@ fn enter_branch(inf: &mut BodyInferrer<'_>, cx: &mut Body, el: &CollectionElemen
 
 fn exit_branch(cx: &mut Body, _open: bool) {
     super::statements::exit_flow(cx);
+}
+
+/// Infers `e` as a constant (`Body::const_context`).
+pub(crate) fn infer_constant(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    e: ExprId,
+    ctx: TypeId,
+) -> TypeId {
+    let outer = std::mem::replace(&mut cx.const_context, true);
+    let t = infer(inf, cx, e, ctx);
+    cx.const_context = outer;
+    t
 }
 
 /// The context of a constant literal or creation (`isConst` in
