@@ -211,6 +211,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // --- corpo ---------------------------------------------------------
         let readable = self.ctx.symbol_name(name.sym).to_string();
         let mut b = FnBuilder::new(self.ctx, self.unit_id, symbol, readable, ret);
+        b.mixin_application = self.mixin_application;
         b.local_consts = self.local_consts.clone();
         b.in_try_or_local_function = true;
         b.return_context = ty.and_then(|t| match self.ctx.table.get(t) {
