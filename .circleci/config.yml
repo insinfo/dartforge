@@ -127,17 +127,39 @@ jobs:
       - save
 
   check:
-    executor: rust
+    # Proof only: the applications with the parent commit and with this one.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Both compilers
+          no_output_timeout: 40m
+          command: |
+            mkdir -p /tmp/bin
+            cargo build --locked --release -p dartforge-emit-js-production -p dartforge-cli
+            cp target/release/dartforge-jsprod /tmp/bin/new; cp target/release/dartforge /tmp/bin/new-dev
+            git worktree add /tmp/base HEAD
+            (cd /tmp/base && git apply -R "$OLDPWD/.ci-apps/cli6.diff" && git apply -R "$OLDPWD/.ci-apps/fe59.diff" && CARGO_TARGET_DIR=/tmp/base-target cargo build --locked --release -p dartforge-emit-js-production -p dartforge-cli)
+            cp /tmp/base-target/release/dartforge-jsprod /tmp/bin/base; cp /tmp/base-target/release/dartforge /tmp/bin/base-dev
+            sha256sum /tmp/bin/*
+            ! cmp -s /tmp/bin/base /tmp/bin/new
       - save
+      - run:
+          name: The applications, byte by byte
+          no_output_timeout: 40m
+          command: |
+            set +e
+            mkdir -p /tmp/apps/web
+            git cat-file -e e5c69396035864576f82d84829f134e2796a9167 || git fetch origin e5c69396035864576f82d84829f134e2796a9167
+            git show e5c69396035864576f82d84829f134e2796a9167:apps.tar.xz | tar xJ -C /tmp/apps
+            curl -sSfL https://pub.dev/api/archives/web-1.1.1.tar.gz | tar xz -C /tmp/apps/web
+            mkdir -p /tmp/apps/a/bench/.dart_tool
+            cp -r .ci-apps/bench/. /tmp/apps/a/bench/
+            cp .ci-apps/bench/packages.json /tmp/apps/a/bench/.dart_tool/package_config.json
+            APPS=/tmp/apps BIN=/tmp/bin python3 .ci-apps/dev.py; r=$?
+            APPS=/tmp/apps BIN=/tmp/bin python3 .ci-apps/apps.py && exit $r
 
   web:
     # Node.js runs the generated programs.

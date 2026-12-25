@@ -3829,11 +3829,6 @@ fn static_getter(
             {
                 return Some(Some(true));
             }
-            if k.kind == dartforge_elements::model::ClassKind::Enum
-                && inf.interner.resolve(the_name) == "values"
-            {
-                return Some(Some(true));
-            }
             (&k.static_members, k.fields.clone())
         }
         (None, Some(x)) => {
@@ -3846,6 +3841,9 @@ fn static_getter(
         let fe = inf.program.function(f);
         return match (fe.kind, fe.variable) {
             (K::ImplicitAccessor, Some(v)) => Some(Some(inf.program.variable(v).const_)),
+            (K::Getter, _) if crate::const_eval::enum_values_owner(inf.program, fe).is_some() => {
+                Some(Some(true))
+            }
             (K::Getter, _) => Some(None),
             _ => None,
         };

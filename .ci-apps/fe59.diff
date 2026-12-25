@@ -1,0 +1,581 @@
+diff --git a/corpus/js/716_enum_values_are_constant/main.dart b/corpus/js/716_enum_values_are_constant/main.dart
+new file mode 100644
+index 00000000..8ea7fb61
+--- /dev/null
++++ b/corpus/js/716_enum_values_are_constant/main.dart
+@@ -0,0 +1,102 @@
++// The list of the values of an enum is a constant wherever a constant may be written: through an
++// alias, a prefix, an implicit list of an enhanced enum, a default value, an initializer of a
++// constant constructor, a pattern and an annotation. So is a static function of an extension that
++// comes through a prefix.
++import 'dart:math' as math;
++import 'shades.dart' as p;
++import 'shades.dart' show Shade;
++
++enum E { a, b }
++
++enum G<T> {
++  x<int>(1),
++  y<String>('s');
++
++  const G(this.v);
++  final T v;
++  static const all = values;
++}
++
++mixin M {
++  int get twice => 2;
++}
++
++enum W with M implements Comparable<W> {
++  one,
++  two;
++
++  int compareTo(W o) => index - o.index;
++}
++
++typedef S = E;
++
++class A {
++  final Object o;
++  const A(this.o);
++  const A.named({this.o = E.values});
++}
++
++class B extends A {
++  final List<E> l;
++  const B([List<E> l = S.values])
++      : l = l,
++        super(E.values);
++  const B.more()
++      : l = E.values,
++        super(p.Tint.values);
++  const B.redirect() : this(S.values);
++}
++
++@A(E.values)
++extension type const X(List<E> v) {
++  static const all = X(E.values);
++}
++const spread = [...E.values, ...?p.Shade.values],
++    sets = {...E.values},
++    maps = {E.values: S.values, for2: 1};
++const for2 = [if (true) ...G.values else ...W.values];
++const cond = true ? E.values : p.Shade.values,
++    same = identical(E.values, S.values),
++    eq = E.values == S.values,
++    nn = E.values ?? 1;
++const rec = (E.values, name: p.Shade.values),
++    typed = <List<E>>[E.values],
++    cast = E.values as List<E>,
++    test = E.values is List<E>;
++String f([List<E> l = E.values, List<Shade>? s = p.Tint.all]) => '$l $s';
++String g({List<W> l = W.values}) => '$l';
++void main() {
++  const local = E.values, viaPrefix = p.Shade.values, both = p.Tint.pairs;
++  print([spread, sets, maps, for2]);
++  print([cond, same, eq, nn, rec, typed, cast, test]);
++  print([local, viaPrefix, both, G.all, W.values]);
++  print([
++    const A.named().o,
++    const B().l,
++    const B().o,
++    const B.more().o,
++    const B.redirect().l,
++    X.all
++  ]);
++  print(f());
++  print(g());
++  switch (E.values as Object) {
++    case E.values:
++      print('case');
++    default:
++      print('no');
++  }
++  print(switch (p.Shade.values as Object) {
++    p.Shade.values => 'pattern',
++    _ => 'no'
++  });
++  const twice = p.Value.twice, base = p.Value.base;
++  print([twice(base), const Holder().action(base), p.defaultShade.code]);
++  const sdk = [Duration.secondsPerMinute, DateTime.january, math.pi];
++  print(sdk);
++}
++
++class Holder {
++  final int Function(int) action;
++  const Holder() : action = p.Value.twice;
++}
+diff --git a/corpus/js/716_enum_values_are_constant/shades.dart b/corpus/js/716_enum_values_are_constant/shades.dart
+new file mode 100644
+index 00000000..4520a863
+--- /dev/null
++++ b/corpus/js/716_enum_values_are_constant/shades.dart
+@@ -0,0 +1,18 @@
++enum Shade {
++  pale(1),
++  dark(2);
++
++  const Shade(this.code);
++  final int code;
++  static const first = pale;
++  static const all = values;
++  static const pairs = [values, all];
++}
++
++typedef Tint = Shade;
++const defaultShade = Shade.dark;
++
++extension Value on int {
++  static int twice(int value) => value * 2;
++  static const base = 3;
++}
+diff --git a/crates/emit_js/tests/rejection.rs b/crates/emit_js/tests/rejection.rs
+index 225ec374..4e79be2d 100644
+--- a/crates/emit_js/tests/rejection.rs
++++ b/crates/emit_js/tests/rejection.rs
+@@ -146,3 +146,31 @@ fn with_a_large_stack(test: fn()) {
+         .join()
+         .unwrap();
+ }
++
++#[test]
++fn prefixed_enum_constants_in_constructor_initializers() {
++    let dir = tempfile::tempdir().unwrap();
++    let main = dir.path().join("main.dart");
++    std::fs::write(
++        dir.path().join("flag.dart"),
++        "enum Flag { off, on }
++         typedef State = Flag;
++         extension Ext on Flag { static Flag first() => Flag.off; }",
++    )
++    .unwrap();
++    std::fs::write(
++        &main,
++        "import 'flag.dart' as p;
++         class Holder {
++           final List<p.Flag> flags;
++           final p.Flag Function() first;
++           const Holder() : flags = p.State.values, first = p.Ext.first;
++         }
++         void main() { const h = Holder(); print(h.flags); }",
++    )
++    .unwrap();
++    for web in [true, false] {
++        let found = errors(std::slice::from_ref(&main), web);
++        assert!(found.is_empty(), "{found:?}");
++    }
++}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 34e4b5ec..7e66eb57 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -4450,3 +4450,87 @@ mixin M { late final String _m; }
+ === refused 1
+ void f(dynamic xs) { for (const x in xs) {} }
+ void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.mine;
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = [E.mine];
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.zz;
++void main() {}
++=== refused 2
++enum E { a } typedef S = E;
++const x = S.zz;
++void main() {}
++=== refused 2
++enum E { a }
++const x = E.values.length;
++void main() {}
++=== refused 2
++enum E { a }
++const x = E.values[0];
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++const x = C.values;
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++const x = {...C.values};
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++void q([Object o = C.values]) {}
++void main() {}
++=== refused 2
++extension X on int { static List<int> get values => []; }
++const x = X.values;
++void main() {}
++=== refused 2
++extension type T(int i) { static List<int> get values => []; }
++const x = T.values;
++void main() {}
++=== refused 2
++enum E { a; int g() => 1; }
++void q() { const x = E.a.g; print(x); }
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.f();
++void main() {}
++=== refused 2
++enum E { a }
++const List<int> x = E.values;
++void main() {}
++=== refused 2
++import 'lib.dart' as p;
++const x = p.Tint.zz;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== refused 2
++import 'lib.dart' deferred as p;
++const x = p.Shade.values;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object o; const Z() : o = p.Tint.values; }
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== accepted
++import 'lib.dart' as p;
++class Z { final Object o; const Z() : o = p.Shade.values; } const z = Z(); const f = p.Tint.values;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
+diff --git a/crates/types/src/const_eval/citations.rs b/crates/types/src/const_eval/citations.rs
+index 6e05a7c1..79049854 100644
+--- a/crates/types/src/const_eval/citations.rs
++++ b/crates/types/src/const_eval/citations.rs
+@@ -202,17 +202,10 @@ impl Citations {
+ 
+     fn function(&mut self, program: &Program, f: FunctionElementId) {
+         let fe = program.function(f);
+-        match (fe.variable, fe.class) {
+-            (Some(v), _) => self.variable(program, v),
+-            // `values`, whose value is that of every constant.
+-            (None, Some(k))
+-                if fe.static_
+-                    && fe.node == FunctionRef::None
+-                    && program.class(k).kind == ClassKind::Enum =>
+-            {
+-                self.cite(program, Cited::Class(k));
+-            }
+-            _ => {}
++        if let Some(v) = fe.variable {
++            self.variable(program, v);
++        } else if let Some(k) = super::enum_values_owner(program, fe) {
++            self.cite(program, Cited::Class(k));
+         }
+     }
+ 
+diff --git a/crates/types/src/const_eval/cycles.rs b/crates/types/src/const_eval/cycles.rs
+index 42c1d554..d260350b 100644
+--- a/crates/types/src/const_eval/cycles.rs
++++ b/crates/types/src/const_eval/cycles.rs
+@@ -1179,14 +1179,7 @@ impl<'p, 'a> Walk<'p, 'a> {
+                 if fe.kind == FunctionKind::ImplicitAccessor {
+                     fe.variable
+                 } else {
+-                    // The enum's synthetic `values` getter.
+-                    if fe.node == FunctionRef::None
+-                        && fe.variable.is_none()
+-                        && fe.static_
+-                        && let Some(k) = fe.class
+-                        && program.class(k).kind == ClassKind::Enum
+-                        && m.interner.resolve(fe.name) == "values"
+-                    {
++                    if let Some(k) = super::enum_values_owner(program, fe) {
+                         self.output.push(Target::Values(k));
+                     }
+                     None
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index bbbbacd5..d87b3617 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -2945,16 +2945,7 @@ impl<'a> Engine<'a> {
+             })
+             | Some(Resolved::ExtensionMember { member: f, .. }) => {
+                 let fe = self.program.function(f);
+-                // An enum's `values`: the synthetic `const` field whose initializer
+-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
+-                // in the model, a static getter without a node.
+-                if fe.node == FunctionRef::None
+-                    && fe.static_
+-                    && fe.kind == FunctionKind::Getter
+-                    && let Some(k) = fe.class
+-                    && self.program.class(k).kind == ClassKind::Enum
+-                    && self.interner.resolve(fe.name) == "values"
+-                {
++                if let Some(k) = super::enum_values_owner(self.program, fe) {
+                     return self.enum_values(u, error_at, k);
+                 }
+                 if fe.kind == FunctionKind::ImplicitAccessor
+diff --git a/crates/types/src/const_eval/mod.rs b/crates/types/src/const_eval/mod.rs
+index 474b3503..3d1fd73b 100644
+--- a/crates/types/src/const_eval/mod.rs
++++ b/crates/types/src/const_eval/mod.rs
+@@ -19,7 +19,9 @@ use crate::resolve::OutlineTypes;
+ use crate::resolved::BodyTypes;
+ use crate::table::{CoreTypes, TypeTable};
+ use dartforge_diagnostics::Diagnostic;
+-use dartforge_elements::model::{LibraryId, Program, UnitId};
++use dartforge_elements::model::{
++    ClassId, ClassKind, FunctionElement, FunctionKind, FunctionRef, LibraryId, Program, UnitId,
++};
+ use dartforge_intern::Interner;
+ use std::collections::HashSet;
+ 
+@@ -27,6 +29,16 @@ pub(crate) use evaluation::forwards_const;
+ pub use exhaustiveness::WitnessPart;
+ pub use verifier::CODES;
+ 
++/// The enum's list is its only synthetic static const getter.
++pub(crate) fn enum_values_owner(program: &Program, f: &FunctionElement) -> Option<ClassId> {
++    if f.kind == FunctionKind::Getter && f.static_ && f.const_ && f.node == FunctionRef::None {
++        f.class
++            .filter(|&k| program.class(k).kind == ClassKind::Enum)
++    } else {
++        None
++    }
++}
++
+ /// The witnesses with parts of the non-exhaustive `switch`es of library
+ /// `lib`, by (unit, offset of the `switch`): the `diagnostic.data` that
+ /// `AddMissingSwitchCases` reads. Runs the constant verifier only for that
+diff --git a/crates/types/src/const_eval/potential.rs b/crates/types/src/const_eval/potential.rs
+index 7a62cb9a..997d319d 100644
+--- a/crates/types/src/const_eval/potential.rs
++++ b/crates/types/src/const_eval/potential.rs
+@@ -170,9 +170,9 @@ pub fn collect_into(
+             if let ExprKind::Property { target: t2, .. } = &a.expr(*target).kind
+                 && matches!(a.expr(*t2).kind, ExprKind::Identifier(_))
+             {
+-                match getter_variable(m, cx, e) {
+-                    Some(Some(true)) | Some(None) => return,
+-                    Some(Some(false)) => {
++                match prefixed_constant(m, cx, e) {
++                    Some(true) => return,
++                    Some(false) => {
+                         nodes.push(name.span);
+                         return;
+                     }
+@@ -351,26 +351,27 @@ fn element(
+     }
+ }
+ 
+-/// A getter that reads a variable: `Some(Some(const))`; a getter without a
+-/// variable: `Some(None)`; something else: `None`.
+-fn getter_variable(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<Option<bool>> {
++/// Whether the resolved member of `prefix.Type.member` can be constant.
++fn prefixed_constant(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<bool> {
+     match m.resolved(cx.unit, e)? {
+         Resolved::Element(Element::Variable(v))
+         | Resolved::Member {
+             member: MemberRef::Variable(v),
+             ..
+-        } => Some(Some(m.program.variable(*v).const_)),
++        } => Some(m.program.variable(*v).const_),
+         Resolved::Element(Element::Function(f))
+         | Resolved::Member {
+             member: MemberRef::Function(f),
+             ..
+-        } => {
++        }
++        | Resolved::ExtensionMember { member: f, .. } => {
+             let fe = m.program.function(*f);
+             match fe.kind {
++                FunctionKind::Function | FunctionKind::Operator if fe.static_ => Some(true),
+                 FunctionKind::ImplicitAccessor => {
+-                    Some(fe.variable.map(|v| m.program.variable(v).const_))
++                    Some(fe.variable.is_none_or(|v| m.program.variable(v).const_))
+                 }
+-                FunctionKind::Getter => Some(Some(false)),
++                FunctionKind::Getter => Some(super::enum_values_owner(m.program, fe).is_some()),
+                 _ => None,
+             }
+         }
+@@ -434,7 +435,8 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+         | Some(Resolved::Member {
+             member: MemberRef::Function(f),
+             ..
+-        }) => {
++        })
++        | Some(Resolved::ExtensionMember { member: f, .. }) => {
+             let fe = m.program.function(*f);
+             match fe.kind {
+                 FunctionKind::ImplicitAccessor => {
+@@ -442,6 +444,7 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+                         nodes.push(span);
+                     }
+                 }
++                FunctionKind::Getter if super::enum_values_owner(m.program, fe).is_some() => {}
+                 FunctionKind::Getter | FunctionKind::Setter => nodes.push(span),
+                 _ => {
+                     let top_level = fe.class.is_none() && fe.extension.is_none();
+diff --git a/crates/types/src/inference/expr.rs b/crates/types/src/inference/expr.rs
+index 17ae7f7e..6f20b754 100644
+--- a/crates/types/src/inference/expr.rs
++++ b/crates/types/src/inference/expr.rs
+@@ -8323,9 +8323,12 @@ impl<'a> BodyInferrer<'a> {
+             let fe = self.program.function(f);
+             match (fe.kind, fe.variable) {
+                 (FunctionKind::ImplicitAccessor, Some(v)) => var_const(v),
+-                (FunctionKind::Getter | FunctionKind::Setter, _) => false,
++                (FunctionKind::Getter, _) => {
++                    crate::const_eval::enum_values_owner(self.program, fe).is_some()
++                }
++                (FunctionKind::Setter, _) => false,
+                 // A tear-off of a top-level or static function is constant.
+-                _ => fe.static_ || fe.class.is_none(),
++                _ => fe.static_ || (fe.class.is_none() && fe.extension.is_none()),
+             }
+         };
+         let ref_const = |r: Option<&Resolved>| match r {
+@@ -8340,7 +8343,8 @@ impl<'a> BodyInferrer<'a> {
+             Some(Resolved::Member {
+                 member: MemberRef::Function(f),
+                 ..
+-            }) => fun_const(*f),
++            })
++            | Some(Resolved::ExtensionMember { member: f, .. }) => fun_const(*f),
+             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
+             _ => false,
+         };
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index 6999affe..c901f2b2 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -3829,11 +3829,6 @@ fn static_getter(
+             {
+                 return Some(Some(true));
+             }
+-            if k.kind == dartforge_elements::model::ClassKind::Enum
+-                && inf.interner.resolve(the_name) == "values"
+-            {
+-                return Some(Some(true));
+-            }
+             (&k.static_members, k.fields.clone())
+         }
+         (None, Some(x)) => {
+@@ -3846,6 +3841,9 @@ fn static_getter(
+         let fe = inf.program.function(f);
+         return match (fe.kind, fe.variable) {
+             (K::ImplicitAccessor, Some(v)) => Some(Some(inf.program.variable(v).const_)),
++            (K::Getter, _) if crate::const_eval::enum_values_owner(inf.program, fe).is_some() => {
++                Some(Some(true))
++            }
+             (K::Getter, _) => Some(None),
+             _ => None,
+         };
+diff --git a/crates/types/tests/bodies.rs b/crates/types/tests/bodies.rs
+index 5fcd1bc9..196773d0 100644
+--- a/crates/types/tests/bodies.rs
++++ b/crates/types/tests/bodies.rs
+@@ -3381,6 +3381,91 @@ fn constant_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Di
+     diagnostics_in_mode(source, false)
+ }
+ 
++#[test]
++fn enum_values_are_constant_during_inference() {
++    let diags = diagnostics_of(
++        "enum Flag { off, on }
++         typedef State = Flag;
++         extension Ext on Flag { static Flag first() => Flag.off; }
++         void f() {
++           const first = Ext.first;
++           const all = Flag.values;
++           const nested = [State.values, [Flag.on]];
++           const map = {'flags': Flag.values};
++         }",
++    );
++    assert!(diags.is_empty(), "{diags:?}");
++    let diags = diagnostics_of(
++        "enum E { a, b; static const all = values; }
++         enum G<T> { x<int>(1); const G(this.v); final T v; static const all = [values]; }
++         typedef S = E;
++         class A { final Object o; const A(this.o); const A.named({this.o = E.values}); }
++         class B extends A {
++           final List<E> l;
++           const B([List<E> l = S.values]) : l = l, super(E.values);
++           const B.redirect() : this(S.values);
++         }
++         @A(E.values)
++         extension type const X(List<E> v) { static const all = X(E.values); }
++         const spread = [...E.values], sets = {...E.values}, maps = {E.values: S.values};
++         const elements = [if (sets != maps) ...G.values else ...E.values];
++         const cond = sets != maps ? E.values : S.values, same = identical(E.values, S.values);
++         const rec = (E.values, name: G.values), typed = <List<E>>[E.values];
++         String f([List<E> l = E.values]) => '$l';
++         void g(Object o) { switch (o) { case E.values: print(f()); } }",
++    );
++    assert!(diags.is_empty(), "{diags:?}");
++}
++
++#[test]
++fn enum_constants_and_sdk_constants_in_const_contexts() {
++    let source = "import 'dart:math' as math;
++        import 'dart:core';
++        import 'dart:core' as core;
++        enum Flag {
++          off(0), on(1);
++          const Flag(this.code);
++          final int code;
++          static const all = values;
++        }
++        typedef State = Flag;
++        const states = State.values;
++        class Holder {
++          static const items = Flag.values;
++          final List<Flag> flags;
++          final List<Flag> other;
++          const Holder([this.flags = State.values]) : other = Flag.values;
++        }
++        void main() {
++          const local = [State.on, Flag.all, Holder.items, states, Holder()];
++          const sdk = [core.Duration.secondsPerMinute, DateTime.january, math.pi];
++          print([local, sdk]);
++        }";
++    let Some(diags) = constant_diagnostics_of(source) else {
++        return;
++    };
++    assert!(diags.is_empty(), "{diags:?}");
++}
++
++#[test]
++fn written_getters_and_unknown_enum_members_are_not_constants() {
++    let source = "class Source { static int get values => 1; }
++        enum Flag { on, off }
++        void f() { const a = Source.values; const b = Flag.absent; }";
++    let diags = diagnostics_of(source);
++    assert!(
++        diags.iter().any(|d| {
++            d.message == CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE.template
++                && &source[d.span.start..d.span.end] == "Source.values"
++        }),
++        "{diags:?}"
++    );
++    assert!(
++        code_names(&diags).contains(&"undefined_enum_constant"),
++        "{diags:?}"
++    );
++}
++
+ #[test]
+ fn constant_modern_null_aware_elements_omit_null_values() {
+     let source = "// @dart=3.13\n
