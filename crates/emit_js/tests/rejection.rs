@@ -11,8 +11,12 @@ use dartforge_types::{CoreTypes, TypeTable};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// The errors of `files`, loaded as the roots of one program.
-fn errors(files: &[PathBuf]) -> Vec<CompileError> {
+#[path = "rejection/integer_literals.rs"]
+mod integer_literals;
+
+/// The errors of `files`, loaded as the roots of one program for the web or for
+/// a native target.
+fn errors(files: &[PathBuf], web: bool) -> Vec<CompileError> {
     let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -27,7 +31,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
     );
     let mut table = TypeTable::new();
     table.for_compile = true;
-    table.web_target = true;
+    table.web_target = web;
     let core = CoreTypes::init(&mut table, &program, &interner);
     let (mut outline, diags, units) =
         dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);
@@ -80,7 +84,7 @@ fn check() {
         verdicts.push((verdict, source));
     }
     let mut found: HashMap<String, Vec<CompileError>> = HashMap::new();
-    for e in errors(&files) {
+    for e in errors(&files, true) {
         found.entry(e.file.clone()).or_default().push(e);
     }
     let mut wrong = Vec::new();

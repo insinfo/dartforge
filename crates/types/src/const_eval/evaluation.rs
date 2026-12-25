@@ -745,13 +745,19 @@ impl<'a> Engine<'a> {
         match &a.expr(e).kind {
             ExprKind::Int(span) => {
                 let t = &self.program.unit(u).source[span.start..span.end];
-                let v = crate::constant::integer_literal(t);
                 if self.the_static(u, e) == self.core.double {
-                    let d = v
-                        .map(|i| i as f64)
-                        .or_else(|| t.replace('_', "").parse::<f64>().ok());
+                    let d = crate::inference::integer_as_double(t);
                     Constant::Value(Value::new(self.core.double, InstanceState::Double(d)))
+                } else if (self.body.units.get(u.0 as usize)).and_then(|b| b.get_type(e))
+                    == Some(self.core.dynamic_)
+                {
+                    // The literal is already an error (`inference::integers`).
+                    let mut i = self.error(u, self.span(u, e), c::INVALID_CONSTANT);
+                    i.avoid_report = true;
+                    i.unresolved = true;
+                    Constant::Invalid(Box::new(i))
                 } else {
+                    let v = crate::constant::integer_literal(t);
                     Constant::Value(Value::new(self.core.int, InstanceState::Int(v)))
                 }
             }
