@@ -123,11 +123,9 @@ thread_local! {
     static CURRENT_STACK_TRACE: RefCell<Option<i64>> = RefCell::new(None);
 }
 
-/// Returns a non-empty StackTrace object managed on the heap.
-#[unsafe(no_mangle)]
-pub extern "C" fn dartforge_stack_trace_get() -> i64 {
+fn pending_trace() -> Option<i64> {
     if let Some(h) = CURRENT_STACK_TRACE.with(|slot| *slot.borrow()) {
-        return h;
+        return Some(h);
     }
     // §13.14: the addresses of the last `throw` become the current stack trace
     // (the error's `_stackTrace` and `catch (e, s)` see the same object), the text
@@ -137,9 +135,28 @@ pub extern "C" fn dartforge_stack_trace_get() -> i64 {
         let st = allocate_return_trace(&returns);
         CURRENT_STACK_TRACE.with(|slot| *slot.borrow_mut() = Some(st));
         HEAP.with(|h| h.borrow_mut().set_runtime_root(1, st));
-        return st;
+        return Some(st);
     }
-    allocate_stack_trace(TRACE_WITHOUT_TABLE)
+    None
+}
+
+/// Returns the pending trace for `finally`, or null if the throw had none.
+///
+/// ```
+/// use dartforge_runtime::abi::*;
+/// dartforge_exception_throw(42, 1);
+/// assert_eq!(dartforge_exception_peek_trace(), 0);
+/// dartforge_exception_clear();
+/// ```
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_exception_peek_trace() -> i64 {
+    pending_trace().unwrap_or(0)
+}
+
+/// Returns a non-empty StackTrace object managed on the heap.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_stack_trace_get() -> i64 {
+    pending_trace().unwrap_or_else(|| allocate_stack_trace(TRACE_WITHOUT_TABLE))
 }
 
 /// Native of the VM's static getter `StackTrace.current`: with the stack trace
@@ -153,10 +170,11 @@ pub extern "C" fn dartforge_native_StackTrace_current() -> i64 {
     dartforge_stack_trace_get()
 }
 
-/// Throws an exception associating an explicit stack trace.
+/// Throws an exception associating an explicit stack trace. A null one is that
+/// of a `finally` whose exception had none: no earlier trace stays.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_throw_with_stack_trace(bits: i64, tag: u8, st_handle: i64) {
-    CURRENT_STACK_TRACE.with(|slot| *slot.borrow_mut() = Some(st_handle));
+    CURRENT_STACK_TRACE.with(|slot| *slot.borrow_mut() = (st_handle != 0).then_some(st_handle));
     HEAP.with(|h| h.borrow_mut().set_runtime_root(1, st_handle));
     dartforge_exception_throw(bits, tag);
 }
