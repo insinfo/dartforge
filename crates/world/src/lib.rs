@@ -914,6 +914,16 @@ fn natives_by_interface(
     out
 }
 
+/// `NativeByteData` from `dart:_native_typed_data`.
+fn native_byte_data(e: &WorldInput<'_>, natives: &HashSet<ClassId>) -> Option<ClassId> {
+    let p = e.program;
+    natives.iter().copied().find(|&c| {
+        let class = p.class(c);
+        e.interner.resolve(class.name) == "NativeByteData"
+            && p.library(class.library).uri == "dart:_native_typed_data"
+    })
+}
+
 /// `int` and `num` from `dart:core`.
 fn int_num(e: &WorldInput<'_>) -> Option<(ClassId, ClassId)> {
     let core = e.program.core?;
@@ -1069,6 +1079,7 @@ impl<'a> Computation<'a> {
             m.int_num = int_num(&e);
             m.str_num = has_str_num(&e);
             m.natives_by_interface = natives_by_interface(&e, &m.natives);
+            m.byte_data = native_byte_data(&e, &m.natives);
             m.dartx_classes = dartx_classes(&e, &m.natives);
             m.constants = Some(Constants::new(e, op.without_asserts));
             if let Some(c) = &m.constants {
@@ -1262,6 +1273,7 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
         m.int_num = int_num(&e);
         m.str_num = has_str_num(&e);
         m.natives_by_interface = natives_by_interface(&e, &m.natives);
+        m.byte_data = native_byte_data(&e, &m.natives);
         m.dartx_classes = dartx_classes(&e, &m.natives);
         m.object_selectors = object_selectors_enabled();
     }
@@ -1285,6 +1297,26 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
                 .as_str(),
         )
     });
+    // The hold is not in the world: a live interface without the class shows it.
+    let live =
+        |c: ClassId| (m.classes.get(c.0 as usize)).is_some_and(|level| *level != ClassLevel::Dead);
+    m.held_byte_data = m.byte_data.is_some_and(|b| {
+        !live(b)
+            && (m.natives_by_interface.iter())
+                .any(|(interface, ns)| ns.contains(&b) && live(*interface))
+    });
+    for (i, level) in world.classes.iter().enumerate() {
+        if *level == ClassLevel::Instantiated {
+            m.open_native_data(ClassId(i as u32));
+        }
+    }
+    m.held_texts = (0..e.program.functions.len())
+        .map(|i| FunctionElementId(i as u32))
+        .filter(|f| {
+            let live = world.functions.get(f.0 as usize).is_some_and(|live| *live);
+            !live && held_text(e, *f).is_some_and(|held| !m.text_open(held))
+        })
+        .collect();
     m.var_live = world.variables.clone();
     m.tearoff = world.tearoffs.clone();
     m.sel = world.selectors.clone();
@@ -1514,6 +1546,20 @@ pub(crate) struct Engine<'a> {
     /// Natives live as a type while [`Engine::foreign_open`] is false: they
     /// are instantiated when it opens.
     held_natives: Vec<ClassId>,
+    /// `NativeByteData` (`dart:_native_typed_data`). `TypedData`, which every
+    /// typed list implements, reaches it with no `ByteData` in the program.
+    byte_data: Option<ClassId>,
+    /// Whether [`Engine::byte_data`] was reached by an interface alone. Its
+    /// objects are born in its own constructors, which make it live by name, or
+    /// in foreign code: until [`Engine::interop_open`], it is held.
+    held_byte_data: bool,
+    /// A read-only view of typed data was instantiated.
+    read_only_view_open: bool,
+    /// An object of a class of `dart:_native_typed_data` was instantiated.
+    native_data_open: bool,
+    /// The functions of [`held_text`] asked for while what they wait for is
+    /// not open.
+    held_texts: Vec<FunctionElementId>,
     /// Names written in `JS()` *templates* that are not (yet) ordinary
     /// selectors ([`Engine::new_template_selector`]).
     template_sel: HashSet<String>,
@@ -1600,6 +1646,43 @@ pub fn is_dom_polyfill(e: WorldInput<'_>, f: FunctionElementId) -> bool {
     func.class.is_none()
         && e.program.library(func.library).uri == "dart:_runtime"
         && e.interner.resolve(func.name) == "polyfill"
+}
+
+/// What the program must have for a function of [`held_text`] to be called.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldText {
+    /// Interop: only it brings an object of JavaScript without a class in Dart
+    /// ([`Engine::interop_open`]).
+    ForeignObject,
+    /// An instance of a read-only view of `dart:_native_typed_data`
+    /// ([`Engine::read_only_view_open`]).
+    ReadOnlyView,
+    /// An instance of any class of `dart:_native_typed_data`
+    /// ([`Engine::native_data_open`]).
+    NativeData,
+}
+
+/// What `f` waits for, if it is one of the functions that the production
+/// patches of `emit_js/src/sdk_patches.rs` add for the type and the texts of
+/// objects that few programs have.
+pub fn held_text(e: WorldInput<'_>, f: FunctionElementId) -> Option<HeldText> {
+    let func = e.program.function(f);
+    if func.class.is_some() {
+        return None;
+    }
+    let (held, library) = match e.interner.resolve(func.name) {
+        "isForeignObject"
+        | "foreignRuntimeType"
+        | "foreignTypeName"
+        | "foreignSafeText"
+        | "foreignFunctionText" => (HeldText::ForeignObject, "dart:_runtime"),
+        "isReadOnlyView" | "readOnlyViewSafeText" => {
+            (HeldText::ReadOnlyView, "dart:_native_typed_data")
+        }
+        "isNativeData" => (HeldText::NativeData, "dart:_native_typed_data"),
+        _ => return None,
+    };
+    (e.program.library(func.library).uri == library).then_some(held)
 }
 
 /// Whether the native class `c` is a JS built-in (its library is
@@ -1766,6 +1849,11 @@ impl<'a> Engine<'a> {
             foreign_open: dartforge_elements::env_switch!("DARTFORGE_JSPROD_NATIVE_GATE")
                 .is_some_and(|v| v == "0"),
             held_natives: Vec::new(),
+            byte_data: None,
+            held_byte_data: false,
+            read_only_view_open: false,
+            native_data_open: false,
+            held_texts: Vec::new(),
             template_sel: HashSet::default(),
             template_calls: HashSet::default(),
             dartx_classes: HashSet::default(),
@@ -1895,6 +1983,12 @@ impl<'a> Engine<'a> {
             self.held_polyfill = Some(f);
             return;
         }
+        if self.include_sdk && held_text(self.e, f).is_some_and(|held| !self.text_open(held)) {
+            if !self.held_texts.contains(&f) {
+                self.held_texts.push(f);
+            }
+            return;
+        }
         self.fn_live[i] = true;
         if self.weak_constructor_targets.contains(&f) {
             self.tearoff[i] = true;
@@ -1920,6 +2014,12 @@ impl<'a> Engine<'a> {
             let saved = self.cause;
             self.cause = Cause::Function(f);
             self.open_object_members();
+            if std::mem::take(&mut self.held_byte_data)
+                && let Some(c) = self.byte_data
+            {
+                self.mark_type(c);
+            }
+            self.release_texts();
             self.cause = saved;
         }
         if !self.dom_open
@@ -1948,6 +2048,46 @@ impl<'a> Engine<'a> {
         // Foreign code may hand Dart a JavaScript error (a rejected
         // promise, a callback argument).
         self.open_js_errors();
+    }
+
+    /// Whether the program can have the objects that `held` waits for.
+    fn text_open(&self, held: HeldText) -> bool {
+        match held {
+            HeldText::ForeignObject => self.interop_open || !self.object_selectors,
+            HeldText::ReadOnlyView => self.read_only_view_open,
+            HeldText::NativeData => self.native_data_open,
+        }
+    }
+
+    /// The class `c` has an instance: whether it opens a text of
+    /// `dart:_native_typed_data` that was not open.
+    fn open_native_data(&mut self, c: ClassId) -> bool {
+        if self.native_data_open && self.read_only_view_open {
+            return false;
+        }
+        let class = self.e.program.class(c);
+        if self.e.program.library(class.library).uri != "dart:_native_typed_data" {
+            return false;
+        }
+        let view = !self.read_only_view_open
+            && (self.e.interner.resolve(class.name)).starts_with("_Unmodifiable");
+        let opened = view || !self.native_data_open;
+        self.read_only_view_open |= view;
+        self.native_data_open = true;
+        opened
+    }
+
+    /// Something opened: the functions that waited for it become live.
+    fn release_texts(&mut self) {
+        for f in std::mem::take(&mut self.held_texts) {
+            self.mark_fn_live(f);
+        }
+    }
+
+    /// Whether a `DataView` can come from code that does not name
+    /// [`Engine::byte_data`].
+    fn byte_data_open(&self) -> bool {
+        self.foreign_open && (self.interop_open || !self.object_selectors)
     }
 
     /// A JavaScript exception can become a Dart value: a `catch` (through
@@ -2622,7 +2762,9 @@ impl<'a> Engine<'a> {
             for n in ns {
                 // With the gate closed no native object exists, so the
                 // interface does not make the native live, not even as a type.
-                if self.foreign_open || is_builtin_native(p, n) {
+                if self.byte_data == Some(n) && !self.byte_data_open() {
+                    self.held_byte_data = true;
+                } else if self.foreign_open || is_builtin_native(p, n) {
                     self.mark_type(n);
                 } else if !self.held_natives.contains(&n) {
                     self.held_natives.push(n);
@@ -2777,6 +2919,9 @@ impl<'a> Engine<'a> {
         self.classes[i] = ClassLevel::Instantiated;
         if self.cause_class[i].is_none() {
             self.cause_class[i] = Some(self.cause);
+        }
+        if self.open_native_data(k) {
+            self.release_texts();
         }
         self.register_instantiated(k);
         self.queue.push_back(Item::Fields(k));

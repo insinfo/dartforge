@@ -988,8 +988,10 @@ precisam casar com o seletor `head`; referências a entradas privadas das
 tabelas `S`, `S$`, `S$0` etc. precisam manter a entrada inteira, e não só
 o prefixo da tabela; e o `NodeList` nativo de `querySelectorAll` precisa
 receber os métodos simbolizados de `List` que o DDC usa em `dart:html`
-(`every`, `firstWhere` etc.). O perfil de produção instala essa ponte
-depois do SDK e antes dos módulos do programa.
+(`every`, `firstWhere` etc.). O perfil de produção instalava essa ponte
+depois do SDK e antes dos módulos do programa; ela saiu (JS170), porque a
+classe `NodeList` do `dart:html` já se registra com esses métodos e a ponte
+punha a `JSArray` no lugar dela.
 
 ## 6.1 O que já está implementado
 

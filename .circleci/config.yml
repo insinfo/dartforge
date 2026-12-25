@@ -127,17 +127,32 @@ jobs:
       - save
 
   check:
-    executor: rust
+    # Proof only: sizes by level next to dart2js.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: The compiler
+          no_output_timeout: 40m
+          command: cargo build --locked --release -p dartforge-emit-js-production
       - save
+      - run:
+          name: Texts with a NUL
+          command: bash .ci-apps/sizes/nul.sh
+      - run:
+          name: The sizes
+          no_output_timeout: 40m
+          command: |
+            mkdir -p /tmp/apps/web
+            git cat-file -e e5c69396035864576f82d84829f134e2796a9167 || git fetch origin e5c69396035864576f82d84829f134e2796a9167
+            git show e5c69396035864576f82d84829f134e2796a9167:apps.tar.xz | tar xJ -C /tmp/apps
+            curl -sSfL https://pub.dev/api/archives/web-1.1.1.tar.gz | tar xz -C /tmp/apps/web
+            mkdir -p /tmp/apps/a/bench/.dart_tool
+            cp -r .ci-apps/bench/. /tmp/apps/a/bench/
+            cp .ci-apps/bench/packages.json /tmp/apps/a/bench/.dart_tool/package_config.json
+            APPS=/tmp/apps JSPROD=$PWD/target/release/dartforge-jsprod python3 .ci-apps/sizes/sizes.py
 
   web:
     # Node.js runs the generated programs.
