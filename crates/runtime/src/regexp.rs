@@ -4,10 +4,14 @@
 // mode, like irregexp: lone `]` and `{` are literals, an unknown escape is the
 // character itself, `\0nn` is octal.
 //
-// The engine is backtracking with continuations, over the string's UTF-16 code
-// units (the indices `dart:core` sees); in `unicode` mode a surrogate pair is read
-// as one code point. The repetition of a single-character atom without groups
-// (`.*`, `\d+`, `[a-z]{2,}`) is iterative, without per-character recursion.
+// The engine compiles the pattern to instructions and backtracks with a stack of
+// its own, so that the length of the text is not limited by the thread's stack. It
+// walks over the string's UTF-16 code units (the indices `dart:core` sees); in
+// `unicode` mode a surrogate pair is read as one code point. What `\p{…}` and the
+// comparison without case answer is measured on the VM (`regexp_tables.rs`).
+//
+// The counterpart for the browsers that refuse an expression is
+// `crates/emit_js_production/src/regexp_engine.js`, with the same instructions.
 //
 // The overlay's `_RegExp` (`native_sdk/core/regexp_patch.dart`) compiles the
 // pattern once (`DartForge_regexp_compile`) into a `_ProgramaDeRegExp` (cid 16,
@@ -23,22 +27,8 @@ enum ReItem {
     Digit(bool),
     Word(bool),
     Space(bool),
-    Property(ReProp, bool),
-}
-
-/// The Unicode properties of `\p{...}` that the engine knows.
-#[derive(Clone, Copy, Debug)]
-enum ReProp {
-    Letter,
-    Upper,
-    Lower,
-    Number,
-    Digit,
-    Alphabetic,
-    Whitespace,
-    Punctuation,
-    Any,
-    Ascii,
+    /// The offset of the property in `REGEXP_DATA`.
+    Property(u32, bool),
 }
 
 #[derive(Clone, Debug)]
@@ -70,9 +60,95 @@ enum ReNode {
     },
 }
 
+/// What a single character has to be.
+#[derive(Clone, Copy, Debug)]
+enum ReTest {
+    One(u32),
+    /// Any but a line terminator.
+    NotBreak,
+    All,
+    /// Index in `ReProgram::sets`.
+    Set(usize),
+}
+
+/// A set of characters: sorted ranges, the end included, and a bit for each of
+/// the first 128 characters.
+#[derive(Debug)]
+struct ReSet {
+    ascii: u128,
+    ranges: Vec<(u32, u32)>,
+}
+
+/// An instruction; addresses are indices in `ReProgram::ops`, `usize` operands
+/// without a comment are registers.
+#[derive(Clone, Debug)]
+enum ReOp {
+    /// One character, forward or backward.
+    Read { test: ReTest, behind: bool },
+    /// The next instruction first, then the address.
+    Split(usize),
+    Jump(usize),
+    /// The position in a register.
+    Save(usize),
+    /// −1 in the registers `[from, until)`.
+    Clear(usize, usize),
+    /// The counter of a repetition at zero.
+    Zero(usize),
+    /// Another iteration (the next instruction) or the exit.
+    Loop { count: usize, min: u32, max: u32, greedy: bool, exit: usize },
+    /// The end of an iteration, which goes back to its `Loop`.
+    Next { count: usize, begin: usize, min: u32, again: usize },
+    Start,
+    End,
+    Boundary(bool),
+    /// The same characters as a group.
+    Back { group: usize, behind: bool },
+    /// A positive assertion: the height of the stack and the position.
+    Peek(usize, usize),
+    PeekEnd(usize, usize),
+    /// A negative assertion: the height, and where to go on if it does not match.
+    Not(usize, usize),
+    NotEnd(usize),
+    /// A greedy forward repetition of one character.
+    Star { test: ReTest, min: u32, max: u32 },
+    Match,
+}
+
+/// The matcher over the units of a `_OneByteString` and of a `_TwoByteString`, and
+/// the compiler that a copy to another isolate needs. A program carries them, so
+/// that only `DartForge_regexp_compile` mentions them: an executable without
+/// `RegExp` has neither the engine nor the Unicode data.
+struct ReEngine {
+    one_byte: fn(&ReProgram, &[u8], usize, bool, &mut ReScratch) -> bool,
+    two_byte: fn(&ReProgram, &[u16], usize, bool, &mut ReScratch) -> bool,
+    recompile: fn(&[u16], [bool; 4]) -> i64,
+}
+
+static RE_ENGINE: ReEngine = ReEngine { one_byte: run_re, two_byte: run_re, recompile: re_program_from_pattern };
+
+/// A pattern without what needs a character that no `_OneByteString` has, as the
+/// VM's `FilterOneByte`: a branch that ends in `\u0100` may take exponential time
+/// before it fails.
+enum ReNarrow {
+    /// Nothing needs such a character.
+    Same,
+    Other(Box<ReProgram>),
+    /// Every match needs one.
+    Never,
+}
+
 /// A compiled pattern.
 struct ReProgram {
-    root: ReNode,
+    engine: &'static ReEngine,
+    ops: Vec<ReOp>,
+    sets: Vec<ReSet>,
+    registers: usize,
+    /// Every match starts at the start of the text (`^` without `multiLine`).
+    anchored: bool,
+    /// What to match in a `_OneByteString`, when it is not this same program.
+    narrow: ReNarrow,
+    /// What the first character of a match has to be, if it is known.
+    first: Option<ReTest>,
     groups: usize,
     names: Vec<(String, usize)>,
     multiline: bool,
@@ -93,9 +169,13 @@ struct ReParser<'a> {
     groups: usize,
     names: Vec<(String, usize)>,
     has_names: bool,
+    /// The groups being read, with their names.
+    open: Vec<(usize, Option<String>)>,
 }
 
 type ReResult<T> = Result<T, String>;
+
+const RE_IDENTITY: &str = "Invalid identity escape in Unicode pattern";
 
 impl<'a> ReParser<'a> {
     fn end(&self) -> bool {
@@ -174,7 +254,8 @@ impl<'a> ReParser<'a> {
                     // Annex B: a lookahead may be quantified in non-unicode
                     // mode; a lookbehind may not.
                     if behind || self.unicode {
-                        return Ok(peeks);
+                        let quantified = self.quantifier(peeks, groups_before)?;
+                        return if matches!(quantified, ReNode::Repeat { .. }) { Err("invalid quantifier.".into()) } else { Ok(quantified) };
                     }
                     peeks
                 } else if t == Some(':' as u32) {
@@ -192,8 +273,10 @@ impl<'a> ReParser<'a> {
                     }
                     self.groups += 1;
                     let idx = self.groups;
-                    self.names.push((name, idx));
+                    self.names.push((name.clone(), idx));
+                    self.open.push((idx, Some(name)));
                     let no = self.disjunction()?;
+                    self.open.pop();
                     if !self.eat(')') {
                         return Err("Unterminated group".into());
                     }
@@ -206,7 +289,9 @@ impl<'a> ReParser<'a> {
                 self.i += 1;
                 self.groups += 1;
                 let idx = self.groups;
+                self.open.push((idx, None));
                 let no = self.disjunction()?;
+                self.open.pop();
                 if !self.eat(')') {
                     return Err("Unterminated group".into());
                 }
@@ -226,12 +311,12 @@ impl<'a> ReParser<'a> {
             }
             '*' | '+' | '?' => return Err("Nothing to repeat".into()),
             '{' => {
-                if self.unicode {
+                if self.brace_quantifier_at(self.i).is_some() {
                     return Err("Nothing to repeat".into());
                 }
                 // Annex B: a `{` that does not start a quantifier is a literal.
-                if self.brace_quantifier_at(self.i).is_some() {
-                    return Err("Nothing to repeat".into());
+                if self.unicode {
+                    return Err("Lone quantifier brackets".into());
                 }
                 self.i += 1;
                 ReNode::Char('{' as u32)
@@ -248,10 +333,18 @@ impl<'a> ReParser<'a> {
 
     /// A pattern character; in unicode mode, a surrogate pair.
     fn read_pattern_char(&mut self) -> u32 {
+        if self.unicode {
+            return self.read_name_char();
+        }
+        self.i += 1;
+        self.s[self.i - 1]
+    }
+
+    /// A character of a name: a surrogate pair in any mode.
+    fn read_name_char(&mut self) -> u32 {
         let c = self.s[self.i];
         self.i += 1;
-        if self.unicode
-            && (0xD800..0xDC00).contains(&c)
+        if (0xD800..0xDC00).contains(&c)
             && let Some(b) = self.peek()
             && (0xDC00..0xE000).contains(&b)
         {
@@ -262,28 +355,33 @@ impl<'a> ReParser<'a> {
     }
 
     fn group_name(&mut self) -> ReResult<String> {
+        const ERROR: &str = "Invalid capture group name";
         let mut name = String::new();
         loop {
-            let Some(c) = self.peek() else {
-                return Err("Invalid capture group name".into());
-            };
-            self.i += 1;
+            if self.end() {
+                return Err(ERROR.into());
+            }
+            // A pair is one character in both modes, as in ECMAScript since 2020.
+            let mut c = self.read_name_char();
             if c == '>' as u32 {
                 break;
             }
-            let ch = char::from_u32(c).ok_or("Invalid capture group name")?;
-            let ok = if name.is_empty() {
-                ch == '$' || ch == '_' || ch.is_alphabetic()
-            } else {
-                ch == '$' || ch == '_' || ch.is_alphanumeric() || ch == '\u{200c}' || ch == '\u{200d}'
-            };
+            if c == '\\' as u32 {
+                if !self.eat('u') {
+                    return Err(ERROR.into());
+                }
+                c = self.unicode_escape(true).ok_or("Invalid Unicode escape sequence")?;
+            }
+            let ch = char::from_u32(c).ok_or(ERROR)?;
+            let property = if name.is_empty() { "ID_Start" } else { "ID_Continue" };
+            let ok = ch == '$' || ch == '_' || (!name.is_empty() && matches!(ch, '\u{200c}' | '\u{200d}')) || re_property(property).is_some_and(|p| re_property_has(p, c));
             if !ok {
-                return Err("Invalid capture group name".into());
+                return Err(ERROR.into());
             }
             name.push(ch);
         }
         if name.is_empty() {
-            return Err("Invalid capture group name".into());
+            return Err(ERROR.into());
         }
         Ok(name)
     }
@@ -375,10 +473,12 @@ impl<'a> ReParser<'a> {
                 self.i += 1;
             }
             if n <= self.total_groups() {
-                return Ok(ReNode::Back(n));
+                // Inside its own group nothing has been captured yet.
+                let inside = self.open.iter().any(|(i, _)| *i == n);
+                return Ok(if inside { ReNode::Void } else { ReNode::Back(n) });
             }
             if self.unicode {
-                return Err("Invalid escape".into());
+                return Err(RE_IDENTITY.into());
             }
             self.i = begin;
             return Ok(ReNode::Char(self.octal_or_digit()));
@@ -389,7 +489,8 @@ impl<'a> ReParser<'a> {
                 return Err("Invalid named reference".into());
             }
             let name = self.group_name()?;
-            return Ok(ReNode::NamedBack(name));
+            let inside = self.open.iter().any(|(_, n)| n.as_deref() == Some(&name));
+            return Ok(if inside { ReNode::Void } else { ReNode::NamedBack(name) });
         }
         if let Some(item) = self.common_class_escape()? {
             return Ok(ReNode::Class(vec![item], false));
@@ -471,28 +572,17 @@ impl<'a> ReParser<'a> {
                     return Err("Invalid property name".into());
                 }
                 let mut name = String::new();
-                while let Some(x) = self.peek() {
+                loop {
+                    let Some(x) = self.peek().and_then(char::from_u32) else {
+                        return Err("Invalid property name".into());
+                    };
                     self.i += 1;
-                    if x == '}' as u32 {
+                    if x == '}' {
                         break;
                     }
-                    name.push(char::from_u32(x).unwrap_or('?'));
+                    name.push(x);
                 }
-                let prop = match name.trim_start_matches("General_Category=").trim_start_matches("gc=") {
-                    "L" | "Letter" => ReProp::Letter,
-                    "Lu" | "Uppercase_Letter" => ReProp::Upper,
-                    "Ll" | "Lowercase_Letter" => ReProp::Lower,
-                    "N" | "Number" => ReProp::Number,
-                    "Nd" | "Decimal_Number" | "digit" => ReProp::Digit,
-                    "Alphabetic" | "Alpha" => ReProp::Alphabetic,
-                    "White_Space" | "space" => ReProp::Whitespace,
-                    "P" | "Punctuation" | "punct" => ReProp::Punctuation,
-                    "Any" => ReProp::Any,
-                    "ASCII" => ReProp::Ascii,
-                    "Uppercase" | "Upper" => ReProp::Upper,
-                    "Lowercase" | "Lower" => ReProp::Lower,
-                    _ => return Err("Invalid property name".into()),
-                };
+                let prop = re_property(&name).ok_or("Invalid property name")?;
                 return Ok(Some(ReItem::Property(prop, c == 'p')));
             }
             _ => return Ok(None),
@@ -515,7 +605,8 @@ impl<'a> ReParser<'a> {
             'b' if in_class => 0x08,
             '-' if in_class => '-' as u32,
             '0' if !self.peek().is_some_and(|d| (('0' as u32)..=('9' as u32)).contains(&d)) => 0,
-            '0'..='7' if !self.unicode => {
+            '0'..='9' if self.unicode => return Err(if in_class { "Invalid class escape" } else { "Invalid decimal escape" }.into()),
+            '0'..='7' => {
                 self.i -= 1;
                 self.octal_or_digit()
             }
@@ -528,7 +619,7 @@ impl<'a> ReParser<'a> {
                     self.i += 1;
                     l % 32
                 }
-                _ if self.unicode => return Err("Invalid unicode escape".into()),
+                _ if self.unicode => return Err(if in_class { "Invalid class escape" } else { RE_IDENTITY }.into()),
                 _ => {
                     // Annex B: `\c` without a letter is the backslash and the `c`.
                     self.i -= 1;
@@ -540,59 +631,56 @@ impl<'a> ReParser<'a> {
                     self.i += 2;
                     a * 16 + b
                 }
-                _ if self.unicode => return Err("Invalid escape".into()),
+                _ if self.unicode => return Err(RE_IDENTITY.into()),
                 _ => 'x' as u32,
             },
-            'u' => {
-                if self.unicode && self.e('{') {
-                    self.i += 1;
-                    let mut v: u32 = 0;
-                    let mut n = 0;
-                    while let Some(h) = self.peek().and_then(hex_re) {
-                        v = v.saturating_mul(16).saturating_add(h);
-                        self.i += 1;
-                        n += 1;
-                    }
-                    if n == 0 || !self.eat('}') || v > 0x10FFFF {
-                        return Err("Invalid Unicode escape".into());
-                    }
-                    v
-                } else {
-                    let hs: Vec<Option<u32>> = (0..4).map(|k| self.peek_at(k).and_then(hex_re)).collect();
-                    if hs.iter().all(Option::is_some) {
-                        self.i += 4;
-                        let v = hs.iter().fold(0, |a, h| a * 16 + h.unwrap());
-                        // In unicode mode, `😀` is one code point.
-                        if self.unicode
-                            && (0xD800..0xDC00).contains(&v)
-                            && self.peek() == Some('\\' as u32)
-                            && self.peek_at(1) == Some('u' as u32)
-                        {
-                            let ls: Vec<Option<u32>> = (2..6).map(|k| self.peek_at(k).and_then(hex_re)).collect();
-                            if ls.iter().all(Option::is_some) {
-                                let b = ls.iter().fold(0, |a, h| a * 16 + h.unwrap());
-                                if (0xDC00..0xE000).contains(&b) {
-                                    self.i += 6;
-                                    return Ok(0x10000 + ((v - 0xD800) << 10) + (b - 0xDC00));
-                                }
-                            }
-                        }
-                        v
-                    } else if self.unicode {
-                        return Err("Invalid Unicode escape".into());
-                    } else {
-                        'u' as u32
-                    }
-                }
-            }
+            'u' => match self.unicode_escape(self.unicode) {
+                Some(c) => c,
+                None if self.unicode => return Err(RE_IDENTITY.into()),
+                None => 'u' as u32,
+            },
             _ => {
                 if self.unicode && !"^$\\.*+?()[]{}|/".contains(ch) {
-                    return Err("Invalid escape".into());
+                    return Err(RE_IDENTITY.into());
                 }
                 self.i -= 1;
                 self.read_pattern_char()
             }
         })
+    }
+
+    /// What follows `\u`: four digits, and with `full` also `{…}` and the two
+    /// halves of a pair. `None` consumes nothing.
+    fn unicode_escape(&mut self, full: bool) -> Option<u32> {
+        let begin = self.i;
+        if full && self.eat('{') {
+            let mut v: u32 = 0;
+            while let Some(h) = self.peek().and_then(hex_re) {
+                v = v.saturating_mul(16).saturating_add(h);
+                self.i += 1;
+            }
+            if self.i == begin + 1 || !self.eat('}') || v > 0x10FFFF {
+                self.i = begin;
+                return None;
+            }
+            return Some(v);
+        }
+        let four = |i: usize| (i..i + 4).try_fold(0, |v, k| Some(v * 16 + hex_re(*self.s.get(k)?)?));
+        let v = four(begin)?;
+        let mut end = begin + 4;
+        let mut result = v;
+        // In unicode mode, `\ud83d\ude00` is one code point.
+        if full
+            && (0xD800..0xDC00).contains(&v)
+            && self.s.get(end) == Some(&('\\' as u32))
+            && self.s.get(end + 1) == Some(&('u' as u32))
+            && let Some(b) = four(end + 2).filter(|b| (0xDC00..0xE000).contains(b))
+        {
+            end += 6;
+            result = 0x10000 + ((v - 0xD800) << 10) + (b - 0xDC00);
+        }
+        self.i = end;
+        Some(result)
     }
 
     /// `[...]` (the `[` already consumed).
@@ -647,7 +735,8 @@ impl<'a> ReParser<'a> {
             if self.end() {
                 return Err("\\ at end of pattern".into());
             }
-            if let Some(item) = self.common_class_escape()? {
+            let item = self.common_class_escape().map_err(|_| "Invalid property name in character class")?;
+            if let Some(item) = item {
                 return Ok(Err(item));
             }
             return Ok(Ok(self.char_escape(true)?));
@@ -702,18 +791,125 @@ fn compile_re(pattern: &[u16], multiline: bool, sensitive: bool, unicode: bool, 
         }
         found
     };
-    let mut a = ReParser { s: &s, i: 0, unicode, groups: 0, names: Vec::new(), has_names };
+    let mut a = ReParser { s: &s, i: 0, unicode, groups: 0, names: Vec::new(), has_names, open: Vec::new() };
     let mut root = a.disjunction()?;
     if !a.end() {
         return Err(if a.e(')') { "Unmatched ')'".into() } else { "Unexpected character".into() });
     }
     let names = std::mem::take(&mut a.names);
     resolve_re_names(&mut root, &names)?;
-    Ok(ReProgram { root, groups: a.groups, names, multiline, sensitive, unicode, dot_all, source: pattern.to_vec() })
+    let program = |names, source| ReProgram {
+        engine: &RE_ENGINE,
+        ops: Vec::new(),
+        sets: Vec::new(),
+        registers: 2 * (a.groups + 1),
+        anchored: false,
+        narrow: ReNarrow::Same,
+        first: None,
+        groups: a.groups,
+        names,
+        multiline,
+        sensitive,
+        unicode,
+        dot_all,
+        source,
+    };
+    let mut p = program(names, pattern.to_vec());
+    if p.has_wide(&root) {
+        p.narrow = match p.narrowed(&root) {
+            None => ReNarrow::Never,
+            Some(root) => {
+                let mut q = program(Vec::new(), Vec::new());
+                q.assemble(&root);
+                ReNarrow::Other(Box::new(q))
+            }
+        };
+    }
+    p.assemble(&root);
+    Ok(p)
 }
 
 // ---------------------------------------------------------------------------
-// Matching.
+// Unicode data.
+
+/// The offset in `REGEXP_DATA` of the property that `\p{name}` names.
+fn re_property(name: &str) -> Option<u32> {
+    let find = |table: &[(&str, u32)], n: &str| table.binary_search_by(|x| x.0.cmp(n)).ok().map(|i| table[i].1);
+    match name.split_once('=') {
+        Some(("General_Category" | "gc", v)) => find(REGEXP_CATEGORIES, v),
+        Some(("Script" | "sc", v)) => find(REGEXP_SCRIPTS, v),
+        Some(("Script_Extensions" | "scx", v)) => find(REGEXP_SCRIPT_EXTENSIONS, v),
+        Some(_) => None,
+        None => find(REGEXP_CATEGORIES, name).or_else(|| find(REGEXP_BINARY, name)),
+    }
+}
+
+/// The numbers of `REGEXP_DATA` from `at`.
+fn re_data(mut at: usize) -> impl FnMut() -> u32 {
+    move || {
+        let (mut v, mut shift) = (0, 0);
+        loop {
+            let b = REGEXP_DATA[at];
+            at += 1;
+            v |= u32::from(b & 127) << shift;
+            shift += 7;
+            if b < 128 {
+                return v;
+            }
+        }
+    }
+}
+
+/// The ranges of a property, the end included.
+fn re_property_ranges(offset: u32) -> Vec<(u32, u32)> {
+    let mut next = re_data(offset as usize);
+    let n = next();
+    let mut at = 0;
+    (0..n)
+        .map(|_| {
+            let from = at + next();
+            at = from + next();
+            (from, at - 1)
+        })
+        .collect()
+}
+
+fn re_property_has(offset: u32, c: u32) -> bool {
+    re_property_ranges(offset).iter().any(|&(a, b)| (a..=b).contains(&c))
+}
+
+/// The classes of characters equal without case, by character.
+struct ReCase(std::collections::BTreeMap<u32, std::sync::Arc<[u32]>>);
+
+impl ReCase {
+    fn get(unicode: bool) -> &'static ReCase {
+        static CASES: [std::sync::OnceLock<ReCase>; 2] = [const { std::sync::OnceLock::new() }; 2];
+        CASES[usize::from(unicode)].get_or_init(|| {
+            let mut next = re_data(if unicode { REGEXP_CASE_UNICODE } else { REGEXP_CASE_UTF16 });
+            let mut all = std::collections::BTreeMap::new();
+            loop {
+                let n = next();
+                if n == 0 {
+                    return ReCase(all);
+                }
+                let mut c = 0;
+                let class: std::sync::Arc<[u32]> = (0..n)
+                    .map(|_| {
+                        c += next();
+                        c
+                    })
+                    .collect();
+                for x in class.iter() {
+                    all.insert(*x, class.clone());
+                }
+            }
+        })
+    }
+
+    fn equal(&self, a: u32, b: u32) -> bool {
+        a == b || self.0.get(&a).is_some_and(|k| k.contains(&b))
+    }
+}
 
 fn is_line_terminator(c: u32) -> bool {
     matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029)
@@ -723,375 +919,609 @@ fn is_re_word(c: u32) -> bool {
     matches!(c, 0x30..=0x39 | 0x41..=0x5A | 0x61..=0x7A | 0x5F)
 }
 
-fn is_re_space(c: u32) -> bool {
-    matches!(
-        c,
-        0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0xA0 | 0x1680 | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF
-    )
+const RE_DIGIT: &[(u32, u32)] = &[(0x30, 0x39)];
+const RE_WORD: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A)];
+/// The two characters that fold into ASCII letters, with `unicode` and without
+/// case.
+const RE_WORD_FOLDED: &[(u32, u32)] = &[(0x30, 0x39), (0x41, 0x5A), (0x5F, 0x5F), (0x61, 0x7A), (0x17F, 0x17F), (0x212A, 0x212A)];
+const RE_SPACE: &[(u32, u32)] = &[
+    (0x09, 0x0D),
+    (0x20, 0x20),
+    (0xA0, 0xA0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200A),
+    (0x2028, 0x2029),
+    (0x202F, 0x202F),
+    (0x205F, 0x205F),
+    (0x3000, 0x3000),
+    (0xFEFF, 0xFEFF),
+];
+
+/// The characters outside of sorted ranges.
+fn re_complement(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for &(a, b) in ranges {
+        if a > from {
+            out.push((from, a - 1));
+        }
+        from = b + 1;
+    }
+    if from <= 0x10FFFF {
+        out.push((from, 0x10FFFF));
+    }
+    out
 }
 
-/// `Canonicalize` (ECMA-262 §22.2.2.7.3): in non-unicode mode, the simple
-/// uppercase, without taking a non-ASCII character to ASCII; in unicode mode, the
-/// simple lowercase (an approximation of *simple case folding*).
-fn re_canonical(c: u32, unicode: bool) -> u32 {
-    let Some(ch) = char::from_u32(c) else { return c };
-    if unicode {
-        let mut l = ch.to_lowercase();
-        return match (l.next(), l.next()) {
-            (Some(x), None) => x as u32,
-            _ => c,
+impl ReSet {
+    fn new(mut ranges: Vec<(u32, u32)>) -> ReSet {
+        ranges.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+        for (a, b) in ranges {
+            match merged.last_mut() {
+                Some(l) if a <= l.1 + 1 => l.1 = l.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        let ascii = (0..128).filter(|c| merged.iter().any(|&(a, b)| a <= *c && *c <= b)).fold(0, |m, c| m | 1u128 << c);
+        ReSet { ascii, ranges: merged }
+    }
+
+    fn has(&self, c: u32) -> bool {
+        if c < 128 {
+            return self.ascii >> c & 1 == 1;
+        }
+        let i = self.ranges.partition_point(|r| r.1 < c);
+        self.ranges.get(i).is_some_and(|r| r.0 <= c)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compilation.
+
+/// Whether every match of the node starts where a `^` holds.
+fn re_anchored(no: &ReNode) -> bool {
+    match no {
+        ReNode::Start => true,
+        ReNode::Seq(v) => v.first().is_some_and(re_anchored),
+        ReNode::Alt(v) => v.iter().all(re_anchored),
+        ReNode::Group(_, f) | ReNode::Peek { no: f, positive: true, behind: false } => re_anchored(f),
+        ReNode::Repeat { no: f, min: 1.., .. } => re_anchored(f),
+        _ => false,
+    }
+}
+
+impl ReProgram {
+    /// The set of a class: with `sensitive` off, also what is equal to one of its
+    /// characters without case; the negation is of the result.
+    fn set(&mut self, items: &[ReItem], negated: bool) -> ReTest {
+        let word = if self.unicode && !self.sensitive { RE_WORD_FOLDED } else { RE_WORD };
+        let mut ranges = Vec::new();
+        for item in items {
+            let (set, yes) = match *item {
+                ReItem::Range(a, b) => (vec![(a, b)], true),
+                ReItem::Digit(p) => (RE_DIGIT.to_vec(), p),
+                ReItem::Word(p) => (word.to_vec(), p),
+                ReItem::Space(p) => (RE_SPACE.to_vec(), p),
+                ReItem::Property(offset, p) => (re_property_ranges(offset), p),
+            };
+            ranges.extend(if yes { set } else { re_complement(&set) });
+        }
+        let mut set = ReSet::new(ranges);
+        if !self.sensitive {
+            let case = ReCase::get(self.unicode);
+            let more: Vec<(u32, u32)> = set
+                .ranges
+                .iter()
+                .flat_map(|&(a, b)| case.0.range(a..=b))
+                .flat_map(|(_, class)| class.iter().map(|&x| (x, x)))
+                .collect();
+            set = ReSet::new(set.ranges.into_iter().chain(more).collect());
+        }
+        if negated {
+            set = ReSet::new(re_complement(&set.ranges));
+        }
+        self.sets.push(set);
+        ReTest::Set(self.sets.len() - 1)
+    }
+
+    /// The test of a node that is one character.
+    fn test(&mut self, no: &ReNode) -> Option<ReTest> {
+        Some(match no {
+            ReNode::Char(c) if self.sensitive || !ReCase::get(self.unicode).0.contains_key(c) => ReTest::One(*c),
+            ReNode::Char(c) => self.set(&[ReItem::Range(*c, *c)], false),
+            ReNode::Any if self.dot_all => ReTest::All,
+            ReNode::Any => ReTest::NotBreak,
+            ReNode::Class(items, negated) => self.set(items, *negated),
+            _ => return None,
+        })
+    }
+
+    /// Whether the node is one character that no `_OneByteString` has.
+    fn is_wide(&mut self, no: &ReNode) -> bool {
+        match no {
+            ReNode::Char(c) if self.sensitive => return *c > 0xFF,
+            ReNode::Char(_) => {}
+            ReNode::Class(items, negated) => {
+                // Most classes are decided without their set.
+                let mut below = 0;
+                for i in items {
+                    match *i {
+                        ReItem::Range(a, b) if a <= 0xFF => below += b.min(0xFF) - a + 1,
+                        ReItem::Range(..) => {}
+                        ReItem::Property(..) => below += 0x100,
+                        _ if *negated => below += 0x100,
+                        _ => return false,
+                    }
+                }
+                if !*negated && items.iter().any(|i| matches!(i, ReItem::Range(a, _) if *a <= 0xFF)) {
+                    return false;
+                }
+                if *negated && self.sensitive && below <= 0xFF {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let sets = self.sets.len();
+        let wide = match self.test(no) {
+            Some(ReTest::One(c)) => c > 0xFF,
+            Some(ReTest::Set(i)) => self.sets[i].ranges.first().is_none_or(|r| r.0 > 0xFF),
+            _ => false,
+        };
+        self.sets.truncate(sets);
+        wide
+    }
+
+    fn has_wide(&mut self, no: &ReNode) -> bool {
+        match no {
+            ReNode::Seq(v) | ReNode::Alt(v) => v.iter().any(|f| self.has_wide(f)),
+            ReNode::Group(_, f) | ReNode::Peek { no: f, .. } | ReNode::Repeat { no: f, .. } => self.has_wide(f),
+            _ => self.is_wide(no),
+        }
+    }
+
+    /// The node without the paths that need a character that no `_OneByteString`
+    /// has; `None` when all of them do.
+    fn narrowed(&mut self, no: &ReNode) -> Option<ReNode> {
+        Some(match no {
+            ReNode::Seq(v) => ReNode::Seq(v.iter().map(|f| self.narrowed(f)).collect::<Option<_>>()?),
+            ReNode::Alt(v) => {
+                let v: Vec<ReNode> = v.iter().filter_map(|f| self.narrowed(f)).collect();
+                if v.is_empty() {
+                    return None;
+                }
+                ReNode::Alt(v)
+            }
+            ReNode::Group(i, f) => ReNode::Group(*i, Box::new(self.narrowed(f)?)),
+            ReNode::Peek { no, positive, behind } => match self.narrowed(no) {
+                Some(f) => ReNode::Peek { no: Box::new(f), positive: *positive, behind: *behind },
+                None if *positive => return None,
+                None => ReNode::Void,
+            },
+            ReNode::Repeat { no, min, max, greedy, groups } => match self.narrowed(no) {
+                Some(f) => ReNode::Repeat { no: Box::new(f), min: *min, max: *max, greedy: *greedy, groups: *groups },
+                None if *min > 0 => return None,
+                None => ReNode::Void,
+            },
+            _ if self.is_wide(no) => return None,
+            _ => no.clone(),
+        })
+    }
+
+    /// The instructions of the whole pattern.
+    fn assemble(&mut self, root: &ReNode) {
+        self.anchored = !self.multiline && re_anchored(root);
+        self.emit(root, false);
+        self.ops.push(ReOp::Match);
+        self.first = match self.ops.iter().find(|o| !matches!(o, ReOp::Save(_))) {
+            Some(ReOp::Read { test, .. }) => Some(*test),
+            Some(ReOp::Star { test, min: 1.., .. }) => Some(*test),
+            _ => None,
         };
     }
-    let mut u = ch.to_uppercase();
-    match (u.next(), u.next()) {
-        (Some(x), None) => {
-            if c >= 128 && (x as u32) < 128 { c } else { x as u32 }
-        }
-        _ => c,
-    }
-}
 
-impl ReItem {
-    fn includes(&self, c: u32) -> bool {
-        match *self {
-            ReItem::Range(a, b) => a <= c && c <= b,
-            ReItem::Digit(p) => (0x30..=0x39).contains(&c) == p,
-            ReItem::Word(p) => is_re_word(c) == p,
-            ReItem::Space(p) => is_re_space(c) == p,
-            ReItem::Property(prop, p) => {
-                let ch = char::from_u32(c);
-                let v = match prop {
-                    ReProp::Letter | ReProp::Alphabetic => ch.is_some_and(char::is_alphabetic),
-                    ReProp::Upper => ch.is_some_and(char::is_uppercase),
-                    ReProp::Lower => ch.is_some_and(char::is_lowercase),
-                    ReProp::Number => ch.is_some_and(char::is_numeric),
-                    ReProp::Digit => ch.is_some_and(|x| x.is_numeric() && x.to_digit(10).is_some() || x.is_ascii_digit()),
-                    ReProp::Whitespace => ch.is_some_and(char::is_whitespace),
-                    ReProp::Punctuation => ch.is_some_and(|x| x.is_ascii_punctuation() || (!x.is_alphanumeric() && !x.is_whitespace() && !x.is_control() && (x as u32) > 127)),
-                    ReProp::Any => true,
-                    ReProp::Ascii => c < 128,
-                };
-                v == p
+    fn register(&mut self) -> usize {
+        self.registers += 1;
+        self.registers - 1
+    }
+
+    fn emit(&mut self, no: &ReNode, behind: bool) {
+        match no {
+            ReNode::Void | ReNode::NamedBack(_) => {}
+            ReNode::Char(_) | ReNode::Any | ReNode::Class(..) => {
+                if let Some(test) = self.test(no) {
+                    self.ops.push(ReOp::Read { test, behind });
+                }
+            }
+            ReNode::Start => self.ops.push(ReOp::Start),
+            ReNode::End => self.ops.push(ReOp::End),
+            ReNode::Boundary(yes) => self.ops.push(ReOp::Boundary(*yes)),
+            ReNode::Group(None, f) => self.emit(f, behind),
+            ReNode::Group(Some(i), f) => {
+                self.ops.push(ReOp::Save(2 * i + usize::from(behind)));
+                self.emit(f, behind);
+                self.ops.push(ReOp::Save(2 * i + usize::from(!behind)));
+            }
+            // Backward (lookbehind), the sequence is matched from right to left.
+            ReNode::Seq(v) if behind => v.iter().rev().for_each(|f| self.emit(f, behind)),
+            ReNode::Seq(v) => v.iter().for_each(|f| self.emit(f, behind)),
+            ReNode::Alt(v) => {
+                let mut exits = Vec::new();
+                for (k, f) in v.iter().enumerate() {
+                    let split = self.ops.len();
+                    let last = k + 1 == v.len();
+                    if !last {
+                        self.ops.push(ReOp::Split(0));
+                    }
+                    self.emit(f, behind);
+                    if !last {
+                        exits.push(self.ops.len());
+                        self.ops.push(ReOp::Jump(0));
+                        self.ops[split] = ReOp::Split(self.ops.len());
+                    }
+                }
+                let end = self.ops.len();
+                for e in exits {
+                    self.ops[e] = ReOp::Jump(end);
+                }
+            }
+            ReNode::Back(group) => self.ops.push(ReOp::Back { group: *group, behind }),
+            ReNode::Peek { no, positive: true, behind } => {
+                let (height, pos) = (self.register(), self.register());
+                self.ops.push(ReOp::Peek(height, pos));
+                self.emit(no, *behind);
+                self.ops.push(ReOp::PeekEnd(height, pos));
+            }
+            ReNode::Peek { no, positive: false, behind } => {
+                let height = self.register();
+                let at = self.ops.len();
+                self.ops.push(ReOp::Not(height, 0));
+                self.emit(no, *behind);
+                self.ops.push(ReOp::NotEnd(height));
+                self.ops[at] = ReOp::Not(height, self.ops.len());
+            }
+            ReNode::Repeat { max: 0, .. } => {}
+            ReNode::Repeat { no, min, max, greedy, groups } => {
+                if *greedy
+                    && !behind
+                    && let Some(test) = self.test(no)
+                {
+                    self.ops.push(ReOp::Star { test, min: *min, max: *max });
+                    return;
+                }
+                let (count, begin) = (self.register(), self.register());
+                self.ops.push(ReOp::Zero(count));
+                let again = self.ops.len();
+                self.ops.push(ReOp::Match);
+                self.ops.push(ReOp::Save(begin));
+                if groups.0 < groups.1 {
+                    self.ops.push(ReOp::Clear(2 * groups.0, 2 * groups.1));
+                }
+                self.emit(no, behind);
+                self.ops.push(ReOp::Next { count, begin, min: *min, again });
+                self.ops[again] = ReOp::Loop { count, min: *min, max: *max, greedy: *greedy, exit: self.ops.len() };
             }
         }
     }
+
+    fn accepts(&self, test: ReTest, c: u32) -> bool {
+        match test {
+            ReTest::One(x) => x == c,
+            ReTest::NotBreak => !is_line_terminator(c),
+            ReTest::All => true,
+            ReTest::Set(i) => self.sets[i].has(c),
+        }
+    }
 }
 
-struct ReMachine<'a> {
-    s: &'a [u16],
+// ---------------------------------------------------------------------------
+// Matching.
+
+/// What to undo and where to go on.
+enum ReBack {
+    /// The old value of a register.
+    Register(usize, i64),
+    /// An address and a position; with a limit, one character less, down to it,
+    /// is another choice.
+    Choice { address: usize, pos: usize, limit: Option<usize> },
+}
+
+struct ReMachine<'a, U> {
+    s: &'a [U],
     p: &'a ReProgram,
-    caps: Vec<i64>,
+    registers: Vec<i64>,
+    stack: Vec<ReBack>,
 }
 
-type Cont<'k, 'a> = &'k mut dyn FnMut(&mut ReMachine<'a>, usize) -> bool;
+impl<U: Copy + Into<u32>> ReMachine<'_, U> {
+    fn unit(&self, pos: usize) -> u32 {
+        self.s[pos].into()
+    }
 
-impl<'a> ReMachine<'a> {
-    /// The character that starts at `pos` (forward) or ends at `pos` (backward),
-    /// and how many units it takes.
-    fn do_read(&self, pos: usize, behind: bool) -> Option<(u32, usize)> {
-        if behind {
-            if pos == 0 {
+    /// Whether `pos` is in the middle of a surrogate pair that `unicode` reads
+    /// whole. An assertion may hold there, as in the VM, but no character is read.
+    fn inside_pair(&self, pos: usize) -> bool {
+        self.p.unicode
+            && pos > 0
+            && pos < self.s.len()
+            && (0xDC00..0xE000).contains(&self.unit(pos))
+            && (0xD800..0xDC00).contains(&self.unit(pos - 1))
+    }
+
+    /// The character that starts at `pos` and where it ends.
+    fn read(&self, pos: usize) -> Option<(u32, usize)> {
+        let a: u32 = (*self.s.get(pos)?).into();
+        if self.p.unicode && (0xD800..0xE000).contains(&a) {
+            if self.inside_pair(pos) {
                 return None;
             }
-            let b = u32::from(self.s[pos - 1]);
-            if self.p.unicode && (0xDC00..0xE000).contains(&b) && pos >= 2 {
-                let a = u32::from(self.s[pos - 2]);
-                if (0xD800..0xDC00).contains(&a) {
-                    return Some((0x10000 + ((a - 0xD800) << 10) + (b - 0xDC00), 2));
-                }
+            if self.inside_pair(pos + 1) {
+                let b = self.unit(pos + 1);
+                return Some((0x10000 + ((a - 0xD800) << 10) + (b - 0xDC00), pos + 2));
             }
-            Some((b, 1))
-        } else {
-            let a = u32::from(*self.s.get(pos)?);
-            if self.p.unicode && (0xD800..0xDC00).contains(&a) {
-                if let Some(&b) = self.s.get(pos + 1) {
-                    let b = u32::from(b);
-                    if (0xDC00..0xE000).contains(&b) {
-                        return Some((0x10000 + ((a - 0xD800) << 10) + (b - 0xDC00), 2));
+        }
+        Some((a, pos + 1))
+    }
+
+    /// Where the character that ends at `pos` starts.
+    fn previous(&self, pos: usize) -> usize {
+        if self.inside_pair(pos - 1) { pos - 2 } else { pos - 1 }
+    }
+
+    fn write(&mut self, register: usize, value: i64) {
+        self.stack.push(ReBack::Register(register, self.registers[register]));
+        self.registers[register] = value;
+    }
+
+    /// Goes back to the last choice: its address and position.
+    fn back(&mut self) -> Option<(usize, usize)> {
+        loop {
+            match self.stack.pop()? {
+                ReBack::Register(r, value) => self.registers[r] = value,
+                ReBack::Choice { address, pos, limit } => {
+                    if limit.is_some_and(|l| pos > l) {
+                        let pos = self.previous(pos);
+                        self.stack.push(ReBack::Choice { address, pos, limit });
                     }
+                    return Some((address, pos));
                 }
             }
-            Some((a, 1))
         }
     }
 
-    fn walk(pos: usize, n: usize, behind: bool) -> usize {
-        if behind { pos - n } else { pos + n }
+    fn in_word(&self, pos: usize) -> bool {
+        self.s.get(pos).is_some_and(|&c| {
+            let c = c.into();
+            is_re_word(c) || (self.p.unicode && !self.p.sensitive && matches!(c, 0x17F | 0x212A))
+        })
     }
 
-    /// Whether the single-character atom `no` accepts `c`.
-    fn accepts(&self, no: &ReNode, c: u32) -> bool {
-        match no {
-            ReNode::Char(x) => {
-                if self.p.sensitive {
-                    *x == c
-                } else {
-                    re_canonical(*x, self.p.unicode) == re_canonical(c, self.p.unicode)
-                }
+    /// The end of the reference to `group` from `pos`.
+    fn reference(&self, group: usize, pos: usize, behind: bool) -> Option<usize> {
+        if self.inside_pair(pos) {
+            return None;
+        }
+        let (a, b) = (self.registers[2 * group], self.registers[2 * group + 1]);
+        if a < 0 || b < 0 {
+            return Some(pos);
+        }
+        let (mut a, b) = (a as usize, b as usize);
+        let begin = if behind { pos.checked_sub(b - a)? } else { pos };
+        let end = begin + (b - a);
+        if end > self.s.len() || self.inside_pair(begin) {
+            return None;
+        }
+        let mut i = begin;
+        while a < b {
+            let (x, next_a) = self.read(a)?;
+            let (y, next_i) = self.read(i)?;
+            if x != y && (self.p.sensitive || !ReCase::get(self.p.unicode).equal(x, y)) {
+                return None;
             }
-            ReNode::Any => self.p.dot_all || !is_line_terminator(c),
-            ReNode::Class(items, negated) => {
-                let mut inside = items.iter().any(|i| i.includes(c));
-                if !inside && !self.p.sensitive {
-                    let cc = re_canonical(c, self.p.unicode);
-                    inside = items.iter().any(|i| match *i {
-                        ReItem::Range(a, b) => {
-                            (a..=b.min(a + 0x3000)).any(|x| re_canonical(x, self.p.unicode) == cc)
+            (a, i) = (next_a, next_i);
+        }
+        (i == end).then_some(if behind { begin } else { end })
+    }
+
+    /// Leaves in the registers the positions of the match that `run` found.
+    fn finish(&mut self, start: usize, end: usize) {
+        self.registers.truncate(2 * (self.p.groups + 1));
+        self.registers[0] = start as i64;
+        self.registers[1] = end as i64;
+        for g in self.registers.chunks_exact_mut(2) {
+            if g[0] < 0 || g[1] < 0 {
+                g.fill(-1);
+            }
+        }
+    }
+
+    /// Matches from `start`: the end, with the groups in the registers.
+    fn run(&mut self, start: usize) -> Option<usize> {
+        self.registers.fill(-1);
+        self.stack.clear();
+        let p = self.p;
+        let (mut pc, mut pos) = (0, start);
+        loop {
+            let op = &p.ops[pc];
+            pc += 1;
+            let ok = match *op {
+                ReOp::Read { test, behind: false } => match self.read(pos) {
+                    Some((c, end)) if p.accepts(test, c) => {
+                        pos = end;
+                        true
+                    }
+                    _ => false,
+                },
+                ReOp::Read { test, behind: true } => {
+                    if pos == 0 || self.inside_pair(pos) {
+                        false
+                    } else {
+                        pos = self.previous(pos);
+                        self.read(pos).is_some_and(|(c, _)| p.accepts(test, c))
+                    }
+                }
+                ReOp::Split(address) => {
+                    self.stack.push(ReBack::Choice { address, pos, limit: None });
+                    true
+                }
+                ReOp::Jump(address) => {
+                    pc = address;
+                    true
+                }
+                ReOp::Save(r) => {
+                    self.write(r, pos as i64);
+                    true
+                }
+                ReOp::Clear(from, until) => {
+                    for r in from..until {
+                        if self.registers[r] >= 0 {
+                            self.write(r, -1);
                         }
-                        _ => false,
-                    });
-                }
-                inside != *negated
-            }
-            _ => false,
-        }
-    }
-
-    fn is_single_char(no: &ReNode) -> bool {
-        matches!(no, ReNode::Char(_) | ReNode::Any | ReNode::Class(..))
-    }
-
-    fn in_word(&self, pos: isize) -> bool {
-        pos >= 0 && (pos as usize) < self.s.len() && is_re_word(u32::from(self.s[pos as usize]))
-    }
-
-    fn match_at(&mut self, no: &ReNode, pos: usize, behind: bool, k: Cont<'_, 'a>) -> bool {
-        match no {
-            ReNode::Void => k(self, pos),
-            ReNode::Char(_) | ReNode::Any | ReNode::Class(..) => match self.do_read(pos, behind) {
-                Some((c, n)) if self.accepts(no, c) => k(self, Self::walk(pos, n, behind)),
-                _ => false,
-            },
-            ReNode::Start => {
-                let ok = pos == 0 || (self.p.multiline && is_line_terminator(u32::from(self.s[pos - 1])));
-                ok && k(self, pos)
-            }
-            ReNode::End => {
-                let ok = pos == self.s.len() || (self.p.multiline && is_line_terminator(u32::from(self.s[pos])));
-                ok && k(self, pos)
-            }
-            ReNode::Boundary(yes) => {
-                let a = self.in_word(pos as isize - 1);
-                let b = self.in_word(pos as isize);
-                ((a != b) == *yes) && k(self, pos)
-            }
-            ReNode::Group(None, f) => self.match_at(f, pos, behind, k),
-            ReNode::Group(Some(i), f) => {
-                let i = *i;
-                self.match_at(f, pos, behind, &mut |me: &mut ReMachine<'a>, end: usize| {
-                    let (a0, a1) = (me.caps[2 * i], me.caps[2 * i + 1]);
-                    let (begin, fi) = if behind { (end, pos) } else { (pos, end) };
-                    me.caps[2 * i] = begin as i64;
-                    me.caps[2 * i + 1] = fi as i64;
-                    if k(me, end) {
-                        return true;
                     }
-                    me.caps[2 * i] = a0;
-                    me.caps[2 * i + 1] = a1;
+                    true
+                }
+                ReOp::Zero(r) => {
+                    self.write(r, 0);
+                    true
+                }
+                ReOp::Loop { count, min, max, greedy, exit } => {
+                    let n = self.registers[count];
+                    if n >= i64::from(max) && max != u32::MAX {
+                        pc = exit;
+                    } else if n >= i64::from(min) {
+                        let (now, later) = if greedy { (pc, exit) } else { (exit, pc) };
+                        self.stack.push(ReBack::Choice { address: later, pos, limit: None });
+                        pc = now;
+                    }
+                    true
+                }
+                ReOp::Next { count, begin, min, again } => {
+                    let (n, min) = (self.registers[count], i64::from(min));
+                    let empty = self.registers[begin] == pos as i64;
+                    // An empty iteration counts only towards the minimum, and a
+                    // huge minimum is not worth counting.
+                    self.write(count, if empty && min - n > 1000 { min - 1000 } else { n + 1 });
+                    pc = again;
+                    !empty || n < min
+                }
+                ReOp::Start => pos == 0 || (p.multiline && is_line_terminator(self.unit(pos - 1))),
+                ReOp::End => pos == self.s.len() || (p.multiline && is_line_terminator(self.unit(pos))),
+                ReOp::Boundary(yes) => ((pos > 0 && self.in_word(pos - 1)) != self.in_word(pos)) == yes,
+                ReOp::Back { group, behind } => match self.reference(group, pos, behind) {
+                    Some(end) => {
+                        pos = end;
+                        true
+                    }
+                    None => false,
+                },
+                ReOp::Peek(height, at) => {
+                    self.write(at, pos as i64);
+                    self.write(height, 0);
+                    self.registers[height] = self.stack.len() as i64;
+                    true
+                }
+                ReOp::PeekEnd(height, at) => {
+                    // The choices inside are gone; what they wrote is still undone.
+                    let h = self.registers[height] as usize;
+                    let mut keep = h;
+                    for i in h..self.stack.len() {
+                        if matches!(self.stack[i], ReBack::Register(..)) {
+                            self.stack.swap(keep, i);
+                            keep += 1;
+                        }
+                    }
+                    self.stack.truncate(keep);
+                    pos = self.registers[at] as usize;
+                    true
+                }
+                ReOp::Not(height, address) => {
+                    self.write(height, 0);
+                    self.registers[height] = self.stack.len() as i64;
+                    self.stack.push(ReBack::Choice { address, pos, limit: None });
+                    true
+                }
+                ReOp::NotEnd(height) => {
+                    let h = self.registers[height] as usize;
+                    while self.stack.len() > h {
+                        if let Some(ReBack::Register(r, value)) = self.stack.pop() {
+                            self.registers[r] = value;
+                        }
+                    }
                     false
-                })
-            }
-            ReNode::Seq(v) => self.match_seq(v, pos, behind, k),
-            ReNode::Alt(v) => {
-                for f in v {
-                    if self.match_at(f, pos, behind, k) {
-                        return true;
+                }
+                ReOp::Star { test, min, max } => {
+                    let mut limit = (min == 0).then_some(pos);
+                    let mut n = 0;
+                    while n < max || max == u32::MAX {
+                        match self.read(pos) {
+                            Some((c, end)) if p.accepts(test, c) => pos = end,
+                            _ => break,
+                        }
+                        n = n.saturating_add(1);
+                        if n == min {
+                            limit = Some(pos);
+                        }
                     }
-                }
-                false
-            }
-            ReNode::Repeat { no, min, max, greedy, groups } => {
-                if Self::is_single_char(no) && groups.0 == groups.1 {
-                    return self.simple_repeat(no, *min, *max, *greedy, pos, behind, k);
-                }
-                self.repeat(no, *min, *max, *greedy, *groups, 0, pos, behind, usize::MAX, k)
-            }
-            ReNode::Back(i) => {
-                let (a, b) = (self.caps[2 * i], self.caps[2 * i + 1]);
-                if a < 0 || b < 0 {
-                    return k(self, pos);
-                }
-                let (a, b) = (a as usize, b as usize);
-                let n = b - a;
-                let (begin, end) = if behind {
-                    if pos < n {
-                        return false;
+                    if limit.is_some_and(|l| pos > l) {
+                        self.stack.push(ReBack::Choice { address: pc, pos: self.previous(pos), limit });
                     }
-                    (pos - n, pos)
-                } else {
-                    if pos + n > self.s.len() {
-                        return false;
-                    }
-                    (pos, pos + n)
-                };
-                let equal = (0..n).all(|j| {
-                    let x = u32::from(self.s[a + j]);
-                    let y = u32::from(self.s[begin + j]);
-                    x == y || (!self.p.sensitive && re_canonical(x, self.p.unicode) == re_canonical(y, self.p.unicode))
-                });
-                equal && k(self, if behind { begin } else { end })
-            }
-            ReNode::NamedBack(_) => false,
-            ReNode::Peek { no, positive, behind: backwards } => {
-                let saved = self.caps.clone();
-                let r = self.match_at(no, pos, *backwards, &mut |_: &mut ReMachine<'a>, _| true);
-                if *positive {
-                    if r && k(self, pos) {
-                        return true;
-                    }
-                    self.caps = saved;
-                    false
-                } else {
-                    self.caps = saved;
-                    !r && k(self, pos)
+                    limit.is_some()
                 }
+                ReOp::Match => return Some(pos),
+            };
+            if !ok {
+                (pc, pos) = self.back()?;
             }
         }
-    }
-
-    fn match_seq(&mut self, v: &[ReNode], pos: usize, behind: bool, k: Cont<'_, 'a>) -> bool {
-        if v.is_empty() {
-            return k(self, pos);
-        }
-        // Backward (lookbehind), the sequence is matched from right to left.
-        let (first, rest): (&ReNode, &[ReNode]) = if behind {
-            (&v[v.len() - 1], &v[..v.len() - 1])
-        } else {
-            (&v[0], &v[1..])
-        };
-        self.match_at(first, pos, behind, &mut |me: &mut ReMachine<'a>, p| me.match_seq(rest, p, behind, k))
-    }
-
-    /// Repetition of a single-character atom without groups: counts how many
-    /// match and tries the continuation for each length, without recursion.
-    #[allow(clippy::too_many_arguments)]
-    fn simple_repeat(&mut self, no: &ReNode, min: u32, max: u32, greedy: bool, pos: usize, behind: bool, k: Cont<'_, 'a>) -> bool {
-        let mut positions = vec![pos];
-        let mut p = pos;
-        while (positions.len() as u64 - 1) < u64::from(max) {
-            match self.do_read(p, behind) {
-                Some((c, n)) if self.accepts(no, c) => {
-                    p = Self::walk(p, n, behind);
-                    positions.push(p);
-                }
-                _ => break,
-            }
-        }
-        let n = positions.len() - 1;
-        if (n as u64) < u64::from(min) {
-            return false;
-        }
-        if greedy {
-            for j in (min as usize..=n).rev() {
-                if k(self, positions[j]) {
-                    return true;
-                }
-            }
-        } else {
-            for &q in &positions[min as usize..=n] {
-                if k(self, q) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// `RepeatMatcher` (ECMA-262 §22.2.2.3.1).
-    #[allow(clippy::too_many_arguments)]
-    fn repeat(
-        &mut self,
-        no: &ReNode,
-        min: u32,
-        max: u32,
-        greedy: bool,
-        groups: (usize, usize),
-        done_count: u32,
-        pos: usize,
-        behind: bool,
-        previous_pos: usize,
-        k: Cont<'_, 'a>,
-    ) -> bool {
-        if max == 0 {
-            return k(self, pos);
-        }
-        // An empty iteration after the minimum does not count (the empty check).
-        if done_count >= min && pos == previous_pos {
-            return false;
-        }
-        if min > 0 {
-            return self.iteration(no, min, max, greedy, groups, done_count, pos, behind, k);
-        }
-        if greedy {
-            if self.iteration(no, min, max, greedy, groups, done_count, pos, behind, k) {
-                return true;
-            }
-            k(self, pos)
-        } else {
-            if k(self, pos) {
-                return true;
-            }
-            self.iteration(no, min, max, greedy, groups, done_count, pos, behind, k)
-        }
-    }
-
-    /// One iteration of a repetition's atom: clears its captures, matches, and
-    /// goes on in the repetition with one less in the minimum and the maximum.
-    #[allow(clippy::too_many_arguments)]
-    fn iteration(
-        &mut self,
-        no: &ReNode,
-        min: u32,
-        max: u32,
-        greedy: bool,
-        groups: (usize, usize),
-        done_count: u32,
-        pos: usize,
-        behind: bool,
-        k: Cont<'_, 'a>,
-    ) -> bool {
-        let saved: Vec<i64> = self.caps[2 * groups.0..2 * groups.1].to_vec();
-        for x in &mut self.caps[2 * groups.0..2 * groups.1] {
-            *x = -1;
-        }
-        let new_max = if max == u32::MAX { max } else { max - 1 };
-        let new_min = min.saturating_sub(1);
-        let done_count1 = done_count.saturating_add(1);
-        let r = self.match_at(no, pos, behind, &mut |me: &mut ReMachine<'a>, p| {
-            if min == 0 && p == pos {
-                return false;
-            }
-            me.repeat(no, new_min, new_max, greedy, groups, done_count1, p, behind, pos, k)
-        });
-        if !r {
-            self.caps[2 * groups.0..2 * groups.1].copy_from_slice(&saved);
-        }
-        r
     }
 }
 
-/// Matches `p` in `s` from `start` (only there, if `sticky`). Returns the
-/// positions `[start, end]` of each group (−1 when it did not participate).
-fn run_re(p: &ReProgram, s: &[u16], start: usize, sticky: bool) -> Option<Vec<i64>> {
-    let mut m = ReMachine { s, p, caps: vec![-1; 2 * (p.groups + 1)] };
-    let mut i = start;
-    while i <= s.len() {
-        for x in m.caps.iter_mut() {
-            *x = -1;
+/// What a search writes on, kept from one to the next: a short search costs less
+/// than the allocation of these two.
+#[derive(Default)]
+struct ReScratch {
+    /// After a match, the positions `[start, end]` of each group (−1 when it did
+    /// not participate).
+    registers: Vec<i64>,
+    stack: Vec<ReBack>,
+}
+
+/// Matches `p` in `s` from `start` (only there, if `sticky`). The positions stay
+/// in the registers of `scratch`.
+fn run_re<U: Copy + Into<u32>>(p: &ReProgram, s: &[U], start: usize, sticky: bool, scratch: &mut ReScratch) -> bool {
+    let mut registers = std::mem::take(&mut scratch.registers);
+    registers.resize(p.registers, -1);
+    let mut m = ReMachine { s, p, registers, stack: std::mem::take(&mut scratch.stack) };
+    let found = search(&mut m, start, sticky);
+    if let Some((start, end)) = found {
+        m.finish(start, end);
+    }
+    scratch.registers = m.registers;
+    // The stack of a long text is not kept.
+    if m.stack.capacity() <= 1 << 12 {
+        scratch.stack = m.stack;
+    }
+    found.is_some()
+}
+
+fn search<U: Copy + Into<u32>>(m: &mut ReMachine<'_, U>, start: usize, sticky: bool) -> Option<(usize, usize)> {
+    let p = m.p;
+    // From the middle of a pair, first the pair is what comes next.
+    if sticky && m.inside_pair(start) {
+        // Then, as in the VM, the position itself: an assertion may hold there.
+        if let Some(end) = m.run(start - 1) {
+            return Some((start - 1, end));
         }
-        let begin = i;
-        let found = m.match_at(&p.root, i, false, &mut |me: &mut ReMachine<'_>, end| {
-            me.caps[0] = begin as i64;
-            me.caps[1] = end as i64;
-            true
-        });
-        if found {
-            return Some(m.caps);
+    }
+    for i in start..=m.s.len() {
+        let possible = p.first.is_none_or(|t| m.read(i).is_some_and(|(c, _)| p.accepts(t, c)));
+        if possible && let Some(end) = m.run(i) {
+            return Some((i, end));
         }
-        if sticky {
+        if sticky || p.anchored {
             break;
         }
-        i += 1;
     }
     None
 }
@@ -1100,9 +1530,12 @@ fn run_re(p: &ReProgram, s: &[u16], start: usize, sticky: bool) -> Option<Vec<i6
 // Natives of the overlay's `_RegExp`.
 
 thread_local! {
-    /// The positions of the last match and the message of the last failed
-    /// compilation (read right after by Dart, on the same thread).
-    static LAST_RE: std::cell::RefCell<(Vec<i64>, String)> = const { std::cell::RefCell::new((Vec::new(), String::new())) };
+    /// The positions of the last match (read right after by Dart, on the same
+    /// thread).
+    static LAST_RE: std::cell::RefCell<ReScratch> =
+        const { std::cell::RefCell::new(ReScratch { registers: Vec::new(), stack: Vec::new() }) };
+    /// The message of the last failed compilation, read in the same way.
+    static LAST_RE_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 /// Releases the program of a dead `_ProgramaDeRegExp` (called by the collector).
@@ -1148,10 +1581,11 @@ handle {h}"
 }
 
 /// The pattern and the options `(multiline, case-sensitive, unicode, dot_all)` of
-/// program `h`: copying between isolates recompiles at the destination (§2.12).
-fn re_program_pattern(heap: &Heap, h: i64) -> (Vec<u16>, [bool; 4]) {
+/// program `h`, and what recompiles them: copying between isolates recompiles at the
+/// destination (§2.12).
+fn re_program_pattern(heap: &Heap, h: i64) -> (Vec<u16>, [bool; 4], fn(&[u16], [bool; 4]) -> i64) {
     let p = re_program(heap, h);
-    (p.source.clone(), [p.multiline, p.sensitive, p.unicode, p.dot_all])
+    (p.source.clone(), [p.multiline, p.sensitive, p.unicode, p.dot_all], p.engine.recompile)
 }
 
 /// Recompiles on the current isolate a program copied from another (§2.12); the
@@ -1161,13 +1595,29 @@ fn re_program_from_pattern(source: &[u16], options: [bool; 4]) -> i64 {
     new_re_program(p)
 }
 
-/// Matches program `h` in the units `s` from `start` (only there, if `sticky`):
-/// the positions `[start, end]` of each group.
-fn regexp_match_at(h: i64, s: &[u16], start: usize, sticky: bool) -> Option<Vec<i64>> {
-    HEAP.with(|heap| {
-        let heap = heap.borrow();
-        run_re(re_program(&heap, h), s, start, sticky)
+/// Matches `p` in `t` from `start` (only there, if `sticky`). The positions stay
+/// in `LAST_RE`.
+fn re_match(p: &ReProgram, t: crate::text::TextRef<'_>, start: usize, sticky: bool) -> bool {
+    LAST_RE.with(|u| {
+        let scratch = &mut *u.borrow_mut();
+        match t {
+            crate::text::TextRef::OneByte(s) => {
+                let p = match &p.narrow {
+                    ReNarrow::Never => return false,
+                    ReNarrow::Other(q) => q,
+                    ReNarrow::Same => p,
+                };
+                (p.engine.one_byte)(p, s, start, sticky, scratch)
+            }
+            crate::text::TextRef::TwoByte(s) => (p.engine.two_byte)(p, s, start, sticky, scratch),
+        }
     })
+}
+
+/// The start and the end of the next match of program `h` in `t` from `start`.
+fn regexp_match_at(h: i64, t: crate::text::TextRef<'_>, start: usize) -> Option<(usize, usize)> {
+    let found = HEAP.with(|heap| re_match(re_program(&heap.borrow(), h), t, start, false));
+    found.then(|| LAST_RE.with(|u| (u.borrow().registers[0] as usize, u.borrow().registers[1] as usize)))
 }
 
 /// `DartForge_regexp_compile`: compiles the pattern and returns the
@@ -1187,7 +1637,7 @@ pub extern "C" fn dartforge_native_DartForge_regexp_compile(
     match r {
         Ok(p) => new_re_program(p),
         Err(e) => {
-            LAST_RE.with(|u| u.borrow_mut().1 = e);
+            LAST_RE_ERROR.with(|u| *u.borrow_mut() = e);
             0
         }
     }
@@ -1196,7 +1646,7 @@ pub extern "C" fn dartforge_native_DartForge_regexp_compile(
 /// `DartForge_regexp_error`: the message of the last failed compilation.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_error() -> i64 {
-    let m = LAST_RE.with(|u| u.borrow().1.clone());
+    let m = LAST_RE_ERROR.with(|u| u.borrow().clone());
     allocate_str(&m)
 }
 
@@ -1226,37 +1676,132 @@ pub extern "C" fn dartforge_native_DartForge_regexp_name_index(program: i64, i: 
 }
 
 /// `DartForge_regexp_exec`: matches from `start`; the positions stay for
-/// `DartForge_regexp_capture`. The units of a `_TwoByteString` are read directly
-/// from the block; those of a `_OneByteString` are widened first (the engine
-/// walks in `u16`).
+/// `DartForge_regexp_capture`. The units are read directly from the block.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_exec(program: i64, target: i64, start: i64, sticky: u8) -> u8 {
-    let r = HEAP.with(|heap| {
+    HEAP.with(|heap| {
         let heap = heap.borrow();
         let p = re_program(&heap, program);
         let t = heap.text(target).expect("compiler bug: string expected");
-        if start < 0 || start as usize > t.len() {
-            return None;
-        }
-        match t {
-            crate::text::TextRef::TwoByte(u) => run_re(p, u, start as usize, sticky != 0),
-            crate::text::TextRef::OneByte(b) => {
-                let u: Vec<u16> = b.iter().map(|&x| u16::from(x)).collect();
-                run_re(p, &u, start as usize, sticky != 0)
-            }
-        }
-    });
-    match r {
-        Some(caps) => {
-            LAST_RE.with(|u| u.borrow_mut().0 = caps);
-            1
-        }
-        None => 0,
-    }
+        (start >= 0 && start as usize <= t.len() && re_match(p, t, start as usize, sticky != 0)).into()
+    })
 }
 
 /// `DartForge_regexp_capture`: position `i` of the last match.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_capture(i: i64) -> i64 {
-    LAST_RE.with(|u| u.borrow().0.get(i as usize).copied().unwrap_or(-1))
+    LAST_RE.with(|u| u.borrow().registers.get(i as usize).copied().unwrap_or(-1))
+}
+
+#[cfg(test)]
+mod regexp_tests {
+    use super::*;
+
+    fn compile(p: &str, flags: &str) -> ReResult<ReProgram> {
+        let p: Vec<u16> = p.encode_utf16().collect();
+        let has = |c| flags.contains(c);
+        compile_re(&p, has('m'), !has('i'), has('u'), has('s'))
+    }
+
+    /// The messages of the VM 3.6.2, whose text goes to `FormatException`. The
+    /// corpus does not print them: they are not the same in the newer VMs.
+    #[test]
+    fn invalid_expressions_have_the_messages_of_the_vm() {
+        for (pattern, flags, message) in [
+            ("(?<n>a)|(?<n>b)", "", "Duplicate capture group name"),
+            ("(?i:a)b", "", "Invalid group"),
+            ("(?<𐒤>x)", "", "Invalid capture group name"),
+            ("(?<x\u{2764}>x)", "u", "Invalid capture group name"),
+            (r"(?<x\ud835>x)", "u", "Invalid capture group name"),
+            (r"\p{}", "u", "Invalid property name"),
+            (r"\p{L", "u", "Invalid property name"),
+            ("(?<=a)*b", "", "invalid quantifier."),
+            ("(?=a)*b", "u", "invalid quantifier."),
+            (r"(?<a>.)\k", "", "Invalid named reference"),
+            (r"\u{110000}", "u", "Invalid identity escape in Unicode pattern"),
+            (r"\-", "u", "Invalid identity escape in Unicode pattern"),
+            ("a{2,1}", "", "numbers out of order in {} quantifier."),
+            (r"\01", "u", "Invalid decimal escape"),
+            ("(a", "", "Unterminated group"),
+            ("a)", "", "Unmatched ')'"),
+            ("[a", "", "Unterminated character class"),
+            ("[b-a]", "", "Range out of order in character class"),
+            ("\\", "", r"\ at end of pattern"),
+            ("*", "", "Nothing to repeat"),
+            ("^*", "", "Nothing to repeat"),
+            (r"\b+", "", "Nothing to repeat"),
+        ] {
+            assert_eq!(compile(pattern, flags).err().as_deref(), Some(message), "{pattern}");
+        }
+    }
+
+    /// The texts of one byte are not even read when the pattern needs another
+    /// character: some of these would take exponential time.
+    #[test]
+    fn wide_expressions_do_not_read_texts_of_one_byte() {
+        for (pattern, flags, wide) in [
+            ("(((.*)*)*x)\u{100}", "", true),
+            ("a|\u{100}", "", false),
+            ("b\u{100}|\u{3b1}", "i", true),
+            ("\u{178}", "i", false),
+            ("\u{212a}", "i", true),
+            ("\u{212a}", "iu", false),
+            ("[\u{100}-\u{200}]+", "", true),
+            ("[^a]", "", false),
+            ("(?:\u{100})?", "", false),
+            ("(?!\u{100})a", "", false),
+            ("(?<=\u{100})a", "", true),
+        ] {
+            let p = compile(pattern, flags).ok().expect(pattern);
+            assert_eq!(matches!(p.narrow, ReNarrow::Never), wide, "{pattern}");
+        }
+    }
+
+    /// The branches that need another character are not tried in a text of one
+    /// byte: every one of these would take exponential time.
+    #[test]
+    fn a_text_of_one_byte_leaves_the_wide_branches_out() {
+        let text = b"This is a text of one byte that could take forever, foo";
+        for (pattern, flags, start) in [
+            ("(?!(((.*)*)*x)\u{100})foo", "", Some(52)),
+            ("(?=(((.*)*)*x)\u{100})foo", "", None),
+            ("(((.*)*)*x)[^\\x00-\\xff]|foo", "", Some(52)),
+            ("(((.*)*)*x)[^\\x00-\\xff]|foo", "i", Some(52)),
+            ("(b|(((.*)*)*x)\u{103}|(((.*)*)*x)\u{100})", "", Some(22)),
+            ("(?:(((.*)*)*x)\u{100})?foo", "", Some(52)),
+            ("(?:(((.*)*)*x)\u{100}){2,}|(?<=(((.*)*)*x)\u{100})f|foo", "", Some(52)),
+            ("(((.*)*)*x)\\p{Script=Greek}|foo", "u", Some(52)),
+        ] {
+            let p = compile(pattern, flags).ok().expect(pattern);
+            let mut scratch = ReScratch::default();
+            let found = match &p.narrow {
+                ReNarrow::Same => panic!("{pattern}"),
+                ReNarrow::Other(q) => run_re(q, text, 0, false, &mut scratch),
+                ReNarrow::Never => false,
+            };
+            assert_eq!(found.then(|| scratch.registers[0]), start, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn a_name_may_have_characters_of_two_units() {
+        for (pattern, flags) in [("(?<𝒜𐒤>x)", "u"), ("(?<𝒜𐒤>x)", ""), (r"(?<\u{1d49c}\ud801\udca4>x)", "u")] {
+            let p = compile(pattern, flags).ok().expect(pattern);
+            assert_eq!(p.names, [("𝒜𐒤".to_string(), 1)], "{pattern}");
+        }
+    }
+
+    /// The stack of the thread does not limit the length of the text, in any
+    /// direction.
+    #[test]
+    fn long_texts_do_not_use_the_stack_of_the_thread() {
+        let text: Vec<u16> = "ab".repeat(1 << 20).encode_utf16().collect();
+        let n = text.len() as i64;
+        for (pattern, start, end) in [("^(?:ab)*$", 0, n), ("^(?:a|b)*?$", 0, n), ("(?<=^(?:ab)*)$", n, n)] {
+            let p = compile(pattern, "").ok().expect(pattern);
+            let mut scratch = ReScratch::default();
+            assert!(run_re(&p, &text, start as usize, true, &mut scratch), "{pattern}");
+            assert_eq!(scratch.registers[..2], [start, end], "{pattern}");
+        }
+    }
 }

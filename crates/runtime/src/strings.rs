@@ -322,8 +322,8 @@ fn next_item(target: &Text, pattern: &Pattern, since: usize) -> Option<(usize, u
     match pattern {
         Pattern::Text(p) => target.search_for(p, since).map(|i| (i, p.len())),
         Pattern::RegExp(p) => {
-            let caps = regexp_match_at(*p, &target.to_vec(), since, false)?;
-            Some((caps[0] as usize, (caps[1] - caps[0]) as usize))
+            let (start, end) = regexp_match_at(*p, target.view(), since)?;
+            Some((start, end - start))
         }
     }
 }
