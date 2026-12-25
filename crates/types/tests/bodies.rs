@@ -345,6 +345,143 @@ fn implicit_instantiation_through_future_or() {
     }
 }
 
+/// A generic function returned from an `async` body is converted to the future
+/// value type (FE29); where no instantiation has that type, and inside the
+/// arguments of the returned expression, the program is still refused. The
+/// lines are those that the front end of the VM refuses.
+#[test]
+fn implicit_instantiation_of_an_async_return() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+import 'dart:async';
+X top<X>(X x) => x;
+X only<X extends num>(X x) => x;
+Future<int Function(int)> r1() async => top;
+Future<int Function(int)> r2() async { return (top); }
+FutureOr<int Function(int)?> r3(bool b) async => b ? top : (top);
+Future<int Function(int)> Function() r4 = () async => top;
+Future<int Function(int)> Function() r5 = () async { return only; };
+Future<X Function<X>(X)> r6() async => top;
+extension on X Function<X>(X) { int Function(int) r8() => this; Future<int Function(int)> r9() async => (this); }
+Future<int Function(int)> r7() { Future<int Function(int)> f() async => top; return f(); }
+extension on X Function<X>(X) { String Function(int) w11() => this; } // refused
+Future<String Function(int)> w1() async => top; // refused
+Future<int Function(int, int)> w2() async { return top; } // refused
+Future<int> w3() async => top; // refused
+Future<String Function(String)> w4() async => only; // refused
+Future<String Function(int)> Function() w5 = () async => top; // refused
+Future<int Function(int)> w6() async => Future.value(top); // refused
+Future<int Function(int)> w7(Future<X Function<X>(X)> f) async => f; // refused
+Future<X Function<X>(X)> w8() async => top<int>; // refused
+Future<FutureOr<int Function(int)>> w9() async => top; // refused
+Future<int Function(int)> w10(bool b) async => b ? top : only; // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The lines of `source` that the compilers refuse are those that end with
+/// `// refused`.
+fn assert_refused_lines(source: &str, sdk: &SdkLayout) {
+    let expected: Vec<usize> = (1..)
+        .zip(source.lines())
+        .filter(|(_, l)| l.ends_with("// refused"))
+        .map(|(n, _)| n)
+        .collect();
+    let tmp = tempdir().unwrap();
+    let mut interner = Interner::new();
+    let main_dart = tmp.path().join("main.dart");
+    fs::write(&main_dart, source).unwrap();
+    let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+    let mut table = TypeTable::new();
+    table.for_compile = true;
+    let core = CoreTypes::init(&mut table, &program, &interner);
+    let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
+    let entry = program.entry.unwrap();
+    let (_, found) = dartforge_types::infer_library_bodies(
+        &program,
+        &interner,
+        &mut table,
+        &core,
+        &mut outline,
+        &[entry],
+    );
+    let mut lines: Vec<usize> = found
+        .iter()
+        .map(|d| source[..d.span.start].matches('\n').count() + 1)
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    assert_eq!(lines, expected, "{found:?}");
+}
+
+/// The `call` of an object is torn off where the front end of the compilers
+/// expects a function type, `Function` or the `FutureOr` of one: a second
+/// `FutureOr` hides it, and that of a function type instantiates no generic
+/// `call` (JS132). The lines are those that the front end of the VM refuses.
+#[test]
+fn implicit_call_in_a_future_or_context() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+import 'dart:async';
+class Callable { int call(int x) => x; }
+class Generic { X call<X>(X x) => x; }
+FutureOr<int Function(int)> r1(Callable c) => c;
+FutureOr<Function> r2(Callable c) => (c);
+Future<int Function(int)> r3(Generic c) async => (c);
+Future<FutureOr<int Function(int)>> r4(Callable c) async => c;
+FutureOr<X Function<X>(X)> r5(Generic c) => c;
+FutureOr<int Function(int)> w1(Generic c) => c; // refused
+FutureOr<FutureOr<int Function(int)>> w2(Callable c) => c; // refused
+FutureOr<int Function(int)> w3(Callable? c) => c; // refused
+FutureOr<String Function(int)> w4(Callable c) => c; // refused
+Future<FutureOr<int Function(int)>> w5(Generic c) async => c; // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
+/// The `call` that an extension type declares, or has from a type it
+/// implements, is torn off where a function is expected (FE36); a getter named
+/// `call`, a `call` of another type and the representation are not. The lines
+/// are those that the front end of the VM refuses.
+#[test]
+fn implicit_call_of_an_extension_type() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    let source = r#"
+class Callable { int call(int x) => x; }
+extension type E(int i) { int call(int x) => x; }
+extension type G(int i) { X call<X>(X x) => x; }
+extension type I(int i) implements E {}
+extension type J(Callable c) implements Callable {}
+extension type Getter(int i) { int Function(int) get call => (x) => x; }
+extension type Representation(int Function(int) call) {}
+extension type Bounded(int i) { X call<X extends String>(X x) => x; }
+extension type Plain(Callable c) {}
+int Function(int) r1(E e) => e;
+int Function(int) r2(G e) => (e);
+Function r3(I e) => e;
+int Function(int) r4(J e) => e;
+int Function(int) r5<T extends E>(T e) => e;
+int Function(int) r6(E? e, E f) => e ?? f;
+Future<int Function(int)> r7(G e) async => e;
+int Function(int) w1(Getter e) => e; // refused
+int Function(int) w2(Representation e) => e; // refused
+int Function(int) w3(Bounded e) => e; // refused
+int Function(int) w4(Plain e) => e; // refused
+int Function(int) w5(E? e) => e; // refused
+String Function(int) w6(E e) => e; // refused
+List<int Function(int)> w7(List<E> e) => e; // refused
+int Function(int) w8(Object e) => e; // refused
+int Function(int) w9(bool b, E e, G f) => b ? e : f; // refused
+"#;
+    assert_refused_lines(source, &sdk);
+}
+
 // ===========================================================================
 // 2. Analyzer Negative Cases (>= 40 tests translated from the official suite)
 // ===========================================================================

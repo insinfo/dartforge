@@ -1686,6 +1686,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     None => self.emit_expr(*e, Some(&expected)),
                 };
+                let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
                 self.returns.push(ty);
                 if matches!(self.async_kind, AsyncKind::None | AsyncKind::Async) {
                     // `void f() => e` still returns the value of `e`.
@@ -2172,6 +2173,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         _ => expected,
                     };
                     let (js, ty) = self.emit_expr(*e, Some(&expected));
+                    let (js, ty) = self.convert_async_value(*e, js, ty, &expected);
                     self.returns.push(ty);
                     crate::emit_line!(self.w, "return {};", js.code);
                 }

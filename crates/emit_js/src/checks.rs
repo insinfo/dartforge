@@ -569,7 +569,8 @@ fn bool_value(ctx: &Ctx, unit: UnitId, x: ExprId, depth: u32) -> Option<bool> {
 /// (`@pragma('dart2js:as:trust') T unsafeCast<T>(Object? o) => o as T;`,
 /// ngdart's `unsafeCast`; or `=> o` with trusted downcasts): `dart2js`
 /// inlines it (`dart2js:tryInline`) into its argument, and the production
-/// profile writes its calls the same way (`call.rs`).
+/// profile writes its calls the same way (`call.rs`). Not one that converts
+/// what it returns (`int Function(int) f(T Function<T>(T) g) => g;`).
 pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
     if !ctx.production() {
         return false;
@@ -595,8 +596,13 @@ pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
     let ast::FunctionBody::Expression(mut x) = func.body else {
         return false;
     };
-    while let ExprKind::Parenthesized(i) = &a.expr(x).kind {
+    while !converted(ctx, unit, x)
+        && let ExprKind::Parenthesized(i) = &a.expr(x).kind
+    {
         x = *i;
+    }
+    if converted(ctx, unit, x) {
+        return false;
     }
     let checks = Checks::of_function(ctx, fid);
     let (value, trusted) = match &a.expr(x).kind {
@@ -604,5 +610,15 @@ pub fn trusted_identity(ctx: &Ctx, fid: FunctionElementId) -> bool {
         ExprKind::Identifier(_) => (x, !checks.downcasts),
         _ => return false,
     };
-    trusted && matches!(&a.expr(value).kind, ExprKind::Identifier(n) if n.sym == name.sym)
+    trusted
+        && matches!(&a.expr(value).kind, ExprKind::Identifier(n) if n.sym == name.sym)
+        && !converted(ctx, unit, value)
+}
+
+/// Whether the value of `e` is converted to its context by a new object: the
+/// instantiation of a generic function or the tear-off of a `call`.
+fn converted(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+    ctx.bodies.units.get(unit.0 as usize).is_some_and(|types| {
+        types.tearoff_instantiation(e).is_some() || types.implicit_calls.contains(&e)
+    })
 }

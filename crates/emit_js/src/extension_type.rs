@@ -177,7 +177,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The static type (shared inference) of `e` when it is an extension type,
     /// as an instance of its declaration, without erasing it.
-    fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
+    pub(crate) fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
         let mut t = self
             .ctx
             .bodies
@@ -239,6 +239,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// an extension type: erasure leaves the value with the representation
     /// type, which does not have it.
     pub fn ext_type_implicit_call(&self, value: ExprId) -> Option<(ClassId, MemberRef)> {
+        let (class, f) = self.ext_type_call_member(value)?;
+        (!self.ctx.is_js_member(f)).then_some((class, MemberRef::Function(f)))
+    }
+
+    /// The tear-off of the `call` of `value`, whose static type is an extension
+    /// type, for a context that expects a function. `None` when no extension
+    /// type declares it: the `call` is that of a class it implements.
+    pub(crate) fn ext_type_call_tearoff(&mut self, js: &Js, value: ExprId) -> Option<(Js, Ty)> {
+        let (class, f) = self.ext_type_call_member(value)?;
+        Some(self.ext_type_read(js, Some(value), class, MemberRef::Function(f)))
+    }
+
+    /// The `call` that the extension type of `value`, or one it implements,
+    /// declares.
+    fn ext_type_call_member(&self, value: ExprId) -> Option<(ClassId, FunctionElementId)> {
         let call = self.ctx.sym("call")?;
         let (class, f) = self
             .ext_type_and_supers(self.ext_type_of_expr(value)?)
@@ -247,11 +262,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let members = &self.ctx.program.class(c).instance_members;
                 members.get(&call).map(|f| (c, *f))
             })?;
-        (matches!(
+        matches!(
             self.ctx.program.function(f).kind,
             FunctionKind::Function | FunctionKind::Getter
-        ) && !self.ctx.is_js_member(f))
-        .then_some((class, MemberRef::Function(f)))
+        )
+        .then_some((class, f))
     }
 
     /// The extension whose `call` the invocation `node` of `value` runs, when the
@@ -407,53 +422,75 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         subst: &HashMap<u32, Ty>,
     ) -> (Js, Ty) {
         let ty = self.ctx.fn_ty(fid).subst_prop(subst);
+        let callee = format!("{support}[{}]", js::string_literal(key));
+        (self.receiver_first_tearoff(recv, &callee, targs, &ty), ty)
+    }
+
+    /// The tear-off, of type `ty`, of an instance method of an extension or of
+    /// an extension type: `callee` takes the type arguments `targs` of the
+    /// declaration, those of the method, the receiver and the arguments.
+    ///
+    /// `(($this) => dart.fn((a0) => callee($this, a0), rti))(recv)`: the receiver
+    /// is evaluated once, here, and each tear-off keeps its own, also in a loop.
+    pub(crate) fn receiver_first_tearoff(
+        &mut self,
+        recv: &Js,
+        callee: &str,
+        targs: Vec<String>,
+        ty: &Ty,
+    ) -> Js {
         let Ty::Fn {
             type_params,
             pos,
             opt,
             named,
             ..
-        } = &ty
+        } = ty
         else {
-            return (Js::prim("null"), Ty::Dynamic);
+            return Js::prim("null");
         };
-        let mut ps: Vec<String> = type_params
+        let own: Vec<String> = type_params
             .iter()
             .map(|p| self.type_param_js_name(&p.name))
             .collect();
-        let tps = ps.clone();
-        ps.extend((0..pos.len() + opt.len()).map(|i| format!("a{i}")));
+        let mut values: Vec<String> = (0..pos.len() + opt.len())
+            .map(|i| format!("a{i}"))
+            .collect();
         if !named.is_empty() {
-            ps.push("opts".into());
+            values.push("opts".into());
         }
-        let r = self.temp();
         let mut args = targs;
-        args.extend(tps.iter().cloned());
-        args.push(r.clone());
-        args.extend(ps[tps.len()..].iter().cloned());
-        let call = format!(
-            "{support}[{}]({})",
-            js::string_literal(key),
+        args.extend(own.iter().cloned());
+        // A name that nothing assigns: the closure may read it itself.
+        let fixed = matches!(recv.code.as_str(), "this" | "$this");
+        args.push(if fixed { &recv.code } else { "$this" }.to_string());
+        args.extend(values.iter().cloned());
+        let rti = self.rti(ty);
+        let closure = format!(
+            "({}) => {callee}({})",
+            own.iter()
+                .chain(&values)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", "),
             args.join(", ")
         );
-        let rti = self.rti(&ty);
         let value = if type_params.is_empty() {
-            format!("dart.fn(({}) => {call}, {rti})", ps.join(", "))
+            format!("dart.fn({closure}, {rti})")
         } else {
             let defaults: Vec<String> = type_params
                 .iter()
                 .map(|p| self.rti(&self.default_type_arg(&p.bound)))
                 .collect();
             format!(
-                "dart.gFn(({}) => {call}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
-                ps.join(", "),
+                "dart.gFn({closure}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
                 defaults.join(", ")
             )
         };
-        (
-            Js::new(format!("({r} = {}, {value})", recv.at(P_ASSIGN)), P_PRIMARY),
-            ty,
-        )
+        if fixed {
+            return Js::prim(value);
+        }
+        Js::prim(format!("(($this) => {value})({})", recv.at(P_ASSIGN)))
     }
 
     /// `recv.member(args)`: method or operator through the support function; a

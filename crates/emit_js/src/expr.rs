@@ -561,6 +561,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// `e` is a callable object whose `call` the common inference tore off.
+    fn is_implicit_call(&self, e: ExprId) -> bool {
+        (self.ctx.bodies.units.get(self.unit.0 as usize))
+            .is_some_and(|unit| unit.implicit_calls.contains(&e))
+    }
+
+    /// The type of `e`, of type `ty`, for its conversion to `expected`: where a
+    /// function is expected, a type variable promoted to a class with a `call`
+    /// has that `call` ([`Self::receiver_ty`]).
+    fn converted_ty(&self, e: ExprId, ty: Ty, expected: &Ty) -> Ty {
+        let function = match expected {
+            Ty::Fn { .. } => true,
+            Ty::Iface { class, .. } => Some(*class) == self.ctx.function_,
+            _ => false,
+        };
+        if function {
+            self.receiver_ty(e, ty)
+        } else {
+            ty
+        }
+    }
+
     /// `S` when the common inference typed `e` as the intersection `X & S`
     /// (a promoted type variable) and `S` can be reified here.
     fn promoted_bound(&self, e: ExprId) -> Option<Ty> {
@@ -772,6 +794,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(exp) => {
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
+                // `FutureOr<int Function(int)> f = callable;` tears off too.
+                let mut exp = exp;
+                let (mut js, mut ty) = (js, ty);
+                if self.is_implicit_call(e) {
+                    while let Ty::FutureOr { arg, .. } = exp {
+                        exp = arg;
+                    }
+                    if whole && let Some(call) = self.ext_type_call_tearoff(&js, e) {
+                        (js, ty) = call;
+                    }
+                } else if matches!(ty, Ty::Fn { .. }) && self.ext_type_of_expr(e).is_some() {
+                    // A function represents the object: it is not what the
+                    // context expects, and stays as it is.
+                    return (js, ty);
+                }
+                let ty = if whole {
+                    self.converted_ty(e, ty, exp)
+                } else {
+                    ty
+                };
                 self.coerce_inferred(js, ty, exp, whole, inferred.as_deref())
             }
             None => (js, ty),
@@ -929,6 +971,66 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The value `js`, of type `ty`, of the `return e;` (or `=> e`) of an
+    /// `async` body whose return context is `context`, `Future<T>` or
+    /// `FutureOr<T>`: a generic function that the common inference instantiated
+    /// and a callable object whose `call` it tore off are converted to `T`.
+    /// `e` itself is emitted in the context `FutureOr<T>`, which converts
+    /// neither. Any other body and any other value stay as they are.
+    pub fn convert_async_value(&mut self, e: ExprId, js: Js, ty: Ty, context: &Ty) -> (Js, Ty) {
+        if !matches!(self.async_kind, AsyncKind::Async) {
+            return (js, ty);
+        }
+        let Some(unit) = self.ctx.bodies.units.get(self.unit.0 as usize) else {
+            return (js, ty);
+        };
+        let instantiated = unit.tearoff_instantiation(e).is_some();
+        // The `call` is that of the expression inside the parentheses.
+        let mut inner = e;
+        while let ExprKind::Parenthesized(i) = &self.expr(inner).kind {
+            inner = *i;
+        }
+        if !instantiated && !unit.implicit_calls.contains(&inner) {
+            return (js, ty);
+        }
+        // The type of an instantiated function is that of the instantiation;
+        // that of a callable object, the object's.
+        let target = if instantiated {
+            self.common_type(e)
+        } else {
+            None
+        };
+        // The emitter types `b ? top : other` by the upper bound of its two
+        // types, `Function` when the two write their parameters apart, or by
+        // the common type, which is that of the instantiation: `coerce_inferred`
+        // would take the value for a function already instantiated.
+        let generic = matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty());
+        if instantiated
+            && !generic
+            && let (Some(target), Some(types)) = (&target, self.common_implicit_instantiation(e))
+        {
+            let rtis: Vec<String> = types.iter().map(|t| self.rti(t)).collect();
+            let nullable = ty.is_nullable() || target.is_nullable();
+            return (
+                self.instantiated(js, nullable, &rtis, false),
+                target.clone(),
+            );
+        }
+        let target = target.or_else(|| match context {
+            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
+            Ty::Iface { args, .. } => args.first().cloned(),
+            _ => None,
+        });
+        let Some(target) = target else {
+            return (js, ty);
+        };
+        let inferred = self
+            .common_implicit_instantiation(e)
+            .or_else(|| self.common_implicit_instantiation(inner));
+        let ty = self.converted_ty(e, ty, &target);
+        self.coerce_inferred(js, ty, &target, true, inferred.as_deref())
+    }
+
     /// Implicit coercions: instantiation of a generic tearoff and `.call` of a callable class.
     pub fn coerce_to(&mut self, js: Js, ty: Ty, expected: &Ty) -> (Js, Ty) {
         self.coerce_with(js, ty, expected, true)
@@ -975,19 +1077,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             return (js, ty);
         }
+        // The `call` of a type variable is that of its bound.
+        let bound = matches!(ty, Ty::Param { .. }).then(|| self.ctx.resolve_param_bound(&ty));
+        let object = bound.as_ref().unwrap_or(&ty);
         // `Function`/`Function?` context: a callable class is torn off too.
         if matches!(expected, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_)
             && let Ty::Iface {
                 class,
                 nullable: false,
                 ..
-            } = &ty
+            } = object
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
+            && let Some(m) = self.ctx.lookup_member(object, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
-            let key = self.member_key_string(&ty, "call");
+            let key = self.member_key_string(object, "call");
             return (Js::prim(format!("dart.bind({}, {key})", js.code)), mty);
         }
         let Ty::Fn {
@@ -1000,13 +1105,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             class,
             nullable: false,
             ..
-        } = &ty
+        } = object
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
+            && let Some(m) = self.ctx.lookup_member(object, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
-            let key = self.member_key_string(&ty, "call");
+            let key = self.member_key_string(object, "call");
             let bound = Js::prim(format!("dart.bind({}, {key})", js.code));
             // A generic `call` tear-off still needs contextual instantiation.
             return self.coerce_inferred(bound, mty, expected, true, inferred);
@@ -1075,9 +1180,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         return r;
                     }
                 }
-                let code = format!("dart.gbind({}, {})", js.code, rtis.join(", "));
                 (
-                    Js::prim(self.constant_instantiation(&js, code, constant)),
+                    self.instantiated(js, ty.is_nullable(), &rtis, constant),
                     inner.subst(&subst),
                 )
             }
@@ -1201,6 +1305,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(Resolved::ExtensionMember { extension, .. }) => Some(*extension),
             _ => None,
         }
+    }
+
+    /// The instantiation of the generic function `f` with the type arguments
+    /// `rtis`; that of `null`, which a `nullable` one may be, is `null`.
+    fn instantiated(&mut self, f: Js, nullable: bool, rtis: &[String], constant: bool) -> Js {
+        let rtis = rtis.join(", ");
+        if nullable {
+            let t = self.temp();
+            let code = format!(
+                "{t} = {}, {t} == null ? null : dart.gbind({t}, {rtis})",
+                f.at(P_ASSIGN)
+            );
+            return Js::new(code, P_COMMA).paren();
+        }
+        let code = format!("dart.gbind({}, {rtis})", f.at(P_ASSIGN));
+        Js::prim(self.constant_instantiation(&f, code, constant))
     }
 
     /// The instantiation `code` (a `dart.gbind`) of `f`: when `f` is a static
@@ -3835,10 +3955,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .iter()
             .map(|p| self.rti(subst.get(&p.0).unwrap_or(&Ty::Dynamic)))
             .collect();
-        let mut args = targs;
-        args.push(recv.code.clone());
         match f.kind {
             FunctionKind::Getter => {
+                let mut args = targs;
+                args.push(recv.code.clone());
                 let ret = match &ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
                     _ => Ty::Dynamic,
@@ -3853,24 +3973,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ))
             }
             FunctionKind::Function | FunctionKind::Operator => {
-                // Extension method tearoff: a closure.
-                let (pos_n, ..) = match &ty {
-                    Ty::Fn { pos, .. } => (pos.len(), ()),
-                    _ => (0, ()),
-                };
-                let params: Vec<String> = (0..pos_n).map(|i| format!("a{i}")).collect();
-                let mut call_args = args.clone();
-                call_args.extend(params.iter().cloned());
-                let rti = self.rti(&ty);
-                Some((
-                    Js::prim(format!(
-                        "dart.fn(({}) => {lib_var}[{}]({}), {rti})",
-                        params.join(", "),
-                        js::string_literal(&format!("{ext_name}|{name}")),
-                        call_args.join(", ")
-                    )),
-                    ty,
-                ))
+                let callee = format!(
+                    "{lib_var}[{}]",
+                    js::string_literal(&format!("{ext_name}|{name}"))
+                );
+                Some((self.receiver_first_tearoff(recv, &callee, targs, &ty), ty))
             }
             _ => None,
         }

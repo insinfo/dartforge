@@ -24,8 +24,18 @@ use dartforge_intern::SymbolId;
 /// Infers `e` in context `ctx` (the unknown `_` = no context).
 pub(crate) fn infer(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx: TypeId) -> TypeId {
     let (t, ctx) = infer_keeping_context(inf, cx, e, ctx);
+    // `(e)` passes its context on: the reference replaces the expression inside.
+    let inner = inside_parentheses(inf, cx, e);
     // The implicit `call` reference has the (instantiated) type of the method.
-    record_implicit_call(inf, cx, e, t, ctx).unwrap_or(t)
+    record_implicit_call(inf, cx, inner, t, ctx).unwrap_or(t)
+}
+
+/// `e` without the parentheses around it.
+pub(crate) fn inside_parentheses(inf: &BodyInferrer<'_>, cx: &Body, mut e: ExprId) -> ExprId {
+    while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(e).kind {
+        e = *i;
+    }
+    e
 }
 
 /// [`infer`] where the form of the parent forbids the implicit `call`
@@ -74,7 +84,7 @@ fn infer_keeping_context(
 /// (`error_detection_helpers.dart:312-334`), the expression becomes `.call`.
 /// Returns the type of that reference: the method's, instantiated by the
 /// context.
-fn record_implicit_call(
+pub(crate) fn record_implicit_call(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
@@ -102,8 +112,11 @@ fn record_implicit_call(
     }
     // `acceptsFunctionType(context)`: a function type, `Function`, or a
     // `FutureOr` of one of them.
+    // The front end of the compilers goes through one `FutureOr` only
+    // (`_shouldTearOffCall`, 3.14.5 `inference_visitor_base.dart:5160`).
     let mut context = ctx;
-    for _ in 0..8 {
+    let levels = if inf.table.for_compile { 1 } else { 8 };
+    for _ in 0..levels {
         match inf.table.get(context).clone() {
             Type::FutureOr { arg, .. } => context = arg,
             _ => break,
@@ -141,6 +154,9 @@ fn record_implicit_call(
         Type::Interface {
             nullable: false,
             ..
+        } | Type::ExtensionType {
+            nullable: false,
+            ..
         }
     ) || typ == inf.core.function
     {
@@ -152,10 +168,10 @@ fn record_implicit_call(
             .implicit_calls
             .insert(e);
         // A generic `call` in a function context: the instantiation from the
-        // context, with the `COULD_NOT_INFER`s at the expression.
-        return Some(instantiate_in_context_with(
-            inf, cx, e, m.ty, context, false,
-        ));
+        // context, with the `COULD_NOT_INFER`s at the expression. That of a
+        // `FutureOr` instantiates nothing in the compilers (UP28).
+        let context = if inf.table.for_compile { ctx } else { context };
+        return Some(instantiate_implicit_call(inf, cx, e, m.ty, context));
     }
     None
 }
@@ -1970,7 +1986,7 @@ pub(crate) fn field_read(
 /// would infer `P<Never> Function(Never)`, which `build` does not accept.
 /// The front end of the compilers does close it when the function is read from
 /// a variable, and refuses the program (docs/BUGS-DART-UPSTREAM.md, UP25).
-fn instantiate_in_context(
+pub(crate) fn instantiate_in_context(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
@@ -1978,6 +1994,18 @@ fn instantiate_in_context(
     ctx: TypeId,
 ) -> TypeId {
     instantiate_in_context_with(inf, cx, e, t, ctx, true)
+}
+
+/// [`instantiate_in_context`] of the `call`, of type `t`, that `e` refers to
+/// implicitly.
+pub(crate) fn instantiate_implicit_call(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    ctx: TypeId,
+) -> TypeId {
+    instantiate_in_context_with(inf, cx, e, t, ctx, false)
 }
 
 /// [`instantiate_in_context`]; without `record_type`, the function is the
@@ -2158,7 +2186,9 @@ pub(crate) fn infer_at(
         // `factory`s (the `this` there is `INVALID_REFERENCE_TO_THIS`, but has
         // its type).
         ExprKind::This => match cx.this_type {
-            Some(t) => t,
+            // In an extension of a generic function type. The analyzer does not
+            // instantiate it (docs/BUGS-DART-UPSTREAM.md, UP61).
+            Some(t) => instantiate_in_context(inf, cx, e, t, ctx),
             None if !cx.untyped_this => analyzer_this_type(inf, cx).unwrap_or(inf.core.dynamic_),
             None => inf.core.dynamic_,
         },
@@ -5241,7 +5271,8 @@ fn binary(
             let after = cx.flow.clone();
             cx.flow = inf.join(cx, &before, &after);
             cx.flow.unsplit(around);
-            let nn = inf.non_null(t1);
+            // `promoteToNonNull`: with `T extends C?`, `t ?? c` is a `C`.
+            let nn = inf.non_null_promotion(t1);
             upper_bound_in_context(inf, cx, nn, t2, ctx)
         }
         _ => {
@@ -6505,7 +6536,7 @@ fn assignment(
                     inf.verify_assignable(tv, write, sp, INVALID_ASSIGNMENT.template);
                 }
                 // `UP(NonNull(T1), T2)` against the context (inference-update-3).
-                let nn = inf.non_null(read);
+                let nn = inf.non_null_promotion(read);
                 let t = upper_bound_in_context(inf, cx, nn, tv, ctx);
                 // The write only happens on the null branch (`ifNullExpression_
                 // rightBegin` … `write` … `ifNullExpression_end`): after the join the
