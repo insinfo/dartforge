@@ -8,6 +8,12 @@
 [build]
 jobs = 6
 
+# The heap ceiling of the programs that the tests compile and run: one that
+# allocates without end stops there, before it takes the machine's memory. The
+# caller's own value wins, and a test may give a program another.
+[env]
+DARTFORGE_HEAP_MAX_MB = "256"
+
 # LLVM's static archives can contain bitcode newer than Apple's libLTO.
 # The wrapper leaves ordinary links and explicit linker choices alone.
 [target.'cfg(target_os = "macos")']

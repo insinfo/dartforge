@@ -22,11 +22,13 @@ mod direct_locals;
 mod effects;
 mod escape;
 mod inline;
+mod loop_requests;
 mod mem2reg;
 pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
 mod simplify;
+pub(crate) mod stack_need;
 mod tables;
 
 mod checked_double_roundtrip;
@@ -42,6 +44,7 @@ pub(crate) mod shared_exits;
 mod string_lengths;
 #[cfg(test)]
 mod tests;
+pub(crate) mod verify;
 
 use crate::hir::*;
 use std::collections::HashMap;
@@ -53,6 +56,7 @@ pub(crate) fn prepare_for_pruning(module: &mut Module) {
         return;
     }
     prune_constant_cfg(module);
+    verify::after(module, "prune_constant_cfg");
 }
 
 /// Specialize bounded constant contexts after the first reachability pruning.
@@ -66,11 +70,15 @@ pub(crate) fn specialize_constants(module: &mut Module, requested_table_exceptio
         return 0;
     }
     let propagated = constant_args::propagate(module);
+    verify::after(module, "constant_args");
     if requested_table_exceptions {
         return propagated;
     }
     let specialized = constant_specialize::rewrite(module);
-    propagated + specialized + primitive_clamp::rewrite(module)
+    verify::after(module, "constant_specialize");
+    let clamped = primitive_clamp::rewrite(module);
+    verify::after(module, "primitive_clamp");
+    propagated + specialized + clamped
 }
 
 fn prune_constant_cfg(module: &mut Module) {
@@ -96,12 +104,14 @@ fn prune_constant_cfg(module: &mut Module) {
 pub(crate) fn prepare_for_emission(module: &mut Module, arc_memory: bool, by_tables: bool) {
     module.arc_memory = arc_memory;
     module.arc_nursery_writes &= arc_memory;
+    verify::after(module, "the lowering and the pruning");
     optimize(module);
     if by_tables {
         let plan = tables::prepare(module);
         // The insertion/verification of ownership is expected to happen here, over
         // the prepared exceptional CFG, before publishing LLVM tables.
         tables::materialize(module, plan);
+        verify::after(module, "tables");
     }
 }
 
@@ -230,19 +240,27 @@ pub fn table_exceptions(module: &mut Module) {
 /// Optimizes the functions of the module.
 pub fn optimize(module: &mut Module) {
     if disabled() {
+        stack_need::mark(module);
         return;
     }
     in_parallel(&mut module.functions, &|f| {
         mem2reg::promote(f);
         false
     });
+    verify::after(module, "mem2reg");
+    // Before the first pass that drops the check after a call.
+    stack_need::mark(module);
     physical_devirtualize::rewrite_getters(module);
+    verify::after(module, "physical_devirtualize");
     for _ in 0..3 {
+        // First: the check of a counted loop makes its function throw.
+        loop_requests::remove_idle(module);
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
             clear(f, &do_not_throw);
             false
         });
+        verify::after(module, "the cleanup");
         // The cleanup may free SSA IDs that the next copies reuse.
         // Do not let a dead origin stick to a new instruction with that ID.
         if module.arc_memory {
@@ -343,6 +361,7 @@ pub fn optimize(module: &mut Module) {
                     .map(move |(site, (body, size))| (owner.clone(), site, body, size))
             })
             .collect();
+        verify::after(module, "inline");
         if !changed {
             break;
         }
@@ -355,9 +374,21 @@ pub fn optimize(module: &mut Module) {
         }
         false
     });
+    // The allocations that a loop only had before the pass above.
+    if loop_requests::remove_idle(module) {
+        let do_not_throw = effects::do_not_throw(module);
+        in_parallel(&mut module.functions, &|f| {
+            clear(f, &do_not_throw);
+            false
+        });
+    }
+    verify::after(module, "escape");
     scalar_coalesce::rewrite(module);
+    verify::after(module, "scalar_coalesce");
     checked_double_roundtrip::rewrite(module);
+    verify::after(module, "checked_double_roundtrip");
     string_lengths::rewrite(module);
+    verify::after(module, "string_lengths");
     // Inlining and representation folding can expose literal class queries.
     // Fixed registration facts prove only the negative cases; the usual cleanup
     // removes their unreachable branches before tables or ownership plans exist.
@@ -367,6 +398,7 @@ pub fn optimize(module: &mut Module) {
             clear(f, &do_not_throw);
             false
         });
+        verify::after(module, "fold_fixed_subtype_tests");
     }
     if module.arc_memory {
         direct_locals::prune(module);

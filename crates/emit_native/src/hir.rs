@@ -911,12 +911,7 @@ pub struct FunctionDebugInfo {
 
 impl Function {
     /// The name of the function in the stack trace in the VM's format (the
-    /// `QualifiedUserVisibleName`): the Dart qualified one, taken from the stable
-    /// symbol `df.<library>.<class>.<member>`, with the parts that the
-    /// lowering adds replaced as the VM writes them: `$clo<k>` becomes
-    /// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and the
-    /// fingerprints and the body suffixes (`$e…`, `$q…`, `$async`,
-    /// `$ent`, `$new`, the repetition `$<k>`) are dropped.
+    /// `QualifiedUserVisibleName`), from its symbol ([`visible_name`]).
     pub fn stack_trace_name(&self) -> String {
         if let Some(name) = self
             .debug_info
@@ -925,44 +920,142 @@ impl Function {
         {
             return name.clone();
         }
-        let base = match self.symbol.strip_prefix("dart_main") {
-            Some(rest) => format!("main{rest}"),
-            None => self
-                .symbol
-                .strip_prefix("df.")
-                .and_then(|rest| rest.split_once('.'))
-                .map(|(_, name)| name.trim_start_matches('.').to_string())
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| self.name.clone()),
-        };
-        let printing = |s: &str, p: char| {
-            s.len() == 9 && s.starts_with(p) && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        };
-        let mut parts = base.split('$');
-        let mut name = parts.next().unwrap_or_default().to_string();
-        for p in parts {
-            if p.is_empty()
-                || p == "async"
-                || p == "ent"
-                || p == "new"
-                || printing(p, 'e')
-                || printing(p, 'q')
-                || p.bytes().all(|b| b.is_ascii_digit())
-            {
-                continue;
+        visible_name(&self.symbol).unwrap_or_else(|| self.name.clone())
+    }
+}
+
+/// The part of the stable symbol `symbol` after the library (which comes escaped,
+/// without dots): `<class>.<member>`, or the member alone. The getter of a `late`
+/// field is the path of the field under `late`: one component more than any other.
+pub(crate) fn path_in_library(symbol: &str) -> Option<&str> {
+    let rest = symbol.strip_prefix("df.")?;
+    let path = match rest.strip_prefix("late.") {
+        Some(path) if path.matches('.').count() == 2 => path,
+        _ => rest,
+    };
+    let (_, name) = path.split_once('.')?;
+    Some(name.trim_start_matches('.')).filter(|n| !n.is_empty())
+}
+
+/// A part of a symbol that the lowering adds after the name of a member.
+enum Added {
+    /// `clo<k>`: an anonymous closure.
+    Closure,
+    /// The fingerprints and the body suffixes, which no name shows.
+    Dropped,
+}
+
+/// The part `p` of a symbol, between two `$`, if the lowering added it.
+fn added_part(p: &str) -> Option<Added> {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let fingerprint = p.len() == 9
+        && p.starts_with(['d', 'e', 'q'])
+        && p[1..].bytes().all(|b| b.is_ascii_hexdigit());
+    if p.strip_prefix("clo").is_some_and(digits) {
+        return Some(Added::Closure);
+    }
+    (fingerprint || matches!(p, "async" | "ent" | "new")).then_some(Added::Dropped)
+}
+
+/// The part of the symbol of a local function (`$<name>`) that names it. `$`
+/// separates the parts, so it becomes `_x24_`; so that every name is read back as
+/// it was written ([`visible_name`]), the `_` of a `_x` in the name is escaped too,
+/// and the first character of a name equal to a part that the lowering adds
+/// (`async`, `clo1`).
+pub(crate) fn local_name_part(name: &str) -> String {
+    let mut part = String::with_capacity(name.len());
+    for (i, c) in name.char_indices() {
+        if c == '$'
+            || (c == '_' && name[i + 1..].starts_with('x'))
+            || (i == 0 && added_part(name).is_some())
+        {
+            part.push_str(&format!("_x{:02x}_", c as u32));
+        } else {
+            part.push(c);
+        }
+    }
+    part
+}
+
+/// Adds to `out` the name that [`local_name_part`] wrote as `part`.
+fn push_local_name(out: &mut String, part: &str) {
+    let mut rest = part;
+    while let Some(i) = rest.find("_x") {
+        let code = (rest.get(i + 2..i + 4)).and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push_str(&rest[..i]);
+        match code.filter(|_| rest[i + 4..].starts_with('_')) {
+            Some(code) => {
+                out.push(code as char);
+                rest = &rest[i + 5..];
             }
-            if let Some(k) = p.strip_prefix("clo")
-                && !k.is_empty()
-                && k.bytes().all(|b| b.is_ascii_digit())
-            {
+            None => {
+                out.push_str("_x");
+                rest = &rest[i + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+}
+
+/// The qualified Dart name of the function of the stable symbol `symbol`
+/// (`df.<library>.<class>.<member>`, `lower/mod.rs`), as the VM writes it: a
+/// constructor is `new C` or `new C.named` (`X.` or `X.named` in an extension
+/// type), and the parts that the lowering adds are replaced: `$clo<k>` becomes
+/// `.<anonymous closure>`, `$<name>` of a local function becomes `.<name>`, and
+/// the fingerprints and the body suffixes (`$d…`, `$e…`, `$q…`, `$async`, `$ent`, `$new`,
+/// the repetition `$<k>`) are dropped. The escaped characters of a name (`$2b`,
+/// `context::escape_str`) are written as they are: their codes are those of ASCII
+/// punctuation, which no identifier starts with. `None` for a symbol of another
+/// form.
+pub(crate) fn visible_name(symbol: &str) -> Option<String> {
+    let base = match symbol.strip_prefix("dart_main") {
+        Some(rest) => format!("main{rest}"),
+        None => path_in_library(symbol)?.to_string(),
+    };
+    let number = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    fn escaped(s: &str) -> Option<(char, &str)> {
+        let code = u8::from_str_radix(s.get(..2)?, 16).ok()?;
+        (code.is_ascii_punctuation()).then(|| (code as char, &s[2..]))
+    }
+    let mut parts = base.split('$');
+    let mut name = parts.next().unwrap_or_default().to_string();
+    // The declared member, up to the first part that the lowering adds.
+    let mut member = None;
+    for p in parts {
+        if let Some((c, rest)) = escaped(p)
+            && (member.is_none() || !number(p))
+        {
+            name.push(c);
+            name.push_str(rest);
+            continue;
+        }
+        member.get_or_insert(name.len());
+        if p.is_empty() || number(p) {
+            continue;
+        }
+        match added_part(p) {
+            Some(Added::Closure) => {
                 name.push_str(".<anonymous closure>");
                 continue;
             }
-            name.push('.');
-            name.push_str(p);
+            Some(Added::Dropped) => continue,
+            None => {}
         }
-        name
+        name.push('.');
+        push_local_name(&mut name, p);
     }
+    let nested = name.split_off(member.unwrap_or(name.len()));
+    let name = name.strip_prefix("ext:").unwrap_or(&name);
+    let lowered = name.strip_prefix("type:");
+    let new = if lowered.is_some() { "" } else { "new " };
+    let name = lowered.unwrap_or(name);
+    let name = match name.split_once(".new") {
+        Some((class, "")) if lowered.is_some() => format!("{class}."),
+        Some((class, "")) => format!("new {class}"),
+        Some((class, named)) if named.starts_with(':') => format!("{new}{class}.{}", &named[1..]),
+        _ => name.to_string(),
+    };
+    Some(name + &nested)
 }
 
 /// A function copied by HIR inlining.
@@ -1326,6 +1419,9 @@ pub struct Module {
     /// SDK instance bodies: exact formal `this` SSA parameter and its nominal
     /// runtime class. Captured receivers and synthetic adapters are not inferred.
     pub pruning_this_receivers: std::collections::HashMap<String, (ValueId, u32)>,
+    /// The functions that need too much stack for a call without a check
+    /// (`optimize::stack_need`): they check it, so they count as ones that throw.
+    pub checks_deep_stack: std::collections::HashSet<String>,
     pub entry_symbol: Option<String>,
     /// How many parameters `main` declares: with one, it receives the command
     /// line arguments (`List<String>`); the second (`message`, from
@@ -1696,6 +1792,82 @@ mod declared_field_tests {
                 crate::llvm::LlvmEmitter::new(&plain).emit_all(),
                 crate::llvm::LlvmEmitter::new(&annotated).emit_all()
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod visible_name_tests {
+    use super::{local_name_part, visible_name};
+
+    #[test]
+    fn a_symbol_gives_the_name_that_the_vm_writes() {
+        for (symbol, name) in [
+            ("dart_main", "main"),
+            ("dart_main$clo0$e1234abcd", "main.<anonymous closure>"),
+            ("df.lib..f", "f"),
+            ("df.lib..f$async$q0000abcd$ent", "f"),
+            ("df.lib.C.m$inner$e0000ffff", "C.m.inner"),
+            ("df.lib.C.m$inner$2$clo3", "C.m.inner.<anonymous closure>"),
+            ("df.lib.C.$2b$clo0", "C.+.<anonymous closure>"),
+            ("df.lib.C.$5b$5d$3d", "C.[]="),
+            ("df.lib.C.y$3d", "C.y="),
+            ("df.lib..$24dollar$in$24ner", "$dollar.in$ner"),
+            ("df.lib..$24dollar$in_x24_ner$2", "$dollar.in$ner"),
+            (
+                "df.lib..f$inner$d1271341e$clo0",
+                "f.inner.<anonymous closure>",
+            ),
+            ("df.lib..ab$cd", "ab.cd"),
+            ("df.lib.C.new", "new C"),
+            (
+                "df.lib.C.new$3anamed$clo1",
+                "new C.named.<anonymous closure>",
+            ),
+            ("df.lib.C.newest", "C.newest"),
+            ("df.lib.type$3aX.new$clo0", "X..<anonymous closure>"),
+            ("df.lib.type$3aX.new$3atwo", "X.two"),
+            ("df.lib.type$3aX.st", "X.st"),
+            ("df.late.lib.C.l$clo0", "C.l.<anonymous closure>"),
+            ("df.late.C.l$clo0", "C.l.<anonymous closure>"),
+            ("df.lib.ext$3aE.m", "E.m"),
+            ("df.lib.ext$3a_extension$230.m", "_extension#0.m"),
+        ] {
+            assert_eq!(visible_name(symbol).as_deref(), Some(name), "{symbol}");
+        }
+        assert_eq!(visible_name("rt.start"), None);
+    }
+
+    #[test]
+    fn a_local_function_keeps_its_name() {
+        for name in [
+            "inner",
+            "in$ner",
+            "$",
+            "a$",
+            "_x24_",
+            "a_x24_b",
+            "_x",
+            "x_",
+            "__x",
+            "async",
+            "ent",
+            "clo1",
+            "clo",
+            "close",
+            "d1271341e",
+            "e0000ffff",
+            "async_",
+        ] {
+            let part = local_name_part(name);
+            assert!(!part.contains('$'), "{part}");
+            for suffix in ["", "$2", "$d1271341e", "$async$q0000abcd$ent"] {
+                assert_eq!(
+                    visible_name(&format!("df.lib..f${part}{suffix}")).as_deref(),
+                    Some(format!("f.{name}").as_str()),
+                    "{part}{suffix}"
+                );
+            }
         }
     }
 }

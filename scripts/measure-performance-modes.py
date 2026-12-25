@@ -29,6 +29,9 @@ Uso: scripts/measure-performance-modes.py <dir de saída> [--repeticoes N]
 """
 import argparse, json, os, re, shutil, statistics, subprocess, sys, time
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.join(RAIZ, "bench", "performance")
 SUF = ".exe" if os.name == "nt" else ""

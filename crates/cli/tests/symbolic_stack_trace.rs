@@ -39,6 +39,7 @@ void checkRuntimeMissingFrames(String leaf, String caller, void Function() invok
         .map((match) => match.group(1))
         .where((name) => name == leaf || name == caller || name == 'main').join(',');
     if (frames != '$leaf,$caller,main') throw 'runtime reentry lost caller frames: $text';
+    if (text.contains('_dartforge')) throw 'a frame of the implementation: $text';
     if (error.stackTrace.toString() != text) throw 'NoSuchMethodError lost its original trace';
   }
 }
@@ -199,6 +200,52 @@ void partMissingCaller() { partMissingLeaf(); }
                 );
             }
         }
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+#[ignore = "requires the source SDK, LLVM and a current preserved native compiler"]
+fn the_position_of_each_form_of_call_is_that_of_the_vm() {
+    let directory =
+        std::env::temp_dir().join(format!("dartforge-trace-positions-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("main.dart");
+    std::fs::write(&source, include_str!("fixtures/stack_trace_positions.dart")).unwrap();
+    let text = |output: &std::process::Output| {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n")
+    };
+    let vm = text(&Command::new("dart").arg(&source).output().expect("Dart VM"));
+    assert!(vm.contains("last: main.last "), "{vm}");
+    let compiler = std::env::var_os("DARTFORGE_COMPILER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_dartforge").into());
+    for optimize in [false, true] {
+        let executable = directory.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut command = Command::new(&compiler);
+        command
+            .arg("aot")
+            .arg(&source)
+            .arg(&executable)
+            .args(["--stack-trace", "symbolic"]);
+        if optimize {
+            command.arg("--optimize");
+        }
+        text(&command.output().expect("native compiler"));
+        let ours = text(&Command::new(&executable).output().expect("native program"));
+        let different: Vec<_> = (ours.lines().zip(vm.lines()))
+            .filter(|(ours, vm)| ours != vm)
+            .map(|(ours, vm)| format!("ours {ours}\n  vm {vm}"))
+            .collect();
+        assert!(
+            different.is_empty() && ours.lines().count() == vm.lines().count(),
+            "optimize={optimize}\n{}",
+            different.join("\n")
+        );
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
