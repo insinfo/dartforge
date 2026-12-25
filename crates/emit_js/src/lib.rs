@@ -1019,7 +1019,7 @@ pub fn compile_with_options<R>(
         }
     }
     let generated_for_macros = generated.clone();
-    let (program, elements_diags) = dartforge_elements::load::load_lenient_generated(
+    let (mut program, elements_diags) = dartforge_elements::load::load_lenient_generated(
         entry,
         &sdk,
         packages,
@@ -1042,11 +1042,13 @@ pub fn compile_with_options<R>(
     // syntax) abort, and so do the compile-time errors of the type phases
     // ([`rejection`]).
     if !elements_diags.is_empty() {
-        let errors = rejection::load_errors(&program, &elements_diags);
+        let errors = rejection::load_errors(&mut program, &elements_diags);
         for e in &errors {
             eprintln!("{e}");
         }
-        return Err(format!("{} error(s) loading the program", errors.len()));
+        if !errors.is_empty() {
+            return Err(format!("{} error(s) loading the program", errors.len()));
+        }
     }
     // Macros (docs/MACROS-PROTOCOLO.md): only if the program declares some
     // `macro` class — without a pending application we do not start an executor.

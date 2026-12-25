@@ -54,11 +54,7 @@ fn name_after(source: &str, end: usize) -> Option<(String, Span)> {
 
 /// `positionalFieldIndex`: `$n` (n ≥ 1, no leading zero) gives `n - 1`.
 fn positional_index(name: &str) -> Option<usize> {
-    let r = name.strip_prefix('$')?;
-    if r.is_empty() || r.starts_with('0') || !r.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    r.parse::<usize>().ok()?.checked_sub(1)
+    dartforge_frontend::ast::record_position(name).map(|p| p - 1)
 }
 
 fn from_object(name: &str) -> bool {

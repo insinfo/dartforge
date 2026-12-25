@@ -1201,28 +1201,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .get(cid.0 as usize)
                     .map(|d| d.type_params.to_vec())
                     .unwrap_or_default();
-                // `Null` is the `Null` type, the one `null.runtimeType` is.
-                let null = Some(cid) == self.ctx.core.null_class;
-                let mut r = super::rti::Recipe {
-                    text: if null {
-                        "U".to_string()
-                    } else {
-                        format!("C{}", self.ctx.id_rti(cid))
-                    },
-                    variables: false,
-                };
-                if !params.is_empty() {
-                    let args = self.bounds_instantiation(&params);
-                    r.text.push('<');
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        r.text.push_str(&a.text);
-                        r.variables |= a.variables;
-                    }
-                    r.text.push('>');
-                }
+                let r = self.class_recipe(cid, self.bounds_instantiation(&params));
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {
@@ -1933,29 +1912,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Operand::Constant(Constant::Int(0))
         };
-        // The VM's forwarder passes all the parameters of the member,
-        // with the defaults of the omitted optional ones.
-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
-            let values = self.match_args(decl_fid, evaluated);
-            self.ctx.outline.functions[decl_fid]
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(p, v)| {
-                    (
-                        if p.kind == ParameterKind::Named {
-                            p.external_name
-                        } else {
-                            None
-                        },
-                        v,
-                    )
-                })
-                .collect()
-        } else {
-            evaluated.to_vec()
-        };
-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
+        // The omitted optional arguments stay out: the entry of the implementation
+        // that runs, or its `noSuchMethod` forwarder, gives them its own defaults,
+        // which may not be those of the declared member.
+        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {

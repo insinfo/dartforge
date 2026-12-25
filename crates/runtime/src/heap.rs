@@ -535,7 +535,8 @@ pub struct Context {
     /// The isolate's interrupt request (offset 32): the control port
     /// sets it, from another thread, when a control message arrives
     /// (`ports.rs`). The generated code reads it, atomically, at the start of each loop
-    /// iteration (the J01 safepoint).
+    /// iteration (the J01 safepoint). One bit for each request:
+    /// [`INTERRUPT_CONTROL`] and [`INTERRUPT_OUT_OF_MEMORY`].
     pub interrupt: std::sync::atomic::AtomicU8,
     /// The header of [`EMPTY_OBJECT`] (offset 40): the inline read
     /// of a field of something that is not an object of the space uses this object
@@ -577,7 +578,9 @@ pub struct Context {
     /// each function that calls another compares the address of its frame with it
     /// and, below it, throws `StackOverflowError` instead of overflowing the system
     /// stack (the VM's `stack_overflow_check`). 0 = not computed yet
-    /// (fragment `gc_roots.rs`, `dartforge_context`); 1 = no known limit.
+    /// (fragment `gc_roots.rs`, `dartforge_context`); 1 = no known limit;
+    /// `usize::MAX` = the next prologue throws the `OutOfMemoryError` of an
+    /// exceeded ceiling ([`Heap::exceed_ceiling`]).
     pub stack_limit: Slot<std::cell::Cell<usize>>,
     /// The thread's [`ThreadTables`] (offset 384, `layout::context::TABLES`),
     /// set by the first `dartforge_context` of the thread, before any generated
@@ -1981,16 +1984,25 @@ pub struct Heap {
     byte_threshold: usize,
     /// HARD ceiling of the heap, in bytes.
     ///
-    /// Not to be confused with `byte_threshold`, which is the COLLECTION trigger. This is the
-    /// process limit: a program in an infinite loop that allocates strings eats
-    /// the whole machine's memory before any harness timeout
-    /// fires (that is what froze the machine running the native corpus in
-    /// parallel). When exceeded, the process exits with a readable message and code
-    /// 255, which is what the VM uses for an uncaught exception — it becomes a failure
-    /// on the scoreboard instead of a hang.
+    /// Not to be confused with `byte_threshold`, which is the COLLECTION trigger:
+    /// the ceiling does not set the pace of the collections
+    /// ([`Heap::recompute_triggers`]). When exceeded, the program gets an `OutOfMemoryError`, as in the
+    /// VM ([`Heap::exceed_ceiling`]); uncaught, it ends the process with code 255 —
+    /// it becomes a failure on the scoreboard instead of a hang.
     ///
-    /// Default 256 MiB; `DARTFORGE_HEAP_MAX_MB` adjusts it, and 0 disables the ceiling.
+    /// By default [`DEFAULT_CEILING`]; `DARTFORGE_HEAP_MAX_MB` adjusts it, and 0
+    /// disables it. Whoever runs programs under test sets a small one (256 MiB:
+    /// `.cargo/config.toml`, the differential harness and the workflows): a program
+    /// in an infinite loop that allocates eats the whole machine's memory before
+    /// any harness timeout fires.
     byte_limit: usize,
+    /// How far above the configured ceiling `byte_limit` is now, and how many
+    /// times it was raised since the heap was last below it
+    /// ([`Heap::exceed_ceiling`]).
+    ceiling_raise: usize,
+    ceiling_raises: u32,
+    /// The ceiling was exceeded and the program has not been told yet.
+    out_of_memory: bool,
     enum_values: crate::hash::HashMap<(i64, i64), i64>,
     /// Canonical tear-offs of top-level functions, by code ID.
     ///
@@ -2226,6 +2238,25 @@ pub enum FinalizerAction {
     Native(usize, usize, usize),
 }
 
+/// The ceiling of the heap without `DARTFORGE_HEAP_MAX_MB`: the limit the VM 3.6.2
+/// gives the old generation of any program, compiled or not (`old_gen_heap_size`,
+/// `kDefaultMaxOldGenHeapSize`): 30 GiB, or 1.5 GiB with 32-bit addresses.
+const DEFAULT_CEILING: usize = (if usize::BITS == 64 { 30720 } else { 1536 }) << 20;
+
+/// The bit of [`Context::interrupt`] for a message in the control port.
+pub const INTERRUPT_CONTROL: u8 = 1;
+/// The bit of [`Context::interrupt`] for an exceeded ceiling
+/// ([`Heap::exceed_ceiling`]); only this thread sets and clears it.
+pub const INTERRUPT_OUT_OF_MEMORY: u8 = 2;
+
+/// From this many body words (64 KiB) a request that does not fit throws
+/// ([`Heap::has_room`]).
+pub const LARGE_REQUEST_WORDS: usize = 1 << 13;
+
+/// More body words than any address space of the supported targets has room for
+/// (at most `layout::TOO_MANY_WORDS`, the size of a length that overflows).
+const MAX_REQUEST_WORDS: usize = (isize::MAX as usize >> 3) >> if usize::BITS == 64 { 17 } else { 0 };
+
 #[allow(unsafe_code)]
 impl Heap {
     /// Runs the native actions of all still live attachments (the isolate
@@ -2285,6 +2316,9 @@ impl Heap {
             young_limit: Self::young_from_env().unwrap_or(YOUNG_LIMIT),
             young_max: Self::young_from_env().unwrap_or(YOUNG_MAX),
             byte_limit: Self::limit_from_env(),
+            ceiling_raise: 0,
+            ceiling_raises: 0,
+            out_of_memory: false,
             enum_values: crate::hash::HashMap::default(),
             tearoffs: crate::hash::HashMap::default(),
             literals: crate::hash::HashMap::default(),
@@ -2639,14 +2673,15 @@ impl Heap {
     }
     /// Reads the heap ceiling from the environment once, at creation.
     fn limit_from_env() -> usize {
-        const DEFAULT: usize = 256 * 1024 * 1024;
-        match crate::console::env_var("DARTFORGE_HEAP_MAX_MB") {
-            Ok(v) => match v.trim().parse::<usize>() {
-                Ok(0) => usize::MAX,
-                Ok(mb) => mb.saturating_mul(1024 * 1024),
-                Err(_) => DEFAULT,
-            },
-            Err(_) => DEFAULT,
+        Self::limit_from(crate::console::env_var("DARTFORGE_HEAP_MAX_MB").ok().as_deref())
+    }
+
+    /// The ceiling that `megabytes` asks for; [`DEFAULT_CEILING`] without a number.
+    fn limit_from(megabytes: Option<&str>) -> usize {
+        match megabytes.map(|v| v.trim().parse::<usize>()) {
+            Some(Ok(0)) => usize::MAX,
+            Some(Ok(mb)) => mb.saturating_mul(1024 * 1024),
+            Some(Err(_)) | None => DEFAULT_CEILING,
         }
     }
 
@@ -2656,14 +2691,105 @@ impl Heap {
         self.stats.estimated_bytes.saturating_add(extra)
     }
 
-    /// Stops the process when the heap exceeds the ceiling.
-    fn verify_ceiling(&self, extra: usize) {
-        if self.byte_limit == usize::MAX {
+    /// Whether an object with a body of `words` words fits below the ceiling,
+    /// after the last collection if only that makes room. The caller throws
+    /// `OutOfMemoryError` when it does not, as the VM. Only a large request is
+    /// answered: a smaller one is always served, and the error comes a little
+    /// later ([`Heap::exceed_ceiling`]).
+    ///
+    /// ```
+    /// use dartforge_runtime::{heap::Heap, layout};
+    /// let mut heap = Heap::new(false);
+    /// assert!(heap.has_room(1 << 10));
+    /// assert!(!heap.has_room(1 << 50));
+    /// assert!(!heap.has_room(layout::TOO_MANY_WORDS));
+    /// ```
+    pub fn has_room(&mut self, words: usize) -> bool {
+        if words < LARGE_REQUEST_WORDS {
+            return true;
+        }
+        if words >= MAX_REQUEST_WORDS {
+            return false;
+        }
+        let bytes = self.objects.allocation_bytes(words);
+        if self.byte_limit == usize::MAX || self.total_bytes(bytes) <= self.byte_limit {
+            return true;
+        }
+        if !self.gc_disabled && self.collection_deferred == 0 {
+            self.run_collection(false);
+        }
+        self.total_bytes(bytes) <= self.byte_limit
+    }
+
+    /// Reacts when `extra` more bytes exceed the ceiling.
+    #[inline]
+    fn verify_ceiling(&mut self, extra: usize) {
+        if self.byte_limit != usize::MAX && self.total_bytes(extra) > self.byte_limit {
+            self.exceed_ceiling(extra);
+        }
+    }
+
+    /// The heap has no room below the ceiling for `extra` bytes, even after a
+    /// collection. The allocation is served all the same, above the ceiling, and
+    /// the program gets the `OutOfMemoryError` at the next point where the
+    /// generated code already asks for something: the round trip of a loop (the
+    /// interrupt request, `dartforge_safepoint`) or the prologue of a function
+    /// that calls another (the stack limit, `dartforge_stack_overflow`). An
+    /// allocation then costs what it did: no check comes after it.
+    ///
+    /// The ceiling rises a little for the code up to that point and for the
+    /// `catch` and `finally` blocks, whose program may still hold everything:
+    /// 1/32 of it the first time and half of the previous step each time after,
+    /// down to 64 KiB. It comes back when a collection finds the heap below it
+    /// ([`Heap::lower_ceiling`]). A heap half as large again as the ceiling, or
+    /// one without generated code, ends the process.
+    #[cold]
+    #[inline(never)]
+    fn exceed_ceiling(&mut self, extra: usize) {
+        const LEAST_STEP: usize = 64 * 1024;
+        let ceiling = self.byte_limit - self.ceiling_raise;
+        let total = self.total_bytes(extra);
+        while total > self.byte_limit {
+            if self.context.is_null() || self.ceiling_raise > ceiling / 2 {
+                Self::abort_out_of_memory(total, ceiling);
+            }
+            let step = ((ceiling / 32) >> self.ceiling_raises.min(31)).max(LEAST_STEP);
+            self.ceiling_raises += 1;
+            self.ceiling_raise = self.ceiling_raise.saturating_add(step);
+            self.byte_limit = ceiling.saturating_add(self.ceiling_raise);
+        }
+        // Nothing was collected: whether the heap is really full is for the
+        // allocation after the deferral to say.
+        if self.collection_deferred > 0 || self.out_of_memory {
             return;
         }
-        let total = self.total_bytes(extra);
-        if total > self.byte_limit {
-            Self::abort_out_of_memory(total, self.byte_limit);
+        self.out_of_memory = true;
+        // SAFETY: the `Context` of this thread (`for_isolate`), which outlives
+        // every heap of the thread.
+        #[allow(unsafe_code)]
+        let context = unsafe { &*self.context };
+        context
+            .interrupt
+            .fetch_or(INTERRUPT_OUT_OF_MEMORY, std::sync::atomic::Ordering::Relaxed);
+        // 0: no generated code ran on this thread yet (`dartforge_context`).
+        if context.stack_limit.get() != 0 {
+            context.stack_limit.set(usize::MAX);
+        }
+    }
+
+    /// Whether the program must get an `OutOfMemoryError` now; the request is
+    /// served. The caller gives the stack limit back
+    /// (`throw_requested_out_of_memory`).
+    pub(crate) fn take_out_of_memory(&mut self) -> bool {
+        std::mem::take(&mut self.out_of_memory)
+    }
+
+    /// Brings a raised ceiling back once the heap fits below the configured one.
+    fn lower_ceiling(&mut self) {
+        if self.ceiling_raise > 0 && self.total_bytes(0) <= self.byte_limit - self.ceiling_raise {
+            self.byte_limit -= self.ceiling_raise;
+            self.ceiling_raise = 0;
+            self.ceiling_raises = 0;
         }
     }
 
@@ -3262,14 +3388,16 @@ impl Heap {
         //   (`recompute_triggers`) from the survivors and the slack up to
         //   the ceiling;
         // * the CEILING (`byte_limit`): only the allocation that would exceed it forces
-        //   one last collection; if it still exceeds it, memory is out.
+        //   one last collection; if it still exceeds it, memory is out
+        //   ([`Heap::exceed_ceiling`]).
         // The old gate (`!self.frames.is_empty()`) existed because the generated
         // code did not register roots; with each function's frame (G1),
         // collecting without an open frame is just collecting with the permanent roots.
         if !self.gc_disabled && self.collection_deferred == 0 && self.needs_collection(bytes) {
             self.collect_automatic(bytes);
         }
-        // After the collection: if it still exceeds the ceiling, there is nothing to reclaim.
+        // After the collection: if it still exceeds the ceiling, there is nothing to
+        // reclaim, and the program gets an `OutOfMemoryError`.
         self.verify_ceiling(bytes);
         self.count_allocation(1, bytes);
     }
@@ -5082,6 +5210,7 @@ impl Heap {
     /// checked separately (`allocate`).
     fn recompute_triggers(&mut self, live_set: usize) {
         const MIN_STEP: usize = 256 * 1024;
+        self.lower_ceiling();
         // [`GROWTH`]% of what survived, and no less than three quarters of the previous
         // trigger (the hysteresis: a large structure that dies and comes back — the
         // list rebuilt every round — does not make the trigger plummet and climb back
@@ -5098,16 +5227,17 @@ impl Heap {
                     .saturating_add(2 * self.young_limit),
             )
             .max(self.byte_threshold - self.byte_threshold / 4);
-        self.byte_threshold = if self.byte_limit == usize::MAX {
-            growth
-        } else {
-            let slack = self.byte_limit.saturating_sub(self.total_bytes(0));
-            growth.min(
-                self.stats
-                    .estimated_bytes
-                    .saturating_add((slack / 2).max(MIN_STEP)),
-            )
-        };
+        // The step to the next collection shrinks from half of `PACED` to a
+        // quarter of it as the heap fills it up, and from there on is a quarter of
+        // the heap: a large heap does not double before it is looked at. Under a
+        // ceiling, it is also at most half of the slack that is left.
+        const PACED: usize = 256 * 1024 * 1024;
+        let total = self.total_bytes(0);
+        let step = (PACED.saturating_sub(total) / 2)
+            .max(PACED / 4)
+            .max(total / 4)
+            .min((self.byte_limit.saturating_sub(total) / 2).max(MIN_STEP));
+        self.byte_threshold = growth.min(self.stats.estimated_bytes.saturating_add(step));
         // There is no longer a count trigger for the full collection: it
         // existed because every collection swept the whole slot table, and with
         // few live objects it collected every 256 allocations (a `sort` of 100 thousand
@@ -10547,9 +10677,9 @@ mod arc_no_heap {
             let base = heap.new_typed(crate::typed_lists::ty::UINT8, 8);
             heap.set_root(frame, 0, base);
             let c = crate::typed_lists::view_cid(crate::typed_lists::ty::UINT8, false);
-            let first_one = heap.new_view(c, base, 2, 6);
+            let first_one = heap.new_view(c, base, 2, 6).unwrap();
             heap.set_root(frame, 0, first_one);
-            let second_one = heap.new_view(c, first_one, 1, 3);
+            let second_one = heap.new_view(c, first_one, 1, 3).unwrap();
             heap.set_root(frame, 0, second_one);
             heap.collect();
             let view = heap.typed(second_one).unwrap();
@@ -11246,6 +11376,65 @@ mod gc_policy_tests {
         heap.collect();
         assert!(!heap.gc_policy.blocks_tlabs());
         assert_eq!(heap.gc_policy_defer(Duration::from_secs(10), 256), 1);
+    }
+
+    #[test]
+    fn the_ceiling_is_the_one_of_the_vm_unless_the_environment_says() {
+        assert_eq!(Heap::limit_from(None), DEFAULT_CEILING);
+        assert_eq!(Heap::limit_from(Some("many")), DEFAULT_CEILING);
+        assert_eq!(Heap::limit_from(Some(" 256 ")), 256 << 20);
+        assert_eq!(Heap::limit_from(Some("0")), usize::MAX);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(DEFAULT_CEILING, 30 << 30);
+    }
+
+    #[test]
+    fn the_ceiling_does_not_set_the_pace_of_the_collections() {
+        let next = |ceiling: usize, live: usize| {
+            let mut heap = Heap::new(false);
+            heap.byte_limit = ceiling;
+            heap.stats.estimated_bytes = live;
+            heap.recompute_triggers(0);
+            heap.byte_threshold
+        };
+        // Below half of 256 MiB, what the ceiling of the tests gives.
+        for mib in [0, 1, 17, 64, 100, 128] {
+            let live = mib << 20;
+            assert_eq!(next(DEFAULT_CEILING, live), next(256 << 20, live), "{mib}");
+            assert_eq!(next(usize::MAX, live), next(256 << 20, live), "{mib}");
+        }
+        assert_eq!(next(DEFAULT_CEILING, 200 << 20), 264 << 20);
+        assert_eq!(next(DEFAULT_CEILING, 400 << 20), 500 << 20);
+        assert_eq!(next(512 << 20, 400 << 20), 456 << 20);
+    }
+
+    #[test]
+    fn a_full_heap_goes_over_its_ceiling_and_asks_for_the_error_once() {
+        std::thread::spawn(|| {
+            let mut heap = Heap::for_isolate(false);
+            let ceiling = 4 << 20;
+            heap.byte_limit = ceiling;
+            heap.stats.estimated_bytes = ceiling;
+            let requested = || CONTEXT.with(|c| c.interrupt.load(std::sync::atomic::Ordering::Relaxed));
+            // Under a deferral nobody knows whether a collection would make room.
+            heap.defer_collection(true);
+            heap.verify_ceiling(8);
+            heap.defer_collection(false);
+            assert!(!heap.take_out_of_memory() && requested() == 0);
+            assert_eq!(heap.byte_limit, ceiling + (ceiling >> 5));
+            heap.stats.estimated_bytes = heap.byte_limit;
+            heap.verify_ceiling(8);
+            assert_eq!(requested(), INTERRUPT_OUT_OF_MEMORY);
+            assert!(heap.take_out_of_memory() && !heap.take_out_of_memory());
+            // It comes back once the heap fits below the configured ceiling.
+            heap.lower_ceiling();
+            assert!(heap.byte_limit > ceiling);
+            heap.stats.estimated_bytes = ceiling;
+            heap.lower_ceiling();
+            assert_eq!(heap.byte_limit, ceiling);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

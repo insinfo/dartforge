@@ -869,6 +869,144 @@ pub fn normalize(ty: TypeId, table: &mut TypeTable, core: &CoreTypes) -> TypeId 
     normalize_(ty, table, core, &mut in_progress)
 }
 
+/// Whether `a` and `b` are the same type at run time (`runtimeTypesEqual`):
+/// equal once normalized, whatever the names of the type parameters of a
+/// generic function type.
+pub fn runtime_types_equal(a: TypeId, b: TypeId, table: &mut TypeTable, core: &CoreTypes) -> bool {
+    let (a, b) = (normalize(a, table, core), normalize(b, table, core));
+    same_structure(a, b, table, &mut Vec::new())
+}
+
+/// Whether two normalized types are written the same; `formals` pairs the type
+/// parameters of the generic function types around them.
+fn same_structure(
+    a: TypeId,
+    b: TypeId,
+    table: &TypeTable,
+    formals: &mut Vec<(TypeParamId, TypeParamId)>,
+) -> bool {
+    let (a, b) = (table.canonical(a), table.canonical(b));
+    if a == b && formals.is_empty() {
+        return true;
+    }
+    let all = |x: &[TypeId], y: &[TypeId], formals: &mut Vec<(TypeParamId, TypeParamId)>| {
+        x.len() == y.len() && (x.iter().zip(y)).all(|(&x, &y)| same_structure(x, y, table, formals))
+    };
+    match (table.get(a), table.get(b)) {
+        (Type::Dynamic, Type::Dynamic)
+        | (Type::Void, Type::Void)
+        | (Type::Never, Type::Never)
+        | (Type::Null, Type::Null) => true,
+        (
+            Type::Interface {
+                class: c,
+                args: x,
+                nullable: m,
+            },
+            Type::Interface {
+                class: d,
+                args: y,
+                nullable: n,
+            },
+        )
+        | (
+            Type::ExtensionType {
+                decl: c,
+                args: x,
+                nullable: m,
+            },
+            Type::ExtensionType {
+                decl: d,
+                args: y,
+                nullable: n,
+            },
+        ) => c == d && m == n && all(x, y, formals),
+        (
+            Type::FutureOr {
+                arg: x,
+                nullable: m,
+            },
+            Type::FutureOr {
+                arg: y,
+                nullable: n,
+            },
+        ) => m == n && same_structure(*x, *y, table, formals),
+        (
+            Type::TypeParameter {
+                param: p,
+                nullable: m,
+            },
+            Type::TypeParameter {
+                param: q,
+                nullable: n,
+            },
+        ) => m == n && same_parameter(*p, *q, formals),
+        (Type::Intersection { param: p, bound: x }, Type::Intersection { param: q, bound: y }) => {
+            same_parameter(*p, *q, formals) && same_structure(*x, *y, table, formals)
+        }
+        (
+            Type::Record {
+                positional: x,
+                named: s,
+                nullable: m,
+            },
+            Type::Record {
+                positional: y,
+                named: t,
+                nullable: n,
+            },
+        ) => {
+            m == n
+                && all(x, y, formals)
+                && s.len() == t.len()
+                && (s.iter().zip(t))
+                    .all(|(x, y)| x.0 == y.0 && same_structure(x.1, y.1, table, formals))
+        }
+        (
+            Type::Function {
+                type_params: p,
+                ret: r,
+                positional: x,
+                optional: o,
+                named: s,
+                nullable: m,
+            },
+            Type::Function {
+                type_params: q,
+                ret: u,
+                positional: y,
+                optional: v,
+                named: t,
+                nullable: n,
+            },
+        ) => {
+            if m != n || p.len() != q.len() || s.len() != t.len() {
+                return false;
+            }
+            let outer = formals.len();
+            formals.extend(p.iter().copied().zip(q.iter().copied()));
+            let same = (p.iter().zip(q)).all(|(&p, &q)| {
+                same_structure(table.param(p).bound, table.param(q).bound, table, formals)
+            }) && same_structure(*r, *u, table, formals)
+                && all(x, y, formals)
+                && all(o, v, formals)
+                && (s.iter().zip(t)).all(|(x, y)| {
+                    x.0 == y.0 && x.2 == y.2 && same_structure(x.1, y.1, table, formals)
+                });
+            formals.truncate(outer);
+            same
+        }
+        _ => false,
+    }
+}
+
+/// Whether `p`, of the left type, and `q`, of the right one, are the same
+/// parameter: the innermost pair that has either of them decides.
+fn same_parameter(p: TypeParamId, q: TypeParamId, formals: &[(TypeParamId, TypeParamId)]) -> bool {
+    let pair = formals.iter().rev().find(|(x, y)| *x == p || *y == q);
+    pair.map_or(p == q, |&(x, y)| x == p && y == q)
+}
+
 /// `NormalizeHelper` (`analyzer/lib/src/dart/element/normalize.dart` from
 /// 3.6.2): `NORM(T)`.
 fn normalize_(
@@ -1221,7 +1359,7 @@ fn without_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
 }
 
 /// `TypeSystem.isTop`.
-fn is_top_norm(table: &TypeTable, core: &CoreTypes, t: TypeId) -> bool {
+pub(crate) fn is_top_norm(table: &TypeTable, core: &CoreTypes, t: TypeId) -> bool {
     match table.get(t) {
         Type::Dynamic | Type::Void => true,
         Type::Interface {

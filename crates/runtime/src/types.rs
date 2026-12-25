@@ -35,7 +35,9 @@ enum Type {
     Nullable(i64),
     FutureOr(i64),
     /// `R Function<X…>(pos…, [opt…], {named…})`: `n_required` of the
-    /// positionals are required; the named ones come sorted by name.
+    /// positionals are required; the named ones come sorted by name, those of
+    /// a tear-off in the order of the declaration (another type for `==`, as
+    /// in the VM).
     Function {
         generics: usize,
         /// The bounds of the type parameters (which may name them, `B<i>`);
@@ -957,14 +959,12 @@ impl Universe {
 
     /// The text of a type, like the VM's `Type.toString()`.
     fn text(&self, t: i64) -> String {
-        self.text_in(t, &mut Vec::new(), 0)
+        self.text_in(t, &mut TypeNames::default())
     }
 
-    /// [`Self::text`] under generic function binders: `names` has the name of
-    /// each bound variable by level, `depth` the number of enclosing generic
-    /// function types (the VM names the parameters of a nested one
-    /// `F1Y0`, `F2Y0`…).
-    fn text_in(&self, t: i64, names: &mut Vec<String>, depth: usize) -> String {
+    /// [`Self::text`] under generic function binders, whose variables are in
+    /// `names`.
+    fn text_in(&self, t: i64, names: &mut TypeNames) -> String {
         match self.ty(t) {
             Type::Dynamic => "dynamic".to_string(),
             Type::Void => "void".to_string(),
@@ -978,12 +978,19 @@ impl Universe {
                 if args.is_empty() {
                     name
                 } else {
-                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names)).collect();
                     format!("{name}<{}>", a.join(", "))
                 }
             }
-            Type::Nullable(x) => format!("{}?", self.text_in(*x, names, depth)),
-            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names, depth)),
+            Type::Nullable(x) => {
+                let text = self.text_in(*x, names);
+                // `(() => int)?` is not `() => int?`.
+                match self.ty(*x) {
+                    Type::Function { .. } => format!("({text})?"),
+                    _ => format!("{text}?"),
+                }
+            }
+            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names)),
             Type::Function {
                 ret,
                 pos,
@@ -992,23 +999,22 @@ impl Universe {
                 generics,
                 bounds,
             } => {
-                let level = names.len();
-                let inner = if *generics > 0 { depth + 1 } else { depth };
+                let level = names.bound.len();
                 for i in 0..*generics {
-                    names.push(if depth == 0 { format!("Y{i}") } else { format!("F{depth}Y{i}") });
+                    let name = TypeNames::numbered('F', names.outer + level, 'Y', i);
+                    names.bound.push(name);
                 }
-                let depth = inner;
                 let mut part_list: Vec<String> =
-                    pos[..*n_required].iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    pos[..*n_required].iter().map(|&x| self.text_in(x, names)).collect();
                 if pos.len() > *n_required {
-                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names)).collect();
                     part_list.push(format!("[{}]", o.join(", ")));
                 }
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
                         .map(|(m, x, r)| {
-                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names, depth))
+                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names))
                         })
                         .collect();
                     part_list.push(format!("{{{}}}", n.join(", ")));
@@ -1017,10 +1023,10 @@ impl Universe {
                     // Like the VM: `<Y0, Y1 extends num>(Y0) => Y1`.
                     let v: Vec<String> = (0..*generics)
                         .map(|i| {
-                            let name = names[level + i].clone();
+                            let name = names.bound[level + i].clone();
                             match bounds.get(i) {
                                 Some(&b) if !self.is_top(b) => {
-                                    format!("{name} extends {}", self.text_in(b, names, depth))
+                                    format!("{name} extends {}", self.text_in(b, names))
                                 }
                                 _ => name,
                             }
@@ -1030,30 +1036,66 @@ impl Universe {
                 } else {
                     String::new()
                 };
-                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names, depth));
-                names.truncate(level);
+                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names));
+                names.bound.truncate(level);
                 r
             }
             Type::Record { pos, named } => {
-                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names)).collect();
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
-                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names, depth)))
+                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names)))
                         .collect();
                     part_list.push(format!("{{{}}}", n.join(", ")));
                 }
                 format!("({})", part_list.join(", "))
             }
-            Type::Enabled(i) => names.get(*i).cloned().unwrap_or_else(|| format!("Y{i}")),
-            Type::ClassParam(i) => format!("P{i}"),
-            Type::FunctionParam(i) => format!("M{i}"),
+            Type::Enabled(i) => names.bound.get(*i).cloned().unwrap_or_else(|| format!("Y{i}")),
+            Type::ClassParam(i) => TypeNames::numbered('C', names.class_base, 'X', *i),
+            Type::FunctionParam(i) => {
+                let start = names.starts.iter().copied().filter(|s| s <= i).max().unwrap_or(0);
+                TypeNames::numbered('F', start, 'Y', i - start)
+            }
             Type::Tuple(a) => {
-                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names)).collect();
                 format!("<{}>", v.join(", "))
             }
         }
     }
+}
+
+/// The names of the type parameters in the text of a type, as the VM writes
+/// them: `X0`, `X1`… those of a class and `Y0`, `Y1`… those of a function, with
+/// the number of type parameters before them (`C1X0`, `F2Y0`) when there are any:
+/// those of the superclasses and those of the enclosing functions.
+#[derive(Default)]
+struct TypeNames {
+    /// The variables of the generic function types around the current type.
+    bound: Vec<String>,
+    /// The type parameters of the functions around the whole type.
+    outer: usize,
+    /// Where the parameters of each of those functions start (`M<i>`).
+    starts: Vec<usize>,
+    /// The type arguments of the superclass that the class does not repeat (`P<i>`).
+    class_base: usize,
+}
+
+impl TypeNames {
+    fn numbered(owner: char, base: usize, letter: char, i: usize) -> String {
+        if base == 0 { format!("{letter}{i}") } else { format!("{owner}{base}{letter}{i}") }
+    }
+}
+
+/// The text of the signature of a function as declared, from the `text` the
+/// compiler wrote (`lower/closure_names.rs`): `<class base>,<outer>,<start>…/<recipe>`.
+fn declared_signature_text(text: &str) -> Option<String> {
+    let (numbers, recipe) = text.split_once('/')?;
+    let mut numbers = numbers.split(',').filter_map(|n| n.parse().ok());
+    let mut names = TypeNames { class_base: numbers.next()?, outer: numbers.next()?, ..TypeNames::default() };
+    names.starts = numbers.collect();
+    let t = units_recipe(recipe.encode_utf16().collect());
+    Some(RTI.with(|u| u.borrow().text_in(t, &mut names)))
 }
 
 /// Recipe reader (UTF-16 units of the text). The grammar:
@@ -1063,11 +1105,12 @@ impl Universe {
 ///    | 'C' n [ '<' T (',' T)* '>' ]       class (RTI id) with arguments
 ///    | 'O' '<' T '>'                      FutureOr
 ///    | 'P' n | 'M' n | 'B' n              class parameter, function parameter, bound variable
-///    | 'F' '<' g [':' T*] ';' T ';' n ';' T* ';' (name ':' T ['!'])* '>'
+///    | 'F' '<' g [':' T*] ';' T ';' n ';' T* ';' ['='] (name ':' T ['!'])* '>'
 ///                                         function: generics (and their bounds,
 ///                                         when one is not a top type), ret,
 ///                                         required count, positional, named
-///                                         ('!' = required)
+///                                         ('!' = required; '=' = in the order
+///                                         of the declaration)
 ///    | 'R' '<' T* ';' (name ':' T)* '>'   record
 ///    | 'L' '<' T* '>'                     tuple of type arguments
 ///    | T '?'                              nullable
@@ -1182,6 +1225,10 @@ impl Reader<'_> {
                 self.wait_for(';');
                 let pos = self.list(u, ';');
                 self.wait_for(';');
+                let declared = self.peek() == Some('=');
+                if declared {
+                    self.i += 1;
+                }
                 let mut named = Vec::new();
                 while self.peek() != Some('>') {
                     let n = self.name();
@@ -1197,7 +1244,9 @@ impl Reader<'_> {
                     }
                 }
                 self.wait_for('>');
-                sort_named(&mut named, |e| e.0.as_str());
+                if !declared {
+                    sort_named(&mut named, |e| e.0.as_str());
+                }
                 u.intern(Type::Function {
                     generics,
                     bounds,
@@ -1646,7 +1695,9 @@ pub(crate) fn copied_list_type(origin: i64, concrete_class: Option<i64>) -> Opti
 /// per registration — `C<id> <parameters> <name>` (the class name),
 /// `R<id> <recipe>` (a supertype rule), `F<shape> <id>` (the class of
 /// a runtime shape) and `V<id> <digits>` (the variance of each parameter,
-/// `Universe::variances`) —, read in order. A large table comes compressed,
+/// `Universe::variances`), `B<id> <uri> <name>` (the declaration, for
+/// `dart:mirrors`), `U<id> <kind> …` (not sendable in a message) and
+/// `D<id> <kind> …` (its identity text) —, read in order. A large table comes compressed,
 /// to [`dartforge_rti_init_table_compressed`].
 ///
 /// # Safety
@@ -1705,6 +1756,10 @@ fn register_rti_table(bytes: &[u8]) {
                 u.cache_sub.clear();
                 u.forget_memos();
             }),
+            // A class whose instances no message carries (`ports.rs`).
+            "U" => register_unsendable_class(id, b),
+            // An SDK class with an identity text of its own (`identity_text.rs`).
+            "D" => register_identity_text(id, b),
             // The library and the declared name of the class (`dart:mirrors`).
             "B" => {
                 let (uri, name) = b.split_once(' ').unwrap_or((b, ""));
@@ -2306,6 +2361,50 @@ pub extern "C" fn dartforge_rti_instantiated_type(closure: i64, tuple: i64, ty: 
     instantiated
 }
 
+/// The call `args`/`desc` of a uniform entry against the shape of the reified
+/// type of the closure called (positional and named arguments, and how many type
+/// arguments): 1 if it matches; otherwise 0 and a pending `NoSuchMethodError`
+/// ([`dartforge_nsm_closure`]).
+///
+/// # Safety
+/// `args` and `desc` are the vector and descriptor of a uniform call (the
+/// tuple slot after the arguments included).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dartforge_tearoff_check_shape(closure: i64, text: i64, args: *const i64, desc: *const i64) -> u8 {
+    // SAFETY: the call's descriptor and vector.
+    if unsafe { *desc } < 0 {
+        // SAFETY: the same.
+        unsafe { dartforge_nsm_closure(closure, text, args, desc) };
+        return 0;
+    }
+    // SAFETY: the same.
+    let (npos, passed, tuple) = unsafe {
+        let (npos, n_named) = (*desc as usize, *desc.add(1) as usize);
+        (npos, std::slice::from_raw_parts(desc.add(2), n_named), *args.add(npos + n_named))
+    };
+    let matches = RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let f = ref_type(&mut u, closure);
+        let Type::Function { generics, pos, n_required, named, .. } = u.ty(f) else {
+            return true;
+        };
+        let type_arguments = match u.get_value(tuple) {
+            Some(Type::Tuple(v)) if tuple > 0 => v.len(),
+            _ => 0,
+        };
+        let names: Vec<(i64, bool)> = named.iter().map(|(n, _, required)| (name_hash(n), *required)).collect();
+        (type_arguments == 0 || type_arguments == *generics)
+            && (*n_required..=pos.len()).contains(&npos)
+            && passed.iter().all(|h| names.iter().any(|(n, _)| n == h))
+            && names.iter().all(|(n, required)| !required || passed.contains(n))
+    });
+    if !matches {
+        // SAFETY: the same.
+        unsafe { dartforge_nsm_closure(closure, text, args, desc) };
+    }
+    u8::from(matches)
+}
+
 /// `v as T`: pending `TypeError` if `v` is not a `T` (the VM message:
 /// "type 'S' is not a subtype of type 'T' in type cast").
 #[unsafe(no_mangle)]
@@ -2488,6 +2587,29 @@ fn dartforge_type_error_with_message(message: i64) -> i64 {
         return with_roots(&[message], || g(message));
     }
     allocate_error_with_trace(1011, vec![(message, true)])
+}
+
+#[cfg(test)]
+mod tests_declared_signatures {
+    use super::*;
+
+    #[test]
+    fn a_type_parameter_has_the_number_of_those_before_it() {
+        std::thread::spawn(|| {
+            // One argument of the superclass and two enclosing functions of one type
+            // parameter each: `<Q>(Q, [N, T]) => M`.
+            let text = declared_signature_text("1,2,0,1/F<1;M0;1;B0,M1,P0;>");
+            assert_eq!(text.as_deref(), Some("<F2Y0>(F2Y0, [F1Y0, C1X0]) => Y0"));
+            let text = declared_signature_text("0,0/F<2;B0;1;P1,B1;>");
+            assert_eq!(text.as_deref(), Some("<Y0, Y1>(X1, [Y1]) => Y0"));
+            // A generic function type inside another one.
+            let text = declared_signature_text("0,0/F<2;V;1;F<1;B2;2;B2,B1;>;>");
+            assert_eq!(text.as_deref(), Some("<Y0, Y1>(<F2Y0>(F2Y0, Y1) => F2Y0) => void"));
+            assert_eq!(declared_signature_text("no signature"), None);
+        })
+        .join()
+        .unwrap();
+    }
 }
 
 #[cfg(test)]

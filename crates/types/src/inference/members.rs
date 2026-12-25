@@ -25,6 +25,7 @@ pub(crate) struct InterfaceMember {
     #[allow(dead_code)]
     pub function: Option<FunctionElementId>,
     pub of_extension: bool,
+    pub extension_arguments: Box<[TypeId]>,
 }
 
 /// Result of a member lookup on a receiver.
@@ -363,6 +364,7 @@ impl<'a> BodyInferrer<'a> {
                     method,
                     function: Some(f),
                     of_extension: false,
+                    extension_arguments: Box::default(),
                 })
             }
             Type::Intersection { bound, .. } => self.interface_member(bound, name, setter),
@@ -389,6 +391,7 @@ impl<'a> BodyInferrer<'a> {
                         method: true,
                         function: None,
                         of_extension: false,
+                        extension_arguments: Box::default(),
                     });
                 }
                 let f = self.core.function;
@@ -406,13 +409,12 @@ impl<'a> BodyInferrer<'a> {
                                 method: false,
                                 function: None,
                                 of_extension: false,
+                                extension_arguments: Box::default(),
                             });
                         }
                     }
                     let s = self.interner.resolve(name);
-                    if let Some(d) = s.strip_prefix('$')
-                        && let Ok(i) = d.parse::<usize>()
-                        && i >= 1
+                    if let Some(i) = dartforge_frontend::ast::record_position(s)
                         && i <= positional.len()
                     {
                         return Some(InterfaceMember {
@@ -421,6 +423,7 @@ impl<'a> BodyInferrer<'a> {
                             method: false,
                             function: None,
                             of_extension: false,
+                            extension_arguments: Box::default(),
                         });
                     }
                 }
@@ -488,6 +491,7 @@ impl<'a> BodyInferrer<'a> {
             method: false,
             function: None,
             of_extension: false,
+            extension_arguments: Box::default(),
         })
     }
 
@@ -930,9 +934,6 @@ impl<'a> BodyInferrer<'a> {
         let data = self.outline.extensions[e.0 as usize].clone();
         let map = self.map(&data.type_params, &args);
         let t = self.subst(t, &map);
-        if !args.is_empty() {
-            self.last_extension_arguments = Some((e, f, args.clone().into_boxed_slice()));
-        }
         Some(InterfaceMember {
             resolved: Resolved::ExtensionMember {
                 extension: e,
@@ -942,6 +943,7 @@ impl<'a> BodyInferrer<'a> {
             method,
             function: Some(f),
             of_extension: true,
+            extension_arguments: args.into_boxed_slice(),
         })
     }
 
@@ -1013,9 +1015,6 @@ impl<'a> BodyInferrer<'a> {
         let data = self.outline.extensions[e.0 as usize].clone();
         let t = if data.type_params.len() == args.len() {
             let map = self.map(&data.type_params, args);
-            if !args.is_empty() {
-                self.last_extension_arguments = Some((e, f, args.to_vec().into_boxed_slice()));
-            }
             self.subst(t, &map)
         } else {
             t
@@ -1029,6 +1028,7 @@ impl<'a> BodyInferrer<'a> {
             method,
             function: Some(f),
             of_extension: true,
+            extension_arguments: args.into(),
         })
     }
 
@@ -1235,6 +1235,7 @@ impl<'a> BodyInferrer<'a> {
                 method: false,
                 function: None,
                 of_extension: false,
+                extension_arguments: Box::default(),
             });
         }
         let key = if setter {
@@ -1261,6 +1262,7 @@ impl<'a> BodyInferrer<'a> {
                 method,
                 function: Some(f),
                 of_extension: false,
+                extension_arguments: Box::default(),
             });
         }
         None
@@ -1295,6 +1297,7 @@ impl<'a> BodyInferrer<'a> {
                 method: false,
                 function: None,
                 of_extension: true,
+                extension_arguments: Box::default(),
             });
         }
         let key = if setter { self.setter_key(name)? } else { name };
@@ -1309,6 +1312,7 @@ impl<'a> BodyInferrer<'a> {
             method,
             function: Some(f),
             of_extension: true,
+            extension_arguments: Box::default(),
         })
     }
 

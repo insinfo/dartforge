@@ -41,6 +41,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  # The programs that the tests compile stop at a small heap.
+  DARTFORGE_HEAP_MAX_MB: '256'
 jobs:
   # No commit with an AI-assistant trailer (CONTRIBUTING.md, "Commits").
   messages:

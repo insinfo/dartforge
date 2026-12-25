@@ -83,7 +83,6 @@ final class _ReceivePortImpl extends Stream implements ReceivePort {
 
   _ReceivePortImpl.fromRawReceivePort(this._rawPort)
       : _controller = new StreamController(sync: true) {
-    _notSendable(this);
     _controller.onCancel = close;
     _rawPort.handler = _controller.add;
   }
@@ -106,11 +105,6 @@ final class _ReceivePortImpl extends Stream implements ReceivePort {
   final RawReceivePort _rawPort;
   final StreamController _controller;
 }
-
-/// Marks the class of `object` as not sendable in a message (the VM's
-/// `@pragma('vm:isolate-unsendable')`).
-@pragma("vm:external-name", "DartForge_class_not_sendable")
-external void _notSendable(Object object);
 
 /// The receive port: the id of the port in the runtime
 /// (`crates/runtime/src/ports.rs`), the handler and the `SendPort`. The runtime

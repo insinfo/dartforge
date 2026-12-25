@@ -12,6 +12,18 @@ use super::fn_builder::FnBuilder;
 use crate::hir::*;
 use dartforge_frontend::ast::BinaryOp;
 
+/// What the static types say of `a op b`, apart from the representations.
+#[derive(Clone, Copy)]
+pub(super) struct OperandTypes {
+    /// `a` is a `String`: `+` concatenates and `*` repeats.
+    pub text: bool,
+    /// Both types admit a `Smi`.
+    pub admits_smi: bool,
+    /// `a` has a static type other than `dynamic`, so that the analysis compared
+    /// the type of `b` with that of the parameter.
+    pub typed: bool,
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     fn is_numeric_scalar(t: Type) -> bool {
         matches!(t, Type::I64 | Type::F64)
@@ -199,6 +211,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         op: BinaryOp,
         lop: Operand,
         rop: Operand,
+        typed: bool,
         span: dartforge_diagnostics::Span,
     ) -> Operand {
         let one = Operand::Constant(Constant::Int(1));
@@ -285,8 +298,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         self.set_block(slow);
         let s = self
-            .certified_primitive_multiply(op, lop.clone(), rop.clone(), span)
-            .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, span));
+            .certified_primitive_multiply(op, lop.clone(), rop.clone(), typed, span)
+            .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, typed, span));
         let s = self.coerce(s, ty);
         let slow_end = self.current_block;
         if self.is_terminated() {
@@ -314,7 +327,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         text: bool,
         span: dartforge_diagnostics::Span,
     ) -> Operand {
-        self.operate_with_smi(op, lop, rop, text, true, span)
+        let types = OperandTypes {
+            text,
+            admits_smi: true,
+            typed: false,
+        };
+        self.operate_with_smi(op, lop, rop, types, span)
     }
 
     // The source type may exclude the whole path. Callers without
@@ -324,10 +342,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         op: BinaryOp,
         lop: Operand,
         rop: Operand,
-        text: bool,
-        admits_smi: bool,
+        types: OperandTypes,
         span: dartforge_diagnostics::Span,
     ) -> Operand {
+        let OperandTypes {
+            text,
+            admits_smi,
+            typed,
+        } = types;
         if text && matches!(op, BinaryOp::Add) {
             let a = self.coerce(lop, Type::Ref);
             let b = self.coerce(rop, Type::Ref);
@@ -363,11 +385,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 && matches!(ta, Type::I64 | Type::Ref)
                 && matches!(tb, Type::I64 | Type::Ref)
             {
-                return self.operate_smi(op, lop, rop, span);
+                return self.operate_smi(op, lop, rop, typed, span);
             }
             return self
-                .certified_primitive_multiply(op, lop.clone(), rop.clone(), span)
-                .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, span));
+                .certified_primitive_multiply(op, lop.clone(), rop.clone(), typed, span)
+                .unwrap_or_else(|| self.operate_dynamic(op, lop, rop, typed, span));
         }
         let in_double = ta == Type::F64 || tb == Type::F64 || matches!(op, BinaryOp::Div);
         if in_double {

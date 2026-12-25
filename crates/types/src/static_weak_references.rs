@@ -288,8 +288,14 @@ pub fn normalize_for(
                 continue;
             };
             let InstanceState::Function {
-                element: Function::Element(target),
+                element:
+                    Function::Element(target)
+                    | Function::Forwarded {
+                        constructor: target,
+                        ..
+                    },
                 args,
+                ..
             } = value.state
             else {
                 fail(&mut result, "weak_reference_target_not_static_tearoff");

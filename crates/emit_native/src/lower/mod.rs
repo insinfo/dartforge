@@ -3,13 +3,16 @@
 //! The contract between this lowering, the emitter and the runtime is in
 //! `docs/NATIVO-PLANO.md` §6 (R, E, N, G).
 
+mod alias_tearoffs;
 pub mod assignment;
 pub mod async_sm;
 /// The inline members of boxes, closures and records (P2 of the unified space).
 pub mod boxes;
+mod byte_data;
 pub mod calls;
 pub mod capture;
 pub mod cascade;
+mod closure_names;
 pub mod closures;
 pub mod constants;
 mod deferred;
@@ -25,6 +28,7 @@ pub mod extensions;
 pub mod externals;
 pub mod ffi;
 pub mod fn_builder;
+mod identity_text;
 pub mod inheritance;
 pub mod intrinsics;
 pub mod js_interop;
@@ -34,6 +38,7 @@ mod layouts_arc;
 pub mod lists;
 pub mod literals;
 pub mod locals;
+mod match_cache;
 pub mod members;
 mod native_pump;
 pub mod operators;
@@ -53,6 +58,8 @@ pub mod strings;
 mod sync_native_callable;
 pub mod typed_entry;
 pub mod typed_items;
+mod unsendable;
+mod value_keys;
 pub mod verifier;
 
 use crate::context::Context;
@@ -112,23 +119,27 @@ pub fn generative_constructor(ctx: &Context, fid: usize) -> bool {
     }
 }
 
-/// The owner of a member in the symbol: the class, the extension (`ext:<name>`) or
-/// empty for the top level.
+/// The owner of a member in the symbol: the class, the extension type
+/// (`type:<name>`: its constructors are functions, also in a stack trace), the
+/// extension (`ext:<name>`) or empty for the top level.
 fn owner_in_symbol(
     ctx: &Context,
     class: Option<dartforge_elements::model::ClassId>,
     ext: Option<dartforge_elements::model::ExtensionId>,
 ) -> String {
     if let Some(c) = class {
-        return ctx
-            .symbol_name(ctx.program.classes[c.0 as usize].name)
-            .to_string();
+        let name = ctx.symbol_name(ctx.program.classes[c.0 as usize].name);
+        return if ctx.is_extension_type(c) {
+            format!("type:{name}")
+        } else {
+            name.to_string()
+        };
     }
     if let Some(e) = ext {
         let x = ctx.program.extension(e);
         return match x.name {
             Some(n) => format!("ext:{}", ctx.symbol_name(n)),
-            None => format!("ext:@{}", x.decl.decl.0),
+            None => format!("ext:{}", closure_names::unnamed_extension(ctx, e)),
         };
     }
     String::new()
@@ -1133,23 +1144,25 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                                     target_rti,
                                     target_tuple,
                                 );
+                                let r = builder.coerce(r, builder.func.return_ty);
                                 builder.terminate(Terminator::Return(Some(r)));
                             }
-                            // `factory E.x(R v) = E;` for the primary one of an
-                            // extension type: the argument itself.
-                            // (`= Ext1.name0` is read as a two-part type name.)
-                            None if ctx.is_extension_type(cid)
-                                && extension_types::primary_name(ctx, cid)
-                                    == r.constructor
-                                        .map(|n| n.sym)
-                                        .or_else(|| match &ast.ty(r.ty).kind {
-                                            dartforge_frontend::ast::TypeKind::Named {
-                                                name,
-                                                ..
-                                            } if name.len() == 2 => Some(name[1].sym),
-                                            _ => None,
-                                        })
-                                        .or_else(|| ctx.interner.lookup(""))
+                            // A primary extension type constructor is the identity.
+                            None if dartforge_types::redirection::aliased_class_and_constructor(
+                                ctx.program,
+                                ctx.outline,
+                                ctx.table,
+                                unit,
+                                r,
+                            )
+                            .is_some_and(|(target, name)| {
+                                let key = name
+                                    .map(|n| n.sym)
+                                    .filter(|n| ctx.symbol_name(*n) != "new")
+                                    .or_else(|| ctx.interner.lookup(""));
+                                ctx.is_extension_type(target)
+                                    && extension_types::primary_name(ctx, target) == key
+                            })
                                 && let Some(v) = ctx.outline.functions[f_idx]
                                     .parameters
                                     .first()

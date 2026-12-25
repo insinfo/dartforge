@@ -151,9 +151,8 @@ impl Heap {
             "internal typed list of ByteData"
         );
         // A length that does not fit the address space saturates: the heap ceiling
-        // ends with the memory message, like the VM with `OutOfMemoryError`.
-        let bytes = len.checked_mul(element_size(ty)).unwrap_or(usize::MAX / 2);
-        let words = 2 + bytes.div_ceil(8);
+        // ends with the memory message (Dart code asked `has_room` before).
+        let words = layout::typed_words(len, element_size(ty));
         let h = self.allocate(cid::typed(ty), words, flags::RAW);
         let p = self.fresh_body(h);
         // SAFETY: the body of the block just allocated has `words ≥ 2` words: the
@@ -180,10 +179,16 @@ impl Heap {
     /// A view (`cid`) of `len` elements over `base`, starting at `offset`
     /// bytes. A view passed as the base is resolved to its internal list
     /// (the offsets add up), as in `typed_data_patch.dart`.
-    pub fn new_view(&mut self, cid: i32, base: Ref, offset: usize, len: usize) -> Ref {
+    /// `None` when the view goes past the end of `base`.
+    pub fn new_view(&mut self, cid: i32, base: Ref, offset: usize, len: usize) -> Option<Ref> {
         let Some(b) = self.typed(base) else {
             panic!("compiler bug: view over something that is not a typed list");
         };
+        let ty = type_of_cid(cid).expect("runtime bug: view with the cid of another class");
+        let end = len.checked_mul(element_size(ty)).and_then(|bytes| bytes.checked_add(offset))?;
+        if end > b.bytes {
+            return None;
+        }
         let (internal_one, offset) = match b.base {
             Some(i) => (i, b.offset + offset),
             None => (base, offset),
@@ -212,7 +217,7 @@ impl Heap {
                 f.add(WORD_OFFSET).write(offset as i64);
                 (*block).map |= 1 << WORD_BASE;
             }
-            return h;
+            return Some(h);
         }
         let frame = self.push_owning_frame(1);
         self.set_root(frame, 0, internal_one);
@@ -225,7 +230,7 @@ impl Heap {
         self.set_field(h, WORD_OFFSET, offset as i64, false);
         // The view already keeps the base before releasing the temporary copy.
         self.pop_frame(frame);
-        h
+        Some(h)
     }
 
     /// Is `h` a typed list or view (cid 22..=65)?

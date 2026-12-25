@@ -57,11 +57,9 @@ fn throw_length(value: i64, max: i64) {
     throw_range_err(value, 0, max, "length");
 }
 
-/// The largest length the VM accepts at creation (the maximum of a `Smi`); beyond
-/// what the heap holds, the heap ceiling terminates with the memory message, like
-/// the VM with `OutOfMemoryError`.
-fn max_elements(_type: u8) -> i64 {
-    (1i64 << 62) - 1
+/// The largest length of the VM's message for a negative one: the bytes fit a `Smi`.
+fn max_elements(ty: u8) -> i64 {
+    ((1i64 << 62) - 1) / element_size(ty) as i64
 }
 
 /// Allocates a zeroed internal typed list of `n` elements. `class_id` is the fixed
@@ -71,12 +69,20 @@ fn max_elements(_type: u8) -> i64 {
 pub extern "C" fn dartforge_typed_new(class_id: i64, ty: i64, n: i64) -> i64 {
     let ty = ty as u8;
     debug_assert_eq!(class_id, i64::from(crate::layout::cid::typed(ty)), "typed list cid outside the contract");
-    let max = max_elements(ty);
-    if !(0..=max).contains(&n) {
-        throw_length(n, max);
+    if n < 0 {
+        throw_length(n, max_elements(ty));
         return 0;
     }
-    HEAP.with(|h| h.borrow_mut().new_typed(ty, n as usize))
+    let n = usize::try_from(n).unwrap_or(usize::MAX);
+    let list = HEAP.with(|h| {
+        let mut heap = h.borrow_mut();
+        let room = heap.has_room(crate::layout::typed_words(n, element_size(ty)));
+        room.then(|| heap.new_typed(ty, n))
+    });
+    list.unwrap_or_else(|| {
+        throw_out_of_memory();
+        0
+    })
 }
 
 /// [`dartforge_typed_new`] that registers the class's method table on the first
@@ -90,12 +96,25 @@ pub extern "C" fn dartforge_typed_new_t(class_id: i64, ty: i64, n: i64, f: exter
 /// Allocates a view over `base` (an internal list; a view passed here is resolved
 /// to its internal list). The [`UNMODIFIABLE_VIEW`] bit of `ty` marks the view as
 /// unmodifiable; the type [`TYPE_BYTE_DATA`] is `_ByteDataView`.
+///
+/// A view that goes past its base throws `RangeError`: this check is the one that
+/// holds for every offset and length, with no size that overflows.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_view_new(class_id: i64, ty: i64, base: i64, offset: i64, length: i64) -> i64 {
     let cid = crate::typed_lists::view_cid((ty & 0xFF) as u8, ty & UNMODIFIABLE_VIEW != 0);
     debug_assert_eq!(class_id, i64::from(cid), "view cid outside the contract");
+    let (from, n) = (usize::try_from(offset).unwrap_or(usize::MAX), usize::try_from(length).unwrap_or(usize::MAX));
     // `new_view` roots the base during the allocation.
-    HEAP.with(|h| h.borrow_mut().new_view(cid, base, offset.max(0) as usize, length.max(0) as usize))
+    if let Some(view) = HEAP.with(|h| h.borrow_mut().new_view(cid, base, from, n)) {
+        return view;
+    }
+    let bytes = typed_view(base).map_or(0, |b| b.bytes);
+    if from > bytes {
+        throw_range_err(offset, 0, bytes as i64, "offsetInBytes");
+    } else {
+        throw_length(length, ((bytes - from) / element_size((ty & 0xFF) as u8)) as i64);
+    }
+    0
 }
 
 /// [`dartforge_view_new`] that registers the class's method table.
@@ -409,10 +428,10 @@ pub extern "C" fn dartforge_native_DartForge_typed_index_double(this: i64, i: i6
 /// ranges first; here we only avoid going past the bytes of each one.
 fn relocate(this: i64, start: i64, count: i64, from: i64, skip: i64, n: usize) {
     let (Some(d), Some(s)) = (typed_view(this), typed_view(from)) else { return };
-    let bytes = count.max(0) as usize * n;
-    let of = skip.max(0) as usize * n;
-    let to = start.max(0) as usize * n;
-    if of + bytes > s.bytes || to + bytes > d.bytes || bytes == 0 {
+    let at = |elements: i64| usize::try_from(elements).ok()?.checked_mul(n);
+    let (Some(bytes), Some(of), Some(to)) = (at(count), at(skip), at(start)) else { return };
+    let within = |from: usize, size: usize| from <= size && bytes <= size - from;
+    if !within(of, s.bytes) || !within(to, d.bytes) || bytes == 0 {
         return;
     }
     // SAFETY: both ranges are within the live lists; `copy` is `memmove` (the

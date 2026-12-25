@@ -167,12 +167,33 @@ fn transferable() -> &'static std::sync::RwLock<crate::hash::HashSet<i64>> {
 }
 
 thread_local! {
-    /// Classes whose instances cannot go in a message (the receive
-    /// ports; `DartForge_port_open` registers the class).
-    /// Class → the description the refusal carries (the VM text).
-    static NOT_SENDABLE: RefCell<crate::hash::HashMap<i64, String>> = RefCell::new(crate::hash::HashMap::default());
+    /// Classes whose instances cannot go in a message, registered by the
+    /// `U` lines of the RTI table ([`register_unsendable_class`]).
+    static NOT_SENDABLE: RefCell<crate::hash::HashMap<i64, Unsendable>> = RefCell::new(crate::hash::HashMap::default());
     /// The description of the last refused message.
     static LAST_REJECTION: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Why the instances of a class cannot go in a message.
+struct Unsendable {
+    /// The description the refusal carries (the VM text).
+    text: String,
+    /// The refusal only holds while the first field is not `null`.
+    while_active: bool,
+}
+
+/// Registers a class that no message carries, from its line of the RTI table
+/// (`emit_native/src/lower/unsendable.rs`). The description is the VM's without
+/// the private library suffix and without the retaining path.
+fn register_unsendable_class(class: i64, line: &str) {
+    let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let text = match rest.split_once(' ') {
+        Some((uri, name)) if kind == "M" => format!(
+            "object is unsendable - Library:'{uri}' Class: {name} (see restrictions listed at `SendPort.send()` documentation for more information)\n"
+        ),
+        _ => format!("(object is a {rest})\n"),
+    };
+    NOT_SENDABLE.with(|n| n.borrow_mut().insert(class, Unsendable { text, while_active: kind == "S" }));
 }
 
 /// Copies exact UTF-16 units from adaptive native accumulator storage.
@@ -216,7 +237,13 @@ fn block_node(heap: &Heap, h: i64, v: &mut dyn FnMut(i64) -> GValue, transferred
         let object = heap.object(h).expect("live object");
         let class_id = object.class_id;
         let fields = object.to_vec();
-        if let Some(d) = NOT_SENDABLE.with(|n| n.borrow().get(&class_id).cloned()) {
+        let refusal = NOT_SENDABLE.with(|n| {
+            let n = n.borrow();
+            let u = n.get(&class_id)?;
+            let active = !u.while_active || fields.first().is_some_and(|f| f.0 != 0);
+            active.then(|| u.text.clone())
+        });
+        if let Some(d) = refusal {
             return Err(IllegalMessage(d));
         }
         if transferable_classes().contains(&class_id) {
@@ -733,7 +760,9 @@ fn materialize(g: &Graph) -> i64 {
                     pending_list = true;
                     continue;
                 }
-                let h = heap.new_view(*cid, b, *offset, *len);
+                let h = heap
+                    .new_view(*cid, b, *offset, *len)
+                    .expect("runtime bug: message with a view past its base");
                 heap.set_root(frame, i, h);
                 handles[i] = h;
                 progress = true;
@@ -1328,7 +1357,7 @@ fn post_control(port: i64, graph: Graph) {
         if *target != 0 {
             // SAFETY: the context of the isolate's thread, alive while the
             // address has not been zeroed (with this mutex) by its guard.
-            unsafe { (*(*target as *const std::sync::atomic::AtomicU8)).store(1, std::sync::atomic::Ordering::Release) };
+            unsafe { (*(*target as *const std::sync::atomic::AtomicU8)).fetch_or(crate::heap::INTERRUPT_CONTROL, std::sync::atomic::Ordering::Release) };
         }
         drop(target);
         f.notify();
@@ -1338,7 +1367,7 @@ fn post_control(port: i64, graph: Graph) {
 /// Clears this isolate's interrupt request (whoever serves it will drain the
 /// control queue next; a message arriving later sets it again).
 fn clear_interrupt_request() {
-    crate::heap::CONTEXT.with(|c| c.interrupt.store(0, std::sync::atomic::Ordering::Relaxed));
+    crate::heap::CONTEXT.with(|c| c.interrupt.fetch_and(!crate::heap::INTERRUPT_CONTROL, std::sync::atomic::Ordering::Relaxed));
 }
 
 // ---------------------------------------------------------------------------
@@ -1676,16 +1705,9 @@ fn dispatch_next(call: extern "C" fn(i64) -> i64) -> bool {
 // Overlay natives (`native_sdk/isolate/isolate_patch.dart`).
 
 /// `DartForge_port_open(port)`: opens a port of this isolate for the
-/// object `port` (a `_RawReceivePort`, whose class becomes
-/// unsendable) and returns the id.
+/// object `port` (a `_RawReceivePort`) and returns the id.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_port_open(object: i64) -> i64 {
-    let class = HEAP.with(|h| h.borrow().object(object).map(|o| o.class_id));
-    if let Some(c) = class {
-        NOT_SENDABLE.with(|n| {
-            n.borrow_mut().entry(c).or_insert_with(|| "(object is a ReceivePort)\n".to_string());
-        });
-    }
+pub extern "C" fn dartforge_native_DartForge_port_open(_object: i64) -> i64 {
     let id = next_port_id();
     let queue = QUEUE.with(|f| f.clone());
     rec().lock().unwrap_or_else(|e| e.into_inner()).insert(id, Owner::Isolate(queue));
@@ -1764,23 +1786,6 @@ pub extern "C" fn dartforge_native_DartForge_port_current() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_current_message() -> i64 {
     CURRENT.with(|a| a.borrow().1)
-}
-
-/// `DartForge_class_not_sendable(object)`: the class of `object` does not go
-/// in a message (the VM's `@pragma('vm:isolate-unsendable')`). The description is the
-/// VM's without the private library suffix and without the retaining path.
-#[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_class_not_sendable(object: i64) {
-    let class = HEAP.with(|h| h.borrow().object(object).map(|o| o.class_id));
-    let Some(c) = class else { return };
-    let name = class_name(c);
-    NOT_SENDABLE.with(|n| {
-        n.borrow_mut().entry(c).or_insert_with(|| {
-            format!(
-                "object is unsendable - Library:'dart:isolate' Class: {name} (see restrictions listed at `SendPort.send()` documentation for more information)\n"
-            )
-        });
-    });
 }
 
 /// `DartForge_class_transferable(object)`: the class of `object` has its
