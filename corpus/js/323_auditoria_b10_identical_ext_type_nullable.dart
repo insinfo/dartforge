@@ -1,4 +1,4 @@
-// diverge-ddc: extension type sobre int? e buracos undefined como chave seguem o DDC (semântica web)
+// ddc-wrong: dartdevc 3.6.2 does not find the key null of an identity map with a hole of a list, which is undefined; the VM and dart2js are right.
 // Attacks: `identical(a, b)` emitted as `a === b` when either side is
 // statically non-nullable (d3921f55, call.rs). An extension type whose
 // representation is nullable (and that does not implement Object) is

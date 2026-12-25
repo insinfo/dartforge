@@ -23,20 +23,15 @@ use dartforge_types::table::{Type as DartType, TypeId};
 mod cache_failure_tests;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
-    /// Name of a `#x` literal; private names carry the identity of the
-    /// library and use a hexadecimal suffix, like the VM's mangled name.
+    /// Name of a `#x` literal ([`crate::context::Context::symbol_text`]).
     pub fn symbol_literal_name(&self, names: &[ast::Name]) -> String {
-        let mut name = names
+        let name = names
             .iter()
             .map(|n| self.ctx.symbol_name(n.sym))
             .collect::<Vec<_>>()
             .join(".");
-        if name.starts_with('_') {
-            let lib = self.ctx.program.unit(self.unit_id).library;
-            let uri = &self.ctx.program.library(lib).uri;
-            name.push_str(&format!("@{:016x}", super::closures::hash_name(uri) as u64));
-        }
-        name
+        let library = self.ctx.program.unit(self.unit_id).library;
+        self.ctx.symbol_text(&name, library)
     }
 
     /// The structural key of the constant expression `e` (`in_const`: inside
@@ -583,8 +578,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.environment_key(self.unit_id, key, 0)?;
             return match self.environment_value(self.unit_id, key, kind, has) {
                 Some(Constant::Bool(value)) => Some(format!("b:{value}")),
+                Some(Constant::Int(value)) => Some(format!("i:{value}")),
                 Some(Constant::String(value)) => Some(format!("s:{value:?}")),
-                _ => {
+                // A known value without a key here is not the default.
+                Some(_) => None,
+                None => {
                     if let Some(default) = arguments.args.iter().find(|a| {
                         a.name
                             .is_some_and(|n| self.ctx.symbol_name(n.sym) == "defaultValue")

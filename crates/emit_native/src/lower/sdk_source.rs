@@ -1189,6 +1189,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             })
             .unwrap_or_default();
         let member = format!("{owner}{}", self.ctx.symbol_name(f.name));
+        // The shared runtime serves both profiles. PRODUCT omits the VM service.
+        if self.ctx.product && self.ctx.program.library(f.library).uri == "dart:developer" {
+            match native.as_deref() {
+                Some("Developer_getServiceMajorVersion" | "Developer_getServiceMinorVersion") => {
+                    return Some(Operand::Constant(Constant::Int(0)));
+                }
+                Some(
+                    "Developer_getIsolateIdFromSendPort"
+                    | "Developer_lookupExtension"
+                    | "Developer_registerExtension",
+                ) => return Some(Operand::Constant(Constant::Null)),
+                _ => {}
+            }
+        }
         if let Some(r) = self.inline_string(&member, native.as_deref(), this.as_ref(), args) {
             return Some(r);
         }
@@ -1223,6 +1237,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 n
+            }
+            // Keep postEvent's stream checks in the SDK, before it reads this getter.
+            None if recognized
+                && member == "extensionStreamHasListener"
+                && self.ctx.program.library(f.library).uri == "dart:developer" =>
+            {
+                return Some(Operand::Constant(Constant::Bool(false)));
             }
             None if recognized && let Some(op) = self.typed_factory(&member, args) => {
                 return Some(op);
@@ -2039,6 +2060,14 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
                 _ => {
                     by(AccessKind::Call, Adapter::Call, &base);
                     by(AccessKind::Read, Adapter::Read, &base);
+                    let entry = format!("{base}{}", Adapter::Call.suffix());
+                    let called = crate::pruning::CALL_OF_OBJECT;
+                    if name_str == "call"
+                        && exit.iter().any(|(s, e)| s == "c:call" && *e == entry)
+                        && exit.iter().all(|(s, _)| s != called)
+                    {
+                        exit.push((called.to_string(), entry));
+                    }
                 }
             }
         }
@@ -2147,6 +2176,31 @@ fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool 
     })
 }
 
+/// The private member `fid` of another library in a class `cid` with its own
+/// `noSuchMethod`, which does not implement it: the call throws without reaching
+/// `noSuchMethod`, whose class cannot name the member. Only a superclass of that
+/// library which is concrete and has a `noSuchMethod` forwards it.
+fn private_member_not_forwarded(ctx: &Context, cid: ClassId, fid: usize) -> bool {
+    let f = &ctx.program.functions[fid];
+    let library = |k: ClassId| ctx.program.classes[k.0 as usize].library;
+    if !ctx.symbol_name(f.name).starts_with('_') || library(cid) == f.library {
+        return false;
+    }
+    let Some(owner) = f.class else { return false };
+    let superclass = |k: &ClassId| ctx.program.classes[k.0 as usize].supertype_class;
+    !std::iter::successors(superclass(&cid), superclass).any(|k| {
+        library(k) == f.library
+            && !ctx.program.classes[k.0 as usize].modifiers.abstract_
+            && has_own_no_such_method(ctx, k)
+            && (k == owner
+                || ctx
+                    .outline
+                    .hierarchy
+                    .get(k)
+                    .is_some_and(|d| d.supertypes.contains_key(&owner)))
+    })
+}
+
 /// Whether an interface of `cid` has such a member
 /// ([`private_member_inaccessible`]): those get their stub in any class.
 fn has_inaccessible_members(ctx: &Context, cid: ClassId) -> bool {
@@ -2181,6 +2235,8 @@ fn generate_nsm_forwarder(
 ) {
     let f = &ctx.program.functions[fid];
     let name_str = ctx.symbol_name(f.name).to_string();
+    // What the `Invocation` names.
+    let member = ctx.symbol_text(&name_str, f.library);
     let mut b = FnBuilder::new(ctx, unit, symbol.to_string(), name_str.clone(), Type::Ref);
     // The error belongs to the generated forwarder in the implementing class,
     // rather than to the private interface member in another library.
@@ -2220,7 +2276,7 @@ fn generate_nsm_forwarder(
             let infos = b.function_params(fid);
             // Arguments that do not match (a dynamic call) go to
             // `noSuchMethod` as they are, also for the inaccessible member.
-            b.nsm_on_mismatch = Some((this.clone(), name_str.clone(), 0));
+            b.nsm_on_mismatch = Some((this.clone(), member.clone(), 0));
             let unpacked = b.unpack(&infos, args.clone(), desc.clone());
             b.nsm_on_mismatch = None;
             let Some(vals) = unpacked else {
@@ -2325,7 +2381,7 @@ fn generate_nsm_forwarder(
     }
     let env = b.emit(Instruction::AllocEnv { values: fields }, Type::Ref);
     let (this_value, tuple_value) = (this.clone(), tuple.clone());
-    let text = b.emit(Instruction::Const(Constant::String(name_str)), Type::Ref);
+    let text = b.emit(Instruction::Const(Constant::String(member)), Type::Ref);
     let r = b.emit_call_with_check(
         Instruction::CallRuntime {
             name: "dartforge_forward_nsm".to_string(),
@@ -2482,7 +2538,8 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
             }
             _ => {
                 let infos = b.function_params(fid);
-                b.nsm_on_mismatch = Some((recv.clone(), ctx.symbol_name(f.name).to_string(), 0));
+                let member = ctx.symbol_text(ctx.symbol_name(f.name), f.library);
+                b.nsm_on_mismatch = Some((recv.clone(), member.clone(), 0));
                 let unpacked = b.unpack(&infos, args.clone(), desc.clone());
                 b.nsm_on_mismatch = None;
                 let Some(vals) = unpacked else {
@@ -2561,7 +2618,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     });
                     b.set_block(b_nsm);
                     let name = b.emit(
-                        Instruction::Const(Constant::String(ctx.symbol_name(f.name).to_string())),
+                        Instruction::Const(Constant::String(member.clone())),
                         Type::Ref,
                     );
                     let r = b.emit_call_with_check(
@@ -2614,7 +2671,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     });
                     b.set_block(b_nsm);
                     let name = b.emit(
-                        Instruction::Const(Constant::String(ctx.symbol_name(f.name).to_string())),
+                        Instruction::Const(Constant::String(member.clone())),
                         Type::Ref,
                     );
                     let r = b.emit_call_with_check(
@@ -3232,7 +3289,12 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                 && (forwards || has_inaccessible_members(ctx, cid))
             {
                 for (selector, ty, fid) in members_to_forward(ctx, cid, &table) {
-                    let thrower = private_member_inaccessible(ctx, cid, fid).then_some(cid);
+                    let thrower = if forwards {
+                        private_member_not_forwarded(ctx, cid, fid)
+                    } else {
+                        private_member_inaccessible(ctx, cid, fid)
+                    }
+                    .then_some(cid);
                     if !forwards && thrower.is_none() {
                         continue;
                     }
@@ -3243,6 +3305,13 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
                         crate::context::escape_str(&selector)
                     );
                     generate_nsm_forwarder(ctx, module, decl.unit, &symbol, fid, ty, thrower);
+                    let kind = &ctx.program.functions[fid].kind;
+                    if selector == "c:call"
+                        && !matches!(kind, FunctionKind::Getter | FunctionKind::ImplicitAccessor)
+                    {
+                        let called = crate::pruning::CALL_OF_OBJECT.to_string();
+                        table.push((called, symbol.clone()));
+                    }
                     table.push((selector, symbol));
                 }
             }
@@ -3371,6 +3440,7 @@ pub fn lower_late_getter_or_reject(
     module: &mut Module,
     vid: VariableId,
     unit: dartforge_elements::model::UnitId,
+    application: Option<usize>,
     build: impl Fn(&mut Module),
 ) {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3383,7 +3453,7 @@ pub fn lower_late_getter_or_reject(
         }
         m
     }));
-    let symbol = super::late_field_getter_symbol(ctx, vid);
+    let symbol = super::late_field_getter_symbol(ctx, vid, application);
     let reason = match r {
         Ok(mut m) if m.errors.is_empty() => {
             module.functions.extend(std::mem::take(&mut m.functions));
