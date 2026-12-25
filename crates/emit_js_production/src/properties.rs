@@ -312,12 +312,23 @@ pub fn compute(
             n.renamable.insert(name);
         }
     }
-    for f in p.functions.iter() {
+    for (k, f) in p.functions.iter().enumerate() {
         let name = i.resolve(f.name);
         if matches!(
             f.kind,
             FunctionKind::Constructor | FunctionKind::SyntheticConstructor
         ) {
+            if f.external
+                && f.class
+                    .is_some_and(|c| ctx.js_classes.get(&c).is_some_and(|j| j.anonymous))
+            {
+                for param in &a.outline.functions[k].parameters {
+                    if let Some(s) = param.name {
+                        n.reserved
+                            .insert(dartforge_emit_js::js::legacy_name(i.resolve(s)).to_string());
+                    }
+                }
+            }
             // `C.new`, `C.name`: a class property that only the text cites
             // (`new C.new(…)`, `C.name.call(this, …)`).
             if f.class.is_some_and(|c| !interop[c.0 as usize]) {
@@ -351,6 +362,10 @@ pub fn compute(
         // it by name.
         let external_js = f.external && !(p.library(f.library).is_sdk && f.patched_by.is_some());
         if external_js || from_interop(f.class) {
+            if let Some(property) = name.strip_prefix("JS$") {
+                n.reserved
+                    .insert(property.trim_end_matches("_=").to_string());
+            }
             n.reserved.insert(js);
             n.reserved.insert(name.to_string());
         } else {
@@ -370,6 +385,10 @@ pub fn compute(
             top_level_name(name)
         };
         if v.external || from_interop(v.class) {
+            if let Some(property) = name.strip_prefix("JS$") {
+                n.reserved
+                    .insert(property.trim_end_matches("_=").to_string());
+            }
             n.reserved.insert(js);
             n.reserved.insert(name.to_string());
         } else {
