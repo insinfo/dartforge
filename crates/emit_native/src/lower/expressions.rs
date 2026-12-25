@@ -1771,14 +1771,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             .map(|t| self.ctx.table.get(t).clone())
                         && self.ctx.program.classes[c.0 as usize].kind
                             == dartforge_elements::model::ClassKind::MixinApplication
-                        && let Some(created) =
-                            self.new_mixin_application(c, *ty, *constructor, arguments) =>
+                        && let Some(f) = self.new_mixin_application(c, *ty, *constructor) =>
                     {
                         self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
-                        match created {
-                            Some(f) => self.instantiate(ast, f, &arguments.args, expr.span),
-                            None => self.instantiate_with_implicit_constructor(c, expr.span),
-                        }
+                        self.instantiate(ast, f, &arguments.args, expr.span)
                     }
                     // `new E(…)`/`const E.name(…)` of an extension type: the
                     // primary one is not an element (`extension_types.rs`).

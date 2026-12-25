@@ -4190,8 +4190,8 @@ fn constructor_tearoff(
     }
     // `ConstructorReferenceResolver.resolve`
     // (`an611:src/dart/resolver/constructor_reference_resolver.dart:31-41`):
-    // a generative one (also the synthetic unnamed one, which the model does
-    // not create) of an abstract class, on the whole `ConstructorReference`.
+    // a generative one (also the synthetic unnamed one) of an abstract class,
+    // on the whole `ConstructorReference`.
     let abstract_ = {
         let ce = inf.program.class(c);
         matches!(
@@ -4200,11 +4200,12 @@ fn constructor_tearoff(
                 | dartforge_elements::model::ClassKind::MixinApplication
         ) && ce.modifiers.abstract_
     };
-    let synthetic = constructor.is_none()
-        && !primary
-        && Some(the_key) == inf.sym.empty
-        && super::functions::without_implicit_name(inf, c);
-    if abstract_ && (synthetic || constructor.is_some_and(|f| !inf.program.function(f).factory)) {
+    // The synthetic unnamed one of an enum, which the model does not create.
+    let synthetic = constructor.is_none() && Some(the_key) == inf.sym.empty && {
+        let ce = inf.program.class(c);
+        ce.kind == dartforge_elements::model::ClassKind::Enum && ce.constructors.is_empty()
+    };
+    if abstract_ && constructor.is_some_and(|f| !inf.program.function(f).factory) {
         let sp = ast(inf, cx).expr(e).span;
         inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::TEAROFF_OF_GENERATIVE_CONSTRUCTOR_OF_ABSTRACT_CLASS, sp, &[]);
     }

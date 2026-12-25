@@ -3635,7 +3635,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         .values()
         .any(|f| ctx.program.function(*f).kind == FunctionKind::SyntheticConstructor);
     // With a filter: the synthetic one lives by its element; without an element
-    // (class without constructors) or for an enum, by the instantiated class.
+    // (an application of no mixin) or for an enum, by the instantiated class.
     let synthetic_state = if ctx.filter.is_none() {
         crate::filter::State::Live
     } else {
@@ -5357,8 +5357,8 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                 .collect(),
             _ => vec!["new".into()],
         };
-        // Base without a declared constructor: its synthetic `new` (with a filter,
-        // it exists only if the base is instantiated).
+        // Base with only factories: a `new` all the same (with a filter, only
+        // if the base is instantiated).
         let base_without_ctor = declares.is_some_and(|b| {
             ctx.program
                 .class(b)

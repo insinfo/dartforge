@@ -110,19 +110,6 @@ fn declaration(
     Some(d)
 }
 
-/// `D` has the constructor with key `k`: declared, the primary of an
-/// extension type, or the implicit unnamed one of a class without
-/// constructors.
-fn has_constructor(inf: &BodyInferrer<'_>, d: ClassId, k: SymbolId) -> bool {
-    if inf.constructor_or_primary(d, k).is_some() {
-        return true;
-    }
-    let class = inf.program.class(d);
-    Some(k) == inf.sym.empty
-        && class.constructors.is_empty()
-        && matches!(class.kind, ClassKind::Class | ClassKind::MixinApplication)
-}
-
 /// The key of constructor `the_name` (`new` = the unnamed one).
 fn constructor_key(inf: &BodyInferrer<'_>, the_name: SymbolId) -> Option<SymbolId> {
     if Some(the_name) == inf.sym.new_ {
@@ -140,7 +127,8 @@ fn has_member(inf: &BodyInferrer<'_>, d: ClassId, the_name: SymbolId) -> bool {
             .enum_constants
             .iter()
             .any(|v| inf.program.variable(*v).name == the_name)
-        || constructor_key(inf, the_name).is_some_and(|k| has_constructor(inf, d, k))
+        || constructor_key(inf, the_name)
+            .is_some_and(|k| inf.constructor_or_primary(d, k).is_some())
 }
 
 /// The type of `D.the_name` as a value: static getter/field, enum constant,
@@ -167,10 +155,9 @@ fn member_type(inf: &mut BodyInferrer<'_>, d: ClassId, the_name: SymbolId) -> Op
         }));
     }
     let k = constructor_key(inf, the_name)?;
-    match inf.constructor_or_primary(d, k) {
-        Some(Some(fid)) => Some(inf.constructor_signature(d, fid)),
-        Some(None) => Some(inf.primary_signature(d)),
-        None => has_constructor(inf, d, k).then_some(inf.core.dynamic_),
+    match inf.constructor_or_primary(d, k)? {
+        Some(fid) => Some(inf.constructor_signature(d, fid)),
+        None => Some(inf.primary_signature(d)),
     }
 }
 
@@ -189,19 +176,15 @@ pub(crate) fn value_(
             resolver(inf, cx, e, Resolved::Element(Element::Class(d)));
             // `PropertyElementResolver.resolveDotShorthand` (main checkout,
             // `property_element_resolver.dart:281-305`): the tear-off of a
-            // generative constructor (declared, or the implicit one of `.new`
-            // without constructors) of an abstract class, at the node.
+            // generative constructor of an abstract class, at the node.
             let k = inf.program.class(d);
             if !reported
                 && matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
                 && k.modifiers.abstract_
             {
-                let generator =
-                    match constructor_key(inf, the_name).and_then(|c| inf.constructor_of(d, c)) {
-                        Some(f) => !inf.program.function(f).factory,
-                        None => Some(the_name) == inf.sym.new_ && k.constructors.is_empty(),
-                    };
-                if generator {
+                let constructor =
+                    constructor_key(inf, the_name).and_then(|c| inf.constructor_of(d, c));
+                if constructor.is_some_and(|f| !inf.program.function(f).factory) {
                     let span = inf.program.unit(cx.unit).ast.expr(e).span;
                     inf.warning_with_code(
                         dartforge_diagnostics::codes::compile_time_error::TEAROFF_OF_GENERATIVE_CONSTRUCTOR_OF_ABSTRACT_CLASS,
@@ -332,26 +315,6 @@ pub(crate) fn construction(
         finding
     };
     let Some(fid) = finding else {
-        // `.new()` of an abstract class without a declared constructor: the
-        // implicit constructor is generative (`resolveDotShorthand`,
-        // `:107-112`), at the node.
-        let k = inf.program.class(d);
-        if !const_
-            && Some(the_name) == inf.sym.new_
-            && k.kind == dartforge_elements::model::ClassKind::Class
-            && k.modifiers.abstract_
-            && k.constructors.is_empty()
-        {
-            let span = inf.program.unit(cx.unit).ast.expr(e).span;
-            inf.warning_with_code(
-                dartforge_diagnostics::codes::compile_time_error::INSTANTIATE_ABSTRACT_CLASS,
-                span,
-                &[],
-            );
-            // The target goes through the common path (`value`), which is not a
-            // tear-off.
-            cx.reported_shorthands.insert(tgt.0);
-        }
         if const_ {
             let (text, span) = name_and_span(inf, cx, tgt);
             let cls = inf.interner.resolve(inf.program.class(d).name).to_string();
