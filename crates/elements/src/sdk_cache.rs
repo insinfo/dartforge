@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Format version; changing it invalidates every cache.
-const FORMAT: u32 = 4; // 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
+const FORMAT: u32 = 5; // 5: `Ast::loop_metadata`; 4: `Ast::local_metadata`; 3: patch parts with the `Patch` role (main had already gone to 2)
 
 /// An already analyzed SDK unit.
 #[derive(Serialize, Deserialize)]

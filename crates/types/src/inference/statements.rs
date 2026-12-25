@@ -1449,6 +1449,9 @@ fn const_collections(inf: &mut BodyInferrer<'_>, cx: &Body, init: ExprId) {
 
 /// Initialization of a classic `for`.
 pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init: &ast::ForInit) {
+    if let Some(v) = init.loop_variable() {
+        validate_loop_annotations(inf, cx, v);
+    }
     match init {
         ast::ForInit::Variables(vl) => variable_declaration(inf, cx, vl),
         ast::ForInit::Expression(e) => {
@@ -1498,6 +1501,13 @@ pub(crate) fn for_in_header(
     iterable: ExprId,
     await_: bool,
 ) -> Option<LoopWrite> {
+    match target {
+        ast::ForInTarget::Declared { metadata, .. } => validate_annotations_here(inf, cx, metadata),
+        ast::ForInTarget::Pattern { pattern, .. } => {
+            validate_loop_annotations(inf, cx, ast::LoopVariable::Pattern(*pattern))
+        }
+        ast::ForInTarget::Expression(_) => {}
+    }
     let cls = if await_ {
         inf.core.stream_class
     } else {
@@ -1705,6 +1715,20 @@ fn validate_local_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
     let Some((_, ms)) = a.local_metadata.iter().find(|(x, _)| *x == s) else {
         return;
     };
+    validate_annotations_here(inf, cx, ms);
+}
+
+/// The annotations of what a loop header declares, like those of a local
+/// declaration ([`validate_local_annotations`]). The analyzer 3.6.2 does not
+/// resolve those of a pattern; the CFE does.
+fn validate_loop_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, v: ast::LoopVariable) {
+    if matches!(v, ast::LoopVariable::Name(_)) || inf.table.for_compile {
+        let ms = inf.program.unit(cx.unit).ast.metadata_of_loop(v);
+        validate_annotations_here(inf, cx, ms);
+    }
+}
+
+fn validate_annotations_here(inf: &mut BodyInferrer<'_>, cx: &mut Body, ms: &[ast::Annotation]) {
     for m in ms.iter() {
         validate_local_annotation(inf, cx, m);
         // The arguments of `@C(C(42)) var x;` are resolved in the local scope

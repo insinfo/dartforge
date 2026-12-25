@@ -947,6 +947,9 @@ impl<'p, 'a> Walk<'p, 'a> {
     }
 
     fn for_start(&mut self, init: &'a Option<ast::ForInit>) {
+        if let Some(v) = init.as_ref().and_then(ast::ForInit::loop_variable) {
+            self.annotations(self.a.metadata_of_loop(v));
+        }
         match init {
             Some(ast::ForInit::Variables(l)) => self.local_list(l),
             Some(ast::ForInit::Expression(e)) => self.expr(*e, false),
@@ -961,7 +964,11 @@ impl<'p, 'a> Walk<'p, 'a> {
     fn for_in_target(&mut self, tgt: &'a ast::ForInTarget) {
         match tgt {
             ast::ForInTarget::Declared { metadata, .. } => self.annotations(metadata),
-            ast::ForInTarget::Pattern { pattern, .. } => self.pattern(*pattern),
+            ast::ForInTarget::Pattern { pattern, .. } => {
+                let v = ast::LoopVariable::Pattern(*pattern);
+                self.annotations(self.a.metadata_of_loop(v));
+                self.pattern(*pattern)
+            }
             ast::ForInTarget::Expression(e) => self.expr(*e, false),
         }
     }

@@ -41,8 +41,8 @@
 //! initializer) does not fit in [`ForInit`] and produces an error.
 use super::{ForHeader, PResult, ParseError, Parser};
 use crate::ast::{
-    CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt, StmtId,
-    StmtKind, SwitchCase, TypeId, Variable, VariableList,
+    Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind,
+    LoopVariable, Stmt, StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
 };
 use crate::token::{Keyword, Kind, Op};
 use dartforge_diagnostics::{Span, codes};
@@ -94,6 +94,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             let final_ = self.at_kw(Keyword::Final);
             self.advance();
             let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
+            self.keep_loop_metadata(LoopVariable::Pattern(pattern), metadata);
             // `for (var (a, b) = e; c; u)`: with `=`, the pattern is the
             // initialization of a classic `for`
             // (`parseForStatement`, `handleForInitializerPatternVariableAssignment`).
@@ -152,6 +153,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                     iterable,
                 });
             }
+            self.keep_loop_metadata(LoopVariable::Name(name.span.start), metadata);
             let mut variables = Vec::new();
             let initializer = self.parse_initializer_opt()?;
             variables.push(Variable { name, initializer });
@@ -175,6 +177,11 @@ impl<'s, 'i> Parser<'s, 'i> {
             return self.parse_classic_for_rest(Some(ForInit::Variables(list)));
         }
 
+        // Metadata is only read before a declaration (`for (@a x = 0; …)`).
+        if !metadata.is_empty() && self.at_identifier() {
+            let at = self.peek().span;
+            self.error_at(codes::parser::MISSING_CONST_FINAL_VAR_OR_TYPE, at, &[]);
+        }
         if self.at_op(Op::Semicolon) {
             return self.parse_classic_for_rest(None);
         }
@@ -822,6 +829,13 @@ impl<'s, 'i> Parser<'s, 'i> {
             },
         };
         Ok(self.push_stmt(start, kind))
+    }
+
+    fn keep_loop_metadata(&mut self, v: LoopVariable, metadata: Vec<Annotation>) {
+        if !metadata.is_empty() {
+            let metadata = metadata.into_boxed_slice();
+            self.ast.loop_metadata.push((v, metadata));
+        }
     }
 
     /// `; cond? ; (e (, e)*)? )` after the initializer of a classic `for`.

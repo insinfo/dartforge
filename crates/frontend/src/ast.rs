@@ -55,6 +55,10 @@ pub struct Ast {
     /// `FunctionDeclaration.metadata`).
     #[serde(default)]
     pub local_metadata: Vec<(StmtId, Box<[Annotation]>)>,
+    /// The metadata of the variables a loop header declares, except the variable
+    /// of a `for-in`, which has a field for it ([`ForInTarget::Declared`]).
+    #[serde(default)]
+    pub loop_metadata: Vec<(LoopVariable, Box<[Annotation]>)>,
     /// The `assert(…)` calls read as an expression
     /// (`parseAssert(Assert.Expression)`): `AstBuilder.endAssert` builds them as
     /// a `FunctionExpressionInvocation` of a `SimpleIdentifier` `assert`, not as
@@ -103,6 +107,12 @@ impl std::fmt::Debug for Derived {
 }
 
 impl Ast {
+    /// The metadata before the variables or the pattern `v` of a loop header.
+    pub fn metadata_of_loop(&self, v: LoopVariable) -> &[Annotation] {
+        let found = self.loop_metadata.iter().find(|(x, _)| *x == v);
+        found.map_or(&[], |(_, ms)| ms)
+    }
+
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.exprs[id.0 as usize]
     }
@@ -780,6 +790,15 @@ pub enum StmtKind {
     Empty,
 }
 
+/// What a loop header with metadata declares ([`Ast::loop_metadata`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LoopVariable {
+    /// The variables of a classic `for`, by the offset of the first name.
+    Name(usize),
+    /// The pattern of a classic `for` or of a `for-in`.
+    Pattern(PatternId),
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum ForInit {
     Variables(VariableList),
@@ -794,6 +813,17 @@ pub enum ForInit {
         pattern: PatternId,
         value: ExprId,
     },
+}
+
+impl ForInit {
+    /// The key of its metadata in [`Ast::loop_metadata`].
+    pub fn loop_variable(&self) -> Option<LoopVariable> {
+        match self {
+            Self::Variables(l) => Some(LoopVariable::Name(l.variables.first()?.name.span.start)),
+            Self::Pattern { pattern, .. } => Some(LoopVariable::Pattern(*pattern)),
+            Self::Expression(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
