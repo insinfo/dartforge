@@ -112,9 +112,13 @@ pub(crate) fn literal(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx:
                     }
                     None => {
                         keys = true;
-                        let (f, the_amb) = shape_from_context(inf, cx, elements, ctx);
-                        ambiguous = the_amb;
-                        f
+                        shape_from_context_type(inf, ctx).unwrap_or_else(|| {
+                            // Only spreads: each is inferred without a context, where it
+                            // stands (`if (x is List<int>) ...x` promotes `x`), and their
+                            // types decide after the visit.
+                            spreads_without_context(inf, elements);
+                            Shape::Map
+                        })
                     }
                 },
             };
@@ -205,7 +209,7 @@ pub(crate) fn literal(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx:
         // inferrer is abandoned and a new one, without a context, receives the
         // element types (`_toSetType`/`_toMapType`, `:740-815`).
         if keys && ambiguous.is_none() {
-            let infos: Vec<Admits> = elements.iter().map(|el| admits(inf, el, true)).collect();
+            let infos: Vec<Admits> = elements.iter().map(|el| admits(inf, el)).collect();
             let set = infos.iter().all(|a| a.can_set()) && infos.iter().any(|a| a.must_set());
             let map = infos.iter().all(|a| a.can_map()) && infos.iter().any(|a| a.must_map());
             let decided = if set {
@@ -620,12 +624,16 @@ fn params_in_type(table: &crate::table::TypeTable, t: TypeId, output: &mut Vec<T
         }
         Type::FutureOr { arg, .. } => params_in_type(table, *arg, output),
         Type::Function {
+            type_params,
             ret,
             positional,
             optional,
             named,
             ..
         } => {
+            for p in type_params.iter() {
+                params_in_type(table, table.param(*p).bound, output);
+            }
             params_in_type(table, *ret, output);
             for a in positional.iter().chain(optional.iter()) {
                 params_in_type(table, *a, output);
@@ -681,23 +689,17 @@ impl Admits {
 }
 
 /// `_inferCollectionElementType` (`typed_literal_resolver.dart:344-430`) of
-/// an element of `{…}`: before the visit (`after` false), through the types
-/// of the spreads inferred without a context (`inferred_spreads`);
-/// after it, through those of every visited element
+/// an element of `{…}`, after the visit, through the types it left
 /// (`visited_spreads`: the expression, the one without `?` of `?e`,
 /// and the entry's key and value, without `?` in `?k`/`?v`).
-fn admits(inf: &mut BodyInferrer<'_>, el: &CollectionElement, after: bool) -> Admits {
+fn admits(inf: &mut BodyInferrer<'_>, el: &CollectionElement) -> Admits {
     let nothing = Admits {
         element: None,
         key: None,
         value: None,
     };
     let ty = |inf: &BodyInferrer<'_>, x: &dartforge_frontend::ast::ExprId| {
-        if after {
-            inf.visited_spreads.get(x).copied()
-        } else {
-            inf.inferred_spreads.get(x).copied()
-        }
+        inf.visited_spreads.get(x).copied()
     };
     match el {
         CollectionElement::Expression(x) | CollectionElement::NullAwareExpression(x) => Admits {
@@ -749,12 +751,12 @@ fn admits(inf: &mut BodyInferrer<'_>, el: &CollectionElement, after: bool) -> Ad
             nothing
         }
         CollectionElement::For { body, .. } | CollectionElement::ForIn { body, .. } => {
-            admits(inf, body, after)
+            admits(inf, body)
         }
         CollectionElement::If { then, else_, .. } => {
-            let a = admits(inf, then, after);
+            let a = admits(inf, then);
             let Some(e) = else_ else { return a };
-            let b = admits(inf, e, after);
+            let b = admits(inf, e);
             let dynamic = |x: &Admits, inf: &BodyInferrer<'_>| {
                 [x.element, x.key, x.value]
                     .iter()
@@ -791,100 +793,29 @@ fn admits(inf: &mut BodyInferrer<'_>, el: &CollectionElement, after: bool) -> Ad
     }
 }
 
-/// `{}` undecided by syntax: the context (`Map`/`Iterable`) decides;
-/// otherwise the spreads, inferred without a context
-/// (`_inferSetOrMapLiteralType`, `typed_literal_resolver.dart:516-597`): if
-/// all admit a set and some require it, set; if all admit a map and some
-/// require it, map; empty, map; otherwise the literal is ambiguous
-/// (`Some(mustBeAMap && mustBeASet)` in the second field; the visit goes on
-/// as a map, and the type becomes `dynamic`).
-fn shape_from_context(
-    inf: &mut BodyInferrer<'_>,
-    cx: &mut Body,
-    els: &[CollectionElement],
-    ctx: TypeId,
-) -> (Shape, Option<bool>) {
-    if let Some(f) = shape_from_context_type(inf, ctx) {
-        return (f, None);
-    }
-    if els.is_empty() {
-        return (Shape::Map, None);
-    }
-    // The spreads are inferred without a context; the type is kept for the
-    // visit of the elements. Only those that do not depend on variables of
-    // the element itself (outside `for` and `if-case`) can be inferred
-    // earlier.
-    fn anticipatable(els: &[CollectionElement]) -> bool {
-        els.iter().all(|el| match el {
-            CollectionElement::If {
-                case_pattern: None,
-                then,
-                else_,
-                ..
-            } => {
-                anticipatable(std::slice::from_ref(then))
-                    && else_
-                        .as_ref()
-                        .is_none_or(|e| anticipatable(std::slice::from_ref(e)))
+/// Marks the spreads of a `{…}` that neither the syntax nor the context decides: the
+/// visit infers them without a context (`_inferSetOrMapLiteralType`,
+/// `typed_literal_resolver.dart:516-597`, decides from the types it leaves).
+fn spreads_without_context(inf: &mut BodyInferrer<'_>, els: &[CollectionElement]) {
+    for el in els {
+        match el {
+            CollectionElement::Spread { value, .. } => {
+                inf.free_spreads.insert(*value);
             }
-            CollectionElement::If { .. }
-            | CollectionElement::For { .. }
-            | CollectionElement::ForIn { .. } => false,
-            _ => true,
-        })
-    }
-    fn infer_spreads(inf: &mut BodyInferrer<'_>, cx: &mut Body, els: &[CollectionElement]) {
-        let u = inf.core.unknown;
-        for el in els {
-            match el {
-                CollectionElement::Spread { value, .. } => {
-                    let t = infer(inf, cx, *value, u);
-                    inf.inferred_spreads.insert(*value, t);
+            CollectionElement::If { then, else_, .. } => {
+                spreads_without_context(inf, std::slice::from_ref(then));
+                if let Some(e) = else_ {
+                    spreads_without_context(inf, std::slice::from_ref(e));
                 }
-                CollectionElement::If { then, else_, .. } => {
-                    infer_spreads(inf, cx, std::slice::from_ref(then));
-                    if let Some(e) = else_ {
-                        infer_spreads(inf, cx, std::slice::from_ref(e));
-                    }
-                }
-                _ => {}
             }
+            CollectionElement::For { body, .. } | CollectionElement::ForIn { body, .. } => {
+                spreads_without_context(inf, std::slice::from_ref(body));
+            }
+            CollectionElement::Expression(_)
+            | CollectionElement::NullAwareExpression(_)
+            | CollectionElement::MapEntry { .. } => {}
         }
     }
-    if !anticipatable(els) {
-        // A spread inside `for`/`if-case`: the first top-level one that is an
-        // `Iterable` or `Map` decides, without an ambiguity report.
-        let u = inf.core.unknown;
-        let mut shape = None;
-        for el in els {
-            if let CollectionElement::Spread { value, .. } = el {
-                let t = infer(inf, cx, *value, u);
-                inf.inferred_spreads.insert(*value, t);
-                let t = inf.non_null(t);
-                if shape.is_none() {
-                    if inf.as_instance_of(t, inf.core.iterable_class).is_some() {
-                        shape = Some(Shape::Set);
-                    } else if inf.as_instance_of(t, inf.core.map_class).is_some() {
-                        shape = Some(Shape::Map);
-                    }
-                }
-            }
-        }
-        return (shape.unwrap_or(Shape::Map), None);
-    }
-    infer_spreads(inf, cx, els);
-    let infos: Vec<Admits> = els.iter().map(|el| admits(inf, el, false)).collect();
-    let can_set = infos.iter().all(|a| a.can_set());
-    let must_set = infos.iter().any(|a| a.must_set());
-    let can_map = infos.iter().all(|a| a.can_map());
-    let must_map = infos.iter().any(|a| a.must_map());
-    if can_set && must_set {
-        return (Shape::Set, None);
-    }
-    if can_map && must_map {
-        return (Shape::Map, None);
-    }
-    (Shape::Map, Some(must_map && must_set))
 }
 
 /// The shape that the context (`Map`/`Iterable`) imposes, if it does.
@@ -1083,11 +1014,14 @@ fn visit(
                 Shape::Map => inf.map_type(ctxs[1], ctxs[2]),
                 _ => inf.iterable(ctxs[0]),
             };
-            let c = if *null_aware { inf.nullable(c) } else { c };
-            let t = match inf.inferred_spreads.remove(value) {
-                Some(t) => t,
-                None => infer(inf, cx, *value, c),
+            let c = if inf.free_spreads.remove(value) {
+                u
+            } else if *null_aware {
+                inf.nullable(c)
+            } else {
+                c
             };
+            let t = infer(inf, cx, *value, c);
             inf.visited_spreads.insert(*value, t);
             if *null_aware {
                 super::expr::unnecessary_null_spread(inf, cx, *value, t);

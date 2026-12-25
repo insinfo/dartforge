@@ -504,6 +504,7 @@ impl SdkMode {
                 match n {
                     "extensionSymbol" => Some(Intrinsic::ExtensionSymbol),
                     "_jsInstanceOf" => Some(Intrinsic::InstanceOf),
+                    "extractTypeArguments" => Some(Intrinsic::ExtractTypeArguments),
                     _ => None,
                 }
             } else if lib == js_helper {
@@ -1272,7 +1273,19 @@ pub struct CovarianceStub {
     pub library: LibraryId,
     pub implementation: FunctionElementId,
     pub signature: Ty,
-    pub checks: Vec<(StubParam, Ty)>,
+    pub checks: Vec<StubCheck>,
+}
+
+/// A parameter of a [`CovarianceStub`], reified as `Object?` in `c`.
+pub struct StubCheck {
+    pub param: StubParam,
+    /// The type of the implementation, in the parameters of `c`.
+    pub ty: Ty,
+    /// The stub tests the value. Without parameter checks (`-O3`, `-O4`)
+    /// `dart2js` keeps the test of a parameter written `covariant` in the
+    /// interface alone, a cast in the stub of the CFE, and drops the one that
+    /// comes from the type parameters of a class (JS126).
+    pub tested: bool,
 }
 
 pub(crate) fn ast_params<'a>(ctx: &Ctx<'a>, fid: FunctionElementId) -> &'a [ast::Parameter] {
@@ -1331,20 +1344,8 @@ fn param_covariant_in(ctx: &Ctx, k: ClassId, g: FunctionElementId, j: usize) -> 
         || ast_params(ctx, g).get(j).is_some_and(|q| q.covariant)
 }
 
-pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
-    let class = ctx.program.class(c);
-    if ctx.libs[class.library.0 as usize].is_sdk
-        || !crate::checks::Checks::level_default(ctx).parameters
-        || class.kind == dartforge_elements::model::ClassKind::Mixin
-    {
-        return Vec::new();
-    }
-    // An enum extends a class of the SDK, whose members are checked.
-    let sc = class.supertype_class;
-    if sc.is_none() && class.mixin_classes.is_empty() {
-        return Vec::new();
-    }
-    // `c` and its supertypes.
+/// `c` and its supertypes, without `Object`.
+fn with_supertypes(ctx: &Ctx, c: ClassId) -> Vec<ClassId> {
     let mut closure: Vec<ClassId> = Vec::new();
     let mut stack = vec![c];
     while let Some(k) = stack.pop() {
@@ -1358,6 +1359,23 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                 .filter_map(|s| s.class()),
         );
     }
+    closure
+}
+
+pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
+    let class = ctx.program.class(c);
+    if ctx.libs[class.library.0 as usize].is_sdk
+        || class.kind == dartforge_elements::model::ClassKind::Mixin
+    {
+        return Vec::new();
+    }
+    let implicit = crate::checks::Checks::level_default(ctx).parameters;
+    // An enum extends a class of the SDK, whose members are checked.
+    let sc = class.supertype_class;
+    if sc.is_none() && class.mixin_classes.is_empty() {
+        return Vec::new();
+    }
+    let closure = with_supertypes(ctx, c);
     // A private name is a member of each library that declares it.
     let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
     for &k in &closure {
@@ -1436,8 +1454,13 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                     .filter_map(|st| ctx.lookup_member(st, &name, false, library))
                     .map(|m| ctx.member_ty(&m))
                     .collect();
+                // Two generic functions are not proved to agree.
                 sigs.iter()
-                    .find(|t| sigs.iter().all(|u| ctx.is_subtype(t, u)))
+                    .find(|t| sigs.iter().all(|u| ctx.proves_subtype(t, u)))
+                    .or_else(|| {
+                        sigs.iter()
+                            .find(|t| sigs.iter().all(|u| ctx.fits_with_check(t, u)))
+                    })
                     .or_else(|| sigs.first())
                     .cloned()
                     .unwrap_or(Ty::Dynamic)
@@ -1453,13 +1476,30 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         else {
             continue;
         };
+        // Some declaration of the parameter in `classes` has the word
+        // `covariant`.
+        let written = |classes: &[ClassId], p: &dartforge_types::ParameterTypeData, i: usize| {
+            classes.iter().any(|&k| {
+                ctx.declared_for(k, sym, library).is_some_and(|g| {
+                    let gp = &ctx.outline.functions[g.0 as usize].parameters;
+                    matching_param(gp, p, i)
+                        .is_some_and(|j| ast_params(ctx, g).get(j).is_some_and(|q| q.covariant))
+                })
+            })
+        };
+        let above = (!implicit).then(|| with_supertypes(ctx, owner));
         let mut checks = Vec::new();
         for (i, p) in imp_params.iter().enumerate() {
             let already = imp_ast.get(i).is_some_and(|q| {
                 param_covariant_in(ctx, owner, imp_fid, i)
                     || overrides_covariant(ctx, owner, imp_fid, i, q)
             });
-            if already {
+            // The implementation makes no test of its own at these levels.
+            let tested = match &above {
+                None => !already,
+                Some(above) => written(&closure, p, i) && !written(above, p, i),
+            };
+            if already && !tested {
                 continue;
             }
             let needed = closure.iter().any(|&k| {
@@ -1489,7 +1529,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
             if is_top(ctx, &ty) {
                 continue;
             }
-            checks.push((param, ty));
+            checks.push(StubCheck { param, ty, tested });
         }
         if !checks.is_empty() {
             out.push(CovarianceStub {
@@ -2485,30 +2525,37 @@ pub fn emit_intrinsic(
             let Ty::Iface { class, .. } = t else {
                 return None;
             };
-            let cname = e.ctx.class_name(class).to_string();
             let params: Vec<String> = e.ctx.class_params[class.0 as usize]
                 .iter()
                 .map(|p| p.name.clone())
                 .collect();
             let (inst, _) = e.emit_expr(*pos.first()?, None);
-            let (f, _) = e.emit_expr(*pos.get(1)?, None);
+            // A function named in the source takes its type arguments first: the
+            // call is direct, without its type and the dynamic calls.
+            let callee = *pos.get(1)?;
+            let named = matches!(e.expr(callee).kind, ExprKind::Identifier(_));
+            let f = if named {
+                foreign_arg(e, callee)
+            } else {
+                e.emit_expr(callee, None).0
+            };
             let tmp = e.temp();
             let extracted: Vec<String> = params
                 .iter()
                 .map(|p| {
                     format!(
                         "dart_rti.evalInInstance({tmp}, {})",
-                        js::string_literal(&format!("{cname}.{p}"))
+                        js::string_literal(&e.ctx.type_var_key(class, p))
                     )
                 })
                 .collect();
+            let call = if named {
+                format!("{}({})", f.code, extracted.join(", "))
+            } else {
+                format!("dart.dgcall({}, [{}], [])", f.code, extracted.join(", "))
+            };
             Some((
-                Js::prim(format!(
-                    "({tmp} = {}, dart.dgcall({}, [{}], []))",
-                    inst.code,
-                    f.code,
-                    extracted.join(", ")
-                )),
+                Js::prim(format!("({tmp} = {}, {call})", inst.code)),
                 Ty::Dynamic,
             ))
         }

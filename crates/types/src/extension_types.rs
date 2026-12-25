@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 /// parameters of a function, the fields of a record; not the bound of a
 /// type parameter).
 fn cited(table: &TypeTable, t: TypeId, output: &mut Vec<ClassId>, prof: u32) {
-    if prof > 64 {
+    if prof > crate::table::MAX_NESTING {
         return;
     }
     match table.get(t).clone() {
