@@ -74,6 +74,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP43 | Compilador comum (CFE) | programa válido recusado | argumento `Object` da superclasse não é inferido para o mixin | continua no 3.14.5 | — |
 | UP44 | Compilador comum (CFE) | quebra do compilador | quebra em padrão relacional com operador de `extension` genérica | corrigido até o 3.14.5 | — |
 | UP45 | Compilador comum (CFE) | programa válido recusado | padrão `||` recusado quando os tipos só são iguais depois de normalizados | continua no 3.14.5 | — |
+| UP47 | dart2js | resultado errado sem aviso | `f<int> == f<String>` vale `true` em execução quando o tipo das duas funções é o mesmo | continua no 3.14.5 | parecida, fechada como corrigida: [#47054](https://github.com/dart-lang/sdk/issues/47054) |
 
 ## Texto para as issues
 
@@ -975,6 +976,31 @@ void main() => f(1);
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5: `Variable pattern 'x' doesn't have the same type or finality in all cases.`
 - **Notes:** `dart analyze` 3.6.2 and 3.14.5 finds no error, only dead code.
 - *Origem:* suíte de tipos (FE11 a FE25), 24/12/2026.
+
+### UP47
+
+**dart2js: instantiations of a generic function with different type arguments are equal when their function types are the same**
+
+```dart
+void shows<T>() => print(T);
+const constant = shows<int> == shows<String>;
+const inSet = {shows<int>, shows<String>};
+void main() {
+  final list = [shows<int>, shows<String>];
+  list[0]();
+  list[1]();
+  print(constant);
+  print(list[0] == list[1]);
+  print(list.toSet().length);
+  final elements = inSet.toList();
+  print('${elements.length} ${elements[0] == elements[1]}');
+}
+```
+
+- **Expected:** Prints `int`, `String`, `false`, `false`, `2` and `2 false`, as `dart run` does. The language specification, "Generic Function Instantiation", says that "no notion of equality is appropriate when the type arguments differ, even if the resulting function objects turn out to have exactly the same type at run time".
+- **Actual:** dart2js 3.6.2 and 3.14.5 print `true`, `1` and `2 true` in the last three lines, from -O0 to -O4. The constant comparison is `false`, so the answer depends on when it is computed, and a constant set has two equal elements.
+- **Notes:** `Instantiation.operator ==` in `sdk/lib/_internal/js_runtime/lib/instantiation.dart` compares the generic closure and `runtimeType`, which is the type of the function, and not the type arguments. dartdevc 3.6.2 is right. The issue #47054 ("RTI need doesn't take closure equality into account") is similar and was closed as fixed.
+- *Origem:* igualdade de destaques constantes (JS109), 24/12/2026.
 
 ## Como repetir
 
