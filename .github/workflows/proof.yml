@@ -251,11 +251,11 @@ jobs:
       - name: JIT tests (with the ignored ones)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
-      - name: Native command line tests (memory, dart:io, reload, size, debugging)
+      - name: Native command line tests (memory, dart:io, reload, size, debugging, stack traces)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: |
           sudo apt-get install -y -qq gdb
-          cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging -- --include-ignored
+          cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging --test symbolic_stack_trace -- --include-ignored
       - name: Build dartforge and the harness
         if: matrix.part != 'tests' && matrix.part != 'runtime'
         run: cargo build --locked --release -p dartforge-cli --features native,jit,dartforge-differential/embedded-llvm -p dartforge-differential -p dartforge-jit

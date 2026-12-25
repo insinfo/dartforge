@@ -108,6 +108,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(r) = self.fill_typed(ast, e) {
             return Some(r);
         }
+        if let Some(r) = self.byte_data_access(ast, e) {
+            return Some(r);
+        }
         if let Some(r) = self.compare_to_int(ast, e) {
             return Some(r);
         }

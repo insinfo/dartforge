@@ -18,6 +18,9 @@ import sys
 import time
 from urllib.parse import urljoin
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 PROBES = {
     "main": ("native_pump_probe", "native pump main-queue microtask timer message validated\n"),

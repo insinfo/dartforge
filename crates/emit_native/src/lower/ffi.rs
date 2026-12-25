@@ -748,7 +748,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 pattern: DefaultValue::Absent,
             })
             .collect();
-        let Some(values) = self.unpack(&infos, args, desc) else {
+        let Some(values) = self.unpack_closure(&infos, args, desc, 0) else {
             return;
         };
         let target = self.emit_call_with_check(

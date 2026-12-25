@@ -216,8 +216,14 @@ fn stack_bounds() -> Option<(usize, usize)> {
 /// pending exception, as after a call that threw. The limit is disabled while
 /// the error is built (the stack trace and the allocation use the slack; the
 /// engine budget gets its reserve) and enabled again afterwards.
+///
+/// The heap also asks for this call when it exceeds its ceiling, with a limit no
+/// frame is above: then the exception is the `OutOfMemoryError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_stack_overflow() {
+    if throw_requested_out_of_memory() {
+        return;
+    }
     #[cfg(target_arch = "wasm32")]
     ENGINE_BUDGET.fetch_add(ENGINE_RESERVE, std::sync::atomic::Ordering::Relaxed);
     let limit = crate::heap::CONTEXT.with(|c| c.stack_limit.replace(1));

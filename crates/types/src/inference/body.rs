@@ -124,6 +124,9 @@ pub(crate) struct Body {
     /// `_isInStaticVariableDeclaration`): an instance member without `this` is
     /// `IMPLICIT_THIS_REFERENCE_IN_INITIALIZER`.
     pub variable_initializer: bool,
+    /// Inside a constant context without a written `const` (the initializer of a
+    /// `const` local, a default value): a literal and a creation are constants.
+    pub const_context: bool,
     /// The forced version of a base while a property is read through the
     /// cascade target ([`Body::base_version`]).
     pub forced_version: Option<(Base, u32)>,
@@ -299,6 +302,7 @@ impl Body {
             class,
             extension,
             the_static: static_,
+            const_context: false,
             locals: Vec::new(),
             local_functions: HashSet::new(),
             scopes: vec![Vec::new()],

@@ -1165,6 +1165,7 @@ pub(crate) fn emit_library_rest_parts(
             let var = &list.variables[index];
             let ty = ctx.var_ty(vid);
             let mut e2 = FnEmitter::new(ctx, m, fu, None, true);
+            e2.current_extension = Some(ext);
             e2.in_const = v.const_;
             e2.evaluated_once = true;
             let init = match var.initializer {
@@ -1902,7 +1903,7 @@ fn emit_extension_function(
         })
         .collect();
     let (text, _) = if f.static_ {
-        function_text_ext(ctx, m, fid, &ext_tps, None, ext)
+        function_text_ext(ctx, m, fid, &[], None, ext)
     } else {
         function_text_ext(ctx, m, fid, &ext_tps, Some(&on_ty), ext)
     };
@@ -6278,7 +6279,16 @@ fn emit_factory(
         params.push("_ti".into());
         e.factory_ti = true;
     }
-    if ctor.redirect.is_some() {
+    if let Some(redirect) = &ctor.redirect {
+        if let Some(body) = e.extension_redirect_body(redirect) {
+            params.push("...t$args".into());
+            cw.line(&format!(
+                "static {}({}) {{ {body} }}",
+                js::prop_key(&name),
+                params.join(", ")
+            ));
+            return;
+        }
         // Redirection: direct calls already resolve the target; the body forwards
         // to serve the tear-offs (`C.new` as a value).
         let body = match fid.and_then(|f| e.factory_redirect_target_type(f)) {
