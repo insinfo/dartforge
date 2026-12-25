@@ -2319,54 +2319,82 @@ pub extern "C" fn dartforge_rti_as(v: i64, t: i64) {
 /// to a dynamic or covariant call (" of 'name'").
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_rti_as_with_context(v: i64, t: i64, context: i64, name: i64) {
-    // The suffix is only built on failure: a passing check (almost
-    // all of them) allocates nothing.
-    let suffix = || match context {
-        0 => " in type cast".to_string(),
-        1 => String::new(),
-        _ => format!(
-            " of '{}'",
-            HEAP.with(|h| h
-                .borrow()
-                .text(name)
-                .map(|t| t.to_dart_string())
-                .unwrap_or_default())
-        ),
-    };
-    let failure = RTI.with(|u| {
+    let failed = RTI.with(|u| {
         let mut u = u.borrow_mut();
         if u.test_without_value(v, t) == Some(true) {
-            return None;
+            return false;
         }
         let key = value_key(v);
         if key.and_then(|c| u.memo_and_read(c, t)) == Some(true) {
-            return None;
+            return false;
         }
         let s = ref_type(&mut u, v);
         let r = u.sub(s, t);
         if let Some(c) = key {
             u.memo_and_store(c, t, r);
         }
-        if r {
-            None
-        } else {
-            Some(format!(
-                "type '{}' is not a subtype of type '{}'{}",
-                u.text(s),
-                u.text(t),
-                suffix()
-            ))
-        }
+        !r
     });
-    if let Some(msg) = failure {
-        // Only the error runs Dart: in a native scope of its own, so the check needs
-        // none (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
-        in_native_scope_if_arc(|| {
-            let m = HEAP.with(|h| h.borrow_mut().allocate_str(&msg));
-            let e = with_roots(&[m], || dartforge_type_error_with_message(m));
-            with_roots(&[e], || dartforge_exception_throw(e, 3));
-        });
+    if failed {
+        throw_rti_cast_error(v, t, context, name);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn throw_rti_cast_error(value: i64, ty: i64, context: i64, name: i64) {
+    let expected = RTI.with(|u| u.borrow().text(ty));
+    let parameter;
+    let context = match context {
+        0 => CastContext::Explicit,
+        1 => CastContext::Implicit,
+        _ => {
+            parameter = HEAP.with(|h| {
+                h.borrow()
+                    .text(name)
+                    .map(|t| t.to_dart_string())
+                    .unwrap_or_default()
+            });
+            CastContext::Parameter(&parameter)
+        }
+    };
+    throw_type_error(value, &expected, context);
+}
+
+enum CastContext<'a> {
+    Explicit,
+    Implicit,
+    Parameter(&'a str),
+}
+
+/// Only a failed check runs Dart. Keep the input and temporaries owned until
+/// the pending exception takes over, including across the SDK helper call.
+#[cold]
+#[inline(never)]
+fn throw_type_error(value: i64, expected: &str, context: CastContext<'_>) {
+    in_native_scope_if_arc(|| {
+        let actual = type_text_of_value(value);
+        let mut text = format!("type '{actual}' is not a subtype of type '{expected}'");
+        match context {
+            CastContext::Explicit => text.push_str(" in type cast"),
+            CastContext::Implicit => {}
+            CastContext::Parameter(name) => text.push_str(&format!(" of '{name}'")),
+        }
+        let (frame, message) = HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            let frame = h.push_owning_frame(3);
+            h.set_root(frame, 0, value);
+            let message = h.allocate_str(&text);
+            h.set_root(frame, 1, message);
+            (frame, message)
+        });
+        let error = dartforge_type_error_with_message(message);
+        if dartforge_exception_pending() == 0 {
+            HEAP.with(|h| h.borrow_mut().set_root(frame, 2, error));
+            dartforge_exception_throw(error, 3);
+        }
+        HEAP.with(|h| h.borrow_mut().pop_frame(frame));
+    });
 }
 
 /// `_checkFutureValue(future, value)` of `async_patch.dart`: the value a
@@ -2488,6 +2516,83 @@ fn dartforge_type_error_with_message(message: i64) -> i64 {
         return with_roots(&[message], || g(message));
     }
     allocate_error_with_trace(1011, vec![(message, true)])
+}
+
+#[cfg(test)]
+mod cast_error_tests {
+    use super::*;
+
+    fn check_error(expected: &str) {
+        assert_ne!(dartforge_exception_pending(), 0);
+        let error = dartforge_exception_peek_ref();
+        HEAP.with(|h| {
+            let mut heap = h.borrow_mut();
+            heap.collect();
+            let fields = heap.object(error).unwrap();
+            assert_eq!(fields.class_id, 1011);
+            let (message, is_ref) = fields.get(0).unwrap();
+            assert!(is_ref);
+            assert_eq!(heap.text(message).unwrap().to_dart_string(), expected);
+        });
+        dartforge_exception_clear();
+        HEAP.with(|h| {
+            let mut heap = h.borrow_mut();
+            heap.collect();
+            assert!(!heap.is_live_object(error));
+        });
+    }
+
+    #[test]
+    fn conversions_share_cast_messages_under_collection() {
+        for arc in [false, true] {
+            std::thread::spawn(move || {
+                HEAP.with(|h| h.replace(Heap::new(true)));
+                if arc {
+                    HEAP.with(|h| h.borrow_mut().enable_arc());
+                }
+                register_rti_table(
+                    b"F0 32001\nF3 32002\nC32001 0 int\nC32002 0 String\nC32003 1 Box\n",
+                );
+                let int = units_recipe("C32001".encode_utf16().collect());
+                let n = dartforge_box_int(7);
+                let allocations = HEAP.with(|h| h.borrow().stats().allocations);
+                assert_eq!(dartforge_unbox_int(n), 7);
+                assert_eq!(dartforge_exception_pending(), 0);
+                assert_eq!(HEAP.with(|h| h.borrow().stats().allocations), allocations);
+
+                assert_eq!(dartforge_unbox_bool(0), 0);
+                check_error("type 'Null' is not a subtype of type 'bool'");
+                assert_eq!(dartforge_unbox_double(n), 0.0);
+                check_error("type 'int' is not a subtype of type 'double'");
+                assert_eq!(dartforge_unbox_int(allocate_str("x")), 0);
+                check_error("type 'String' is not a subtype of type 'int'");
+                let value = HEAP.with(|h| h.borrow_mut().new_object(32003, &[]));
+                dartforge_rti_set(value, units_recipe("C32003<C32001>".encode_utf16().collect()));
+                assert_eq!(dartforge_unbox_bool(value), 0);
+                check_error("type 'Box<int>' is not a subtype of type 'bool'");
+                dartforge_rti_as_with_context(0, int, 1, 0);
+                check_error("type 'Null' is not a subtype of type 'int'");
+                dartforge_rti_as(0, int);
+                check_error("type 'Null' is not a subtype of type 'int' in type cast");
+                dartforge_rti_as_with_context(0, int, 2, allocate_str("item"));
+                check_error("type 'Null' is not a subtype of type 'int' of 'item'");
+                let error = dartforge_type_error_new();
+                with_roots(&[error], || dartforge_exception_throw(error, 3));
+                check_error("Instance of 'TypeError'");
+                let error = dartforge_null_check_error_new();
+                with_roots(&[error], || dartforge_exception_throw(error, 3));
+                check_error("Null check operator used on a null value");
+                dartforge_dyn_op(OP_ADD, allocate_str("x"), n);
+                check_error("type 'int' is not a subtype of type 'String' of 'other'");
+                for get in [dartforge_iteravel_get_ref, dartforge_iteravel_get_bits] {
+                    assert_eq!(get(n, 0), 0);
+                    check_error("type 'int' is not a subtype of type 'Iterable<dynamic>'");
+                }
+            })
+            .join()
+            .unwrap();
+        }
+    }
 }
 
 #[cfg(test)]

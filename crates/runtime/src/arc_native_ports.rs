@@ -878,6 +878,39 @@ mod arc_port_tests {
     }
 
     #[test]
+    fn unbox_failure_roots_the_input_and_owns_the_sdk_result_until_throw() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        extern "C" fn type_error(message: i64) -> i64 {
+            dartforge_arc_collect();
+            LAST.with(|value| value.set(i64::from(dartforge_arc_observe_heap_v1(value.get()))));
+            dartforge_arc_retain(message);
+            message
+        }
+        std::thread::spawn(|| {
+            dartforge_memory_arc_v1();
+            let pc = type_error as *const () as usize;
+            let version = register(pc, 1);
+            HELPERS.with(|a| a.borrow_mut().insert("_dartforgeTypeError".into(), pc));
+            let input = allocate_str("x");
+            LAST.with(|value| value.set(input));
+            assert_eq!(dartforge_unbox_bool(input), 0);
+            assert_eq!(LAST.with(|value| value.get()), 1);
+            assert!(ARC_NATIVE_PORTS.with(|p| p.borrow().scopes.is_empty()));
+            let error = dartforge_exception_peek_ref();
+            dartforge_arc_collect();
+            assert_eq!(dartforge_arc_observe_heap_v1(input), 0);
+            assert_eq!(dartforge_arc_observe_heap_v1(error), 1);
+            dartforge_exception_clear();
+            dartforge_arc_collect();
+            assert_eq!(dartforge_arc_observe_heap_v1(error), 0);
+            HELPERS.with(|a| a.borrow_mut().remove("_dartforgeTypeError"));
+            dartforge_arc_take_return_owned_v1(pc as i64, version);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn typed_target_cache_forgets_a_removed_registration() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut heap = Heap::new(false);

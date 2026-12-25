@@ -942,17 +942,6 @@ pub extern "C" fn dartforge_box_int(v: i64) -> i64 {
     HEAP.with(|heap| heap.borrow_mut().box_int(v))
 }
 
-/// Throws the `TypeError` of a failed implicit coercion (`null` or another type
-/// where the scalar was expected). In a native scope of its own: under ARC the Dart
-/// helper's Owned error lives there until the pending exception holds it, so the
-/// unboxing natives need no scope (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
-fn throw_type_error() {
-    in_native_scope_if_arc(|| {
-        let err = dartforge_type_error_new();
-        dartforge_exception_throw(err, 3);
-    });
-}
-
 /// `Unbox` (R3/R10): the `int` of a reference (`Smi` or `_Mint`); null or another
 /// type throws TypeError. The slow path of `@df.unbox_int`.
 #[unsafe(no_mangle)]
@@ -962,7 +951,7 @@ pub extern "C" fn dartforge_unbox_int(h: i64) -> i64 {
     }
     let v = HEAP.with(|heap| heap.borrow().int_of(h));
     v.unwrap_or_else(|| {
-        throw_type_error();
+        throw_type_error(h, "int", CastContext::Implicit);
         0
     })
 }
@@ -972,7 +961,7 @@ pub extern "C" fn dartforge_unbox_int(h: i64) -> i64 {
 pub extern "C" fn dartforge_unbox_double(h: i64) -> f64 {
     let v = HEAP.with(|heap| heap.borrow().double_of(h));
     v.unwrap_or_else(|| {
-        throw_type_error();
+        throw_type_error(h, "double", CastContext::Implicit);
         0.0
     })
 }
@@ -983,7 +972,7 @@ pub extern "C" fn dartforge_unbox_bool(h: i64) -> u8 {
     let v = HEAP.with(|heap| heap.borrow().bool_of(h));
     v.map_or_else(
         || {
-            throw_type_error();
+            throw_type_error(h, "bool", CastContext::Implicit);
             0
         },
         u8::from,
