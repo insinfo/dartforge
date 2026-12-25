@@ -4,12 +4,12 @@
 //! the names the emitter gives to Dart members (instance, static and
 //! top-level) and to classes, outside native and interop classes. Removed
 //! from that set are the names JavaScript sees: the `external` ones, the
-//! members of `@JS`/`@JSExport`/native classes, the words of the live `JS()`
-//! *templates*, named parameters and named *record* fields (the key is built
-//! at run time), the JS protocol and — already in the text — every string
-//! literal shaped like an identifier (`dsend(o, "foo")`,
-//! `js_util.getProperty`). A name that reaches run time as a *string* keeps
-//! its source name: the program's output does not change.
+//! members of `@JS`/`@JSExport`/native classes and the `@JSName` of the
+//! latter, the words of the live `JS()` *templates*, named parameters and
+//! named *record* fields (the key is built at run time), the JS protocol and
+//! — already in the text — every string literal shaped like an identifier
+//! (`dsend(o, "foo")`, `js_util.getProperty`). A name that reaches run time
+//! as a *string* keeps its source name: the program's output does not change.
 
 use dartforge_elements::model::{ClassId, FunctionKind, Program};
 use dartforge_intern::Interner;
@@ -479,6 +479,17 @@ pub fn compute(
     }
     n.external.extend(js_names.iter().cloned());
     n.reserved.extend(JS_PROTOCOL.iter().map(|s| s.to_string()));
+    // The `@JSName` of the members of native classes (`textContent` of
+    // `Node.text`, `appendChild` of `Node.append`): the emitted member reads
+    // or writes the host property by that name, so a Dart member that has the
+    // same name must not make it renamable. Only a collision changes the sets:
+    // without one, nothing renames the name and the text stays the same.
+    for x in ctx.js_names.values() {
+        if n.renamable.contains(x) || n.keys.contains(x) {
+            n.reserved.insert(x.clone());
+            n.external.insert(x.clone());
+        }
+    }
     if std::env::var("DARTFORGE_JSPROD_SHARED_NAMES").map_or(true, |v| v != "0") {
         cohabitation(a, &mut n);
     }
