@@ -105,66 +105,13 @@ pub extern "C" fn dartforge_native_Object_equals(this: i64, other_one: i64) -> u
     dartforge_identical(this, other_one)
 }
 
-/// `Object.toString()` (`Object_toString`): `Instance of 'Class'`.
+/// `Object.toString()` (`Object_toString`): `Instance of 'Class'` or the text the
+/// VM gives the value ([`push_identity_text`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Object_toString(this: i64) -> i64 {
-    // The VM's `Object_toString` also writes numbers (`_Mint` and `_Double` have
-    // no `toString` of their own in the source): by cid, without unboxing what is
-    // not a number.
-    let (integer, real) = HEAP.with(|h| {
-        let h = h.borrow();
-        (h.int_of(this), h.double_of(this))
-    });
-    if let Some(i) = integer {
-        return dartforge_to_string_i64(i);
-    }
-    if let Some(d) = real {
-        return dartforge_native_Double_toString(d);
-    }
-    if let Some(t) = simd_string(this) {
-        return HEAP.with(|h| h.borrow_mut().allocate_str(&t));
-    }
-    let cid = dartforge_value_class(this);
-    // A closure: the VM's `Closure::ToCString` — its signature and, for a
-    // tear-off, the function (`from Function 'name':[ static].`).
-    if cid == i64::from(crate::layout::cid::CLOSURE) {
-        // An instantiation (`f<int>`) is described by the function it
-        // instantiates.
-        let code = HEAP.with(|h| {
-            let h = h.borrow();
-            let c = h.closure(this)?;
-            let mut code = c.code;
-            let mut inner = instantiation_parts(&h, &c).map(|(i, _)| i);
-            while let Some(i) = inner {
-                let ci = h.closure(i)?;
-                code = ci.code;
-                inner = instantiation_parts(&h, &ci).map(|(i, _)| i);
-            }
-            Some(code)
-        });
-        let signature = type_text_of_value(this);
-        let from = code
-            .and_then(|code| TEAROFF_NAMES.with(|m| m.borrow().get(&code).cloned()))
-            .map(|(name, is_static)| {
-                format!(" from Function '{name}':{}.", if is_static { " static" } else { "" })
-            })
-            .unwrap_or_default();
-        return HEAP.with(|h| h.borrow_mut().allocate_str(&format!("Closure: {signature}{from}")));
-    }
-    // A `Type` object: the text of its type, like the VM's `Type::ToCString`
-    // (`Error.safeToString(int)` is `int`).
-    if cid == TYPE_CLASS {
-        let t = HEAP.with(|h| h.borrow().object(this).and_then(|o| o.first()).map(|f| f.0));
-        if let Some(t) = t {
-            return dartforge_rti_string(t);
-        }
-    }
-    // A generic with reified arguments: the name includes the arguments
-    // (`Instance of 'Caixa<int>'`), like the VM; without arguments, the class's
-    // registered name.
-    let name_str = text_with_arguments(this)
-        .unwrap_or_else(|| CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned()).unwrap_or_default());
-    HEAP.with(|h| h.borrow_mut().allocate_str(&format!("Instance of '{name_str}'")))
+    let mut out = StringMut::new();
+    push_identity_text(this, false, &mut out);
+    allocate_string(out.end())
 }
 
 /// `Object._haveSameRuntimeType(a, b)`: the same class (the type arguments are

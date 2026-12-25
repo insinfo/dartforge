@@ -73,8 +73,10 @@ Object _dartforgeCallError(String name) =>
 /// puts the `=` after the mark of a private one, so its symbol is shown without
 /// it, unlike that of the forwarder of a member of its interface (2). With 4 added to `type`, the member is
 /// a private one that the receiver's class cannot implement: that throws without
-/// calling `noSuchMethod`.
+/// calling `noSuchMethod`. The VM has no frame of its own there, so this one
+/// stays out of the stack traces.
 @pragma("vm:entry-point")
+@pragma("dartforge:hidden-frame")
 Object? _dartforgeNoSuchMethod(
     Object? receiver,
     int type,

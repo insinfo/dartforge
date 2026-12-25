@@ -61,6 +61,9 @@ const FRAGMENTS: &[&str] = &[
     "natives_hash",
     // Clock, time zone and entropy.
     "natives_system",
+    // `Object.toString` and `Error.safeToString`: the text of a value that does
+    // not run its `toString`.
+    "identity_text",
     // The `RegExp` regular expression engine.
     "regexp",
     // The Unicode data of those expressions, measured on the VM.
@@ -627,6 +630,7 @@ fn effects_table(manifest: &std::path::Path, names: &[String]) -> String {
 /// object space and the per-kind views; the compressed form of the RTI table
 /// (`rti_table`) serves the compiler and the runtime.
 const MODULES: &[&str] = &[
+    "case_mapping",
     "clock",
     "console",
     "host",

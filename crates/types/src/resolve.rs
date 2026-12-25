@@ -14,7 +14,7 @@ use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeParamOwner, TypeTab
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::model::{
     ClassId, ClassKind, Element, ExtensionId, FunctionElement, FunctionElementId, FunctionKind,
-    FunctionRef, LibraryId, Program, TypedefId, UnitId, VariableRef,
+    FunctionRef, LibraryId, Program, TypedefId, UnitId, VariableElement, VariableRef,
 };
 use dartforge_frontend::ast::{self, DeclKind, MemberKind, ParameterKind};
 use dartforge_intern::{Interner, SymbolId};
@@ -1577,39 +1577,9 @@ impl<'a> OutlineResolver<'a> {
                         (None, None)
                     }
                 }
-                VariableRef::Representation { unit, decl } => {
-                    let decl_node = self.program.unit(unit).ast.decl(decl);
-                    if let DeclKind::ExtensionType(ext) = &decl_node.kind {
-                        // The representation is resolved before the instance
-                        // scope (`an611:src/summary2/reference_resolver.dart:204-207`).
-                        let scope = self.get_enclosing_type_param_scope(var.class, None);
-                        // A named representation without a type (`ET(name)`, which
-                        // the parser completes with a synthetic name): for the 3.13.4
-                        // oracle it is a declaring parameter of type `Object?`.
-                        let untyped = matches!(
-                            &self.program.unit(unit).ast.ty(ext.representation_type).kind,
-                            ast::TypeKind::Named { name, .. } if name.len() == 1 && self.interner.resolve(name[0].sym).is_empty()
-                        ) && !self
-                            .interner
-                            .resolve(ext.representation_name.sym)
-                            .is_empty();
-                        let ty = if untyped
-                            && self.program.reference(unit)
-                                == dartforge_diagnostics::AnalyzerReference::V3_13
-                        {
-                            self.core.object_nullable
-                        } else {
-                            self.resolve_annotation(
-                                unit,
-                                ext.representation_type,
-                                var.library,
-                                &scope,
-                            )
-                        };
-                        (Some(ty), Some(ty))
-                    } else {
-                        (None, None)
-                    }
+                VariableRef::Representation { .. } => {
+                    let ty = self.representation_type(var);
+                    (ty, ty)
                 }
                 VariableRef::None => (None, None),
             };
@@ -1620,6 +1590,35 @@ impl<'a> OutlineResolver<'a> {
             });
         }
         data
+    }
+
+    /// The type of `var`, the representation of an extension type.
+    fn representation_type(&mut self, var: &VariableElement) -> Option<TypeId> {
+        let VariableRef::Representation { unit, decl } = var.node else {
+            return None;
+        };
+        let DeclKind::ExtensionType(ext) = &self.program.unit(unit).ast.decl(decl).kind else {
+            return None;
+        };
+        // The representation is resolved before the instance
+        // scope (`an611:src/summary2/reference_resolver.dart:204-207`).
+        let scope = self.get_enclosing_type_param_scope(var.class, None);
+        // A named representation without a type (`ET(name)`, which
+        // the parser completes with a synthetic name): for the 3.13.4
+        // oracle it is a declaring parameter of type `Object?`.
+        let untyped = matches!(
+            &self.program.unit(unit).ast.ty(ext.representation_type).kind,
+            ast::TypeKind::Named { name, .. } if name.len() == 1 && self.interner.resolve(name[0].sym).is_empty()
+        ) && !self
+            .interner
+            .resolve(ext.representation_name.sym)
+            .is_empty();
+        if untyped
+            && self.program.reference(unit) == dartforge_diagnostics::AnalyzerReference::V3_13
+        {
+            return Some(self.core.object_nullable);
+        }
+        Some(self.resolve_annotation(unit, ext.representation_type, var.library, &scope))
     }
 
     fn resolve_functions(
@@ -3137,7 +3136,7 @@ impl<'a> OutlineResolver<'a> {
             index,
         } = v.node
         else {
-            return None;
+            return self.representation_type(v);
         };
         let mem = self.program.unit(unit).ast.member(member);
         let MemberKind::Field(list) = &mem.kind else {

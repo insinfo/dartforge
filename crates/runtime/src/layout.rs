@@ -15,6 +15,14 @@
 /// (`block + 2`).
 pub type Ref = i64;
 
+/// Slack between the limit that generated code checks
+/// ([`context::STACK_LIMIT`]) and the end of the thread's stack: what the runtime
+/// still uses to build and throw the `StackOverflowError` (the stack trace, the
+/// allocation) and for the native calls of a function that got past its prologue,
+/// with the frames that no prologue checks (`emit_native/src/optimize/stack_need.rs`
+/// bounds them).
+pub const STACK_SLACK: usize = 256 * 1024;
+
 /// The header of every block of the object space (16 bytes, fixed C layout: a
 /// contract with the emitter).
 ///
@@ -554,17 +562,38 @@ pub const fn instance_words(n: usize) -> usize {
     capacity(n) + map_words(n)
 }
 
+/// What the sizes below answer for a length whose bytes overflow: more words than
+/// any target has room for, and still few enough for [`block_bytes`] of them (and
+/// the head and the rounding of a region) not to wrap around to a small block.
+pub const TOO_MANY_WORDS: usize = usize::MAX >> 4;
+
+/// Words of `len` elements of `size` bytes, or [`TOO_MANY_WORDS`].
+#[inline]
+const fn element_words(len: usize, size: usize) -> usize {
+    match len.checked_mul(size) {
+        Some(bytes) if bytes <= usize::MAX >> 1 => bytes.div_ceil(8),
+        _ => TOO_MANY_WORDS,
+    }
+}
+
 /// Body words of a string of `len` units: the length and the units (1 or 2 bytes
 /// each), padded with zeros up to the word.
+///
+/// ```
+/// use dartforge_runtime::layout::{TOO_MANY_WORDS, string_words};
+/// assert_eq!(string_words(9, false), 3);
+/// assert_eq!(string_words(5, true), 3);
+/// assert!(string_words((1 << (usize::BITS - 1)) + 1, true) >= TOO_MANY_WORDS);
+/// ```
 #[inline]
 pub const fn string_words(len: usize, two: bool) -> usize {
-    1 + (len * if two { 2 } else { 1 }).div_ceil(8)
+    1 + element_words(len, if two { 2 } else { 1 })
 }
 
 /// Does a list of `len` elements have cards (is it a large object)?
 #[inline]
 pub const fn has_cards(len: usize) -> bool {
-    1 + len > LARGEST_MEDIUM
+    len >= LARGEST_MEDIUM
 }
 
 /// Card words after the last element of a large list.
@@ -579,16 +608,31 @@ pub const fn card_words(len: usize) -> usize {
 
 /// Body words of a `_List`/`_ImmutableList` of `len` elements: the length, the
 /// elements and, if large, the cards.
+///
+/// ```
+/// use dartforge_runtime::layout::{TOO_MANY_WORDS, list_words};
+/// assert_eq!(list_words(3), 4);
+/// assert_eq!(list_words(usize::MAX), TOO_MANY_WORDS);
+/// ```
 #[inline]
 pub const fn list_words(len: usize) -> usize {
+    if len > TOO_MANY_WORDS / 2 {
+        return TOO_MANY_WORDS;
+    }
     1 + len + card_words(len)
 }
 
 /// Body words of an internal typed list of `len` elements of `element_size`
 /// bytes: the length, the data address and the bytes.
+///
+/// ```
+/// use dartforge_runtime::layout::{TOO_MANY_WORDS, typed_words};
+/// assert_eq!(typed_words(3, 4), 4);
+/// assert!(typed_words((1 << (usize::BITS - 3)) + 1, 8) >= TOO_MANY_WORDS);
+/// ```
 #[inline]
 pub const fn typed_words(len: usize, element_size: usize) -> usize {
-    2 + (len * element_size).div_ceil(8)
+    2 + element_words(len, element_size)
 }
 
 /// The size class of a body of `words` words: `1..=64` exact (0 words uses class 1),

@@ -309,7 +309,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `dynamic`, or a type variable whose bound is (`S extends dynamic`: its
     /// members are those of `dynamic`, `static_extension_resolution_7`).
-    fn dynamic_type(&self, t: TypeId) -> bool {
+    pub(super) fn dynamic_type(&self, t: TypeId) -> bool {
         use dartforge_types::table::Type as T;
         let mut t = t;
         // A bound chain is finite (the front end rejects a cycle); the guard

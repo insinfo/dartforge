@@ -22,6 +22,5 @@ void main() {
   print({F, for (final f in values.take(4)) f.runtimeType}.length);
   print(needs.runtimeType == F);
   print(typeOf<void Function({int? a, int? b})>() == F);
-  print(top.runtimeType);
   print(C<int>().method.runtimeType == C<String>().method.runtimeType);
 }

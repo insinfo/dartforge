@@ -199,6 +199,10 @@ dartforge_late_field_set_initializing	0	0	0
 dartforge_list_append	1	0	0
 dartforge_list_from_table	1	0	0
 dartforge_list_from_table_g	1	1	1
+dartforge_list_literal	1	0	0
+dartforge_list_literal_grow	1	0	0
+dartforge_list_literal_spread	1	0	0
+dartforge_list_literal_words	0	0	0
 dartforge_list_new	1	0	0
 dartforge_main_arguments	1	1	0
 dartforge_mark_constant	1	0	0
@@ -216,13 +220,14 @@ dartforge_native_DartApiDLMajorVersion	1	1	0
 dartforge_native_DartApiDLMinorVersion	1	1	0
 dartforge_native_DartForge_GrowableList_reserve	1	1	0
 dartforge_native_DartForge_List_copy	1	1	0
+dartforge_native_DartForge_List_copyRange	1	1	0
 dartforge_native_DartForge_List_fill	1	1	0
+dartforge_native_DartForge_List_fillRange	1	1	0
 dartforge_native_DartForge_Timer_cancel	1	1	0
 dartforge_native_DartForge_Timer_new	1	1	0
 dartforge_native_DartForge_Timer_tick	1	1	0
 dartforge_native_DartForge_capability_new	1	1	0
 dartforge_native_DartForge_check_future_value	1	1	0
-dartforge_native_DartForge_class_not_sendable	1	1	0
 dartforge_native_DartForge_class_transferable	1	1	0
 dartforge_native_DartForge_current_message	1	1	0
 dartforge_native_DartForge_double_bits	1	1	0
@@ -345,6 +350,7 @@ dartforge_native_DartForge_sb_write	1	1	0
 dartforge_native_DartForge_sb_write_char_code	1	1	0
 dartforge_native_DartForge_sb_write_if_string	1	1	0
 dartforge_native_DartForge_scheduleImmediate	1	1	0
+dartforge_native_DartForge_set_continuation_type	1	0	0
 dartforge_native_DartForge_string_codeUnitAt	1	1	1
 dartforge_native_DartForge_string_copy_units	0	0	0
 dartforge_native_DartForge_string_equals	1	1	0
@@ -864,6 +870,8 @@ dartforge_rti_string	1	1	0
 dartforge_rti_subtype	1	1	0
 dartforge_rti_tuple_join	1	0	0
 dartforge_rti_tuple_len	0	0	0
+dartforge_rti_type_equal	0	0	0
+dartforge_rti_type_hash	0	0	0
 dartforge_safepoint	1	1	1
 dartforge_selector	1	1	0
 dartforge_set_main_arguments	1	1	0
@@ -872,6 +880,7 @@ dartforge_set_program_package_config	1	1	0
 dartforge_set_program_script	1	1	0
 dartforge_stack_overflow	1	1	1
 dartforge_stack_overflow_error_new	1	1	1
+dartforge_stack_room	0	0	0
 dartforge_stack_trace_enter	0	0	0
 dartforge_stack_trace_exit	0	0	0
 dartforge_stack_trace_get	1	1	0
@@ -879,6 +888,7 @@ dartforge_stack_trace_string	1	0	0
 dartforge_state_error_new	1	1	1
 dartforge_stop_isolates	1	1	1
 dartforge_string_allocate	1	0	0
+dartforge_string_check_room	1	1	1
 dartforge_string_concat	1	0	0
 dartforge_string_equals	0	0	0
 dartforge_string_hash	0	0	0
@@ -888,6 +898,7 @@ dartforge_string_new	1	0	0
 dartforge_string_repeat	1	1	0
 dartforge_tagged_to_string	1	1	0
 dartforge_tearoff	1	0	0
+dartforge_tearoff_check_shape	1	1	1
 dartforge_tearoff_typed	1	0	0
 dartforge_throw_with_stack_trace	1	1	0
 dartforge_to_string_bool	1	0	0

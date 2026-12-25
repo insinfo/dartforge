@@ -243,6 +243,8 @@ pub struct LlvmEmitter<'a> {
     pinned_at: std::collections::HashMap<BlockId, Vec<(u32, Type)>>,
     /// How long the numbers of the current function are used, once asked.
     lasting: Option<crate::derived::Lasting>,
+    lasting_now: Option<crate::derived::Lasting>,
+    lasting_old: Option<crate::derived_old::Lasting>,
     /// The function returns what LLVM may compute from such a read: every `ret`
     /// holds its value, for the callers that inline the function.
     holds_returned: bool,
@@ -393,9 +395,8 @@ pub struct LlvmEmitter<'a> {
     /// The callers do not check for an exception after a call to one, so its
     /// prologue does not check the stack either: it would return without a value,
     /// and the caller would go on with zero. Such a function is in no cycle of
-    /// calls and runs no Dart code the module does not see, so the few frames
-    /// from it down have to fit the slack under the limit (`STACK_SLACK`,
-    /// `runtime/src/gc_roots.rs`); nothing checks their size yet.
+    /// calls and runs no Dart code the module does not see, and the frames from it
+    /// down fit the slack under the limit (`optimize/stack_need.rs`).
     cannot_throw: std::collections::HashSet<String>,
     /// The `this` of the function being emitted, when its body is direct
     /// ([`Self::direct_body`]).
@@ -536,6 +537,8 @@ impl<'a> LlvmEmitter<'a> {
             object_reads: object_reads::ObjectReads::default(),
             pinned_at: std::collections::HashMap::new(),
             lasting: None,
+            lasting_now: None,
+            lasting_old: None,
             holds_returned: false,
             elided_drops: std::collections::HashSet::new(),
             current_label: String::new(),
@@ -1415,6 +1418,38 @@ impl<'a> LlvmEmitter<'a> {
         });
         let roots = (!counted).then_some(&self.function_roots);
         let (pins, returned) = lasting.pins(func, &self.types, roots, v);
+        // The analysis as it was, and the new one with the tree from the start.
+        let mut old = self.lasting_old.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            crate::derived_old::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0))
+        });
+        let mut now = self.lasting_now.take().unwrap_or_else(|| {
+            let frees =
+                |i: &Instruction| self.may_collect(i) || counted && crate::derived::releases(i);
+            let mut l =
+                crate::derived::Lasting::new(func, &frees, &|b| converting_blocks.contains(&b.0));
+            l.patience = 0;
+            l
+        });
+        let answer = |a: &dyn std::fmt::Debug| format!("{a:?}");
+        let expected = answer(&old.pins(func, &self.types, roots, v));
+        assert_eq!(
+            answer(&(&pins, returned)),
+            expected,
+            "v{} of {}",
+            v.0,
+            func.symbol
+        );
+        let tree = now.pins(func, &self.types, roots, v);
+        assert_eq!(answer(&tree), expected, "tree: v{} of {}", v.0, func.symbol);
+        if let Ok(path) = std::env::var("DARTFORGE_N89") {
+            use std::io::Write;
+            let mut file = (std::fs::OpenOptions::new().create(true).append(true).open(path)).unwrap();
+            writeln!(file, "asked {} {counted} {}", expected.split(['(', ',', ')']).nth(1).unwrap(), func.blocks.len()).unwrap();
+        }
+        self.lasting_old = Some(old);
+        self.lasting_now = Some(now);
         self.holds_returned |= returned;
         match pins {
             Pins::None => {}
@@ -1566,8 +1601,15 @@ impl<'a> LlvmEmitter<'a> {
                 .map(|b| b.instructions.len())
                 .sum::<usize>()
                 >= 2000;
+        // A frame larger than a page touches each page in order, so it cannot step
+        // over the guard page of the stack. (Windows always does.)
+        let probes = if crate::target::is_unix() {
+            " \"probe-stack\"=\"inline-asm\""
+        } else {
+            ""
+        };
         let attributes = format!(
-            "{}{}{}{} \"disable-tail-calls\"=\"true\"",
+            "{}{}{}{}{probes} \"disable-tail-calls\"=\"true\"",
             if self.optimize_size { " optsize" } else { "" },
             if no_outline { " \"nooutline\"" } else { "" },
             inline_attribute,
@@ -1667,6 +1709,8 @@ impl<'a> LlvmEmitter<'a> {
         self.slots = std::mem::take(&mut analysis.slots);
         self.function_roots = analysis;
         self.lasting = None;
+        self.lasting_now = None;
+        self.lasting_old = None;
         self.pinned_at.clear();
         self.holds_returned = false;
         if crate::derived::verifies()
@@ -1708,7 +1752,9 @@ impl<'a> LlvmEmitter<'a> {
         };
         self.has_frame = !self.slots.is_empty() || self.check.is_some();
         self.pending_conditions = pending_conditions(func);
-        self.has_ctx = self.has_frame || Self::requires_explicit_context(func, tab);
+        self.has_ctx = self.has_frame
+            || Self::requires_explicit_context(func, tab)
+            || self.module.checks_deep_stack.contains(&func.symbol);
         // The context parameter: the body that needs the context is `<symbol>$cx`
         // and receives it; `<symbol>` becomes the thunk (after the body).
         self.context_in_parameter = self.has_ctx && self.context_symbols.contains(&func.symbol);
@@ -4011,9 +4057,101 @@ impl<'a> LlvmEmitter<'a> {
             self.out.push_str(&annotated);
             self.debug_info = Some(dep);
         }
+        // WebAssembly counts the real frames (`wasm_frames.rs`). A function whose
+        // callers expect no failure has none to give: it was under
+        // `UNCHECKED_CHAIN` before the inliner copied others into it.
+        let frame = crate::optimize::stack_need::frame(func);
+        if frame > crate::optimize::stack_need::OWN_FRAME
+            && !wasm
+            && !self.cannot_throw.contains(&func.symbol)
+        {
+            self.emit_large_frame_entry(func, frame, function_start, linkage, &comdat);
+        }
         if self.context_symbols.contains(&func.symbol) {
             self.emit_context_thunk(func, linkage, &comdat);
         }
+    }
+
+    /// The entry of a function whose frame may take up to `frame` bytes, more than
+    /// the slack under the limit holds: it checks the room for all of it and only
+    /// then jumps to the body, just written at `start`, which goes to
+    /// `<symbol>$deep`. The prologue of the body itself would be too late: it
+    /// writes to its frame before any instruction of the function runs.
+    fn emit_large_frame_entry(
+        &mut self,
+        func: &Function,
+        frame: usize,
+        start: usize,
+        linkage: &str,
+        comdat: &str,
+    ) {
+        let suffix = if self.context_in_parameter { "$cx" } else { "" };
+        let (name, deep) = (
+            format!("{}{suffix}", func.symbol),
+            format!("{}$deep{suffix}", func.symbol),
+        );
+        let text = self.out.split_off(start);
+        let define = text.find("define ").expect("the body of the function");
+        let (before, body) = text.split_at(define);
+        let (header, rest) = body.split_once('\n').expect("the header of the body");
+        let mut header = header.replacen(&format!("@{name}("), &format!("@{deep}("), 1);
+        if !comdat.is_empty() {
+            let own = if suffix.is_empty() {
+                comdat.to_string()
+            } else {
+                format!(" comdat($\"{name}\")")
+            };
+            header = header.replacen(&own, &format!(" comdat($\"{deep}\")"), 1);
+            self.comdats.push(deep.clone());
+        }
+        if !header.contains(" noinline") {
+            header = header.replacen(") ", ") noinline ", 1);
+        }
+        write!(self.out, "{before}{header}\n{rest}").unwrap();
+
+        let ret_ty = func.return_ty.llvm_ir();
+        let mut params: Vec<String> = (func.params.iter())
+            .map(|(vid, _, ty)| format!("{} %v{}", ty.llvm_ir(), vid.0))
+            .collect();
+        if self.context_in_parameter {
+            params.insert(0, "ptr %ctx".to_string());
+        }
+        let params = params.join(", ");
+        let own_comdat = match (comdat.is_empty(), suffix) {
+            (true, _) => String::new(),
+            (_, "") => comdat.to_string(),
+            _ => format!(" comdat($\"{name}\")"),
+        };
+        let optsize = if self.optimize_size { " optsize" } else { "" };
+        writeln!(
+            self.out,
+            "define {linkage}{ret_ty} @{name}({params}){optsize}{own_comdat} {{"
+        )
+        .unwrap();
+        let failed = match (self.tab.is_some(), func.return_ty) {
+            (true, _) => "call void @df.throw()\n  unreachable".to_string(),
+            (_, Type::Void) => "ret void".to_string(),
+            (_, _) => format!("ret {ret_ty} zeroinitializer"),
+        };
+        let (result, ret) = if func.return_ty == Type::Void {
+            ("", "ret void".to_string())
+        } else {
+            ("%r = ", format!("ret {ret_ty} %r"))
+        };
+        writeln!(
+            self.out,
+            "  %room = call i64 @dartforge_stack_room(i64 {frame})\n\
+             \x20 %over = icmp eq i64 %room, 0\n\
+             \x20 br i1 %over, label %overflow, label %body\n\
+             overflow:\n\
+             \x20 call void @dartforge_stack_overflow()\n\
+             \x20 {failed}\n\
+             body:\n\
+             \x20 {result}musttail call {ret_ty} @{deep}({params})\n\
+             \x20 {ret}\n\
+             }}\n"
+        )
+        .unwrap();
     }
 
     /// The other half of the pair of [`Self::with_context_parameter`], after the
@@ -6613,8 +6751,9 @@ impl<'a> LlvmEmitter<'a> {
     /// the address of a marker `alloca` stood for the stack pointer: 16 bytes of
     /// frame per activation (`fib`: 0x40 → 0x30, which then fits the pre-indexed
     /// `stp`/`ldp`). The register is read before the `sub sp` of the function:
-    /// the slack of `STACK_SLACK` (`runtime/src/gc_roots.rs`, 256 KiB) covers the
-    /// frame of the function itself. `llvm.sponentry` would do the same but
+    /// the slack of `STACK_SLACK` (`runtime/src/layout.rs`, 256 KiB) covers the
+    /// frame of the function itself, but a large one
+    /// ([`Self::emit_large_frame_entry`]). `llvm.sponentry` would do the same but
     /// crashes the x86-64 Windows backend of LLVM 22.
     fn emit_stack_check(&mut self, func: &Function) {
         let by_tables = self.tab.is_some();
@@ -7846,7 +7985,7 @@ impl<'a> LlvmEmitter<'a> {
     /// Some call of `func` can run Dart code, so a recursion may pass through
     /// it: only then does it need the stack check. A function that only calls
     /// the runtime functions that never run Dart adds one frame, which the
-    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/gc_roots.rs`),
+    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/layout.rs`),
     /// and no cycle of calls can come back to it. A function that stores a
     /// global (an initializer, a constant cache) keeps it too: it runs a
     /// handful of times, and its failure exit is the one that keeps a partial
