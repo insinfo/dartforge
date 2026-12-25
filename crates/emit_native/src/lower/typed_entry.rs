@@ -228,11 +228,22 @@ fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
             .is_some_and(|c| mentions_covariant_by_class(ctx, q.ty, c))
 }
 
+/// The members of an extension type are static functions: the static type of the
+/// receiver gives them its type arguments, and no other member overrides them.
+fn of_extension_type(ctx: &Context, fid: usize) -> bool {
+    let class = ctx.program.functions[fid].class;
+    class.is_some_and(|c| ctx.is_extension_type(c))
+}
+
 /// Parameter `i` of `fid` is covariant: in the member itself, or because the
 /// corresponding one of a same-named member of some supertype of the class is
 /// (covariance is inherited through overriding: `ParameterElement.isCovariant`
-/// and the `isGenericCovariantImpl` that the CFE propagates).
+/// and the `isGenericCovariantImpl` that the CFE propagates). No parameter of a
+/// member of an extension type is.
 fn inherited_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+    if of_extension_type(ctx, fid) {
+        return false;
+    }
     if covariant_in(ctx, fid, i) {
         return true;
     }
@@ -669,10 +680,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })?;
         let (class, ty) = match member {
             MemberRef::Variable(v) => {
-                if access != e {
+                let var = &self.ctx.program.variables[v.0 as usize];
+                // A static one has no receiver, and the type variables of its class
+                // in its type are those of the function that it holds
+                // (`static const create = Box.new;`).
+                if access != e || var.static_ {
                     return None;
                 }
-                let var = &self.ctx.program.variables[v.0 as usize];
                 (var.class?, super::members::variable_type(self.ctx, v))
             }
             MemberRef::Function(f) => {

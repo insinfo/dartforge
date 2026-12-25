@@ -502,6 +502,44 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.emit_expr(e, recorded.as_ref().or(ty)).0
     }
 
+    /// The function that the common inference converts `value` to before it is
+    /// written, and its type: the element of the `for`-`in` over `node`, or the
+    /// result of the operator of the compound assignment, `++` or `--` `node`.
+    fn written_function(&mut self, node: ExprId, value: &Js) -> Option<(Js, Ty)> {
+        use dartforge_types::table::Type;
+        let ctx = self.ctx;
+        let unit = ctx.bodies.units.get(self.unit.0 as usize)?;
+        let conversion = unit.written_functions.get(&node)?;
+        let from = match ctx.table.get(conversion.from) {
+            Type::Intersection { bound, .. } => *bound,
+            _ => conversion.from,
+        };
+        let to = (ctx.ty_of(conversion.to)).subst_prop(&self.shared_params);
+        let mut ty = ctx.ty_of(from).subst_prop(&self.shared_params);
+        let types: Option<Vec<Ty>> = conversion
+            .type_args
+            .iter()
+            .map(|&t| self.common_ty_in_scope(t))
+            .collect();
+        let call = conversion.call;
+        let mut value = value.clone();
+        if call && let Some(tear_off) = self.ext_type_call_of_type(&value, from) {
+            (value, ty) = tear_off;
+        }
+        let (js, _) = self.coerce_inferred(value, ty, &to, true, types.as_deref());
+        Some((js, to))
+    }
+
+    /// Converts `value`, of type `ty`, what the operator of the compound
+    /// assignment, `++` or `--` `node` gives, to the type written, when it is
+    /// `dynamic` or becomes a function.
+    fn converted_operator_result(&mut self, node: ExprId, value: Js, ty: Ty) -> (Js, Ty) {
+        match self.written_function(node, &value) {
+            Some(function) => function,
+            None => (self.coerce_operator_result(node, value), ty),
+        }
+    }
+
     /// Converts `value`, what the operator of the compound assignment, `++` or
     /// `--` `node` gives, to the type written, when it is `dynamic`.
     fn coerce_operator_result(&self, node: ExprId, value: Js) -> Js {
@@ -565,6 +603,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(bound) if !bound.is_dynamic() => bound,
             _ => ty,
         }
+    }
+
+    /// `e` is a callable object whose `call` the common inference tore off.
+    fn is_implicit_call(&self, e: ExprId) -> bool {
+        (self.ctx.bodies.units.get(self.unit.0 as usize))
+            .is_some_and(|unit| unit.implicit_calls.contains(&e))
     }
 
     /// The type of `e`, of type `ty`, for its conversion to `expected`: where a
@@ -794,11 +838,52 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(exp) => {
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
+                // `FutureOr<int Function(int)> f = callable;` tears off too.
+                let mut exp = exp;
+                let function;
+                let (mut js, mut ty) = (js, ty);
+                if self.is_implicit_call(e) {
+                    let future_or = matches!(exp, Ty::FutureOr { .. });
+                    while let Ty::FutureOr { arg, .. } = exp {
+                        exp = arg;
+                    }
+                    // A `FutureOr` instantiates nothing: the `return` of the
+                    // `async` body does, on its whole value
+                    // ([`Self::convert_async_value`]).
+                    if future_or
+                        && inferred.is_none()
+                        && let Some(class) = self.ctx.function_
+                    {
+                        function = Ty::Iface {
+                            class,
+                            args: Vec::new(),
+                            nullable: true,
+                        };
+                        exp = &function;
+                    }
+                    if whole && let Some(call) = self.ext_type_call_tearoff(&js, e) {
+                        (js, ty) = call;
+                    }
+                } else if matches!(ty, Ty::Fn { .. }) && self.ext_type_of_expr(e).is_some() {
+                    // A function represents the object: it is not what the
+                    // context expects, and stays as it is.
+                    return (js, ty);
+                }
                 let ty = if whole {
                     self.converted_ty(e, ty, exp)
                 } else {
                     ty
                 };
+                // `o = id;`, with `o` declared `Object` and promoted to a function
+                // type: the inference instantiated `id` for the promoted type.
+                let mut instantiated = None;
+                if inferred.is_some()
+                    && !self.is_implicit_call(e)
+                    && !matches!(exp, Ty::Fn { .. } | Ty::FutureOr { .. })
+                {
+                    instantiated = self.common_type(e);
+                }
+                let exp = instantiated.as_ref().unwrap_or(exp);
                 self.coerce_inferred(js, ty, exp, whole, inferred.as_deref())
             }
             None => (js, ty),
@@ -2589,7 +2674,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     match target {
                         ast::ForInTarget::Declared { name, ty, .. } => {
                             let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
-                            let value = self.checked_loop_value(&current, &et, &t);
+                            let value = self.checked_loop_value(*iterable, &current, &et, &t);
                             let jsn = self.declare(name.sym, t);
                             crate::emit_line!(self.w, "let {jsn} = {value};");
                         }
@@ -2599,8 +2684,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             self.emit_pattern_bind_stmt(*pattern, &t, &et);
                         }
                         ast::ForInTarget::Expression(e) => {
-                            let value = self.checked_target_value(*e, &current, &et);
-                            let (ljs, _) = self.emit_assign_to(*e, &value, &et);
+                            let (value, ty) =
+                                self.checked_target_value(*iterable, *e, &current, &et);
+                            let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                             crate::emit_line!(self.w, "{};", ljs.code);
                         }
                     }
@@ -2617,7 +2703,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 match target {
                     ast::ForInTarget::Declared { name, ty, .. } if source.is_some() => {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
-                        let value = self.checked_loop_value(source.as_ref().unwrap(), &et, &t);
+                        let value =
+                            self.checked_loop_value(*iterable, source.as_ref().unwrap(), &et, &t);
                         let jsn = self.declare(name.sym, t);
                         crate::emit_line!(self.w, "let {jsn} = {value};");
                     }
@@ -2625,7 +2712,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         let t = ty.map(|t| self.resolve_type(t)).unwrap_or(et.clone());
                         let jsn = self.declare(name.sym, t.clone());
                         crate::open_block!(self.w, "for (let {jsn} of {}) {{", ijs.code);
-                        let value = self.checked_loop_value(&jsn, &et, &t);
+                        let value = self.checked_loop_value(*iterable, &jsn, &et, &t);
                         if value != jsn {
                             crate::emit_line!(self.w, "{jsn} = {value};");
                         }
@@ -2644,8 +2731,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             crate::open_block!(self.w, "for ({t} of {}) {{", ijs.code);
                             t
                         });
-                        let value = self.checked_target_value(*e, &x, &et);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &et);
+                        let (value, ty) = self.checked_target_value(*iterable, *e, &x, &et);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
@@ -6602,7 +6689,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The loop variable's value of a `for`-in: `value` cast to the declared
     /// type when the elements are `dynamic`.
-    pub fn checked_loop_value(&self, value: &str, element: &Ty, declared: &Ty) -> String {
+    pub fn checked_loop_value(
+        &mut self,
+        iterable: ExprId,
+        value: &str,
+        element: &Ty,
+        declared: &Ty,
+    ) -> String {
+        match self.written_function(iterable, &Js::prim(value.to_string())) {
+            Some((function, _)) => function.at(P_ASSIGN).into_owned(),
+            None => self.checked_element(value, element, declared),
+        }
+    }
+
+    /// `value`, converted to `declared` when `element` is `dynamic`.
+    fn checked_element(&self, value: &str, element: &Ty, declared: &Ty) -> String {
         if element.is_dynamic() && !declared.is_dynamic() && self.checks.downcasts {
             self.as_cast(&Js::prim(value.to_string()), declared).code
         } else {
@@ -6613,7 +6714,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// [`Self::checked_loop_value`] of a loop that writes the existing
     /// `target`. For a local, only by what the common inference recorded: its
     /// type here may be the promoted one.
-    pub fn checked_target_value(&mut self, target: ExprId, value: &str, element: &Ty) -> Js {
+    pub fn checked_target_value(
+        &mut self,
+        iterable: ExprId,
+        target: ExprId,
+        value: &str,
+        element: &Ty,
+    ) -> (Js, Ty) {
+        if let Some(function) = self.written_function(iterable, &Js::prim(value.to_string())) {
+            return function;
+        }
         let mut value = value.to_string();
         if element.is_dynamic() {
             let local = matches!(
@@ -6625,10 +6735,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 recorded => recorded,
             };
             if let Some(t) = written {
-                value = self.checked_loop_value(&value, element, &t);
+                value = self.checked_element(&value, element, &t);
             }
         }
-        Js::prim(value)
+        (Js::prim(value), element.clone())
     }
 
     /// The parameter type of the setter `f`.
@@ -7924,21 +8034,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         if prefix {
             let (res, rty) = self.emit_binop_values(bop, read, &read_ty, v, &vty, Some(node));
-            let res = self.coerce_operator_result(node, res);
+            let ty = if literal.is_some() { read_ty } else { rty };
+            let (res, ty) = self.converted_operator_result(node, res, ty);
             let assign = write(self, &res);
             let code = if prefix_parts.is_empty() {
                 assign.code
             } else {
                 format!("{}, {}", prefix_parts.join(", "), assign.code)
             };
-            let ty = if literal.is_some() { read_ty } else { rty };
             (Js::new(code, P_COMMA).paren(), ty)
         } else {
             // Postfix increment: the old value.
             let old = self.temp();
-            let (res, _) =
+            let (res, rty) =
                 self.emit_binop_values(bop, Js::prim(old.clone()), &read_ty, v, &vty, Some(node));
-            let res = self.coerce_operator_result(node, res);
+            let (res, _) = self.converted_operator_result(node, res, rty);
             let assign = write(self, &res);
             // Production: `x++` of a local number that the emitter reads and
             // writes as a plain JavaScript variable with the JavaScript

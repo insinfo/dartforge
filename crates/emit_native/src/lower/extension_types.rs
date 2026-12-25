@@ -634,7 +634,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if matches!(ast.expr(value).kind, ExprKind::This) && self.this_ext_type.is_some() {
             receiver = self.implicit_receiver();
         }
-        let ty = self.bound_of(receiver?);
+        self.implicit_call_of_type_te(receiver?)
+    }
+
+    /// [`Self::implicit_call_te`] of a value of static type `t`.
+    pub fn implicit_call_of_type_te(&self, t: TypeId) -> Option<(MemberRef, Option<TypeId>)> {
+        let ty = self.bound_of(t);
         let dartforge_types::table::Type::ExtensionType { decl: class, .. } =
             self.ctx.table.get(ty)
         else {
