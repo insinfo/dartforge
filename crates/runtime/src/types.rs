@@ -2376,18 +2376,44 @@ pub extern "C" fn dartforge_rti_as_with_context(v: i64, t: i64, context: i64, na
 /// not a subtype of type 'String' of 'value'").
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_check_future_value(future: i64, value: i64) {
-    let t = RTI.with(|u| {
-        let mut u = u.borrow_mut();
-        let s = ref_type(&mut u, future);
-        let Type::Interface(class, args) = u.ty(s).clone() else {
-            return None;
-        };
-        let target = u.rt.future;
-        u.as_supertype(class, &args, target)?.first().copied()
-    });
-    let Some(t) = t else { return };
+    let Some(t) = RTI.with(|u| future_value_type(&mut u.borrow_mut(), future)) else {
+        return;
+    };
     let name = HEAP.with(|h| h.borrow_mut().allocate_str("value"));
     with_roots(&[name], || dartforge_rti_as_with_context(value, t, 2, name));
+}
+
+/// The `T` of the object `future` as a `Future<T>`.
+fn future_value_type(u: &mut Universe, future: i64) -> Option<i64> {
+    let s = ref_type(u, future);
+    let Type::Interface(class, args) = u.ty(s).clone() else {
+        return None;
+    };
+    let target = u.rt.future;
+    u.as_supertype(class, &args, target)?.first().copied()
+}
+
+/// `_setContinuationType(callback, future)` of `async_patch.dart`: the
+/// continuation of an `await` of a user-defined `Future<T>` is a
+/// `dynamic Function(T)`, as the VM's callback instantiated with `T`
+/// (`_awaitUserDefinedFuture`). Its code takes any value and checks it with
+/// [`dartforge_native_DartForge_check_future_value`].
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_set_continuation_type(callback: i64, future: i64) {
+    let ty = RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let t = future_value_type(&mut u, future)?;
+        let f = ref_type(&mut u, callback);
+        let mut function = u.ty(f).clone();
+        let Type::Function { pos, .. } = &mut function else {
+            return None;
+        };
+        *pos.first_mut()? = t;
+        Some(u.intern(function))
+    });
+    if let Some(ty) = ty {
+        dartforge_rti_set(callback, ty);
+    }
 }
 
 /// Heap class id of the `Type` object (the VM's `_Type`): an object with the

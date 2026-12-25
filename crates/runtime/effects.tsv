@@ -345,6 +345,7 @@ dartforge_native_DartForge_sb_write	1	1	0
 dartforge_native_DartForge_sb_write_char_code	1	1	0
 dartforge_native_DartForge_sb_write_if_string	1	1	0
 dartforge_native_DartForge_scheduleImmediate	1	1	0
+dartforge_native_DartForge_set_continuation_type	1	0	0
 dartforge_native_DartForge_string_codeUnitAt	1	1	1
 dartforge_native_DartForge_string_copy_units	0	0	0
 dartforge_native_DartForge_string_equals	1	1	0

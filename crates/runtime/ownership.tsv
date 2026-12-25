@@ -355,6 +355,7 @@ dartforge_native_DartForge_GrowableList_reserve	ref:borrow,i64:scalar	void:scala
 dartforge_native_DartForge_List_copy	ref:borrow,ref:borrow,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_List_fill	ref:borrow,ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_Timer_cancel	i64:scalar	void:scalar	0	1	pending
+dartforge_native_DartForge_check_future_value	ref:borrow,ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_class_not_sendable	ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_class_transferable	ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_ffi_callback_delete	i64:scalar	void:scalar	0	1	pending
@@ -381,6 +382,7 @@ dartforge_native_DartForge_ports_dispatcher	ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_sb_write	ref:borrow,ref:borrow	void:scalar	1	1	pending
 dartforge_native_DartForge_sb_write_char_code	ref:borrow,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_scheduleImmediate	ref:borrow	void:scalar	1	1	pending
+dartforge_native_DartForge_set_continuation_type	ref:borrow,ref:borrow	void:scalar	0	1	normal
 dartforge_native_DartForge_string_split_by_code	ref:borrow,ref:borrow,i64:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_tls_context_alpn	ref:borrow,ref:borrow,u8:scalar	void:scalar	1	1	pending
 dartforge_native_DartForge_tls_context_set_min_version	ref:borrow,i64:scalar	void:scalar	1	1	pending

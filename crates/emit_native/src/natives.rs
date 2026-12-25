@@ -311,6 +311,7 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DartForge_regexp_name"),
     runtime("DartForge_regexp_name_index"),
     runtime("DartForge_scheduleImmediate"),
+    runtime("DartForge_set_continuation_type"),
     runtime("DartForge_string_copy_units"),
     runtime("DartForge_string_equals"),
     runtime("DartForge_string_equals_object"),
