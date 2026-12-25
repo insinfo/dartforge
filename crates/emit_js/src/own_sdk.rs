@@ -1019,7 +1019,7 @@ fn const_int_expr(
 }
 
 /// The unit and initializer of the `const` variable `v`.
-fn const_initializer(
+pub(crate) fn const_initializer(
     p: &dartforge_elements::model::Program,
     v: VariableId,
 ) -> Option<(dartforge_elements::model::UnitId, ast::ExprId)> {
@@ -1046,7 +1046,7 @@ fn const_initializer(
 
 /// A decimal or `0x` hexadecimal `int` literal without separators, if it fits
 /// in 53 bits.
-fn int_literal_value(text: &str) -> Option<i64> {
+pub(crate) fn int_literal_value(text: &str) -> Option<i64> {
     let v = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(h) => i64::from_str_radix(h, 16).ok()?,
         None => text.parse::<i64>().ok()?,
@@ -1272,7 +1272,19 @@ pub struct CovarianceStub {
     pub library: LibraryId,
     pub implementation: FunctionElementId,
     pub signature: Ty,
-    pub checks: Vec<(StubParam, Ty)>,
+    pub checks: Vec<StubCheck>,
+}
+
+/// A parameter of a [`CovarianceStub`], reified as `Object?` in `c`.
+pub struct StubCheck {
+    pub param: StubParam,
+    /// The type of the implementation, in the parameters of `c`.
+    pub ty: Ty,
+    /// The stub tests the value. Without parameter checks (`-O3`, `-O4`)
+    /// `dart2js` keeps the test of a parameter written `covariant` in the
+    /// interface alone, a cast in the stub of the CFE, and drops the one that
+    /// comes from the type parameters of a class (JS126).
+    pub tested: bool,
 }
 
 pub(crate) fn ast_params<'a>(ctx: &Ctx<'a>, fid: FunctionElementId) -> &'a [ast::Parameter] {
@@ -1331,20 +1343,8 @@ fn param_covariant_in(ctx: &Ctx, k: ClassId, g: FunctionElementId, j: usize) -> 
         || ast_params(ctx, g).get(j).is_some_and(|q| q.covariant)
 }
 
-pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
-    let class = ctx.program.class(c);
-    if ctx.libs[class.library.0 as usize].is_sdk
-        || !crate::checks::Checks::level_default(ctx).parameters
-        || class.kind == dartforge_elements::model::ClassKind::Mixin
-    {
-        return Vec::new();
-    }
-    // An enum extends a class of the SDK, whose members are checked.
-    let sc = class.supertype_class;
-    if sc.is_none() && class.mixin_classes.is_empty() {
-        return Vec::new();
-    }
-    // `c` and its supertypes.
+/// `c` and its supertypes, without `Object`.
+fn with_supertypes(ctx: &Ctx, c: ClassId) -> Vec<ClassId> {
     let mut closure: Vec<ClassId> = Vec::new();
     let mut stack = vec![c];
     while let Some(k) = stack.pop() {
@@ -1358,6 +1358,23 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                 .filter_map(|s| s.class()),
         );
     }
+    closure
+}
+
+pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
+    let class = ctx.program.class(c);
+    if ctx.libs[class.library.0 as usize].is_sdk
+        || class.kind == dartforge_elements::model::ClassKind::Mixin
+    {
+        return Vec::new();
+    }
+    let implicit = crate::checks::Checks::level_default(ctx).parameters;
+    // An enum extends a class of the SDK, whose members are checked.
+    let sc = class.supertype_class;
+    if sc.is_none() && class.mixin_classes.is_empty() {
+        return Vec::new();
+    }
+    let closure = with_supertypes(ctx, c);
     // A private name is a member of each library that declares it.
     let mut names: Vec<(SymbolId, LibraryId)> = Vec::new();
     for &k in &closure {
@@ -1453,13 +1470,30 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
         else {
             continue;
         };
+        // Some declaration of the parameter in `classes` has the word
+        // `covariant`.
+        let written = |classes: &[ClassId], p: &dartforge_types::ParameterTypeData, i: usize| {
+            classes.iter().any(|&k| {
+                ctx.declared_for(k, sym, library).is_some_and(|g| {
+                    let gp = &ctx.outline.functions[g.0 as usize].parameters;
+                    matching_param(gp, p, i)
+                        .is_some_and(|j| ast_params(ctx, g).get(j).is_some_and(|q| q.covariant))
+                })
+            })
+        };
+        let above = (!implicit).then(|| with_supertypes(ctx, owner));
         let mut checks = Vec::new();
         for (i, p) in imp_params.iter().enumerate() {
             let already = imp_ast.get(i).is_some_and(|q| {
                 param_covariant_in(ctx, owner, imp_fid, i)
                     || overrides_covariant(ctx, owner, imp_fid, i, q)
             });
-            if already {
+            // The implementation makes no test of its own at these levels.
+            let tested = match &above {
+                None => !already,
+                Some(above) => written(&closure, p, i) && !written(above, p, i),
+            };
+            if already && !tested {
                 continue;
             }
             let needed = closure.iter().any(|&k| {
@@ -1489,7 +1523,7 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
             if is_top(ctx, &ty) {
                 continue;
             }
-            checks.push((param, ty));
+            checks.push(StubCheck { param, ty, tested });
         }
         if !checks.is_empty() {
             out.push(CovarianceStub {

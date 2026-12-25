@@ -2,7 +2,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, static_member_name};
 use crate::ctx::MemberKind;
-use crate::expr::{Guard, IdentTarget};
+use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
 use dartforge_elements::model::{ClassId, Element, FunctionKind};
@@ -20,7 +20,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Js, Ty, Vec<Guard>) {
         if let Some(extension) = self.implicit_call_extension(node, target) {
             let (value, ty, guards) = self.emit_target(target);
-            self.forced_ext = Some(extension);
+            self.forced_ext
+                .get_or_insert(ExtensionAccess(extension, ExtensionSite::Expression(node)));
             let (js, ty) =
                 self.emit_method_call(&value, &ty, "call", arguments, expected, false, None);
             return (js, ty, guards);
@@ -194,7 +195,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             arguments,
                             expected,
                             false,
-                            None,
+                            Some(target),
                         );
                         (js, ty, vec![])
                     }
@@ -210,7 +211,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             arguments,
                             expected,
                             false,
-                            None,
+                            Some(target),
                         );
                         (js, ty, vec![])
                     }
@@ -218,7 +219,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // The extension's own member is lexical: it wins over
                         // a member of the `on` type with the same name.
                         let t = self.extension_this.clone().unwrap_or(Ty::Dynamic);
-                        self.forced_ext = Some(ext);
+                        self.forced_ext = Some(ExtensionAccess(ext, ExtensionSite::Lexical));
                         let (js, ty) = self.emit_method_call(
                             &Js::prim("$this"),
                             &t,
@@ -909,7 +910,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             _ => {}
         }
         if !is_super {
-            self.choose_extension(node, recv_ty, name);
+            self.choose_extension(node, name);
         }
         if self.forced_ext.is_some() {
             if let Some(r) = self.try_extension_call(recv, &recv_nn, name, arguments, expected) {
@@ -1271,7 +1272,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         expected: Option<&Ty>,
     ) -> Option<(Js, Ty)> {
         let found = self.find_extension_member(recv_ty, name, false);
-        self.forced_ext = None;
+        let access = self.forced_ext.take();
         let (ext, fid, subst) = found?;
         let f = self.ctx.program.function(fid);
         let e = self.ctx.program.extension(ext);
@@ -1300,77 +1301,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         let ext_name = self.extension_js_name(ext);
         let lib_var = self.lib_var(e.library);
-        let ext_tps: Vec<u32> = self.ctx.outline.extensions[ext.0 as usize]
-            .type_params
-            .iter()
-            .map(|p| p.0)
-            .collect();
-        let fty = self.ctx.fn_ty(fid);
         match f.kind {
             FunctionKind::Function | FunctionKind::Operator => {
-                // Free parameters: the extension's (partially bound) + the method's.
-                let (mtps, inner) = match &fty {
-                    Ty::Fn {
-                        type_params,
-                        ret,
-                        pos,
-                        opt,
-                        named,
-                        nullable,
-                    } => (
-                        type_params.clone(),
-                        Ty::Fn {
-                            type_params: vec![],
-                            ret: ret.clone(),
-                            pos: pos.clone(),
-                            opt: opt.clone(),
-                            named: named.clone(),
-                            nullable: *nullable,
-                        },
-                    ),
-                    t => (vec![], t.clone()),
-                };
-                let mut free: Vec<u32> = ext_tps.clone();
-                let mut s = subst.clone();
-                // The method's own parameters from the common instantiation,
-                // when there is one; the extension's still come from the
-                // application that was found.
-                let common = if mtps.is_empty() {
-                    None
-                } else {
-                    self.common_instantiation(arguments, mtps.len())
-                };
-                let inner = match common {
-                    Some(inst) => {
-                        for (p, t) in mtps.iter().zip(inst) {
-                            s.insert(p.id, t);
-                        }
-                        inner.subst(&s)
-                    }
-                    None => {
-                        free.extend(mtps.iter().map(|p| p.id));
-                        inner
-                    }
-                };
-                let (args, _) = self.emit_args_infer(&inner, arguments, &free, &mut s, expected);
-                let mut all: Vec<String> = ext_tps
-                    .iter()
-                    .map(|p| self.rti(s.get(p).unwrap_or(&Ty::Dynamic)))
-                    .collect();
-                for p in &mtps {
-                    let t = s
-                        .get(&p.id)
-                        .cloned()
-                        .unwrap_or_else(|| self.default_type_arg(&p.bound));
-                    s.insert(p.id, t.clone());
-                    all.push(self.rti(&t));
-                }
+                let fty = self.ctx.fn_ty(fid).subst_prop(&subst);
+                let (args, ret, method_args) = self.emit_args_for(&fty, arguments, expected);
+                let mut all = self.ext_type_args(ext, &subst);
+                all.extend(method_args);
                 all.push(recv.code.clone());
                 all.extend(args);
-                let ret = match &inner {
-                    Ty::Fn { ret, .. } => ret.subst(&s),
-                    _ => Ty::Dynamic,
-                };
                 Some((
                     Js::prim(format!(
                         "{lib_var}[{}]({})",
@@ -1382,7 +1320,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             FunctionKind::Getter => {
                 // The getter of the same extension, which may be a written one.
-                self.forced_ext = Some(ext);
+                self.forced_ext = access;
                 let (g, gty) = self.try_extension_get(recv, recv_ty, name)?;
                 Some(self.emit_fn_value_call(&g, &gty, arguments, expected))
             }
@@ -1604,8 +1542,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 ret,
             ));
         }
-        // `Ext(x).m()` is handled as a call on `Ext(x)`; only statics here.
-        None
+        let (value, ty) = self.extension_static_get(ext, name)?;
+        Some(self.emit_fn_value_call(&value, &ty, arguments, expected))
     }
 
     /// The call of a trusted identity cast ([`crate::checks::trusted_identity`],
@@ -2075,7 +2013,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue) = self.declare_params(params, expected_fn.as_ref());
+        let (param_js, prologue, names) =
+            self.declare_params_with_names(params, expected_fn.as_ref());
+        let written = self.written_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);
         self.emit_body(&f.body);
@@ -2171,7 +2111,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             all_params.push(param_js);
         }
         let head = format!("({}) => {{", all_params.join(", "));
-        let text = self.wrap_async_head(kind, &head, &prologue, &body, &ret_ty);
+        let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
         self.shared_params = saved_common_params;
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.

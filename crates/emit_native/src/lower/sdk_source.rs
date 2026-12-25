@@ -25,6 +25,7 @@
 //!    (`sdk_module`), with the reason, and never emitted wrong.
 
 use super::fn_builder::FnBuilder;
+use super::match_cache::Matched;
 use super::members::{Evaluated, linearization, subclass_of};
 use crate::context::Context;
 use crate::hir::*;
@@ -3975,104 +3976,137 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// List pattern with the source SDK (§19.4.6 "List pattern"): the value is
     /// a `List`, and `length`, `[]` and `sublist` go through the selector.
-    #[allow(clippy::too_many_arguments)]
-    pub fn match_source_list(
+    /// Nothing is read that does not decide the match: not the length of
+    /// `[...]`, not an element that a wildcard matches.
+    pub(super) fn match_source_list(
         &mut self,
         ast: &dartforge_frontend::ast::Ast,
         elements: &[dartforge_frontend::ast::ListPatternElement],
-        value: Operand,
+        value: Matched,
         failure: BlockId,
         linkage: super::patterns::Linkage,
         linked: &mut std::collections::HashSet<dartforge_intern::SymbolId>,
-        origin: dartforge_frontend::ast::ExprId,
     ) {
         use dartforge_frontend::ast::ListPatternElement;
+        let Matched { value, origin, key } = value;
+        let int = |n: usize| Operand::Constant(Constant::Int(n as i64));
         let v = self.coerce(value, Type::Ref);
         let e = self.is_core_instance(v.clone(), "List");
         self.require_source(e, failure);
-        let len = self.call_by_selector(v.clone(), "g:length".to_string(), &[]);
-        let len = self.coerce(len, Type::I64);
         let rest = elements
             .iter()
             .position(|e| matches!(e, ListPatternElement::Rest(_)));
         let n_fixed = elements.len() - usize::from(rest.is_some());
-        let ok = self.emit(
-            Instruction::ICmp(
-                if rest.is_some() {
-                    ICmpOp::Sge
-                } else {
-                    ICmpOp::Eq
-                },
-                len.clone(),
-                Operand::Constant(Constant::Int(n_fixed as i64)),
-            ),
-            Type::I1,
-        );
-        self.require_source(ok, failure);
+        let mut len = int(0);
+        if rest.is_none() || n_fixed > 0 {
+            let key = self.match_path(key, Some(".length".to_string()));
+            len = self.read_once(key, |b| {
+                let len = b.call_by_selector(v.clone(), "g:length".to_string(), &[]);
+                b.coerce(len, Type::I64)
+            });
+            len = self.coerce(len, Type::I64);
+            let op = if rest.is_some() {
+                ICmpOp::Sge
+            } else {
+                ICmpOp::Eq
+            };
+            let ok = self.emit(Instruction::ICmp(op, len.clone(), int(n_fixed)), Type::I1);
+            self.require_source(ok, failure);
+        }
         for (i, el) in elements.iter().enumerate() {
-            match (el, rest) {
-                (ListPatternElement::Pattern(sp), r) => {
-                    let idx = match r {
-                        Some(r) if i > r => {
-                            let after = (elements.len() - i) as i64;
-                            self.emit(
-                                Instruction::Sub(
-                                    len.clone(),
-                                    Operand::Constant(Constant::Int(after)),
-                                ),
-                                Type::I64,
-                            )
-                        }
-                        _ => Operand::Constant(Constant::Int(i as i64)),
-                    };
-                    let x = self.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, idx)]);
-                    self.match_pattern(ast, *sp, (x, origin), failure, linkage, linked);
-                }
-                (ListPatternElement::Rest(Some(sp)), _) => {
-                    let after = (elements.len() - i - 1) as i64;
-                    let end = self.emit(
-                        Instruction::Sub(len.clone(), Operand::Constant(Constant::Int(after))),
-                        Type::I64,
-                    );
-                    let sub = self.call_by_selector(
-                        v.clone(),
-                        "c:sublist".to_string(),
-                        &[
-                            (None, Operand::Constant(Constant::Int(i as i64))),
-                            (None, end),
-                        ],
-                    );
-                    self.match_pattern(ast, *sp, (sub, origin), failure, linkage, linked);
-                }
-                (ListPatternElement::Rest(None), _) => {}
+            let (ListPatternElement::Pattern(sp) | ListPatternElement::Rest(Some(sp))) = el else {
+                continue;
+            };
+            if !Self::pattern_reads(ast, *sp) {
+                continue;
             }
+            // How many elements come after this one, from the end of the list.
+            let after = elements.len() - i - 1;
+            let (step, method) = match (el, rest) {
+                (ListPatternElement::Rest(_), _) => (format!("[{i}..{after}]"), "c:sublist"),
+                (_, Some(r)) if i > r => (format!("[-{}]", after + 1), "c:[]"),
+                _ => (format!("[{i}]"), "c:[]"),
+            };
+            let key = self.match_path(key, Some(step));
+            let x = self.read_once(key, |b| {
+                let mut from_end =
+                    |n: usize| b.emit(Instruction::Sub(len.clone(), int(n)), Type::I64);
+                let args = match (el, rest) {
+                    (ListPatternElement::Rest(_), _) if after > 0 => {
+                        vec![(None, int(i)), (None, from_end(after))]
+                    }
+                    (ListPatternElement::Pattern(_), Some(r)) if i > r => {
+                        vec![(None, from_end(after + 1))]
+                    }
+                    _ => vec![(None, int(i))],
+                };
+                b.call_by_selector(v.clone(), method.to_string(), &args)
+            });
+            let x = Matched {
+                value: x,
+                origin,
+                key,
+            };
+            self.match_pattern(ast, *sp, x, failure, linkage, linked);
         }
     }
 
     /// Map pattern with the source SDK (§19.4.7 "Map pattern"): the value is
-    /// a `Map`, and each key exists (`containsKey`) and matches (`[]`).
+    /// a `Map`, and the value of each key (`[]`) is not null or, where it may be
+    /// (`nullable`), the key exists (`containsKey`); then it matches.
     #[allow(clippy::too_many_arguments)]
-    pub fn match_source_map(
+    pub(super) fn match_source_map(
         &mut self,
         ast: &dartforge_frontend::ast::Ast,
         entries: &[dartforge_frontend::ast::MapPatternEntry],
-        value: Operand,
+        nullable: bool,
+        value: Matched,
         failure: BlockId,
         linkage: super::patterns::Linkage,
         linked: &mut std::collections::HashSet<dartforge_intern::SymbolId>,
-        origin: dartforge_frontend::ast::ExprId,
     ) {
+        let Matched { value, origin, key } = value;
         let v = self.coerce(value, Type::Ref);
         let e = self.is_core_instance(v.clone(), "Map");
         self.require_source(e, failure);
         for en in entries {
-            let k = self.lower_expr(ast, en.key);
-            let has =
-                self.call_by_selector(v.clone(), "c:containsKey".to_string(), &[(None, k.clone())]);
-            let has = self.coerce(has, Type::I1);
-            self.require_source(has, failure);
-            let x = self.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, k)]);
-            self.match_pattern(ast, en.value, (x, origin), failure, linkage, linked);
+            let k = self.lower_in_const_context(ast, en.key);
+            let constant = self.value_key(ast, en.key);
+            let read = self.match_path(key, constant.as_ref().map(|k| format!("[{k}]")));
+            let x = self.read_once(read, |b| {
+                b.call_by_selector(v.clone(), "c:[]".to_string(), &[(None, k.clone())])
+            });
+            let x = self.coerce(x, Type::Ref);
+            let found = self.emit(
+                Instruction::ICmp(ICmpOp::Ne, x.clone(), Operand::Constant(Constant::Int(0))),
+                Type::I1,
+            );
+            if nullable {
+                let absent = self.new_block();
+                let present = self.new_block();
+                self.terminate(Terminator::CondBranch {
+                    cond: found,
+                    then_block: present,
+                    else_block: absent,
+                });
+                self.set_block(absent);
+                let contains = self.match_path(key, constant.map(|k| format!("has {k}")));
+                let has = self.read_once(contains, |b| {
+                    b.call_by_selector(v.clone(), "c:containsKey".to_string(), &[(None, k)])
+                });
+                let has = self.coerce(has, Type::I1);
+                self.require_source(has, failure);
+                self.terminate(Terminator::Branch(present));
+                self.set_block(present);
+            } else {
+                self.require_source(found, failure);
+            }
+            let x = Matched {
+                value: x,
+                origin,
+                key: read,
+            };
+            self.match_pattern(ast, en.value, x, failure, linkage, linked);
         }
     }
 }

@@ -329,13 +329,10 @@ impl Session {
         let mut sdk = SdkLayout::load(&dir, "dartdevc")?;
         // The same environment as `compile-js`: both must emit the same JS.
         language.apply(&mut sdk);
-        CompilationEnvironment::new(
-            EnvironmentTarget::JavaScript,
-            &sdk,
-            false,
-            &language.defines,
-        )?
-        .install(&mut sdk);
+        let mut defines = language.defines.clone();
+        defines.push(dartforge_emit_js::DEVELOPMENT_DECLARATION.into());
+        CompilationEnvironment::new(EnvironmentTarget::JavaScript, &sdk, false, &defines)?
+            .install(&mut sdk);
         Ok(Session {
             fragments: Default::default(),
             input: input.to_path_buf(),

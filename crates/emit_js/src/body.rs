@@ -7,7 +7,10 @@ use crate::ty::{ParameterTypes, Ty};
 use dartforge_elements::model::{
     ClassId, Element, FunctionElementId, FunctionKind, LibraryId, UnitId,
 };
-use dartforge_frontend::ast::{self, Ast, ExprId, FunctionBody, StmtId, StmtKind};
+use dartforge_frontend::ast::{
+    self, Ast, CollectionElement, ExprId, ExprKind, ForInTarget, FunctionBody, PatternKind, StmtId,
+    StmtKind, UnaryOp,
+};
 use dartforge_intern::SymbolId;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -18,7 +21,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 /// let declaration: ParameterDeclaration = (String::new(), String::new(), vec![]);
 /// assert!(declaration.2.is_empty());
 /// ```
-pub type ParameterDeclaration = (String, String, Vec<(ast::ParameterKind, String, String)>);
+pub type ParameterDeclaration = (String, String, Vec<ParameterName>);
+
+/// A declared parameter: its kind, its Dart name and its JS name.
+pub type ParameterName = (ast::ParameterKind, String, String);
 
 /// Local variable in scope.
 #[derive(Clone, Debug)]
@@ -61,7 +67,7 @@ pub struct SavedFn {
     label_counter: u32,
     fn_type_params: Vec<(u32, String)>,
     is_static: bool,
-    switch_labels: Vec<Option<String>>,
+    switch_labels: Vec<(Option<String>, usize)>,
     checks: crate::checks::Checks,
 }
 
@@ -107,8 +113,13 @@ pub struct FnEmitter<'m, 'a> {
     pub label_counter: u32,
     /// Stack of cascade targets: (js, type).
     pub cascade: Vec<(String, Ty)>,
-    /// JS labels of `switch` for an inner `continue` etc.
-    pub switch_labels: Vec<Option<String>>,
+    /// The `switch` statements being emitted, innermost last: the JS label
+    /// that an unlabeled `break` of its cases leaves (`None`: a plain
+    /// `break` does), and the length of `continue_scopes` when its cases
+    /// began. Every loop pushes onto `continue_scopes`, so a longer stack
+    /// means that the `break` is inside a loop of the case and leaves that
+    /// loop instead.
+    pub switch_labels: Vec<(Option<String>, usize)>,
     /// Dart → JS labels.
     pub labels: Vec<(String, String)>,
     /// In signature mode (`_ti` as the class environment).
@@ -128,7 +139,7 @@ pub struct FnEmitter<'m, 'a> {
     /// its statics are reachable without qualification (`crate::extension_type`).
     pub extension_type: Option<ClassId>,
     /// Explicitly applied extension (`Ext(x).m`), consumed by the next access.
-    pub forced_ext: Option<dartforge_elements::model::ExtensionId>,
+    pub(crate) forced_ext: Option<crate::expr::ExtensionAccess>,
     /// The function expression assigned to a promoted local: its common type
     /// was inferred with the promoted type as context (the analyzer's rule),
     /// but at run time the context is the declared type (the CFE's).
@@ -216,6 +227,9 @@ pub struct FnEmitter<'m, 'a> {
     pub inline_pure: Vec<String>,
     /// Nesting of closures inside the member being emitted.
     pub fn_depth: u32,
+    /// Nesting of `try` statements (body, `catch` and `finally`) around the
+    /// code being emitted.
+    pub try_depth: u32,
     /// The accesses of the final fields of `this` read in the body of an
     /// instance method, by placeholder index ([`crate::accessor_inline`]).
     pub this_fields: Option<Vec<String>>,
@@ -328,6 +342,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             inline_depth: 0,
             inline_pure: Vec::new(),
             fn_depth: 0,
+            try_depth: 0,
             this_fields: None,
         }
     }
@@ -852,16 +867,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType
                             && !self.ctx.interop_ext_types.contains(&c)
                         {
-                            if let Some(rep) = class.representation {
-                                let mut map = HashMap::default();
-                                for (p, a) in
-                                    self.ctx.class_params[c.0 as usize].iter().zip(args.iter())
+                            let args = if args.is_empty() {
+                                if let Some(ty) = self.ctx.bodies.units[self.unit.0 as usize]
+                                    .annotation_types
+                                    .get(&t)
+                                    && let Some(ty) = self.common_ty_in_scope(*ty)
                                 {
-                                    map.insert(p.id, a.clone());
+                                    return ty;
                                 }
-                                let t = self.ctx.var_ty(rep).subst_prop(&map);
-                                return if nullable { t.with_nullable(true) } else { t };
-                            }
+                                let params: Vec<_> = self.ctx.class_params[c.0 as usize]
+                                    .iter()
+                                    .map(|p| (p.id, (*p.bound).clone()))
+                                    .collect();
+                                self.ctx.bounds_instantiation(&params)
+                            } else {
+                                args
+                            };
+                            let t = self.ctx.erase_ext(c, &args).unwrap_or(Ty::Dynamic);
+                            return if nullable { t.with_nullable(true) } else { t };
                         }
                         if Some(c) == self.ctx.future_or {
                             let arg = args.into_iter().next().unwrap_or(Ty::Dynamic);
@@ -1468,7 +1491,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         params: &[ast::Parameter],
         tys: Option<&Ty>,
     ) -> ParameterDeclaration {
-        let mut names: Vec<(ast::ParameterKind, String, String)> = Vec::new();
+        let mut names: Vec<ParameterName> = Vec::new();
         let mut js_params: Vec<String> = Vec::new();
         let mut prologue = String::new();
         let mut has_named = false;
@@ -1573,6 +1596,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             js_params.push("opts".to_string());
         }
         (js_params.join(", "), prologue, names)
+    }
+
+    /// The JS names of the parameters of the `sync*` function `f` that its body
+    /// writes, directly or in a closure; empty for another kind of function.
+    /// `names` are the declared ones ([`Self::declare_params_with_names`]). The
+    /// scan goes by name: a local that hides a parameter may add a copy.
+    pub fn written_parameters(&self, f: &ast::Function, names: &[ParameterName]) -> Vec<String> {
+        if f.modifier != ast::AsyncModifier::SyncStar || names.is_empty() {
+            return Vec::new();
+        }
+        let span = match &f.body {
+            FunctionBody::Block(s) => self.ast().stmt(*s).span,
+            FunctionBody::Expression(e) => self.ast().expr(*e).span,
+            _ => return Vec::new(),
+        };
+        let written = names_written_in(self.ast(), span);
+        let parameters = f.parameters.iter().flat_map(|p| p.iter());
+        parameters
+            .filter_map(|p| p.name)
+            .zip(names)
+            .filter(|(name, _)| written.contains(&name.sym))
+            .map(|(_, (_, _, js))| js.clone())
+            .collect()
     }
 
     /// The code of the default value of the optional parameter `p`, of index `i`
@@ -1703,11 +1749,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Builds the full text of a function: `head` is the header
     /// (`function(a) {`, `(a) => {`, `m(a) {`); applies the async/generator transformation.
+    ///
+    /// `written` are the parameters that a `sync*` body writes
+    /// ([`Self::written_parameters`]): each of its iterators has its own.
     pub fn wrap_async_head(
         &self,
         kind: AsyncKind,
         head: &str,
         prologue: &str,
+        written: &[String],
         body: &str,
         ret_ty: &Ty,
     ) -> String {
@@ -1815,10 +1865,14 @@ return async._streamOfController(t$controller);\n}}"
             AsyncKind::SyncStar => {
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
+                // They go as arguments of the generator, a copy for each
+                // iterator (JS118).
+                let copies: String = written.iter().map(|js| format!(", {js}")).collect();
+                let own = copies.strip_prefix(", ").unwrap_or_default();
                 format!(
                     "{head}\n{prologue}let t$self = this;\n\
 return async._makeSyncStarIterable({rti}, () => {{\n\
-  let t$gen = (function*() {{\n{body}}}).call(t$self);\n\
+  let t$gen = (function*({own}) {{\n{body}}}).call(t$self{copies});\n\
   return (t$it, t$code, t$err) => {{\n\
     let t$r;\n\
     try {{ t$r = t$code === 1 ? t$gen.throw(t$err) : t$gen.next(); }}\n\
@@ -2116,16 +2170,15 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     let js = self.js_label(self.name(l.sym));
                     crate::emit_line!(self.w, "break {js};");
                 }
-                None => {
-                    if let Some(Some(l)) = self.switch_labels.last() {
+                // The innermost `switch` or loop: a `switch` that needs its
+                // label only when no loop was entered since it began.
+                None => match self.switch_labels.last() {
+                    Some((Some(l), depth)) if *depth == self.continue_scopes.len() => {
                         let l = l.clone();
                         crate::emit_line!(self.w, "break {l};");
-                    } else if let Some((_, loop_label, _)) = self.case_labels.last().cloned() {
-                        crate::emit_line!(self.w, "break {loop_label};");
-                    } else {
-                        self.w.line("break;");
                     }
-                }
+                    _ => self.w.line("break;"),
+                },
             },
             StmtKind::Continue(label) => match label {
                 Some(l) => {
@@ -2144,17 +2197,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         crate::emit_line!(self.w, "continue {js};");
                     }
                 }
-                None => match self.continue_scopes.last_mut() {
-                    // Inside the `while (true)` of a `switch` with case labels:
-                    // leave it, and continue the loop after it.
-                    Some(Some((label, state, used))) => {
-                        *used = true;
-                        let (label, state) = (label.clone(), state.clone());
-                        crate::emit_line!(self.w, "{state} = -2;");
-                        crate::emit_line!(self.w, "break {label};");
-                    }
-                    _ => self.w.line("continue;"),
-                },
+                None => self.emit_unlabeled_continue(),
             },
             StmtKind::Return(e) => match e {
                 Some(e) => {
@@ -2262,10 +2305,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 );
                 if declaration {
                     self.emit_stmt(*body);
-                } else if is_loop || matches!(body_stmt.kind, StmtKind::Switch { .. }) {
+                } else if is_loop {
                     crate::emit_line!(self.w, "{first}:");
                     self.emit_stmt(*body);
                 } else {
+                    // A `switch` too: its emission may start with the
+                    // assignment of its value, which a bare label would mark
+                    // instead of the `switch`.
                     crate::open_block!(self.w, "{first}: {{");
                     self.emit_stmt(*body);
                     self.w.close("}");
@@ -2822,6 +2868,36 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
     }
 
+    /// An unlabeled `continue`: inside the `while (true)` of a `switch` with
+    /// case labels, it leaves that loop (state -2), and the code after the
+    /// `switch` continues the enclosing loop
+    /// ([`Self::continue_after_switch`]); elsewhere, the JavaScript one.
+    fn emit_unlabeled_continue(&mut self) {
+        match self.continue_scopes.last_mut() {
+            Some(Some((label, state, used))) => {
+                *used = true;
+                let (label, state) = (label.clone(), state.clone());
+                crate::emit_line!(self.w, "{state} = -2;");
+                crate::emit_line!(self.w, "break {label};");
+            }
+            _ => self.w.line("continue;"),
+        }
+    }
+
+    /// After a `switch` with case labels whose `while (true)` an unlabeled
+    /// `continue` left (`state` is -2): that `continue` again, from where the
+    /// `switch` is, which may be the `while (true)` of an enclosing
+    /// `switch` with case labels, left the same way.
+    fn continue_after_switch(&mut self, state: &str) {
+        if !matches!(self.continue_scopes.last(), Some(Some(_))) {
+            crate::emit_line!(self.w, "if ({state} === -2) continue;");
+            return;
+        }
+        crate::open_block!(self.w, "if ({state} === -2) {{");
+        self.emit_unlabeled_continue();
+        self.w.close("}");
+    }
+
     fn emit_switch(&mut self, value: ExprId, cases: &[ast::SwitchCase]) {
         let (mut vjs, vty) = self.emit_expr(value, None);
         // Classic JS switch when the value is primitive/enum and all cases are constants.
@@ -2836,7 +2912,6 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         if all_const && prim && no_guards {
             let label = self.fresh_label();
             let has_case_labels = cases.iter().any(|c| !c.labels.is_empty());
-            self.switch_labels.push(None);
             // `switch` compares with `===`, and a `null` from JavaScript may
             // be `undefined`.
             if self.ctx.is_potentially_nullable(&vty)
@@ -2856,6 +2931,9 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.w.open(&format!("switch ({state}) {{"));
                 self.continue_scopes
                     .push(Some((label.clone(), state.clone(), false)));
+                // `break` leaves the `while (true)`.
+                self.switch_labels
+                    .push((Some(label.clone()), self.continue_scopes.len()));
                 let mut n_pushed = 0;
                 for c in cases {
                     // The value that selects the case: its first constant, or
@@ -2907,12 +2985,13 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 self.switch_labels.pop();
                 if let Some(Some((_, _, true))) = self.continue_scopes.pop() {
-                    crate::emit_line!(self.w, "if ({state} === -2) continue;");
+                    self.continue_after_switch(&state);
                 }
                 return;
             }
             crate::emit_line!(self.w, "{label}:");
             crate::open_block!(self.w, "switch ({}) {{", vjs.code);
+            self.switch_labels.push((None, self.continue_scopes.len()));
             // A case that never matches (`Liveness::dead_case`) loses its
             // label, and its body unless an empty case before it falls into
             // it (the world's rule, `dartforge_world::impact`).
@@ -2960,7 +3039,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         let label = self.fresh_label();
         let t = self.temp();
         crate::emit_line!(self.w, "{t} = {};", vjs.code);
-        self.switch_labels.push(Some(label.clone()));
+        // The reads that the cases' patterns share, cleared before the first.
+        let patterns: Vec<ast::PatternId> = cases.iter().filter_map(|c| c.pattern).collect();
+        let guarded = cases.iter().any(|c| {
+            c.guard
+                .is_some_and(|g| !self.effect_free_guard(g, c.pattern))
+        });
+        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
+        if let Some(reset) = reset {
+            crate::emit_line!(self.w, "{reset};");
+        }
         let labeled = cases.iter().any(|c| !c.labels.is_empty());
         let state = labeled.then(|| self.temp());
         let mut n_pushed = 0;
@@ -2992,6 +3080,8 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         } else {
             crate::open_block!(self.w, "{label}: {{");
         }
+        self.switch_labels
+            .push((Some(label.clone()), self.continue_scopes.len()));
         let mut i = 0;
         let mut k = 0;
         while i < cases.len() {
@@ -3020,7 +3110,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 let cond = match c.pattern {
                     None => "true".to_string(),
-                    Some(p) => self.pattern_cond(p, &t, &vty, &mut hb, false),
+                    Some(p) => self.pattern_cond_in(&mut scope, p, &t, &vty, &mut hb, false),
                 };
                 let mut full = cond;
                 if let Some(g) = c.guard {
@@ -3116,7 +3206,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.case_labels.pop();
             }
             if let Some(Some((_, _, true))) = self.continue_scopes.pop() {
-                crate::emit_line!(self.w, "if ({state} === -2) continue;");
+                self.continue_after_switch(&state);
             }
         } else {
             self.w.close("}");
@@ -3222,6 +3312,17 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     }
 
     fn emit_try(&mut self, body: StmtId, catches: &[ast::CatchClause], finally_: Option<StmtId>) {
+        self.try_depth += 1;
+        self.emit_try_statement(body, catches, finally_);
+        self.try_depth -= 1;
+    }
+
+    fn emit_try_statement(
+        &mut self,
+        body: StmtId,
+        catches: &[ast::CatchClause],
+        finally_: Option<StmtId>,
+    ) {
         self.w.open("try {");
         self.push_scope();
         self.emit_stmt(body);
@@ -3359,6 +3460,69 @@ fn is_reserved_property(name: &str) -> bool {
                 .bytes()
                 .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase())
     })
+}
+
+/// The names that some node inside `span` writes: assignments, `++` and `--`,
+/// the variables of patterns and the target of a `for (x in …)`.
+fn names_written_in(ast: &Ast, span: dartforge_diagnostics::Span) -> HashSet<SymbolId> {
+    fn target(ast: &Ast, e: ExprId, out: &mut HashSet<SymbolId>) {
+        if let ExprKind::Identifier(n) = &ast.expr(e).kind {
+            out.insert(n.sym);
+        }
+    }
+    fn element(ast: &Ast, e: &CollectionElement, out: &mut HashSet<SymbolId>) {
+        match e {
+            CollectionElement::If { then, else_, .. } => {
+                element(ast, then, out);
+                if let Some(e) = else_ {
+                    element(ast, e, out);
+                }
+            }
+            CollectionElement::For { body, .. } => element(ast, body, out),
+            CollectionElement::ForIn {
+                target: t, body, ..
+            } => {
+                if let ForInTarget::Expression(e) = t {
+                    target(ast, *e, out);
+                }
+                element(ast, body, out);
+            }
+            _ => {}
+        }
+    }
+    let inside = |s: dartforge_diagnostics::Span| span.start <= s.start && s.end <= span.end;
+    let mut out = HashSet::default();
+    for e in ast.exprs.iter().filter(|e| inside(e.span)) {
+        match &e.kind {
+            ExprKind::Assign { target: t, .. } => target(ast, *t, &mut out),
+            ExprKind::Unary {
+                op:
+                    UnaryOp::PrefixInc | UnaryOp::PrefixDec | UnaryOp::PostfixInc | UnaryOp::PostfixDec,
+                operand,
+            } => target(ast, *operand, &mut out),
+            ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
+                for e in elements.iter() {
+                    element(ast, e, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    for s in ast.stmts.iter().filter(|s| inside(s.span)) {
+        if let StmtKind::ForIn {
+            target: ForInTarget::Expression(e),
+            ..
+        } = &s.kind
+        {
+            target(ast, *e, &mut out);
+        }
+    }
+    for p in ast.patterns.iter().filter(|p| inside(p.span)) {
+        if let PatternKind::Variable { name, .. } = &p.kind {
+            out.insert(name.sym);
+        }
+    }
+    out
 }
 
 /// Property name of a top-level element (the same as in Dart).
