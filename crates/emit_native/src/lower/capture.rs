@@ -62,7 +62,6 @@ struct Walk<'x, 'a> {
     free_set: Vec<SymbolId>,
     /// Names without a declaration in the walk that it writes.
     stored_free: HashSet<SymbolId>,
-    uses_this: bool,
     // --- direct local functions (`direct_functions.rs`) ---
     /// The open functions, from the outermost to the current one: the named local
     /// function (`Some`) or the function expression (`None`). The length is `prof`.
@@ -108,7 +107,6 @@ impl<'x, 'a> Walk<'x, 'a> {
             assigned: HashSet::new(),
             free_set: Vec::new(),
             stored_free: HashSet::new(),
-            uses_this: false,
             stack: Vec::new(),
             local_functions: HashMap::new(),
             refs: Vec::new(),
@@ -142,6 +140,20 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.scopes.iter().rev().find_map(|e| e.get(&sym).copied())
     }
 
+    /// The initializer `init` of the `late` local `sym`, which a nested function
+    /// may run: its names are those of the declaration, not the ones that an
+    /// inner scope hides.
+    fn late_initializer(&mut self, sym: SymbolId, init: ExprId) {
+        let depth = self
+            .scopes
+            .iter()
+            .rposition(|e| e.contains_key(&sym))
+            .map_or(self.scopes.len(), |i| i + 1);
+        let inner = self.scopes.split_off(depth);
+        self.expr(init);
+        self.scopes.extend(inner);
+    }
+
     /// A reference to a name (read or write) in expression `e`.
     fn reference(&mut self, e: ExprId, sym: SymbolId, writes: bool) {
         match self.ctx.get_resolved(self.unit, e) {
@@ -169,7 +181,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                     && let Some(&init) = self.late_inits.get(&d.offset)
                     && self.walking_late_inits.insert(d.offset)
                 {
-                    self.expr(init);
+                    self.late_initializer(sym, init);
                     self.walking_late_inits.remove(&d.offset);
                 }
             }
@@ -472,9 +484,14 @@ impl<'x, 'a> Walk<'x, 'a> {
                             self.use_declaration(d, true, &crossed);
                         }
                         None => {
+                            if self.outside_lates.contains(&name.sym) {
+                                self.discarded_set
+                                    .extend(self.stack.iter().flatten().copied());
+                            }
                             if !self.free_set.contains(&name.sym) {
                                 self.free_set.push(name.sym);
                             }
+                            self.stored_free.insert(name.sym);
                         }
                     }
                 }
@@ -612,7 +629,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
             }
             ExprKind::Identifier(n) => self.reference(e, n.sym, false),
-            ExprKind::This | ExprKind::Super => self.uses_this = true,
+            ExprKind::This | ExprKind::Super => {}
             ExprKind::Parenthesized(x) | ExprKind::Await(x) | ExprKind::Throw(x) => self.expr(*x),
             ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
                 for el in elements.iter() {
@@ -806,21 +823,27 @@ impl Walk<'_, '_> {
     }
 }
 
-/// The free variables of the nested function `fid` (in order of first
-/// reference) and whether it uses `this` explicitly.
-pub fn free_set(
-    ctx: &Context,
-    unit: UnitId,
-    ast: &ast::Ast,
-    fid: FunctionId,
-) -> (Vec<SymbolId>, bool) {
+/// The names a piece of code uses without declaring them.
+pub struct Free {
+    /// In order of first reference.
+    pub names: Vec<SymbolId>,
+    /// Those it writes (assignment, `++`/`--`, compound assignment, pattern;
+    /// also from inside nested closures).
+    pub stored: HashSet<SymbolId>,
+}
+
+/// The free variables of the nested function `fid`.
+pub fn free_set(ctx: &Context, unit: UnitId, ast: &ast::Ast, fid: FunctionId) -> Free {
     let mut p = Walk::new(ctx, unit, ast);
     let f = ast.function(fid);
     if let Some(params) = &f.parameters {
         p.parameters(params);
     }
     p.body(&f.body);
-    (p.free_set, p.uses_this)
+    Free {
+        names: p.free_set,
+        stored: p.stored_free,
+    }
 }
 
 /// The free variables of the expression `e` (the initializer of a `late`
@@ -836,21 +859,20 @@ pub fn expression_free_set(
     p.free_set
 }
 
-/// The names declared outside `body` and `exprs` that they write
-/// (assignment, `++`/`--`, compound assignment, pattern; also from inside
-/// nested closures): what decides whether a `for` loop is counted
-/// (`statements.rs`).
-pub fn stored_from_outside(
+/// The names declared outside a loop that its `body` and its `condition` use:
+/// what decides whether a `for` loop is counted (`statements.rs`).
+pub fn free_of_loop(
     ctx: &Context,
     unit: UnitId,
     ast: &ast::Ast,
     body: StmtId,
-    exprs: &[ExprId],
-) -> HashSet<SymbolId> {
+    condition: ExprId,
+) -> Free {
     let mut p = Walk::new(ctx, unit, ast);
     p.stmt(body);
-    for &e in exprs {
-        p.expr(e);
+    p.expr(condition);
+    Free {
+        names: p.free_set,
+        stored: p.stored_free,
     }
-    p.stored_free
 }

@@ -219,13 +219,29 @@ fn static_getter_returning_function_is_called_as_value() {
 #[test]
 #[ignore = "AOT fixture with the source SDK and LLVM; run in the Pesado workflow"]
 fn redirecting_factory_preserves_target_rti() {
+    check_rti_fixture(
+        include_str!("fixtures/redirect_factory_rti.dart"),
+        "true\nMemory<String>\ntrue\nPairImpl<String, int>\nList<int>\n",
+    );
+}
+
+#[test]
+#[ignore = "AOT fixture with the source SDK and LLVM; run in the Pesado workflow"]
+fn extension_resolution_preserves_target_rti() {
+    check_rti_fixture(
+        include_str!("../../emit_js/tests/programs/extension_resolution.dart"),
+        "representation\nnum\n9\ndynamic\ntrue\nObject\nString\nnum\nList<double>\nextension\n2\nList<int>\n",
+    );
+}
+
+fn check_rti_fixture(source: &str, expected: &str) {
     let sdk = std::env::var("DARTFORGE_TEST_SDK_LIB")
         .or_else(|_| std::env::var("DARTFORGE_SDK_LIB"))
         .expect("test SDK");
     let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("redirect_factory_rti.dart");
-    let exe = dir.path().join("redirect_factory_rti.exe");
-    std::fs::write(&entry, include_str!("fixtures/redirect_factory_rti.dart")).unwrap();
+    let entry = dir.path().join("fixture.dart");
+    let exe = dir.path().join("fixture.exe");
+    std::fs::write(&entry, source).unwrap();
     let exe_for_thread = exe.clone();
     std::thread::Builder::new()
         .stack_size(1 << 30)
@@ -257,7 +273,7 @@ fn redirecting_factory_preserves_target_rti() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"),
-        "true\nMemory<String>\ntrue\nPairImpl<String, int>\n"
+        expected
     );
 }
 

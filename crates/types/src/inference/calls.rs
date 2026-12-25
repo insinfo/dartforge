@@ -1046,7 +1046,7 @@ fn invoke_value(
         && m.of_extension
         && m.method
     {
-        super::expr::resolver(inf, cx, e, m.resolved.clone());
+        super::expr::resolve_member(inf, cx, e, &m);
         inf.arity_target = tgt;
         inf.implicit_call = true;
         return invoke(inf, cx, m.ty, args, ctx, explicit);
@@ -1248,7 +1248,7 @@ fn invoke_value(
                             && m.of_extension
                             && matches!(inf.table.get(m.ty), Type::Function { .. })
                         {
-                            super::expr::resolver(inf, cx, e, m.resolved.clone());
+                            super::expr::resolve_member(inf, cx, e, &m);
                             inf.arity_target = tgt;
                             return invoke(inf, cx, m.ty, args, ctx, explicit);
                         }
@@ -1258,7 +1258,7 @@ fn invoke_value(
                     // `AllocatorAlloc.call`): the call records the member, which lowering
                     // invokes with the value as receiver.
                     if m.of_extension {
-                        super::expr::resolver(inf, cx, e, m.resolved.clone());
+                        super::expr::resolve_member(inf, cx, e, &m);
                     }
                     inf.arity_target = tgt;
                     inf.implicit_call = true;
@@ -2138,6 +2138,11 @@ pub(crate) fn the_call(
             on = inf.nullable(on);
         }
         expr::record_operand(inf, cx, args.args[0].value, t, on);
+        if !ext_args.is_empty() {
+            inf.body_types.units[cx.unit.0 as usize]
+                .extension_arguments
+                .insert(e, ext_args.clone().into_boxed_slice());
+        }
         cx.overlays.insert(e, (x, ext_args));
         return (t, false);
     }
@@ -2445,7 +2450,7 @@ pub(crate) fn the_call(
             }
             match search {
                 Search::Finding(m) => {
-                    resolver(inf, cx, target, m.resolved.clone());
+                    expr::resolve_member(inf, cx, target, &m);
                     record_type(inf, cx, target, m.ty);
                     // The method name keeps the uninstantiated type (like the analyzer's
                     // `methodName.staticType`).
@@ -2687,7 +2692,7 @@ pub(crate) fn the_call(
             if let Some((x, ext_args)) = cx.overlays.get(&target).cloned() {
                 if let Some(call) = inf.sym.call {
                     if let Some(m) = inf.explicit_extension_member(x, &ext_args, call, false) {
-                        expr::resolver(inf, cx, e, m.resolved.clone());
+                        expr::resolve_member(inf, cx, e, &m);
                         define_target(inf, None, span);
                         let (r, _) = invoke(inf, cx, m.ty, args, ctx, explicit);
                         return (r, false);

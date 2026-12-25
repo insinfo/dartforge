@@ -232,8 +232,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The locals visible in the stub, in deterministic order: those bound to the
     /// environment of the closure (by position) and the others — the parameters — by
-    /// the offset of the declaration.
-    fn stub_locals(&self) -> (StubLocals, StubLocals) {
+    /// the offset of the declaration. The first `usize` of the former are visible
+    /// by name; the rest is what the initializer of a `late` one reads.
+    fn stub_locals(&self) -> (StubLocals, usize, StubLocals) {
         let mut env = Vec::new();
         let mut others = Vec::new();
         let mut seen_set = HashSet::new();
@@ -257,7 +258,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => 0,
         });
         others.sort_by_key(|(s, l)| (l.offset, self.ctx.symbol_name(*s).to_string()));
-        (env, others)
+        let named = env.len();
+        super::locals::add_late_dependencies(&mut env);
+        (env, named, others)
     }
 
     /// The body of an `async`, `sync*` or `async*` function: this builder is the
@@ -296,7 +299,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ret: Option<AsyncReturn>,
         ty: BodyType,
     ) {
-        let (captures, parameters) = self.stub_locals();
+        let (captures, named, parameters) = self.stub_locals();
         let body_symbol = format!("{}$async", self.func.symbol);
         let readable = self.func.name.clone();
 
@@ -343,23 +346,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         if !captures.is_empty() {
             let from_outside = b.read_position(frame.clone(), Q_ENV, Type::Ref);
-            for (sym, l) in &captures {
-                if let Mode::Environment {
-                    index: idx_value,
-                    cell,
-                    ..
-                } = l.mode
-                {
-                    b.bind_env(*sym, from_outside.clone(), idx_value, cell, l.ty, l);
-                }
+            let places: Vec<(usize, Type)> = captures
+                .iter()
+                .map(|(_, l)| match l.mode {
+                    Mode::Environment { index, .. } => (index, l.ty),
+                    _ => unreachable!("capture outside the environment"),
+                })
+                .collect();
+            let bound = b.locals_in_env(&from_outside, &captures, &places);
+            for ((sym, _), local) in captures.iter().zip(bound).take(named) {
+                b.bind_local_as(*sym, local);
             }
         }
+        // The local constants visible in the function (a constant expression of
+        // the body may name one).
+        b.local_consts = self.local_consts.clone();
         // RTI: the type variables of the stub (the tuple lives in the frame).
         b.function_type_params = self.function_type_params.clone();
         b.local_params = self.local_params.clone();
         b.this_extension = self.this_extension;
         b.this_ext_type = self.this_ext_type;
         b.member_class = self.member_class;
+        b.in_try_or_local_function = self.in_try_or_local_function;
         b.class_by_tuple = self.class_by_tuple;
         if self.type_tuple.is_some() {
             let t = b.read_position(frame.clone(), Q_TUPLE, Type::I64);

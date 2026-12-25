@@ -338,7 +338,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             } else if let Some(sig) = sig.filter(|_| !in_order) {
                 self.generic_constructor_tearoff(f, c, &own, &args, sig, span)
             } else {
-                self.constructor_tearoff(f, None, span)
+                let t = self.constructor_tearoff(f, None, span);
+                self.tearoff_generic_signature(&t, None, expr);
+                t
             };
         }
         let class = &self.ctx.program.classes[c.0 as usize];
