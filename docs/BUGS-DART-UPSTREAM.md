@@ -103,6 +103,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP86 | `dart analyze` e CFE | os dois discordam sobre um programa válido | `d() ?? 9007199254740993`, com `d()` do tipo `double?`: o CFE compila (o literal fica `int`), o analisador recusa | continua no 3.14.5 | não buscado |
 | UP89 | dart2js | comportamento incoerente | `bool.fromEnvironment` e `bool.hasEnvironment` sem `const` respondem na condição de `if` e de `?:`, e lançam `UnsupportedError` em qualquer outro lugar | continua no 3.14.5 | não buscado |
 | UP90 | dart2js | resultado errado sem aviso | `-0.0 + 0.0` dá `-0.0`; a VM dá `0.0` | continua no 3.14.5 | não buscado |
+| UP88 | dart2js e dartdevc | resultado errado sem aviso | `-0.0` como chave vira `0.0`: no dart2js em `HashMap` e `HashSet`, no dartdevc em toda coleção | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1722,6 +1723,25 @@ void main() {
 - **Actual:** `dart compile js`, `-O1` to `-O4`, 3.6.2 and 3.14.5, prints `true`. With `1.5` in place of `1` it prints `false`.
 - **Notes:** `visitAdd` of `ssa/optimize.dart` replaces `x + 0` by `x` when both are integers, "as it is not valid for -0.0", but `-0.0` is an integer for the type analysis.
 - *Origem:* found next to DartFuzz seed 90.
+### UP88
+
+**dart2js: `HashSet` and `HashMap` keep `-0.0` as `0.0`**
+
+```dart
+import 'dart:collection';
+
+void main() {
+  print((HashSet<double>()..add(-0.0)).single.isNegative);
+  print((HashMap<double, int>()..[-0.0] = 1).keys.single.isNegative);
+  print((<double>{}..add(-0.0)).single.isNegative);
+  print((<double, int>{}..[-0.0] = 1).keys.single.isNegative);
+}
+```
+
+- **Expected:** `true` four times, as the VM prints: the element of the set is the value that was added.
+- **Actual:** in 3.6.2 and in 3.14.5, dart2js prints `false`, `false`, `true`, `true`. dartdevc prints `false` four times.
+- **Notes:** the numeric table of `_HashMap` and `_HashSet` of dart2js (`_nums`) is a JavaScript object, and the key comes back from the name of the property, `"0"`. In dartdevc the store is a JavaScript `Map` or `Set`, which replaces `-0` with `0` when it adds a key.
+- *Origem:* JS164, `corpus/js/666`, 25/12/2026.
 
 ## Como repetir
 
