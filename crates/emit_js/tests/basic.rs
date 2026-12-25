@@ -204,3 +204,13 @@ fn weak_references_without_javascript_support() {
         dart_run(&programs_dir().join("weak_references.dart"))
     );
 }
+
+#[test]
+fn extension_resolution() {
+    check("extension_resolution");
+}
+
+#[test]
+fn extension_patterns_read_once() {
+    check("extension_patterns_read_once");
+}

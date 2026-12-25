@@ -1370,13 +1370,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Runs `body` with the type context of the member `fid` of the receiver
     /// `recv` (its class's type variables and, with `tuple`, the method's own):
     /// what a uniform entry needs to type a check as the member's body would.
-    pub fn with_member_type_context(
+    pub fn with_member_type_context<R>(
         &mut self,
         fid: usize,
         recv: Option<Operand>,
         tuple: Option<Operand>,
-        body: impl FnOnce(&mut Self),
-    ) {
+        body: impl FnOnce(&mut Self) -> R,
+    ) -> R {
         let saved = (
             self.type_tuple.take(),
             std::mem::take(&mut self.function_type_params),
@@ -1395,13 +1395,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if super::extension_types::instance_owner(self.ctx, fid).is_none() {
             self.enclosing_class = self.ctx.program.functions[fid].class;
         }
-        body(self);
+        let result = body(self);
         (
             self.type_tuple,
             self.function_type_params,
             self.this_param,
             self.enclosing_class,
         ) = saved;
+        result
     }
 
     /// `t` mentions one of the type parameters `params`.
@@ -1454,6 +1455,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         receiver: Option<TypeId>,
         call: Option<(ast::ExprId, &ast::Arguments)>,
     ) {
+        let access = self.extension_access.take();
         if !self.generic_function(fid) {
             return;
         }
@@ -1466,13 +1468,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // access (the least upper bound when the `on` type mentions a parameter
         // twice, `E4<T> on Pair<T, T>` with a `Pair<int, double>` gives `num`);
         // without them, matched against the receiver's type.
-        let solved = self.extension_access.take().and_then(|e| {
-            self.ctx.bodies.units[self.unit_id.0 as usize]
-                .extension_arguments
-                .get(&e)
-                .filter(|a| a.len() == n_ext)
-                .cloned()
-        });
+        let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
+        let solved = access
+            .and_then(|site| unit.extension_arguments_at(site))
+            .filter(|args| args.len() == n_ext);
         if let Some(solved) = solved {
             for (i, t) in solved.iter().enumerate() {
                 found_items[i] = Some(*t);
@@ -2247,6 +2246,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.define_rti(clo, ty);
         self.terminate(Terminator::Branch(join));
         self.set_block(join);
+    }
+
+    /// The type that the class `c`, written in an expression, denotes with the
+    /// type arguments `args`. `Null` is the `Null`
+    /// type, the one `null.runtimeType` is, and `FutureOr<T>`, declared as a
+    /// class, is a union: the runtime normalizes it (`FutureOr<dynamic>` is
+    /// `dynamic`). An extension type is the type it is on, with the arguments in
+    /// place of its parameters.
+    pub(super) fn class_recipe(&self, c: ClassId, args: Vec<Recipe>) -> Recipe {
+        let class = &self.ctx.program.classes[c.0 as usize];
+        if self.ctx.is_extension_type(c)
+            && let Some(representation) = class
+                .representation
+                .and_then(|v| self.ctx.outline.variables.get(v.0 as usize)?.declared_type)
+            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
+        {
+            let subst = data.type_params.iter().copied().zip(args).collect();
+            return self.substituted_type_recipe(representation, &subst);
+        }
+        let args = Recipe {
+            text: (args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>()).join(","),
+            variables: args.iter().any(|a| a.variables),
+        };
+        let text = if Some(c) == self.ctx.core.null_class {
+            "U".to_string()
+        } else if Some(class.library) == self.ctx.core.async_library
+            && self.ctx.symbol_name(class.name) == "FutureOr"
+        {
+            format!("O<{}>", args.text)
+        } else if args.text.is_empty() {
+            format!("C{}", self.ctx.id_rti(c))
+        } else {
+            format!("C{}<{}>", self.ctx.id_rti(c), args.text)
+        };
+        let variables = args.variables;
+        Recipe { text, variables }
     }
 
     /// The instantiation to bounds of `params`, as recipes (the type literal

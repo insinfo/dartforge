@@ -338,7 +338,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             } else if let Some(sig) = sig.filter(|_| !in_order) {
                 self.generic_constructor_tearoff(f, c, &own, &args, sig, span)
             } else {
-                self.constructor_tearoff(f, None, span)
+                let t = self.constructor_tearoff(f, None, span);
+                self.tearoff_generic_signature(&t, None, expr);
+                t
             };
         }
         let class = &self.ctx.program.classes[c.0 as usize];
@@ -595,6 +597,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
+    /// `t`, or the bound of the type variable `t`, promoted or not, down to a type
+    /// that is not a variable. An extension type is kept.
+    pub fn bound_of(&self, mut t: TypeId) -> TypeId {
+        use dartforge_types::table::Type;
+        loop {
+            t = match self.ctx.table.get(t) {
+                Type::Intersection { bound, .. } => *bound,
+                Type::TypeParameter { param, .. } => self.ctx.table.param(*param).bound,
+                _ => return t,
+            };
+        }
+    }
+
     /// The `call` that `value(…)` runs when the static type of `value` is an
     /// extension type (or a type parameter bounded by one), and that type:
     /// erasure leaves the value with the type of the representation.
@@ -607,16 +622,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if matches!(ast.expr(value).kind, ExprKind::This) && self.this_ext_type.is_some() {
             receiver = self.implicit_receiver();
         }
-        let mut ty = receiver?;
-        let class = loop {
-            match self.ctx.table.get(ty) {
-                dartforge_types::table::Type::ExtensionType { decl, .. } => break *decl,
-                dartforge_types::table::Type::TypeParameter { param, .. } => {
-                    ty = self.ctx.table.param(*param).bound;
-                }
-                _ => return None,
-            }
+        let ty = self.bound_of(receiver?);
+        let dartforge_types::table::Type::ExtensionType { decl: class, .. } =
+            self.ctx.table.get(ty)
+        else {
+            return None;
         };
+        let class = *class;
         let call = self.ctx.interner.lookup("call")?;
         let member = self.member_te_in_class(class, call, self.library())?;
         Some((self.resolved_member_te(Some(&member))?, Some(ty)))

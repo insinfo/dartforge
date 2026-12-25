@@ -7,7 +7,9 @@ use crate::js::{
     P_OR, P_PRIMARY, P_REL, P_SHIFT, P_UNARY, P_YIELD,
 };
 use crate::ty::Ty;
-use dartforge_elements::model::{ClassId, ClassKind, Element, FunctionKind, LibraryId};
+use dartforge_elements::model::{
+    ClassId, ClassKind, Element, ExtensionId, FunctionKind, LibraryId,
+};
 use dartforge_frontend::ast::{
     self, AssignOp, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp,
 };
@@ -21,6 +23,11 @@ type ScoredExtensionMatch = (
     u32,
 );
 type AssignmentWriter<'m, 'a> = Box<dyn Fn(&mut FnEmitter<'m, 'a>, &Js) -> Js>;
+
+pub(crate) use dartforge_types::resolved::ExtensionSite;
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExtensionAccess(pub ExtensionId, pub ExtensionSite);
 
 /// Null-shorting guard: `temp` receives `init`; if it is null, the chain evaluates to `null`.
 #[derive(Clone, Debug)]
@@ -67,37 +74,36 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if let Some(t) = self.type_param_by_name(n) {
             return IdentTarget::TypeParam(t);
         }
-        if let Some(t) = self.extension_this.clone() {
-            // Members of the extension itself, then of the `on` type.
-            if let Some(ext) = self.current_extension {
-                let e = self.ctx.program.extension(ext);
-                let setter = self.ctx.sym(&format!("{n}_="));
-                let member = |m: &std::collections::HashMap<dartforge_intern::SymbolId, _>| {
-                    m.get(&sym)
-                        .or_else(|| setter.and_then(|k| m.get(&k)))
-                        .copied()
-                };
-                if let Some(fid) = member(&e.instance_members) {
-                    return IdentTarget::ExtMember(ext, fid);
-                }
-                if let Some(fid) = member(&e.static_members) {
-                    return IdentTarget::ExtStatic(ext, fid);
-                }
-                if e.fields
-                    .iter()
-                    .any(|v| self.ctx.program.variable(*v).name == sym)
-                {
-                    return IdentTarget::ExtField(ext);
-                }
+        if let Some(ext) = self.current_extension {
+            let e = self.ctx.program.extension(ext);
+            let setter = self.ctx.sym(&format!("{n}_="));
+            let member = |m: &std::collections::HashMap<dartforge_intern::SymbolId, _>| {
+                m.get(&sym)
+                    .or_else(|| setter.and_then(|k| m.get(&k)))
+                    .copied()
+            };
+            if self.extension_this.is_some()
+                && let Some(fid) = member(&e.instance_members)
+            {
+                return IdentTarget::ExtMember(ext, fid);
             }
+            if let Some(fid) = member(&e.static_members) {
+                return IdentTarget::ExtStatic(ext, fid);
+            }
+            if e.fields
+                .iter()
+                .any(|v| self.ctx.program.variable(*v).name == sym)
+            {
+                return IdentTarget::ExtField(ext);
+            }
+        }
+        if let Some(t) = self.extension_this.clone() {
             if let Some(m) = self.ctx.lookup_member(&t, n, false, self.lib) {
                 return IdentTarget::ExtThisMember(m);
             }
             if let Ty::Record { pos, named, .. } = &t {
-                let is_field = n
-                    .strip_prefix('$')
-                    .and_then(|x| x.parse::<usize>().ok())
-                    .is_some_and(|i| i >= 1 && i <= pos.len())
+                let is_field = dartforge_frontend::ast::record_position(n)
+                    .is_some_and(|i| i <= pos.len())
                     || named.iter().any(|(k, _)| k == n);
                 if is_field {
                     return IdentTarget::ExtThisMember(Member {
@@ -483,7 +489,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The type the common inference converts `operand` to: that of the
     /// parameter of the operator, when the operand is `dynamic`.
-    fn common_operand_type(&self, operand: ExprId) -> Option<Ty> {
+    pub(crate) fn common_operand_type(&self, operand: ExprId) -> Option<Ty> {
         let unit = self.ctx.bodies.units.get(self.unit.0 as usize)?;
         self.common_ty_in_scope(*unit.parameter_types.get(&operand)?)
     }
@@ -558,6 +564,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         match self.promoted_bound(e) {
             Some(bound) if !bound.is_dynamic() => bound,
             _ => ty,
+        }
+    }
+
+    /// The type of `e`, of type `ty`, for its conversion to `expected`: where a
+    /// function is expected, a type variable promoted to a class with a `call`
+    /// has that `call` ([`Self::receiver_ty`]).
+    fn converted_ty(&self, e: ExprId, ty: Ty, expected: &Ty) -> Ty {
+        let function = match expected {
+            Ty::Fn { .. } => true,
+            Ty::Iface { class, .. } => Some(*class) == self.ctx.function_,
+            _ => false,
+        };
+        if function {
+            self.receiver_ty(e, ty)
+        } else {
+            ty
         }
     }
 
@@ -772,6 +794,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             Some(exp) => {
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
+                let ty = if whole {
+                    self.converted_ty(e, ty, exp)
+                } else {
+                    ty
+                };
                 self.coerce_inferred(js, ty, exp, whole, inferred.as_deref())
             }
             None => (js, ty),
@@ -929,6 +956,66 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The value `js`, of type `ty`, of the `return e;` (or `=> e`) of an
+    /// `async` body whose return context is `context`, `Future<T>` or
+    /// `FutureOr<T>`: a generic function that the common inference instantiated
+    /// and a callable object whose `call` it tore off are converted to `T`.
+    /// `e` itself is emitted in the context `FutureOr<T>`, which converts
+    /// neither. Any other body and any other value stay as they are.
+    pub fn convert_async_value(&mut self, e: ExprId, js: Js, ty: Ty, context: &Ty) -> (Js, Ty) {
+        if !matches!(self.async_kind, AsyncKind::Async) {
+            return (js, ty);
+        }
+        let Some(unit) = self.ctx.bodies.units.get(self.unit.0 as usize) else {
+            return (js, ty);
+        };
+        let instantiated = unit.tearoff_instantiation(e).is_some();
+        // The `call` is that of the expression inside the parentheses.
+        let mut inner = e;
+        while let ExprKind::Parenthesized(i) = &self.expr(inner).kind {
+            inner = *i;
+        }
+        if !instantiated && !unit.implicit_calls.contains(&inner) {
+            return (js, ty);
+        }
+        // The type of an instantiated function is that of the instantiation;
+        // that of a callable object, the object's.
+        let target = if instantiated {
+            self.common_type(e)
+        } else {
+            None
+        };
+        // The emitter types `b ? top : other` by the upper bound of its two
+        // types, `Function` when the two write their parameters apart, or by
+        // the common type, which is that of the instantiation: `coerce_inferred`
+        // would take the value for a function already instantiated.
+        let generic = matches!(&ty, Ty::Fn { type_params, .. } if !type_params.is_empty());
+        if instantiated
+            && !generic
+            && let (Some(target), Some(types)) = (&target, self.common_implicit_instantiation(e))
+        {
+            let rtis: Vec<String> = types.iter().map(|t| self.rti(t)).collect();
+            let nullable = ty.is_nullable() || target.is_nullable();
+            return (
+                self.instantiated(js, nullable, &rtis, false),
+                target.clone(),
+            );
+        }
+        let target = target.or_else(|| match context {
+            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
+            Ty::Iface { args, .. } => args.first().cloned(),
+            _ => None,
+        });
+        let Some(target) = target else {
+            return (js, ty);
+        };
+        let inferred = self
+            .common_implicit_instantiation(e)
+            .or_else(|| self.common_implicit_instantiation(inner));
+        let ty = self.converted_ty(e, ty, &target);
+        self.coerce_inferred(js, ty, &target, true, inferred.as_deref())
+    }
+
     /// Implicit coercions: instantiation of a generic tearoff and `.call` of a callable class.
     pub fn coerce_to(&mut self, js: Js, ty: Ty, expected: &Ty) -> (Js, Ty) {
         self.coerce_with(js, ty, expected, true)
@@ -975,19 +1062,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             return (js, ty);
         }
+        // The `call` of a type variable is that of its bound.
+        let bound = matches!(ty, Ty::Param { .. }).then(|| self.ctx.resolve_param_bound(&ty));
+        let object = bound.as_ref().unwrap_or(&ty);
         // `Function`/`Function?` context: a callable class is torn off too.
         if matches!(expected, Ty::Iface { class, .. } if Some(*class) == self.ctx.function_)
             && let Ty::Iface {
                 class,
                 nullable: false,
                 ..
-            } = &ty
+            } = object
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
+            && let Some(m) = self.ctx.lookup_member(object, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
-            let key = self.member_key_string(&ty, "call");
+            let key = self.member_key_string(object, "call");
             return (Js::prim(format!("dart.bind({}, {key})", js.code)), mty);
         }
         let Ty::Fn {
@@ -1000,13 +1090,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             class,
             nullable: false,
             ..
-        } = &ty
+        } = object
             && Some(*class) != self.ctx.function_
-            && let Some(m) = self.ctx.lookup_member(&ty, "call", false, self.lib)
+            && let Some(m) = self.ctx.lookup_member(object, "call", false, self.lib)
             && matches!(m.kind, MemberKind::Method(_))
         {
             let mty = self.ctx.member_ty(&m);
-            let key = self.member_key_string(&ty, "call");
+            let key = self.member_key_string(object, "call");
             let bound = Js::prim(format!("dart.bind({}, {key})", js.code));
             // A generic `call` tear-off still needs contextual instantiation.
             return self.coerce_inferred(bound, mty, expected, true, inferred);
@@ -1075,9 +1165,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         return r;
                     }
                 }
-                let code = format!("dart.gbind({}, {})", js.code, rtis.join(", "));
                 (
-                    Js::prim(self.constant_instantiation(&js, code, constant)),
+                    self.instantiated(js, ty.is_nullable(), &rtis, constant),
                     inner.subst(&subst),
                 )
             }
@@ -1126,7 +1215,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// `l op r` through an applicable (or the explicit) extension: `Ext|+`.
-    fn binary_extension_call(&mut self, l: &Js, lt: &Ty, op: &str, r: &Js) -> Option<(Js, Ty)> {
+    pub(crate) fn binary_extension_call(
+        &mut self,
+        l: &Js,
+        lt: &Ty,
+        op: &str,
+        r: &Js,
+    ) -> Option<(Js, Ty)> {
         let found = self.find_extension_member(lt, op, false);
         self.forced_ext = None;
         let (ext, fid, subst) = found?;
@@ -1150,42 +1245,38 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         ))
     }
 
-    /// The member `name` that the access `node` reads or calls is the one of the
-    /// extension that the common resolution found, unless the source names
-    /// another extension. (A type variable promoted to an intersection,
-    /// `S & int`, is a type that the emitter does not model, and an extension
-    /// type is erased.) A write asks with the setter's key, `name_=`, or with
-    /// `[]=`; the resolution of the target of a compound write is the write's.
-    pub(crate) fn choose_extension(&mut self, node: Option<ExprId>, recv_ty: &Ty, name: &str) {
-        if self.forced_ext.is_some() || recv_ty.is_dynamic() {
+    /// Keep an explicit override or select the extension resolved for this access.
+    /// A property setter uses its element key (`name_=`).
+    pub(crate) fn choose_extension(&mut self, node: Option<ExprId>, name: &str) {
+        if self.forced_ext.is_some() {
             return;
         }
         let has = |e: &dartforge_elements::model::ExtensionId| {
             let members = &self.ctx.program.extension(*e).instance_members;
             self.ctx.sym(name).is_some_and(|s| members.contains_key(&s))
         };
-        self.forced_ext = node.and_then(|n| self.operator_extension(n)).filter(has);
+        self.forced_ext = node
+            .and_then(|n| self.operator_extension(n))
+            .filter(|access| has(&access.0));
     }
 
-    /// The extension that the read of a compound write to `target` goes through,
-    /// given the `explicit` one and the one `written`. The common resolution has
-    /// only the write's: an extension on an extension type, which the emitter's
-    /// own lookup cannot find, is taken for both when it has the member `name`.
-    fn compound_read_extension(
-        &self,
-        explicit: Option<dartforge_elements::model::ExtensionId>,
-        written: Option<dartforge_elements::model::ExtensionId>,
-        name: &str,
-    ) -> Option<dartforge_elements::model::ExtensionId> {
-        explicit.or_else(|| {
-            let members = &self.ctx.program.extension(written?).instance_members;
-            let has = (self.ctx.sym(name)).is_some_and(|s| members.contains_key(&s));
-            written.filter(|&e| has && self.extends_extension_type(e))
-        })
+    fn compound_member(&self, target: ExprId) -> Option<&Resolved> {
+        self.ctx.bodies.units[self.unit.0 as usize]
+            .compound_extension_members
+            .get(&target)
+            .map(|(r, _)| r)
     }
 
-    /// Whether `ext` is on an extension type, which [`Ty`] erases.
-    fn extends_extension_type(&self, ext: dartforge_elements::model::ExtensionId) -> bool {
+    fn compound_extension(&self, target: ExprId) -> Option<ExtensionAccess> {
+        match self.compound_member(target)? {
+            Resolved::ExtensionMember { extension, .. } => {
+                Some(ExtensionAccess(*extension, ExtensionSite::Compound(target)))
+            }
+            _ => None,
+        }
+    }
+
+    fn extends_extension_type(&self, ext: ExtensionId) -> bool {
         let on = self.ctx.outline.extensions[ext.0 as usize].on;
         matches!(
             self.ctx.table.get(on),
@@ -1196,17 +1287,40 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The extension whose operator the common resolution found at `node`: of
     /// `Ext(a) + b`, whose receiver may have an operator of its own, or one
     /// on a nullable type, such as `int?`.
-    fn operator_extension(&self, node: ExprId) -> Option<dartforge_elements::model::ExtensionId> {
+    fn operator_extension(&self, node: ExprId) -> Option<ExtensionAccess> {
         match self.common_resolution(node) {
-            Some(Resolved::ExtensionMember { extension, .. }) => Some(*extension),
+            Some(Resolved::ExtensionMember { extension, .. }) => {
+                Some(ExtensionAccess(*extension, ExtensionSite::Expression(node)))
+            }
             _ => None,
         }
+    }
+
+    /// The instantiation of the generic function `f` with the type arguments
+    /// `rtis`; that of `null`, which a `nullable` one may be, is `null`.
+    fn instantiated(&mut self, f: Js, nullable: bool, rtis: &[String], constant: bool) -> Js {
+        let rtis = rtis.join(", ");
+        if nullable {
+            let t = self.temp();
+            let code = format!(
+                "{t} = {}, {t} == null ? null : dart.gbind({t}, {rtis})",
+                f.at(P_ASSIGN)
+            );
+            return Js::new(code, P_COMMA).paren();
+        }
+        let code = format!("dart.gbind({}, {rtis})", f.at(P_ASSIGN));
+        Js::prim(self.constant_instantiation(&f, code, constant))
     }
 
     /// The instantiation `code` (a `dart.gbind`) of `f`: when `f` is a static
     /// or top-level function and the type arguments are `constant`, a
     /// constant (`identical` to every other one), as the CFE makes it.
-    fn constant_instantiation(&mut self, f: &Js, code: String, constant: bool) -> String {
+    pub(crate) fn constant_instantiation(
+        &mut self,
+        f: &Js,
+        code: String,
+        constant: bool,
+    ) -> String {
         // A constant generic function: a top-level one, or a cached
         // constant such as a generic constructor tear-off.
         let constant_function = f.code.starts_with("dart.gFn(L$")
@@ -1495,33 +1609,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 let (fjs, fty) = self.emit_expr(*target, None);
                 let rtis: Vec<String> = tys.iter().map(|t| self.rti(t)).collect();
-                let ret_ty = match &fty {
-                    Ty::Fn { type_params, .. } => {
-                        let mut map = HashMap::default();
-                        for (p, a) in type_params.iter().zip(tys.iter()) {
-                            map.insert(p.id, a.clone());
-                        }
-                        match fty.subst(&map) {
-                            Ty::Fn {
-                                ret,
-                                pos,
-                                opt,
-                                named,
-                                nullable,
-                                ..
-                            } => Ty::Fn {
-                                type_params: vec![],
-                                ret,
-                                pos,
-                                opt,
-                                named,
-                                nullable,
-                            },
-                            t => t,
-                        }
-                    }
-                    _ => Ty::Dynamic,
-                };
+                let ret_ty = fty.instantiate_function(&tys);
                 let code = format!("dart.gbind({}, {})", fjs.code, rtis.join(", "));
                 let constant = tys.iter().all(|t| !t.mentions_params());
                 (
@@ -3189,6 +3277,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ),
             IdentTarget::ExtThisMember(_) => {
                 let t = self.extension_this.clone().unwrap_or(Ty::Dynamic);
+                self.choose_extension(Some(e), &n);
                 self.emit_member_get(&Js::prim("$this"), &t, &n, None)
             }
             IdentTarget::ThisExt => {
@@ -3196,6 +3285,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     .class
                     .map(|c| self.ctx.this_ty(c))
                     .unwrap_or(Ty::Dynamic);
+                self.choose_extension(Some(e), &n);
                 self.emit_member_get(&Js::prim("this"), &t, &n, None)
             }
             IdentTarget::ExtField(ext) => {
@@ -3241,7 +3331,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             IdentTarget::ExtMember(ext, _) => {
                 let t = self.extension_this.clone().unwrap_or(Ty::Dynamic);
-                self.forced_ext = Some(ext);
+                self.forced_ext = Some(ExtensionAccess(ext, ExtensionSite::Lexical));
                 match self.try_extension_get(&Js::prim("$this"), &t, &n) {
                     Some(r) => r,
                     None => (Js::prim("null"), Ty::Dynamic),
@@ -3649,9 +3739,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // A record's own field wins over an extension's getter.
             let record_field = match &recv_nn {
                 Ty::Record { pos, named, .. } => {
-                    name.strip_prefix('$')
-                        .and_then(|s| s.parse::<usize>().ok())
-                        .is_some_and(|i| i >= 1 && i <= pos.len())
+                    dartforge_frontend::ast::record_position(name).is_some_and(|i| i <= pos.len())
                         || named.iter().any(|(n, _)| n == name)
                 }
                 _ => false,
@@ -3666,8 +3754,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
             if let Ty::Record { pos, named, .. } = &recv_nn {
-                if let Some(idx) = name.strip_prefix('$').and_then(|s| s.parse::<usize>().ok()) {
-                    if idx >= 1 && idx <= pos.len() {
+                if let Some(idx) = dartforge_frontend::ast::record_position(name) {
+                    if idx <= pos.len() {
                         return (
                             Js::prim(format!("{}.${idx}", recv.at(P_PRIMARY))),
                             pos[idx - 1].clone(),
@@ -3830,15 +3918,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let ext_name = self.extension_js_name(ext);
         let lib_var = self.lib_var(e.library);
         let ty = self.ctx.fn_ty(fid).subst_prop(&subst);
-        let targs: Vec<String> = self.ctx.outline.extensions[ext.0 as usize]
-            .type_params
-            .iter()
-            .map(|p| self.rti(subst.get(&p.0).unwrap_or(&Ty::Dynamic)))
-            .collect();
-        let mut args = targs;
-        args.push(recv.code.clone());
+        let mut args = self.ext_type_args(ext, &subst);
         match f.kind {
             FunctionKind::Getter => {
+                args.push(recv.code.clone());
                 let ret = match &ty {
                     Ty::Fn { ret, .. } => (**ret).clone(),
                     _ => Ty::Dynamic,
@@ -3852,26 +3935,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     ret,
                 ))
             }
-            FunctionKind::Function | FunctionKind::Operator => {
-                // Extension method tearoff: a closure.
-                let (pos_n, ..) = match &ty {
-                    Ty::Fn { pos, .. } => (pos.len(), ()),
-                    _ => (0, ()),
-                };
-                let params: Vec<String> = (0..pos_n).map(|i| format!("a{i}")).collect();
-                let mut call_args = args.clone();
-                call_args.extend(params.iter().cloned());
-                let rti = self.rti(&ty);
-                Some((
-                    Js::prim(format!(
-                        "dart.fn(({}) => {lib_var}[{}]({}), {rti})",
-                        params.join(", "),
-                        js::string_literal(&format!("{ext_name}|{name}")),
-                        call_args.join(", ")
-                    )),
-                    ty,
-                ))
-            }
+            FunctionKind::Function | FunctionKind::Operator => Some(self.extension_tearoff(
+                recv,
+                &lib_var,
+                &format!("{ext_name}|{name}"),
+                args,
+                fid,
+                &subst,
+            )),
             _ => None,
         }
     }
@@ -3972,10 +4043,39 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             name.to_string()
         };
         let sym = self.ctx.sym(&key)?;
-        if let Some(forced) = self.forced_ext {
+        if let Some(ExtensionAccess(forced, site)) = self.forced_ext {
             let e = self.ctx.program.extension(forced);
             let fid = *e.instance_members.get(&sym)?;
             let data = &self.ctx.outline.extensions[forced.0 as usize];
+            let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+            let args = unit.extension_arguments_at(site);
+            if let Some(args) = args.filter(|a| a.len() == data.type_params.len()) {
+                let subst = data
+                    .type_params
+                    .iter()
+                    .zip(args.iter())
+                    .map(|(p, a)| (p.0, self.ctx.ty_of(*a).subst_prop(&self.shared_params)))
+                    .collect();
+                return Some((forced, fid, subst));
+            }
+            if matches!(site, ExtensionSite::Lexical) && self.current_extension == Some(forced) {
+                let subst = data
+                    .type_params
+                    .iter()
+                    .map(|p| {
+                        let param = self.ctx.ty_param_of(*p);
+                        (
+                            p.0,
+                            Ty::Param {
+                                id: p.0,
+                                name: param.name,
+                                nullable: false,
+                            },
+                        )
+                    })
+                    .collect();
+                return Some((forced, fid, subst));
+            }
             let on = self.ctx.ty_of(data.on);
             let mut subst = HashMap::default();
             let params: Vec<u32> = data.type_params.iter().map(|p| p.0).collect();
@@ -4333,7 +4433,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (tjs, tty)
                 };
-                self.choose_extension(Some(e), &recv_ty, &n);
+                self.choose_extension(Some(e), &n);
                 // A proven array (`crate::proven_array`): the native length.
                 if matches!(n.as_str(), "length" | "isEmpty" | "isNotEmpty")
                     && self.forced_ext.is_none()
@@ -4384,7 +4484,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     return (js, ty, guards);
                 }
-                self.choose_extension(Some(e), &recv_ty, "[]");
+                self.choose_extension(Some(e), "[]");
                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]");
                 // A proven array (`crate::proven_array`): the native element
                 // read, with the same bounds rules.
@@ -4722,7 +4822,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // `Ext(x).member`: explicit extension application.
         if let Some((ext, argument)) = self.explicit_extension(target) {
             let (js, ty) = self.emit_extension_receiver(argument);
-            self.forced_ext = Some(ext);
+            self.forced_ext = Some(ExtensionAccess(ext, ExtensionSite::Expression(target)));
             return (js, ty, vec![]);
         }
         match &t.kind {
@@ -4746,7 +4846,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     /// The static member `name` of the extension `ext`, read or torn off.
-    fn extension_static_get(
+    pub(crate) fn extension_static_get(
         &mut self,
         ext: dartforge_elements::model::ExtensionId,
         name: &str,
@@ -4803,7 +4903,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     self.ctx.sym(name)
                 };
-                if key.is_some_and(|k| self.ctx.has_constructor(c, k)) {
+                if key.is_some_and(|k| self.ctx.has_constructor(c, k))
+                    || crate::extension_type::has_support_constructor(
+                        self.ctx,
+                        c,
+                        if name == "new" { "" } else { name },
+                    )
+                {
                     return self.alias_ctor_tearoff(td, name, Vec::new());
                 }
                 return self.static_member_get(c, name);
@@ -4974,7 +5080,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // parameters (`GGen.new` is a `GGen<T> Function<T>(int)`), and a
         // canonical constant; with them, its instantiation (`gbind`, equal
         // for equal types, canonical for constant ones).
-        let (generic, generic_ty) = self.generic_ctor_tearoff(c, sig, &cname, factory);
+        let (generic, generic_ty) = self.generic_ctor_tearoff(c, sig, name, factory);
         if targs.is_empty() {
             return Some((generic, generic_ty));
         }
@@ -5043,23 +5149,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if proper_rename {
             return self.ctor_tearoff(c, Vec::new(), name);
         }
-        let key = if name == "new" {
-            self.ctx.empty_sym
+        let raw = if name == "new" { "" } else { name };
+        let (sig, factory) = if crate::extension_type::has_support_constructor(self.ctx, c, raw) {
+            (self.ext_ctor_signature(c, raw)?, true)
         } else {
-            self.ctx.sym(name)
+            let key = if raw.is_empty() {
+                self.ctx.empty_sym
+            } else {
+                self.ctx.sym(raw)
+            }?;
+            match self.ctx.program.class(c).constructors.get(&key) {
+                Some(&fid) => (self.ctx.fn_ty(fid), self.ctx.program.function(fid).factory),
+                None => (self.forwarded_constructor_ty(c, key)?, false),
+            }
         };
-        let key = key?;
-        let (sig, factory) = match self.ctx.program.class(c).constructors.get(&key) {
-            Some(&fid) => (self.ctx.fn_ty(fid), self.ctx.program.function(fid).factory),
-            None => (self.forwarded_constructor_ty(c, key)?, false),
-        };
-        let cname = if name == "new" {
-            "new".to_string()
-        } else {
-            static_member_name(name)
-        };
-        let (js, ty) =
-            self.generic_ctor_tearoff_over(c, sig, &cname, factory, &alias_params, &args);
+        let (js, ty) = self.generic_ctor_tearoff_over(c, sig, raw, factory, &alias_params, &args);
         self.alias_tearoffs
             .insert(js.code.clone(), (td, name.to_string()));
         Some((js, ty))
@@ -5068,11 +5172,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The generic tear-off of the constructor `fid` of the generic class
     /// `c`: `dart.gFn((T, a0) => new C.new(C<T>, a0), <T>(…) => C<T>)`,
     /// cached as a module constant so that `C.new == C.new`.
-    fn generic_ctor_tearoff(
+    pub(crate) fn generic_ctor_tearoff(
         &mut self,
         c: ClassId,
         sig: Ty,
-        cname: &str,
+        name: &str,
         factory: bool,
     ) -> (Js, Ty) {
         let params = self.ctx.class_params[c.0 as usize].clone();
@@ -5084,7 +5188,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 nullable: false,
             })
             .collect();
-        self.generic_ctor_tearoff_over(c, sig, cname, factory, &params, &args)
+        self.generic_ctor_tearoff_over(c, sig, name, factory, &params, &args)
     }
 
     /// [`Self::generic_ctor_tearoff`] generic over `params` (a type alias's),
@@ -5095,7 +5199,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         &mut self,
         c: ClassId,
         sig: Ty,
-        cname: &str,
+        name: &str,
         factory: bool,
         params: &[crate::ty::TyParam],
         class_args: &[Ty],
@@ -5127,6 +5231,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             })
             .collect();
         let inst_args: Vec<Ty> = class_args.iter().map(|a| a.subst(&map)).collect();
+        let name = if name == "new" { "" } else { name };
+        let support = crate::extension_type::has_support_constructor(self.ctx, c, name);
         let inst = Ty::Iface {
             class: c,
             args: inst_args.clone(),
@@ -5147,7 +5253,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         let ty = Ty::Fn {
             type_params: fresh.clone(),
-            ret: Box::new(inst.clone()),
+            ret: Box::new(if support && !self.ctx.is_js_class(c) {
+                self.ctx.erase_ext(c, inst.args()).unwrap_or(Ty::Dynamic)
+            } else {
+                inst.clone()
+            }),
             pos: pos.clone(),
             opt: opt.clone(),
             named: named.clone(),
@@ -5162,7 +5272,26 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // ones of the code around it. They stay open in a constant too: `rti`
         // would close them to `Never`, and `const q = P<int>.new` would create
         // a `P<Never>`.
-        let inst_rti = self.rti_unconst(&inst);
+        let (callee, mut args) = if support {
+            let (callee, external) = self.support_ctor_ref(c, name);
+            let args = if external {
+                Vec::new()
+            } else {
+                inst.args().iter().map(|t| self.rti_unconst(t)).collect()
+            };
+            (callee, args)
+        } else {
+            let cname = if name.is_empty() {
+                "new".to_owned()
+            } else {
+                static_member_name(name)
+            };
+            let new = if factory { "" } else { "new " };
+            (
+                format!("{new}{}.{cname}", self.class_ref(c)),
+                vec![self.rti_unconst(&inst)],
+            )
+        };
         self.fn_type_params.truncate(saved);
         let mut value_js: Vec<String> = (0..pos.len() + opt.len())
             .map(|i| format!("a{i}"))
@@ -5170,14 +5299,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !named.is_empty() {
             value_js.push("opts".into());
         }
-        let mut args = vec![inst_rti];
         args.extend(value_js.iter().cloned());
-        let cref = self.class_ref(c);
-        let call = if factory {
-            format!("{cref}.{cname}({})", args.join(", "))
-        } else {
-            format!("new {cref}.{cname}({})", args.join(", "))
-        };
+        let call = format!("{callee}({})", args.join(", "));
         let mut all_params = type_js;
         all_params.extend(value_js);
         let defaults: Vec<String> = fresh
@@ -5255,11 +5378,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             c,
             if name == "new" { "" } else { name },
         ) {
-            let targs: Vec<Ty> = self.ctx.class_params[c.0 as usize]
-                .iter()
-                .map(|_| Ty::Dynamic)
-                .collect();
-            return self.ext_type_ctor_tearoff(c, targs, name);
+            return self.ext_type_ctor_tearoff(c, Vec::new(), name);
         }
         let class = self.ctx.program.class(c);
         let key = if name == "new" {
@@ -5354,7 +5473,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         idx: &Js,
         node: Option<ExprId>,
     ) -> (Js, Ty) {
-        if recv_ty.is_dynamic() {
+        if recv_ty.is_dynamic() && self.forced_ext.is_none() {
             return (
                 Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code)),
                 Ty::Dynamic,
@@ -5516,7 +5635,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let v = self.not_null(&v, &vty);
                     return (Js::new(negation(&v), P_UNARY), vty.non_null());
                 }
-                if vty.is_dynamic() {
+                if vty.is_dynamic() && self.forced_ext.is_none() {
                     return (
                         Js::prim(format!("dart.dsend({}, '_negate', [])", v.code)),
                         Ty::Dynamic,
@@ -6558,8 +6677,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             .class
                             .map(|c| self.ctx.this_ty(c))
                             .unwrap_or(Ty::Dynamic);
-                        if let Some((ext, fid, subst)) = self.find_extension_member(&t, &name, true)
-                        {
+                        self.choose_extension(Some(target), &format!("{name}_="));
+                        let found = self.find_extension_member(&t, &name, true);
+                        self.forced_ext = None;
+                        if let Some((ext, fid, subst)) = found {
                             return (
                                 self.extension_set(ext, fid, &subst, &Js::prim("this"), v, vty),
                                 vty.clone(),
@@ -6626,7 +6747,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                         // The extension's own setter is lexical.
                         if let IdentTarget::ExtMember(ext, _) = tgt {
-                            self.forced_ext = Some(ext);
+                            self.forced_ext = Some(ExtensionAccess(ext, ExtensionSite::Lexical));
+                        } else {
+                            self.choose_extension(Some(target), &format!("{name}_="));
+                        }
+                        if self.forced_ext.is_some() {
                             let found = self.find_extension_member(&t, &name, true);
                             self.forced_ext = None;
                             if let Some((ext, fid, subst)) = found {
@@ -6834,7 +6959,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (rjs, rty)
                 };
-                self.choose_extension(Some(target), &recv_ty, &format!("{n}_="));
+                self.choose_extension(Some(target), &format!("{n}_="));
                 // `Ext(x).b = v`: the explicit extension's setter.
                 if self.forced_ext.is_some() {
                     let found = self.find_extension_member(&recv_ty, &n, true);
@@ -6904,7 +7029,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     (rjs, rty)
                 };
-                self.choose_extension(Some(target), &recv_ty, "[]=");
+                self.choose_extension(Some(target), "[]=");
                 let ijs = self.emit_index_operand(*index, &recv_ty, "[]=");
                 let discarded = self.discarded_index_target == Some(target);
                 let js = self.emit_index_set_with(&recv_js, &recv_ty, &ijs, v, discarded);
@@ -7131,7 +7256,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             };
             let index = idx.at(P_ASSIGN).into_owned();
             let recv_js = recv.at(P_PRIMARY).into_owned();
-            let call = if recv_ty.is_dynamic() {
+            let call = if recv_ty.is_dynamic() && self.forced_ext.is_none() {
                 format!(
                     "dart.dsend({}, '_set', [{index}, {value}])",
                     recv.at(P_ASSIGN)
@@ -7184,7 +7309,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         parts.push(format!("{index} = {}", idx.code));
         let value = self.temp();
         parts.push(format!("{value} = {}", v.code));
-        let call = if recv_ty.is_dynamic() {
+        let call = if recv_ty.is_dynamic() && self.forced_ext.is_none() {
             format!("dart.dsend({recv_js}, '_set', [{index}, {value}])")
         } else if self.forced_ext.is_none()
             && self
@@ -7397,7 +7522,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let t = self.expr(target);
         let (read, read_ty, write): (Js, Ty, AssignmentWriter<'m, 'a>) = match &t.kind {
             ExprKind::Identifier(_) | ExprKind::Parenthesized(_) => {
-                let (r, rt) = match self.compound_getter(target) {
+                let extension_read = self
+                    .compound_member(target)
+                    .and_then(|r| self.resolved_ext_type_member(r))
+                    .map(|(c, m)| self.ext_type_read(&Js::prim("$this"), None, c, m));
+                let (r, rt) = match extension_read.or_else(|| self.compound_getter(target)) {
                     Some(read) => read,
                     None => self.emit_expr(target, None),
                 };
@@ -7423,8 +7552,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (rjs, _, guards) = self.emit_target(recv_e);
                 self.compound_guards.extend(guards);
                 let recv_js = self.compound_receiver(rjs, *null_aware);
-                let (r, rt) =
-                    self.ext_type_read(&Js::prim(recv_js.clone()), Some(recv_e), owner, member);
+                let (read_owner, getter) = self
+                    .compound_member(target)
+                    .and_then(|r| self.resolved_ext_type_member(r))
+                    .unwrap_or((owner, member));
+                let (r, rt) = self.ext_type_read(
+                    &Js::prim(recv_js.clone()),
+                    Some(recv_e),
+                    read_owner,
+                    getter,
+                );
                 let setter = self.ext_type_setter(owner, &n);
                 (
                     r,
@@ -7459,10 +7596,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.compound_guards.extend(guards);
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let read_op = self.ext_type_operator_fn(owner, "[]");
-                let write_op = self.ext_type_operator_fn(owner, "[]=");
+                let (write_owner, write_op) = match self
+                    .compound_member(target)
+                    .and_then(|r| self.resolved_ext_type_member(r))
+                {
+                    Some((c, MemberRef::Function(f))) => (c, Some(f)),
+                    _ => (owner, self.ext_type_operator_fn(owner, "[]=")),
+                };
                 let ctx_i = read_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
                 let (ijs, _) = self.emit_expr(*index, ctx_i.as_ref());
-                let written = write_op.and_then(|f| self.ext_type_param(Some(recv_e), owner, f, 0));
+                let written =
+                    write_op.and_then(|f| self.ext_type_param(Some(recv_e), write_owner, f, 0));
                 let cast = self.index_write_cast(*index, ctx_i, written);
                 let discarded = self.discarded_index_target == Some(target);
                 let idx_js = self.temp();
@@ -7498,7 +7642,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             let (call, _) = s.ext_type_operator(
                                 &Js::prim(recv_js.clone()),
                                 Some(recv_e),
-                                owner,
+                                write_owner,
                                 f,
                                 &[idx, value],
                             );
@@ -7585,12 +7729,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     // `Ext(x).b op= v`: the read and the write go through the
                     // explicit extension.
                     let explicit = self.forced_ext;
-                    self.choose_extension(Some(target), &rty, &format!("{n}_="));
+                    self.choose_extension(Some(target), &format!("{n}_="));
                     let forced = self.forced_ext;
-                    self.forced_ext = self.compound_read_extension(explicit, forced, &n);
-                    // The common resolution of the target of `a.b op= v` is the
-                    // setter's (one per node): the read finds the getter through
-                    // the emitter's own lookup, on the same receiver type.
+                    self.forced_ext = explicit.or_else(|| self.compound_extension(target));
                     let (r, rt) = self.emit_member_get(&Js::prim(recv_js.clone()), &rty, &n, None);
                     let recv_ty2 = rty.clone();
                     let recv_e2 = *recv;
@@ -7668,10 +7809,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let rty = if *null_aware { rty.non_null() } else { rty };
                 let recv_js = self.compound_receiver(rjs, *null_aware);
                 let explicit = self.forced_ext;
-                self.choose_extension(Some(target), &rty, "[]=");
-                let forced = self.forced_ext;
+                let forced = explicit.or_else(|| self.compound_extension(target));
+                self.forced_ext = forced;
                 let written = self.index_operand_ty(&rty, "[]=");
-                self.forced_ext = self.compound_read_extension(explicit, forced, "[]");
+                self.forced_ext = explicit.or_else(|| self.operator_extension(target));
                 let read = self.index_operand_ty(&rty, "[]");
                 let cast = self.index_write_cast(*index, read, written);
                 let ijs = self.emit_index_operand(*index, &rty, "[]");
@@ -7802,12 +7943,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved_w = std::mem::take(&mut self.w);
         let t = self.temp();
         crate::emit_line!(self.w, "{t} = {};", vjs.code);
+        // The reads that the cases' patterns share, cleared before the first.
+        let patterns: Vec<ast::PatternId> = cases.iter().map(|c| c.pattern).collect();
+        let guarded = cases.iter().any(|c| {
+            c.guard
+                .is_some_and(|g| !self.effect_free_guard(g, Some(c.pattern)))
+        });
+        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
+        if let Some(reset) = reset {
+            crate::emit_line!(self.w, "{reset};");
+        }
         let mut result_ty: Option<Ty> = None;
         for c in cases {
             self.w.open("{");
             self.push_scope();
             let mut binds = Vec::new();
-            let cond = self.pattern_cond(c.pattern, &t, &vty, &mut binds, false);
+            let cond = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
             for (_, _, jsn) in &binds {
                 crate::emit_line!(self.w, "let {jsn} = null;");
             }

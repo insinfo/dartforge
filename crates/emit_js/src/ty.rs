@@ -125,6 +125,18 @@ impl Ty {
             _ => false,
         }
     }
+    pub fn instantiate_function(mut self, args: &[Ty]) -> Ty {
+        let Ty::Fn { type_params, .. } = &mut self else {
+            return Ty::Dynamic;
+        };
+        let map = type_params
+            .drain(..)
+            .map(|p| p.id)
+            .zip(args.iter().cloned())
+            .collect();
+        self.subst_prop(&map)
+    }
+
     /// Substitutes type parameters using the map.
     pub fn subst(&self, map: &HashMap<u32, Ty>) -> Ty {
         if map.is_empty() {

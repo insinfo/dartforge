@@ -6,6 +6,7 @@
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, UnaryOp};
+use dartforge_types::resolved::ExtensionSite;
 use dartforge_types::resolved::{MemberRef, Resolved};
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -273,18 +274,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return value;
         }
-        let Some(dartforge_types::table::Type::Interface { class, .. }) = self
-            .ctx
-            .get_type(self.unit_id, expr_id)
-            .map(|t| self.ctx.table.get(t))
-        else {
-            return value;
-        };
-        let Some(call) = self.interface_member(*class, "call") else {
-            return value;
-        };
         let span = ast.expr(expr_id).span;
-        let tearoff = self.method_tearoff(value, call, span);
+        let tearoff = if let Some((call, receiver)) = self.implicit_call_te(ast, expr_id) {
+            self.read_member_te(value, call, receiver, span)
+        } else if let Some(call) = self.call_member_of(expr_id) {
+            self.method_tearoff(value, call, span)
+        } else {
+            return value;
+        };
         // A generic `call` where a function that is not generic is expected: the
         // tear-off with the type arguments of the context.
         let bodies = &self.ctx.bodies.units[self.unit_id.0 as usize];
@@ -354,13 +351,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The `call` of the class of `e`'s static type, or of the bound of the type
+    /// variable that this type is.
+    fn call_member_of(&self, e: ExprId) -> Option<usize> {
+        let t = self.bound_of(self.ctx.get_type_raw(self.unit_id, e)?);
+        match self.ctx.table.get(self.ctx.erase(t)) {
+            dartforge_types::table::Type::Interface { class, .. } => {
+                self.interface_member(*class, "call")
+            }
+            _ => None,
+        }
+    }
+
     /// The generic `call` method of the class of `e`'s static type, if any.
     fn generic_call_member(&self, e: ExprId) -> Option<usize> {
-        let t = self.ctx.get_type(self.unit_id, e)?;
-        let dartforge_types::table::Type::Interface { class, .. } = self.ctx.table.get(t) else {
-            return None;
-        };
-        let call = self.interface_member(*class, "call")?;
+        let call = self.call_member_of(e)?;
         let f = &self.ctx.program.functions[call];
         (f.kind == dartforge_elements::model::FunctionKind::Function
             && !f.static_
@@ -759,6 +764,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                             .clone()
                             .unwrap_or(Operand::Constant(Constant::Null));
                         let receiver = self.implicit_receiver();
+                        self.extension_access = Some(ExtensionSite::Expression(expr_id));
                         return self.read_extension(this, member.0 as usize, receiver, span);
                     }
                     _ => {}
@@ -768,8 +774,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 // A local `const` seen from inside the getter of a canonical
                 // constant: its initializer, again.
-                if let Some((_, init)) = self.local_const_keys.get(&sym).cloned() {
-                    return self.lower_in_const_context(ast, init);
+                if let Some(c) = self.local_consts.get(sym) {
+                    let (init, outer) = (c.initializer(), c.outer.clone());
+                    return self
+                        .with_local_consts(outer, |b| b.lower_in_const_context(ast, init));
                 }
                 // `$this` in an interpolation arrives as an identifier.
                 if self.ctx.symbol_name(sym) == "this"
@@ -883,7 +891,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         return self.super_equality(*op, rop, expr.span);
                     }
                     let name_str = super::dispatch::operator(*op).map_or("?", |(n, _)| n);
-                    return self.super_operator(name_str, rop, expr.span);
+                    let r = self.super_operator(name_str, rop, expr.span);
+                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                    return self.coerce(r, repr);
                 }
                 // `d < e` with a `dynamic` `d` is `dynamic` (a user `<` may
                 // return anything): the result of the dispatch, not a `bool`.
@@ -913,6 +923,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let rop = self.lower_expr(ast, *right);
                     self.implicit_argument_cast(*right, &rop);
                     let receiver = self.ctx.get_type_raw(self.unit_id, *left);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r =
                         self.call_extension(lop, fid, &[(None, rop)], receiver, None, expr.span);
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
@@ -1026,12 +1037,25 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     _ => {}
                 }
+                // `-super`/`~super`.
+                if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
+                    && matches!(ast.expr(*operand).kind, ExprKind::Super)
+                {
+                    let name = super::dispatch::unary_operator(*op);
+                    let r = match self.ctx.interner.lookup(name) {
+                        Some(sym) => self.call_super_method(sym, &[], expr.span),
+                        None => self.unsupported(&format!("`super.{name}`"), expr.span),
+                    };
+                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                    return self.coerce(r, repr);
+                }
                 // Extension `-x`/`~x` (P4): a direct call to the member.
                 if matches!(op, UnaryOp::Neg | UnaryOp::BitNot)
                     && let Some(fid) = self.extension_operator(expr_id)
                 {
                     let v = self.lower_expr(ast, *operand);
                     let receiver = self.ctx.get_type_raw(self.unit_id, *operand);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.call_extension(v, fid, &[], receiver, None, expr.span);
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
@@ -1551,17 +1575,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && crate::lower::user_function(self.ctx, member.0 as usize)
                 {
                     let receiver = self.ctx.get_type_raw(self.unit_id, *target);
-                    self.extension_access = Some(expr_id);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.read_extension(target_op, member.0 as usize, receiver, span);
                     self.extension_access = None;
                     return r;
                 }
                 // `r.$1`/`r.name`: a field of a record (a runtime positional
                 // one, or one of a shape with a named field).
-                let positional_arg = prop_name
-                    .strip_prefix('$')
-                    .and_then(|d| d.parse::<i64>().ok())
-                    .is_some_and(|k| k >= 1);
+                let positional_arg = dartforge_frontend::ast::record_position(prop_name).is_some();
                 if positional_arg || !self.shapes_with_field(prop_name).is_empty() {
                     let name_str = prop_name.to_string();
                     let target = *target;
@@ -1604,6 +1625,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.implicit_argument_cast(*index, &idx_op);
                 if let Some(fid) = self.extension_operator(expr_id) {
                     let receiver = self.ctx.get_type_raw(self.unit_id, *target);
+                    self.extension_access = Some(ExtensionSite::Expression(expr_id));
                     let r = self.call_extension(
                         target_op,
                         fid,
@@ -1893,11 +1915,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(Resolved::Element(dartforge_elements::model::Element::Class(c))) =
                     self.resolution_or_name(ast, *target) =>
             {
-                let args = self.type_argument_recipes(type_args);
-                let t = self.recipe_rti(&super::rti::Recipe {
-                    text: format!("C{}<{}>", self.ctx.id_rti(c), args.text),
-                    variables: args.variables,
-                });
+                let written = &self.ctx.program.unit(self.unit_id).ast;
+                let dynamic = || self.type_recipe(self.ctx.core.dynamic_);
+                let args = (type_args.iter())
+                    .map(|a| self.annotation_recipe(written.ty(*a)).unwrap_or_else(dynamic))
+                    .collect();
+                let recipe = self.class_recipe(c, args);
+                let t = self.recipe_rti(&recipe);
                 self.emit(
                     Instruction::CallRuntime {
                         name: "dartforge_rti_object_type".to_string(),

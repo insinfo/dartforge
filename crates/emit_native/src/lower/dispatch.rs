@@ -14,6 +14,11 @@ use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{BinaryOp, UnaryOp};
 
+/// The member name of `-a` or `~a`.
+pub fn unary_operator(op: UnaryOp) -> &'static str {
+    if op == UnaryOp::Neg { "unary-" } else { "~" }
+}
+
 /// The text of the operator (the member name, `operator +`) and its code (the
 /// one of `dartforge_dyn_op`, the runtime operator over `num`/`String`).
 pub fn operator(op: BinaryOp) -> Option<(&'static str, i64)> {
@@ -78,7 +83,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `-a`/`~a` over a reference: by the dynamic class.
     pub fn dynamic_unary(&mut self, op: UnaryOp, a: Operand) -> Operand {
-        let name = if op == UnaryOp::Neg { "unary-" } else { "~" };
+        let name = unary_operator(op);
         self.call_by_name(a, super::sdk_source::AccessKind::Call, name, &[])
     }
 
