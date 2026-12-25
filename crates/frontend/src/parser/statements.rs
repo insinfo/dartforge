@@ -286,7 +286,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         if self.at_label() {
             let mut labels = Vec::new();
             while self.at_label() {
-                labels.push(self.identifier());
+                labels.push(self.expect_identifier()?);
                 self.advance();
             }
             let body = self.parse_statement()?;
@@ -351,7 +351,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             Keyword::Break => {
                 self.advance();
                 let label = if self.at_identifier() {
-                    Some(self.identifier())
+                    Some(self.expect_identifier()?)
                 } else {
                     None
                 };
@@ -361,7 +361,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             Keyword::Continue => {
                 self.advance();
                 let label = if self.at_identifier() {
-                    Some(self.identifier())
+                    Some(self.expect_identifier()?)
                 } else {
                     None
                 };
@@ -435,8 +435,15 @@ impl<'s, 'i> Parser<'s, 'i> {
                 self.advance();
                 return self.parse_for_rest(start, true);
             }
-            // `await e;` (and `await` as a plain name) is always an expression.
-            return self.parse_expression_statement(start);
+            // In a plain synchronous body `await` is a name (`await(a) {}` is a local
+            // function, `await x;` with a type `await` a variable), except where what
+            // follows looks like an operand: an expression with the error at `await`.
+            if self.in_async
+                || self.in_generator
+                || self.looks_like_expression_after_await(self.pos, false)
+            {
+                return self.parse_expression_statement(start);
+            }
         }
         if self.at_ident("yield") && self.looks_like_yield_statement() {
             return self.parse_yield(start);
@@ -547,7 +554,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             const_ = true;
         }
         let ty = if !var_ && self.declaration_type_at(self.pos, false) {
-            Some(self.parse_type()?)
+            Some(self.parse_type_before_name()?)
         } else {
             None
         };
@@ -590,7 +597,7 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// Declaration starting with a type (`int x = 1;`, `void f() {}`,
     /// `List<int> Function() g() => ...;`).
     fn parse_typed_declaration(&mut self, start: Span) -> PResult<StmtId> {
-        let ty = self.parse_type()?;
+        let ty = self.parse_type_before_name()?;
         if self.looks_like_local_function(self.pos) {
             return self.parse_local_function(start, Some(ty));
         }
@@ -614,7 +621,6 @@ impl<'s, 'i> Parser<'s, 'i> {
         let mut variables = Vec::new();
         loop {
             let name = self.local_variable_name()?;
-            self.check_await_yield_as_name(name.span);
             let initializer = self.parse_initializer_opt()?;
             variables.push(Variable { name, initializer });
             if !self.eat_op(Op::Comma) {
@@ -717,17 +723,6 @@ impl<'s, 'i> Parser<'s, 'i> {
         Some(s)
     }
 
-    /// `checkAsyncAwaitYieldAsIdentifier` (`identifier_context_impl.dart:1387`):
-    /// outside a plain synchronous body, `await`/`yield` as a declared name is
-    /// `ASYNC_KEYWORD_USED_AS_IDENTIFIER`.
-    pub(crate) fn check_await_yield_as_name(&mut self, name: Span) {
-        if (self.in_async || self.in_generator)
-            && matches!(&self.source[name.start..name.end], "await" | "yield")
-        {
-            self.error_at(codes::parser::ASYNC_KEYWORD_USED_AS_IDENTIFIER, name, &[]);
-        }
-    }
-
     /// Optional `= e` after a variable name.
     fn parse_initializer_opt(&mut self) -> PResult<Option<crate::ast::ExprId>> {
         if self.eat_op(Op::Assign) {
@@ -801,6 +796,14 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// `for` header and body, with `for` (and `await`) already consumed.
     fn parse_for_rest(&mut self, start: Span, await_: bool) -> PResult<StmtId> {
         let header = self.parse_for_header()?;
+        if await_ && matches!(header, ForHeader::Classic { .. }) {
+            // The statement starts at its `await`.
+            let word = Span {
+                start: start.start,
+                end: start.start + "await".len(),
+            };
+            self.error_at(codes::parser::INVALID_AWAIT_IN_FOR, word, &[]);
+        }
         let body = self.parse_statement()?;
         let kind = match header {
             ForHeader::Classic {
@@ -930,7 +933,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             let case_start = self.span();
             let mut labels = Vec::new();
             while self.at_label() {
-                labels.push(self.identifier());
+                labels.push(self.expect_identifier()?);
                 self.advance();
             }
             // `parseSwitchCase` (`parser_impl.dart:9044`): `case` after `default` is
@@ -1044,7 +1047,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             let on_type;
             let (exception, stack_trace);
             if self.eat_ident("on") {
-                on_type = Some(self.parse_type()?);
+                on_type = Some(self.parse_type_not_void()?);
                 (exception, stack_trace) = if self.eat_kw(Keyword::Catch) {
                     self.parse_catch_parameters()?
                 } else {
@@ -1233,7 +1236,10 @@ impl<'s, 'i> Parser<'s, 'i> {
                 }
                 match self.kind_of(pos + 1) {
                     Kind::Ident => {
-                        if self.is_expression_continuation(pos + 1) {
+                        // `int as() => 1;`: a local function named by a built-in.
+                        if self.is_expression_continuation(pos + 1)
+                            && !self.looks_like_local_function(pos + 1)
+                        {
                             return false;
                         }
                         self.looks_like_type_then_identifier(pos)

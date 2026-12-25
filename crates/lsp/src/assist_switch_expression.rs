@@ -76,7 +76,7 @@ impl Context<'_> {
                 deleted != t && self.always_exhaustive_in_lsp(table, deleted, prof + 1)
             }
             Type::FutureOr { arg, .. } => self.always_exhaustive_in_lsp(table, arg, prof + 1),
-            Type::Intersection { param, bound } => {
+            Type::Intersection { param, bound, .. } => {
                 self.always_exhaustive_in_lsp(table, bound, prof + 1) || {
                     let (explicit, limit) = (table.param(param).explicit, table.param(param).bound);
                     explicit && self.always_exhaustive_in_lsp(table, limit, prof + 1)
