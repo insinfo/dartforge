@@ -31,6 +31,12 @@ external void _trySetStackTrace(Object error, StackTrace stackTrace);
 @pragma("vm:external-name", "DartForge_check_future_value")
 external void _checkFutureValue(Future future, Object? value);
 
+/// Gives `callback`, the continuation of an `await` of the user-defined
+/// `future`, the type `dynamic Function(T)` with the `T` of `future` as a
+/// `Future<T>`: a `then` of the program may test or cast the function it takes.
+@pragma("vm:external-name", "DartForge_set_continuation_type")
+external void _setContinuationType(Function callback, Future future);
+
 /// Status codes of the continuation of an `async` body (those of dart2js's
 /// `dart:_async_status_codes`).
 const int _SUCCESS = 0;
@@ -124,10 +130,12 @@ class _AsyncAwaitCompleter<T> implements Completer<T> {
     } else {
       // A user-defined future: the value is checked against its `T`
       // (`_checkFutureValue`, as in `_awaitOnObject`).
-      object.then((result) {
+      dynamic Function(dynamic) typedCallback = (result) {
         _checkFutureValue(object, result);
         return bodyFunction(_SUCCESS, result);
-      }, onError: errorCallback);
+      };
+      _setContinuationType(typedCallback, object);
+      object.then<dynamic>(typedCallback, onError: errorCallback);
     }
   }
 
@@ -331,10 +339,12 @@ void _awaitOnObject(object, @pragma('vm:awaiter-link') _WrappedAsyncBody bodyFun
     // `T`: the VM instantiates the callback with the future's type argument
     // (`_awaitUserDefinedFuture`), so the call throws a `TypeError` before
     // the body resumes.
-    object.then((result) {
+    dynamic Function(dynamic) typedCallback = (result) {
       _checkFutureValue(object, result);
       return bodyFunction(_SUCCESS, result);
-    }, onError: errorCallback);
+    };
+    _setContinuationType(typedCallback, object);
+    object.then<dynamic>(typedCallback, onError: errorCallback);
   } else {
     _Future future = _Future().._setValue(object);
     future._thenAwait(thenCallback, errorCallback);

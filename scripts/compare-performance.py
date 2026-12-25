@@ -15,6 +15,9 @@ Uso: scripts/compare-performance.py [--repeticoes N] [--saida ARQ.md]
 """
 import argparse, os, re, shutil, signal, statistics, subprocess, sys, tempfile, threading, time, platform
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BENCH = os.path.join(RAIZ, "bench", "performance")
 # `DARTFORGE_BIN` troca o binário (uma cópia estável enquanto outros compilam).

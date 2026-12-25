@@ -365,6 +365,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // RTI: the type variables of the stub (the tuple lives in the frame).
         b.function_type_params = self.function_type_params.clone();
         b.local_params = self.local_params.clone();
+        b.local_param_starts = self.local_param_starts.clone();
         b.this_extension = self.this_extension;
         b.this_ext_type = self.this_ext_type;
         b.member_class = self.member_class;
@@ -588,7 +589,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
         e.declare_arc_uniform_return();
         let env_e = e.closure_context(clo);
-        if let Some(vals) = e.unpack(&infos, args, desc) {
+        if let Some(vals) = e.unpack_closure(&infos, args, desc, 0) {
             let mut all = vec![env_e];
             all.extend(vals);
             let r = e.emit_call_with_check(
@@ -772,7 +773,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
         e.declare_arc_uniform_return();
         let env = e.closure_context(clo);
-        if e.unpack(&[], args, desc).is_some() {
+        if e.unpack_closure(&[], args, desc, 0).is_some() {
             let model = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
             let mut fields: Vec<Operand> = vec![Operand::Constant(Constant::Int(0)); size];
             fields[Q_COMPLETER] = Operand::Constant(Constant::Null);

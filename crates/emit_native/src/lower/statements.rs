@@ -381,7 +381,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 body,
                 ..
             } => {
-                // A counted loop ends by itself: no safepoint in the
+                // A counted loop ends by itself: no interruption in the
                 // iterations (what stays in an infinite loop is in a callee, which
                 // has its own), and LLVM remains free to vectorize it.
                 let counted = self.counted_loop(ast, init.as_ref(), *condition, updates, *body);
@@ -1258,7 +1258,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The iterations of a `for` (the condition, the body and the updates), after
     /// the initialization; ends at the exit block. `counted`: the loop ends
-    /// by itself and the iterations carry no safepoint (J01).
+    /// by itself and the iterations carry the safepoint of a loop that allocates
+    /// (`emit_counted_safepoint`) instead of that of any loop (J01).
     #[allow(clippy::too_many_arguments)]
     fn for_iterations(
         &mut self,
@@ -1299,7 +1300,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.continue_targets.push(loop_update);
 
         self.set_block(loop_body);
-        if !counted {
+        if counted {
+            self.emit_counted_safepoint();
+        } else {
             self.emit_safepoint();
         }
         self.lower_body(ast, body);
@@ -1337,7 +1340,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `dart:typed_data` lists). `i` also cannot overflow when
     /// going past the last value: with an arbitrary `L`, only `<`/`>` with step 1.
     /// Such a loop ends: the back safepoint (J01) is dropped,
-    /// as HotSpot drops that of counted loops.
+    /// as HotSpot drops that of counted loops, unless its iterations allocate.
     fn counted_loop(
         &self,
         ast: &ast::Ast,

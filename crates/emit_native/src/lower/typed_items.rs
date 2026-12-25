@@ -284,13 +284,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         // Dart evaluation order: receiver, then the arguments.
         let mut ops = Vec::with_capacity(4);
-        for (x, t) in [
+        for (k, (x, t)) in [
             (*recv, Type::Ref),
             (a, Type::I64),
             (b, Type::I64),
             (v, repr),
-        ] {
-            let op = self.lower_expr(ast, x);
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The receiver keeps the `?.` chain it may end (`h?.list.fillRange`).
+            let op = if k == 0 {
+                self.lower_target(ast, x)
+            } else {
+                self.lower_expr(ast, x)
+            };
             if self.is_terminated() {
                 return Some(Operand::Constant(Constant::Null));
             }

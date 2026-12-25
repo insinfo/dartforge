@@ -3,6 +3,9 @@ import 'dart:typed_data';
 @pragma('vm:never-inline')
 dynamic multiply(dynamic a, dynamic b) => a * b;
 
+@pragma('vm:never-inline')
+double multiplyByDouble(num a, double b) => a * b;
+
 class Other {
   int calls = 0;
   String operator *(dynamic other) {
@@ -29,6 +32,7 @@ void main() {
   for (final a in values) {
     for (final b in values) {
       print(describe(multiply(a, b)));
+      if (b is double) print(describe(multiplyByDouble(a, b)));
     }
   }
   final other = Other();
