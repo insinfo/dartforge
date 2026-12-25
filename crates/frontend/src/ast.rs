@@ -370,6 +370,17 @@ pub struct EnumConstant {
     pub arguments: Option<Arguments>,
 }
 
+impl EnumConstant {
+    /// Where the inference records the type arguments of the value's creation:
+    /// the start of its arguments, or the end of its name without them (`E()`
+    /// is implicit), where no written list starts.
+    pub fn arguments_start(&self) -> usize {
+        self.arguments
+            .as_ref()
+            .map_or(self.name.span.end, |a| a.span.start)
+    }
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct ExtensionDecl {
     pub name: Option<Name>,

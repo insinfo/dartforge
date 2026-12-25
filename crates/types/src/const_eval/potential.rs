@@ -170,9 +170,13 @@ pub fn collect_into(
             if let ExprKind::Property { target: t2, .. } = &a.expr(*target).kind
                 && matches!(a.expr(*t2).kind, ExprKind::Identifier(_))
             {
-                match getter_variable(m, cx, e) {
-                    Some(Some(true)) | Some(None) => return,
-                    Some(Some(false)) => {
+                if m.starts_with_deferred_prefix(u, *t2) {
+                    nodes.push(span);
+                    return;
+                }
+                match prefixed_constant(m, cx, e) {
+                    Some(true) => return,
+                    Some(false) => {
                         nodes.push(name.span);
                         return;
                     }
@@ -351,26 +355,27 @@ fn element(
     }
 }
 
-/// A getter that reads a variable: `Some(Some(const))`; a getter without a
-/// variable: `Some(None)`; something else: `None`.
-fn getter_variable(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<Option<bool>> {
+/// Whether the resolved member of `prefix.Type.member` can be constant.
+fn prefixed_constant(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<bool> {
     match m.resolved(cx.unit, e)? {
         Resolved::Element(Element::Variable(v))
         | Resolved::Member {
             member: MemberRef::Variable(v),
             ..
-        } => Some(Some(m.program.variable(*v).const_)),
+        } => Some(m.program.variable(*v).const_),
         Resolved::Element(Element::Function(f))
         | Resolved::Member {
             member: MemberRef::Function(f),
             ..
-        } => {
+        }
+        | Resolved::ExtensionMember { member: f, .. } => {
             let fe = m.program.function(*f);
             match fe.kind {
+                FunctionKind::Function | FunctionKind::Operator if fe.static_ => Some(true),
                 FunctionKind::ImplicitAccessor => {
-                    Some(fe.variable.map(|v| m.program.variable(v).const_))
+                    Some(fe.variable.is_none_or(|v| m.program.variable(v).const_))
                 }
-                FunctionKind::Getter => Some(Some(false)),
+                FunctionKind::Getter => Some(super::enum_values_owner(m.program, fe).is_some()),
                 _ => None,
             }
         }
@@ -385,6 +390,11 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
     let span = a.expr(e).span;
     let res = m.resolved(u, e);
     if let ExprKind::Property { target, name, .. } = &a.expr(e).kind {
+        // `PrefixedIdentifier.isDeferred`.
+        if m.starts_with_deferred_prefix(u, *target) {
+            nodes.push(span);
+            return;
+        }
         if m.interner.resolve(name.sym) == "length" {
             collect_into(m, cx, *target, params_list, true, nodes);
             return;
@@ -434,7 +444,8 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
         | Some(Resolved::Member {
             member: MemberRef::Function(f),
             ..
-        }) => {
+        })
+        | Some(Resolved::ExtensionMember { member: f, .. }) => {
             let fe = m.program.function(*f);
             match fe.kind {
                 FunctionKind::ImplicitAccessor => {
@@ -442,6 +453,7 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
                         nodes.push(span);
                     }
                 }
+                FunctionKind::Getter if super::enum_values_owner(m.program, fe).is_some() => {}
                 FunctionKind::Getter | FunctionKind::Setter => nodes.push(span),
                 _ => {
                     let top_level = fe.class.is_none() && fe.extension.is_none();
