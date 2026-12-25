@@ -1791,6 +1791,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         return r;
                     }
                 }
+                if let Some(export) = dartforge_types::js_export::resolve(
+                    self.ctx.program,
+                    self.ctx.interner,
+                    self.ctx.table,
+                    self.ctx.outline,
+                    &self.ctx.bodies.units[self.unit.0 as usize],
+                    fid,
+                    arguments,
+                ) {
+                    return self.emit_js_export(fid, arguments, export);
+                }
                 let f = self.ctx.program.function(fid);
                 if f.kind == FunctionKind::Getter {
                     let (g, gty) = self
@@ -2301,24 +2312,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        let [t] = &arguments.type_args[..] else {
-            return None;
+        // Read the instantiated type before the emitter erases extension types.
+        // An alias can supply both the declaration and the nullability.
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        let ty = match arguments.type_args.first() {
+            Some(t) => *unit
+                .instantiation(arguments.span.start)
+                .and_then(|args| args.first())
+                .or_else(|| unit.annotation_types.get(t))?,
+            None => self.ctx.core.dynamic_,
         };
-        let node = self.ast().ty(*t);
-        let ast::TypeKind::Named { name: parts, .. } = &node.kind else {
-            return None;
-        };
-        let nullable = node.nullable;
-        let binding = match &parts[..] {
-            [p, n] => self
-                .ctx
-                .program
-                .lookup_prefixed_in_unit(self.unit, p.sym, n.sym),
-            [n] => self.ctx.program.lookup_in_unit(self.unit, n.sym),
-            _ => None,
-        };
-        let Some(Element::Class(c)) = binding.and_then(|b| b.getter) else {
-            return None;
+        let (c, nullable) = match self.ctx.table.get(ty) {
+            dartforge_types::Type::ExtensionType { decl, nullable, .. } => (*decl, *nullable),
+            dartforge_types::Type::Interface {
+                class, nullable, ..
+            } => (*class, *nullable),
+            _ => return None,
         };
         let class = self.ctx.program.class(c);
         let dart_name = self.ctx.name(class.name).to_string();
@@ -2372,7 +2381,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 return Some(format!("typeof {v} === \"{type_name}\""));
             }
-            if !self.ctx.is_js_class(c) {
+            // An unannotated extension type uses its own constructor name,
+            // even when its representation has a different JS name.
+            if class.kind != dartforge_elements::model::ClassKind::ExtensionType
+                && !self.ctx.is_js_class(c)
+            {
                 return None;
             }
             let type_name = self

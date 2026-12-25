@@ -99,6 +99,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 | UP82 | dart2js | resultado errado sem aviso | `JS$class` numa classe `@JS` de `package:js` lê `class` quando o objeto vem de um *getter* e `JS$class` quando a classe é construída ali mesmo; o mesmo objeto dá 5 e depois `undefined` | continua no 3.14.5 | não buscado |
+| UP83 | dart2js e dartdevc | parada de programa válido | com um valor em `@JSExport('x')` na classe, que só deveria dar aviso, `createJSInteropWrapper` e `createDartExport` não são transformados: o dart2js recusa o programa e o dartdevc diz que a função não existe | corrigido no 3.14.5 | não buscado |
+| UP84 | dartdevc | parada de programa válido | uma variável local chamada `dart` ou `core` esconde o módulo do *runtime* de mesmo nome, e o código gerado que usa o módulo quebra | corrigido no 3.14.5 | não buscado |
 | UP85 | dart2js | resultado errado sem aviso | o texto de um número sai diferente conforme a forma: `'$x'` constante de `-0.0` dá `0`, e o de 2^63 dá os algarismos do inteiro; de `-O1` em diante, `'$x'` na execução também perde o sinal de `-0.0` quando o compilador sabe que `x` é inteiro | continua no 3.14.5 | não buscado |
 | UP86 | `dart analyze` e CFE | os dois discordam sobre um programa válido | `d() ?? 9007199254740993`, com `d()` do tipo `double?`: o CFE compila (o literal fica `int`), o analisador recusa | continua no 3.14.5 | não buscado |
 | UP89 | dart2js | comportamento incoerente | `bool.fromEnvironment` e `bool.hasEnvironment` sem `const` respondem na condição de `if` e de `?:`, e lançam `UnsupportedError` em qualquer outro lugar | continua no 3.14.5 | não buscado |
@@ -1645,6 +1647,46 @@ void main() {
 - **Actual:** dart2js of 3.6.2 and of 3.14.5, `-O1` to `-O4`, prints `5` and then `undefined`.
 - **Notes:** A read through an interceptor uses `computeUnescapedJSInteropName`; when the compiler knows the class of the receiver, it writes the name that `extractJsInteropAnnotations` stored for the member, which still has the prefix. Methods (`JS$for`) fail the same way with `NoSuchMethodError`.
 - *Origem:* JS151, teste `legacy_interop_names`, 25/12/2026.
+
+### UP83
+
+**dart2js and DDC: a value in `@JSExport('x')` on a class stops the export wrappers**
+
+```dart
+import 'dart:js_util' as util;
+import 'dart:js_interop';
+
+@JSExport('x')
+class A {
+  int a = 1;
+}
+
+void main() {
+  final o = util.createDartExport(A());
+  print(util.getProperty<int>(o, 'a'));
+}
+```
+
+- **Expected:** `1`, with the warning *The value in the `@JSExport` annotation on the class or mixin 'A' will be ignored.* The value is ignored and the class exports its members, as without it.
+- **Actual:** dart2js 3.6.2 prints the warning and then refuses the program: *Non-native external members must be js-interop.* at the declaration of `createDartExport` in `js_util.dart`. dartdevc 3.6.2 compiles it and throws `TypeError: js_util.createDartExport is not a function`. `createJSInteropWrapper(A())` is the same: dart2js 3.6.2 throws `self.createJSInteropWrapper is not a function` and dartdevc 3.6.2 the same `TypeError`. dart2js and dartdevc 3.14.5 print `1`.
+- *Origem:* JS157, 25/12/2026. Corrigido no 3.14.5; o dartforge segue o 3.14.5.
+
+### UP84
+
+**DDC: a local variable named `dart` or `core` hides the runtime module**
+
+```dart
+int count([int n = 1]) => n;
+
+void main() {
+  final dart = count;
+  print('${dart()} ${dart(2)}');
+}
+```
+
+- **Expected:** `1 2`.
+- **Actual:** dartdevc 3.6.2 keeps the name `dart` for the local variable, and the interpolation calls `dart.strSafe(...)` on it: `TypeError: dart.strSafe is not a function`. A local named `core` gives `ReferenceError: Cannot access 'core' before initialization`. dartdevc 3.14.5, the VM and dart2js print `1 2`.
+- *Origem:* revisão da JS156, `corpus/js/785`, 25/12/2026. Corrigido no dartdevc 3.14.5.
 
 ### UP85
 

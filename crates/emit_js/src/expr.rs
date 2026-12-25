@@ -3993,6 +3993,30 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (ext, fid, subst) = found?;
         let f = self.ctx.program.function(fid);
         let e = self.ctx.program.extension(ext);
+        // `toDart` of a `JSExportedDartFunction`: the interop transformer
+        // replaces it with `dart:js_util`'s `_jsFunctionToDart`, which reads the
+        // Dart function that both variants of `toJS` keep in the wrapper. In
+        // the SDKs where the extension is generic (3.7 on), so is the helper,
+        // with the extension's type argument.
+        if name == "toDart"
+            && self.ctx.program.library(e.library).uri == "dart:js_interop"
+            && e.name
+                .is_some_and(|n| self.ctx.name(n) == "JSExportedDartFunctionToFunction")
+        {
+            self.m.use_sdk("js_util");
+            let ty = self.ctx.fn_ty(fid).subst_prop(&subst);
+            let ret = match &ty {
+                Ty::Fn { ret, .. } => (**ret).clone(),
+                other => other.clone(),
+            };
+            let call = if e.type_params.is_empty() {
+                format!("js_util._jsFunctionToDart({})", recv.at(P_ASSIGN))
+            } else {
+                let t = self.rti(&ret);
+                format!("js_util._jsFunctionToDart({t}, {})", recv.at(P_ASSIGN))
+            };
+            return Some((Js::prim(call), ret));
+        }
         // `Function.toJS`/`toJSCaptureThis` from `dart:js_interop`: the CFE's
         // interop transformer replaces them with `dart:js_util`'s
         // `_functionToJS{N}`, N = positional parameters of the static type
@@ -4009,14 +4033,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Ty::Fn { ret, .. } => (*ret).clone(),
                     _ => Ty::Dynamic,
                 };
-                self.m.use_sdk("js_util");
-                let r = &recv.code;
-                let call = match name {
-                    "toJS" if n <= 5 => format!("js_util._functionToJS{n}({r})"),
-                    "toJS" => format!("js_util._functionToJSN({r}, {n})"),
-                    _ => format!("js_util._functionToJSCaptureThisN({r}, {n})"),
-                };
-                return Some((Js::prim(call), ret));
+                let call = self.wrap_js_function(&recv.code, n, name == "toJSCaptureThis");
+                return Some((call, ret));
             }
         }
         if let Some(js_name) = self.ctx.interop_extension_member(fid) {
