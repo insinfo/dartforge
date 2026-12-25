@@ -127,17 +127,28 @@ jobs:
       - save
 
   check:
-    executor: rust
+    # Proof only: what the change costs, in instructions, and the official tests of the libraries it touches.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Two compilers and their programs
+          no_output_timeout: 60m
+          command: bash .ci-cost/run.sh
       - save
+      - run:
+          name: Instructions
+          no_output_timeout: 60m
+          command: |
+            sudo apt-get install -y -qq valgrind apache2-utils
+            python3 .ci-cost/cost.py base new
+      - run:
+          name: The order of the timers in a WebAssembly module
+          when: always
+          command: bash .ci-cost/wasm.sh
 
   web:
     # Node.js runs the generated programs.

@@ -10,7 +10,6 @@ use std::collections::HashMap;
 #[derive(Debug, Clone)]
 pub struct FinallyScope {
     pub entry_block: BlockId,
-    pub resume_block: BlockId,
     pub reason_phi: ValueId,
     pub ret_val_phi: ValueId,
     pub incoming: Vec<(BlockId, i64, Operand)>,

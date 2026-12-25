@@ -1507,11 +1507,30 @@ pub extern "C" fn dartforge_arc_stack_trace_owned_v1() -> i64 {
     trace
 }
 
+/// Copies the pending trace for `finally` into an independent owner, or returns null.
+///
+/// ```
+/// use dartforge_runtime::abi::*;
+/// let trace = dartforge_arc_stack_trace_owned_v1();
+/// dartforge_throw_with_stack_trace(42, 1, trace);
+/// let copy = dartforge_arc_exception_trace_owned_v1();
+/// dartforge_exception_clear();
+/// assert_eq!(copy, trace);
+/// dartforge_arc_release(copy);
+/// dartforge_arc_release(trace);
+/// ```
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_arc_exception_trace_owned_v1() -> i64 {
+    let trace = dartforge_exception_peek_trace();
+    HEAP.with(|h| h.borrow_mut().retain_code_owner(trace));
+    trace
+}
+
 /// Throws a borrowed Ref with an explicit borrowed StackTrace.
 ///
 /// Does not consume the caller's two tokens. Publishes independent roots
-/// for value and stack trace until clear/consumption. Requires both alive and a valid
-/// StackTrace; does not apply the Dart semantics of `throw null`.
+/// for value and stack trace until clear/consumption. A null trace preserves
+/// its absence across `finally`. Both non-null references must be alive.
 /// The lowering must check for the pending exception immediately after the call.
 ///
 /// # Panics
@@ -2028,6 +2047,52 @@ mod tests_arc_abi_frames {
             assert!(!HEAP.with(|h| h.borrow().is_live_object(value)));
             HEAP.with(|h| { h.replace(previous); });
         }
+    }
+
+    #[test]
+    fn finally_trace_survives_clear_collection_and_an_inner_throw() {
+        for arc in [false, true] {
+            let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+            if arc { HEAP.with(|h| h.borrow_mut().enable_arc()); }
+            let trace = dartforge_arc_stack_trace_owned_v1();
+            dartforge_throw_with_stack_trace(42, 1, trace);
+            dartforge_arc_release(trace);
+            dartforge_arc_collect();
+            let saved = dartforge_arc_exception_trace_owned_v1();
+            assert_eq!(saved, trace);
+            dartforge_exception_clear();
+            dartforge_arc_collect();
+            let inner = dartforge_arc_stack_trace_owned_v1();
+            assert_ne!(inner, saved);
+            dartforge_throw_with_stack_trace(43, 1, inner);
+            dartforge_arc_release(inner);
+            dartforge_exception_clear();
+            dartforge_arc_collect();
+            dartforge_throw_with_stack_trace(42, 1, saved);
+            dartforge_arc_release(saved);
+            dartforge_arc_collect();
+            assert_eq!(dartforge_stack_trace_get(), trace);
+            assert_eq!(exception_trace_text(), TRACE_WITHOUT_TABLE);
+            dartforge_exception_clear();
+            dartforge_arc_collect();
+            HEAP.with(|h| {
+                assert!(!h.borrow().is_live_object(trace));
+                h.replace(previous);
+            });
+        }
+    }
+
+    #[test]
+    fn finally_does_not_manufacture_an_uncaught_trace() {
+        dartforge_exception_throw(42, 1);
+        let trace = dartforge_arc_exception_trace_owned_v1();
+        assert_eq!(trace, 0);
+        dartforge_exception_clear();
+        dartforge_throw_with_stack_trace(42, 1, trace);
+        assert_eq!(dartforge_exception_pending(), 1);
+        assert_eq!(dartforge_exception_peek_trace(), 0);
+        assert!(exception_trace_text().is_empty());
+        dartforge_exception_clear();
     }
 
     #[test]
