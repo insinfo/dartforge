@@ -1,0 +1,12 @@
+field NoSuchMethodError
+late field NoSuchMethodError
+getter NoSuchMethodError
+not a function NoSuchMethodError
+generic NoSuchMethodError
+nothing noSuchMethod Symbol("call") true [5]
+method 6
+below 60
+named 5 2
+wrong arguments NoSuchMethodError
+is Function false false
+map [2, 3]

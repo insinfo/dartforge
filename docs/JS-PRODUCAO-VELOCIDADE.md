@@ -577,6 +577,13 @@ Regras da VM, agora exatas (antes três divergiam):
   JavaScript normalizava para `0`);
 * uma chave `NaN` nunca é achada de novo (a célula não entra em tabela):
   dois `m[double.nan] = …` dão duas entradas e `m[double.nan]` é `null`;
+* um `null` que em JavaScript é `undefined` (o buraco de uma lista que cresceu,
+  um grupo de `RegExp` que não casou, o resultado de uma função sem `return`) é a
+  chave `null` (JS22). A célula de `null` entra em `_rest` sob as duas chaves:
+  a busca continua com o mesmo texto e sem teste, e só a inserção de uma chave
+  nova e a remoção em `_rest` conferem se ela é `null`. O `IdentitySet` faz o
+  mesmo. Preencher com `null` a lista que cresce não bastaria, porque metade das
+  origens medidas em `corpus/js/657` não é lista;
 * `addAll` só conta como modificação as chaves novas (antes uma chamada
   durante a iteração lançava `ConcurrentModificationError` mesmo sem chave
   nova);
@@ -4067,11 +4074,23 @@ porque a chave é da biblioteca do *mixin*.
    produção.
 
 **Casos excluídos.**
-- Campo privado de um *mixin* de outra biblioteca: fica sem entrada, como no
-  HEAD. A escrita dinâmica, de dentro da biblioteca do *mixin*, continua
-  `NoSuchMethodError`. Fica na lista.
-- Encaminhador de `noSuchMethod` acima no lugar do *setter*: fora do
-  escopo, fica na lista.
+- Campo privado de um *mixin* de outra biblioteca (JS10): não precisa de
+  entrada, e a escrita chega ao *setter* herdado. O que esconderia a entrada
+  de *setter* de uma classe acima seria outra entrada de *setter* com a mesma
+  chave, e o `dput` só lê as de campo depois de todas as de *setter*. O campo
+  privado de um *mixin* com um membro de mesmo nome acima da aplicação é
+  sempre um par de acessores (`overrides_at_mixin_application`), e a entrada
+  de campo dele tem a chave do armazenamento, uma por classe
+  (`private_sym(…, "M._p")`), que nunca é a do membro. Do lado de cima vale o
+  mesmo (`overridden_in_library`, `applied_below`): o membro sobrescrito tem
+  acessores e entrada de *setter*. Sem *setter* acima, a escrita dá
+  `NoSuchMethodError`, como na VM. Caso 651.
+- Encaminhador de `noSuchMethod` acima no lugar do *setter* (JS11): a classe
+  concreta que deixa o *setter* abstrato declara o encaminhador e a entrada
+  dele na própria assinatura. O `dput` a encontra pela cadeia, o encaminhador
+  do campo `final` faz `super.x = v`, e o acessor alcançado é o do
+  `noSuchMethod`. Uma classe abstrata com `noSuchMethod` não tem encaminhador,
+  e a subclasse concreta dela tem. Caso 652.
 
 **Casos.** `corpus/js/375_escrita_dinamica_em_campo_final/` cobre,
 em todos os níveis:
@@ -4119,13 +4138,14 @@ de um *mixin* anterior. A saída já era a da VM, mas a regra agora é a mesma
 dos outros pontos (um nome privado de outra biblioteca não esconde), e o
 caso `QThenLib` está no 375.
 
-Fora do escopo: o `forward_setter` de
-produção ainda usa `lookup_member`, e emite um encaminhador a mais quando só
-há um membro abstrato ou um `late final` com inicializador acima. Este
-patch não muda isso: sem entrada na assinatura, a escrita dinâmica não
-chega a ele, e a escrita estática é a mesma do HEAD. Fica na lista, junto
-com o encaminhador de `noSuchMethod` numa classe concreta com `final` sobre
-um *setter* abstrato.
+O `forward_setter` de produção (JS12) também decide pelo que está de fato na
+cadeia (`reaches_setter_above`): um *setter* concreto acima, um que o emissor
+escreve (a conferência de um covariante, `setter_stubs`) ou o encaminhador de
+`noSuchMethod` de uma superclasse. Só um membro abstrato ou um `late final`
+com inicializador acima não bastam mais, e o encaminhador que ninguém alcançava
+deixou de ser emitido. Num *mixin*, ou numa classe aplicada como *mixin*, o que
+está acima muda com a aplicação: ali vale qualquer membro dos supertipos, como
+antes. Caso 653.
 
 **Efeito no JS dos apps.** Nenhum: em `-O2` e em `-O4`, o diag, a suíte, o
 showcase, o synth100 e o synth1000 saem idênticos byte a byte ao HEAD,
@@ -4200,10 +4220,11 @@ construtor que grave campo. Por isso fica de fora o único caso em que um
 campo do *helper* é sobrescrito sem que `private_field_is_virtual` o veja:
 a `mixin class` estendida e também aplicada abaixo (`class E extends MC`,
 `class F extends E with MC`), ou aplicada duas vezes. A VM tem ali dois
-armazenamentos, e o dartforge e o dart2js `-O2` têm um só. Isso não muda
-com este patch e fica na lista. O construtor primário (3.13) grava pelo
-mesmo `field_target` e pula o *helper* nos inicializadores, mas não há
-oráculo 3.13 no corpus para ele.
+armazenamentos, e o dart2js e o DDC têm um só. Desde a JS14 o dartforge
+também tem dois (16.35), e os campos de um *mixin* repetido são sempre pares
+de acessores. O construtor primário (3.13) grava pelo mesmo `field_target` e
+pula o *helper* nos inicializadores, mas não há oráculo 3.13 no corpus para
+ele.
 
 **Casos.** `corpus/js/377_late_gravado_pelo_construtor/` (com
 `l377_lib.dart`) cobre, em todos os níveis:
@@ -5516,3 +5537,42 @@ ser funções anônimas (no `showcase`, 8 a menos; no `synth1000`, 49).
 O que ainda falta no `shapes` deixa a JS103 parcial em `docs/PENDENCIAS.md`:
 o dart2js testa cada classe e lê cada campo uma vez para todos os casos; nós
 repetimos o `instanceof` e a leitura em cada caso.
+### 16.35 *Mixin* repetido na cadeia de superclasses: um armazenamento por aplicação
+
+Correção (JS14), nos dois perfis. Uma aplicação de *mixin* é uma classe com as
+declarações do *mixin*. Quando o mesmo *mixin* está duas vezes na cadeia
+(`class E extends MC`, `class F extends E with MC`, ou `with M, M`), há dois
+conjuntos de campos: cada um roda os seus inicializadores, `super.x` chega ao de
+baixo e os métodos das duas cópias usam o de cima. O dart2js e o DDC guardam os
+dois na mesma chave e perdem o de baixo; a VM está certa.
+
+**O que muda no JS.** Só a segunda aplicação de um *mixin* com campos de
+instância. Ela vira duas classes:
+
+- `F$mixin0$copy`, com os membros copiados por `dart.applyMixin`;
+- `F$mixin0`, acima dela, com os pares de acessores dos campos sobre chaves de
+  armazenamento próprias. Os construtores dela rodam os inicializadores do
+  *mixin* sobre essas chaves, em vez do `mixinNew`.
+
+Os métodos copiados leem um campo pela chave do membro, e por isso acham o par
+de cima. O campo privado do *mixin* repetido passa a ter acessores
+(`Ctx::is_repeated_mixin`, em `private_field_is_virtual`), porque uma
+propriedade simples seria a mesma nas duas cópias. Os públicos de um *mixin* já
+eram acessores.
+
+**Custo.** Nenhum para quem não repete um *mixin*: o texto é o de antes.
+
+**Casos.** `corpus/js/650`: `extends` e `with`, `with M, M`, `class T = Object
+with M, M`, *mixin* dentro de *mixin*, *mixin* com `on` e `super`, genérico,
+`late` com e sem inicializador, `late final`, a ordem dos inicializadores,
+escrita por `super` e `dynamic`, campo sobrescrito entre as duas cópias e campo
+`final` constante.
+
+**Sessão de desenvolvimento (JS143).** O JS de uma biblioteca depende de quem
+aplica e implementa as classes dela, também em bibliotecas que ela não importa:
+a forma dos campos privados, o `mixinNew` e o par de acessores de um campo
+covariante. A sessão só reemitia a biblioteca editada e as que a importam, e a
+do *mixin* ficava com o texto velho. Agora ela guarda, por biblioteca, um resumo
+dessas aplicações e implementações (`crates/dev/src/placements.rs`), feito só
+quando o programa é recarregado, porque a hierarquia não muda nas outras
+edições. Teste: `a_library_follows_who_uses_its_classes`.

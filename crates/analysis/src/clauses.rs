@@ -768,8 +768,7 @@ fn evaluate(l: &Reader<'_>, lib: LibraryId, id: ClassId) -> Option<GateResult> {
 }
 
 /// The unnamed constructor a class offers a subclass: `Ok(f)` declared,
-/// `Err(())` the synthetic one without parameters (also that of an abstract
-/// class, which the model does not create); in a mixin application, the
+/// `Err(())` the synthetic one without parameters; in a mixin application, the
 /// generative one forwarded from the base.
 fn superclass_unnamed_constructor(
     l: &Reader<'_>,
@@ -795,7 +794,7 @@ fn superclass_unnamed_constructor(
             }
             return Some(Ok(f));
         }
-        return (ce.constructors.is_empty() && ce.kind == ClassKind::Class).then_some(Err(()));
+        return None;
     }
     None
 }

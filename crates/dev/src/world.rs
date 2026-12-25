@@ -15,6 +15,7 @@
 //! ceiling that depends on the project, not on the number of edits.
 
 use crate::hashes::{Fnv, library_hashes};
+use crate::placements::placements;
 use dartforge_analysis::simple_bounds::{self, SimpleBounds};
 use dartforge_diagnostics::Diagnostic;
 use dartforge_elements::AnalyzedUnitCache;
@@ -74,6 +75,8 @@ pub(crate) struct World {
     /// Depends only on the declarations ([`dartforge_emit_js::rejection`]).
     pub bounds: SimpleBounds,
     pub numbering: Numbering,
+    /// Where the program puts the classes of each library ([`placements`]).
+    pub placements: Vec<u64>,
     /// What emission knows of the declarations.
     pub facts: dartforge_emit_js::ctx::FactsCache,
     /// The bodies of libraries inferred only for the constants that others
@@ -124,6 +127,7 @@ impl World {
                 program.functions.len(),
             ),
             numbering: Numbering::of(&program),
+            placements: placements(&program, interner, &outline, &table),
             facts: Default::default(),
             cited: HashMap::new(),
             shared: SharedInference::default(),

@@ -2429,42 +2429,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         obj
     }
 
-    /// `A()` of a concrete class `cid` that no class of its chain gives a
-    /// constructor (`implicit_mixin_application`): the object, then what the
-    /// implicit default constructors run — the fields of the applied mixins
-    /// and of each superclass, from `cid` down (`call_super`).
-    pub fn instantiate_with_implicit_constructor(&mut self, cid: ClassId, span: Span) -> Operand {
-        let ty = self.creation_type.take();
-        let fields = layout(self.ctx, cid).len() + super::enums::layout_base(self.ctx, cid);
-        let obj = self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_object_new".to_string(),
-                args: vec![
-                    (
-                        Operand::Constant(Constant::Int(i64::from(
-                            self.ctx.class_id_of(cid).unwrap_or(0),
-                        ))),
-                        Type::I64,
-                    ),
-                    (Operand::Constant(Constant::Int(fields as i64)), Type::I64),
-                ],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        );
-        if self.generic_class(cid)
-            && let Some(t) = ty
-        {
-            let r = self.type_rti(t);
-            self.define_rti(obj.clone(), r);
-        }
-        let saved = (self.this_param.replace(obj.clone()), self.finalizable_this);
-        self.finalizable_this = self.ctx.classify_finalizable_class(cid);
-        self.call_super(cid, None, Vec::new(), span);
-        (self.this_param, self.finalizable_this) = saved;
-        obj
-    }
-
     /// The forwarding constructors of the mixin applications from `of` to
     /// `until` (exclusive): each one initializes the fields of its mixins, from the
     /// last to the first, before the superclass constructor.
@@ -2565,11 +2529,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Field initializers of the class itself, in declaration order.
     ///
-    /// Those of a mixin (or of a superclass without a constructor) run in the
-    /// constructor of whoever applies it, but are code of `cid`: their type
-    /// variables are those of `cid`, and `this` is seen as `cid` (the analyzer's `reader =
-    /// FlowLinkReader<PromotionInfo<Type>>()` of `FlowModelHelper<Type>`,
-    /// applied to a class whose first parameter is another one).
+    /// Those of a mixin run in the constructor of whoever applies it, but are
+    /// code of `cid`: their type variables are those of `cid`, and `this` is
+    /// seen as `cid` (the analyzer's `reader = FlowLinkReader<PromotionInfo<Type>>()`
+    /// of `FlowModelHelper<Type>`, applied to a class whose first parameter is
+    /// another one).
     ///
     /// `application` is the copy of the fields in the object ([`application_at`]):
     /// 1 for the constructor of the class itself. A class that others apply as a
@@ -2602,6 +2566,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.store_field(this.clone(), vid, v, span);
             self.field_application = saved;
         }
+    }
+
+    /// The unnamed constructor of `cid` is the default one and does nothing: no
+    /// field of the class, of its mixins or of its superclasses has an
+    /// initializer to run, and no superclass declares a constructor.
+    fn constructs_nothing(&self, cid: ClassId) -> bool {
+        let program = self.ctx.program;
+        let Some(empty) = self.ctx.interner.lookup("") else {
+            return false;
+        };
+        let mut next = Some(cid);
+        while let Some(c) = next {
+            let class = program.class(c);
+            next = class.supertype_class;
+            // `Object`.
+            if next.is_none() {
+                return true;
+            }
+            let default = match class.constructors.get(&empty) {
+                Some(&f) => program.function(f).kind == FunctionKind::SyntheticConstructor,
+                None => {
+                    class.kind == dartforge_elements::model::ClassKind::MixinApplication
+                        && class.constructors.is_empty()
+                }
+            };
+            let runs = |c: ClassId| {
+                program.class(c).fields.iter().any(|&v| {
+                    let var = program.variable(v);
+                    !var.static_ && !var.late && self.variable_initializer_in(v).is_some()
+                })
+            };
+            if !default || runs(c) || own_applications(self.ctx, c).iter().any(|&(m, _)| runs(m)) {
+                return false;
+            }
+        }
+        false
     }
 
     /// Calls the constructor of the user superclass, if there is one.
@@ -2649,12 +2649,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.call_super(sup, name_str, evaluated, span);
             return;
         }
-        if name_str.is_none() && sup_class.constructors.is_empty() {
-            // A superclass without a declared constructor and without the synthetic one (the
-            // abstract class does not get it in the element): the implicit default
-            // constructor — field initializers and its `super()`.
-            self.initialize_fields(sup, 1);
-            self.call_super(sup, None, Vec::new(), span);
+        // The same for a chain of default constructors that initialize nothing.
+        if self.constructs_nothing(sup) {
             return;
         }
         let Some(&sf) = sup_class.constructors.get(&s) else {
