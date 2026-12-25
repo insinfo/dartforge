@@ -815,9 +815,9 @@ fn resolve_written_target(
 #[derive(Clone, Copy)]
 enum Constructor {
     Declared(FunctionElementId),
-    /// The synthetic unnamed constructor of an abstract class or enum without a
-    /// declared constructor (the model only creates the one of concrete
-    /// classes), or the primary of an extension type.
+    /// The synthetic unnamed constructor of an enum without a declared
+    /// constructor (the model only creates the one of classes), or the primary
+    /// of an extension type.
     Implicit,
 }
 
@@ -835,42 +835,12 @@ fn find_constructor(
         Some(Some(f)) => Some(Constructor::Declared(f)),
         Some(None) => Some(Constructor::Implicit),
         None => {
-            if the_name.is_some() {
-                return None;
-            }
-            // The synthetic one that the model does not create, also forwarded
-            // through a mixin application.
-            let mut c = tgt;
-            loop {
-                let ce = inf.program.class(c);
-                match ce.kind {
-                    ClassKind::MixinApplication => c = ce.supertype_class?,
-                    ClassKind::Class | ClassKind::Enum if ce.constructors.is_empty() => {
-                        return Some(Constructor::Implicit);
-                    }
-                    _ => return None,
-                }
-            }
+            // The synthetic one of an enum, which the model does not create.
+            let ce = inf.program.class(tgt);
+            (the_name.is_none() && ce.kind == ClassKind::Enum && ce.constructors.is_empty())
+                .then_some(Constructor::Implicit)
         }
     }
-}
-
-/// The synthetic unnamed one that the model does not create (abstract class
-/// without a declared constructor, also through mixin applications).
-pub(crate) fn without_implicit_name(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
-    let mut current = c;
-    for _ in 0..16 {
-        let ce = inf.program.class(current);
-        match ce.kind {
-            ClassKind::MixinApplication => match ce.supertype_class {
-                Some(s) => current = s,
-                None => return false,
-            },
-            ClassKind::Class | ClassKind::Enum => return ce.constructors.is_empty(),
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// `isFactory`/`isConst` of a found constructor.
@@ -1178,7 +1148,7 @@ fn redirecting_factory_target(
         if matches!(
             ce_target.kind,
             ClassKind::Class | ClassKind::MixinApplication
-        ) && ce_target.modifiers.abstract_
+        ) && (ce_target.modifiers.abstract_ || ce_target.modifiers.sealed)
             && !factory
         {
             let mut the_name = owner
@@ -1882,10 +1852,7 @@ fn super_constructor(
             }
             return Some((s, st, Constructor::Declared(f)));
         }
-        return (Some(key) == inf.sym.empty
-            && ce.constructors.is_empty()
-            && ce.kind == ClassKind::Class)
-            .then_some((s, st, Constructor::Implicit));
+        return None;
     }
     None
 }

@@ -279,15 +279,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
             return self.instantiate(ast, fid, &arguments.args, expr.span);
         }
-        // `A()` of a named mixin application whose superclasses declare no
-        // constructor (`class A = B with C;` over an `abstract class B`
-        // without one): the implicit default constructors.
-        if arguments.args.is_empty()
-            && let Some(c) = self.implicit_mixin_application(ast, *target)
-        {
-            self.creation_type = self.ctx.get_type_raw(self.unit_id, expr_id);
-            return self.instantiate_with_implicit_constructor(c, expr.span);
-        }
 
         // Method calls on an object / collection
         if let ExprKind::Property {
@@ -863,42 +854,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
-    /// The named mixin application `A` that `A()` creates when neither it nor
-    /// the classes it forwards to declare a constructor: the chain of
-    /// applications ends in a class without constructors (an abstract class,
-    /// which the element gives no synthetic one).
-    fn implicit_mixin_application(
-        &self,
-        ast: &ast::Ast,
-        target: ExprId,
-    ) -> Option<dartforge_elements::model::ClassId> {
-        let c = match &ast.expr(target).kind {
-            // `A.new()`.
-            ExprKind::Property { target, name, .. } if self.ctx.symbol_name(name.sym) == "new" => {
-                self.class_named_by(ast, *target)?
-            }
-            _ => self.class_named_by(ast, target)?,
-        };
-        self.without_declared_constructors(c).then_some(c)
-    }
-
     /// `new A(…)`/`new A.name(…)` of the named mixin application `c`: the
-    /// constructor it forwards, or `None` inside for the implicit default ones.
+    /// constructor it forwards.
     pub(super) fn new_mixin_application(
         &mut self,
         c: dartforge_elements::model::ClassId,
         ty: ast::TypeId,
         constructor: Option<ast::Name>,
-        arguments: &ast::Arguments,
-    ) -> Option<Option<dartforge_elements::model::FunctionElementId>> {
+    ) -> Option<dartforge_elements::model::FunctionElementId> {
         let name = self.written_constructor_name(ty, constructor)?;
-        if let Some(f) = self.constructor_of(c, name) {
-            return Some(Some(f));
-        }
-        (self.ctx.symbol_name(name).is_empty()
-            && arguments.args.is_empty()
-            && self.without_declared_constructors(c))
-        .then_some(None)
+        self.constructor_of(c, name)
     }
 
     /// The name of the constructor in `new A(…)`/`new A.name(…)`, with `ty` and
@@ -911,30 +876,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match (self.ctx.program).written_constructor(self.unit_id, ty, constructor) {
             Some(n) => Some(self.constructor_key(n.sym)),
             None => self.ctx.interner.lookup(""),
-        }
-    }
-
-    /// The named mixin application `c` can be created, and neither it nor the
-    /// classes it forwards to declare a constructor.
-    fn without_declared_constructors(&self, c: dartforge_elements::model::ClassId) -> bool {
-        use dartforge_elements::model::ClassKind;
-        let class = &self.ctx.program.classes[c.0 as usize];
-        if class.kind != ClassKind::MixinApplication || class.modifiers.abstract_ {
-            return false;
-        }
-        let mut k = c;
-        loop {
-            let class = &self.ctx.program.classes[k.0 as usize];
-            if !class.constructors.is_empty() || !self.ctx.compiled_library(class.library) {
-                return false;
-            }
-            if class.kind != ClassKind::MixinApplication {
-                return true;
-            }
-            match class.supertype_class {
-                Some(s) => k = s,
-                None => return false,
-            }
         }
     }
 

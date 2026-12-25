@@ -896,11 +896,9 @@ impl Verifier<'_, '_> {
                     .flatten();
                 let non_const = match tgt {
                     Some(g) => !program.function(program.public(g)).const_,
-                    // `class E = A with M;` has the constructors of `A`.
-                    None if forwarded.is_some() => forwarded == Some(false),
-                    // A superclass without a declared constructor: the implicit
-                    // default one, which is not `const`.
-                    None => program.class(sup).constructors.is_empty() && super_name.is_none(),
+                    // `class E = A with M;` has the constructors of `A`; one that
+                    // does not exist has another message.
+                    None => forwarded == Some(false),
                 };
                 if non_const {
                     // Without a written `super(…)`, the `implicitErrorRange`: for
