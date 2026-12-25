@@ -39,6 +39,8 @@ mod shorthands;
 mod statements;
 mod types;
 
+pub use integers::{exact_as_double, integer_as_double};
+
 use crate::resolved::{BodyTypes, UnitBodyTypes};
 use crate::table::{CoreTypes, TypeId, TypeTable};
 use body::Body;

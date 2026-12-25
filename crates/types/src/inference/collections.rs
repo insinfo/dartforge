@@ -305,21 +305,27 @@ pub(crate) fn literal(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx:
 /// static type: element, key/value and spread against the literal's type. In a
 /// `const` literal, the constant verifier already reports the evaluated
 /// elements; here only those inside `if`/`for` (branches that evaluation may
-/// not visit), so the report is not duplicated.
+/// not visit), so the report is not duplicated. The CFE has no check of the
+/// values: in a compilation every element is checked here, so that
+/// `const <int>[n]` with `const num n = 1` is an error.
 /// An object (with `call`) in a function type context: the implicit `call`
 /// conversion changes the type; it is left out (without the full rule,
 /// report nothing).
-fn implicit_tearoff(inf: &BodyInferrer<'_>, of: TypeId, for_: TypeId) -> bool {
-    matches!(
+fn implicit_tearoff(inf: &mut BodyInferrer<'_>, of: TypeId, for_: TypeId) -> bool {
+    if !matches!(
         inf.table.get(for_),
         Type::Function { .. } | Type::FutureOr { .. }
-    ) && matches!(
-        inf.table.get(of),
-        Type::Interface { .. }
-            | Type::ExtensionType { .. }
-            | Type::TypeParameter { .. }
-            | Type::Intersection { .. }
-    )
+    ) {
+        return false;
+    }
+    match inf.table.get(of) {
+        Type::Interface { .. } => inf
+            .sym
+            .call
+            .is_some_and(|call| inf.interface_member(of, call, false).is_some()),
+        Type::ExtensionType { .. } | Type::TypeParameter { .. } | Type::Intersection { .. } => true,
+        _ => false,
+    }
 }
 
 fn verify_elements(
@@ -336,7 +342,7 @@ fn verify_elements(
         Type::Interface { args, .. } => args.to_vec(),
         _ => return,
     };
-    let report = !const_ || in_control;
+    let report = !const_ || in_control || inf.table.for_compile;
     for el in elements {
         match el {
             CollectionElement::Expression(x) | CollectionElement::NullAwareExpression(x)

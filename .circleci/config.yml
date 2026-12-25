@@ -177,7 +177,7 @@ jobs:
       - run:
           name: The programs of the change against the VM
           no_output_timeout: 30m
-          command: bash scripts/short-corpus.sh
+          command: bash scripts/dartfuzz/probe4/probe4.sh
       - store_artifacts:
           path: short-reports
 

@@ -100,6 +100,71 @@ fn valid_as_double(text: &str) -> bool {
     (0..b - 53).all(|i| !bit(&n, i))
 }
 
+/// The value of an integer literal that a JavaScript number does not hold
+/// (`checkWebIntLiteralsErrorIfUnexact`), for a literal of up to 64 bits.
+fn inexact_on_the_web(text: &str) -> bool {
+    natural_of(text).is_some_and(|n| {
+        let b = bits(&n);
+        b > 53 && (0..b - 53).any(|i| bit(&n, i))
+    })
+}
+
+/// Whether the integer literal `lexeme` is a `double` in a `double` context for
+/// the compilers: only when a `double` holds its exact value
+/// (`InternalIntLiteral.asDouble`, `LargeIntLiteral.asDouble`).
+pub fn exact_as_double(lexeme: &str) -> bool {
+    let source: String = lexeme.chars().filter(|ch| *ch != '_').collect();
+    // The scanner completes `0x` with a synthetic `0`.
+    source.eq_ignore_ascii_case("0x") || valid_as_double(&source)
+}
+
+/// The `double` nearest to the integer literal `lexeme`, of any size.
+pub fn integer_as_double(lexeme: &str) -> Option<f64> {
+    let source: String = lexeme.chars().filter(|ch| *ch != '_').collect();
+    if source.eq_ignore_ascii_case("0x") {
+        return Some(0.0);
+    }
+    natural_of(&source).map(|n| nearest(&n))
+}
+
+/// The type the CFE gives to the integer literal `e`, whose context is a
+/// `double` one or not (`visitIntLiteral`, `visitLargeIntLiteral` and
+/// `visitUnary`). A literal that is not an exact `double` stays an `int`, and
+/// what refuses it is its use as a `double`. One that is not an `int` either
+/// (over 64 bits, or not a JavaScript number on the web) is an error with the
+/// type `dynamic`, so that nothing else is said about it.
+pub(crate) fn compiled_type(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    in_double_context: bool,
+    the_negated: bool,
+) -> TypeId {
+    let sp = inf.span_expr(cx.unit, e);
+    let unit = inf.program.unit(cx.unit);
+    let lexeme = &unit.source[sp.start..sp.end];
+    if in_double_context && exact_as_double(lexeme) {
+        return inf.core.double;
+    }
+    let source: String = lexeme.chars().filter(|ch| *ch != '_').collect();
+    if source.eq_ignore_ascii_case("0x") {
+        return inf.core.int;
+    }
+    if !valid_as_integer(&source, the_negated) {
+        literal_out_of_range(inf, cx, e, inf.core.int, the_negated);
+        return inf.core.dynamic_;
+    }
+    // The text of this error comes from the pass over the whole unit
+    // (`inexact_integers` in the rejection of the web targets).
+    if inf.table.web_target
+        && !inf.program.library(unit.library).is_sdk
+        && inexact_on_the_web(&source)
+    {
+        return inf.core.dynamic_;
+    }
+    inf.core.int
+}
+
 /// `BigInt.toDouble` (rounded to nearest, ties to even) capped at
 /// `double.maxFinite`.
 fn nearest(n: &Natural) -> f64 {
@@ -203,7 +268,8 @@ pub(crate) fn literal_out_of_range(
     if valid {
         return;
     }
-    let first = if the_negated {
+    // The analyzer writes the sign, the CFE does not.
+    let first = if the_negated && !inf.table.for_compile {
         format!("-{lexeme}")
     } else {
         lexeme.to_string()
@@ -234,6 +300,19 @@ mod tests {
         assert!(!valid_as_integer("9223372036854775809", true));
         assert!(valid_as_integer("0xFFFFFFFFFFFFFFFF", false));
         assert!(!valid_as_integer("0x10000000000000000", false));
+    }
+
+    #[test]
+    fn exact_javascript_numbers() {
+        assert!(!inexact_on_the_web("9007199254740992"));
+        assert!(inexact_on_the_web("9007199254740993"));
+        assert!(inexact_on_the_web("0x20000000000001"));
+        assert!(inexact_on_the_web("0xFFFFFFFFFFFFFFFF"));
+        assert!(!inexact_on_the_web("0x8000000000000000"));
+        assert!(exact_as_double("9_007_199_254_740_992"));
+        assert!(!exact_as_double("9_007_199_254_740_993"));
+        assert_eq!(integer_as_double("0x8000000000000000"), Some(2f64.powi(63)));
+        assert_eq!(integer_as_double("1_00000000000000000000"), Some(1e20));
     }
 
     #[test]
