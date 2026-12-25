@@ -137,6 +137,13 @@ jobs:
           command: >-
             cargo check --locked --workspace --all-targets --keep-going
             --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+      - run:
+          name: The stack given to a thread is not always the one asked for
+          command: |
+            t=a_large_frame_has_room
+            for i in 1 2 3 4 5; do cargo test --locked -p dartforge-runtime --lib gc_roots || exit 1; done
+            sed -i 's|assert!(enough <= (high - low) / 2 .. enough <= DART_STACK / 2);|assert!(enough <= size / 2, "{} of {} asked for", high - low, size);|' crates/runtime/src/gc_roots.rs
+            git diff --stat; if cargo test --locked -p dartforge-runtime --lib $t; then echo "the old assertion passes"; exit 1; fi
       - save
 
   web:

@@ -1,6 +1,6 @@
 {
   "baseline": "Reviewed SDK3.6.2 selected sources with DartForge native overlays; no version/path check substitutes these content hashes.",
-  "core_fingerprint": "fc6421c2c354aa323db7e00fda46f8ed215e7ffc7f5b84b3069a852bf32a1263",
+  "core_fingerprint": "80ae225c7f1ae2b12fcdbbd87bdc4154316c91770042cd31ea7c686927b4da4d",
   "schema": 1,
   "units": [
     {
@@ -141,7 +141,7 @@
     {
       "library": "dart:_internal",
       "role": 3,
-      "source_blake3": "0d0925216449e5f831c90b75a32c3ca88ba74e6ab970e8746590e49d940fa6bd"
+      "source_blake3": "090fdcbfb371eb8db9cc24c0d230cb12ce29278d5b448082a3392843619c6cdf"
     },
     {
       "library": "dart:_internal",
@@ -241,12 +241,12 @@
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "8a6e5153ca200b2ac9703f359d864103c406dfa3e91ef83f1d5dee417f60a4fc"
+      "source_blake3": "8df19dba6cbf92cc0aa230c9dba4885ef8e8f50f3ffa4c418a8b2d3045ff8f70"
     },
     {
       "library": "dart:async",
       "role": 3,
-      "source_blake3": "8df19dba6cbf92cc0aa230c9dba4885ef8e8f50f3ffa4c418a8b2d3045ff8f70"
+      "source_blake3": "e82673c93bbdfb93da1fd48367ae4f988bafc891e493abafade08e17eaf52de5"
     },
     {
       "library": "dart:collection",
@@ -591,6 +591,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "0f98f4965be6acccc6d3a2db7b5b757ff4074ae7116bb727ab5884362ea9fe37"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "1519d0b2643040cc6cdbf0acc66bd23888751029fa4198cf5b0cc643583d6a3c"
     },
     {
@@ -611,6 +616,11 @@
     {
       "library": "dart:core",
       "role": 3,
+      "source_blake3": "1e50eecd8666ef4faf2135ccc0ee0fa110c186540cf52253aa76dcff9f3f19e1"
+    },
+    {
+      "library": "dart:core",
+      "role": 3,
       "source_blake3": "301080aa6de1fe5191a55a04dfa614e38e7a34b9bc8361c2d474b7982bb734cc"
     },
     {
@@ -621,12 +631,12 @@
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "494327a52da488bb1f3dcfe7c4439aa9b4382c53d6d67e87dfaf47a5d24b15fc"
+      "source_blake3": "535c8921be2f6b90db983fb28c83c42669b06de8aa547c4ab76e42e2a81d8d71"
     },
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "535c8921be2f6b90db983fb28c83c42669b06de8aa547c4ab76e42e2a81d8d71"
+      "source_blake3": "5f3112fda553bc24628e2ed7ea966455c1b0e8f9cda0f7ac0bea1eea9dac425b"
     },
     {
       "library": "dart:core",
@@ -647,11 +657,6 @@
       "library": "dart:core",
       "role": 3,
       "source_blake3": "6cbfb2b7387add05998645a2d7a1213e9e9da17c1c87578e26edc79ac0fb16df"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
-      "source_blake3": "76238958ab74a74403e3af6b17f0d02aa3995c662af68c50f3333ce766acc3ec"
     },
     {
       "library": "dart:core",
@@ -706,22 +711,17 @@
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "c603aa8e85c7b65f61ae531463da1d65bd8d0f5c50d83fdc88f9f5856a7fd70e"
-    },
-    {
-      "library": "dart:core",
-      "role": 3,
       "source_blake3": "c652bb0ceb2989ba900424547856aae4971c84961816534eb52765faaa3e8412"
     },
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "d030494ff0dd6ea053443b0ce784306640cf22edac2e39ff2b20a00f4a1dcbf6"
+      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
     },
     {
       "library": "dart:core",
       "role": 3,
-      "source_blake3": "d2fb8e08c9e64942ffd91a1c5d19ac519f3d74454f2bbbb8e636ded2d2d01072"
+      "source_blake3": "d39836274e03d752bf125d63b51812e33843001a8b7565f1cc147df3a4634e07"
     },
     {
       "library": "dart:core",
@@ -1096,7 +1096,7 @@
     {
       "library": "dart:isolate",
       "role": 3,
-      "source_blake3": "36d8217678572b72478303ce1e1120e966147091b180e897583cc75792315508"
+      "source_blake3": "2544a2c09f3bbbb12e30f758c712f5bf4fea81cd30ff8dfc3a3f4091abbb3f7c"
     },
     {
       "library": "dart:math",

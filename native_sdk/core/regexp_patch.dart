@@ -269,8 +269,8 @@ class _RegExp implements RegExp {
     var s = "";
     if (!isCaseSensitive) s += "i";
     if (isMultiLine) s += "m";
-    if (isUnicode) s += "u";
     if (isDotAll) s += "s";
+    if (isUnicode) s += "u";
     return s;
   }
 }

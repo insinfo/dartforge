@@ -11,7 +11,8 @@
 //! checks the stack and throws `StackOverflowError` (`llvm/mod.rs`,
 //! `emit_stack_check`; docs/NATIVO-PROJETOS-REAIS.md C22) — without
 //! that, `void f() => f();` had no check at all, nor the context in
-//! which the stack check lives, and overflowed the system stack.
+//! which the stack check lives, and overflowed the system stack. A function that
+//! needs too much stack, with what it calls, throws too (`stack_need.rs`).
 
 use super::cfg::successors;
 use crate::hir::*;
@@ -84,6 +85,7 @@ pub fn do_not_throw(module: &Module) -> HashSet<String> {
         .enumerate()
         .filter(|(k, f)| {
             recursive[*k]
+                || module.checks_deep_stack.contains(&f.symbol)
                 || canonical_cache_getter(f)
                 || super::constant_specialize::is_specialized_symbol(&f.symbol)
                 || module.simple_enum_constants.contains_key(&f.symbol)
