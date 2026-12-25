@@ -331,6 +331,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             readable.clone(),
             ret_repr,
         );
+        b.mixin_application = self.mixin_application;
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_consts = self.local_consts.clone();

@@ -1490,6 +1490,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn defined_constructor_keys_survive_property_renaming() {
+        use oxc_ast_visit::Visit;
+
+        let js = r#"
+            dart.defineValue(C, "name_", function() {}).prototype = C.prototype;
+            dart$$defineValue(C, "foo__", function() {}).prototype = C.prototype;
+            new C.name_();
+            new C.foo__();
+            new C.plain__();
+        "#;
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(&allocator, js, oxc_span::SourceType::cjs()).parse();
+        assert!(parsed.diagnostics.is_empty());
+        let mut strings = IdentifierStrings::new(0);
+        strings.visit_program(&parsed.program);
+        assert!(strings.names.contains("name_"));
+        assert!(strings.names.contains("foo__"));
+        assert!(!strings.names.contains("plain__"));
+    }
+
+    #[test]
     fn shares_short_names_only_outside_common_groups() {
         let js = "a.foo; a.foo; a.foo; b.bar; b.bar; c.baz; d.stat; e.unknown;";
         let allocator = oxc_allocator::Allocator::default();
