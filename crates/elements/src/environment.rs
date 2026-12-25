@@ -398,6 +398,7 @@ mod tests {
                     path: Default::default(),
                     patches: vec![],
                     supported: true,
+                    importable: true,
                 },
             );
         }
@@ -592,6 +593,7 @@ mod tests {
                 path: Default::default(),
                 patches: vec![],
                 supported: true,
+                importable: true,
             },
         );
         let defs = [

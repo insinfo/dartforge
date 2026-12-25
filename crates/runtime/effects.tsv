@@ -767,6 +767,7 @@ dartforge_native_Timeline_isDartStreamEnabled	1	1	0
 dartforge_native_Timeline_reportTaskEvent	1	1	0
 dartforge_native_TwoByteString_allocateFromTwoByteList	1	1	0
 dartforge_native_TypedDataBase_length	1	1	0
+dartforge_native_TypedDataBase_memEquals	1	1	1
 dartforge_native_TypedDataBase_setClampedRange	1	1	1
 dartforge_native_TypedDataView_offsetInBytes	1	1	0
 dartforge_native_TypedDataView_typedData	1	1	0

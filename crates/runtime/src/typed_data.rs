@@ -484,6 +484,38 @@ pub extern "C" fn dartforge_native_DartForge_typed_memMove16(this: i64, start: i
     relocate(this, start, count, from, skip, 16);
 }
 
+/// `TypedDataBase_memEquals(a, aStart, b, bStart, count)` (Dart 3.14): whether
+/// `count` elements of `a` and of `b` have the same bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_TypedDataBase_memEquals(a: i64, a_start: i64, b: i64, b_start: i64, count: i64) -> u8 {
+    if count == 0 {
+        return 1;
+    }
+    let (Some(x), Some(y)) = (typed_view(a), typed_view(b)) else { return 0 };
+    for (start, list, name) in [(a_start, &x, "aStart"), (b_start, &y, "bStart")] {
+        let last = (list.len as i64).saturating_sub(count);
+        if start < 0 || count < 0 || start > last {
+            throw_range_err(start, 0, last.max(0), name);
+            return 0;
+        }
+    }
+    let size = x.bytes.checked_div(x.len).unwrap_or(1);
+    if size != y.bytes.checked_div(y.len).unwrap_or(1) {
+        throw_argument_error("Typed data element sizes do not match");
+        return 0;
+    }
+    let bytes = count as usize * size;
+    // SAFETY: both ranges are inside the live lists (checked above), and nothing
+    // collects or writes while they are read.
+    let (p, q) = unsafe {
+        (
+            std::slice::from_raw_parts(x.data.add(a_start as usize * size), bytes),
+            std::slice::from_raw_parts(y.data.add(b_start as usize * size), bytes),
+        )
+    };
+    u8::from(p == q)
+}
+
 /// `TypedDataBase_setClampedRange(start, count, from, skipCount)`: copies the
 /// integer elements of `from` (a list or view of signed integers) into a byte list,
 /// saturating to 0..255.
