@@ -366,7 +366,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let ty = value_ty(self.ctx, owner, args);
             return self.emit_member_get(recv, &ty, &name, None);
         }
-        let support = self.class_ref(owner);
         match f.kind {
             FunctionKind::Getter => {
                 let ret = self
@@ -377,8 +376,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 args.push(recv.code.clone());
                 (
                     Js::prim(format!(
-                        "{support}[{}]({})",
-                        js::string_literal(&instance_key(f.kind, &name)),
+                        "{}({})",
+                        self.ext_type_function(owner, &instance_key(f.kind, &name)),
                         args.join(", ")
                     )),
                     ret,
@@ -386,8 +385,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             _ => self.ext_type_tearoff(
                 recv,
-                &support,
-                &instance_key(f.kind, &name),
+                &self.ext_type_function(owner, &instance_key(f.kind, &name)),
                 targs,
                 fid,
                 &subst,
@@ -395,13 +393,36 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The function of the instance member `key` ([`instance_key`]) of `owner`:
+    /// a property of the support object or, for a type of the SDK that DDC
+    /// compiled (the development profile), its top-level function
+    /// (`js_interop['JSSymbol|get#key']`).
+    fn ext_type_function(&self, owner: ClassId, key: &str) -> String {
+        if let Some(f) = self.ddc_ext_type_function(owner, key.trim_start_matches('#')) {
+            return f;
+        }
+        format!("{}[{}]", self.class_ref(owner), js::string_literal(key))
+    }
+
+    /// The top-level function DDC compiled for the member `key` of `c`, when `c`
+    /// is an extension type of the SDK and the SDK module is DDC's.
+    pub fn ddc_ext_type_function(&self, c: ClassId, key: &str) -> Option<String> {
+        let lib = self.ctx.lib_of_class(c);
+        (self.ctx.sdk.is_none()
+            && self.ctx.libs[lib.0 as usize].is_sdk
+            && self.ctx.program.class(c).kind == ClassKind::ExtensionType)
+            .then(|| {
+                let name = format!("{}|{key}", self.ctx.class_name(c));
+                format!("{}[{}]", self.lib_var(lib), js::string_literal(&name))
+            })
+    }
+
     /// Tear-off of an extension type instance method: a closure that fixes the
     /// receiver (evaluated once) and forwards the arguments to the support function.
     fn ext_type_tearoff(
         &mut self,
         recv: &Js,
-        support: &str,
-        key: &str,
+        function: &str,
         targs: Vec<String>,
         fid: FunctionElementId,
         subst: &HashMap<u32, Ty>,
@@ -431,11 +452,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         args.extend(tps.iter().cloned());
         args.push(r.clone());
         args.extend(ps[tps.len()..].iter().cloned());
-        let call = format!(
-            "{support}[{}]({})",
-            js::string_literal(key),
-            args.join(", ")
-        );
+        let call = format!("{function}({})", args.join(", "));
         let rti = self.rti(&ty);
         let value = if type_params.is_empty() {
             format!("dart.fn(({}) => {call}, {rti})", ps.join(", "))
@@ -481,7 +498,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (targs, subst) = self.receiver_type_args(recv_e, owner);
         let f = self.ctx.program.function(fid);
         let key = instance_key(f.kind, self.name(f.name));
-        let support = self.class_ref(owner);
         let fty = self.ctx.fn_ty(fid).subst_prop(&subst);
         let (args, ret, mtargs) = self.emit_args_for(&fty, arguments, expected);
         let mut all = targs;
@@ -490,8 +506,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         all.extend(args);
         (
             Js::prim(format!(
-                "{support}[{}]({})",
-                js::string_literal(&key),
+                "{}({})",
+                self.ext_type_function(owner, &key),
                 all.join(", ")
             )),
             ret,
@@ -510,7 +526,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (targs, subst) = self.receiver_type_args(recv_e, owner);
         let f = self.ctx.program.function(fid);
         let key = instance_key(f.kind, self.name(f.name));
-        let support = self.class_ref(owner);
         let ret = match self.ctx.fn_ty(fid).subst_prop(&subst) {
             Ty::Fn { ret, .. } => *ret,
             _ => Ty::Dynamic,
@@ -520,8 +535,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         all.extend(operands.iter().map(|o| o.code.clone()));
         (
             Js::prim(format!(
-                "{support}[{}]({})",
-                js::string_literal(&key),
+                "{}({})",
+                self.ext_type_function(owner, &key),
                 all.join(", ")
             )),
             ret,
@@ -581,7 +596,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 vty.clone(),
             );
         }
-        let support = self.class_ref(owner);
         let t = self.temp();
         let mut all = targs;
         all.push(recv.code.clone());
@@ -589,8 +603,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         (
             Js::new(
                 format!(
-                    "({support}[{}]({}), {t})",
-                    js::string_literal(&key),
+                    "({}({}), {t})",
+                    self.ext_type_function(owner, &key),
                     all.join(", ")
                 ),
                 P_PRIMARY,
@@ -784,12 +798,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .unwrap_or_else(|| self.ctx.class_name(c).to_string());
             return (format!("new dart.global{}", js::prop_access(&class)), true);
         }
-        if is_sdk && self.ctx.sdk.is_none() {
-            let key = format!("{}|constructor#{name}", self.ctx.class_name(c));
-            return (
-                format!("{}[{}]", self.lib_var(lib), js::string_literal(&key)),
-                false,
-            );
+        if let Some(f) = self.ddc_ext_type_function(c, &format!("constructor#{name}")) {
+            return (f, false);
         }
         (
             format!("{}.{}", self.class_ref(c), constructor_js_name(name)),

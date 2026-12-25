@@ -26,13 +26,25 @@
 //! covers it. A patch whose text is not found (another SDK) is skipped: the
 //! original is still correct, only larger.
 
-use dartforge_elements::sdk::SdkLayout;
+use dartforge_elements::sdk::{SdkLayout, SdkVersion};
+use dartforge_frontend::LanguageVersion;
 use std::path::{Path, PathBuf};
+
+mod v3_14;
 
 /// (switch, file under the SDK's `lib/`, original text, replacement). The
 /// switch is an environment variable that, set to `0`, leaves the patch out
 /// (`DARTFORGE_JSPROD_SDK_PATCHES=0` leaves them all out).
-const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+type Patch = (
+    Option<&'static str>,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// The patches of SDK 3.6.2. A later SDK takes the ones whose text it still has
+/// and its own ([`patches_of`]).
+const PATCHES: &[Patch] = &[
     // `JSArray.addAll` of a JavaScript array: the `for`-in of the runtime
     // walks it natively, with no test of the length, so `list.addAll(list)`
     // never ended. `_addAllFromArray` of the `JSArray` of dart2js 3.14.5: the
@@ -1471,6 +1483,13 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     ),
 ];
 
+/// The patches of an SDK of `version`: those of 3.6.2 and, from 3.14 on, those
+/// written for its text. A patch that is not of the SDK does not find its text.
+fn patches_of(version: Option<SdkVersion>) -> impl Iterator<Item = &'static Patch> {
+    let new = version.is_some_and(|v| v.language >= LanguageVersion::new(3, 14));
+    PATCHES.iter().chain(if new { v3_14::PATCHES } else { &[] })
+}
+
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list
 /// append (`crate::fresh_list_append`), whose helper reproduces the original
@@ -1495,7 +1514,7 @@ fn switched_off(switch: Option<&str>) -> bool {
 /// are written once, by content, under `dir`.
 pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
     let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
-    for &(switch, file, old, new) in PATCHES {
+    for &(switch, file, old, new) in patches_of(sdk.version) {
         if switched_off(switch) {
             continue;
         }
@@ -1515,7 +1534,7 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
         let Some(text) = apply_edits(&text, &edits) else {
             continue;
         };
-        if let Some(path) = write_by_content(dir, file, &text) {
+        if let Some(path) = dartforge_elements::sdk_symbols::write_by_content(dir, file, &text) {
             sdk.replacements.insert(original, path);
         }
     }
@@ -1581,24 +1600,6 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Writes `text` to `dir/<hash>/<file>` unless it is already there, and
-/// returns the path. Concurrent compilations write the same bytes; the
-/// rename makes each write atomic.
-fn write_by_content(dir: &Path, file: &str, text: &str) -> Option<PathBuf> {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    let path = dir.join(format!("{:016x}", h.finish())).join(file);
-    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
-        return Some(path);
-    }
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, text).ok()?;
-    std::fs::rename(&tmp, &path).ok()?;
-    Some(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::PATCHES;
@@ -1625,9 +1626,34 @@ mod tests {
         );
     }
 
+    /// Each patch written for 3.14 finds its text once in the SDK of
+    /// `DARTFORGE_SDK_LIB_3_14`.
+    #[test]
+    fn the_patches_of_3_14_are_of_3_14() {
+        let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+            eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+            return;
+        };
+        let read = |file: &str| {
+            let text = std::fs::read_to_string(std::path::Path::new(&lib).join(file)).unwrap();
+            text.replace("\r\n", "\n")
+        };
+        let mut texts = std::collections::HashMap::new();
+        // In order: a patch may be over the result of another.
+        for (_, file, old, new) in super::patches_of(super::SdkVersion::parse("3.14.5")) {
+            let text = texts.entry(*file).or_insert_with(|| read(file));
+            let own = (super::v3_14::PATCHES.iter()).any(|p| p.1 == *file && p.2 == *old);
+            let found = text.matches(old).count();
+            assert!(found == 1 || !own, "{file}: {found} of {old}");
+            if found == 1 {
+                *text = text.replacen(old, new, 1);
+            }
+        }
+    }
+
     #[test]
     fn every_patch_changes_its_text() {
-        for (_, file, old, new) in PATCHES {
+        for (_, file, old, new) in PATCHES.iter().chain(super::v3_14::PATCHES) {
             assert_ne!(old, new, "{file}");
             assert!(!old.is_empty(), "{file}");
         }

@@ -16,14 +16,13 @@ extension type const ListBox<E>(List<E> items) implements Box<List<E>> {}
 
 typedef Alias = Id;
 
-const int? some = 3;
 const String? none = null;
 
 class Holder {
   final int size;
   final int? length;
   const Holder(int? size, String? text)
-      : size = size!,
+      : size = size ?? 0,
         length = text?.length;
 }
 
@@ -32,10 +31,9 @@ void main() {
   const raw = Id(4).raw + 1;
   const inherited = UserId(Id(5)).raw;
   const nothing = none?.length ?? -1;
-  const sure = some!;
   const aliased = Alias(6);
   const holder = Holder(2, null);
-  print('$values $raw $inherited $nothing $sure ${aliased.raw}');
+  print('$values $raw $inherited $nothing ${aliased.raw}');
   print('${holder.size} ${holder.length}');
   const make = Id.new;
   print(make(8).raw);

@@ -102,7 +102,7 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>
         .or_else(SdkLayout::discover)
         .ok_or("SDK not found (use --sdk)")?;
     let mut sdk = SdkLayout::load(&sdk_dir, "dartdevc")?;
-    language.apply(&mut sdk);
+    language.apply(&mut sdk)?;
     let packages = packages.or_else(|| dartforge_elements::config::PackageConfig::discover(&input));
 
     let mut names = Interner::new();

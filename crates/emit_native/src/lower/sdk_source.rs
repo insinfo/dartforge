@@ -1234,6 +1234,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(r) = self.call_annotated_native(fid, args, span) {
                     return Some(r);
                 }
+                if let Some(r) = self.ffi_field_accessor(fid, this.as_ref(), args) {
+                    return Some(r);
+                }
                 // An `external` of the program that nothing implements (no
                 // native, no interop): the VM throws `NoSuchMethodError` at the
                 // call (`external const A.foo(dynamic arg);`).

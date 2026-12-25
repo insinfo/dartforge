@@ -356,6 +356,8 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DateTime_timeZoneName"),
     runtime("DateTime_timeZoneOffsetInSeconds"),
     runtime("Developer_NativeRuntime_buildId"),
+    pending("Developer_NativeRuntime_stopStreamingTimeline"),
+    pending("Developer_NativeRuntime_streamTimelineTo"),
     pending("Developer_NativeRuntime_writeHeapSnapshotToFile"),
     runtime("Developer_debugger"),
     runtime("Developer_getIsolateIdFromSendPort"),
@@ -742,6 +744,7 @@ pub const NATIVES: &[NativeEntry] = &[
     pending("TypeError_throwNew"),
     pending("Type_equality"),
     runtime("TypedDataBase_length"),
+    runtime("TypedDataBase_memEquals"),
     runtime("TypedDataBase_setClampedRange"),
     runtime("TypedDataView_offsetInBytes"),
     runtime("TypedDataView_typedData"),
@@ -880,7 +883,7 @@ pub fn in_unified_space(name: &str) -> Option<(Package, bool)> {
         {
             (P4, true)
         }
-        "TypedDataBase_setClampedRange" => (P4, false),
+        "TypedDataBase_memEquals" | "TypedDataBase_setClampedRange" => (P4, false),
         n if n.starts_with("Float32x4_")
             || n.starts_with("Int32x4_")
             || n.starts_with("Float64x2_") =>
@@ -1224,10 +1227,18 @@ mod inventory {
             "DartForge_native_pump_set_dispatcher",
             "DartForge_native_pump_supported",
         ];
+        // Only the libraries of Dart 3.14 declare these (corpus/sdk-3.14).
+        let since_3_14 = [
+            "Developer_NativeRuntime_stopStreamingTimeline",
+            "Developer_NativeRuntime_streamTimelineTo",
+            "TypedDataBase_memEquals",
+        ];
         let leftover: Vec<&str> = NATIVES
             .iter()
             .map(|n| n.name)
-            .filter(|n| !names.contains(n) && !package_contracts.contains(n))
+            .filter(|n| {
+                !names.contains(n) && !package_contracts.contains(n) && !since_3_14.contains(n)
+            })
             .collect();
         assert!(
             leftover.is_empty(),

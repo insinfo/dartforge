@@ -229,6 +229,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let add = self
             .ctx
             .sdk_class("_compact_hash", "_HashVMBase")
+            // Its name from SDK 3.14 on.
+            .or_else(|| self.ctx.sdk_class("_compact_hash", "_LinkedHashBase"))
             .and_then(|c| {
                 let sym = self.ctx.interner.lookup("_dfConstAdd")?;
                 let f = self.ctx.program.classes[c.0 as usize]

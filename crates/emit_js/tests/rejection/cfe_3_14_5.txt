@@ -1,0 +1,82 @@
+# The cases of `cfe_3_6_2.txt` whose verdict changes with the CFE and the
+# libraries of Dart 3.14.5 (`dartdevc` target), whatever the language version of
+# the file. A last line `...` stands for the rest of the case, the only accepted
+# one that starts that way.
+=== accepted
+void f(void g(@Deprecated.optional() int p)) {}
+void main() {}
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.new; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { var x = E.named; x; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { (E.named); }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { print(E.named); }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named.hashCode; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { final _ = [E.named]; }
+=== refused 2
+enum E { v.named(), w(); const E.named(); const E(); }
+void main() { E.named..hashCode; }
+=== refused 2
+typedef T = int?;
+extension A on int { static final Object? v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension A on int { static final v; }
+void main() {}
+=== refused 2
+typedef T = int?;
+extension A on int { static final T v; }
+void main() {}
+=== refused 1
+import 'dart:math' as foo;
+set foo(int _) {}
+void main() {}
+=== every 258 259 260 261
+import 'dart:math' as m;
+enum E { a, b }
+...
+=== every 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 191 192 193 194 195 196 230 231 232 233 234 235 236 237 238 239
+extension type const X(int i) { int get self => i; int m() => i; static const s = X(1); static int sf() => 1; }
+extension type const Y._(String s) { const Y(this.s); const Y.two(String a) : s = a; Y.late_(this.s); factory Y.f() => Y('a'); }
+...
+=== accepted
+const a = {[1]: 0, [1.0]: 0}; void main() {}
+=== every 3 4 5 6 10 15
+class Holder {
+  final int size;
+  const Holder(int? size) : size = size!;
+  const Holder.lazy(int? x) : size = x == null ? 0 : x!;
+  const Holder.checked(int? x) : size = 1, assert(x == null || x! > 0);
+  const Holder.redirecting(int? x) : this.other(x!);
+  const Holder.other(this.size);
+}
+class Sub extends Holder {
+  const Sub(int? a) : super.other(a!);
+}
+class Defaults {
+  final int? given;
+  final int size;
+  const Defaults([this.given = 3]) : size = given!;
+}
+const lazy = Holder.lazy(3);
+@Holder.checked(4)
+void main() {
+  print([const Holder(2), const Holder(3)]);
+  print(const Sub(4));
+  const Defaults();
+  const Holder.redirecting(1);
+}

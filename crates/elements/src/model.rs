@@ -904,6 +904,14 @@ impl Program {
         let l = self.index().unit_functions.get(unit.0 as usize)?;
         l.iter().copied().find(|&f| matches!(self.function(f).node, FunctionRef::Constructor { unit: u, member: m } if u == unit && m == member))
     }
+    /// Are the `dart:` libraries of this load those of Dart `version` or later?
+    /// The verdicts of the CFE that changed without a language version (the same
+    /// for a library marked `// @dart=3.6`) follow the SDK the program is
+    /// compiled against.
+    pub fn platform_since(&self, version: dartforge_frontend::LanguageVersion) -> bool {
+        self.core
+            .is_some_and(|core| self.library(core).features.version() >= version)
+    }
     /// The reference of file `u` (docs/ANALYZER-ESPECIFICACAO.md, T2): the
     /// corpus rule is per file.
     pub fn reference(&self, u: UnitId) -> dartforge_diagnostics::AnalyzerReference {
