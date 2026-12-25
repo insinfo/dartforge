@@ -554,7 +554,7 @@ fn library_errors(
     found.extend(crate::imports::ambiguous_exports(program, lib, interner));
     found.extend(crate::imports::deferred_types(program, lib, interner));
     found.extend(crate::modifiers::outside_library(program, lib, interner));
-    found.extend(crate::clauses::check(program, lib, interner));
+    found.extend(crate::clauses::check_clauses(program, lib, interner, true));
     found.extend(crate::members::check(program, lib, interner));
     found.extend(simple_bounds::check(program, lib, interner, bounds));
 

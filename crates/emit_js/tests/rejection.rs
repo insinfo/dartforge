@@ -12,14 +12,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The errors of `files`, loaded as the roots of one program.
-fn errors(files: &[PathBuf]) -> Vec<CompileError> {
+fn errors(files: &[PathBuf], packages: Option<&Path>) -> Vec<CompileError> {
     let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (program, load) = dartforge_elements::load::load_lenient_entries(
         &roots,
         &sdk,
-        None,
+        packages,
         &mut interner,
         None,
         None,
@@ -48,7 +48,7 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
         .chain(body_units.iter().copied().zip(body_diags))
         .collect();
     let mut found = rejection::load_errors(&program, &load);
-    found.extend(rejection::errors(
+    found.extend(dartforge_emit_js::js_errors(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,
@@ -80,7 +80,7 @@ fn check() {
         verdicts.push((verdict, source));
     }
     let mut found: HashMap<String, Vec<CompileError>> = HashMap::new();
-    for e in errors(&files) {
+    for e in errors(&files, None) {
         found.entry(e.file.clone()).or_default().push(e);
     }
     let mut wrong = Vec::new();
@@ -104,12 +104,75 @@ fn check() {
     assert!(found.is_empty(), "errors outside the cases: {found:#?}");
 }
 
+/// `rejection/js_interop_3_6_2.txt`: programs with every error of JavaScript
+/// interop that `dart2js` gives them, at its place and with its text.
+fn check_interop() {
+    let cases = include_str!("rejection/js_interop_3_6_2.txt");
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+    std::fs::create_dir_all(dir.join("js/lib")).unwrap();
+    std::fs::write(dir.join("js/lib/js.dart"), PACKAGE_JS).unwrap();
+    let packages = dir.join("package_config.json");
+    let config = r#"{"configVersion": 2, "packages": [{"name": "js", "rootUri": "js/", "packageUri": "lib/", "languageVersion": "2.19"}]}"#;
+    std::fs::write(&packages, config).unwrap();
+    let mut files = Vec::new();
+    let mut expected = Vec::new();
+    for case in cases.split("\n=== ").skip(1) {
+        let (name, rest) = case.split_once('\n').unwrap();
+        let (source, errors) = rest.split_once("--- errors\n").unwrap();
+        let file = dir.join(format!("{name}.dart"));
+        std::fs::write(&file, source).unwrap();
+        files.push(file);
+        let mut errors: Vec<&str> = errors.lines().collect();
+        errors.sort_unstable();
+        expected.push((name, source, errors));
+    }
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    for e in errors(&files, Some(&packages)) {
+        let text = format!("{}:{} {}", e.line, e.column, e.message);
+        found.entry(e.file).or_default().push(text);
+    }
+    let mut wrong = Vec::new();
+    for (file, (name, source, expected)) in files.iter().zip(&expected) {
+        let mut ours = found.remove(&*file.to_string_lossy()).unwrap_or_default();
+        ours.sort_unstable();
+        if ours != *expected {
+            wrong.push(format!(
+                "{name}:\n{source}\nexpected: {expected:#?}\nours: {ours:#?}"
+            ));
+        }
+    }
+    assert!(files.len() > 200, "only {} cases", files.len());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    assert!(found.is_empty(), "errors outside the cases: {found:#?}");
+}
+
+/// The annotations of `package:js` 0.6.
+const PACKAGE_JS: &str = "class JS { final String? name; const JS([this.name]); }
+class _Anonymous { const _Anonymous(); }
+class _StaticInterop { const _StaticInterop(); }
+const _Anonymous anonymous = _Anonymous();
+const _StaticInterop staticInterop = _StaticInterop();
+class _TrustTypes { const _TrustTypes(); }
+const _TrustTypes trustTypes = _TrustTypes();
+class JSExport { final String name; const JSExport([this.name = '']); }
+";
+
 #[test]
 fn the_verdicts_are_the_cfes() {
-    // The inference of the batch recurses more than a test thread's stack holds.
+    with_stack(check);
+}
+
+#[test]
+fn the_interop_errors_are_those_of_dart2js() {
+    with_stack(check_interop);
+}
+
+/// The inference of the batch recurses more than a test thread's stack holds.
+fn with_stack(test: fn()) {
     std::thread::Builder::new()
         .stack_size(1 << 29)
-        .spawn(check)
+        .spawn(test)
         .unwrap()
         .join()
         .unwrap();

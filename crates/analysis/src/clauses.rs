@@ -88,6 +88,9 @@ enum ClauseResolution {
 
 /// A reader of the clauses in the scope of a library.
 struct Reader<'a> {
+    lib: LibraryId,
+    /// The compilers follow the CFE where it and the analyzer differ.
+    for_compile: bool,
     program: &'a Program,
     names: &'a Interner,
 }
@@ -111,46 +114,58 @@ impl Reader<'_> {
         b.getter
     }
 
-    /// The target of type `t` (of tree `ast`, written in unit `u`), following
-    /// type aliases up to the class they name.
-    fn target(&self, u: UnitId, ast_: &ast::Ast, t: ast::TypeId, depth: u32) -> ClauseTarget {
-        if depth > 8 {
-            return ClauseTarget::Unknown;
-        }
-        let node = ast_.ty(t);
-        let TypeKind::Named { name, .. } = &node.kind else {
-            return ClauseTarget::NonInterface;
-        };
-        let Some(e) = self.element(u, name) else {
-            return match name.last().map(|n| self.name(n.sym)) {
-                Some("dynamic") if name.len() == 1 => ClauseTarget::NonInterface,
-                _ => ClauseTarget::Unknown,
+    /// Follows aliases in the defining unit of each typedef.
+    fn target(&self, mut u: UnitId, mut t: ast::TypeId) -> ClauseTarget {
+        let mut seen = std::collections::HashSet::new();
+        let result = loop {
+            let node = self.program.unit(u).ast.ty(t);
+            let TypeKind::Named { name, .. } = &node.kind else {
+                break ClauseTarget::NonInterface;
             };
-        };
-        match e {
-            Element::Class(id) => ClauseTarget::Class(id),
-            Element::Typedef(tid) => {
-                let td = self.program.typedef(tid);
-                let ast_td = &self.program.unit(td.decl.unit).ast;
-                let DeclKind::Typedef(d) = &ast_td.decl(td.decl.decl).kind else {
-                    return ClauseTarget::Unknown;
-                };
-                let TypedefKind::Alias(body) = d.kind else {
-                    return ClauseTarget::NonInterface;
-                };
-                if let TypeKind::Named { name: n2, .. } = &ast_td.ty(body).kind
-                    && let [unique] = &n2[..]
-                    && d.type_params.iter().any(|p| p.name.sym == unique.sym)
-                {
-                    // An alias that expands to a type parameter: the analyzer
-                    // reports `supertype_expands_to_type_parameter` (another
-                    // verifier) and does not check the clause.
-                    return ClauseTarget::Unknown;
+            let tid = match self.element(u, name) {
+                Some(Element::Class(id)) => break ClauseTarget::Class(id),
+                Some(Element::Typedef(tid)) if seen.insert(tid) => tid,
+                None if name.len() == 1 && self.name(name[0].sym) == "dynamic" => {
+                    break ClauseTarget::NonInterface;
                 }
-                self.target(td.decl.unit, ast_td, body, depth + 1)
+                _ => return ClauseTarget::Unknown,
+            };
+            let decl = self.program.typedef(tid).decl;
+            u = decl.unit;
+            let ast = &self.program.unit(u).ast;
+            let DeclKind::Typedef(d) = &ast.decl(decl.decl).kind else {
+                return ClauseTarget::Unknown;
+            };
+            let TypedefKind::Alias(body) = d.kind else {
+                break ClauseTarget::NonInterface;
+            };
+            // An alias of a type parameter has its own diagnostic.
+            if let TypeKind::Named { name, .. } = &ast.ty(body).kind
+                && let [n] = &name[..]
+                && d.type_params.iter().any(|p| p.name.sym == n.sym)
+            {
+                return ClauseTarget::Unknown;
             }
-            _ => ClauseTarget::Unknown,
+            t = body;
+        };
+        // Keep the analyzer's existing expansion limit for unrelated clauses.
+        if seen.len() > 8
+            && !matches!(result, ClauseTarget::Class(id) if self.legacy_typed_data(id))
+        {
+            ClauseTarget::Unknown
+        } else {
+            result
         }
+    }
+
+    /// Before class modifiers (3.0) no type of `dart:typed_data` could be a
+    /// supertype. The analyzer's list (`_nonSubtypableDartTypedDataClassNames`)
+    /// does not have `TypedDataList`.
+    fn legacy_typed_data(&self, id: ClassId) -> bool {
+        let c = self.program.class(id);
+        self.program.library(self.lib).features.version().major < 3
+            && self.program.library(c.library).uri == "dart:typed_data"
+            && (self.for_compile || self.name(c.name) != "TypedDataList")
     }
 
     /// The written type as the analyzer displays it (`DartType.getDisplayString`),
@@ -246,7 +261,7 @@ impl Reader<'_> {
                 )
             }
             "dart:async" => self.name(c.name) == "FutureOr",
-            "dart:typed_data" => false,
+            "dart:typed_data" => self.legacy_typed_data(id),
             _ => false,
         }
     }
@@ -616,6 +631,7 @@ impl Reader<'_> {
 
 /// The clauses of a class, alias, enum or mixin declaration.
 struct Clauses<'a> {
+    name: Span,
     extends: Option<ast::TypeId>,
     with: &'a [ast::TypeId],
     implements: &'a [ast::TypeId],
@@ -627,6 +643,7 @@ fn clauses(k: &DeclKind) -> Option<Clauses<'_>> {
     let ps = |v: &[ast::TypeParameter]| v.iter().map(|p| p.name.sym).collect::<Vec<_>>();
     match k {
         DeclKind::Class(x) => Some(Clauses {
+            name: x.name.span,
             extends: x.extends,
             with: &x.with,
             implements: &x.implements,
@@ -634,6 +651,7 @@ fn clauses(k: &DeclKind) -> Option<Clauses<'_>> {
             params: ps(&x.type_params),
         }),
         DeclKind::Enum(x) => Some(Clauses {
+            name: x.name.span,
             extends: None,
             with: &x.with,
             implements: &x.implements,
@@ -641,6 +659,7 @@ fn clauses(k: &DeclKind) -> Option<Clauses<'_>> {
             params: ps(&x.type_params),
         }),
         DeclKind::Mixin(x) => Some(Clauses {
+            name: x.name.span,
             extends: None,
             with: &[],
             implements: &x.implements,
@@ -670,7 +689,7 @@ fn evaluate(l: &Reader<'_>, lib: LibraryId, id: ClassId) -> Option<GateResult> {
     let mut reports = Vec::new();
     let mut closed = false;
     let mut uncertain = false;
-    let target = |t: ast::TypeId| l.target(u, ast_, t, 0);
+    let target = |t: ast::TypeId| l.target(u, t);
     // `_checkForExtendsOrImplementsDisallowedClass`: never in a `dart:` library.
     let forbidden =
         |a: ClauseTarget| !sdk && matches!(a, ClauseTarget::Class(c) if l.is_forbidden(c));
@@ -817,7 +836,7 @@ fn implicit_super_of_class(
     t: ast::TypeId,
     params: &[SymbolId],
 ) -> Option<Diagnostic> {
-    let ClauseTarget::Class(s) = l.target(u, ast_, t, 0) else {
+    let ClauseTarget::Class(s) = l.target(u, t) else {
         return None;
     };
     let se = l.program.class(s);
@@ -953,7 +972,7 @@ fn implements(
     sdk: bool,
 ) {
     for &t in types {
-        match l.target(u, ast_, t, 0) {
+        match l.target(u, t) {
             ClauseTarget::Class(c) if !sdk && l.is_forbidden(c) => *closed = true,
             ClauseTarget::Unknown => *uncertain = true,
             _ => {
@@ -985,7 +1004,7 @@ fn mixins(
 ) {
     let mut previous: Vec<ClassId> = Vec::new();
     for (position, &t) in types.iter().enumerate() {
-        let m = match l.target(u, ast_, t, 0) {
+        let m = match l.target(u, t) {
             ClauseTarget::Class(m) => m,
             ClauseTarget::NonInterface => continue,
             ClauseTarget::Unknown => {
@@ -1196,7 +1215,7 @@ fn mixin_class(
     // resolve here is not decided.
     let extends_another = match d.extends {
         None => Some(false),
-        Some(t) => match l.target(u, ast_, t, 0) {
+        Some(t) => match l.target(u, t) {
             ClauseTarget::Class(s) => Some(
                 !(l.program.class(s).supertype_class.is_none()
                     && l.program.library(l.program.class(s).library).uri == "dart:core"),
@@ -1415,7 +1434,7 @@ fn direct_supertypes(
     let Some(cl) = clauses(&ast_.decl(decl.decl).kind) else {
         return (None, Vec::new(), Vec::new(), Vec::new());
     };
-    let class = |t: ast::TypeId, accepts_mixin: bool| match l.target(decl.unit, ast_, t, 0) {
+    let class = |t: ast::TypeId, accepts_mixin: bool| match l.target(decl.unit, t) {
         ClauseTarget::Class(y) => match l.program.class(y).kind {
             ClassKind::Class | ClassKind::MixinApplication => Some(y),
             ClassKind::Mixin if accepts_mixin => Some(y),
@@ -1572,7 +1591,12 @@ pub fn inheritance_verifier_proceeds(
     lib: LibraryId,
     names: &Interner,
 ) -> Vec<ClassId> {
-    let l = Reader { program, names };
+    let l = Reader {
+        program,
+        names,
+        lib,
+        for_compile: false,
+    };
     let consumer = program.library(lib);
     let version = consumer.features.version();
     let enhanced_enums = (version.major, version.minor) >= (2, 17);
@@ -1606,7 +1630,7 @@ pub fn inheritance_verifier_proceeds(
             .chain(cl.extends.as_slice())
             .chain(cl.with)
         {
-            match l.target(decl.unit, ast_, t, 0) {
+            match l.target(decl.unit, t) {
                 ClauseTarget::Class(a) => {
                     if !consumer.is_sdk {
                         if l.is_core_enum(a) && enhanced_enums {
@@ -1623,7 +1647,7 @@ pub fn inheritance_verifier_proceeds(
         }
         if class.kind == ClassKind::Enum {
             for &t in cl.with {
-                if let ClauseTarget::Class(m) = l.target(decl.unit, ast_, t, 0)
+                if let ClauseTarget::Class(m) = l.target(decl.unit, t)
                     && l.has_instance_field(m)
                 {
                     error = true;
@@ -1666,7 +1690,7 @@ fn repeated(
 ) {
     let mut seen: Vec<ClassId> = Vec::new();
     for &t in types {
-        if let ClauseTarget::Class(x) = l.target(u, ast_, t, 0) {
+        if let ClauseTarget::Class(x) = l.target(u, t) {
             if seen.contains(&x) {
                 let name = l.name(l.program.class(x).name);
                 out.push((u, Diagnostic::with_code(code, ast_.ty(t).span, [name])));
@@ -1681,13 +1705,33 @@ fn repeated(
 /// clause checks (modifiers outside the library, `class_used_as_mixin`) would
 /// run in the analyzer.
 pub fn gate(program: &Program, lib: LibraryId, names: &Interner, id: ClassId) -> Gate {
-    let l = Reader { program, names };
+    let l = Reader {
+        program,
+        names,
+        lib,
+        for_compile: false,
+    };
     evaluate(&l, lib, id).map_or(Gate::Uncertain, |r| r.gate)
 }
 
 /// The inheritance clause diagnostics of library `lib`.
 pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId, Diagnostic)> {
-    let l = Reader { program, names };
+    check_clauses(program, lib, names, false)
+}
+
+/// [`check`], with the CFE's verdicts and messages when `for_compile`.
+pub(crate) fn check_clauses(
+    program: &Program,
+    lib: LibraryId,
+    names: &Interner,
+    for_compile: bool,
+) -> Vec<(UnitId, Diagnostic)> {
+    let l = Reader {
+        program,
+        names,
+        lib,
+        for_compile,
+    };
     let consumer = program.library(lib);
     let mut out = Vec::new();
     for (i, class) in program.index().library_classes[lib.0 as usize]
@@ -1737,7 +1781,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             && consumer.features.version().major < 3
         {
             let is_function = |t: ast::TypeId| {
-                matches!(l.target(u, ast_, t, 0), ClauseTarget::Class(f) if l.program.library(l.program.class(f).library).uri == "dart:core" && l.name(l.program.class(f).name) == "Function")
+                matches!(l.target(u, t), ClauseTarget::Class(f) if l.program.library(l.program.class(f).library).uri == "dart:core" && l.name(l.program.class(f).name) == "Function")
                     && !l.is_nullable(u, ast_, t, 0)
             };
             let empty: [&str; 0] = [];
@@ -1898,7 +1942,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             ];
             for (types, code) in groups {
                 for &t in types {
-                    let ClauseTarget::Class(target) = l.target(u, ast_, t, 0) else {
+                    let ClauseTarget::Class(target) = l.target(u, t) else {
                         continue;
                     };
                     let span = ast_.ty(t).span;
@@ -1916,11 +1960,49 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                         }
                         continue;
                     }
-                    if l.is_forbidden(target) {
-                        direct_error = true;
+                    if !l.is_forbidden(target) {
+                        continue;
                     }
-                    if l.is_forbidden(target)
-                        && let Some(text) = l.display(u, ast_, t, &cl.params)
+                    direct_error = true;
+                    let parent = program.class(target);
+                    let typed_data = l.legacy_typed_data(target);
+                    if typed_data && for_compile {
+                        let mut restricted = |name: &str| {
+                            out.push((
+                                u,
+                                Diagnostic::new(
+                                    format!(
+                                        "{}'{name}' is restricted and can't be extended or implemented.",
+                                        dartforge_types::codes::LANGUAGE_ERROR,
+                                    ),
+                                    cl.name,
+                                ),
+                            ));
+                        };
+                        let resolved = l.name(parent.name);
+                        restricted(resolved);
+                        // The mixin application also reports the type as written.
+                        if code == c::MIXIN_OF_DISALLOWED_CLASS
+                            && let TypeKind::Named { name, args } = &ast_.ty(t).kind
+                            && let Some(last) = name.last()
+                        {
+                            let mut written = if args.is_empty() {
+                                l.name(last.sym).to_owned()
+                            } else if let Some(text) = l.display(u, ast_, t, &cl.params) {
+                                text
+                            } else {
+                                continue;
+                            };
+                            if let [prefix, _] = &name[..] {
+                                written = format!("{}.{written}", l.name(prefix.sym));
+                            }
+                            if written != resolved {
+                                restricted(&written);
+                            }
+                        }
+                    } else if let Some(text) = l
+                        .display(u, ast_, t, &cl.params)
+                        .or_else(|| typed_data.then(|| l.name(parent.name).to_string()))
                     {
                         out.push((
                             decl.unit,
@@ -1960,7 +2042,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
         // with an instance field in an enum, on the whole type.
         if class.kind == ClassKind::Enum {
             for &t in cl.with {
-                if let ClauseTarget::Class(m) = l.target(u, ast_, t, 0)
+                if let ClauseTarget::Class(m) = l.target(u, t)
                     && l.has_instance_field(m)
                 {
                     out.push((
@@ -2087,7 +2169,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
         let superclass = match (class.kind, cl.extends) {
             (ClassKind::Enum, _) => l.core_class("Enum"),
             (_, None) => l.core_class("Object"),
-            (_, Some(t)) => match l.target(u, ast_, t, 0) {
+            (_, Some(t)) => match l.target(u, t) {
                 ClauseTarget::Class(s) => Some(s),
                 _ => None,
             },
@@ -2098,7 +2180,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
                 (cl.with, c::MIXINS_SUPER_CLASS),
             ] {
                 for &t in types {
-                    if l.target(u, ast_, t, 0) == ClauseTarget::Class(s)
+                    if l.target(u, t) == ClauseTarget::Class(s)
                         && let Some(text) = l.display_class(s)
                     {
                         out.push((
@@ -2119,7 +2201,7 @@ pub fn check(program: &Program, lib: LibraryId, names: &Interner) -> Vec<(UnitId
             ));
         }
         for &t in cl.with {
-            let ClauseTarget::Class(m) = l.target(u, ast_, t, 0) else {
+            let ClauseTarget::Class(m) = l.target(u, t) else {
                 continue;
             };
             let target = program.class(m);
@@ -2159,6 +2241,81 @@ mod tests {
     use dartforge_elements::{load::load_lenient, sdk::SdkLayout};
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn legacy_typed_data_supertypes() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/tmp-agent/typed-data-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(root.join("sdk/lib")).unwrap();
+        fs::write(root.join("sdk/lib/libraries.json"),
+            r#"{"dartdevc":{"libraries":{"core":{"uri":"core.dart","patches":[]},"typed_data":{"uri":"data.dart","patches":[]}}}}"#).unwrap();
+        fs::write(root.join("sdk/lib/core.dart"), "class Object {}").unwrap();
+        fs::write(root.join("sdk/lib/data.dart"),
+            "abstract final class ByteBuffer {} final class Endian {} abstract final class TypedDataList<E> {}").unwrap();
+        let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
+        let source = "// @dart = 2.19
+import 'dart:typed_data' as td;
+typedef Alias = td.ByteBuffer;
+typedef B1 = Alias;
+typedef B2 = B1;
+typedef B3 = B2;
+typedef B4 = B3;
+typedef B5 = B4;
+typedef B6 = B5;
+typedef B7 = B6;
+typedef B8 = B7;
+class ByteBuffer {}
+abstract class Local implements ByteBuffer {}
+abstract class A implements B8 {}
+abstract class B extends td.ByteBuffer {}
+mixin C on td.Endian {}
+abstract class D with td.ByteBuffer {}
+abstract class E implements td.TypedDataList<Object> {}
+";
+        let entry = root.join("main.dart");
+        fs::write(&entry, source).unwrap();
+        let mut names = Interner::new();
+        let (program, _) = load_lenient(&entry, &sdk, None, &mut names);
+        let lib = program.entry.unwrap();
+        let reports = check(&program, lib, &names);
+        assert_eq!(
+            reports
+                .iter()
+                .filter(|(_, d)| d
+                    .code
+                    .is_some_and(|c| c.info().name == "subtype_of_disallowed_type"))
+                .count(),
+            4,
+            "all but `TypedDataList`"
+        );
+        let errors = check_clauses(&program, lib, &names, true);
+        let mut restricted: Vec<_> = errors
+            .iter()
+            .filter(|(_, d)| d.message.contains("is restricted"))
+            .map(|(_, d)| (&source[d.span.start..d.span.end], d.message.as_str()))
+            .collect();
+        restricted.sort();
+        for ((name, message), (expected, parent)) in restricted.iter().zip([
+            ("A", "ByteBuffer"),
+            ("B", "ByteBuffer"),
+            ("C", "Endian"),
+            ("D", "ByteBuffer"),
+            ("D", "td.ByteBuffer"),
+            ("E", "TypedDataList"),
+        ]) {
+            assert_eq!(*name, expected);
+            assert_eq!(
+                *message,
+                format!(
+                    "language error: '{parent}' is restricted and can't be extended or implemented."
+                )
+            );
+        }
+        assert_eq!(restricted.len(), 6);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     /// A minimal SDK with `dart:core`'s forbidden classes and `FutureOr`.
     fn sdk(root: &std::path::Path) -> SdkLayout {

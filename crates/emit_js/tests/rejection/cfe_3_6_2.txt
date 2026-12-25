@@ -6,6 +6,46 @@
 # official compiler, not from what DartForge answers.
 # A rule that a later language version dropped has the marker `// @dart = 3.6`,
 # because without a package a file is at DartForge's current version.
+=== every 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29
+// @dart = 2.19
+import 'dart:typed_data' as t;
+typedef Data = t.TypedData;
+abstract class I0 implements t.ByteBuffer {}
+abstract class I1 implements t.ByteData {}
+abstract class I2 implements t.Endian {}
+abstract class I3 implements t.Float32List {}
+abstract class I4 implements t.Float32x4 {}
+abstract class I5 implements t.Float32x4List {}
+abstract class I6 implements t.Float64List {}
+abstract class I7 implements t.Float64x2 {}
+abstract class I8 implements t.Float64x2List {}
+abstract class I9 implements t.Int16List {}
+abstract class I10 implements t.Int32List {}
+abstract class I11 implements t.Int32x4 {}
+abstract class I12 implements t.Int32x4List {}
+abstract class I13 implements t.Int64List {}
+abstract class I14 implements t.Int8List {}
+abstract class I15 implements t.TypedData {}
+abstract class I16 implements t.TypedDataList {}
+abstract class I17 implements t.Uint16List {}
+abstract class I18 implements t.Uint32List {}
+abstract class I19 implements t.Uint64List {}
+abstract class I20 implements t.Uint8ClampedList {}
+abstract class I21 implements t.Uint8List {}
+abstract class E extends t.ByteBuffer {}
+abstract class W with t.ByteBuffer {}
+mixin O on t.Endian {}
+abstract class A implements Data {}
+void main() {}
+=== accepted
+// @dart = 2.19
+import 'dart:typed_data' as t;
+class ByteBuffer {}
+class A implements ByteBuffer {}
+class B { t.ByteBuffer? b; t.Uint8List c = t.Uint8List(1); }
+abstract class C implements List<int> {}
+t.Endian d = t.Endian.little;
+void main() {}
 === accepted
 typedef C = void Function([@Deprecated.optional() int? p]);
 void main() {}
