@@ -244,6 +244,18 @@ pub struct FnEmitter<'m, 'a> {
     pub this_fields: Option<Vec<String>>,
 }
 
+/// The `n`th JS name of a local `base` that another binding in scope already
+/// uses: `x$1`, `x$2`. A `t$` followed by digits is a temporary's name
+/// ([`FnEmitter::temp`]), so `t` takes `t$$1`: no temporary and no source name
+/// (`js::ident` appends `$` to the names that start with `t$`) has that form.
+fn renamed_local(base: &str, n: usize) -> String {
+    if base == "t" {
+        format!("t$${n}")
+    } else {
+        format!("{base}${n}")
+    }
+}
+
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `var (a, b) = e;` / `final [x, y] = e;`: the value in a temporary, the
     /// pattern's variables declared and the pattern test (irrefutable in Dart;
@@ -401,7 +413,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let mut n = 0;
         while in_use(self, &js) {
             n += 1;
-            js = format!("{base}${n}");
+            js = renamed_local(&base, n);
         }
         self.scopes.last_mut().expect("scope").insert(
             sym,
@@ -442,7 +454,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return base;
         }
         (1..)
-            .map(|i| format!("{base}${i}"))
+            .map(|i| renamed_local(&base, i))
             .find(|n| !taken(n))
             .unwrap()
     }
