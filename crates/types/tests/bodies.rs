@@ -4172,3 +4172,20 @@ void main() {
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// A `dynamic` iterable is nullable, and the analyzer then says nothing of the
+/// `const` (the CFE does: `emit_js/tests/rejection`).
+#[test]
+fn a_const_loop_variable_over_dynamic_is_not_reported() {
+    let source = |t: &str| {
+        format!("library test; import 'dart:core'; void f({t} xs) {{ for (const x in xs) {{}} }}")
+    };
+    let reported = |t: &str| {
+        (diagnostics_of(&source(t)).iter()).any(|d| {
+            d.message
+                .contains("A for-in loop variable can't be a 'const'")
+        })
+    };
+    assert!(!reported("dynamic"));
+    assert!(reported("List<int>"));
+}
