@@ -259,8 +259,8 @@ jobs:
       - name: Build dartforge and the harness
         if: matrix.part != 'tests' && matrix.part != 'runtime'
         run: cargo build --locked --release -p dartforge-cli --features native,jit,dartforge-differential/embedded-llvm -p dartforge-differential -p dartforge-jit
-      # The programs that only make sense on the web fail here by design, so
-      # the report lists the names and the scoreboard is compared with main's.
+      # The programs that only make sense on the web do not run on the VM (DART!).
+      # Any failure that corpus/known-native-failures.txt does not list is red.
       - name: Native corpora
         if: matrix.part != 'tests' && matrix.part != 'runtime'
         shell: bash
@@ -279,6 +279,7 @@ jobs:
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$s.txt progress-$s.txt; bad=1; }
+            sh scripts/check-native-report.sh report-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
           done
           exit $bad
       # See the same step of the js corpus.
@@ -301,6 +302,7 @@ jobs:
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5::$line (code $c)"
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-sdk314-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-sdk314-$s.txt progress-sdk314-$s.txt; bad=1; }
+            sh scripts/check-native-report.sh report-sdk314-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
           done
           exit $bad
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
