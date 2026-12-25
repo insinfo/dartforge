@@ -1059,11 +1059,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.open_scope();
                 if let Some(p) = case_pattern {
                     let mut linked = std::collections::HashSet::new();
+                    let (c, outer) = self.open_match(c, *condition);
                     let saved = std::mem::replace(&mut self.refutable_pattern, true);
                     self.match_pattern(
                         ast,
                         *p,
-                        (c, *condition),
+                        c,
                         b_else,
                         super::patterns::Linkage::Declare,
                         &mut linked,
@@ -1080,6 +1081,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         });
                         self.set_block(follows);
                     }
+                    self.close_match(outer);
                 } else {
                     let c = self.to_bool(c);
                     let b_then = self.new_block();

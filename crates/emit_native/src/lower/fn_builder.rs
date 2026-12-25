@@ -214,9 +214,18 @@ pub struct FnBuilder<'a, 'c> {
     pub in_const_context: bool,
     /// The value key (`constants.rs`) of each visible `const` local.
     pub local_const_keys: HashMap<SymbolId, (String, ExprId)>,
+    /// Their keys by value, when they are others (`value_keys.rs`).
+    pub local_value_keys: HashMap<SymbolId, String>,
+    /// Set in a builder that reads the keys of constants by value.
+    pub keys_by_value: Option<super::value_keys::ValueKeys>,
     /// The current pattern is a matching one (`case`, `if-case`): a bare name
     /// in it is a constant pattern, not a new variable.
     pub refutable_pattern: bool,
+    /// Inside a `try` statement or a local function: the program can see the
+    /// variables that an assignment by pattern had written when it fails.
+    pub in_try_or_local_function: bool,
+    /// What the construct with patterns being lowered has read (`match_cache.rs`).
+    pub(crate) match_cache: Option<Box<super::match_cache::MatchCache>>,
     /// The current type test is that of an `as` (checks only the class).
     pub cast_by_class_only: bool,
     // --- P5c (source SDK, δ) ---
@@ -505,7 +514,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             field_application: None,
             in_const_context: false,
             local_const_keys: HashMap::new(),
+            local_value_keys: HashMap::new(),
+            keys_by_value: None,
             refutable_pattern: false,
+            in_try_or_local_function: false,
+            match_cache: None,
             cast_by_class_only: false,
             in_adapter: false,
             guaranteed_arity: false,

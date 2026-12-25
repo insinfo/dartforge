@@ -34,6 +34,7 @@ mod layouts_arc;
 pub mod lists;
 pub mod literals;
 pub mod locals;
+mod match_cache;
 pub mod members;
 mod native_pump;
 pub mod operators;
@@ -53,6 +54,7 @@ pub mod strings;
 mod sync_native_callable;
 pub mod typed_entry;
 pub mod typed_items;
+mod value_keys;
 pub mod verifier;
 
 use crate::context::Context;
