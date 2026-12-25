@@ -2719,15 +2719,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 Some(_) => {
                     if let ast::ForInTarget::Expression(e) = target {
-                        let value =
-                            self.checked_target_value(*e, &format!("{it}.current"), &elem_ty);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
+                        let current = format!("{it}.current");
+                        let (value, ty) =
+                            self.checked_target_value(iterable, *e, &current, &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
                 None => {
-                    let value =
-                        self.checked_loop_value(&format!("{it}.current"), &elem_ty, &decl_ty);
+                    let current = format!("{it}.current");
+                    let value = self.checked_loop_value(iterable, &current, &elem_ty, &decl_ty);
                     crate::emit_line!(self.w, "let {var_js} = {value};");
                 }
             }
@@ -2753,19 +2754,20 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         None => crate::open_block!(self.w, "for (let {var_js} of {}) {{", ijs.code),
                     }
                     if let ast::ForInTarget::Expression(e) = target {
-                        let value = self.checked_target_value(*e, &var_js, &elem_ty);
-                        let (ljs, _) = self.emit_assign_to(*e, &value, &elem_ty);
+                        let (value, ty) =
+                            self.checked_target_value(iterable, *e, &var_js, &elem_ty);
+                        let (ljs, _) = self.emit_assign_to(*e, &value, &ty);
                         crate::emit_line!(self.w, "{};", ljs.code);
                     }
                 }
                 None => match &source {
                     Some(cur) => {
-                        let value = self.checked_loop_value(cur, &elem_ty, &decl_ty);
+                        let value = self.checked_loop_value(iterable, cur, &elem_ty, &decl_ty);
                         crate::emit_line!(self.w, "let {var_js} = {value};");
                     }
                     None => {
                         crate::open_block!(self.w, "for (let {var_js} of {}) {{", ijs.code);
-                        let value = self.checked_loop_value(&var_js, &elem_ty, &decl_ty);
+                        let value = self.checked_loop_value(iterable, &var_js, &elem_ty, &decl_ty);
                         if value != var_js {
                             crate::emit_line!(self.w, "{var_js} = {value};");
                         }

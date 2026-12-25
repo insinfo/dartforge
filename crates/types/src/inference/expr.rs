@@ -25,12 +25,17 @@ use dartforge_intern::SymbolId;
 pub(crate) fn infer(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx: TypeId) -> TypeId {
     let (t, ctx) = infer_keeping_context(inf, cx, e, ctx);
     // `(e)` passes its context on: the reference replaces the expression inside.
-    let mut inner = e;
-    while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(inner).kind {
-        inner = *i;
-    }
+    let inner = inside_parentheses(inf, cx, e);
     // The implicit `call` reference has the (instantiated) type of the method.
     record_implicit_call(inf, cx, inner, t, ctx).unwrap_or(t)
+}
+
+/// `e` without the parentheses around it.
+pub(crate) fn inside_parentheses(inf: &BodyInferrer<'_>, cx: &Body, mut e: ExprId) -> ExprId {
+    while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(e).kind {
+        e = *i;
+    }
+    e
 }
 
 /// [`infer`] where the form of the parent forbids the implicit `call`
@@ -79,7 +84,7 @@ fn infer_keeping_context(
 /// (`error_detection_helpers.dart:312-334`), the expression becomes `.call`.
 /// Returns the type of that reference: the method's, instantiated by the
 /// context.
-fn record_implicit_call(
+pub(crate) fn record_implicit_call(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
@@ -102,13 +107,31 @@ fn record_implicit_call(
             | ExprKind::Property { .. }
             | ExprKind::This
     );
-    if !inserting_kind || inf.the_is_unknown(ctx) {
+    if !inserting_kind {
+        return None;
+    }
+    let (call, context) = implicit_call(inf, t, ctx)?;
+    inf.body_types.units[cx.unit.0 as usize]
+        .implicit_calls
+        .insert(e);
+    // A generic `call` in a function context: the instantiation from the
+    // context, with the `COULD_NOT_INFER`s at the expression.
+    Some(instantiate_implicit_call(inf, cx, e, call, context))
+}
+
+/// The type of the `call` that an object of type `t` is torn off to in the
+/// context `ctx`, and the context that instantiates it.
+fn implicit_call(inf: &mut BodyInferrer<'_>, t: TypeId, ctx: TypeId) -> Option<(TypeId, TypeId)> {
+    if inf.the_is_unknown(ctx) {
         return None;
     }
     // `acceptsFunctionType(context)`: a function type, `Function`, or a
     // `FutureOr` of one of them.
+    // The front end of the compilers goes through one `FutureOr` only
+    // (`_shouldTearOffCall`, 3.14.5 `inference_visitor_base.dart:5160`).
     let mut context = ctx;
-    for _ in 0..8 {
+    let levels = if inf.table.for_compile { 1 } else { 8 };
+    for _ in 0..levels {
         match inf.table.get(context).clone() {
             Type::FutureOr { arg, .. } => context = arg,
             _ => break,
@@ -146,23 +169,21 @@ fn record_implicit_call(
         Type::Interface {
             nullable: false,
             ..
+        } | Type::ExtensionType {
+            nullable: false,
+            ..
         }
     ) || typ == inf.core.function
     {
         return None;
     }
     let call = inf.sym.call?;
-    if let Some(m) = inf.interface_member(typ, call, false).filter(|m| m.method) {
-        inf.body_types.units[cx.unit.0 as usize]
-            .implicit_calls
-            .insert(e);
-        // A generic `call` in a function context: the instantiation from the
-        // context, with the `COULD_NOT_INFER`s at the expression.
-        return Some(instantiate_in_context_with(
-            inf, cx, e, m.ty, context, false,
-        ));
-    }
-    None
+    let m = inf
+        .interface_member(typ, call, false)
+        .filter(|m| m.method)?;
+    // That of a `FutureOr` instantiates nothing in the compilers (UP28).
+    let context = if inf.table.for_compile { ctx } else { context };
+    Some((m.ty, context))
 }
 
 /// End of a chain with `?.`: the receiver's promotion only held inside it;
@@ -2026,6 +2047,18 @@ pub(crate) fn instantiate_in_context(
     instantiate_in_context_with(inf, cx, e, t, ctx, true)
 }
 
+/// [`instantiate_in_context`] of the `call`, of type `t`, that `e` refers to
+/// implicitly.
+pub(crate) fn instantiate_implicit_call(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    ctx: TypeId,
+) -> TypeId {
+    instantiate_in_context_with(inf, cx, e, t, ctx, false)
+}
+
 /// [`instantiate_in_context`]; without `record_type`, the function is the
 /// `call` that `e` refers to implicitly, not the value of `e`: its
 /// instantiation is recorded apart.
@@ -2037,6 +2070,29 @@ fn instantiate_in_context_with(
     ctx: TypeId,
     record_type: bool,
 ) -> TypeId {
+    let Some((r, args)) = instantiation_in_context(inf, cx, e, t, ctx) else {
+        return t;
+    };
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let instantiations = if record_type {
+        &mut unit.tearoff_instantiations
+    } else {
+        &mut unit.implicit_call_instantiations
+    };
+    instantiations.insert(e, args);
+    r
+}
+
+/// The type that the generic function type `t` has when the context `ctx`
+/// instantiates it, and the type arguments. `None` when it does not. The
+/// `COULD_NOT_INFER`s are reported at `e`.
+fn instantiation_in_context(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    ctx: TypeId,
+) -> Option<(TypeId, Box<[TypeId]>)> {
     let Type::Function {
         type_params,
         ret,
@@ -2046,10 +2102,10 @@ fn instantiate_in_context_with(
         nullable,
     } = inf.table.get(t).clone()
     else {
-        return t;
+        return None;
     };
     if type_params.is_empty() || inf.the_is_unknown(ctx) {
-        return t;
+        return None;
     }
     // `insertGenericFunctionInstantiation` flattens the context
     // (`FutureOr<int Function(int)> f = id;`) from the version with the
@@ -2066,10 +2122,10 @@ fn instantiate_in_context_with(
         ..
     } = inf.table.get(k).clone()
     else {
-        return t;
+        return None;
     };
     if !tp_ctx.is_empty() {
-        return t;
+        return None;
     }
     let without = inf.table.intern(Type::Function {
         type_params: Box::new([]),
@@ -2114,14 +2170,43 @@ fn instantiate_in_context_with(
             &[&the_name, &suffix],
         );
     }
-    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
-    let instantiations = if record_type {
-        &mut unit.tearoff_instantiations
-    } else {
-        &mut unit.implicit_call_instantiations
+    Some((r, args.into_boxed_slice()))
+}
+
+/// The type with which the value of type `t` that `node` computes, and that no
+/// expression has, is written where `write` is expected: for the front end of
+/// the compilers it is converted as an expression is, by its `call` and by the
+/// instantiation of a generic function (`ensureAssignableResult` of the element
+/// of a `for`-`in` and of the result of the operator of a compound assignment).
+pub(crate) fn convert_written(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    node: ExprId,
+    t: TypeId,
+    write: TypeId,
+) -> TypeId {
+    if !inf.table.for_compile {
+        return t;
+    }
+    let call = implicit_call(inf, t, write);
+    let (function, context) = call.unwrap_or((t, write));
+    let instantiated = instantiation_in_context(inf, cx, node, function, context);
+    let recorded = &mut inf.body_types.units[cx.unit.0 as usize].written_functions;
+    if call.is_none() && instantiated.is_none() {
+        if !recorded.is_empty() {
+            recorded.remove(&node);
+        }
+        return t;
+    }
+    let (to, type_args) = instantiated.unwrap_or((function, Box::new([])));
+    let conversion = crate::resolved::WrittenFunction {
+        from: t,
+        to,
+        call: call.is_some(),
+        type_args,
     };
-    instantiations.insert(e, args.into_boxed_slice());
-    r
+    recorded.insert(node, conversion);
+    to
 }
 
 /// Infers a node; returns `(typ, short_circuit)` where `short_circuit` says there is a `?.`
@@ -4167,10 +4252,16 @@ fn constructor_tearoff(
     // `Some(None)`, with the signature `(Representação) -> E`.
     let primary = inf.constructor_or_primary(c, the_key) == Some(None);
     let constructor = inf.constructor_of(c, the_key);
-    // A private one of another library is not found.
     let (primary, constructor) = match inf.visible_constructor(c, the_key, cx.lib) {
         Some(_) => (primary, constructor),
-        None => (false, None),
+        // A private one of another library: the CFE does not find the member, and
+        // the analyzer has the class's constructor in the reference before it
+        // checks the access.
+        None if primary || constructor.is_some() => {
+            warn_unknown_instantiation(inf, cx, e, c, name);
+            return inf.core.dynamic_;
+        }
+        _ => (false, None),
     };
     // Generative enum constructors only create the enum's own constants.
     // The implicit unnamed one does not appear in the table, but `E.new` is
@@ -5268,7 +5359,8 @@ fn binary(
             let after = cx.flow.clone();
             cx.flow = inf.join(cx, &before, &after);
             cx.flow.unsplit(around);
-            let nn = inf.non_null(t1);
+            // `promoteToNonNull`: with `T extends C?`, `t ?? c` is a `C`.
+            let nn = inf.non_null_promotion(t1);
             upper_bound_in_context(inf, cx, nn, t2, ctx)
         }
         _ => {
@@ -5595,6 +5687,7 @@ fn unary(
                         _ => (inf.core.dynamic_, None),
                     };
                     let r = refine_numeric(inf, read, &m, sym.unwrap(), &[int], ret);
+                    let r = convert_written(inf, cx, e, r, write);
                     let double = inf.core.double;
                     if param.is_some_and(|p| inf.sub(double, p) && !inf.sub(int, p)) {
                         inf.body_types.units[cx.unit.0 as usize]
@@ -5625,8 +5718,11 @@ fn unary(
                         // `set x(String)`): the 3.6.2 oracle does not report (checked against
                         // the corpus, `InvalidAssignment__postfixExpression_in_*`).
                         // The operator's return (`operatorReturnType`), without the null
-                        // short-circuit's `?` (`x?[0]++`).
-                        if !inf.is_dynamic(write) && (local.is_some() || read == write) {
+                        // short-circuit's `?` (`x?[0]++`). The compilers do check
+                        // the two types.
+                        if !inf.is_dynamic(write)
+                            && (inf.table.for_compile || local.is_some() || read == write)
+                        {
                             inf.verify_assignable(r, write, span, INVALID_ASSIGNMENT.template);
                         }
                     }
@@ -6558,7 +6654,7 @@ fn assignment(
                     inf.verify_assignable(tv, write, sp, INVALID_ASSIGNMENT.template);
                 }
                 // `UP(NonNull(T1), T2)` against the context (inference-update-3).
-                let nn = inf.non_null(read);
+                let nn = inf.non_null_promotion(read);
                 let t = upper_bound_in_context(inf, cx, nn, tv, ctx);
                 // The write only happens on the null branch (`ifNullExpression_
                 // rightBegin` … `write` … `ifNullExpression_end`): after the join the
@@ -6596,13 +6692,14 @@ fn assignment(
             };
             let (t, _) =
                 binary_operator(inf, cx, read, sym, (the_value, write), positions, Some(e));
+            let t = convert_written(inf, cx, e, t, write);
             // `x op= e`: the operator's return against the write type, at the right
             // side (`_resolveTypes` + `_checkForInvalidAssignment`,
             // an611:src/dart/resolver/assignment_expression_resolver.dart:117-155, 272-290).
             if !inf.is_dynamic(write)
                 && !inf.is_dynamic(read)
                 && !matches!(inf.table.get(t), Type::Void)
-                && (local.is_some() || read == write)
+                && (inf.table.for_compile || local.is_some() || read == write)
             {
                 let sp = inf.span_expr(cx.unit, the_value);
                 inf.verify_assignable(t, write, sp, INVALID_ASSIGNMENT.template);

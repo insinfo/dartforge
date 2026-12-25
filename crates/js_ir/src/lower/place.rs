@@ -622,6 +622,10 @@ impl<'a> Lower<'a> {
         operand: Operand,
         used: Use,
     ) -> Lowered<ExprId> {
+        // The result of the operator becomes a function before the write.
+        if self.types.written_functions.contains_key(&e) {
+            return refuse("converted result of an operator");
+        }
         let mut place = self.place(target, true)?;
         // The CFE takes the value of `++a[i]` as used wherever it stands
         // (`handleUnaryPrefixAssignmentOperator` passes no `voidContext`), so
