@@ -2301,7 +2301,7 @@ impl Verifier<'_, '_> {
                 let span = self.m.span(u, *x);
                 match lv.ty {
                     LiteralType::List(t) => {
-                        if !self.m.matches_type(&v, t) {
+                        if !self.m.element_matches_type(u, *x, &v, t) {
                             let args = vec![self.m.format(v.ty), self.m.format(t)];
                             self.report(c::LIST_ELEMENT_TYPE_NOT_ASSIGNABLE, span, args);
                             return false;
@@ -2309,7 +2309,7 @@ impl Verifier<'_, '_> {
                         true
                     }
                     LiteralType::Set(t) => {
-                        if !self.m.matches_type(&v, t) {
+                        if !self.m.element_matches_type(u, *x, &v, t) {
                             let args = vec![self.m.format(v.ty), self.m.format(t)];
                             self.report(c::SET_ELEMENT_TYPE_NOT_ASSIGNABLE, span, args);
                             return false;
@@ -2389,7 +2389,7 @@ impl Verifier<'_, '_> {
                     && !omitted_key
                 {
                     let span = self.m.span(u, *key);
-                    if !self.m.matches_type(&k, tk) {
+                    if !self.m.element_matches_type(u, *key, &k, tk) {
                         let args = vec![self.m.format(k.ty), self.m.format(tk)];
                         self.report(c::MAP_KEY_TYPE_NOT_ASSIGNABLE, span, args);
                     }
@@ -2403,7 +2403,7 @@ impl Verifier<'_, '_> {
                 }
                 if let Constant::Value(v) = v
                     && !omitted_value
-                    && !self.m.matches_type(&v, tv)
+                    && !self.m.element_matches_type(u, *value, &v, tv)
                 {
                     let span = self.m.span(u, *value);
                     let args = vec![self.m.format(v.ty), self.m.format(tv)];

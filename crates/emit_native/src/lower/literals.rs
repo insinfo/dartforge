@@ -475,30 +475,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let typ = self.ctx.get_type(self.unit_id, e);
             let (int, double) = (Some(self.ctx.core.int), Some(self.ctx.core.double));
-            let val_ref = match map_key.as_str() {
-                k if k.starts_with("i:") => k[2..].parse::<i64>().ok().map(|v| (v, false)),
-                k if k.starts_with("d:") => k[2..].parse::<u64>().ok().map(|b| (b as i64, true)),
-                k if k.starts_with("neg(i:") && k.ends_with(')') => k[6..k.len() - 1]
-                    .parse::<i64>()
-                    .ok()
-                    .map(|v| (v.wrapping_neg(), false)),
-                k if k.starts_with("neg(d:") && k.ends_with(')') => k[6..k.len() - 1]
-                    .parse::<u64>()
-                    .ok()
-                    .map(|b| ((-f64::from_bits(b)).to_bits() as i64, true)),
-                _ => None,
+            let (negated, key) = match map_key.strip_prefix("neg(") {
+                Some(k) => (true, k.strip_suffix(')').unwrap_or(k)),
+                None => (false, map_key.as_str()),
             };
-            let Some((v, is_double)) = val_ref else {
-                return false;
-            };
-            if typ == int && !is_double {
-                push_table_int(&mut table.data, v);
-            } else if typ == double {
-                let bits = if is_double {
-                    v as u64
-                } else {
-                    (v as f64).to_bits()
-                };
+            if typ == int
+                && let Some(v) = key.strip_prefix("i:").and_then(|v| v.parse::<i64>().ok())
+            {
+                push_table_int(&mut table.data, if negated { v.wrapping_neg() } else { v });
+            } else if typ == double
+                && let Some(v) = key.strip_prefix("d:").and_then(|v| v.parse::<u64>().ok())
+            {
+                let v = f64::from_bits(v);
+                let bits = if negated { -v } else { v }.to_bits();
                 table.data.push(b'd');
                 table.data.extend_from_slice(&bits.to_le_bytes());
             } else {

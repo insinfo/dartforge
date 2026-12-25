@@ -379,7 +379,47 @@ impl<'a> Engine<'a> {
             return true;
         }
         let t = self.erase(t);
-        self.sub(v.ty, t) || self.other_js_number(v).is_some_and(|ty| self.sub(ty, t))
+        self.sub(v.ty, t)
+            || self.other_js_number(v).is_some_and(|ty| self.sub(ty, t))
+            || self.table.web_target && self.record_matches_type(v, t)
+    }
+
+    /// The record `v` against the record type `t`, field by field: on the web a
+    /// field with an integral number is of both types.
+    fn record_matches_type(&mut self, v: &Value, t: TypeId) -> bool {
+        let InstanceState::Record { positional, named } = &v.state else {
+            return false;
+        };
+        let Type::Record {
+            positional: types,
+            named: named_types,
+            ..
+        } = self.table.get(t).clone()
+        else {
+            return false;
+        };
+        positional.len() == types.len()
+            && named.len() == named_types.len()
+            && (positional.iter().zip(types.iter())).all(|(v, t)| self.matches_type(v, *t))
+            && named.iter().all(|(name, v)| {
+                (named_types.iter())
+                    .find(|(n, _)| n == name)
+                    .is_some_and(|(_, t)| self.matches_type(v, *t))
+            })
+    }
+
+    /// [`Engine::matches_type`] for the value `v` of `e`, an element of a
+    /// constant collection of `t`. In a compilation the static type of `e` was
+    /// already checked with every other literal (`verify_elements`), as in the
+    /// CFE, and an error there is the only one.
+    pub fn element_matches_type(&mut self, u: UnitId, e: ExprId, v: &Value, t: TypeId) -> bool {
+        self.matches_type(v, t)
+            || self.table.for_compile
+                && !matches!(
+                    self.table.get(t),
+                    Type::Function { .. } | Type::FutureOr { .. }
+                )
+                && !self.assignable(self.the_static(u, e), t)
     }
 
     /// On the web an integral constant is both an `int` and a `double`
@@ -745,13 +785,19 @@ impl<'a> Engine<'a> {
         match &a.expr(e).kind {
             ExprKind::Int(span) => {
                 let t = &self.program.unit(u).source[span.start..span.end];
-                let v = crate::constant::integer_literal(t);
                 if self.the_static(u, e) == self.core.double {
-                    let d = v
-                        .map(|i| i as f64)
-                        .or_else(|| t.replace('_', "").parse::<f64>().ok());
+                    let d = crate::inference::integer_as_double(t);
                     Constant::Value(Value::new(self.core.double, InstanceState::Double(d)))
+                } else if (self.body.units.get(u.0 as usize)).and_then(|b| b.get_type(e))
+                    == Some(self.core.dynamic_)
+                {
+                    // The literal is already an error (`inference::integers`).
+                    let mut i = self.error(u, self.span(u, e), c::INVALID_CONSTANT);
+                    i.avoid_report = true;
+                    i.unresolved = true;
+                    Constant::Invalid(Box::new(i))
                 } else {
+                    let v = crate::constant::integer_literal(t);
                     Constant::Value(Value::new(self.core.int, InstanceState::Int(v)))
                 }
             }

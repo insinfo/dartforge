@@ -280,12 +280,45 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
     ));
 
     if a.table.web_target {
+        // A literal over 64 bits has that error on every target, and only it.
+        let too_large: HashSet<(UnitId, usize)> = (found.iter())
+            .filter(|(_, d)| named(d, "integer_literal_out_of_range"))
+            .map(|(u, d)| (*u, d.span.start))
+            .collect();
         for lib in &libraries {
             for &u in &program.library(*lib).units {
-                found.extend(inexact_integers(program, a, u).into_iter().map(|d| (u, d)));
+                let inexact = inexact_integers(program, a, u).into_iter();
+                found.extend(
+                    inexact
+                        .filter(|d| !too_large.contains(&(u, d.span.start)))
+                        .map(|d| (u, d)),
+                );
             }
         }
     }
+    // The CFE checks the argument of a constant constructor once. For `(1)` one
+    // of the two errors is at the parentheses and the other inside.
+    let without_parentheses = |u: UnitId, d: &Diagnostic| {
+        let source = &program.unit(u).source;
+        let (mut start, mut end) = (d.span.start, d.span.end);
+        while let Some(inside) = (source.get(start..end))
+            .and_then(|s| s.strip_prefix('('))
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            let text = inside.trim();
+            start += 1 + (inside.len() - inside.trim_start().len());
+            end = start + text.len();
+        }
+        (u, start, end)
+    };
+    let arguments: HashSet<(UnitId, usize, usize)> = (found.iter())
+        .filter(|(_, d)| named(d, "argument_type_not_assignable"))
+        .map(|(u, d)| without_parentheses(*u, d))
+        .collect();
+    found.retain(|(u, d)| {
+        !(named(d, "const_constructor_param_type_mismatch")
+            && arguments.contains(&without_parentheses(*u, d)))
+    });
 
     let mut kept: Vec<(UnitId, Diagnostic)> = Vec::new();
     for (unit, d) in found {
@@ -323,6 +356,11 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
             )
         })
         .collect()
+}
+
+/// Whether `d` is the error that the analyzer calls `name`.
+fn named(d: &Diagnostic, name: &str) -> bool {
+    d.code.is_some_and(|c| c.info().name == name)
 }
 
 /// The `int` literals of `unit` that no JavaScript number represents
