@@ -3008,6 +3008,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeMessageResources",
     "_dartforgeNoSuchMethod",
     "_dartforgeOSError",
+    "_dartforgeOutOfMemoryError",
     "_dartforgePointer",
     "_dartforgePortAndCapabilities",
     "_dartforgeRangeError",

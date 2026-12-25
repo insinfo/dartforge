@@ -2514,9 +2514,9 @@ mod tests_owned_instance {
     fn owned_instance_registers_methods_before_allocating_and_preserves_token() {
         use std::sync::{OnceLock, atomic::{AtomicUsize, Ordering}};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static TABLE: OnceLock<[i64; 4]> = OnceLock::new();
         extern "C" fn input(_: i64, _: *const i64, _: *const i64) -> i64 { 85 }
         extern "C" fn table() -> *const i64 {
-            static TABLE: OnceLock<[i64; 4]> = OnceLock::new();
             CALLS.fetch_add(1, Ordering::Relaxed);
             TABLE.get_or_init(|| [32001, 1, 42, input as *const () as usize as i64]).as_ptr()
         }
@@ -2525,7 +2525,9 @@ mod tests_owned_instance {
         for _ in 0..2 {
             // SAFETY: valid static table with one durable native entry.
             let object = unsafe { dartforge_arc_object_owned_t_v1(32001, 1, table) };
-            assert_eq!(class_method(32001, 42), Some(input as *const () as usize));
+            // The address in the table: a function may have more than one (`input` has one
+            // copy in each codegen unit that uses it).
+            assert_eq!(class_method(32001, 42), TABLE.get().map(|t| t[3] as usize));
             dartforge_arc_collect();
             assert_eq!(dartforge_arc_observe_heap_v1(object), 3);
             assert_eq!(dartforge_arc_read_field_scalar_v1(object, 0), 0);

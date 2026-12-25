@@ -95,6 +95,7 @@ dartforge_arc_socket_recvfrom_owned_v1	ref:borrow	ref:owned	0	1	pending-dart
 dartforge_value_class	ref:borrow	i64:scalar	0	0	normal
 dartforge_arc_closure_context_v1	ref:borrow	ref:borrow(0)	0	0	normal
 dartforge_nsm_call	-	void:scalar	0	1	pending-dart
+dartforge_string_check_room	i64:scalar,i64:scalar	void:scalar	0	1	pending-dart
 dartforge_rti_recipe	ref:borrow	i64:scalar	0	0	normal
 dartforge_arc_register_return_owned_v1	i64:native,i64:scalar	i64:scalar	0	0	normal
 dartforge_arc_take_return_owned_v1	i64:native,i64:scalar	void:scalar	0	0	normal

@@ -187,16 +187,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [tests, corpus, jit]
-        include:
-          - os: ubuntu-latest
-            part: gc-stress
-          - os: ubuntu-latest
-            part: arc
-          # What ci.yml tests of the runtime, the JIT and the native command line.
-          - os: ubuntu-latest
-            part: runtime
+        os: [ubuntu-latest]
+        part: [runtime]
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '11.0'

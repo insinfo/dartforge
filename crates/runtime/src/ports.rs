@@ -733,7 +733,9 @@ fn materialize(g: &Graph) -> i64 {
                     pending_list = true;
                     continue;
                 }
-                let h = heap.new_view(*cid, b, *offset, *len);
+                let h = heap
+                    .new_view(*cid, b, *offset, *len)
+                    .expect("runtime bug: message with a view past its base");
                 heap.set_root(frame, i, h);
                 handles[i] = h;
                 progress = true;
