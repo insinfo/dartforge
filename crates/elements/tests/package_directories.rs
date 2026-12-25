@@ -5,6 +5,9 @@ use dartforge_elements::{PackageConfig, config::canonicalize, fs_cache, generate
 use std::path::{Path, PathBuf};
 use url::Url;
 
+/// `fs_cache::trust(true)` counts for the whole process: any other test that asks
+/// the disk meanwhile gets an old answer. So every test that turns it on is in this
+/// binary, never among the unit tests of the crate, and takes this lock.
 static CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 struct CacheScope {
     _guard: std::sync::MutexGuard<'static, ()>,
@@ -274,4 +277,73 @@ fn missing_package_directory_keeps_unsaved_overlay_identity() {
             .unwrap(),
         child
     );
+}
+
+#[test]
+fn preserved_stamps_are_rechecked_after_disk_invalidations() {
+    let _cache = CacheScope::new();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    for name in ["first", "other"] {
+        std::fs::create_dir_all(root.join(name).join("lib")).unwrap();
+        std::fs::write(root.join(name).join("lib/value.dart"), "int value = 0;").unwrap();
+    }
+    let path = root.join(".dart_tool/package_config.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let configure = |name: &str, version: u32| {
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "configVersion": version,
+                "packages": [{"name": "dep", "rootUri": format!("../{name}/"), "packageUri": "lib/"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    configure("first", 2);
+    let metadata = std::fs::metadata(&path).unwrap();
+    let stamp = unit_cache::FileStamp::of(&metadata);
+    let preserve = || {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(metadata.modified().unwrap()))
+            .unwrap();
+        assert_eq!(
+            unit_cache::FileStamp::of(&std::fs::metadata(&path).unwrap()),
+            stamp
+        );
+    };
+    let target = |config: &PackageConfig| {
+        config
+            .resolve_package_uri("package:dep/value.dart")
+            .unwrap()
+    };
+    let first = canonicalize(&root.join("first/lib/value.dart")).unwrap();
+    let other = canonicalize(&root.join("other/lib/value.dart")).unwrap();
+    fs_cache::trust(false);
+    assert_eq!(target(&PackageConfig::load(&path).unwrap()), first);
+    configure("other", 2);
+    preserve();
+    assert_eq!(target(&PackageConfig::load(&path).unwrap()), other);
+    fs_cache::trust(true);
+    assert_eq!(target(&PackageConfig::load(&path).unwrap()), other);
+    configure("first", 2);
+    preserve();
+    fs_cache::forget(std::slice::from_ref(&path));
+    assert_eq!(target(&PackageConfig::load(&path).unwrap()), first);
+    configure("other", 3);
+    preserve();
+    fs_cache::clear();
+    assert!(
+        PackageConfig::load(&path)
+            .unwrap_err()
+            .contains("configVersion")
+    );
+    configure("first", 2);
+    preserve();
+    fs_cache::trust(false);
+    assert_eq!(target(&PackageConfig::load(&path).unwrap()), first);
 }
