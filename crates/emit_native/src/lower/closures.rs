@@ -2322,7 +2322,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match typ {
             Some(t) if matches!(self.ctx.table.get(t), dartforge_types::table::Type::Function { type_params, .. } if type_params.is_empty()) =>
             {
-                let r = self.type_rti(t);
+                let r = self.tearoff_type_recipe(t, fid);
+                let r = self.recipe_rti(&r);
                 self.define_rti(clo, r);
             }
             _ => self.define_tearoff_rti(clo, fid, None),
@@ -2489,7 +2490,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         // The signature is the static type (the generic function).
-        let r = self.type_recipe(typ);
+        let r = self.tearoff_type_recipe(typ, fid);
         let rti = self.recipe_rti(&r);
         self.define_rti(t.clone(), rti);
         t
@@ -2504,13 +2505,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn tearoff_generic_signature(
         &mut self,
         t: &Operand,
+        fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
         e: ast::ExprId,
     ) {
         if let Some(typ) = self.ctx.get_type(self.unit_id, e)
             && matches!(self.ctx.table.get(typ), dartforge_types::table::Type::Function { type_params, .. } if concrete.is_some() || !type_params.is_empty())
         {
-            let r = self.type_recipe(typ);
+            let r = self.tearoff_type_recipe(typ, fid);
             let rti = self.recipe_rti(&r);
             self.define_rti(t.clone(), rti);
         }

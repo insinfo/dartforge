@@ -25,6 +25,7 @@ pub mod extensions;
 pub mod externals;
 pub mod ffi;
 pub mod fn_builder;
+mod identity_text;
 pub mod inheritance;
 pub mod intrinsics;
 pub mod js_interop;

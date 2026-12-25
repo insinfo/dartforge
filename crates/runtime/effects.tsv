@@ -864,6 +864,8 @@ dartforge_rti_string	1	1	0
 dartforge_rti_subtype	1	1	0
 dartforge_rti_tuple_join	1	0	0
 dartforge_rti_tuple_len	0	0	0
+dartforge_rti_type_equal	0	0	0
+dartforge_rti_type_hash	0	0	0
 dartforge_safepoint	1	1	1
 dartforge_selector	1	1	0
 dartforge_set_main_arguments	1	1	0

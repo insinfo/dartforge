@@ -1478,7 +1478,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 );
                             }
                             let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, concrete, expr_id);
+                            self.tearoff_generic_signature(&t, f.0 as usize, concrete, expr_id);
                             return t;
                         }
                     }
