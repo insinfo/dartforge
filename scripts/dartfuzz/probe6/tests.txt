@@ -1,0 +1,5 @@
+-p dartforge-emit-js-production --test native_object_text -- --ignored --nocapture
+-p dartforge-emit-js-production --lib
+-p dartforge-emit-js --lib sdk_patches
+-p dartforge-world
+-p dartforge-emit-js-production --test js_runtime -- --ignored
