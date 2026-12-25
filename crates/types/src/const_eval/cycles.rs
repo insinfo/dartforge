@@ -1179,14 +1179,7 @@ impl<'p, 'a> Walk<'p, 'a> {
                 if fe.kind == FunctionKind::ImplicitAccessor {
                     fe.variable
                 } else {
-                    // The enum's synthetic `values` getter.
-                    if fe.node == FunctionRef::None
-                        && fe.variable.is_none()
-                        && fe.static_
-                        && let Some(k) = fe.class
-                        && program.class(k).kind == ClassKind::Enum
-                        && m.interner.resolve(fe.name) == "values"
-                    {
+                    if let Some(k) = super::enum_values_owner(program, fe) {
                         self.output.push(Target::Values(k));
                     }
                     None
