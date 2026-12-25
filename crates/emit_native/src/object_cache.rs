@@ -239,6 +239,14 @@ impl ObjectCache {
         let now = SystemTime::now();
         if let Ok(tmps) = std::fs::read_dir(self.dir.join("tmp")) {
             for t in tmps.flatten() {
+                // `DARTFORGE_NATIVE_CACHE` may name a folder with an `obj/tmp`
+                // of the user's: only what `get_or_create` made goes.
+                let name = t.file_name();
+                let ours = name.to_str().is_some_and(is_temporary_name)
+                    && t.file_type().is_ok_and(|k| k.is_dir());
+                if !ours {
+                    continue;
+                }
                 let old_one = t
                     .metadata()
                     .and_then(|m| m.modified())
@@ -258,7 +266,12 @@ impl ObjectCache {
             return;
         };
         for sub in subdirs.flatten() {
-            if sub.file_name() == "tmp" {
+            // The type of a link is not that of what it leads to.
+            let first = sub.file_name();
+            let Some(first) = first.to_str().filter(|n| is_key(n, 2)) else {
+                continue;
+            };
+            if !sub.file_type().is_ok_and(|k| k.is_dir()) {
                 continue;
             }
             let Ok(files) = std::fs::read_dir(sub.path()) else {
@@ -266,8 +279,12 @@ impl ObjectCache {
             };
             for a in files.flatten() {
                 let p = a.path();
-                if p.extension().is_some_and(|e| e == "obj")
+                let ours = a.file_name().to_str().is_some_and(|n| {
+                    n.starts_with(first) && n.strip_suffix(".obj").is_some_and(|k| is_key(k, 32))
+                });
+                if ours
                     && let Ok(m) = a.metadata()
+                    && m.is_file()
                 {
                     objects.push((m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len(), p));
                 }
@@ -310,6 +327,21 @@ impl Drop for InProgress<'_> {
             .remove(&self.key);
         self.cache.finished.notify_all();
     }
+}
+
+/// Exactly `digits` hexadecimal digits, as [`ObjectCache::path`] writes them.
+fn is_key(name: &str, digits: usize) -> bool {
+    name.len() == digits
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// `<key>.<process>.<number>`, of [`ObjectCache::get_or_create`].
+fn is_temporary_name(name: &str) -> bool {
+    let number = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    matches!(name.split('.').collect::<Vec<_>>()[..], [key, process, n]
+        if is_key(key, 32) && number(process) && number(n))
 }
 
 fn whole_exists(p: &Path) -> bool {
@@ -467,5 +499,42 @@ mod tests {
             c.path(2).is_file(),
             "recent object of another process pruned"
         );
+    }
+
+    /// The directory may be one of the user's, with an `obj/tmp` in it.
+    #[test]
+    fn prune_removes_only_its_own_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = "0123456789abcdef0123456789abcdef";
+        let old = SystemTime::now() - Duration::from_secs(365 * 24 * 3600);
+        let make = |relative: String| {
+            let path = dir.path().join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "0123456789").unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(old).unwrap();
+            #[cfg(unix)]
+            std::fs::File::open(path.parent().unwrap())
+                .and_then(|f| f.set_modified(old))
+                .unwrap();
+            path
+        };
+        let kept = [
+            make("obj/tmp/build/result.txt".into()),
+            make(format!("obj/tmp/{key}/x")),
+            make("obj/tmp/notes.1.2".into()),
+            make("obj/ab/main.obj".into()),
+            make(format!("obj/ab/{key}.obj")),
+            make(format!("obj/Debug/{key}.obj")),
+        ];
+        let object = make(format!("obj/01/{key}.obj"));
+        let temporary = make(format!("obj/tmp/{key}.12.0/part.ll"));
+        ObjectCache::new(dir.path().to_path_buf(), 0);
+        for path in kept {
+            assert!(path.is_file(), "{} removed", path.display());
+        }
+        assert!(!object.exists());
+        // Setting the date of a folder needs another call on Windows.
+        assert!(cfg!(windows) || !temporary.exists());
     }
 }

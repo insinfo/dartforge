@@ -1571,7 +1571,16 @@ fn prune_old_sdks(root: &Path, current: &Path) {
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = entries
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && p != current && p.join("pronto").is_file())
+        // The folder may be one of the user's: only a real directory whose name
+        // is a key, as [`sdk_key`] writes it, is ours.
+        .filter(|p| {
+            p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n.len() == 32
+                    && n.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+        })
+        .filter(|p| p != current && p.join("pronto").is_file())
         .filter_map(|p| {
             Some((
                 std::fs::metadata(p.join("pronto")).ok()?.modified().ok()?,
