@@ -30,6 +30,7 @@ pub(super) fn prepare(f: &mut Function) -> Result<(), String> {
         // The pending exception and stack trace with an owner independent of `clear`.
         let pending = match name.as_str() {
             "dartforge_exception_peek_ref" => Some("dartforge_arc_exception_owned_v1"),
+            "dartforge_exception_peek_trace" => Some("dartforge_arc_exception_trace_owned_v1"),
             "dartforge_stack_trace_get" => Some("dartforge_arc_stack_trace_owned_v1"),
             _ => None,
         };

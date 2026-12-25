@@ -712,7 +712,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         let fin_info = if finally_.is_some() {
             let entry = self.new_block();
-            let resume = self.new_block();
             let reason_phi = ValueId(self.next_value);
             self.next_value += 1;
             self.value_types.insert(reason_phi, Type::I64);
@@ -726,15 +725,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             self.value_types.insert(ret_val_phi, ret_ty);
 
-            Some((entry, resume, reason_phi, ret_val_phi))
+            Some((entry, reason_phi, ret_val_phi))
         } else {
             None
         };
 
-        if let Some((entry, resume, reason_phi, ret_val_phi)) = fin_info {
+        if let Some((entry, reason_phi, ret_val_phi)) = fin_info {
             self.finally_scopes.push(FinallyScope {
                 entry_block: entry,
-                resume_block: resume,
                 reason_phi,
                 ret_val_phi,
                 incoming: Vec::new(),
@@ -753,7 +751,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // the entry of each of them (Clang rejects the module). It is also the
         // target of the exceptions inside the `catch`es: they go through the `finally`
         // before going up.
-        let landing_pad = fin_info.map(|(entry, _, _, _)| {
+        let landing_pad = fin_info.map(|(entry, _, _)| {
             let p = self.new_block();
             let prev = self.current_block;
             self.set_block(p);
@@ -790,7 +788,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         body(self);
 
         if !self.is_terminated() {
-            if let Some((entry, _, _, _)) = fin_info {
+            if let Some((entry, _, _)) = fin_info {
                 let default_ret = self.default_return_operand();
                 let last_scope = self.finally_scopes.last_mut().unwrap();
                 last_scope
@@ -903,7 +901,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.catch_stack_traces.pop();
 
                 if !self.is_terminated() {
-                    if let Some((entry, _, _, _)) = fin_info {
+                    if let Some((entry, _, _)) = fin_info {
                         let default_ret = self.default_return_operand();
                         let last_scope = self.finally_scopes.last_mut().unwrap();
                         last_scope
@@ -921,7 +919,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.set_block(without_capture);
             self.terminate(Terminator::Branch(current_test_block));
             self.set_block(current_test_block);
-            if let Some((entry, _, _, _)) = fin_info {
+            if let Some((entry, _, _)) = fin_info {
                 let default_ret = self.default_return_operand();
                 let last_scope = self.finally_scopes.last_mut().unwrap();
                 last_scope
@@ -936,19 +934,100 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         if let Some(fin_body) = finally_.as_mut() {
-            let (entry, _resume, reason_phi, ret_val_phi) = fin_info.unwrap();
+            let (entry, reason_phi, ret_val_phi) = fin_info.unwrap();
             let scope = self.finally_scopes.pop().unwrap();
 
-            self.set_block(entry);
-
-            let header_idx = self.func.blocks.iter().position(|b| b.id == entry).unwrap();
+            // The entries with an exception (reason 2) go through a block of their
+            // own, which takes the exception out of the pending state while the
+            // body runs (as in the VM, it comes back at the end, unless the body
+            // leaves through `return`/`break`/`continue`/`throw`). The other
+            // entries go straight to the body, with nothing pending.
+            let exceptional = self.new_block();
             let mut reason_incoming = Vec::new();
             let mut ret_val_incoming = Vec::new();
+            let mut saved_incoming = Vec::new();
             for (b, reason, ret_op) in &scope.incoming {
+                if *reason == 2 {
+                    for block in self.func.blocks.iter_mut().filter(|x| x.id == *b) {
+                        if matches!(block.terminator, Terminator::Branch(t) if t == entry) {
+                            block.terminator = Terminator::Branch(exceptional);
+                        }
+                    }
+                    continue;
+                }
                 reason_incoming.push((*b, Operand::Constant(Constant::Int(*reason))));
                 ret_val_incoming.push((*b, ret_op.clone()));
+                saved_incoming.push((*b, Operand::Constant(Constant::Null)));
             }
 
+            self.set_block(exceptional);
+            // Isolate unwinding (`kill`, `Isolate.exit`: the VM's `UnwindError`)
+            // does not run the body of the `finally`, like the VM: the pending state
+            // goes straight to the outer handler.
+            let capturable = self.emit(
+                Instruction::CallRuntime {
+                    name: "dartforge_exception_catchable".to_string(),
+                    args: Vec::new(),
+                    ret_ty: Type::I8,
+                },
+                Type::I8,
+            );
+            let unwinding = self.emit(
+                Instruction::ICmp(ICmpOp::Eq, capturable, Operand::Constant(Constant::Int(0))),
+                Type::I1,
+            );
+            let b_capture = self.new_block();
+            let b_unwind = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: unwinding,
+                then_block: b_unwind,
+                else_block: b_capture,
+            });
+            self.set_block(b_unwind);
+            if let Some(&parent_target) = self.exception_targets.last() {
+                self.terminate(Terminator::Branch(parent_target));
+            } else if !self.finally_scopes.is_empty() {
+                let default_ret = self.default_return_operand();
+                let parent_fin = self.finally_scopes.last_mut().unwrap();
+                parent_fin.incoming.push((b_unwind, 2, default_ret));
+                let p_entry = parent_fin.entry_block;
+                self.terminate(Terminator::Branch(p_entry));
+            } else {
+                self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            }
+
+            // The exception and its stack trace are values of the body, rooted
+            // across its calls and suspensions. The trace is null when the
+            // `throw` had none: it is not made up here.
+            self.set_block(b_capture);
+            let error = self.pending_exception();
+            let trace = self.emit(
+                Instruction::CallRuntime {
+                    name: "dartforge_exception_peek_trace".to_string(),
+                    args: Vec::new(),
+                    ret_ty: Type::Ref,
+                },
+                Type::Ref,
+            );
+            self.emit(
+                Instruction::CallRuntime {
+                    name: "dartforge_exception_clear".to_string(),
+                    args: Vec::new(),
+                    ret_ty: Type::Void,
+                },
+                Type::Void,
+            );
+            let default_ret = self.default_return_operand();
+            let captured = self.current_block;
+            self.terminate(Terminator::Branch(entry));
+            reason_incoming.push((captured, Operand::Constant(Constant::Int(2))));
+            ret_val_incoming.push((captured, default_ret));
+            let mut trace_incoming = saved_incoming.clone();
+            saved_incoming.push((captured, error));
+            trace_incoming.push((captured, trace));
+
+            self.set_block(entry);
+            let header_idx = self.func.blocks.iter().position(|b| b.id == entry).unwrap();
             self.func.blocks[header_idx].instructions.push((
                 reason_phi,
                 Instruction::Phi {
@@ -970,107 +1049,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 },
                 ret_ty,
             ));
-
-            // The exception that entered the `finally` (reason 2) is kept aside and leaves
-            // the pending state while the body of the `finally` runs: otherwise its
-            // first call sees the pending exception and branches, and the
-            // `finally` does not run (it is the VM semantics: the body of the `finally`
-            // runs normally and the exception comes back at the end, unless it
-            // leaves through `return`/`break`/`continue`/`throw`, which discard it).
-            let saved = self.pending_exception();
-            // A finally may catch another exception before resuming this one.
-            // Keep the original trace as a rooted value across that body. Normal
-            // entries must not allocate a trace merely to leave it unused.
-            let saved_trace = if self.ctx.stack_trace {
-                let pending = self.emit(
-                    Instruction::ICmp(
-                        ICmpOp::Eq,
-                        Operand::Val(reason_phi),
-                        Operand::Constant(Constant::Int(2)),
-                    ),
-                    Type::I1,
-                );
-                let capture = self.new_block();
-                let normal = self.new_block();
-                let resume = self.new_block();
-                self.terminate(Terminator::CondBranch {
-                    cond: pending,
-                    then_block: capture,
-                    else_block: normal,
-                });
-                self.set_block(capture);
-                let trace = self.emit(
-                    Instruction::CallRuntime {
-                        name: "dartforge_stack_trace_get".to_string(),
-                        args: Vec::new(),
-                        ret_ty: Type::Ref,
-                    },
-                    Type::Ref,
-                );
-                let captured = self.current_block;
-                self.terminate(Terminator::Branch(resume));
-                self.set_block(normal);
-                self.terminate(Terminator::Branch(resume));
-                self.set_block(resume);
-                Some(self.emit(
-                    Instruction::Phi {
-                        incoming: vec![
-                            (captured, trace),
-                            (normal, Operand::Constant(Constant::Null)),
-                        ],
-                        ty: Type::Ref,
-                    },
-                    Type::Ref,
-                ))
-            } else {
-                None
-            };
-            self.emit(
-                Instruction::CallRuntime {
-                    name: "dartforge_exception_clear".to_string(),
-                    args: Vec::new(),
-                    ret_ty: Type::Void,
-                },
-                Type::Void,
-            );
-
-            // Isolate unwinding (`kill`, `Isolate.exit`: the VM's `UnwindError`)
-            // does not run the body of the `finally`, like the VM: the pending state
-            // goes straight to the outer handler. Before, that depended on the
-            // first checked call of the body seeing the pending state — and the effect
-            // of a call that happens before the check escaped.
-            let capturable = self.emit(
-                Instruction::CallRuntime {
-                    name: "dartforge_exception_catchable".to_string(),
-                    args: Vec::new(),
-                    ret_ty: Type::I8,
-                },
-                Type::I8,
-            );
-            let unwinding = self.emit(
-                Instruction::ICmp(ICmpOp::Eq, capturable, Operand::Constant(Constant::Int(0))),
-                Type::I1,
-            );
-            let b_body = self.new_block();
-            let b_unwind = self.new_block();
-            self.terminate(Terminator::CondBranch {
-                cond: unwinding,
-                then_block: b_unwind,
-                else_block: b_body,
+            let [saved, saved_trace] = [saved_incoming, trace_incoming].map(|incoming| {
+                let ty = Type::Ref;
+                self.emit(Instruction::Phi { incoming, ty }, ty)
             });
-            self.set_block(b_unwind);
-            if let Some(&parent_target) = self.exception_targets.last() {
-                self.terminate(Terminator::Branch(parent_target));
-            } else if !self.finally_scopes.is_empty() {
-                let default_ret = self.default_return_operand();
-                let parent_fin = self.finally_scopes.last_mut().unwrap();
-                parent_fin.incoming.push((b_unwind, 2, default_ret));
-                let p_entry = parent_fin.entry_block;
-                self.terminate(Terminator::Branch(p_entry));
-            } else {
-                self.terminate(Terminator::Return(self.default_return_operand_opt()));
-            }
-            self.set_block(b_body);
 
             fin_body(self);
 
@@ -1098,7 +1080,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.route_return(ret_op);
 
                 self.set_block(b_exc);
-                self.emit_throw_value(saved, saved_trace);
+                self.emit_throw_value(saved, Some(saved_trace));
                 // Under ARC the throw ends at the guard: the branch leaves from it.
                 let b_exc = self.current_block;
                 // The exception goes up to the innermost handler: the current exception

@@ -127,17 +127,18 @@ jobs:
       - save
 
   check:
+    # Proof only: the official tests of dart:isolate and dart:async with three compilers.
     executor: rust
+    parallelism: 6
     steps:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
-      - save
+          name: tests/lib/isolate and tests/lib/async
+          no_output_timeout: 50m
+          command: bash .ci-cost/iso.sh
+      - store_artifacts:
+          path: /tmp/out
 
   web:
     # Node.js runs the generated programs.
