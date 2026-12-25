@@ -66,6 +66,8 @@ jobs:
           c=0; ./target/release/dartforge-differential verify --jobs 4 --quiet > verify.txt || c=$?
           tail -5 verify.txt; echo "verify exited with code $c"
           [ "$c" -le 1 ]
+          # An invalid oracle fails the tests of main (`corpus_has_valid_oracles`).
+          if grep '^ORACLE!' verify.txt; then echo "::error title=Oracles::a program has an invalid oracle"; exit 1; fi
           [ "$c" = 0 ] || echo "::warning title=Oracles::$(grep -m1 -E 'DDC≠VM|FAIL' verify.txt || echo "verify exited with code $c")"
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         if: steps.oracles.outputs.cache-hit != 'true'

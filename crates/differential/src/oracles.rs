@@ -660,10 +660,11 @@ pub fn exported_name(js: &str) -> Option<String> {
 }
 
 /// A `main.mjs` that runs the module's `main()` and mimics the VM on an
-/// uncaught error (exit code 255).
+/// uncaught error (exit code 255) and in the list of arguments, which is empty
+/// for a `main` that takes one.
 pub fn main_mjs(module: &str, exported: &str) -> String {
     format!(
-        "process.on('uncaughtException', (e) => {{\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n}});\nimport {{ {exported} as m }} from './{module}.js';\nm.main();\n"
+        "process.on('uncaughtException', (e) => {{\n  console.error('Unhandled exception:\\n' + e);\n  process.exit(255);\n}});\nimport {{ {exported} as m }} from './{module}.js';\nm.main(...(m.main.length ? [[]] : []));\n"
     )
 }
 
