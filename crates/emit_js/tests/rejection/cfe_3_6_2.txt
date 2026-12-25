@@ -3797,3 +3797,22 @@ void main() {}
 // @dart=2.19
 extension type X(int i) {}
 void main() {}
+=== refused 2
+void main() {
+  print(Duration._microseconds);
+}
+=== refused 4
+mixin M {}
+class D = Duration with M;
+class E extends D {
+  E() : super._microseconds(1);
+}
+void main() => print(E());
+=== accepted
+mixin M {}
+class A { final int v; A._(this.v); }
+class D = A with M;
+class E extends D {
+  E() : super._(1);
+}
+void main() { final D Function(int) f = D._; print(f(E().v).v); print(A._(3).v); }

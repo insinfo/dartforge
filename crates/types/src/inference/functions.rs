@@ -1682,7 +1682,15 @@ fn super_initializer(
         x => x,
     };
     let lib = inf.program.class(c).library;
-    let Some(k) = find_constructor(inf, s, key, lib) else {
+    // A mixin application forwards the constructors under their own names: a
+    // private one stays private to the library that declares it.
+    let accessible = |k: &Constructor| match (*k, key) {
+        (Constructor::Declared(f), Some(n)) => {
+            !inf.interner.resolve(n).starts_with('_') || inf.program.function(f).library == lib
+        }
+        _ => true,
+    };
+    let Some(k) = find_constructor(inf, s, key, lib).filter(accessible) else {
         let displayed = inf.table.format(st, inf.interner, inf.program);
         match constructor {
             Some(n) => {

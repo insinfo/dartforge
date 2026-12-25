@@ -849,6 +849,16 @@ const CASES: &[AnalyzerCase] = &[
         ],
     ),
     (
+        "private_constructor_tearoff.dart",
+        "void main() {\n  print(Duration._microseconds);\n}\n",
+        &[("class_instantiation_access_to_member", 2, 9, 22)],
+    ),
+    (
+        "private_constructor_forwarded.dart",
+        "mixin M {}\nclass D = Duration with M;\nclass E extends D {\n  E() : super._microseconds(1);\n}\nvoid main() => print(E());\n",
+        &[("undefined_constructor_in_initializer", 4, 9, 22)],
+    ),
+    (
         "this_without_name.dart",
         "class A { A({int? x}); A.p(int y); }\nclass B extends A { B({super.}); }\nclass C extends A { C.p(super.) : super.p(); }\nclass D { int? f; D(this., [this.]); D.n(this.=3); }\n",
         &[

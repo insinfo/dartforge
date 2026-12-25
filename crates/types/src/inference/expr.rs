@@ -4252,10 +4252,16 @@ fn constructor_tearoff(
     // `Some(None)`, with the signature `(Representação) -> E`.
     let primary = inf.constructor_or_primary(c, the_key) == Some(None);
     let constructor = inf.constructor_of(c, the_key);
-    // A private one of another library is not found.
     let (primary, constructor) = match inf.visible_constructor(c, the_key, cx.lib) {
         Some(_) => (primary, constructor),
-        None => (false, None),
+        // A private one of another library: the CFE does not find the member, and
+        // the analyzer has the class's constructor in the reference before it
+        // checks the access.
+        None if primary || constructor.is_some() => {
+            warn_unknown_instantiation(inf, cx, e, c, name);
+            return inf.core.dynamic_;
+        }
+        _ => (false, None),
     };
     // Generative enum constructors only create the enum's own constants.
     // The implicit unnamed one does not appear in the table, but `E.new` is
