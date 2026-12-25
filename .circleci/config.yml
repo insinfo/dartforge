@@ -172,7 +172,7 @@ jobs:
       - run:
           name: Compile the tests of the changed crates and of their dependents
           no_output_timeout: 40m
-          command: node scripts/touched-tests.mjs
+          command: node scripts/touched-tests.mjs 8cc85601
       - save
 
   short:
