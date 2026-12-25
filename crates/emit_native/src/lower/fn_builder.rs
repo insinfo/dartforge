@@ -1410,8 +1410,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         let res_op = self.emit(inst, ret_ty);
+        self.check_exception();
+        res_op
+    }
+
+    /// The check of the pending exception: leaves for the handler, the `finally` or
+    /// the caller if there is one, and goes on in a new block if not.
+    pub fn check_exception(&mut self) {
         if self.is_terminated() {
-            return res_op;
+            return;
         }
         let pending = self.emit(
             Instruction::CallRuntime {
@@ -1459,7 +1466,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         self.set_block(cont_b);
-        res_op
     }
 
     /// The check after every extern, also those that do not throw (the

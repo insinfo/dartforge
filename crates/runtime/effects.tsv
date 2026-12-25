@@ -136,7 +136,7 @@ dartforge_exception_new	1	1	0
 dartforge_exception_peek_ref	1	1	0
 dartforge_exception_pending	0	0	0
 dartforge_exception_throw	1	1	0
-dartforge_ffi_callback_closure	1	1	0
+dartforge_ffi_callback_closure	0	0	0
 dartforge_ffi_callback_enter	1	1	0
 dartforge_ffi_callback_exit	1	1	0
 dartforge_ffi_callback_late_calls	0	0	0
@@ -851,7 +851,7 @@ dartforge_rti_init_table	0	0	0
 dartforge_rti_init_table_compressed	0	0	0
 dartforge_rti_instantiated_type	1	1	0
 dartforge_rti_named_record	1	0	0
-dartforge_rti_object_type	1	1	0
+dartforge_rti_object_type	1	0	0
 dartforge_rti_of_value	1	1	0
 dartforge_rti_recipe	0	0	0
 dartforge_rti_rule	1	1	0

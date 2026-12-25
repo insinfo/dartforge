@@ -30,7 +30,7 @@ use super::members::{Evaluated, linearization, subclass_of};
 use crate::context::Context;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
-use dartforge_elements::model::{ClassId, FunctionKind, LibraryId, UnitId, VariableId};
+use dartforge_elements::model::{ClassId, ClassKind, FunctionKind, LibraryId, UnitId, VariableId};
 use dartforge_frontend::ast::ParameterKind;
 
 /// What the selector does with the member.
@@ -3059,7 +3059,9 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
     }
     for (k, class) in ctx.program.classes.iter().enumerate() {
         let cid = ClassId(k as u32);
-        if !ctx.library_in_module(class.library) {
+        // No object has the class of an extension type: at run time it is that of
+        // the representation, whose own table a `dynamic` call uses.
+        if !ctx.library_in_module(class.library) || class.kind == ClassKind::ExtensionType {
             continue;
         }
         let mut fids: Vec<usize> = class
@@ -3256,6 +3258,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
     for (k, class) in ctx.program.classes.iter().enumerate() {
         let cid = ClassId(k as u32);
         if !ctx.compiled_library(class.library)
+            || class.kind == ClassKind::ExtensionType
             || class.modifiers.abstract_
             || super::members::is_mixin(ctx, cid)
         {

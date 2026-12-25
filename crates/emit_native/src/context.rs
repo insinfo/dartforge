@@ -292,6 +292,12 @@ impl<'a> Context<'a> {
         let r: std::sync::Arc<Vec<_>> = std::sync::Arc::new(
             (0..self.program.classes.len() as u32)
                 .map(dartforge_elements::model::ClassId)
+                // No object is of the class of an extension type that implements `cid`.
+                .filter(|&k| {
+                    k == cid
+                        || self.program.classes[k.0 as usize].kind
+                            != dartforge_elements::model::ClassKind::ExtensionType
+                })
                 .filter(|&k| crate::lower::members::subclass_of(self, k, cid))
                 .collect(),
         );

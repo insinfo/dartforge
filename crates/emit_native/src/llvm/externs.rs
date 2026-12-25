@@ -1583,7 +1583,11 @@ pub const EXTERNS: &[Extern] = &[
     },
     Extern {
         decl: "declare i64 @dartforge_ffi_callback_closure(i64)",
-        effects: CONSERVATIVE,
+        effects: Effects {
+            allocates: false,
+            throws: false,
+            calls_dart: false,
+        },
     },
     Extern {
         decl: "declare i64 @dartforge_ffi_callback_pointer(i64, i64, i64)",
@@ -1746,7 +1750,7 @@ pub const EXTERNS: &[Extern] = &[
     },
     Extern {
         decl: "declare i64 @dartforge_rti_object_type(i64)",
-        effects: CONSERVATIVE,
+        effects: ALLOCATES_WITHOUT_THROWING,
     },
     // ─── Unified space (docs/NATIVO-ESPACO-UNIFICADO.md §3.6) ──────────────
     Extern {

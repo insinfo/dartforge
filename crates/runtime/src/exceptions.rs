@@ -242,6 +242,11 @@ fn allocate_range_error(message: &str) -> i64 {
 /// Registers the pending exception; references must be alive and rooted.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
+    // No program throws null: the code that built the error threw instead, and that
+    // exception is the one the program gets.
+    if bits == 0 && tag == 3 && dartforge_exception_pending() != 0 {
+        return;
+    }
     // §13.14: the return addresses of the throw, before any allocation (the
     // explicit stack trace of `Error.throwWithStackTrace` is already the current
     // stack trace).
@@ -666,4 +671,25 @@ pub extern "C" fn dartforge_arc_stack_overflow_error_new_owned_v1() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_arc_no_such_method_error_new_owned_v1(name: i64) -> i64 {
     owner_in_native_scope(|| dartforge_no_such_method_error_new(name))
+}
+
+#[cfg(test)]
+mod tests_exceptions {
+    use super::*;
+
+    /// A constructor of an error that throws gives null and leaves its exception
+    /// pending: the `throw` that follows keeps it.
+    #[test]
+    fn throwing_an_error_that_was_not_built_keeps_the_exception_of_its_constructor() {
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        let first = allocate_state_error("the constructor threw");
+        with_roots(&[first], || dartforge_exception_throw(first, 3));
+        dartforge_exception_throw(0, 3);
+        assert_eq!(dartforge_exception_peek_ref(), first);
+        // Any other value replaces it, also the integer zero.
+        dartforge_exception_throw(0, 1);
+        assert_eq!(EXCEPTION.with(|slot| slot.borrow().map(exception_tag)), Some(1));
+        dartforge_exception_clear();
+        HEAP.with(|h| { h.replace(previous); });
+    }
 }
