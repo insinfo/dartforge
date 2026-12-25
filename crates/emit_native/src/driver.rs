@@ -1026,6 +1026,8 @@ fn link_old_with_clang(
         // with `/OPT:REF`) merges functions with identical bodies, and the tear-off of a
         // top-level function is compared by address.
         cmd.arg("-Wl,/OPT:NOICF");
+        let stack = dartforge_runtime::layout::PROGRAM_STACK;
+        cmd.arg(format!("-Wl,/STACK:{stack}"));
     }
     let exit = cmd
         .arg("-o")

@@ -5,5 +5,4 @@ true true true
 1
 false
 true
-({int? a, int? b}) => void
 true
