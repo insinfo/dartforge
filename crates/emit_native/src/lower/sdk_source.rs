@@ -3014,6 +3014,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeRangeError",
     "_dartforgeReadyMessage",
     "_dartforgeRebuildCopiedIndex",
+    "_dartforgeRehashExpando",
     "_dartforgeResourceDescriptor",
     "_dartforgeResourceFile",
     "_dartforgeResourcesMessage",

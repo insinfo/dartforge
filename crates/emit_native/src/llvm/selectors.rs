@@ -469,8 +469,8 @@ impl LlvmEmitter<'_> {
         // The symbolic stack trace (§13.14): the table of the image, idempotent.
         if let Some(c) = self.trace_registration_call() {
             body.push_str(&c);
-            body.push_str(&self.trace_field_registration_calls());
         }
+        body.push_str(&self.trace_field_registration_calls());
         // The program classes (and the record shapes) register their table
         // at startup. The SDK's `_StackTrace` needs it too: the runtime creates the
         // first trace directly, without going through `object_new_t`, which is the
