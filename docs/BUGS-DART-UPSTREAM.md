@@ -87,6 +87,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP61 | Analisador | programa válido recusado | numa extensão de `X Function<X>(X)`, `int Function(int) f() => this;` dá `return_of_invalid_type`; com `this` copiado numa variável, é aceito | continua no 3.14.5 | não buscado |
 | UP63 | Compilador comum (CFE) | programa válido recusado | `b ? f : next`, `g ?? f` e o `switch` com `f` num dos braços, quando `f` é uma variável de tipo função genérica e o contexto não é genérico; com o nome da função no lugar de `f`, é aceito | continua no 3.14.5 | não buscado |
 | UP64 | Compilador comum (CFE) | programa válido recusado | `switch (1) { var n => n++ }` dá erro de atribuição dentro da guarda, mas não há guarda; `case var n: n++;` é aceito | continua no 3.14.5 | não buscado |
+| UP65 | Compilador comum (CFE) | compilador trava | `for (f in <E>[E(1)])`, com `f` de topo ou campo de tipo função e `E` um tipo de extensão com `call`; com uma classe no lugar de `E`, o programa é recusado | corrigido: o 3.14.5 compila | não se aplica |
 | UP66 | Compilador comum (CFE) | programa válido recusado | com `T extends List<int>`, `final [value, ...] = list;` dá `Object?` a `value`, e não `int`; o mesmo no padrão de mapa; no `for`, o tipo sai certo | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
@@ -1306,6 +1307,29 @@ void main() {
 - **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 report "Pattern variables can't be assigned inside the guard of the enclosing guarded pattern" for the two lines with `n++` in a `switch` expression. The `switch` statement and the pattern assignment `(n, _) = (n + 1, 0)` are accepted. `dart analyze` of both versions reports no issue.
 - **Notes:** `BodyBuilder.declaredInCurrentGuard` is cleared when the scope of kind `caseHead` ends. For a `switch` expression, `endSwitchExpressionCase` leaves that scope only after the body, so the body still counts as a guard.
 - *Origem:* programa escrito para a JS103, 25/12/2026.
+
+### UP65
+
+**CFE: crash in a `for`-`in` loop that converts an extension type with `call` and assigns to a top level variable or a field**
+
+```dart
+extension type E(int v) {
+  int call(int x) => x + v;
+}
+
+late int Function(int) f;
+
+void main() {
+  for (f in <E>[E(1), E(2)]) {
+    print(f(10));
+  }
+}
+```
+
+- **Expected:** `11` and `12`.
+- **Actual:** the VM 3.6.2 stops with "Crash when compiling", `type 'Arguments' is not a subtype of type 'ArgumentsImpl' in type cast`, in `InferenceVisitorImpl.visitStaticInvocation`; `dart compile js` 3.6.2 gives "Internal Error: The compiler crashed when compiling this element". With a class in the place of the extension type, 3.6.2 refuses the loop: "'int Function(int)?' is nullable and 'int Function(int)' isn't". `dart analyze` reports no issue in either program.
+- **Notes:** Fixed: 3.14.5 compiles both programs and gives the expected output. The entry explains the mark of the corpus case; there is no issue to open. With a local variable, 3.6.2 compiles the loop.
+- *Origem:* programa escrito para a JS134, 25/12/2026.
 
 ### UP66
 
