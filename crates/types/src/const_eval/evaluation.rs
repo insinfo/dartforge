@@ -2553,13 +2553,32 @@ impl<'a> Engine<'a> {
         let ExprKind::Identifier(n) = &self.ast(u).expr(p).kind else {
             return false;
         };
+        self.deferred_prefix_name(u, n.sym)
+    }
+
+    /// [`Self::deferred_prefix`] of the import prefix that `e` starts with (`p` of
+    /// `p.C.the_name`).
+    pub(super) fn starts_with_deferred_prefix(&self, u: UnitId, mut e: ExprId) -> bool {
+        while let ExprKind::Property { target, .. } | ExprKind::TypeArguments { target, .. } =
+            &self.ast(u).expr(e).kind
+        {
+            e = *target;
+        }
+        matches!(
+            self.resolved(u, e),
+            Some(Resolved::Prefix(_)) | Some(Resolved::Element(Element::Prefix(..)))
+        ) && self.deferred_prefix(u, e)
+    }
+
+    /// [`Self::deferred_prefix`] by the name of the prefix.
+    pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
         let lib = self.program.unit(u).library;
         let mut imports = self
             .program
             .library(lib)
             .imports
             .iter()
-            .filter(|i| i.unit == u && i.prefix == Some(n.sym));
+            .filter(|i| i.unit == u && i.prefix == Some(prefix));
         match (imports.next(), imports.next()) {
             (Some(i), None) => i.deferred,
             _ => false,
@@ -2945,16 +2964,7 @@ impl<'a> Engine<'a> {
             })
             | Some(Resolved::ExtensionMember { member: f, .. }) => {
                 let fe = self.program.function(f);
-                // An enum's `values`: the synthetic `const` field whose initializer
-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
-                // in the model, a static getter without a node.
-                if fe.node == FunctionRef::None
-                    && fe.static_
-                    && fe.kind == FunctionKind::Getter
-                    && let Some(k) = fe.class
-                    && self.program.class(k).kind == ClassKind::Enum
-                    && self.interner.resolve(fe.name) == "values"
-                {
+                if let Some(k) = super::enum_values_owner(self.program, fe) {
                     return self.enum_values(u, error_at, k);
                 }
                 if fe.kind == FunctionKind::ImplicitAccessor
@@ -3117,16 +3127,24 @@ impl<'a> Engine<'a> {
         self.generic(u, error_at, false)
     }
 
+    /// The enum `k` as `k.values` has it, `List<k>`: instantiated to bounds.
+    fn raw_enum(&mut self, k: ClassId) -> TypeId {
+        let list = self
+            .interner
+            .lookup("values")
+            .and_then(|s| self.program.class(k).static_members.get(&s))
+            .map(|f| self.outline.functions[f.0 as usize].return_type);
+        match list.map(|t| self.table.get(t)) {
+            Some(Type::Interface { args, .. }) if args.len() == 1 => args[0],
+            _ => self.core.dynamic_,
+        }
+    }
+
     /// The value of `E.values`: `List<E>` with the value of each constant, in
     /// order; an invalid constant invalidates the list (without its own
     /// report).
     fn enum_values(&mut self, u: UnitId, error_at: ExprId, k: ClassId) -> R {
-        let n = self.program.class(k).type_params.len();
-        let element = self.table.intern(Type::Interface {
-            class: k,
-            args: vec![self.core.dynamic_; n].into_boxed_slice(),
-            nullable: false,
-        });
+        let element = self.raw_enum(k);
         let element = self.erase(element);
         let typ = self.interface(self.core.list_class, vec![element]);
         let mut list = Vec::new();
@@ -3543,7 +3561,6 @@ impl<'a> Engine<'a> {
         decl: ast::DeclId,
         index: usize,
     ) -> Constant {
-        let _ = (unit, decl);
         let Some(k) = self.program.variable(v).class else {
             return Constant::Value(Value::new(
                 self.core.dynamic_,
@@ -3553,18 +3570,30 @@ impl<'a> Engine<'a> {
                 },
             ));
         };
-        // The constant's type (the written instantiation, `a<int>()`, or the one
-        // from the bounds), like the analyzer's `DartObject`.
+        // The constant's type (the written instantiation, `a<int>()`, the inferred
+        // one, or the bounds), like the analyzer's `DartObject`.
         let vd = &self.outline.variables[v.0 as usize];
         let typ = match vd.declared_type.or(vd.inferred) {
             Some(t) => t,
             None => {
-                let n = self.program.class(k).type_params.len();
-                self.table.intern(Type::Interface {
-                    class: k,
-                    args: vec![self.core.dynamic_; n].into_boxed_slice(),
-                    nullable: false,
-                })
+                let inferred = match &self.ast(unit).decl(decl).kind {
+                    ast::DeclKind::Enum(en) => en.constants.get(index),
+                    _ => None,
+                }
+                .and_then(|value| {
+                    self.body
+                        .units
+                        .get(unit.0 as usize)?
+                        .instantiation(value.arguments_start())
+                });
+                match inferred {
+                    Some(args) => self.table.intern(Type::Interface {
+                        class: k,
+                        args: args.into(),
+                        nullable: false,
+                    }),
+                    None => self.raw_enum(k),
+                }
             }
         };
         let the_name = self.interner.resolve(self.program.variable(v).name);

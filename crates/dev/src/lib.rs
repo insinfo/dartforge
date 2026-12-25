@@ -69,6 +69,7 @@ pub struct Report {
     /// The modules of libraries that left the program, deleted from the output
     /// directory; sorted.
     pub removed_modules: Vec<String>,
+    /// Of the libraries this revision compiled again, the ones it printed.
     pub type_warnings: usize,
     /// First compilation of the session (nothing reused).
     pub first: bool,
@@ -659,11 +660,19 @@ impl Session {
         rel.bodies = t.elapsed();
 
         let t = Instant::now();
-        let typed = (world.outline_diagnostics.iter().map(|(u, d)| (Some(*u), d)))
-            .chain(body_units.iter().copied().zip(&body_diags))
-            .map(|(u, d)| (u, d.clone()))
+        // Those of the other libraries were judged, and their warnings printed,
+        // by the revision that compiled them.
+        let mut compiled = vec![false; world.program.libraries.len()];
+        for l in &libraries {
+            compiled[l.0 as usize] = true;
+        }
+        let mut typed: Vec<rejection::Found> = (world.outline_diagnostics.iter())
+            .filter(|(u, _)| compiled[world.program.unit(*u).library.0 as usize])
+            .map(|(u, d)| (Some(*u), d.clone()))
             .collect();
-        let errors = rejection::errors(
+        let outline_count = typed.len();
+        typed.extend(body_units.into_iter().zip(body_diags));
+        let (errors, warnings) = rejection::check(
             &mut rejection::Analyzed {
                 program: &world.program,
                 interner: &self.interner,
@@ -676,14 +685,16 @@ impl Session {
                 bounds: Some(&world.bounds),
             },
             typed,
+            outline_count,
         );
         if unsettling {
             // The emission needs less than the analysis left free.
             dartforge_allocator::trim();
         }
         rel.errors = t.elapsed();
-        rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
         let result = if errors.is_empty() {
+            let (outline, body) = warnings.print(&world.program);
+            rel.type_warnings = outline + body;
             self.emit(world, &bodies, hashes, affected, rel)
         } else {
             Err(Failure::new(errors))

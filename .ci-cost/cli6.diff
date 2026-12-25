@@ -1,0 +1,1062 @@
+diff --git a/crates/analysis/src/rejection.rs b/crates/analysis/src/rejection.rs
+index 8ee318ef3..b502c7009 100644
+--- a/crates/analysis/src/rejection.rs
++++ b/crates/analysis/src/rejection.rs
+@@ -93,11 +93,15 @@ impl CompileError {
+     /// The first line of the `Display`: `path:line:column: Error: message`, or
+     /// `Error: message` without a file.
+     pub fn headline(&self) -> String {
++        self.headline_with("Error")
++    }
++
++    fn headline_with(&self, severity: &str) -> String {
+         if self.file.is_empty() {
+-            format!("Error: {}", self.message)
++            format!("{severity}: {}", self.message)
+         } else {
+             format!(
+-                "{}:{}:{}: Error: {}",
++                "{}:{}:{}: {severity}: {}",
+                 self.file, self.line, self.column, self.message
+             )
+         }
+@@ -152,11 +156,12 @@ fn line_and_column(source: &str, offset: usize) -> (usize, usize, usize) {
+ /// Is `d`, reported by inference in `unit`, of a code that the constant
+ /// evaluation decides?
+ fn of_the_evaluation(program: &Program, unit: UnitId, d: &Diagnostic) -> bool {
+-    let source = &program.unit(unit).source;
+-    let text = source.get(d.span.start..d.span.end).unwrap_or("");
+-    dartforge_types::coded::encode_types(d, text)
+-        .code
+-        .is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
++    let code = d.code.or_else(|| {
++        let source = &program.unit(unit).source;
++        let text = source.get(d.span.start..d.span.end).unwrap_or("");
++        dartforge_types::coded::encode_types(d, text).code
++    });
++    code.is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
+ }
+ 
+ /// The errors of a load ([`dartforge_elements::load`]), which are all fatal.
+@@ -251,24 +256,117 @@ pub type Found = (Option<UnitId>, Diagnostic);
+ /// declaration and constant verifiers, in the order of the program's units and,
+ /// in each, of the source. Empty when the official compilers accept the program.
+ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
+-    let (program, libraries) = (a.program, a.libraries);
+-    let mut judged = vec![false; program.libraries.len()];
+-    for l in libraries {
+-        judged[l.0 as usize] = !program.library(*l).is_sdk;
++    check(a, typed, 0).0
++}
++
++/// Type diagnostics to report only when compilation succeeds.
++#[derive(Default)]
++pub struct Warnings {
++    entries: Vec<Found>,
++    outline: usize,
++}
++
++impl Warnings {
++    /// Print the requested warnings and return the outline and body counts.
++    ///
++    /// ```
++    /// use dartforge_analysis::rejection::Warnings;
++    /// assert_eq!(Warnings::default().print(&Default::default()), (0, 0));
++    /// ```
++    pub fn print(&self, program: &Program) -> (usize, usize) {
++        let total = self.entries.len();
++        if total == 0 {
++            return (0, 0);
++        }
++        let limit = std::env::var("DARTFORGE_WARNINGS")
++            .ok()
++            .and_then(|v| v.parse().ok())
++            .unwrap_or(20usize);
++        for line in self.lines(program, limit) {
++            eprintln!("{line}");
++        }
++        eprintln!("({total} type warning(s); DARTFORGE_WARNINGS=N shows more)");
++        if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
++            let mut counts = HashMap::new();
++            for (_, d) in &self.entries {
++                *counts.entry(&d.message).or_insert(0usize) += 1;
++            }
++            let mut counts: Vec<_> = counts.into_iter().collect();
++            counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
++            for (m, n) in counts.iter().take(30) {
++                eprintln!("{n:6}  {m}");
++            }
++        }
++        (self.outline, total - self.outline)
+     }
++
++    fn lines(&self, program: &Program, limit: usize) -> impl Iterator<Item = String> {
++        self.entries.iter().take(limit).map(move |(unit, d)| {
++            let mut warning = match unit {
++                Some(u) => located(program, *u, d),
++                None => CompileError::without_place(&d.message),
++            };
++            if let Some(c) = d.code {
++                warning.message = format!("{}: {}", c.info().name, warning.message);
++            }
++            warning.headline_with("Warning")
++        })
++    }
++}
++
++fn typed_diagnostics(
++    program: &Program,
++    libraries: &[LibraryId],
++    typed: Vec<Found>,
++    outline_count: usize,
++) -> (Vec<(UnitId, Diagnostic)>, Warnings) {
+     let mut found: Vec<(UnitId, Diagnostic)> = Vec::new();
+-    for (unit, d) in typed {
++    let mut warnings = Warnings::default();
++    for (i, (unit, d)) in typed.into_iter().enumerate() {
+         let unit = unit.or_else(|| containing_unit(program, libraries, d.span));
+         match unit {
++            Some(u)
++                if program.library(program.unit(u).library).is_sdk
++                    || program.unit(u).role == UnitRole::Patch =>
++            {
++                continue;
++            }
+             // Inference also looks at constants, knowing less of their values:
+             // the evaluation below is the one that judges them.
+-            Some(u) if of_the_evaluation(program, u, &d) => {}
+-            Some(u) => found.push((u, d)),
++            Some(u) if !of_the_evaluation(program, u, &d) => found.push((u, d.clone())),
+             // With no unit to show, a language error still refuses the program.
+-            None if rejects(&d, "") => found.push((UnitId(0), d)),
+-            None => {}
++            None if rejects(&d, "") => found.push((UnitId(0), d.clone())),
++            _ => {}
+         }
++        warnings.outline += usize::from(i < outline_count);
++        warnings.entries.push((unit, d));
++    }
++    (found, warnings)
++}
++
++/// Like [`errors`], retaining user diagnostics for a successful compilation.
++/// The first `outline_count` diagnostics are from outline resolution.
++///
++/// ```
++/// use dartforge_analysis::rejection::{Analyzed, check};
++/// fn compile(a: &mut Analyzed<'_>) {
++///     let (errors, warnings) = check(a, Vec::new(), 0);
++///     if errors.is_empty() {
++///         warnings.print(a.program);
++///     }
++/// }
++/// ```
++pub fn check(
++    a: &mut Analyzed<'_>,
++    typed: Vec<Found>,
++    outline_count: usize,
++) -> (Vec<CompileError>, Warnings) {
++    let (program, libraries) = (a.program, a.libraries);
++    let mut judged = vec![false; program.libraries.len()];
++    for l in libraries {
++        judged[l.0 as usize] = !program.library(*l).is_sdk;
+     }
++    let (mut found, warnings) = typed_diagnostics(program, libraries, typed, outline_count);
+     let libraries: Vec<LibraryId> = libraries
+         .iter()
+         .copied()
+@@ -336,26 +434,30 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
+         (u, d.span.start, d.span.end).cmp(&(v, e.span.start, e.span.end))
+     });
+     kept.dedup_by(|(u, d), (v, e)| u == v && d.span == e.span && d.message == e.message);
+-    kept.iter()
+-        .map(|(unit, d)| {
+-            let u = program.unit(*unit);
+-            let file = program.unit_path(*unit);
+-            // `language error: path:offset: message` (`types::codes`).
+-            let message = d
+-                .message
+-                .strip_prefix(dartforge_types::codes::LANGUAGE_ERROR)
+-                .unwrap_or(&d.message);
+-            let prefix = format!("{file}:{}: ", d.span.start);
+-            let message = message.strip_prefix(&prefix).unwrap_or(message);
+-            CompileError::in_source(
+-                &file,
+-                &u.source,
+-                d.span.start,
+-                message,
+-                d.code.map(|c| c.info().name),
+-            )
+-        })
+-        .collect()
++    let errors = kept
++        .iter()
++        .map(|(unit, d)| located(program, *unit, d))
++        .collect();
++    (errors, warnings)
++}
++
++fn located(program: &Program, unit: UnitId, d: &Diagnostic) -> CompileError {
++    let u = program.unit(unit);
++    let file = program.unit_path(unit);
++    // `language error: path:offset: message` (`types::codes`).
++    let message = d
++        .message
++        .strip_prefix(dartforge_types::codes::LANGUAGE_ERROR)
++        .unwrap_or(&d.message);
++    let prefix = format!("{file}:{}: ", d.span.start);
++    let message = message.strip_prefix(&prefix).unwrap_or(message);
++    CompileError::in_source(
++        &file,
++        &u.source,
++        d.span.start,
++        message,
++        d.code.map(|c| c.info().name),
++    )
+ }
+ 
+ /// Whether `d` is the error that the analyzer calls `name`.
+@@ -789,6 +891,59 @@ mod tests {
+         assert_eq!(line_and_column(source, 8), (4, 1, 7));
+     }
+ 
++    #[test]
++    fn warning_limit_and_counts_exclude_sdk_parts() {
++        use dartforge_elements::generated::GenerationBuilder;
++        use dartforge_elements::load::load_lenient_entries;
++        let root = std::env::current_dir().unwrap();
++        let main = root.join("main.dart");
++        let part = root.join("part.dart");
++        let source = "// first\r\n//😀éx";
++        let mut generation = GenerationBuilder::new();
++        generation.put(main.clone(), source, "test", vec![]);
++        generation.put(part.clone(), source, "test", vec![]);
++        let (mut program, _) = load_lenient_entries(
++            &[&main, &part],
++            &Default::default(),
++            None,
++            &mut Interner::new(),
++            None,
++            None,
++            Some(generation.finish(0).unwrap()),
++        );
++        let user = program.libraries[0].units[0];
++        let sdk = program.libraries[1].units[0];
++        program.libraries[1].is_sdk = true;
++        program.units[sdk.0 as usize].role = UnitRole::Part;
++        let diagnostic = |message: &str| {
++            Diagnostic::new(
++                message.to_owned(),
++                Span {
++                    start: source.len() - 1,
++                    end: source.len(),
++                },
++            )
++        };
++        let typed = vec![
++            (Some(sdk), diagnostic("sdk outline")),
++            (Some(user), diagnostic("outline")),
++            (Some(sdk), diagnostic("sdk body")),
++            (Some(user), diagnostic("body")),
++        ];
++        let (_, warnings) = typed_diagnostics(&program, &[LibraryId(0)], typed, 2);
++        assert_eq!((warnings.outline, warnings.entries.len()), (1, 2));
++        let file = program.unit_path(user);
++        assert_eq!(
++            warnings.lines(&program, 1).collect::<Vec<_>>(),
++            [format!("{file}:2:6: Warning: outline")]
++        );
++        assert_eq!(
++            warnings.lines(&program, 2).last().unwrap(),
++            format!("{file}:2:6: Warning: body")
++        );
++        assert!(warnings.lines(&Program::default(), 0).next().is_none());
++    }
++
+     #[test]
+     fn only_inexact_integers_have_a_nearest_one() {
+         for exact in [
+diff --git a/crates/dev/src/lib.rs b/crates/dev/src/lib.rs
+index ee35b19ac..e9867609a 100644
+--- a/crates/dev/src/lib.rs
++++ b/crates/dev/src/lib.rs
+@@ -69,6 +69,7 @@ pub struct Report {
+     /// The modules of libraries that left the program, deleted from the output
+     /// directory; sorted.
+     pub removed_modules: Vec<String>,
++    /// Of the libraries this revision compiled again, the ones it printed.
+     pub type_warnings: usize,
+     /// First compilation of the session (nothing reused).
+     pub first: bool,
+@@ -659,11 +660,19 @@ impl Session {
+         rel.bodies = t.elapsed();
+ 
+         let t = Instant::now();
+-        let typed = (world.outline_diagnostics.iter().map(|(u, d)| (Some(*u), d)))
+-            .chain(body_units.iter().copied().zip(&body_diags))
+-            .map(|(u, d)| (u, d.clone()))
++        // Those of the other libraries were judged, and their warnings printed,
++        // by the revision that compiled them.
++        let mut compiled = vec![false; world.program.libraries.len()];
++        for l in &libraries {
++            compiled[l.0 as usize] = true;
++        }
++        let mut typed: Vec<rejection::Found> = (world.outline_diagnostics.iter())
++            .filter(|(u, _)| compiled[world.program.unit(*u).library.0 as usize])
++            .map(|(u, d)| (Some(*u), d.clone()))
+             .collect();
+-        let errors = rejection::errors(
++        let outline_count = typed.len();
++        typed.extend(body_units.into_iter().zip(body_diags));
++        let (errors, warnings) = rejection::check(
+             &mut rejection::Analyzed {
+                 program: &world.program,
+                 interner: &self.interner,
+@@ -676,14 +685,16 @@ impl Session {
+                 bounds: Some(&world.bounds),
+             },
+             typed,
++            outline_count,
+         );
+         if unsettling {
+             // The emission needs less than the analysis left free.
+             dartforge_allocator::trim();
+         }
+         rel.errors = t.elapsed();
+-        rel.type_warnings = world.outline_diagnostics.len() + body_diags.len();
+         let result = if errors.is_empty() {
++            let (outline, body) = warnings.print(&world.program);
++            rel.type_warnings = outline + body;
+             self.emit(world, &bodies, hashes, affected, rel)
+         } else {
+             Err(Failure::new(errors))
+diff --git a/crates/dev/tests/incremental.rs b/crates/dev/tests/incremental.rs
+index f99cdc2e2..7ce599089 100644
+--- a/crates/dev/tests/incremental.rs
++++ b/crates/dev/tests/incremental.rs
+@@ -735,3 +735,31 @@ fn classes_of_other_libraries_change_the_storage_of_private_fields() {
+         (&[("main.dart", &plain)], Loaded),
+     ]);
+ }
++
++/// The warnings of a declaration (a deferred type that only the analyzer refuses)
++/// and of a body are printed again only when their library is compiled again.
++#[test]
++fn the_warnings_are_those_of_the_libraries_compiled_again() {
++    let p = Project::new();
++    let output = p.dir.join("session");
++    let main = "import 'a.dart';\nvoid main() { print(f(1)); }\n";
++    let a = "import 'b.dart' deferred as p;\ntypedef T = p.B;\nint f(int x) { if (x == null) { return 1; } return x; }\n";
++    let write = |name: &str, text: &str| std::fs::write(p.dir.join(name), text).unwrap();
++    write("main.dart", main);
++    write("a.dart", a);
++    write("b.dart", "class B {}\n");
++    let mut session = p.session(&output);
++    let mut warnings = |name: &str, text: &str| {
++        write(name, text);
++        session.file_changed(&p.dir.join(name));
++        let report = session.compile();
++        let report = report.unwrap_or_else(|f| panic!("{:?}", f.errors));
++        report.type_warnings
++    };
++    let all = warnings("main.dart", main);
++    assert!(all >= 2, "{all}");
++    assert_eq!(warnings("main.dart", &main.replace("f(1)", "f(2)")), 0);
++    let edited = a.replace("return 1", "return 2");
++    assert_eq!(warnings("a.dart", &edited), all);
++    assert_eq!(warnings("main.dart", main), 0);
++}
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 5cbcc8e70..508aacf52 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1221,11 +1221,14 @@ pub fn compile_with_options<R>(
+     // opaque; their public declarations still determine constructor legality.
+     let t = Instant::now();
+     let inferred = user_libraries.iter().copied().collect();
+-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(&outline_diags))
+-        .chain(body_units.iter().copied().zip(&body_diags))
+-        .map(|(u, d)| (u, d.clone()))
++    let outline_count = outline_diags.len();
++    let typed = outline_units
++        .into_iter()
++        .map(Some)
++        .zip(outline_diags)
++        .chain(body_units.into_iter().zip(body_diags))
+         .collect();
+-    let mut errors = rejection::errors(
++    let (mut errors, warnings) = rejection::check(
+         &mut rejection::Analyzed {
+             program: &program,
+             interner: &interner,
+@@ -1238,6 +1241,7 @@ pub fn compile_with_options<R>(
+             bounds: None,
+         },
+         typed,
++        outline_count,
+     );
+     if language.internal_libraries {
+         errors.retain(|e| !rejection::is_internal_library(e));
+@@ -1249,32 +1253,7 @@ pub fn compile_with_options<R>(
+         }
+         return Err(rejection::summary(&errors));
+     }
+-    rel.outline_warnings = outline_diags.len();
+-    rel.body_warnings = body_diags.len();
+-    let warnings = outline_diags.len() + body_diags.len();
+-    if warnings > 0 {
+-        let limit = std::env::var("DARTFORGE_WARNINGS")
+-            .ok()
+-            .and_then(|v| v.parse().ok())
+-            .unwrap_or(20usize);
+-        for d in outline_diags.iter().chain(body_diags.iter()).take(limit) {
+-            eprintln!("warning: {d}");
+-        }
+-        eprintln!("({warnings} type warning(s); DARTFORGE_WARNINGS=N shows more)");
+-        if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
+-            // Most frequent messages (without the position).
+-            let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
+-            for d in outline_diags.iter().chain(body_diags.iter()) {
+-                *counts.entry(d.message.clone()).or_default() += 1;
+-            }
+-            let mut v: Vec<(String, usize)> = counts.into_iter().collect();
+-            // Ties in the count are broken by the message (the `HashMap` has no order).
+-            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+-            for (m, n) in v.iter().take(30) {
+-                eprintln!("{n:6}  {m}");
+-            }
+-        }
+-    }
++    (rel.outline_warnings, rel.body_warnings) = warnings.print(&program);
+     let t = Instant::now();
+     let emitted = finish(&Analysis {
+         program: &program,
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index 830f6762b..8c637ad79 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -148,8 +148,8 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+     Object? match = JS('', 'new RegExp(#).exec(#)', r"^Cannot read property '(.+)' of null$", message);
+     if (match == null) return null;
+     String name = JS('String', '#[1]', match);
+-    match = JS('', 'new RegExp(#).exec(#)', r"^Symbol\(dartx\.(.+)\)$", name) ??
+-        JS('', 'new RegExp(#).exec(#)', r"^Symbol\((_.+)\)$", name);
++    match = JS<Object?>('', 'new RegExp(#).exec(#)', r"^Symbol\(dartx\.(.+)\)$", name) ??
++        JS<Object?>('', 'new RegExp(#).exec(#)', r"^Symbol\((_.+)\)$", name);
+     return match != null ? JS('String', '#[1]', match) : name;
+   }
+ 
+@@ -846,10 +846,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object?
+   void _put(Object? key, Object? value) {
+     if (value == null) JS('', '# = null', value);
+     if (JS<bool>('!', 'typeof # == "string"', key)) {
+-      _putIn(_strings ??= JS('', 'Object.create(null)'), key, value);
++      _putIn(_strings ??= JS<Object>('!', 'Object.create(null)'), key, value);
+     } else if (JS<bool>(
+         '!', 'typeof # == "number" && (# & 0x3fffffff) === #', key, key, key)) {
+-      _putIn(_nums ??= JS('', 'Object.create(null)'), key, value);
++      _putIn(_nums ??= JS<Object>('!', 'Object.create(null)'), key, value);
+     } else {
+       var t = _rest ??= JS('', 'new Map()');
+       var c = JS('', '#.get(#)', t, key);
+@@ -1146,7 +1146,7 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object?
+         Some("DARTFORGE_JSPROD_SHORT_FILL"),
+         "_internal/js_dev_runtime/patch/core_patch.dart",
+         "    var list = JSArray<E>.of(JS('', 'new Array(#)', length));\n    JS('', '#.fill(#)', list, fill);\n",
+-        "    var array = JS('', 'new Array(#)', length);\n    if (length < 64) {\n      for (var i = 0; i < length; i++) {\n        JS('', '#[#] = #', array, i, fill);\n      }\n    } else {\n      JS('', '#.fill(#)', array, fill);\n    }\n    var list = JSArray<E>.of(array);\n",
++        "    var array = JS<Object>('!', 'new Array(#)', length);\n    if (length < 64) {\n      for (var i = 0; i < length; i++) {\n        JS('', '#[#] = #', array, i, fill);\n      }\n    } else {\n      JS('', '#.fill(#)', array, fill);\n    }\n    var list = JSArray<E>.of(array);\n",
+     ),
+     // `JSArray.join` converted each element into a `List<String>.filled`
+     // (the rti of `JSArray<String>` evaluated, and the immutability check of
+diff --git a/crates/emit_js/tests/changed_sdk.rs b/crates/emit_js/tests/changed_sdk.rs
+new file mode 100644
+index 000000000..c13365003
+--- /dev/null
++++ b/crates/emit_js/tests/changed_sdk.rs
+@@ -0,0 +1,115 @@
++//! The files of the Dart SDK that DartForge changes (`sdk_patches`, `native_sdk/`)
++//! have no error of types and no warning that the original file does not have:
++//! a compilation prints nothing about the SDK, so a mistake there would be silent.
++
++use dartforge_elements::model::LibraryId;
++use dartforge_elements::sdk::SdkLayout;
++use dartforge_types::table::{CoreTypes, TypeTable};
++use std::collections::BTreeMap;
++use std::path::{Path, PathBuf};
++
++/// What the analysis of the whole SDK of `sdk` says of `files`: the text and the
++/// line of each diagnostic, by file.
++fn diagnostics(sdk: &SdkLayout, files: &[PathBuf]) -> BTreeMap<PathBuf, Vec<(String, String)>> {
++    let dir = tempfile::tempdir().unwrap();
++    let entry = dir.path().join("main.dart");
++    let mut names: Vec<&String> = (sdk.libraries.keys())
++        .filter(|n| !n.starts_with('_') && !sdk.user_import_errors.contains_key(*n))
++        .collect();
++    names.sort();
++    let imports: String = names
++        .iter()
++        .map(|n| format!("import 'dart:{n}';\n"))
++        .collect();
++    std::fs::write(&entry, format!("{imports}void main() {{}}\n")).unwrap();
++    let mut interner = dartforge_intern::Interner::new();
++    let (program, _) = dartforge_elements::load::load_lenient(&entry, sdk, None, &mut interner);
++    let mut table = TypeTable::new();
++    table.for_compile = true;
++    let core = CoreTypes::init(&mut table, &program, &interner);
++    let (mut outline, declared, declared_units) =
++        dartforge_types::resolve_outline_with_units(&program, &interner, &mut table, &core);
++    let all: Vec<LibraryId> = (0..program.libraries.len() as u32).map(LibraryId).collect();
++    let (_, bodies, body_units) = dartforge_types::infer_library_bodies_with_units(
++        &program,
++        &interner,
++        &mut table,
++        &core,
++        &mut outline,
++        &all,
++        true,
++    );
++    let mut found: BTreeMap<PathBuf, Vec<(String, String)>> = BTreeMap::new();
++    let mut read = 0;
++    for unit in &program.units {
++        let Some(path) = unit.path.as_deref() else {
++            continue;
++        };
++        read += usize::from(files.iter().any(|f| f == path));
++    }
++    assert!(read > 0, "no changed file was read: {files:?}");
++    let units = declared_units.into_iter().map(Some).chain(body_units);
++    for (unit, d) in units.zip(declared.into_iter().chain(bodies)) {
++        let unit = unit.expect("the unit of a diagnostic of the SDK");
++        let path = PathBuf::from(program.unit_path(unit));
++        if files.contains(&path) {
++            let source = &program.unit(unit).source;
++            let start = source[..d.span.start].rfind('\n').map_or(0, |i| i + 1);
++            let line = source[start..].lines().next().unwrap_or("");
++            found
++                .entry(path)
++                .or_default()
++                .push((d.message.to_string(), line.trim().to_string()));
++        }
++    }
++    found
++}
++
++/// The diagnostics of the changed files of `changed` that `original` does not have.
++fn introduced(original: &SdkLayout, changed: &SdkLayout) -> Vec<String> {
++    let files: Vec<PathBuf> = changed.replacements.keys().cloned().collect();
++    assert!(!files.is_empty());
++    let mut before = diagnostics(original, &files);
++    let mut out = Vec::new();
++    for (file, found) in diagnostics(changed, &files) {
++        let known = before.entry(file.clone()).or_default();
++        for d in found {
++            if let Some(i) = known.iter().position(|k| *k == d) {
++                known.swap_remove(i);
++            } else {
++                out.push(format!("{}: {}: {}", file.display(), d.0, d.1));
++            }
++        }
++    }
++    out
++}
++
++#[test]
++fn the_changed_files_of_the_sdk_have_no_new_diagnostic() {
++    let check = || {
++        let lib = SdkLayout::discover().expect("an SDK");
++        let web = SdkLayout::load(&lib, "dartdevc").unwrap();
++        let dir = tempfile::tempdir().unwrap();
++        let mut found = Vec::new();
++        for legacy_browsers in [false, true] {
++            let mut changed = SdkLayout::load(&lib, "dartdevc").unwrap();
++            dartforge_emit_js::sdk_patches::apply(&mut changed, dir.path(), legacy_browsers);
++            found.extend(introduced(&web, &changed));
++        }
++        let vm = SdkLayout::load(&lib, "vm").unwrap();
++        let overlay = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../native_sdk");
++        for target in ["dartforge_native", "dartforge_wasm"] {
++            let changed = SdkLayout::load_with_overlay(&lib, &overlay, target).unwrap();
++            found.extend(introduced(&vm, &changed));
++        }
++        found.sort();
++        found.dedup();
++        assert!(found.is_empty(), "{}:\n{}", found.len(), found.join("\n"));
++    };
++    std::thread::Builder::new()
++        .stack_size(1 << 29)
++        .spawn(check)
++        .unwrap()
++        .join()
++        .unwrap();
++}
+diff --git a/crates/emit_js_production/src/main.rs b/crates/emit_js_production/src/main.rs
+index e9ddca773..27e7293b4 100644
+--- a/crates/emit_js_production/src/main.rs
++++ b/crates/emit_js_production/src/main.rs
+@@ -7,7 +7,7 @@
+ use std::path::PathBuf;
+ 
+ use dartforge_elements::parallel::Memory;
+-use dartforge_emit_js_production::{OptimizationLevel, Options, compile};
++use dartforge_emit_js_production::{OptimizationLevel, Options, WorldReport, compile};
+ 
+ /// The process compiles one program and ends.
+ #[global_allocator]
+@@ -296,21 +296,9 @@ fn run() -> Result<(), String> {
+             ms(m.emit_time),
+             ms(m.verify_time),
+         );
+-        let limit = std::env::var("DARTFORGE_JSPROD_FIXES")
+-            .ok()
+-            .and_then(|v| v.parse().ok())
+-            .unwrap_or(20usize);
+-        if m.fixes.len() > limit {
+-            eprintln!(
+-                "warning: verifier: {} gap(s) fixed; DARTFORGE_JSPROD_FIXES=N shows more",
+-                m.fixes.len()
+-            );
+-        }
+-        for c in m.fixes.iter().take(limit) {
+-            eprintln!("warning: verifier: {c}");
+-        }
+-        for s in m.no_element.iter().take(20) {
+-            eprintln!("warning: pending reference with no element: {s}");
++        let fixes = std::env::var("DARTFORGE_JSPROD_FIXES").ok();
++        for line in verifier_lines(m, fixes.as_deref()) {
++            eprintln!("verifier: {line}");
+         }
+         if let Some(n) = m.inconsistencies {
+             println!("world check: {n} inconsistency(ies)");
+@@ -331,3 +319,45 @@ fn run() -> Result<(), String> {
+     }
+     Ok(())
+ }
++
++fn verifier_lines(report: &WorldReport, setting: Option<&str>) -> Vec<String> {
++    let Some(value) = setting else {
++        return Vec::new();
++    };
++    let limit = value.parse().unwrap_or(20usize);
++    // Signature passes can rediscover a dependency. Keep discovery order.
++    let mut seen = rustc_hash::FxHashSet::default();
++    let fixes: Vec<_> = report.fixes.iter().filter(|s| seen.insert(*s)).collect();
++    let mut lines = Vec::new();
++    if fixes.len() > limit {
++        lines.push(format!(
++            "{} dependencies; DARTFORGE_JSPROD_FIXES=N shows more",
++            fixes.len()
++        ));
++    }
++    lines.extend(fixes.into_iter().take(limit).cloned());
++    for s in report.no_element.iter().take(20) {
++        lines.push(format!("pending reference with no element: {s}"));
++    }
++    lines
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn verifier_output_is_opt_in_and_counts_each_dependency_once() {
++        let report = WorldReport {
++            fixes: ["b", "a", "b", "c", "a"].map(String::from).into(),
++            no_element: vec!["lib.C.m".to_string()],
++            ..Default::default()
++        };
++        assert!(verifier_lines(&report, None).is_empty());
++        let lines = verifier_lines(&report, Some("2"));
++        assert_eq!(lines.len(), 4);
++        assert!(lines[0].starts_with("3 dependencies"));
++        assert_eq!(&lines[1..3], ["b", "a"]);
++        assert!(lines[3].ends_with("lib.C.m"));
++    }
++}
+diff --git a/crates/emit_js_production/src/verify.rs b/crates/emit_js_production/src/verify.rs
+index 8cb6c2cd2..c24e60ed3 100644
+--- a/crates/emit_js_production/src/verify.rs
++++ b/crates/emit_js_production/src/verify.rs
+@@ -11,9 +11,9 @@
+ //!
+ //! What is missing comes back as [`Missing`], already translated into
+ //! elements. The caller adds it to the roots and recomputes the world: the
+-//! final world is a fixed point of the world **and** of the text. Something
+-//! missing here is a gap in the analysis (recorded in the report), not in
+-//! the program — and it never silently turns into broken code.
++//! final world is a fixed point of the world **and** of the text. This also
++//! discovers dependencies introduced by emission, such as native peer
++//! registration and the runtime helpers for signatures.
+ 
+ use crate::scan;
+ use dartforge_elements::model::{
+@@ -815,7 +815,11 @@ pub fn missing(
+     pending.dedup();
+     let mut missing = Missing::default();
+     for r in pending {
+-        if !resolve_reference(r, libs, program, interner, &mut missing) {
++        if !resolve_reference(r, libs, program, interner, &mut missing)
++            && !inherited_property(r, &classes)
++        {
++            // TODO: Verify embedded globals against the bootstrap, including the
++            // types table for numeric closure signatures.
+             missing.no_element.push(r.to_string());
+         }
+     }
+@@ -829,6 +833,8 @@ pub fn missing(
+     // live everywhere (a gap: it should be live and is not) or what nobody
+     // registered (a use the analysis did not see) comes back as an
+     // unrestricted root.
++    // TODO: Distinguish native JS receivers in SDK templates from Dart
++    // receivers before narrowing the selector roots.
+     let sel_r = union(|s| &s.selectors.reads);
+     let sel_w = union(|s| &s.selectors.writes);
+     let sym_r = union(|s| &s.selectors.sym_reads);
+@@ -921,13 +927,21 @@ pub fn missing(
+     new.sort();
+     for n in &new {
+         missing.description.push(format!(
+-            "selector `{n}` used in the text and pruned in an instantiated class"
++            "selector `{n}` matched a pruned member of an instantiated class"
+         ));
+     }
+     missing.selectors = new;
+     missing
+ }
+ 
++/// Signature tables read the parent constructor through JavaScript's
++/// prototype chain. A real static member takes precedence in resolution.
++fn inherited_property(reference: &str, classes: &HashSet<&str>) -> bool {
++    reference
++        .strip_suffix(".__proto__")
++        .is_some_and(|c| classes.contains(c))
++}
++
+ /// `L$x.Name` / `L$x.C.m` → element.
+ fn resolve_reference(
+     r: &str,
+@@ -978,7 +992,7 @@ fn resolve_reference(
+                 {
+                     f.functions.push(*x);
+                     f.description
+-                        .push(format!("extension member {r} cited in the text and pruned"));
++                        .push(format!("extension member {r} required by emitted code"));
+                     ok = true;
+                 }
+             }
+@@ -1016,7 +1030,7 @@ fn resolve_reference(
+             (Element::Class(c), None) => {
+                 f.classes.push(c);
+                 f.description
+-                    .push(format!("class {r} cited in the text and pruned"));
++                    .push(format!("class {r} required by emitted code"));
+                 ok = true;
+             }
+             (Element::Class(c), Some(m)) => {
+@@ -1051,7 +1065,7 @@ fn resolve_reference(
+                 if found.is_none() && ctor_name.is_empty() && class.constructors.is_empty() {
+                     f.instantiated_classes.push(c);
+                     f.description.push(format!(
+-                        "{r} (class without a declared constructor) cited in the text and pruned"
++                        "{r} (class without a declared constructor) required by emitted code"
+                     ));
+                     ok = true;
+                 }
+@@ -1061,21 +1075,20 @@ fn resolve_reference(
+                     } else {
+                         f.functions.push(x);
+                     }
+-                    f.description
+-                        .push(format!("{r} cited in the text and pruned"));
++                    f.description.push(format!("{r} required by emitted code"));
+                     ok = true;
+                 }
+             }
+             (Element::Function(x), _) => {
+                 f.functions.push(x);
+                 f.description
+-                    .push(format!("function {r} cited in the text and pruned"));
++                    .push(format!("function {r} required by emitted code"));
+                 ok = true;
+             }
+             (Element::Variable(v), _) => {
+                 f.variables.push(v);
+                 f.description
+-                    .push(format!("variable {r} cited in the text and pruned"));
++                    .push(format!("variable {r} required by emitted code"));
+                 ok = true;
+             }
+             _ => {}
+@@ -1131,6 +1144,15 @@ mod tests {
+         assert_eq!(pend, vec!["L$a.z"]);
+     }
+ 
++    #[test]
++    fn signature_prototypes_are_inherited_only_on_classes() {
++        let classes = ["core.C"].into_iter().collect();
++        assert!(inherited_property("core.C.__proto__", &classes));
++        assert!(!inherited_property("core.__proto__", &classes));
++        assert!(!inherited_property("core.C.unknown", &classes));
++        assert!(!inherited_property("core.value.__proto__", &classes));
++    }
++
+     #[test]
+     fn rti_recipe_is_a_reference() {
+         let idents: HashSet<&str> = ["L$main"].into_iter().collect();
+diff --git a/crates/emit_js_production/tests/names_of_the_output.rs b/crates/emit_js_production/tests/names_of_the_output.rs
+new file mode 100644
+index 000000000..6d94c80d6
+--- /dev/null
++++ b/crates/emit_js_production/tests/names_of_the_output.rs
+@@ -0,0 +1,110 @@
++//! A Dart member may have the name of anything the generated JavaScript uses:
++//! a method of JavaScript in a template of the SDK (`every`), a helper of the
++//! runtime (`mixinNew`), a table of it (`types`), a name the minifier chose. The
++//! program is made from the names that the output of the same compiler has after
++//! a dot, so it follows the emitter.
++
++use std::collections::BTreeSet;
++use std::path::Path;
++use std::process::Command;
++
++const SEED: &str = include_str!("programs/names_of_the_output_seed.dart");
++
++/// Words that cannot be the name of a member, or that `Object` already has.
++const NOT_MEMBERS: &str = "assert await break case catch class const continue default do else enum \
++    extends false final finally for if in is new null rethrow return super switch this throw true \
++    try var void while with yield Function factory operator get set static late external covariant \
++    abstract int hashCode toString runtimeType noSuchMethod";
++
++fn run(command: &mut Command) -> String {
++    let out = command.output().unwrap();
++    assert!(
++        out.status.success() && out.stderr.is_empty(),
++        "{command:?}\n{}",
++        String::from_utf8_lossy(&out.stderr)
++    );
++    String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
++}
++
++/// Compiles `source` at `level` and gives the text of the output.
++fn compile(source: &Path, level: &str, artifact: &Path) -> String {
++    let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(source)
++        .arg("-o")
++        .arg(artifact)
++        .arg(level)
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{level}: {}",
++        String::from_utf8_lossy(&result.stderr)
++    );
++    std::fs::read_to_string(artifact).unwrap()
++}
++
++fn node(artifact: &Path) -> String {
++    run(Command::new("node")
++        .args(["-e", "globalThis.self=globalThis;require(process.argv[1])"])
++        .arg(artifact))
++}
++
++/// The names after a dot in `js`, private ones aside.
++fn names(js: &str, out: &mut BTreeSet<String>) {
++    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
++    for piece in js.split('.').skip(1) {
++        let name = piece.split(|c| !word(c)).next().unwrap_or("");
++        if name.starts_with(|c: char| c.is_ascii_alphabetic())
++            && !name.contains('$')
++            && !NOT_MEMBERS.split_whitespace().any(|w| w == name)
++        {
++            out.insert(name.to_string());
++        }
++    }
++}
++
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn members_named_like_the_output_keep_their_values() {
++    let dir = std::env::temp_dir().join(format!("dartforge-output-names-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    let source = dir.join("main.dart");
++    std::fs::write(&source, format!("{SEED}\nvoid main() => work();\n")).unwrap();
++    let expected = run(Command::new("dart").arg("run").arg(&source));
++    let mut found = BTreeSet::new();
++    for level in ["-O1", "-O2"] {
++        let artifact = dir.join("seed.js");
++        names(&compile(&source, level, &artifact), &mut found);
++        assert_eq!(node(&artifact), expected, "{level}");
++    }
++    for name in ["every", "types", "mixinNew", "registerExtension"] {
++        assert!(found.contains(name), "{name} is not in the output");
++    }
++    assert!(found.len() > 700, "only {} names", found.len());
++
++    // Each name is a field and a method, read, written and called through the
++    // static type and through `dynamic`.
++    let (mut fields, mut methods, mut uses) = (String::new(), String::new(), String::new());
++    let mut total = 0;
++    for (i, x) in found.iter().enumerate() {
++        fields.push_str(&format!("  dynamic {x} = {i};\n"));
++        methods.push_str(&format!("  num {x}([num v = {i}]) => v;\n"));
++        uses.push_str(&format!(
++            "  n += f.{x} as num; f.{x} = {i} + 1; n += d.{x} as num; n += g.{x}() + (e.{x}(2) as num);\n"
++        ));
++        total += 3 * i + 3;
++    }
++    let program = format!(
++        "{SEED}\nclass NamedFields {{\n{fields}}}\nclass NamedMethods {{\n{methods}}}\n\
++         Future<void> main() async {{\n  final f = NamedFields(), g = NamedMethods();\n  dynamic d = f, e = g;\n  num n = 0;\n\
++         {uses}  print(n);\n  await work();\n}}\n"
++    );
++    std::fs::write(&source, program).unwrap();
++    let expected = format!("{total}\n{expected}");
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        let artifact = dir.join("out.js");
++        compile(&source, level, &artifact);
++        assert_eq!(node(&artifact), expected, "{level}");
++    }
++    std::fs::remove_dir_all(dir).unwrap();
++}
+diff --git a/crates/emit_js_production/tests/programs/names_of_the_output_seed.dart b/crates/emit_js_production/tests/programs/names_of_the_output_seed.dart
+new file mode 100644
+index 000000000..008717261
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/names_of_the_output_seed.dart
+@@ -0,0 +1,50 @@
++import 'dart:async';
++import 'dart:collection';
++import 'dart:convert';
++import 'dart:math';
++import 'dart:typed_data';
++
++// Uses much of the runtime, so that the output has most of its names. The test
++// appends classes whose members have those names, and calls `work` in the middle.
++Future<void> work() async {
++  final l = [3, 1, 2]..sort();
++  print(l.every((x) => x > 0));
++  print(l.map((x) => x * 2).toList());
++  print(l.fold<int>(0, (a, b) => a + b));
++  print(jsonEncode({'a': 1, 'b': [1, 2]}));
++  print(jsonDecode('{"x":[1,2.5,null,true],"types":{"y":1}}'));
++  print('a-b-c'.split('-')..removeAt(0));
++  print('abc'.replaceAllMapped(RegExp('[ab](?<n>c?)'), (x) => '<${x[0]}>'));
++  final s = <Object?>{1, 'a', null, 2.5, const Duration(seconds: 3)};
++  print('${s.length} ${s.contains('a')}');
++  print(DateTime.utc(2020, 1, 2, 3, 4, 5, 6).toIso8601String());
++  print(Uri.parse('http://a.b/c?d=e').queryParameters);
++  try {
++    (1 as dynamic).nothing();
++  } on NoSuchMethodError {
++    print('no such method');
++  }
++  try {
++    throw FormatException('x', 'yz', 1);
++  } catch (e, t) {
++    print('$e ${t is StackTrace}');
++  }
++  await Future<void>.delayed(Duration.zero);
++  final odd = Stream.fromIterable([1, 2, 3]).where((x) => x.isOdd);
++  print(await odd.toList());
++  print(BigInt.from(3).pow(50));
++  print(Uint8List.fromList([1, 2, 300]));
++  print(identical(const [1], const [1]));
++  print((1, a: 2));
++  print(#x);
++  print(Queue<int>()
++    ..add(1)
++    ..addFirst(2));
++  print(sqrt(2).toStringAsFixed(3));
++  print(StringBuffer()
++    ..write('a')
++    ..writeAll([1, 2]));
++  print(Function.apply((a, {b}) => '$a$b', [1], {#b: 2}));
++  Timer.run(() => print('timer'));
++  await Future<void>.delayed(const Duration(milliseconds: 5));
++}
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 3f1dfc16b..9a1915dc4 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -678,10 +678,14 @@ fn emit_ir_internal(
+     // legality is independent of reachability and of what the lowering supports.
+     // SDK bodies stay opaque, with their public declarations available.
+     let inferred = user_libraries.iter().copied().collect();
+-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(outline_diags))
+-        .chain(body_units.iter().copied().zip(body_diags))
++    let outline_count = outline_diags.len();
++    let typed = outline_units
++        .into_iter()
++        .map(Some)
++        .zip(outline_diags)
++        .chain(body_units.into_iter().zip(body_diags))
+         .collect();
+-    let errors = rejection::errors(
++    let (errors, warnings) = rejection::check(
+         &mut rejection::Analyzed {
+             program: &program,
+             interner: &interner,
+@@ -694,11 +698,18 @@ fn emit_ir_internal(
+             bounds: None,
+         },
+         typed,
++        outline_count,
+     );
+     if !errors.is_empty() {
+         return Err(refusal(&errors, &rejection::summary(&errors)));
+     }
+ 
++    // Without pruning it is the JIT, whose stderr is the program's: `dart run`
++    // prints none of these either.
++    if prune {
++        warnings.print(&program);
++    }
++
+     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
+         &program,
+         &interner,
+diff --git a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+index 44178a2fe..bea1b7edb 100644
+--- a/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
++++ b/crates/emit_native/src/lower/double_identity/selected_sdk_manifest.json
+@@ -273,11 +273,6 @@
+       "role": 2,
+       "source_blake3": "440227f2dac4ee95ef06b4a4d144841746b2465da94583d678df017207be8c1f"
+     },
+-    {
+-      "library": "dart:collection",
+-      "role": 2,
+-      "source_blake3": "499ff82663e581eebd5afe19b6ede876dccdd4e8bf69b384e106c9f62d34f6d6"
+-    },
+     {
+       "library": "dart:collection",
+       "role": 2,
+@@ -298,6 +293,11 @@
+       "role": 2,
+       "source_blake3": "add4c0cf7d7ca6d8d35e10bd5012a3f2d94250029b7aa7210e82f99193c7138c"
+     },
++    {
++      "library": "dart:collection",
++      "role": 2,
++      "source_blake3": "b5541bd878534851ed1f01846fc3ee759de07c219634c58c303ae882d7cda89b"
++    },
+     {
+       "library": "dart:collection",
+       "role": 2,
+diff --git a/native_sdk/collection/list.dart b/native_sdk/collection/list.dart
+index 469ea8935..dc4a7732a 100644
+--- a/native_sdk/collection/list.dart
++++ b/native_sdk/collection/list.dart
+@@ -329,8 +329,9 @@ abstract mixin class ListBase<E> implements List<E> {
+     // DartForge: with a comparator that accepts `int`, the same typed sort
+     // (`Sort.sortIntsWith`): the same comparator calls, in the same order,
+     // without boxing each element read nor checking `E` on each store.
+-    if (compare is int Function(int, int) && this is List<int>) {
+-      Sort.sortIntsWith(this as List<int>, compare);
++    final Object? ofInts = compare;
++    if (ofInts is int Function(int, int) && this is List<int>) {
++      Sort.sortIntsWith(this as List<int>, ofInts);
+       return;
+     }
+     Sort.sort(this, compare ?? _compareAny);

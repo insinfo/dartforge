@@ -93,11 +93,15 @@ impl CompileError {
     /// The first line of the `Display`: `path:line:column: Error: message`, or
     /// `Error: message` without a file.
     pub fn headline(&self) -> String {
+        self.headline_with("Error")
+    }
+
+    fn headline_with(&self, severity: &str) -> String {
         if self.file.is_empty() {
-            format!("Error: {}", self.message)
+            format!("{severity}: {}", self.message)
         } else {
             format!(
-                "{}:{}:{}: Error: {}",
+                "{}:{}:{}: {severity}: {}",
                 self.file, self.line, self.column, self.message
             )
         }
@@ -152,11 +156,12 @@ fn line_and_column(source: &str, offset: usize) -> (usize, usize, usize) {
 /// Is `d`, reported by inference in `unit`, of a code that the constant
 /// evaluation decides?
 fn of_the_evaluation(program: &Program, unit: UnitId, d: &Diagnostic) -> bool {
-    let source = &program.unit(unit).source;
-    let text = source.get(d.span.start..d.span.end).unwrap_or("");
-    dartforge_types::coded::encode_types(d, text)
-        .code
-        .is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
+    let code = d.code.or_else(|| {
+        let source = &program.unit(unit).source;
+        let text = source.get(d.span.start..d.span.end).unwrap_or("");
+        dartforge_types::coded::encode_types(d, text).code
+    });
+    code.is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
 }
 
 /// The errors of a load ([`dartforge_elements::load`]), which are all fatal.
@@ -251,24 +256,117 @@ pub type Found = (Option<UnitId>, Diagnostic);
 /// declaration and constant verifiers, in the order of the program's units and,
 /// in each, of the source. Empty when the official compilers accept the program.
 pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
+    check(a, typed, 0).0
+}
+
+/// Type diagnostics to report only when compilation succeeds.
+#[derive(Default)]
+pub struct Warnings {
+    entries: Vec<Found>,
+    outline: usize,
+}
+
+impl Warnings {
+    /// Print the requested warnings and return the outline and body counts.
+    ///
+    /// ```
+    /// use dartforge_analysis::rejection::Warnings;
+    /// assert_eq!(Warnings::default().print(&Default::default()), (0, 0));
+    /// ```
+    pub fn print(&self, program: &Program) -> (usize, usize) {
+        let total = self.entries.len();
+        if total == 0 {
+            return (0, 0);
+        }
+        let limit = std::env::var("DARTFORGE_WARNINGS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20usize);
+        for line in self.lines(program, limit) {
+            eprintln!("{line}");
+        }
+        eprintln!("({total} type warning(s); DARTFORGE_WARNINGS=N shows more)");
+        if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
+            let mut counts = HashMap::new();
+            for (_, d) in &self.entries {
+                *counts.entry(&d.message).or_insert(0usize) += 1;
+            }
+            let mut counts: Vec<_> = counts.into_iter().collect();
+            counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            for (m, n) in counts.iter().take(30) {
+                eprintln!("{n:6}  {m}");
+            }
+        }
+        (self.outline, total - self.outline)
+    }
+
+    fn lines(&self, program: &Program, limit: usize) -> impl Iterator<Item = String> {
+        self.entries.iter().take(limit).map(move |(unit, d)| {
+            let mut warning = match unit {
+                Some(u) => located(program, *u, d),
+                None => CompileError::without_place(&d.message),
+            };
+            if let Some(c) = d.code {
+                warning.message = format!("{}: {}", c.info().name, warning.message);
+            }
+            warning.headline_with("Warning")
+        })
+    }
+}
+
+fn typed_diagnostics(
+    program: &Program,
+    libraries: &[LibraryId],
+    typed: Vec<Found>,
+    outline_count: usize,
+) -> (Vec<(UnitId, Diagnostic)>, Warnings) {
+    let mut found: Vec<(UnitId, Diagnostic)> = Vec::new();
+    let mut warnings = Warnings::default();
+    for (i, (unit, d)) in typed.into_iter().enumerate() {
+        let unit = unit.or_else(|| containing_unit(program, libraries, d.span));
+        match unit {
+            Some(u)
+                if program.library(program.unit(u).library).is_sdk
+                    || program.unit(u).role == UnitRole::Patch =>
+            {
+                continue;
+            }
+            // Inference also looks at constants, knowing less of their values:
+            // the evaluation below is the one that judges them.
+            Some(u) if !of_the_evaluation(program, u, &d) => found.push((u, d.clone())),
+            // With no unit to show, a language error still refuses the program.
+            None if rejects(&d, "") => found.push((UnitId(0), d.clone())),
+            _ => {}
+        }
+        warnings.outline += usize::from(i < outline_count);
+        warnings.entries.push((unit, d));
+    }
+    (found, warnings)
+}
+
+/// Like [`errors`], retaining user diagnostics for a successful compilation.
+/// The first `outline_count` diagnostics are from outline resolution.
+///
+/// ```
+/// use dartforge_analysis::rejection::{Analyzed, check};
+/// fn compile(a: &mut Analyzed<'_>) {
+///     let (errors, warnings) = check(a, Vec::new(), 0);
+///     if errors.is_empty() {
+///         warnings.print(a.program);
+///     }
+/// }
+/// ```
+pub fn check(
+    a: &mut Analyzed<'_>,
+    typed: Vec<Found>,
+    outline_count: usize,
+) -> (Vec<CompileError>, Warnings) {
     let (program, libraries) = (a.program, a.libraries);
     let mut judged = vec![false; program.libraries.len()];
     for l in libraries {
         judged[l.0 as usize] = !program.library(*l).is_sdk;
     }
-    let mut found: Vec<(UnitId, Diagnostic)> = Vec::new();
-    for (unit, d) in typed {
-        let unit = unit.or_else(|| containing_unit(program, libraries, d.span));
-        match unit {
-            // Inference also looks at constants, knowing less of their values:
-            // the evaluation below is the one that judges them.
-            Some(u) if of_the_evaluation(program, u, &d) => {}
-            Some(u) => found.push((u, d)),
-            // With no unit to show, a language error still refuses the program.
-            None if rejects(&d, "") => found.push((UnitId(0), d)),
-            None => {}
-        }
-    }
+    let (mut found, warnings) = typed_diagnostics(program, libraries, typed, outline_count);
     let libraries: Vec<LibraryId> = libraries
         .iter()
         .copied()
@@ -336,26 +434,30 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
         (u, d.span.start, d.span.end).cmp(&(v, e.span.start, e.span.end))
     });
     kept.dedup_by(|(u, d), (v, e)| u == v && d.span == e.span && d.message == e.message);
-    kept.iter()
-        .map(|(unit, d)| {
-            let u = program.unit(*unit);
-            let file = program.unit_path(*unit);
-            // `language error: path:offset: message` (`types::codes`).
-            let message = d
-                .message
-                .strip_prefix(dartforge_types::codes::LANGUAGE_ERROR)
-                .unwrap_or(&d.message);
-            let prefix = format!("{file}:{}: ", d.span.start);
-            let message = message.strip_prefix(&prefix).unwrap_or(message);
-            CompileError::in_source(
-                &file,
-                &u.source,
-                d.span.start,
-                message,
-                d.code.map(|c| c.info().name),
-            )
-        })
-        .collect()
+    let errors = kept
+        .iter()
+        .map(|(unit, d)| located(program, *unit, d))
+        .collect();
+    (errors, warnings)
+}
+
+fn located(program: &Program, unit: UnitId, d: &Diagnostic) -> CompileError {
+    let u = program.unit(unit);
+    let file = program.unit_path(unit);
+    // `language error: path:offset: message` (`types::codes`).
+    let message = d
+        .message
+        .strip_prefix(dartforge_types::codes::LANGUAGE_ERROR)
+        .unwrap_or(&d.message);
+    let prefix = format!("{file}:{}: ", d.span.start);
+    let message = message.strip_prefix(&prefix).unwrap_or(message);
+    CompileError::in_source(
+        &file,
+        &u.source,
+        d.span.start,
+        message,
+        d.code.map(|c| c.info().name),
+    )
 }
 
 /// Whether `d` is the error that the analyzer calls `name`.
@@ -787,6 +889,59 @@ mod tests {
         // Past the end, and inside a character.
         assert_eq!(line_and_column(source, 99).0, 4);
         assert_eq!(line_and_column(source, 8), (4, 1, 7));
+    }
+
+    #[test]
+    fn warning_limit_and_counts_exclude_sdk_parts() {
+        use dartforge_elements::generated::GenerationBuilder;
+        use dartforge_elements::load::load_lenient_entries;
+        let root = std::env::current_dir().unwrap();
+        let main = root.join("main.dart");
+        let part = root.join("part.dart");
+        let source = "// first\r\n//😀éx";
+        let mut generation = GenerationBuilder::new();
+        generation.put(main.clone(), source, "test", vec![]);
+        generation.put(part.clone(), source, "test", vec![]);
+        let (mut program, _) = load_lenient_entries(
+            &[&main, &part],
+            &Default::default(),
+            None,
+            &mut Interner::new(),
+            None,
+            None,
+            Some(generation.finish(0).unwrap()),
+        );
+        let user = program.libraries[0].units[0];
+        let sdk = program.libraries[1].units[0];
+        program.libraries[1].is_sdk = true;
+        program.units[sdk.0 as usize].role = UnitRole::Part;
+        let diagnostic = |message: &str| {
+            Diagnostic::new(
+                message.to_owned(),
+                Span {
+                    start: source.len() - 1,
+                    end: source.len(),
+                },
+            )
+        };
+        let typed = vec![
+            (Some(sdk), diagnostic("sdk outline")),
+            (Some(user), diagnostic("outline")),
+            (Some(sdk), diagnostic("sdk body")),
+            (Some(user), diagnostic("body")),
+        ];
+        let (_, warnings) = typed_diagnostics(&program, &[LibraryId(0)], typed, 2);
+        assert_eq!((warnings.outline, warnings.entries.len()), (1, 2));
+        let file = program.unit_path(user);
+        assert_eq!(
+            warnings.lines(&program, 1).collect::<Vec<_>>(),
+            [format!("{file}:2:6: Warning: outline")]
+        );
+        assert_eq!(
+            warnings.lines(&program, 2).last().unwrap(),
+            format!("{file}:2:6: Warning: body")
+        );
+        assert!(warnings.lines(&Program::default(), 0).next().is_none());
     }
 
     #[test]
