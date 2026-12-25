@@ -11,6 +11,9 @@ import os
 from pathlib import Path
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_HASH = 'bd80cba83bca45bcd6116f81de36ebfd417b15a1f92d07a2d5668d828742aa27'
 TRACE_HASH = '459957fa6f6f5d03b32556d545fbbca2fb731c931920486869486c6c8065c330'

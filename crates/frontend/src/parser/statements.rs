@@ -44,6 +44,7 @@ use crate::ast::{
     CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt, StmtId,
     StmtKind, SwitchCase, TypeId, Variable, VariableList,
 };
+use crate::features::Feature;
 use crate::token::{Keyword, Kind, Op};
 use dartforge_diagnostics::{Span, codes};
 
@@ -92,7 +93,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             && self.looks_like_pattern_declaration(self.pos)
         {
             let final_ = self.at_kw(Keyword::Final);
-            self.advance();
+            let word = self.advance().span;
+            self.require(Feature::Patterns, word);
             let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
             // `for (var (a, b) = e; c; u)`: with `=`, the pattern is the
             // initialization of a classic `for`
@@ -572,7 +574,8 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// `var (a, b) = e;` / `final [x, y] = e;`
     fn parse_pattern_variables(&mut self, start: Span) -> PResult<StmtId> {
         let final_ = self.at_kw(Keyword::Final);
-        self.advance();
+        let word = self.advance().span;
+        self.require(Feature::Patterns, word);
         let pattern = self.parse_pattern_in(super::patterns::PatternContext::Declaration)?;
         self.expect_op(Op::Assign)?;
         let value = self.parse_expression()?;
@@ -773,7 +776,9 @@ impl<'s, 'i> Parser<'s, 'i> {
         let condition = self.parse_expression()?;
         let mut case_pattern = None;
         let mut guard = None;
-        if self.eat_kw(Keyword::Case) {
+        if self.at_kw(Keyword::Case) {
+            let case_ = self.advance().span;
+            self.require(Feature::Patterns, case_);
             case_pattern = Some(self.parse_pattern()?);
             if self.eat_ident("when") {
                 guard = Some(self.parse_expression()?);
@@ -948,14 +953,13 @@ impl<'s, 'i> Parser<'s, 'i> {
             let (pattern, guard) = if self.eat_kw(Keyword::Case) {
                 // Before 3.0 (`allowPatterns` false), `case` takes an expression
                 // (`parseSwitchCase`: `parseExpression`).
-                let pattern =
-                    if self.features.version() < crate::features::LanguageVersion::new(3, 0) {
-                        let start_offset = self.span();
-                        let e = self.parse_expression()?;
-                        self.push_pattern(start_offset, crate::ast::PatternKind::Constant(e))
-                    } else {
-                        self.parse_pattern()?
-                    };
+                let pattern = if self.features.has(Feature::Patterns) {
+                    self.parse_pattern()?
+                } else {
+                    let start_offset = self.span();
+                    let e = self.parse_expression()?;
+                    self.push_pattern(start_offset, crate::ast::PatternKind::Constant(e))
+                };
                 let guard = if self.eat_ident("when") {
                     Some(self.parse_expression()?)
                 } else {

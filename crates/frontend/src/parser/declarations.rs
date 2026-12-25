@@ -571,10 +571,11 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         if self.at_ident("library") && (self.at_identifier_at(1) || self.at_op_at(1, Op::Semicolon))
         {
-            self.advance();
+            let word = self.advance().span;
             let name = if self.at_identifier() {
                 self.parse_dotted_name()?
             } else {
+                self.require(Feature::UnnamedLibraries, word);
                 Vec::new()
             };
             self.ensure_semicolon_forced();
@@ -787,6 +788,7 @@ impl<'s, 'i> Parser<'s, 'i> {
     fn identifier_or_new(&mut self) -> PResult<Name> {
         if self.at_kw(Keyword::New) {
             let token = self.advance();
+            self.require(Feature::ConstructorTearoffs, token.span);
             Ok(self.name_from("new", token.span))
         } else {
             self.expect_identifier()
@@ -1784,15 +1786,27 @@ impl<'s, 'i> Parser<'s, 'i> {
         let primary_const = self.at_kw(Keyword::Const).then(|| self.advance().span);
         let name_text = self.text();
         let name = self.expect_identifier()?;
+        let params_at = self.span();
         let type_params = self.parse_type_parameters_opt_variance()?;
         let primary_ = self.parse_primary_header_opt(enum_token.span, primary_const)?;
+        let with_at = self.span();
         let with = if self.eat_kw(Keyword::With) {
             let types = self.parse_type_list()?;
             self.named_clause_types(types, codes::parser::EXPECTED_NAMED_TYPE_WITH)
         } else {
             Vec::new()
         };
+        let implements_at = self.span();
         let implements = self.parse_implements_opt()?;
+        // `handleEnumHeader` (`AstBuilder`): the disabled feature is reported once,
+        // at the first of the `with`, the `implements` and the type parameters.
+        if !with.is_empty() {
+            self.require(Feature::EnhancedEnums, with_at);
+        } else if !implements.is_empty() {
+            self.require(Feature::EnhancedEnums, implements_at);
+        } else if !type_params.is_empty() {
+            self.require(Feature::EnhancedEnums, params_at);
+        }
         // Empty `;` body (3.13, primary constructors): no constants or members
         // (`ENUM_WITHOUT_CONSTANTS` comes out later).
         if self.at_op(Op::Semicolon) {
@@ -1836,7 +1850,9 @@ impl<'s, 'i> Parser<'s, 'i> {
             }
         }
         self.owner = super::MemberOwner::Enum;
-        let mut members = if self.eat_op(Op::Semicolon) {
+        let mut members = if self.at_op(Op::Semicolon) {
+            let end = self.advance().span;
+            self.require(Feature::EnhancedEnums, end);
             self.parse_member_list(Some(name_text))?
         } else {
             self.expect_op(Op::RBrace)?;
@@ -1860,6 +1876,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         let start = self.span();
         let metadata = self.parse_metadata()?;
         let name = self.expect_identifier()?;
+        let after_name = self.span();
         let type_args = if self.at_op(Op::Lt) {
             self.parse_type_arguments_opt()?
         } else {
@@ -1870,11 +1887,18 @@ impl<'s, 'i> Parser<'s, 'i> {
         } else {
             None
         };
+        // `endEnumConstant` (`AstBuilder`): at the arguments, when there are any.
+        let arguments_at = self.span();
         let arguments = if self.at_op(Op::LParen) {
             Some(self.parse_arguments()?)
         } else {
             None
         };
+        if arguments.is_some() {
+            self.require(Feature::EnhancedEnums, arguments_at);
+        } else if !type_args.is_empty() || constructor.is_some() {
+            self.require(Feature::EnhancedEnums, after_name);
+        }
         Ok(EnumConstant {
             span: self.span_from(start),
             metadata: metadata.into_boxed_slice(),
@@ -1886,17 +1910,11 @@ impl<'s, 'i> Parser<'s, 'i> {
     }
 
     /// `extension` was already seen: decides between
-    /// `extension [Name]<T> on Type` and `extension type`.
-    /// `extension type on X {}` is an extension named `type`;
-    /// `extension type Name(...)` and `extension type const` are extension
-    /// types.
+    /// `extension [Name]<T> on Type` and `extension type`. An extension cannot be
+    /// called `type` (`parseExtension`, `parser_impl.dart`): the one of
+    /// `extension type on X {}` is an extension type called `on`.
     fn parse_extension_or_extension_type(&mut self) -> PResult<DeclKind> {
-        let is_extension_type = self.at_ident_at(1, "type")
-            && (self.at_kw_at(2, Keyword::Const)
-                || (self.at_identifier_at(2)
-                    && (!self.at_ident_at(2, "on")
-                        || matches!(self.kind_at(3), Kind::Op(Op::LParen | Op::Lt | Op::Dot)))));
-        if is_extension_type {
+        if self.at_ident_at(1, "type") {
             Ok(DeclKind::ExtensionType(self.parse_extension_type()?))
         } else {
             Ok(DeclKind::Extension(self.parse_extension()?))
@@ -1969,7 +1987,9 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// `extension type const? Nome<T>(.ctor)? (@meta final? Tipo name) implements I { }`.
     fn parse_extension_type(&mut self) -> PResult<ExtensionTypeDecl> {
         self.expect_ident("extension")?;
+        let word = self.span();
         self.expect_ident("type")?;
+        self.require(Feature::InlineClass, word);
         let const_ = self.eat_kw(Keyword::Const);
         let name_text = self.text();
         let name = self.expect_identifier()?;
@@ -2013,6 +2033,16 @@ impl<'s, 'i> Parser<'s, 'i> {
                 (Vec::new(), ty, name)
             };
         let representation_span = self.span_from(representation_start);
+        // A stray name in the header is `UNEXPECTED_TOKEN` and is skipped
+        // (`skipUnexpectedTokenOpt`): `extension type on int {}`.
+        if self.kind() == Kind::Ident
+            && !self.at_ident("implements")
+            && (self.at_op_at(1, Op::LBrace) || self.at_ident_at(1, "implements"))
+        {
+            let text = self.text().to_string();
+            self.error(codes::parser::UNEXPECTED_TOKEN, &[&text]);
+            self.advance();
+        }
         let implements = self.parse_implements_opt()?;
         self.owner = super::MemberOwner::ExtensionType;
         let members = self.parse_class_body_or_empty(Some(name_text))?;
@@ -2554,6 +2584,10 @@ impl<'s, 'i> Parser<'s, 'i> {
                     }
                 };
                 self.eat_composed_gt(composed);
+                if composed == ComposedGt::UShr {
+                    let span = self.span_from(start);
+                    self.require(Feature::TripleShift, span);
+                }
                 text
             }
             Kind::Op(
@@ -5181,6 +5215,14 @@ mod tests {
                 19,
                 1,
             ),
+            // No extension is called `type`.
+            (
+                "extension type on { int get x => 0; }",
+                c::MISSING_PRIMARY_CONSTRUCTOR,
+                15,
+                17,
+                1,
+            ),
             (
                 "extension type A.n { }",
                 c::MISSING_PRIMARY_CONSTRUCTOR_PARAMETERS,
@@ -5806,10 +5848,9 @@ mod tests {
             let src = "extension E<T> on List<T> { T get first => this[0]; } \
                        extension on int { int get dobro => this * 2; } \
                        extension type E2<T>(int x) implements I { E2.named(int y) : this(y); } \
-                       extension type const E3._(final int x) {} \
-                       extension type on X {}";
+                       extension type const E3._(final int x) {}";
             let out = parse_ok(src, &mut names);
-            assert_eq!(out.unit.declarations.len(), 5);
+            assert_eq!(out.unit.declarations.len(), 4);
             match decl(&out, 0) {
                 DeclKind::Extension(e) => assert!(e.name.is_some() && e.members.len() == 1),
                 other => panic!("{other:?}"),
@@ -5834,10 +5875,6 @@ mod tests {
                     assert!(e.const_);
                     assert_eq!(text(&names, e.constructor.unwrap()), "_");
                 }
-                other => panic!("{other:?}"),
-            }
-            match decl(&out, 4) {
-                DeclKind::Extension(e) => assert_eq!(text(&names, e.name.unwrap()), "type"),
                 other => panic!("{other:?}"),
             }
         }

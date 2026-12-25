@@ -222,7 +222,6 @@ dartforge_native_DartForge_Timer_new	1	1	0
 dartforge_native_DartForge_Timer_tick	1	1	0
 dartforge_native_DartForge_capability_new	1	1	0
 dartforge_native_DartForge_check_future_value	1	1	0
-dartforge_native_DartForge_class_not_sendable	1	1	0
 dartforge_native_DartForge_class_transferable	1	1	0
 dartforge_native_DartForge_current_message	1	1	0
 dartforge_native_DartForge_double_bits	1	1	0
@@ -790,6 +789,7 @@ dartforge_native_WeakReference_setTarget	1	1	0
 dartforge_no_such_method_error_new	1	1	1
 dartforge_note_tearoff	0	0	0
 dartforge_nsm_call	1	1	1
+dartforge_nsm_closure	1	1	1
 dartforge_nsm_mismatch	1	1	1
 dartforge_null_check_error_new	1	1	1
 dartforge_object_fields	0	0	0
@@ -800,6 +800,7 @@ dartforge_object_new_mt	1	0	0
 dartforge_object_new_t	1	0	0
 dartforge_object_set	0	0	0
 dartforge_pending_interrupt	0	0	0
+dartforge_pending_out_of_memory	0	0	0
 dartforge_personality	1	1	0
 dartforge_personality_cleanup_itanium	0	0	0
 dartforge_prepare_embedder	1	1	1
@@ -879,6 +880,7 @@ dartforge_stack_trace_string	1	0	0
 dartforge_state_error_new	1	1	1
 dartforge_stop_isolates	1	1	1
 dartforge_string_allocate	1	0	0
+dartforge_string_check_room	1	1	1
 dartforge_string_concat	1	0	0
 dartforge_string_equals	0	0	0
 dartforge_string_hash	0	0	0
@@ -888,6 +890,7 @@ dartforge_string_new	1	0	0
 dartforge_string_repeat	1	1	0
 dartforge_tagged_to_string	1	1	0
 dartforge_tearoff	1	0	0
+dartforge_tearoff_check_shape	1	1	1
 dartforge_tearoff_typed	1	0	0
 dartforge_throw_with_stack_trace	1	1	0
 dartforge_to_string_bool	1	0	0

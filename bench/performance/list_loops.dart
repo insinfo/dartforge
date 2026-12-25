@@ -103,6 +103,28 @@ Float32x4 simdSum(Float32x4List a, Float32x4List b) {
   return s;
 }
 
+/// The bounds are not proved before the loop, since `b` is one shorter: each
+/// access has its test.
+@pragma('vm:never-inline')
+Float32x4 simdShorter(Float32x4List a, Float32x4List b) {
+  var s = Float32x4.zero();
+  for (var i = 0; i < a.length; i++) {
+    if (i == b.length) break;
+    s += a[i] * b[i];
+  }
+  return s;
+}
+
+@pragma('vm:never-inline')
+double f64Shorter(Float64List a, Float64List b) {
+  var s = 0.0;
+  for (var i = 0; i < a.length; i++) {
+    if (i == b.length) break;
+    s += a[i] * b[i];
+  }
+  return s;
+}
+
 @pragma('vm:never-inline')
 void simdScale(Float32x4List a, Float32x4List b) {
   final k = Float32x4.splat(1.5);
@@ -176,6 +198,7 @@ void main(List<String> args) {
   final view = Float64List.sublistView(f, 1),
       data = ByteData.sublistView(i32),
       text = String.fromCharCodes(u8);
+  final v3 = Float32x4List(n - 1), f1 = Float64List(n - 1);
   final small = List.generate(n, (i) => Uint8List(i & 15));
   final all = <String, Object? Function()>{
     'f64Sum': () => f64Sum(f),
@@ -190,6 +213,8 @@ void main(List<String> args) {
     'coreWrite': () => coreWrite(li),
     'simdSum': () => simdSum(v1, v2),
     'simdScale': () => simdScale(v1, v2),
+    'simdShorter': () => simdShorter(v1, v3),
+    'f64Shorter': () => f64Shorter(f, f1),
     'byteData': () => byteData(data),
     'units': () => units(text),
     'allocating': () => allocating(3),

@@ -22,6 +22,7 @@ use dartforge_elements::model::UnitId;
 use dartforge_frontend::ast::ExprId;
 use dartforge_intern::SymbolId;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Semantic identity preserved when removing/restoring switch cases.
 /// Zero is the invocation; the other IDs are not reusable depths.
@@ -29,6 +30,9 @@ use std::collections::HashMap;
 pub(super) struct LocalScope {
     pub id: u32,
     locals: HashMap<SymbolId, Local>,
+    /// The local constants visible where the scope was opened: those that come
+    /// back when it closes.
+    outer_consts: LocalConsts,
 }
 
 impl LocalScope {
@@ -36,7 +40,71 @@ impl LocalScope {
         Self {
             id,
             locals: HashMap::new(),
+            outer_consts: LocalConsts::default(),
         }
+    }
+}
+
+/// The local `const`s visible at a point, from the innermost to the outermost
+/// one. Each declaration keeps the list as it was before it, which is where its
+/// initializer is evaluated: another constant of the same name declared later or
+/// in an inner block does not change it.
+#[derive(Debug, Clone, Default)]
+pub struct LocalConsts(Option<Rc<LocalConst>>);
+
+/// A declaration in [`LocalConsts`].
+#[derive(Debug)]
+pub struct LocalConst {
+    name: SymbolId,
+    /// The canonical key (`None` when only the execution knows the value) and the
+    /// initializer; `None` for a variable, which hides the constant declared
+    /// outside.
+    value: Option<(Option<String>, ExprId)>,
+    /// The constants visible in the initializer.
+    pub outer: LocalConsts,
+}
+
+impl LocalConst {
+    pub fn key(&self) -> Option<&str> {
+        self.value.as_ref().expect("visible constant").0.as_deref()
+    }
+
+    pub fn initializer(&self) -> ExprId {
+        self.value.as_ref().expect("visible constant").1
+    }
+}
+
+impl LocalConsts {
+    /// The constant that `name` denotes here.
+    pub fn get(&self, name: SymbolId) -> Option<&LocalConst> {
+        let mut at = self;
+        while let Some(c) = &at.0 {
+            if c.name == name {
+                return c.value.is_some().then_some(&**c);
+            }
+            at = &c.outer;
+        }
+        None
+    }
+
+    fn push(&mut self, name: SymbolId, value: Option<(Option<String>, ExprId)>) {
+        let outer = std::mem::take(self);
+        self.0 = Some(Rc::new(LocalConst { name, value, outer }));
+    }
+}
+
+/// A scope taken out of the function while the other cases of a `switch` are
+/// lowered, with the constants visible inside it.
+#[derive(Clone)]
+pub(super) struct ClosedScope {
+    scope: LocalScope,
+    consts: LocalConsts,
+}
+
+impl std::ops::Deref for ClosedScope {
+    type Target = LocalScope;
+    fn deref(&self) -> &Self::Target {
+        &self.scope
     }
 }
 
@@ -95,6 +163,36 @@ pub struct Local {
     pub late: Option<LateLocal>,
 }
 
+impl Local {
+    /// The variable lives in a heap cell.
+    pub(super) fn lives_in_cell(&self) -> bool {
+        matches!(
+            self.mode,
+            Mode::Cell(_) | Mode::Environment { cell: true, .. }
+        )
+    }
+
+    /// Whether both are the same variable, seen from the same function: two
+    /// variables of one name are not, nor are two that hold the same value.
+    pub(super) fn same_variable(&self, other: &Local) -> bool {
+        self.offset == other.offset
+            && match (&self.mode, &other.mode) {
+                (Mode::Memory(a), Mode::Memory(b))
+                | (Mode::Value(a), Mode::Value(b))
+                | (Mode::Cell(a), Mode::Cell(b)) => a == b,
+                (
+                    Mode::Environment { env, index, .. },
+                    Mode::Environment {
+                        env: other_env,
+                        index: other_index,
+                        ..
+                    },
+                ) => env == other_env && index == other_index,
+                _ => false,
+            }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct LateLocal {
     pub initialized: Operand,
@@ -103,7 +201,39 @@ pub struct LateLocal {
     pub cell: bool,
     pub final_: bool,
     pub name: String,
-    pub initializer: Option<(UnitId, ExprId)>,
+    pub initializer: Option<LateInitializer>,
+}
+
+/// The initializer of a `late` local, which runs where the variable is first
+/// read: its names are those of the declaration, not those visible there.
+#[derive(Debug, Clone)]
+pub struct LateInitializer {
+    pub unit: UnitId,
+    pub expression: ExprId,
+    /// The locals its free names denote.
+    pub names: Rc<Vec<(SymbolId, Local)>>,
+    /// The local constants visible at the declaration.
+    pub consts: LocalConsts,
+}
+
+/// Adds to `captures` the locals that the initializers of the `late` ones read:
+/// whoever may run an initializer needs them, but does not see their names.
+pub(super) fn add_late_dependencies(captures: &mut Vec<(SymbolId, Local)>) {
+    let mut k = 0;
+    while k < captures.len() {
+        let init = captures[k].1.late.as_ref();
+        if let Some(names) = init
+            .and_then(|l| l.initializer.as_ref())
+            .map(|i| i.names.clone())
+        {
+            for (s, l) in names.iter() {
+                if !captures.iter().any(|(_, c)| c.same_variable(l)) {
+                    captures.push((*s, l.clone()));
+                }
+            }
+        }
+        k += 1;
+    }
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -111,13 +241,59 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let id = self.next_scope;
         self.next_scope = id.checked_add(1).expect("limit of lexical scopes");
         debug_assert!(self.scopes.iter().all(|e| e.id != id));
-        self.scopes.push(LocalScope::new(id));
+        let mut scope = LocalScope::new(id);
+        scope.outer_consts = self.local_consts.clone();
+        self.scopes.push(scope);
     }
 
     pub fn close_scope(&mut self) {
         if self.scopes.len() > 1 {
-            self.scopes.pop();
+            self.take_scope();
         }
+    }
+
+    /// Closes the current scope and hands it over ([`Self::restore_scope`]).
+    pub(super) fn take_scope(&mut self) -> ClosedScope {
+        let scope = self.scopes.pop().expect("open scope");
+        let consts = std::mem::replace(&mut self.local_consts, scope.outer_consts.clone());
+        ClosedScope { scope, consts }
+    }
+
+    /// Opens again a scope that [`Self::take_scope`] closed.
+    pub(super) fn restore_scope(&mut self, closed: ClosedScope) {
+        self.local_consts = closed.consts;
+        self.scopes.push(closed.scope);
+    }
+
+    /// Records the local `const name = initializer`, already declared as a
+    /// variable; without a key, its value is only known at execution.
+    pub(super) fn declare_local_const(
+        &mut self,
+        name: SymbolId,
+        initializer: ExprId,
+        key: Option<String>,
+    ) {
+        self.local_consts.push(name, Some((key, initializer)));
+    }
+
+    /// `run` with the local constants `consts` in place of the visible ones.
+    pub(super) fn with_local_consts<R>(
+        &mut self,
+        consts: LocalConsts,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved = std::mem::replace(&mut self.local_consts, consts);
+        let r = run(self);
+        self.local_consts = saved;
+        r
+    }
+
+    /// A builder that only evaluates constants, in the unit `unit` and with the
+    /// local constants `consts`.
+    pub(super) fn constant_reader(&self, unit: UnitId, consts: LocalConsts) -> FnBuilder<'a, 'c> {
+        let mut other = FnBuilder::new(self.ctx, unit, String::new(), String::new(), Type::Ref);
+        other.local_consts = consts;
+        other
     }
 
     /// An `alloca` at the start of the entry block: runs once per
@@ -154,9 +330,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         scope.insert(sym, local);
     }
 
+    /// A new variable hides a local constant of the same name declared outside.
+    fn hide_local_const(&mut self, sym: SymbolId) {
+        if self.local_consts.get(sym).is_some() {
+            self.local_consts.push(sym, None);
+        }
+    }
+
     /// Declares a local (without an offset: never a cell) in the current scope,
     /// kept in representation `ty`.
     pub fn declare_local(&mut self, sym: SymbolId, ty: Type) -> Operand {
+        self.hide_local_const(sym);
         let ty = Self::local_repr(ty);
         let ptr = self.entry_alloca(ty);
         self.insert_local(
@@ -187,6 +371,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// assigned), it lives in a new cell — each execution of the declaration
     /// creates a new variable (that of a loop body, one per iteration).
     pub fn declare_variable(&mut self, sym: SymbolId, offset: usize, ty: Type, value: Operand) {
+        self.hide_local_const(sym);
         let static_type = self.ctx.semantic_local_type(self.unit_id, offset);
         let finalizable = static_type.and_then(|t| self.ctx.classify_finalizable(t));
         // Another declaration of the same name in the same scope: the program is
@@ -300,16 +485,57 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => return false,
         };
         let name = self.ctx.symbol_name(sym).to_string();
+        let initializer = init.map(|expression| self.late_initializer(sym, expression));
         if let Some(local) = self.scopes.last_mut().and_then(|e| e.get_mut(&sym)) {
             local.late = Some(LateLocal {
                 initialized: state,
                 cell,
                 final_,
                 name,
-                initializer: init.map(|e| (self.unit_id, e)),
+                initializer,
             });
         }
         true
+    }
+
+    /// The initializer of the `late` local `sym`, just declared, with the locals
+    /// and the constants its names denote at this point.
+    fn late_initializer(&self, sym: SymbolId, expression: ExprId) -> LateInitializer {
+        let ast = &self.ctx.program.unit(self.unit_id).ast;
+        let names = super::capture::expression_free_set(self.ctx, self.unit_id, ast, expression)
+            .into_iter()
+            .filter(|&s| s != sym)
+            .filter_map(|s| self.lookup_local(s).map(|l| (s, l)))
+            .collect();
+        LateInitializer {
+            unit: self.unit_id,
+            expression,
+            names: Rc::new(names),
+            consts: self.local_consts.clone(),
+        }
+    }
+
+    /// Runs the initializer of a `late` local, at its first read, in the scope
+    /// of the declaration.
+    fn lower_late_initializer(
+        &mut self,
+        init: &LateInitializer,
+        ty: Option<dartforge_types::TypeId>,
+    ) -> Operand {
+        let scopes = std::mem::take(&mut self.scopes);
+        let consts = std::mem::replace(&mut self.local_consts, init.consts.clone());
+        self.open_scope();
+        let scope = self.scopes.last_mut().expect("scope of the initializer");
+        for (s, l) in init.names.iter() {
+            scope.insert(*s, l.clone());
+        }
+        let value = match ty {
+            Some(t) => self.lower_initializer_of(init.unit, init.expression, t),
+            None => self.lower_expr_of(init.unit, init.expression),
+        };
+        self.scopes = scopes;
+        self.local_consts = consts;
+        value
     }
 
     fn read_late_state(&mut self, late: &LateLocal) -> Operand {
@@ -364,7 +590,56 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// The locals of the creator of the current closure, as positions of the
+    /// environment `env`: one for each of `captures`, in order, where `places`
+    /// gives the position and the representation. A `late` local takes along what
+    /// its initializer reads, which is also in `captures`.
+    pub(super) fn locals_in_env(
+        &mut self,
+        env: &Operand,
+        captures: &[(SymbolId, Local)],
+        places: &[(usize, Type)],
+    ) -> Vec<Local> {
+        let mut done: Vec<Option<Local>> = vec![None; captures.len()];
+        for i in 0..captures.len() {
+            self.local_in_env(env, captures, places, i, &mut done);
+        }
+        done.into_iter().flatten().collect()
+    }
+
+    fn local_in_env(
+        &mut self,
+        env: &Operand,
+        captures: &[(SymbolId, Local)],
+        places: &[(usize, Type)],
+        i: usize,
+        done: &mut Vec<Option<Local>>,
+    ) -> Local {
+        if let Some(l) = &done[i] {
+            return l.clone();
+        }
+        let origin = &captures[i].1;
+        let (index, ty) = places[i];
+        let mut local = self.env_local(env.clone(), index, origin.lives_in_cell(), ty, origin);
+        if let Some(init) = local.late.as_mut().and_then(|l| l.initializer.as_mut()) {
+            // The locals of an initializer are declared before the variable:
+            // the recursion ends.
+            let names = init
+                .names
+                .iter()
+                .filter_map(|(s, l)| {
+                    let at = captures.iter().position(|(_, c)| c.same_variable(l))?;
+                    Some((*s, self.local_in_env(env, captures, places, at, done)))
+                })
+                .collect();
+            init.names = Rc::new(names);
+        }
+        done[i] = Some(local.clone());
+        local
+    }
+
     /// Binds a name to a position of the environment of the current closure.
+    #[cfg(test)]
     pub fn bind_env(
         &mut self,
         sym: SymbolId,
@@ -374,6 +649,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ty: Type,
         origin: &Local,
     ) {
+        let local = self.env_local(env, index, cell, ty, origin);
+        self.insert_local(sym, local);
+    }
+
+    /// The local `origin` of the creator at a position of the environment of the
+    /// current closure. The names of a `late` initializer are still the creator's
+    /// ([`Self::locals_in_env`]).
+    fn env_local(
+        &mut self,
+        env: Operand,
+        index: usize,
+        cell: bool,
+        ty: Type,
+        origin: &Local,
+    ) -> Local {
         let late = origin.late.as_ref().filter(|l| l.cell && cell).map(|l| {
             let state = self.emit(
                 Instruction::EnvGet {
@@ -389,21 +679,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 name: l.name.clone(),
                 // The closure may be the first to read it: it runs the
                 // initializer (its free variables are captured too).
-                initializer: l.initializer,
+                initializer: l.initializer.clone(),
             }
         });
-        self.insert_local(
-            sym,
-            Local {
-                mode: Mode::Environment { env, index, cell },
-                ty,
-                static_type: origin.static_type,
-                finalizable: origin.finalizable,
-                scope: 0,
-                offset: None,
-                late,
-            },
-        );
+        Local {
+            mode: Mode::Environment { env, index, cell },
+            ty,
+            static_type: origin.static_type,
+            finalizable: origin.finalizable,
+            scope: 0,
+            offset: None,
+            late,
+        }
     }
 
     /// Binds a name to an already built local (the captures of a direct
@@ -414,6 +701,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Binds a name to an already computed value (an inline closure parameter).
     pub fn bind_local(&mut self, sym: SymbolId, value: Operand) {
+        self.hide_local_const(sym);
         let ty = self.operand_type(&value);
         self.insert_local(
             sym,
@@ -487,10 +775,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // The initializer being lowered (a read of the variable inside its
             // own initializer, also from a closure, is the recursive read):
             // keyed by the initializer's position.
-            let guard = late.initializer.map(|(unit, init)| {
-                ((unit.0 as usize) << 40) | self.ctx.program.unit(unit).ast.expr(init).span.start
+            let guard = late.initializer.as_ref().map(|i| {
+                let ast = &self.ctx.program.unit(i.unit).ast;
+                ((i.unit.0 as usize) << 40) | ast.expr(i.expression).span.start
             });
-            if let Some((unit, init)) = late.initializer
+            if let Some(init) = &late.initializer
                 && !guard.is_some_and(|g| self.late_initializers_in_lowering.contains(&g))
             {
                 // As the VM: the initializer runs on every read before a value
@@ -513,10 +802,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(g) = guard {
                     self.late_initializers_in_lowering.insert(g);
                 }
-                let value = match local.static_type {
-                    Some(t) => self.lower_initializer_of(unit, init, t),
-                    None => self.lower_expr_of(unit, init),
-                };
+                let value = self.lower_late_initializer(init, local.static_type);
                 if let Some(g) = guard {
                     self.late_initializers_in_lowering.remove(&g);
                 }

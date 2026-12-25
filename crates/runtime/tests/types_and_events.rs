@@ -194,6 +194,12 @@ fn subtyping_and_evaluation() {
         assert!(sub("F<0;C201;1;C0;>", "F<0;C0;1;C201;>"));
         assert!(!sub("F<0;C0;1;C201;>", "F<0;C201;1;C0;>"));
         assert!(!sub("F<0;D;1;D;>", "F<0;D;2;C0,C0;>"), "aridade");
+        // The declared order of a tear-off's named parameters makes another
+        // type, and the two are subtypes of each other.
+        let (declared, sorted) = ("F<0;V;0;;=z:C201,a:C202!>", "F<0;V;0;;z:C201,a:C202!>");
+        assert_ne!(recipe(declared), recipe(sorted));
+        assert_eq!(recipe(sorted), recipe("F<0;V;0;;a:C202!,z:C201>"));
+        assert!(sub(declared, sorted) && sub(sorted, declared));
 
         // `P0` evaluated in the type of `this` (List<C201>) seen as Iterable.
         let obj = dartforge_object_new(210, 0);

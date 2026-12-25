@@ -22,6 +22,7 @@ mod direct_locals;
 mod effects;
 mod escape;
 mod inline;
+mod loop_requests;
 mod mem2reg;
 pub(crate) mod operands;
 mod representation_constants;
@@ -42,6 +43,7 @@ pub(crate) mod shared_exits;
 mod string_lengths;
 #[cfg(test)]
 mod tests;
+pub(crate) mod unread;
 
 use crate::hir::*;
 use std::collections::HashMap;
@@ -114,6 +116,14 @@ pub(crate) fn remove_unreachable_blocks(function: &mut Function) -> bool {
 
 pub(crate) fn disabled() -> bool {
     std::env::var("DARTFORGE_OPTIMIZE_HIR").is_ok_and(|v| v == "0")
+}
+
+/// The functions of the module that cannot leave a pending exception
+/// (`effects::do_not_throw`), for the emission. The passes that drop the check
+/// after a call only make the module throw less, so every callee whose check they
+/// dropped is still here.
+pub(crate) fn cannot_throw(module: &Module) -> std::collections::HashSet<String> {
+    effects::do_not_throw(module)
 }
 
 fn clear(func: &mut Function, do_not_throw: &std::collections::HashSet<String>) {
@@ -230,6 +240,8 @@ pub fn optimize(module: &mut Module) {
     });
     physical_devirtualize::rewrite_getters(module);
     for _ in 0..3 {
+        // First: the check of a counted loop makes its function throw.
+        loop_requests::remove_idle(module);
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
             clear(f, &do_not_throw);
@@ -347,6 +359,18 @@ pub fn optimize(module: &mut Module) {
         }
         false
     });
+    // Reference counting has the certificates of each allocation to keep.
+    if !module.arc_memory {
+        in_parallel(&mut module.functions, &unread::remove_unread_objects);
+    }
+    // The allocations that a loop only had before the two passes above.
+    if loop_requests::remove_idle(module) {
+        let do_not_throw = effects::do_not_throw(module);
+        in_parallel(&mut module.functions, &|f| {
+            clear(f, &do_not_throw);
+            false
+        });
+    }
     scalar_coalesce::rewrite(module);
     checked_double_roundtrip::rewrite(module);
     string_lengths::rewrite(module);
