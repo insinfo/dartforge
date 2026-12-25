@@ -24,6 +24,7 @@ mod field_writes;
 pub mod filter;
 mod fresh_list_append;
 pub mod js;
+mod js_export;
 mod late_once;
 pub mod module;
 mod nonnegative;
@@ -1418,11 +1419,17 @@ pub fn write_with_options(
 ///   regular expression that did not match, the result of a function without a
 ///   `return`) is the key `null` of the identity maps and sets, which are a
 ///   JavaScript `Map` and `Set` (JS22; the production profile has its own
-///   tables, `sdk_patches`).
+///   tables, `sdk_patches`);
+/// * `o.call(x)` with a dynamic `o` that is a JavaScript object is `o(x)`,
+///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
+///   object keeps its member `call` (JS158; the production profile patches
+///   `operations.dart`, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
 /// assert!(dartforge_emit_js::patch_dart_sdk(line).contains(r#""Y" + dart.strSafe(i - 1)"#));
+/// let call = "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);";
+/// assert!(dartforge_emit_js::patch_dart_sdk(call).contains("|| dart.isJsInterop(obj))"));
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
     const EDITS: &[(&str, &str)] = &[
@@ -1453,6 +1460,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        (
+            "  if (typeof obj == \"function\" && name == \"call\") {\n    return dart.dgcall(obj, typeArgs, args, named);",
+            "  if (name == \"call\" && (typeof obj == \"function\" || dart.isJsInterop(obj))) {\n    return dart.dgcall(obj, typeArgs, args, named);",
         ),
         (
             "  containsKey(key) {\n    return this[_map$].has(key);",
@@ -1522,6 +1533,43 @@ pub fn default_dart_sdk_js() -> std::path::PathBuf {
         return p;
     }
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/ddc/dart_sdk.js")
+}
+
+#[cfg(test)]
+mod interop_tests {
+    use super::{body::js_member_name, js};
+
+    #[test]
+    fn legacy_escape_is_removed_once_only_on_js_keys() {
+        assert_eq!(js::legacy_name("JS$JS$class"), "JS$class");
+        assert_eq!(js::legacy_name("beforeJS$name"), "beforeJS$name");
+        assert_eq!(js::legacy_literal_key("JS$__proto__"), r#"["__proto__"]"#);
+        assert_eq!(js::legacy_literal_key("JS$_prop"), r#"["_prop"]"#);
+        assert_eq!(js_member_name("JS$class"), "JS$class");
+    }
+
+    #[test]
+    fn dart_and_js_property_names_are_independent() {
+        for name in ["constructor", "prototype"] {
+            assert_eq!(js_member_name(name), format!("_{name}"));
+            assert_eq!(js::prop_access(name), format!(".{name}"));
+        }
+        assert_eq!(js::prop_access("__proto__"), ".__proto__");
+        assert_eq!(js_member_name("[]"), "_get");
+        assert_eq!(js_member_name("[]="), "_set");
+    }
+
+    #[test]
+    fn js_index_assignment_keeps_operand_order_and_precedence() {
+        use js::{Js, P_ASSIGN, P_COMMA, P_COND};
+        let write = super::body::FnEmitter::js_index_set(
+            &Js::new("test ? a : b", P_COND),
+            &Js::prim("next()"),
+            &Js::new("first(), last()", P_COMMA),
+        );
+        assert_eq!(write.prec, P_ASSIGN);
+        assert_eq!(write.code, "(test ? a : b)[next()] = (first(), last())");
+    }
 }
 
 #[cfg(test)]

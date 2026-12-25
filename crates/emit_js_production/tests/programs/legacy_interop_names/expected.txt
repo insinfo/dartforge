@@ -1,0 +1,24 @@
+literal 1 2 3 4 4
+tear-off 7
+top 10 11 30 31
+static 8 20 21 true
+members 1 5 5 51
+private 1 5 6 4
+inherited true true
+read: 5 r
+write: 9 rv
+compound: 10 rv
+increment: 10 r
+if null: 11 r
+call: 13 rv
+nested: 24 rrv
+prototype: 3 rv
+null aware: 11 r
+dart read: 100 r
+dart write: 9 rv
+dart call: 11 rv
+dart names: 500 rr
+number: NoSuchMethodError r
+another library: 11
+another library, Dart object: NoSuchMethodError
+another library, prototype: 2 200

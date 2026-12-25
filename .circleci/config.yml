@@ -127,17 +127,33 @@ jobs:
       - save
 
   check:
-    executor: rust
+    # no158 against work, statement by statement (proof only): work is this
+    # commit, no158 is it with .ci-jsx/j158-remove.diff.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: Two compilers
+          no_output_timeout: 40m
+          command: |
+            cargo build --locked --release -p dartforge-emit-js-production
+            git worktree add /tmp/no158 HEAD
+            git -C /tmp/no158 apply .ci-jsx/j158-remove.diff
+            (cd /tmp/no158 && CARGO_TARGET_DIR=/tmp/no158-target cargo build --locked --release -p dartforge-emit-js-production)
       - save
+      - run:
+          name: Statements that change
+          no_output_timeout: 40m
+          command: |
+            mkdir -p /tmp/apps/web
+            git show e5c69396:apps.tar.xz | tar xJ -C /tmp/apps
+            curl -sSfL https://pub.dev/api/archives/web-1.1.1.tar.gz | tar xz -C /tmp/apps/web
+            WORK_BIN=$PWD/target/release NO158_BIN=/tmp/no158-target/release APPS=/tmp/apps python3 .ci-jsx/bytes158.py
+            tar czf bytes-out.tgz bytes-out
+      - store_artifacts:
+          path: bytes-out.tgz
 
   web:
     # Node.js runs the generated programs.

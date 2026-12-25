@@ -134,7 +134,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// resolved for `e` (read, call, write or operator): the type that declares
     /// it and the member. Statics are left out (the support object has them the
     /// way a class has them), and so are the `external` members of an interop
-    /// type, which are JavaScript.
+    /// type, which are JavaScript, except `[]` and `[]=`:
+    /// [`Self::ext_type_operator_on`] writes the property access.
     pub fn ext_type_member(&self, e: ExprId) -> Option<(ClassId, MemberRef)> {
         self.resolved_ext_type_member(self.common_resolution(e)?)
     }
@@ -174,6 +175,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             MemberRef::Function(f) => {
                 let fe = self.ctx.program.function(f);
                 self.ctx.is_js_member(f)
+                    && fe.kind != FunctionKind::Operator
                     && (fe.kind != FunctionKind::Setter
                         || self
                             .ext_type_getter(owner, self.name(fe.name).trim_end_matches("_="))
@@ -539,12 +541,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     ) -> (Js, Ty) {
         let (targs, subst) = self.owner_type_args(receiver, owner);
         let f = self.ctx.program.function(fid);
-        let key = instance_key(f.kind, self.name(f.name));
-        let support = self.class_ref(owner);
         let ret = match self.ctx.fn_ty(fid).subst_prop(&subst) {
             Ty::Fn { ret, .. } => *ret,
             _ => Ty::Dynamic,
         };
+        if self.ctx.is_js_member(fid) {
+            match (self.name(f.name), operands) {
+                ("[]", [idx]) => {
+                    return self.js_index_get(recv, idx, &crate::ctx::MemberKind::Method(fid), ret);
+                }
+                ("[]=", [idx, value]) => return (Self::js_index_set(recv, idx, value), ret),
+                _ => {}
+            }
+        }
+        let key = instance_key(f.kind, self.name(f.name));
+        let support = self.class_ref(owner);
         let mut all = targs;
         all.push(recv.code.clone());
         all.extend(operands.iter().map(|o| o.code.clone()));
@@ -603,7 +614,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     format!(
                         "{}{} = {}",
                         recv.at(P_PRIMARY),
-                        js::prop_access(&name),
+                        js::path_access(&name),
                         v.at(P_ASSIGN)
                     ),
                     P_ASSIGN,
@@ -1096,7 +1107,9 @@ pub(crate) fn emit_extension_type(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut W
             }
             MemberKind::Constructor(ctor) => {
                 if ctor.external {
-                    if ctx.is_js_class(c) {
+                    // `dart2js` refuses these tear-offs, so those of the
+                    // SDK's types would only be bytes.
+                    if ctx.is_js_class(c) && ctx.sdk_interop_lib != Some(class.library) {
                         cw.line(&external_constructor_tearoff(ctx, c, ctor));
                     }
                     continue;
