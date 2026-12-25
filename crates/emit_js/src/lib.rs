@@ -1418,7 +1418,10 @@ pub fn write_with_options(
 ///   regular expression that did not match, the result of a function without a
 ///   `return`) is the key `null` of the identity maps and sets, which are a
 ///   JavaScript `Map` and `Set` (JS22; the production profile has its own
-///   tables, `sdk_patches`).
+///   tables, `sdk_patches`);
+/// * the first of `0.0` and `-0.0` is the key that a map or set keeps, though a
+///   JavaScript `Map` or `Set` only keeps `0` (JS164; the production profile
+///   patches the same functions, `sdk_patches`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1501,6 +1504,202 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (this[_map$].delete(element)) {",
             "    if (this[_map$].delete(element ?? null)) {",
+        ),
+        // The sign of a zero key.
+        (
+            r##"_js_helper.InternalMap = class InternalMap extends collection.MapBase {
+"##,
+            r##"_js_helper.zeroKeySign = function zeroKeySign(store, key) {
+  if (1 / key < 0 !== (store.zero$key === 0) && !store.has(0)) store.zero$key = 1 / key < 0 ? 0 : void 0;
+};
+_js_helper.storedZeroKey = function storedZeroKey(store, key) {
+  return key === 0 && 1 / key < 0 ? store.zero$key = store : key;
+};
+_js_helper.signedZeroKeys = function signedZeroKeys(store, keys, entries) {
+  return store.zero$key === void 0 ? keys : (function*(zero) {
+    for (let key of keys) {
+      if (entries) {
+        if (key[0] === zero) key[0] = -0;
+      } else if (key === zero) {
+        key = -0;
+      }
+      yield key;
+    }
+  })(store.zero$key);
+};
+_js_helper.InternalMap = class InternalMap extends collection.MapBase {
+"##,
+        ),
+        (
+            r##"    for (let entry of this[_map$].entries()) {
+      action(entry[0], entry[1]);"##,
+            r##"    for (let entry of _js_helper.signedZeroKeys(this[_map$], this[_map$].entries(), true)) {
+      action(entry[0], entry[1]);"##,
+        ),
+        (
+            r##"        key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+      }
+      this[_map$].set(key, value);"##,
+            r##"        key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+      }
+      if (key === 0) _js_helper.zeroKeySign(this[_map$], key);
+      this[_map$].set(key, value);"##,
+        ),
+        (
+            r##"      key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+    }
+    let map = this[_map$];
+    let length = map.size;
+    map.set(key, value);"##,
+            r##"      key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+    }
+    let map = this[_map$];
+    let length = map.size;
+    if (key === 0) _js_helper.zeroKeySign(map, key);
+    map.set(key, value);"##,
+        ),
+        (
+            r##"      value = null;
+    }
+    map.set(key, value);
+    this[_modifications]"##,
+            r##"      value = null;
+    }
+    if (key === 0) _js_helper.zeroKeySign(map, key);
+    map.set(key, value);
+    this[_modifications]"##,
+        ),
+        (
+            r##"      key = _js_helper.putLinkedMapKey(key, keyMap);
+    }
+    map.set(key, value);"##,
+            r##"      key = _js_helper.putLinkedMapKey(key, keyMap);
+    }
+    if (key === 0) _js_helper.zeroKeySign(map, key);
+    map.set(key, value);"##,
+        ),
+        (
+            r##"    let iterator = self[_map$].values();"##,
+            r##"    let iterator = _js_helper.signedZeroKeys(self[_map$], self[_map$].values(), false);"##,
+        ),
+        (
+            r##"      return false;
+    }
+    map.add(key);
+    this[_modifications]"##,
+            r##"      return false;
+    }
+    if (key === 0) _js_helper.zeroKeySign(map, key);
+    map.add(key);
+    this[_modifications]"##,
+        ),
+        (
+            r##"        key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+      }
+      map.add(key);"##,
+            r##"        key = _js_helper.putLinkedMapKey(key, this[_keyMap]);
+      }
+      if (key === 0) _js_helper.zeroKeySign(map, key);
+      map.add(key);"##,
+        ),
+        (
+            r##"        map.set(key ?? null, value);"##,
+            r##"        if (key === 0) _js_helper.zeroKeySign(map, key);
+        map.set(key ?? null, value);"##,
+        ),
+        (
+            r##"    let length = map.size;
+    map.set(key ?? null, value);"##,
+            r##"    let length = map.size;
+    if (key === 0) _js_helper.zeroKeySign(map, key);
+    map.set(key ?? null, value);"##,
+        ),
+        (
+            r##"    if (value == null) value = null;
+    this[_map$].set(key, value);
+    this[_modifications] = this[_modifications] + 1 & 1073741823;
+    return value;
+  }
+  remove(key) {
+    let value = this[_map$].get(key ??= null);"##,
+            r##"    if (value == null) value = null;
+    if (key === 0) _js_helper.zeroKeySign(this[_map$], key);
+    this[_map$].set(key, value);
+    this[_modifications] = this[_modifications] + 1 & 1073741823;
+    return value;
+  }
+  remove(key) {
+    let value = this[_map$].get(key ??= null);"##,
+        ),
+        (
+            r##"    map.set(entries[i] ?? null, entries[i + 1]);"##,
+            r##"    if (entries[i] === 0) _js_helper.zeroKeySign(map, entries[i]);
+    map.set(entries[i] ?? null, entries[i + 1]);"##,
+        ),
+        (
+            r##"    let iterator = this[_isKeys$] ? map[_map$].keys() : map[_map$].values();"##,
+            r##"    let iterator = this[_isKeys$] ? _js_helper.signedZeroKeys(map[_map$], map[_map$].keys(), false) : map[_map$].values();"##,
+        ),
+        (
+            r##"    if (map.has(element ??= null)) return false;
+    map.add(element);"##,
+            r##"    if (map.has(element ??= null)) return false;
+    if (element === 0) _js_helper.zeroKeySign(map, element);
+    map.add(element);"##,
+        ),
+        (
+            r##"      map.add(key ?? null);"##,
+            r##"      if (key === 0) _js_helper.zeroKeySign(map, key);
+      map.add(key ?? null);"##,
+        ),
+        (
+            r##"          if (equals(k, key)) {
+            let value = this[_map$].get(k);"##,
+            r##"          if (equals(k, key)) {
+            let value = this[_map$].get(_js_helper.storedZeroKey(this[_map$], k));"##,
+        ),
+        (
+            r##"          break;
+        }
+      }
+    }
+    this[_map$].set(key, value);"##,
+            r##"          break;
+        }
+      }
+    }
+    this[_map$].set(_js_helper.storedZeroKey(this[_map$], key), value);"##,
+        ),
+        (
+            r##"        if (equals(k, key)) return this[_map$].get(k);
+      }
+      buckets.push(key);
+    }
+    let value = ifAbsent();
+    if (value == null) value = null;
+    this[_map$].set(key, value);"##,
+            r##"        if (equals(k, key)) return this[_map$].get(_js_helper.storedZeroKey(this[_map$], k));
+      }
+      buckets.push(key);
+    }
+    let value = ifAbsent();
+    if (value == null) value = null;
+    this[_map$].set(_js_helper.storedZeroKey(this[_map$], key), value);"##,
+        ),
+        (
+            r##"          let value = map.get(k);
+          map.delete(k);"##,
+            r##"          k = _js_helper.storedZeroKey(map, k);
+          let value = map.get(k);
+          map.delete(k);"##,
+        ),
+        (
+            r##"    this[_map$].add(key);"##,
+            r##"    this[_map$].add(_js_helper.storedZeroKey(this[_map$], key));"##,
+        ),
+        (
+            r##"          this[_map$].delete(k);"##,
+            r##"          this[_map$].delete(_js_helper.storedZeroKey(this[_map$], k));"##,
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

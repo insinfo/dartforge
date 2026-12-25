@@ -1154,8 +1154,8 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     // lookup, as in the `LinkedHashSet` of dart2js (`docs/JS-PRODUCAO-VELOCIDADE.md` §12). Its
     // own iterator walks the cells and checks the modification count before
     // each step, as the `Set`-based one did. Equality is the one of the
-    // JavaScript `Set` (`SameValueZero`): a `NaN` element is found again and
-    // `-0.0` is `0` (the set keeps `0`).
+    // JavaScript `Set` (`SameValueZero`): a `NaN` element is found again, and
+    // `0.0` and `-0.0` are one element, the first that came.
     (
         Some("DARTFORGE_JSPROD_IDENTITY_SET_CELLS"),
         "_internal/js_dev_runtime/private/identity_hash_set.dart",
@@ -1287,8 +1287,7 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         element, element, element)) {
       var t = _nums ??= JS('', 'Object.create(null)');
       if (JS('', '#[#]', t, element) != null) return false;
-      // `-0` is kept as `0`, as the JavaScript `Set` did (`x + 0`).
-      JS('', '#[#] = #', t, element, _link(JS('', '# + 0', element)));
+      JS('', '#[#] = #', t, element, _link(element));
       return true;
     }
     var t = _rest ??= JS('', 'new Map()');
@@ -1398,6 +1397,259 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
   }
 }
 "##,
+    ),
+    // The sign of a zero key (`docs/PENDENCIAS.md`, JS164): the collections
+    // over a JavaScript `Map` or `Set` keep the first of `0.0` and `-0.0`, as
+    // the VM and dart2js, and the store only keeps `0`. A write compares its
+    // key with zero and nothing else; a store without `-0.0` is read with its
+    // own iterators. A constant collection has no `double` key. The tables of
+    // `IdentityMap` and `IdentitySet`, above, keep the key itself. `lookup`
+    // answers its argument, as in dart2js.
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"abstract base class InternalMap<K, V> extends MapBase<K, V>
+"##,
+        r##"/// Called before the zero [key] goes into [store], a JavaScript `Map` or `Set`
+/// in which `0` and `-0` are one key. The first one stays in a Dart
+/// collection, but the store always keeps `0`: when that first one is `-0`,
+/// `0` becomes its `zero$key`, the key that stands for `-0`.
+void zeroKeySign(store, key) {
+  if (JS<bool>('!', r'(1 / # < 0) !== (#.zero$key === 0) && !#.has(0)', key,
+      store, store)) {
+    JS('', r'#.zero$key = 1 / # < 0 ? 0 : void 0', store, key);
+  }
+}
+
+/// The key of [store] for [key] where the equality is the program's, which may
+/// tell `-0` from `0`: the store itself stands for `-0`.
+@notNull
+storedZeroKey(store, key) =>
+    JS('', r'# === 0 && 1 / # < 0 ? #.zero$key = # : #', key, key, store,
+        store, key);
+
+/// The iterator [keys] of the keys of [store] (of its entries, with [entries])
+/// with `-0` in the place of the key that stands for it.
+signedZeroKeys(store, keys, @notNull bool entries) =>
+    JS<bool>('!', r'#.zero$key === void 0', store)
+        ? keys
+        : JS('', r"""(function*(zero, keys, entries) {
+      for (let key of keys) {
+        if (entries) {
+          if (key[0] === zero) key[0] = -0;
+        } else if (key === zero) {
+          key = -0;
+        }
+        yield key;
+      }
+    })(#.zero$key, #, #)""", store, keys, entries);
+
+abstract base class InternalMap<K, V> extends MapBase<K, V>
+"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"JS('Iterable', '#.entries()', _map)"##,
+        r##"JS('Iterable', '#',
+        signedZeroKeys(_map, JS('', '#.entries()', _map), true))"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"        key = putLinkedMapKey(key, keyMap);
+      }
+      JS('', '#.set(#, #)', map, key, value);"##,
+        r##"        key = putLinkedMapKey(key, keyMap);
+      }
+      if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+      JS('', '#.set(#, #)', map, key, value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"      JS('', '#.set(#, #)', _map, key, value);
+    });"##,
+        r##"      if (JS<bool>('!', '# === 0', key)) zeroKeySign(_map, key);
+      JS('', '#.set(#, #)', _map, key, value);
+    });"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"    int length = JS('', '#.size', map);
+    JS('', '#.set(#, #)', map, key, value);"##,
+        r##"    int length = JS('', '#.size', map);
+    if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+    JS('', '#.set(#, #)', map, key, value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"      value = JS('', 'null');
+    }
+    JS('', '#.set(#, #)', map, key, value);"##,
+        r##"      value = JS('', 'null');
+    }
+    if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+    JS('', '#.set(#, #)', map, key, value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_map.dart",
+        r##"      return JS('', '#.get(#)', map, key);
+    }
+    V value = ifAbsent();
+    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);
+    JS('', '#.set(#, #)', map, key, value);"##,
+        r##"      return JS('', '#.get(#)', map, key);
+    }
+    V value = ifAbsent();
+    if (JS<bool>('!', '# === void 0', value)) value = JS<V>('', '#', null);
+    if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+    JS('', '#.set(#, #)', map, key, value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        r##"var iterator = JS('', '#.values()', self._map);"##,
+        r##"var iterator =
+        signedZeroKeys(self._map, JS('', '#.values()', self._map), false);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        r##"    JS('', '#.add(#)', map, key);
+    _modifications"##,
+        r##"    if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+    JS('', '#.add(#)', map, key);
+    _modifications"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/linked_hash_set.dart",
+        r##"      JS('', '#.add(#)', map, key);
+    }
+    if (length"##,
+        r##"      if (JS<bool>('!', '# === 0', key)) zeroKeySign(map, key);
+      JS('', '#.add(#)', map, key);
+    }
+    if (length"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"V value = JS('', '#.get(#)', _map, k)"##,
+        r##"V value = JS('', '#.get(#)', _map, storedZeroKey(_map, k))"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"        if (equals(k, key)) return JS('', '#.get(#)', _map, k);"##,
+        r##"        if (equals(k, key)) {
+          return JS('', '#.get(#)', _map, storedZeroKey(_map, k));
+        }"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"            return JS('', '#.get(#)', _map, k);"##,
+        r##"            return JS('', '#.get(#)', _map, storedZeroKey(_map, k));"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"      }
+    }
+    JS('', '#.set(#, #)', _map, key, value);"##,
+        r##"      }
+    }
+    JS('', '#.set(#, #)', _map, storedZeroKey(_map, key), value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"// coerce undefined to null.
+    JS('', '#.set(#, #)', _map, key, value);"##,
+        r##"// coerce undefined to null.
+    JS('', '#.set(#, #)', _map, storedZeroKey(_map, key), value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"        }
+      }
+      JS('', '#.set(#, #)', _map, key, value);"##,
+        r##"        }
+      }
+      JS('', '#.set(#, #)', _map, storedZeroKey(_map, key), value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"bucket, key);
+      }
+      JS('', '#.set(#, #)', _map, key, value);"##,
+        r##"bucket, key);
+      }
+      JS('', '#.set(#, #)', _map, storedZeroKey(_map, key), value);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"V value = JS('', '#.get(#)', map, k);
+          JS('', '#.delete(#)', map, k);"##,
+        r##"var stored = storedZeroKey(map, k);
+          V value = JS('', '#.get(#)', map, stored);
+          JS('', '#.delete(#)', map, stored);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_map.dart",
+        r##"V value = JS('', '#.get(#)', map, k);
+            JS('', '#.delete(#)', map, k);"##,
+        r##"var stored = storedZeroKey(map, k);
+            V value = JS('', '#.get(#)', map, stored);
+            JS('', '#.delete(#)', map, stored);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        r##"JS('', '#.add(#)', _map, key);"##,
+        r##"JS('', '#.add(#)', _map, storedZeroKey(_map, key));"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/custom_hash_set.dart",
+        r##"JS('', '#.delete(#)', _map, k);"##,
+        r##"JS('', '#.delete(#)', _map, storedZeroKey(_map, k));"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/identity_hash_map.dart",
+        r##"    var iterator =
+        JS('', '# ? #.keys() : #.values()', _isKeys, map._map, map._map);"##,
+        r##"    var iterator = _isKeys
+        ? signedZeroKeys(map._map, JS('', '#.keys()', map._map), false)
+        : JS('', '#.values()', map._map);"##,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/identity_hash_map.dart",
+        r##"    var iterator = JS(
+      '',
+      '# ? #.keys() : #.values()',
+      _isKeys,
+      map._map,
+      map._map,
+    );"##,
+        r##"    var iterator = _isKeys
+        ? signedZeroKeys(
+            map._map,
+            JS('', '#.keys()', map._map),
+            false,
+          )
+        : JS('', '#.values()', map._map);"##,
     ),
     // `gbind` (the instantiation of a generic function, `f<int>`): the
     // wrapper of one type argument passes it and the arguments as written,
@@ -1661,9 +1913,12 @@ mod tests {
 
     #[test]
     fn every_patch_changes_its_text() {
-        for (_, file, old, new) in PATCHES {
+        for (i, (_, file, old, new)) in PATCHES.iter().enumerate() {
             assert_ne!(old, new, "{file}");
             assert!(!old.is_empty(), "{file}");
+            // Two with one result, as the variants of two SDKs, are not undone.
+            let same = |p: &(Option<&str>, &str, &str, &str)| p.1 == *file && p.3 == *new;
+            assert!(!PATCHES[i + 1..].iter().any(same), "{file}: {new}");
         }
     }
 }
