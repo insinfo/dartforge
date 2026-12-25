@@ -1430,6 +1430,8 @@ mod tests {
                     "json_structural_rejection": Shape::new(json).err(),
                     "json_length_calls": calls,
                     "body_proved_factories": proof.returns.len(),
+                    "selector_calls": modules.iter().flat_map(|m| &m.functions).flat_map(|f| &f.blocks).flat_map(|b| &b.instructions)
+                        .filter(|(_, i, _)| matches!(i, I::CallSelector { .. } | I::CallSelectorForward { .. })).count(),
                     "known_selector_receivers": modules.iter().flat_map(|m| &m.functions).flat_map(|f| {
                         f.blocks.iter().flat_map(|b| &b.instructions).filter_map(move |(_, i, _)| match i {
                             I::CallSelector { recv: Operand::Val(v), .. } | I::CallSelectorForward { recv: Operand::Val(v), .. } => Some((f, *v)), _ => None,

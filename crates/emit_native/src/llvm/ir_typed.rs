@@ -66,6 +66,18 @@ define internal i64 @df.typed_bytes(i64 %t) alwaysinline {
   %r = shl i64 %n, %lg
   ret i64 %r
 }
+define internal double @df.f32_of_bits(i64 %b) alwaysinline {
+  %t = trunc i64 %b to i32
+  %f = bitcast i32 %t to float
+  %d = fpext float %f to double
+  ret double %d
+}
+define internal i64 @df.f32_bits(double %d) alwaysinline {
+  %f = fptrunc double %d to float
+  %t = bitcast float %f to i32
+  %b = zext i32 %t to i64
+  ret i64 %b
+}
 define internal i64 @df.typed_base(i64 %t) alwaysinline {
   %a = add i64 %t, 30
   %p = inttoptr i64 %a to ptr
@@ -219,6 +231,8 @@ pub const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.typed_cid", false, false),
     ("df.typed_len_writable", false, false),
     ("df.typed_bytes", false, false),
+    ("df.f32_of_bits", false, false),
+    ("df.f32_bits", false, false),
     ("df.typed_base", false, false),
     ("df.typed_offset", false, false),
     ("df.core_len", false, false),

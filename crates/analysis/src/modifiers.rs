@@ -456,6 +456,84 @@ fn restriction(
     None
 }
 
+/// The classes of `dart:typed_data` nobody may extend, implement, mix in or
+/// constrain a mixin to (`denylistedTypedDataClasses`,
+/// `front_end/lib/src/codes/denylisted_classes.dart`), as Dart 3.6.2 refuses
+/// them; the later `Unmodifiable…View` do not exist in its `dart:typed_data`.
+/// Those of `dart:core` are `subtype_of_disallowed_type` (`clauses.rs`).
+const RESTRICTED_TYPED_DATA: &[&str] = &[
+    "ByteBuffer",
+    "ByteData",
+    "Endian",
+    "Float32List",
+    "Float32x4",
+    "Float32x4List",
+    "Float64List",
+    "Float64x2",
+    "Float64x2List",
+    "Int16List",
+    "Int32List",
+    "Int32x4",
+    "Int32x4List",
+    "Int64List",
+    "Int8List",
+    "TypedData",
+    "TypedDataList",
+    "Uint16List",
+    "Uint32List",
+    "Uint64List",
+    "Uint8ClampedList",
+    "Uint8List",
+];
+
+/// `extending_restricted` of the CFE (`SourceLoader.checkClassSupertypes`): a
+/// class, mixin or enum of `lib` with one of [`RESTRICTED_TYPED_DATA`] as a
+/// direct supertype. A library with class modifiers already gets the error of
+/// the modifier of those classes ([`outside_library`]); an older one, which
+/// ignores the modifiers of the SDK, is refused only here. The analyzer accepts
+/// it: this is a check of the compilers.
+pub fn restricted_supertypes(
+    program: &Program,
+    lib: LibraryId,
+    names: &Interner,
+) -> Vec<(UnitId, Diagnostic)> {
+    let library = program.library(lib);
+    if library.is_sdk || library.features.version().major >= 3 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &e in &program.index().library_classes[lib.0 as usize] {
+        let class = program.class(e);
+        let Some(decl) = class.decl else { continue };
+        if class.library != lib {
+            continue;
+        }
+        let direct = (class.supertype_class.iter())
+            .chain(&class.interface_classes)
+            .chain(&class.mixin_classes)
+            .chain(&class.on_classes);
+        for &s in direct {
+            let supertype = program.class(s);
+            let name = names.resolve(supertype.name);
+            if program.library(supertype.library).uri != "dart:typed_data"
+                || !RESTRICTED_TYPED_DATA.contains(&name)
+            {
+                continue;
+            }
+            let ast = &program.unit(decl.unit).ast;
+            let span = match &ast.decl(decl.decl).kind {
+                DeclKind::Enum(x) => x.name.span,
+                kind => decl_name(kind).unwrap_or(ast.decl(decl.decl).span),
+            };
+            let error = dartforge_types::codes::LANGUAGE_ERROR;
+            let message =
+                format!("{error}'{name}' is restricted and can't be extended or implemented.");
+            out.push((decl.unit, Diagnostic::new(message, span)));
+        }
+    }
+    out
+}
+
 /// `_checkForNoGenerativeConstructorsInSuperclass`: the superclass only has
 /// `factory` constructors (like `Finalizable`).
 fn without_generative_constructor(cx: &Ctx<'_>, id: ClassId) -> bool {

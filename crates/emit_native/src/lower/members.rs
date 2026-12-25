@@ -1201,28 +1201,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .get(cid.0 as usize)
                     .map(|d| d.type_params.to_vec())
                     .unwrap_or_default();
-                // `Null` is the `Null` type, the one `null.runtimeType` is.
-                let null = Some(cid) == self.ctx.core.null_class;
-                let mut r = super::rti::Recipe {
-                    text: if null {
-                        "U".to_string()
-                    } else {
-                        format!("C{}", self.ctx.id_rti(cid))
-                    },
-                    variables: false,
-                };
-                if !params.is_empty() {
-                    let args = self.bounds_instantiation(&params);
-                    r.text.push('<');
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        r.text.push_str(&a.text);
-                        r.variables |= a.variables;
-                    }
-                    r.text.push('>');
-                }
+                let r = self.class_recipe(cid, self.bounds_instantiation(&params));
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {
@@ -1673,27 +1652,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         // `super.x` without a default inherits that of the corresponding parameter of the
-        // superclass constructor.
-        let (sup_fid, explicit_positionals) = self.super_constructor_of(fid)?;
-        let sup_params = &self.ctx.outline.functions.get(sup_fid)?.parameters;
-        let target = if p.kind == ParameterKind::Named {
-            sup_params
-                .iter()
-                .position(|sp| sp.external_name == p.name.map(|n| n.sym))?
-        } else {
-            let k = params[..i]
-                .iter()
-                .filter(|q| q.super_ && q.kind != ParameterKind::Named)
-                .count();
-            let positionals: Vec<usize> = sup_params
-                .iter()
-                .enumerate()
-                .filter(|(_, sp)| sp.kind != ParameterKind::Named)
-                .map(|(j, _)| j)
-                .collect();
-            *positionals.get(explicit_positionals + k)?
-        };
-        self.default_value(sup_fid, target)
+        // superclass constructor, when it is a value of its type.
+        let (owner, index) = self
+            .ctx
+            .inherited_default(FunctionElementId(fid as u32), i)?;
+        self.default_value(owner.0 as usize, index)
     }
 
     /// The constructor to which the factory `fid` redirects
@@ -1710,46 +1673,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let (target, concrete) = self.redirect_target(unit, c.redirect.as_ref()?)?;
         let target = target.0 as usize;
         (target != fid).then_some((target, concrete))
-    }
-
-    /// Superclass constructor called by a constructor (explicit in the
-    /// initializer list or the implicit unnamed one), and how many
-    /// explicit positional arguments it receives.
-    fn super_constructor_of(&self, fid: usize) -> Option<(usize, usize)> {
-        let f = &self.ctx.program.functions[fid];
-        let cid = f.class?;
-        let sup = self.ctx.program.classes[cid.0 as usize].supertype_class?;
-        let sup_class = &self.ctx.program.classes[sup.0 as usize];
-        let FunctionRef::Constructor { unit, member } = f.node else {
-            return None;
-        };
-        let MemberKind::Constructor(c) = &self.ctx.program.unit(unit).ast.member(member).kind
-        else {
-            return None;
-        };
-        let explicit = c.initializers.iter().find_map(|i| match i {
-            ast::Initializer::Super {
-                constructor,
-                arguments,
-                ..
-            } => Some((*constructor, arguments)),
-            _ => None,
-        });
-        let empty = self.ctx.interner.lookup("")?;
-        match explicit {
-            Some((name_str, args)) => {
-                let s = unnamed_new(self.ctx, name_str.map(|n| n.sym)).unwrap_or(empty);
-                let sf = sup_class.constructors.get(&s)?;
-                Some((
-                    sf.0 as usize,
-                    args.args.iter().filter(|a| a.name.is_none()).count(),
-                ))
-            }
-            None => sup_class
-                .constructors
-                .get(&empty)
-                .map(|sf| (sf.0 as usize, 0)),
-        }
     }
 
     /// Matches evaluated arguments with the parameters of `fid`: positional ones in
@@ -1989,29 +1912,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Operand::Constant(Constant::Int(0))
         };
-        // The VM's forwarder passes all the parameters of the member,
-        // with the defaults of the omitted optional ones.
-        let complete_set: Vec<Evaluated> = if matches!(ty, AccessKind::Call) {
-            let values = self.match_args(decl_fid, evaluated);
-            self.ctx.outline.functions[decl_fid]
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(p, v)| {
-                    (
-                        if p.kind == ParameterKind::Named {
-                            p.external_name
-                        } else {
-                            None
-                        },
-                        v,
-                    )
-                })
-                .collect()
-        } else {
-            evaluated.to_vec()
-        };
-        let r = self.call_by_selector_with_tuple(recv, s, &complete_set, tuple);
+        // The omitted optional arguments stay out: the entry of the implementation
+        // that runs, or its `noSuchMethod` forwarder, gives them its own defaults,
+        // which may not be those of the declared member.
+        let r = self.call_by_selector_with_tuple(recv, s, evaluated, tuple);
         if ret == Type::Void {
             Operand::Constant(Constant::Null)
         } else {

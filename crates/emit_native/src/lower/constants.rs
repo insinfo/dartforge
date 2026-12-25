@@ -23,20 +23,15 @@ use dartforge_types::table::{Type as DartType, TypeId};
 mod cache_failure_tests;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
-    /// Name of a `#x` literal; private names carry the identity of the
-    /// library and use a hexadecimal suffix, like the VM's mangled name.
+    /// Name of a `#x` literal ([`crate::context::Context::symbol_text`]).
     pub fn symbol_literal_name(&self, names: &[ast::Name]) -> String {
-        let mut name = names
+        let name = names
             .iter()
             .map(|n| self.ctx.symbol_name(n.sym))
             .collect::<Vec<_>>()
             .join(".");
-        if name.starts_with('_') {
-            let lib = self.ctx.program.unit(self.unit_id).library;
-            let uri = &self.ctx.program.library(lib).uri;
-            name.push_str(&format!("@{:016x}", super::closures::hash_name(uri) as u64));
-        }
-        name
+        let library = self.ctx.program.unit(self.unit_id).library;
+        self.ctx.symbol_text(&name, library)
     }
 
     /// The structural key of the constant expression `e` (`in_const`: inside
@@ -68,7 +63,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             ExprKind::String(s) => {
                 if let Some(v) = s.constant_value() {
-                    return Some(format!("s:{:?}", String::from_utf8_lossy(v.as_bytes())));
+                    return Some(string_key(&v));
                 }
                 // An interpolation of constants is the constant string of its
                 // text (`'MIN = $MIN'` with `const MIN = 1`), as the CFE folds
@@ -76,8 +71,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let mut text = String::new();
                 for part in s.parts.iter() {
                     match part {
+                        // A lone surrogate may pair with the next part: only
+                        // the execution joins them.
                         ast::StringPart::Text(t) => {
-                            text.push_str(&String::from_utf8_lossy(t.as_bytes()))
+                            text.push_str(std::str::from_utf8(t.as_bytes()).ok()?)
                         }
                         ast::StringPart::Interpolation(x) => {
                             let k = self.constant_key(ast, *x, true)?;
@@ -106,8 +103,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let k = self.constant_key(ast, *operand, in_const)?;
                 Some(format!("neg({k})"))
             }
-            ExprKind::Identifier(n) if self.local_const_keys.contains_key(&n.sym) => {
-                self.local_const_keys.get(&n.sym).map(|(k, _)| k.clone())
+            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => {
+                self.local_consts.get(n.sym)?.key().map(str::to_string)
             }
             ExprKind::Binary { op, left, right } => {
                 let a = self.constant_key(ast, *left, true)?;
@@ -381,9 +378,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 self.elements_parts(ast, elements, map)
             }
-            ExprKind::Identifier(n) if self.local_const_keys.contains_key(&n.sym) => {
-                let (_, init) = self.local_const_keys.get(&n.sym)?;
-                self.spread_parts(ast, *init, map)
+            ExprKind::Identifier(n) if self.local_consts.get(n.sym).is_some() => {
+                let c = self.local_consts.get(n.sym)?;
+                self.constant_reader(self.unit_id, c.outer.clone())
+                    .spread_parts(ast, c.initializer(), map)
             }
             ExprKind::Identifier(_) | ExprKind::Property { .. } => {
                 let vid = match self.ctx.get_resolved(self.unit_id, e) {
@@ -569,12 +567,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .args
                 .first()
                 .and_then(|a| match &ast.expr(a.value).kind {
-                    ExprKind::String(s) => s
-                        .constant_value()
-                        .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
+                    ExprKind::String(s) => s.constant_value().map(|v| string_key(&v)),
                     _ => None,
                 })?;
-            return Some(format!("sym:{text:?}"));
+            return Some(format!("sym:{}", text.strip_prefix("s:")?));
         }
         let mut pos = Vec::new();
         let mut named_args = Vec::new();
@@ -724,7 +720,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             g.in_const_context = true;
             // The local `const`s visible here (the getter is another function: it
             // evaluates them again, through the initializer, which is constant).
-            g.local_const_keys = self.local_const_keys.clone();
+            g.local_consts = self.local_consts.clone();
             g.lower_constant_getter(ast, e, &value_symbol, root);
             self.extra_globals
                 .extend(std::mem::take(&mut g.extra_globals));
@@ -1026,6 +1022,23 @@ fn int_operation(op: ast::BinaryOp, x: i64, y: i64) -> Option<i64> {
         }
         _ => return None,
     })
+}
+
+/// The key of a constant string: its text as the `{:?}` of a `String`, with each
+/// lone surrogate as the escape of its code unit, which no other text gives.
+fn string_key(text: &dartforge_frontend::text::DartStr) -> String {
+    if let Ok(text) = std::str::from_utf8(text.as_bytes()) {
+        return format!("s:{text:?}");
+    }
+    let mut key = String::from("s:\"");
+    for c in char::decode_utf16(text.code_units()) {
+        match c {
+            Ok(c) => key.extend(c.escape_debug()),
+            Err(e) => key.push_str(&format!("\\u{{{:x}}}", e.unpaired_surrogate())),
+        }
+    }
+    key.push('"');
+    key
 }
 
 /// The text of a key `s:"…"` (the `{:?}` of a `String`).

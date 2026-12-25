@@ -1,0 +1,22 @@
+objects: Out of Memory
+objects in a counted loop: Out of Memory
+lists in a counted loop: Out of Memory
+objects of a closure in a counted loop: Out of Memory
+recursion without a loop: Out of Memory
+list of null: Out of Memory
+a + b: Out of Memory
+interpolation: Out of Memory
+short texts: Out of Memory
+StringBuffer: Out of Memory
+map: Out of Memory
+set of doubles: Out of Memory
+join: Out of Memory
+closures: Out of Memory
+sync*: Out of Memory
+do while: Out of Memory
+unwound: 16
+kept: Out of Memory true true
+kept: Out of Memory true true
+kept: Out of Memory true true
+async: Out of Memory
+1000

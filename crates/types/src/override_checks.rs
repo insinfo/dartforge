@@ -161,7 +161,10 @@ impl Ctx<'_> {
     /// The type of member `a` as seen by supertype `s` (which inherits or
     /// declares it).
     fn seen_type(&mut self, s: TypeId, a: Finding) -> Option<TypeId> {
-        let sig = self.outline.functions.get(a.function.0 as usize)?.signature;
+        // A patch of the SDK gives the body: the signature is that of the public
+        // declaration (`DateTime.==`, whose patch takes a `dynamic`).
+        let public = self.program.public(a.function);
+        let sig = self.outline.functions.get(public.0 as usize)?.signature;
         let seen = self
             .outline
             .hierarchy

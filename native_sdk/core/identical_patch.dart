@@ -68,12 +68,15 @@ Object _dartforgeCallError(String name) =>
 
 /// The selector the receiver's class does not have (`type`: 0 method, 1
 /// getter, 2 setter): as on the VM, the receiver's `noSuchMethod` gets the
-/// `Invocation`; its result is the call's. 3 is a setter the class does not have
-/// at all: the VM names a private one without the `=`, unlike the forwarder of a
-/// member of its interface (2). With 4 added to `type`, the member is
+/// `Invocation`; its result is the call's. A private `name` ends with the mark of
+/// its library, after an `@`. 3 is a setter the class does not have at all: the VM
+/// puts the `=` after the mark of a private one, so its symbol is shown without
+/// it, unlike that of the forwarder of a member of its interface (2). With 4 added to `type`, the member is
 /// a private one that the receiver's class cannot implement: that throws without
-/// calling `noSuchMethod`.
+/// calling `noSuchMethod`. The VM has no frame of its own there, so this one
+/// stays out of the stack traces.
 @pragma("vm:entry-point")
+@pragma("dartforge:hidden-frame")
 Object? _dartforgeNoSuchMethod(
     Object? receiver,
     int type,
@@ -91,8 +94,9 @@ Object? _dartforgeNoSuchMethod(
     invocation = new _InvocationMirror._withType(
         new Symbol(name), _InvocationMirror._GETTER, null, null, null);
   } else if (kind >= 2) {
+    final mark = kind == 3 ? -1 : name.indexOf("@");
     invocation = new _InvocationMirror._withType(
-        new Symbol(kind == 3 && name.startsWith("_") ? name : "$name="),
+        new Symbol(mark < 0 ? "$name=" : name.replaceRange(mark, mark, "=")),
         _InvocationMirror._SETTER,
         null,
         new List<Object?>.unmodifiable(

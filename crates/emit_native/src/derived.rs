@@ -98,7 +98,7 @@ enum Use {
     /// what a load gives comes from memory that any collection may write.
     Ends,
     /// The number may be read inside the instruction after a collection, or
-    /// goes to a variable that LLVM turns back into a value.
+    /// goes to a variable in memory whose reads are not all known.
     Outlasts,
 }
 
@@ -134,7 +134,6 @@ fn use_of(inst: &Instruction) -> Use {
         | I::ZExt { .. }
         | I::Trunc { .. }
         | I::Bitcast { .. }
-        | I::Simd { .. }
         | I::Phi { .. }
         // A boxed `bool` is one of two constants.
         | I::Box { .. }
@@ -156,6 +155,10 @@ fn use_of(inst: &Instruction) -> Use {
         | I::TypedCall { .. }
         | I::NativeCall { .. }
         | I::CompositeNativeCall { .. } => Use::Computes,
+        I::Simd { op, .. } => match op {
+            OpSimd::Loads | OpSimd::Writes => Use::Ends,
+            _ => Use::Computes,
+        },
         I::ArcDrop { .. }
         | I::ArcStoreStrong { .. }
         | I::SetField { .. }
@@ -251,7 +254,9 @@ pub(crate) fn releases(inst: &Instruction) -> bool {
         Instruction::CallRuntime { name, .. } | Instruction::DeclaredFieldCall { name, .. } => {
             !name.starts_with("df.") || name.starts_with("df.arc.")
         }
-        Instruction::Phi { .. } | Instruction::NativeWrite { .. } => false,
+        Instruction::Phi { .. } | Instruction::NativeWrite { .. } | Instruction::Simd { .. } => {
+            false
+        }
         _ => use_of(inst) != Use::Computes || stays(inst),
     }
 }
@@ -269,8 +274,10 @@ struct Loop {
 /// its value, across the calls in between, so the question is not where the HIR
 /// uses the number, but where LLVM may compute what is made from it:
 /// * by data, through every instruction that is not known to stop it ([`use_of`]);
+/// * by a variable that stayed in memory ([`variables`]): LLVM turns it into
+///   values, and what is written goes to every read of it;
 /// * by a branch on it: arms without an effect become a `select`, and the
-///   `phi`s where they meet a function of the condition;
+///   `phi`s and the variables where they meet a function of the condition;
 /// * by the exit of a loop on it: what the loop counts becomes a formula of the
 ///   condition, and the loop goes away;
 /// * by the return, since the caller may inline the function: there the emitter
@@ -288,8 +295,12 @@ pub(crate) struct Lasting {
     /// the `phi` entries of the successors.
     definition: HashMap<ValueId, (usize, usize)>,
     uses: HashMap<ValueId, Vec<(usize, usize)>>,
-    /// The `phi`s that read a value.
+    /// The `phi`s that read a value; for the number of a write ([`Self::writes`]),
+    /// the reads of the variable.
     phis: HashMap<ValueId, Vec<ValueId>>,
+    /// The writes of the [`variables`], by position. Each one has a number of its
+    /// own, whose definition is the write and whose uses are the reads.
+    writes: HashMap<Point, ValueId>,
     /// The collection points of each block, in order.
     collections: Vec<Vec<usize>>,
     loops: Vec<Loop>,
@@ -322,7 +333,7 @@ struct Decided {
     values: Vec<ValueId>,
     /// Which value the function returns.
     returned: bool,
-    /// What a variable holds.
+    /// What a variable holds whose reads are not all known.
     stored: bool,
     /// The collections on the way there: LLVM moves what the arms have in
     /// common out of them, to before the choice.
@@ -394,6 +405,17 @@ impl Lasting {
             }
             collections.push(points);
         }
+        let mut writes = HashMap::new();
+        let mut next = crate::optimize::operands::largest_ids(f).0;
+        for variable in variables(f).into_values() {
+            for at in variable.writes {
+                next += 1;
+                writes.insert(at, ValueId(next));
+                definition.insert(ValueId(next), at);
+                uses.insert(ValueId(next), variable.reads.iter().map(|r| r.1).collect());
+                phis.insert(ValueId(next), variable.reads.iter().map(|r| r.0).collect());
+            }
+        }
         let (loops, irreducible) = loops(f, &cfg, &order);
         Lasting {
             cfg,
@@ -401,6 +423,7 @@ impl Lasting {
             definition,
             uses,
             phis,
+            writes,
             collections,
             loops,
             irreducible,
@@ -527,16 +550,15 @@ impl Lasting {
         };
         // The loops that make the object: in the next turn, its root is that of
         // another object. A value goes from one turn to the next through a `phi`
-        // of the header, and no root counts for it from there on.
-        let remade: HashSet<usize> = (self.loops.iter())
+        // of the header or a variable, and no root counts for it from there on.
+        let remade: Vec<usize> = (0..self.loops.len())
             .filter(|l| {
                 (objects.iter()).any(|o| {
                     self.definition
                         .get(o)
-                        .is_some_and(|d| l.blocks.contains(&d.0))
+                        .is_some_and(|d| self.loops[*l].blocks.contains(&d.0))
                 })
             })
-            .map(|l| l.header)
             .collect();
         let place = within.map(|l| self.loops[l].blocks.clone());
         let mut returned = false;
@@ -557,6 +579,9 @@ impl Lasting {
                         return None;
                     }
                     match use_of(inst) {
+                        Use::Outlasts if self.writes.contains_key(&(b, k)) => {
+                            made.push(self.writes[&(b, k)]);
+                        }
                         // An allocation with the object alive.
                         Use::Outlasts if inside && !matches!(inst, Instruction::Store { .. }) => {}
                         Use::Outlasts => return None,
@@ -588,9 +613,15 @@ impl Lasting {
             }
             for x in made {
                 let (b, k) = self.definition[&x];
-                let header = matches!(f.blocks[b].instructions[k].1, Instruction::Phi { .. })
-                    && remade.contains(&b);
-                let old = old || header;
+                let next_turn = match f.blocks[b].instructions[k].1 {
+                    Instruction::Phi { .. } => remade.iter().any(|l| self.loops[*l].header == b),
+                    // In which turn the variable is read is not followed.
+                    Instruction::Store { .. } => {
+                        (remade.iter()).any(|l| self.loops[*l].blocks.contains(&b))
+                    }
+                    _ => false,
+                };
+                let old = old || next_turn;
                 if !seen.contains(&(x, true)) && seen.insert((x, old)) {
                     pending.push((x, old));
                 }
@@ -653,7 +684,8 @@ impl Lasting {
     }
 
     /// What depends on the arm that `b` takes: the `phi`s of the blocks where
-    /// paths from different arms meet, and the value returned. A path stops at an
+    /// paths from different arms meet, the variables that one of them wrote, and
+    /// the value returned. A path stops at an
     /// instruction that [`stays`], since the branch stays with it, unless another
     /// arm has the same one: LLVM then runs it once, before the choice.
     fn meetings(&self, f: &Function, b: usize) -> Decided {
@@ -689,6 +721,13 @@ impl Lasting {
         let mut waiting: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         let mut behind: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
         let mut returned: Vec<(usize, &Operand)> = Vec::new();
+        // The writes of the variables on the way, with their arms.
+        let mut written: Vec<(usize, ValueId)> = Vec::new();
+        let writes = |written: &[(usize, ValueId)], arms: &BTreeSet<usize>| -> Vec<ValueId> {
+            (written.iter().filter(|w| arms.contains(&w.0)))
+                .map(|w| w.1)
+                .collect()
+        };
         for &s in &self.cfg.successors[b] {
             let next = if self.order[s] > self.order[b] {
                 &mut waiting
@@ -706,6 +745,7 @@ impl Lasting {
             let x = self.cfg.rpo[at];
             let arm = if arms.len() > 1 {
                 found.values.extend(phis(x));
+                found.values.extend(writes(&written, &arms));
                 x
             } else {
                 *arms.first().expect("a block is reached from an arm")
@@ -721,7 +761,10 @@ impl Lasting {
             let block = &f.blocks[x];
             let mut stop = block.instructions.len() + 1;
             for (k, (_, inst, _)) in block.instructions.iter().enumerate() {
-                found.stored |= matches!(inst, Instruction::Store { .. });
+                match self.writes.get(&(x, k)) {
+                    Some(write) => written.push((arm, *write)),
+                    None => found.stored |= matches!(inst, Instruction::Store { .. }),
+                }
                 if stays(inst) && !shared.contains(&effect(inst)) {
                     stops.push((arm, effect(inst)));
                     stop = k;
@@ -751,6 +794,7 @@ impl Lasting {
         for (at, arms) in behind {
             if arms.len() > 1 {
                 found.values.extend(phis(self.cfg.rpo[at]));
+                found.values.extend(writes(&written, &arms));
             }
         }
         (found, stops)
@@ -767,8 +811,10 @@ impl Lasting {
                 continue;
             }
             for &x in &l.blocks {
-                for (v, inst, _) in &f.blocks[x].instructions {
-                    found.stored |= matches!(inst, Instruction::Store { .. });
+                for (k, (v, inst, _)) in f.blocks[x].instructions.iter().enumerate() {
+                    let write = self.writes.get(&(x, k));
+                    found.stored |= write.is_none() && matches!(inst, Instruction::Store { .. });
+                    let v = write.unwrap_or(v);
                     let outside = |v: &ValueId| {
                         (self.uses.get(v).into_iter().flatten()).any(|(u, _)| !l.blocks.contains(u))
                             || (self.phis.get(v).into_iter().flatten())
@@ -784,6 +830,58 @@ impl Lasting {
         values.sort_unstable_by_key(|v| v.0);
         found.values.extend(values);
     }
+}
+
+/// Where a variable in memory is written and read.
+#[derive(Default)]
+struct Variable {
+    writes: Vec<Point>,
+    reads: Vec<(ValueId, Point)>,
+}
+
+/// The variables of `f` that stay in memory, such as those of a vector type, and
+/// that nothing but `Load` and `Store` touches.
+fn variables(f: &Function) -> BTreeMap<u32, Variable> {
+    let mut found: BTreeMap<u32, Variable> = (f.blocks.iter().flat_map(|b| &b.instructions))
+        .filter(|(_, inst, _)| matches!(inst, Instruction::Alloca(_)))
+        .map(|(v, _, _)| (v.0, Variable::default()))
+        .collect();
+    if found.is_empty() {
+        return found;
+    }
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (k, (v, inst, _)) in block.instructions.iter().enumerate() {
+            let mut lose = |o: &Operand| {
+                if let Operand::Val(x) = o {
+                    found.remove(&x.0);
+                }
+            };
+            match inst {
+                Instruction::Load { ptr, .. } => {
+                    if let Operand::Val(x) = ptr
+                        && let Some(variable) = found.get_mut(&x.0)
+                    {
+                        variable.reads.push((*v, (b, k)));
+                    }
+                }
+                Instruction::Store { ptr, val } => {
+                    lose(val);
+                    if let Operand::Val(x) = ptr
+                        && let Some(variable) = found.get_mut(&x.0)
+                    {
+                        variable.writes.push((b, k));
+                    }
+                }
+                _ => operands(inst, &mut lose),
+            }
+        }
+        terminator_operands(&block.terminator, &mut |o| {
+            if let Operand::Val(x) = o {
+                found.remove(&x.0);
+            }
+        });
+    }
+    found
 }
 
 /// The natural loops of `f`, those with the same header joined, and whether it
@@ -1293,6 +1391,114 @@ mod tests {
         assert_eq!(pins(f(vec![gc()], val(2))), (Pins::After(vec![3]), true));
         assert_eq!(pins(f(vec![gc()], int(0))), (Pins::None, false));
         assert_eq!(pins(f(Vec::new(), val(2))), (Pins::None, true));
+    }
+
+    fn variable() -> (Instruction, Type) {
+        (Instruction::Alloca(Type::I64), Type::Ptr)
+    }
+
+    fn set(variable: u32, v: Operand) -> (Instruction, Type) {
+        let ptr = val(variable);
+        (Instruction::Store { ptr, val: v }, Type::Void)
+    }
+
+    fn get(variable: u32) -> (Instruction, Type) {
+        let (ptr, ty) = (val(variable), Type::I64);
+        (Instruction::Load { ptr, ty }, ty)
+    }
+
+    #[test]
+    fn a_length_in_a_variable_outlasts_the_list() {
+        for (then, expected) in [
+            (vec![gc(), get(1), write(5)], true),
+            (vec![get(1), gc(), write(4)], true),
+            (vec![get(1), write(4), gc()], false),
+            (vec![gc(), write(0)], false),
+            // Something else has the variable.
+            (
+                vec![(
+                    runtime("f", vec![(val(1), Type::Ptr)], Type::Void),
+                    Type::Void,
+                )],
+                true,
+            ),
+        ] {
+            let mut all = vec![variable(), read(), set(1, val(2))];
+            all.extend(then);
+            assert_eq!(outlasts(&function(vec![(all, end())]), 2), expected);
+        }
+        // The length decides which value the variable has.
+        for (then, expected) in [(vec![gc(), get(1), write(7)], true), (vec![get(1)], false)] {
+            let f = function(vec![
+                (
+                    vec![variable(), read(), below(2), set(1, int(7))],
+                    branch(3, 1, 2),
+                ),
+                (vec![set(1, int(11))], Terminator::Branch(BlockId(2))),
+                (then, end()),
+            ]);
+            assert_eq!(outlasts(&f, 2), expected);
+        }
+    }
+
+    /// `for (; k < l.length; k++) { v = v + ..; allocate } allocate; use(v)`.
+    #[test]
+    fn a_length_that_counts_a_variable_is_pinned_after_the_loop() {
+        let f = |after: Vec<_>| {
+            function(vec![
+                (vec![variable()], Terminator::Branch(BlockId(1))),
+                (
+                    vec![
+                        phi(vec![(0, int(0)), (2, val(8))]),
+                        read(),
+                        (Instruction::ICmp(ICmpOp::Slt, val(2), val(3)), Type::I1),
+                    ],
+                    branch(4, 2, 3),
+                ),
+                (
+                    vec![
+                        get(1),
+                        (Instruction::Add(val(5), val(3)), Type::I64),
+                        set(1, val(6)),
+                        (Instruction::Add(val(2), int(1)), Type::I64),
+                        gc(),
+                    ],
+                    Terminator::Branch(BlockId(1)),
+                ),
+                (after, end()),
+            ])
+        };
+        assert_eq!(
+            pins(&f(vec![gc(), get(1), write(11)]), 3),
+            Pins::After(vec![3])
+        );
+        assert_eq!(pins(&f(vec![get(1), write(10), gc()]), 3), Pins::None);
+    }
+
+    /// Each turn makes a list, and the variable takes its length to the next turn.
+    #[test]
+    fn a_variable_with_the_length_of_the_previous_list_outlasts_it() {
+        let make = runtime("dartforge_gc_test", Vec::new(), Type::Ref);
+        let length = |list: u32| {
+            let args = vec![(val(list), Type::Ref)];
+            (runtime("df.typed_len", args, Type::I64), Type::I64)
+        };
+        for (value, expected) in [(val(5), true), (int(1), false)] {
+            let turn = vec![
+                (make.clone(), Type::Ref),
+                get(1),
+                write(3),
+                length(2),
+                set(1, value),
+                gc(),
+                length(2),
+            ];
+            let f = function(vec![
+                (vec![variable()], Terminator::Branch(BlockId(1))),
+                (turn, Terminator::Branch(BlockId(1))),
+            ]);
+            assert_eq!(outlasts(&f, 5), expected);
+        }
     }
 
     /// Each turn makes a list, and the length goes to the next turn: the list

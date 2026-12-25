@@ -22,6 +22,8 @@ executors:
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_TERM_COLOR: always
+      # The programs that the tests compile stop at a small heap.
+      DARTFORGE_HEAP_MAX_MB: '256'
       SCCACHE_DIR: /home/circleci/.sccache
       SCCACHE_CACHE_SIZE: 4G
 

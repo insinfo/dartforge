@@ -231,8 +231,13 @@ fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
 /// Parameter `i` of `fid` is covariant: in the member itself, or because the
 /// corresponding one of a same-named member of some supertype of the class is
 /// (covariance is inherited through overriding: `ParameterElement.isCovariant`
-/// and the `isGenericCovariantImpl` that the CFE propagates).
+/// and the `isGenericCovariantImpl` that the CFE propagates). A member of an
+/// extension type is a static function: nothing overrides it, and its type
+/// arguments are those of the static type of the receiver.
 fn inherited_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+    if (ctx.program.functions[fid].class).is_some_and(|c| ctx.is_extension_type(c)) {
+        return false;
+    }
     if covariant_in(ctx, fid, i) {
         return true;
     }
@@ -553,15 +558,46 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         recv: &Operand,
         evaluated: &[Evaluated],
     ) {
+        self.check_covariants(target, recv, evaluated, |_| true);
+    }
+
+    /// [`Self::check_target_covariants`] for a member `target` of the SDK that a
+    /// program calls directly through the member `decl`. The arguments already
+    /// have the types that `decl` declares, so a closed one needs no test when it
+    /// is `decl` that runs (`String.compareTo(String)`).
+    pub(super) fn check_source_covariants(
+        &mut self,
+        decl: usize,
+        target: usize,
+        recv: &Operand,
+        evaluated: &[Evaluated],
+    ) {
+        let caller = self.ctx.program.library(self.library());
+        if caller.is_sdk || self.in_adapter {
+            return;
+        }
+        let ctx = self.ctx;
+        self.check_covariants(target, recv, evaluated, |t| {
+            decl != target || !closed(ctx, t)
+        });
+    }
+
+    fn check_covariants(
+        &mut self,
+        target: usize,
+        recv: &Operand,
+        evaluated: &[Evaluated],
+        needed: impl Fn(TypeId) -> bool,
+    ) {
         if !super::user_function(self.ctx, target) {
             return;
         }
         let Some(o) = self.ctx.outline.functions.get(target) else {
             return;
         };
-        if !o.type_params.is_empty() {
-            return;
-        }
+        // The type parameters of a generic method, in the type of a covariant
+        // parameter (`void put<U>(Map<T, U> m)`), are the ones of this call.
+        let tuple = (self.armed_tuple.clone()).filter(|_| !o.type_params.is_empty());
         let params = o.parameters.clone();
         let mut positionals = evaluated
             .iter()
@@ -578,6 +614,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let Some(v) = v else { continue };
             if top(self.ctx, p.ty)
+                || !needed(p.ty)
                 || !covariant_parameter(self.ctx, target, i)
                 || self.is_terminated()
             {
@@ -589,22 +626,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let r = self.coerce(recv.clone(), Type::Ref);
-            let saved = (
-                self.this_param.replace(r),
-                std::mem::replace(
-                    &mut self.enclosing_class,
-                    self.ctx.program.functions[target].class,
-                ),
-                std::mem::replace(&mut self.class_by_tuple, false),
-                self.type_tuple.take(),
-            );
-            let typ = self.type_rti(p.ty);
-            (
-                self.this_param,
-                self.enclosing_class,
-                self.class_by_tuple,
-                self.type_tuple,
-            ) = saved;
+            let by_tuple = std::mem::replace(&mut self.class_by_tuple, false);
+            let mut typ = Operand::Constant(Constant::Int(0));
+            self.with_member_type_context(target, Some(r), tuple.clone(), |b| {
+                typ = b.type_rti(p.ty);
+            });
+            self.class_by_tuple = by_tuple;
             // The setter of a field has no written parameter: it is `value`.
             let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
             let context = super::rti::CastContext::Parameter(name.to_string());
