@@ -308,7 +308,9 @@ fn statement_with_relr(
         // Safe ICF: merges only identical functions whose address nobody
         // takes (`.llvm_addrsig`), so the `==` of tear-offs stays correct
         // (`linker_windows.rs`, corpus/native 80).
-        cmd.arg("--icf=safe");
+        if crate::driver::folding_allowed() {
+            cmd.arg("--icf=safe");
+        }
         // `DARTFORGE_KEEP_SYMBOLS=1`: the symbol table stays (profiling).
         if !keep_symbols() && !l.keep_debug_info {
             cmd.arg("--strip-all");
@@ -386,5 +388,7 @@ fn parse_relr(value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
     }
 }
 
+#[cfg(test)]
+mod icf_tests;
 #[cfg(test)]
 mod relr_tests;
