@@ -307,6 +307,10 @@ var dartforgeRegExp = (function () {
     }
 
     var code = [], registers;
+    function flush(nodes, behind) {
+      nodes.forEach(function (node) { emit(node, behind); });
+      return [];
+    }
     function emit(node, behind) {
       var a, b, c;
       switch (node._type) {
@@ -314,7 +318,17 @@ var dartforgeRegExp = (function () {
           code.push(behind ? BACKWARD : FORWARD, node._test);
           break;
         case "sequence":
-          for (a = 0; a < node._items.length; a++) emit(node._items[behind ? node._items.length - 1 - a : a], behind);
+          // Side by side, assertions hold in any order: the ones that look
+          // at one place go before a lookaround, which may read the whole text.
+          for (a = [], b = 0; b < node._items.length; b++) {
+            c = node._items[behind ? node._items.length - 1 - b : b];
+            if (c._type === "look") a.push(c);
+            else {
+              if (["start", "end", "word"].indexOf(c._type) < 0) a = flush(a, behind);
+              emit(c, behind);
+            }
+          }
+          flush(a, behind);
           break;
         case "choice":
           var exits = [];
@@ -363,8 +377,8 @@ var dartforgeRegExp = (function () {
           break;
         default:
           if (node._max === 0) break;
-          if (node._body._type === "char" && !behind && !node._lazy) {
-            code.push(STAR, node._body._test, node._min, node._max);
+          if (node._body._type === "char" && !node._lazy) {
+            code.push(STAR, node._body._test, node._min, node._max, behind);
             break;
           }
           a = registers++;
@@ -376,6 +390,18 @@ var dartforgeRegExp = (function () {
           emit(node._body, behind);
           code.push(NEXT, a, b, node._min, c);
           code[c + 5] = code.length;
+      }
+    }
+
+    // What the first character of every match passes, or undefined when it is
+    // not known: spares a lookbehind at the positions that fail anyway.
+    function first(node) {
+      switch (node._type) {
+        case "char": return node._test;
+        case "group": return first(node._body);
+        case "repeat": return node._min > 0 ? first(node._body) : void 0;
+        case "sequence":
+          for (var i = 0; i < node._items.length; i++) if (["start", "end", "word", "look"].indexOf(node._items[i]._type) < 0) return first(node._items[i]);
       }
     }
 
@@ -402,14 +428,16 @@ var dartforgeRegExp = (function () {
     registers = 2 * groups + 2;
     emit(root, false);
     code.push(MATCH);
-    return { _code: code, _registers: registers, _groups: groups, _names: names, _anchored: anchored(root) };
+    return { _code: code, _registers: registers, _groups: groups, _names: names, _anchored: anchored(root), _first: first(root) };
   }
+
+  function accepts(test, c) { return typeof test === "number" ? test === c : test(c); }
 
   // Matches `program` in `text` at `start`: the registers, or null.
   function run(program, text, start, unicode) {
     var code = program._code, pc = 0, at = start, length = text.length, registers = new Array(program._registers).fill(-1);
     // What to undo and where to go on, in threes: (address, position, the
-    // position down to which one character less is another choice, or -1),
+    // position up to which one character less is another choice, or -1),
     // or (~register, old value, 0).
     var stack = [];
     function write(r, value) {
@@ -421,10 +449,10 @@ var dartforgeRegExp = (function () {
       return unicode && i > 1 && isLow(text.charCodeAt(i - 1)) && isHigh(text.charCodeAt(i - 2)) ? i - 2 : i - 1;
     }
     function read(i) { return unicode ? text.codePointAt(i) : text.charCodeAt(i); }
+    function next(i) { return i + (read(i) > 0xffff ? 2 : 1); }
     // Under `u`, an assertion may hold in the middle of a pair, as in the
     // Dart VM and V8, but no character is read from there.
     function inside(i) { return unicode && i > 0 && i < length && previous(i + 1) < i; }
-    function accepts(test, c) { return typeof test === "number" ? test === c : test(c); }
     // Undoes down to `height`, or to the last choice (true).
     function back(height) {
       while (stack.length > 0 && stack.length !== height) {
@@ -433,7 +461,7 @@ var dartforgeRegExp = (function () {
         else if (height < 0) {
           pc = address;
           at = value;
-          if (value > low && low >= 0) stack.push(address, previous(value), low);
+          if (value !== low && low >= 0) stack.push(address, value > low ? previous(value) : next(value), low);
           return true;
         }
       }
@@ -552,15 +580,16 @@ var dartforgeRegExp = (function () {
           back(registers[a]);
           ok = false;
           break;
-        case STAR: // test, min, max: forward, greedy, one character
+        case STAR: // test, min, max, behind: greedy, one character
           c = b ? -1 : at;
-          for (n = 0; n < code[pc + 3] && at < length && !inside(at) && accepts(a, ok = read(at));) {
-            at += ok > 0xffff ? 2 : 1;
+          ok = code[pc + 4];
+          for (n = 0; n < code[pc + 3] && (ok ? at > 0 : at < length) && !inside(at) && accepts(a, read(ok ? previous(at) : at));) {
+            at = ok ? previous(at) : next(at);
             if (++n === b) c = at;
           }
+          pc += 5;
+          if (at !== c && c >= 0) stack.push(pc, ok ? next(at) : previous(at), c);
           ok = c >= 0;
-          pc += 4;
-          if (at > c && ok) stack.push(pc, previous(at), c);
           break;
         default:
           registers[0] = start;
@@ -600,7 +629,11 @@ var dartforgeRegExp = (function () {
   own(Engine.prototype, "test", function (text) { return this.exec(text) !== null; });
   // The registers of the first match from `at`, or null.
   function search(regexp, text, at, sticky) {
-    for (var found = null; at <= text.length && !(found = run(regexp._program, text, at, regexp.unicode)) && !(sticky || regexp._program._anchored);) at++;
+    var program = regexp._program, first = program._first, found = null;
+    for (; at <= text.length; at++) {
+      // The second half of a pair is left to `run`.
+      if ((first === void 0 || at < text.length && accepts(first, regexp.unicode ? text.codePointAt(at) : text.charCodeAt(at))) && (found = run(program, text, at, regexp.unicode)) || sticky || program._anchored) break;
+    }
     return found;
   }
   // Group `i` of a match.
