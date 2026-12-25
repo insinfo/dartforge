@@ -3670,7 +3670,6 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     }
 
     // Generative constructors.
-    let mut ctor_names: Vec<String> = Vec::new();
     let has_synthetic = class
         .constructors
         .values()
@@ -3722,34 +3721,18 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             &sup.map(|s| tmp.class_ref(s))
                 .unwrap_or_else(|| "core.Object".to_string()),
         );
-        let mut names: Vec<String> = sup
+        let mut names = sup
             .map(|s| {
                 // The superclass may be an application too: it has what it forwards.
                 let declares = ctx.program.constructors_class(s).unwrap_or(s);
-                ctx.program
-                    .class(declares)
-                    .constructors()
-                    .into_iter()
-                    .filter(|(_, f)| {
-                        !ctx.program.function(*f).factory
-                            && ctx.fn_state(*f) != crate::filter::State::Dead
-                    })
-                    .map(|(n, _)| {
-                        let n = ctx.name(n);
-                        if n.is_empty() {
-                            "new".to_string()
-                        } else {
-                            static_member_name(n)
-                        }
-                    })
-                    .collect()
+                forwarded_constructor_names(ctx, declares)
             })
             .unwrap_or_default();
         if names.is_empty() {
-            names.push("new".into());
+            names.push("new");
         }
-        for n in names {
-            ctor_names.push(n.clone());
+        for name in names {
+            let n = static_member_name(name);
             let (params, call) = match (generic, s_generic) {
                 (true, true) => (
                     "_ti, ...args",
@@ -3764,10 +3747,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             } else {
                 ""
             };
-            // `length` needs `dart.defineValue` ([`constructor_assignment`]),
-            // as in the mixin application's forwarders.
             let text = format!("function({params}) {{ {ti}{call} }}");
-            w.line(&constructor_assignment(ctx, c, &cref, &n, &text));
+            w.line(&constructor_assignment(ctx, c, &cref, name, &n, &text));
         }
     } else if ctor_members.is_empty()
         && !is_mixin
@@ -3776,7 +3757,6 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     {
         // Synthetic constructor.
         let jsname = "new";
-        ctor_names.push(jsname.into());
         let mut body = Writer {
             indent: 1,
             ..Writer::default()
@@ -3809,24 +3789,19 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         let MemberKind::Constructor(ctor) = &mem.kind else {
             continue;
         };
-        let name = ctor.name.map(|n| ctx.name(n.sym).to_string());
-        let jsname = name
-            .clone()
-            .map(|n| static_member_name(&n))
-            .unwrap_or("new".into());
-        ctor_names.push(jsname.clone());
+        let name = ctor.name.map_or("new", |n| ctx.name(n.sym));
+        let jsname = static_member_name(name);
         let state = ctx
             .constructor_symbol(ctor.name)
             .and_then(|s| class.constructors.get(&s).copied())
             .map_or(crate::filter::State::Live, |f| ctx.fn_state(f));
-        if state == crate::filter::State::Stub {
+        let text = if state == crate::filter::State::Stub {
             let r = js::string_literal(&ctx.pruned_label(class.library, Some(c), &jsname));
-            let text = format!("function(...a) {{ dart_podado({r}); }}");
-            w.line(&constructor_assignment(ctx, c, &cref, &jsname, &text));
-            continue;
-        }
-        let text = emit_constructor(ctx, m, c, mu, ctor, &fields, generic, is_enum);
-        w.line(&constructor_assignment(ctx, c, &cref, &jsname, &text));
+            format!("function(...a) {{ dart_podado({r}); }}")
+        } else {
+            emit_constructor(ctx, m, c, mu, ctor, &fields, generic, is_enum)
+        };
+        w.line(&constructor_assignment(ctx, c, &cref, name, &jsname, &text));
     }
     // A plain class extending `Object` can be mixed in by a library before
     // 3.0; its field initializers then run through the application too. With
@@ -4452,7 +4427,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     indent(&set)
                 ))
             ));
-        } else if let Some(lit) = eager_literal(ctx, &init, &name) {
+        } else if let Some(lit) = eager_literal(ctx, &init, &name)
+            .filter(|_| !inherits_static_accessor(ctx, c, ctx.name(v.name)))
+        {
             w.line(&format!("{cref}{} = {lit};", js::prop_access(&name)));
         } else {
             let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(&name), indent(&init));
@@ -5356,6 +5333,22 @@ fn native_member_names(ctx: &Ctx, c: ClassId) -> HashSet<String> {
     names
 }
 
+/// Unescaped names of the generative constructors a mixin application forwards.
+fn forwarded_constructor_names<'a>(ctx: &'a Ctx, declares: ClassId) -> Vec<&'a str> {
+    ctx.program
+        .class(declares)
+        .constructors()
+        .into_iter()
+        .filter(|(_, f)| {
+            !ctx.program.function(*f).factory && ctx.fn_state(*f) != crate::filter::State::Dead
+        })
+        .map(|(s, _)| {
+            let name = ctx.name(s);
+            if name.is_empty() { "new" } else { name }
+        })
+        .collect()
+}
+
 /// JS reference to the superclass (with the mixin applications emitted before it).
 fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String {
     let class = ctx.program.class(c);
@@ -5438,27 +5431,9 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         // Forwarding constructors to the superclass, which may be an
         // application too: it has the constructors that it forwards.
         let declares = base_class.map(|b| ctx.program.constructors_class(b).unwrap_or(b));
-        let mut ctor_names: Vec<String> = match declares {
-            Some(b) if Some(b) != ctx.object => ctx
-                .program
-                .class(b)
-                .constructors()
-                .into_iter()
-                // With a filter: only forwards to a base constructor that is live.
-                .filter(|(_, f)| {
-                    !ctx.program.function(*f).factory
-                        && ctx.fn_state(*f) != crate::filter::State::Dead
-                })
-                .map(|(s, _)| {
-                    let n = ctx.name(s);
-                    if n.is_empty() {
-                        "new".to_string()
-                    } else {
-                        n.to_string()
-                    }
-                })
-                .collect(),
-            _ => vec!["new".into()],
+        let mut ctor_names = match declares {
+            Some(b) if Some(b) != ctx.object => forwarded_constructor_names(ctx, b),
+            _ => vec!["new"],
         };
         // Base without a declared constructor: its synthetic `new` (with a filter,
         // it exists only if the base is instantiated).
@@ -5475,24 +5450,16 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
                     && base_class
                         .is_some_and(|b| ctx.class_level(b) == crate::filter::Level::Instantiated)))
         {
-            ctor_names.push("new".into());
+            ctor_names.push("new");
         }
-        for n in ctor_names {
-            let n = if n == "new" {
-                n
-            } else {
-                static_member_name(&n)
-            };
-            // `length` is an own read-only property of every class function,
-            // so a plain `=` does not take (and throws in strict code);
-            // [`constructor_assignment`] writes it with `dart.defineValue`,
-            // and the other names as before.
+        for name in ctor_names {
+            let n = static_member_name(name);
             let text = if base == "core.Object" {
                 format!("function() {{ {fields_init} }}")
             } else {
                 format!("function(...args) {{ {fields_init} {base}.{n}.apply(this, args); }}")
             };
-            w.line(&constructor_assignment(ctx, c, &app, &n, &text));
+            w.line(&constructor_assignment(ctx, c, &app, name, &n, &text));
         }
         if own_fields.is_empty() {
             crate::emit_line!(w, "dart.applyMixin({app}, {mref});");
@@ -6327,22 +6294,38 @@ pub(crate) fn flush_stmts(e: &mut FnEmitter, body: &mut Writer) {
     }
 }
 
-/// `(C.name = f).prototype = C.prototype;`. A name that the constructor
-/// function `C` already has as a read-only property (`length`, `caller`,
-/// `arguments`), or that a superclass's static occupies (an accessor
-/// without a setter), is defined with `dart.defineValue`, as the DDC does.
-fn constructor_assignment(ctx: &Ctx, c: ClassId, cref: &str, jsname: &str, text: &str) -> String {
-    // A superclass's static field or getter is an accessor on its
-    // constructor function (methods and constructors are writable data).
-    let inherited = std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k))
+/// Whether a superclass of `c` has a static `name` (its Dart name, before any
+/// escape) that is an accessor on its constructor function: `C.name = v` would
+/// call the inherited setter, or fail without one. Methods and constructors are
+/// writable data properties.
+fn inherits_static_accessor(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    use crate::ctx::MemberKind::{Field, Getter, Setter};
+
+    std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k))
         .take_while(|&k| Some(k) != ctx.object)
         .any(|k| {
             matches!(
-                ctx.declared_static(k, jsname, false),
-                Some(crate::ctx::MemberKind::Field(_) | crate::ctx::MemberKind::Getter(_))
+                ctx.declared_static(k, name, false),
+                Some(Field(_) | Getter(_))
+            ) || matches!(
+                ctx.declared_static(k, name, true),
+                Some(Setter(f)) if ctx.fn_state(f) != crate::filter::State::Dead
             )
-        });
-    if matches!(jsname, "length" | "caller" | "arguments") || inherited {
+        })
+}
+
+/// `(C.name = f).prototype = C.prototype;`, or a definition of the property, as
+/// in the DDC, when an assignment on `C` does not create it.
+fn constructor_assignment(
+    ctx: &Ctx,
+    c: ClassId,
+    cref: &str,
+    name: &str,
+    jsname: &str,
+    text: &str,
+) -> String {
+    if matches!(jsname, "length" | "caller" | "arguments") || inherits_static_accessor(ctx, c, name)
+    {
         format!(
             "dart.defineValue({cref}, {}, {text}).prototype = {cref}.prototype;",
             js::string_literal(jsname)
