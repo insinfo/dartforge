@@ -1,0 +1,3 @@
+-p dartforge-emit-js --test rejection
+-p dartforge-types
+-p dartforge-analysis --lib

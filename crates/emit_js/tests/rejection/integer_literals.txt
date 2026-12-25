@@ -1,0 +1,1914 @@
+# The errors that the compilers of Dart 3.14.5 give to an integer literal in each
+# place (3.6.2 gives the same ones). First the program, with LITERAL where the
+# literal goes; then, for each target, the literals with the same errors and those
+# errors: the function of the place, where the error is and its text. `2` is the
+# second LITERAL of the line, `2+1` its second character (the digits after a sign),
+# and `c24` the column 24, of an error on the expression that has the literal,
+# which DartForge may give at another column of it.
+
+import 'dart:async';
+double? none() => null;
+double half() => 0.5;
+bool no() => false;
+void show(Object? v) => print('$v ${v is int} ${v is double} ${v is double && v.isNegative}');
+void take(double v) => show(v);
+void takeN(double? v) => show(v);
+class D { final double v; const D(this.v); }
+class N { final num v; const N(this.v); }
+class S { double f = 0.5; double? g; double operator [](double i) => i; void operator []=(int i, double v) => show(v); }
+T same<T>(T v) => v;
+void try_(String name, void Function() f) { print('-- $name'); try { f(); } catch (e) { print('threw ${e.runtimeType}'); } }
+ void p0() { var v = none() ?? LITERAL; show(v); }
+ void p1() { final double? e = half(); var v = e ?? LITERAL; show(v); }
+ void p2() { double v = none() ?? LITERAL; show(v); }
+ void p3() { num v = none() ?? LITERAL; show(v); }
+ void p4() { Object v = none() ?? LITERAL; show(v); }
+ void p5() { dynamic v = none() ?? LITERAL; show(v); }
+ void p6() { num? n = none(); var v = n ?? LITERAL; show(v); }
+ void p7() { var v = none() ?? (LITERAL); show(v); }
+ void p8() { FutureOr<double>? n = none(); var v = n ?? LITERAL; show(v); }
+ void p9() { show(none() ?? LITERAL); }
+ void p10() { print('${none() ?? LITERAL}'); }
+ void p11() { show(same(none() ?? LITERAL)); }
+ void p12() { show(same<double>(none() ?? LITERAL)); }
+ void p13() { show([none() ?? LITERAL].runtimeType); }
+ void p14() { var v = none() ?? none() ?? LITERAL; show(v); }
+ void p15() { show((none() ?? LITERAL) + 1); }
+ void p16() { const double? n = null; const v = n ?? LITERAL; show(v); }
+ void p17() { show(S().g ?? LITERAL); }
+ void p18() { var c = () => none() ?? LITERAL; show(c()); }
+ void p19() { final v = none() ?? LITERAL; show(v is int); }
+ void p20() { double? v = none(); v ??= LITERAL; show(v); }
+ void p21() { double? v = none(); show(v ??= LITERAL); }
+ void p22() { num? v = none(); v ??= LITERAL; show(v); }
+ void p23() { var s = S(); s.g ??= LITERAL; show(s.g); }
+ void p24() { double v = LITERAL; show(v); }
+ void p25() { double? v = LITERAL; show(v); }
+ void p26() { num v = LITERAL; show(v); }
+ void p27() { var v = LITERAL; show(v); }
+ void p28() { Object v = LITERAL; show(v); }
+ void p29() { dynamic v = LITERAL; show(v); }
+ void p30() { int v = LITERAL; show(v); }
+ void p31() { late double v = LITERAL; show(v); }
+ void p32() { double v; v = LITERAL; show(v); }
+ void p33() { show((S()..f = LITERAL).f); }
+class F34 { double v = LITERAL; } void p34() { show(F34().v); }
+double t35 = LITERAL; void p35() { show(t35); }
+class G36 { static double v = LITERAL; } void p36() { show(G36.v); }
+ void p37() { var v = no() ? 0.5 : LITERAL; show(v); }
+ void p38() { double v = no() ? 0.5 : LITERAL; show(v); }
+ void p39() { double? v = no() ? null : LITERAL; show(v); }
+ void p40() { FutureOr<double> v = LITERAL; show(v); }
+ void p41() { FutureOr<double?>? v = LITERAL; show(v); }
+ void p42() { FutureOr<FutureOr<double>> v = LITERAL; show(v); }
+ void p43() { FutureOr<num> v = LITERAL; show(v); }
+T b44<T extends double>() { T v = LITERAL; return v; } void p44() { show(b44<double>()); }
+T? b45<T extends double>() => LITERAL; void p45() { show(b45<double>()); }
+extension type X46(double v) {} void p46() { X46 v = LITERAL; show(v); }
+extension type X47(double v) {} void p47() { show(X47(LITERAL).v); }
+ void p48() { take(LITERAL); }
+ void p49() { takeN(LITERAL); }
+ void p50() { show(same<double>(LITERAL)); }
+ void p51() { double v = same(LITERAL); show(v); }
+void n52({required double v}) => show(v); void p52() { n52(v: LITERAL); }
+ void p53() { dynamic f = take; f(LITERAL); }
+double r54() => LITERAL; void p54() { show(r54()); }
+double? r55() { return LITERAL; } void p55() { show(r55()); }
+ void p56() { double Function() f = () => LITERAL; show(f()); }
+Future<double> r57() async => LITERAL; void p57() { r57().then((v) {}); }
+Iterable<double> r58() sync* { yield LITERAL; } void p58() { show(r58().first); }
+double get r59 => LITERAL; void p59() { show(r59); }
+ void p60() { var v = <double>[LITERAL]; show(v[0]); }
+ void p61() { List<double> v = [LITERAL]; show(v[0]); }
+ void p62() { var v = [0.5, LITERAL]; show(v[1]); }
+ void p63() { var v = <double>[if (!no()) LITERAL else 0.5]; show(v[0]); }
+ void p64() { var v = <double>[for (var i = 0; i < 1; i++) LITERAL]; show(v[0]); }
+ void p65() { var v = <double>[LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL, LITERAL]; show(v[11]); }
+ void p66() { var v = <double>{LITERAL}; show(v.first); }
+ void p67() { var v = <String, double>{'a': LITERAL}; show(v['a']); }
+ void p68() { var v = <double, int>{LITERAL: 1}; show(v.keys.first); }
+ void p69() { var v = <double>[...[LITERAL]]; show(v[0]); }
+ void p70() { (double, {double b}) v = (LITERAL, b: LITERAL); show(v.$1); show(v.b); }
+ void p71() { show(0.5 + LITERAL); }
+ void p72() { double v = 0.5 * LITERAL; show(v); }
+ void p73() { double x = half(); double v = x - LITERAL; show(v); }
+ void p74() { double v = half(); v += LITERAL; show(v); }
+ void p75() { show(0.5 == LITERAL); }
+ void p76() { show(half() < LITERAL); }
+ void p77() { double d = LITERAL + 0.0; show(d == LITERAL); }
+ void p78() { show(half().clamp(0.0, LITERAL)); }
+ void p79() { S()[0] = LITERAL; }
+ void p80() { show(S()[LITERAL]); }
+ void p81() { var v = <double>[0.5]; v[0] = LITERAL; show(v[0]); }
+void o82([double v = LITERAL]) => show(v); void p82() { o82(); }
+void o83({double? v = LITERAL}) => show(v); void p83() { o83(); }
+class H84 { final double v; H84([this.v = LITERAL]); } void p84() { show(H84().v); }
+class I85 { final double? v; I85([this.v = LITERAL]); } class J85 extends I85 { J85([super.v]); } void p85() { show(J85().v); }
+class I86 { final num v; I86([this.v = LITERAL]); } class J86 extends I86 { J86([super.v]); } void p86() { show(J86().v); }
+ void p87() { const double v = LITERAL; show(v); }
+ void p88() { const num v = LITERAL; show(v); }
+ void p89() { show(const <double>[LITERAL][0]); }
+ void p90() { show(const <String, double>{'a': LITERAL}['a']); }
+ void p91() { show(const <double?, int>{null: 1}[null]); const v = <num, int>{LITERAL: 2}; show(v.keys.first); }
+ void p92() { show(const D(LITERAL).v); }
+ void p93() { show(const N(LITERAL).v); }
+ void p94() { show(identical(const D(LITERAL), const D(LITERAL))); }
+ void p95() { show(identical(const N(LITERAL), const N(LITERAL))); }
+ void p96() { const v = 1 == 2 ? 0.5 : LITERAL; show(v); }
+ void p97() { const double v = LITERAL; const t = 'v=$v'; show(t); }
+ void p98() { const v = 0.5 + LITERAL; show(v); }
+enum E99 { a(LITERAL); final double v; const E99(this.v); } void p99() { show(E99.a.v); }
+@D(LITERAL) class K100 {} void p100() { show(K100().runtimeType == K100); }
+extension Y101 on double { double get twice => this * LITERAL; } void p101() { show(0.5.twice); }
+ void p102() { show(switch (none()) { null => LITERAL, var x => x }); }
+ void p103() { double v = switch (none()) { null => LITERAL, var x => x }; show(v); }
+ void p104() { show(switch (half()) { LITERAL => 1, _ => 2 }); }
+ void p105() { num n = LITERAL; show(switch (n) { LITERAL => 1, _ => 2 }); }
+ void p106() { show(switch (half()) { > LITERAL => 1, _ => 2 }); }
+ void p107() { switch (half()) { case LITERAL: show(1); default: show(2); } }
+ void p108() { if (half() case LITERAL || 0.5) show(3); }
+ void p109() { for (double i = LITERAL; i > 9e30; i++) {} show(4); }
+ void p110() { show(LITERAL as num); }
+ void p111() { show(LITERAL is double); }
+ void p112() { try { throw none() ?? LITERAL; } catch (e) { show(e); } }
+Future<double> w113() async { double v = await LITERAL; return v; } void p113() { w113().then((v) {}); }
+ void p114() { double v = LITERAL..toString(); show(v); }
+ void p115() { show(LITERAL.toString()); }
+ void p116() { num? n = half(); if (n is double?) { var v = n ?? LITERAL; show(v); } }
+void main() {
+try_('ifnull_none', p0);
+try_('ifnull_nonnull', p1);
+try_('ifnull_double', p2);
+try_('ifnull_num', p3);
+try_('ifnull_object', p4);
+try_('ifnull_dynamic', p5);
+try_('ifnull_num_left', p6);
+try_('ifnull_parenthesized', p7);
+try_('ifnull_futureor', p8);
+try_('ifnull_argument', p9);
+try_('ifnull_interpolated', p10);
+try_('ifnull_same', p11);
+try_('ifnull_generic_double', p12);
+try_('ifnull_list', p13);
+try_('ifnull_twice', p14);
+try_('ifnull_added', p15);
+try_('ifnull_const', p16);
+try_('ifnull_field', p17);
+try_('ifnull_closure', p18);
+try_('ifnull_final', p19);
+try_('assign_ifnull', p20);
+try_('assign_ifnull_value', p21);
+try_('assign_ifnull_num', p22);
+try_('assign_ifnull_field', p23);
+try_('double', p24);
+try_('double_nullable', p25);
+try_('num', p26);
+try_('var', p27);
+try_('object', p28);
+try_('dynamic', p29);
+try_('int', p30);
+try_('late', p31);
+try_('assigned', p32);
+try_('field', p33);
+try_('initialized_field', p34);
+try_('top_level', p35);
+try_('static_', p36);
+try_('conditional', p37);
+try_('conditional_double', p38);
+try_('conditional_nullable', p39);
+try_('futureor', p40);
+try_('futureor_nullable', p41);
+try_('futureor_futureor', p42);
+try_('futureor_num', p43);
+try_('bound', p44);
+try_('bound_nullable', p45);
+try_('extension_type', p46);
+try_('extension_type_argument', p47);
+try_('argument', p48);
+try_('argument_nullable', p49);
+try_('argument_generic', p50);
+try_('argument_inferred', p51);
+try_('argument_named', p52);
+try_('argument_dynamic', p53);
+try_('return_', p54);
+try_('return_block', p55);
+try_('return_closure', p56);
+try_('return_async', p57);
+try_('yielded', p58);
+try_('getter', p59);
+try_('list', p60);
+try_('list_context', p61);
+try_('list_mixed', p62);
+try_('list_if', p63);
+try_('list_for', p64);
+try_('list_long', p65);
+try_('set', p66);
+try_('map_value', p67);
+try_('map_key', p68);
+try_('spread', p69);
+try_('record', p70);
+try_('operator', p71);
+try_('operator_inferred', p72);
+try_('operator_int', p73);
+try_('compound', p74);
+try_('compare', p75);
+try_('less', p76);
+try_('equal', p77);
+try_('clamp', p78);
+try_('index', p79);
+try_('indexed', p80);
+try_('list_item', p81);
+try_('default_', p82);
+try_('default_nullable', p83);
+try_('default_field', p84);
+try_('default_super', p85);
+try_('default_super_num', p86);
+try_('const_', p87);
+try_('const_num', p88);
+try_('const_list', p89);
+try_('const_map', p90);
+try_('const_map_key', p91);
+try_('const_argument', p92);
+try_('const_argument_num', p93);
+try_('const_identical', p94);
+try_('const_identical_num', p95);
+try_('const_conditional', p96);
+try_('const_text', p97);
+try_('const_operator', p98);
+try_('enum_', p99);
+try_('annotation', p100);
+try_('extension_', p101);
+try_('switch_none', p102);
+try_('switch_double', p103);
+try_('switch_case', p104);
+try_('switch_num', p105);
+try_('switch_relational', p106);
+try_('switch_statement', p107);
+try_('pattern_or', p108);
+try_('loop', p109);
+try_('cast', p110);
+try_('is_', p111);
+try_('throw_', p112);
+try_('awaited', p113);
+try_('cascade', p114);
+try_('method', p115);
+try_('promoted', p116);
+}
+
+=== vm 1 | 9007199254740992 | 0x8000000000000000
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+
+=== vm -0
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+
+=== vm 9007199254740993 | 0x20000000000001 | 0xFFFFFFFFFFFFFFFF | 9_007_199_254_740_993
+p2 c32 A value of type 'num' can't be assigned to a variable of type 'double'.
+p12 c40 The argument type 'num' can't be assigned to the parameter type 'double'.
+p20 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p21 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p23 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p24 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p25 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p31 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p32 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p33 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p34 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p35 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p36 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p38 c31 A value of type 'num' can't be assigned to a variable of type 'double'.
+p39 c32 A value of type 'int?' can't be assigned to a variable of type 'double?'.
+p40 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double>'.
+p41 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double?>?'.
+p42 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<FutureOr<double>>'.
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p47 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p48 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p49 1 The argument type 'int' can't be assigned to the parameter type 'double?'.
+p50 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p51 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p52 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p54 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p55 1 A value of type 'int' can't be returned from a function with return type 'double?'.
+p56 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p57 1 A value of type 'int' can't be returned from an async function with return type 'Future<double>'.
+p58 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p59 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p60 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p61 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p63 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p64 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 2 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 3 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 4 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 5 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 6 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 7 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 8 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 9 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 10 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 11 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 12 A value of type 'int' can't be assigned to a variable of type 'double'.
+p66 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p67 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p68 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p69 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p70 c40 A value of type '(int, {int b})' can't be assigned to a variable of type '(double, {double b})'.
+p79 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p80 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p81 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p82 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p83 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p84 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p85 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p87 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p89 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p90 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p92 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 2 The argument type 'int' can't be assigned to the parameter type 'double'.
+p97 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p99 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p100 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p103 c27 A value of type 'num' can't be assigned to a variable of type 'double'.
+p109 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p113 c42 A value of type 'int' can't be assigned to a variable of type 'double'.
+p114 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+
+=== vm -9223372030412324863 | -0x20000000000001 | -(1)
+p2 c32 A value of type 'num' can't be assigned to a variable of type 'double'.
+p12 c40 The argument type 'num' can't be assigned to the parameter type 'double'.
+p20 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p21 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p23 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p24 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p25 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p31 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p32 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p33 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p34 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p35 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p36 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p38 c31 A value of type 'num' can't be assigned to a variable of type 'double'.
+p39 c32 A value of type 'int?' can't be assigned to a variable of type 'double?'.
+p40 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double>'.
+p41 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double?>?'.
+p42 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<FutureOr<double>>'.
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p47 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p48 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p49 1 The argument type 'int' can't be assigned to the parameter type 'double?'.
+p50 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p51 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p52 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p54 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p55 1 A value of type 'int' can't be returned from a function with return type 'double?'.
+p56 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p57 1 A value of type 'int' can't be returned from an async function with return type 'Future<double>'.
+p58 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p59 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p60 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p61 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p63 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p64 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 2 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 3 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 4 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 5 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 6 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 7 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 8 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 9 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 10 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 11 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 12 A value of type 'int' can't be assigned to a variable of type 'double'.
+p66 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p67 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p68 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p69 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p70 c40 A value of type '(int, {int b})' can't be assigned to a variable of type '(double, {double b})'.
+p79 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p80 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p81 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p82 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p83 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p84 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p85 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p87 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p89 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p90 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p92 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 2 The argument type 'int' can't be assigned to the parameter type 'double'.
+p97 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p99 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p100 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p103 c27 A value of type 'num' can't be assigned to a variable of type 'double'.
+p109 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p113 c42 A value of type 'int' can't be assigned to a variable of type 'double'.
+p114 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+
+=== vm 9223372036854775808 | 100000000000000000000 | 0x20000000000000000
+p3 1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1 The integer literal LITERAL can't be represented in 64 bits.
+p71 1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== vm -9223372036854775808
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== vm 100000000000000000001
+p0 1 The integer literal LITERAL can't be represented in 64 bits.
+p1 1 The integer literal LITERAL can't be represented in 64 bits.
+p2 1 The integer literal LITERAL can't be represented in 64 bits.
+p3 1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1 The integer literal LITERAL can't be represented in 64 bits.
+p5 1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1 The integer literal LITERAL can't be represented in 64 bits.
+p7 1 The integer literal LITERAL can't be represented in 64 bits.
+p8 1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1 The integer literal LITERAL can't be represented in 64 bits.
+p10 1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1 The integer literal LITERAL can't be represented in 64 bits.
+p12 1 The integer literal LITERAL can't be represented in 64 bits.
+p13 1 The integer literal LITERAL can't be represented in 64 bits.
+p14 1 The integer literal LITERAL can't be represented in 64 bits.
+p15 1 The integer literal LITERAL can't be represented in 64 bits.
+p16 1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1 The integer literal LITERAL can't be represented in 64 bits.
+p18 1 The integer literal LITERAL can't be represented in 64 bits.
+p19 1 The integer literal LITERAL can't be represented in 64 bits.
+p20 1 The integer literal LITERAL can't be represented in 64 bits.
+p21 1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1 The integer literal LITERAL can't be represented in 64 bits.
+p23 1 The integer literal LITERAL can't be represented in 64 bits.
+p24 1 The integer literal LITERAL can't be represented in 64 bits.
+p25 1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1 The integer literal LITERAL can't be represented in 64 bits.
+p31 1 The integer literal LITERAL can't be represented in 64 bits.
+p32 1 The integer literal LITERAL can't be represented in 64 bits.
+p33 1 The integer literal LITERAL can't be represented in 64 bits.
+p34 1 The integer literal LITERAL can't be represented in 64 bits.
+p35 1 The integer literal LITERAL can't be represented in 64 bits.
+p36 1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1 The integer literal LITERAL can't be represented in 64 bits.
+p38 1 The integer literal LITERAL can't be represented in 64 bits.
+p39 1 The integer literal LITERAL can't be represented in 64 bits.
+p40 1 The integer literal LITERAL can't be represented in 64 bits.
+p41 1 The integer literal LITERAL can't be represented in 64 bits.
+p42 1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1 The integer literal LITERAL can't be represented in 64 bits.
+p47 1 The integer literal LITERAL can't be represented in 64 bits.
+p48 1 The integer literal LITERAL can't be represented in 64 bits.
+p49 1 The integer literal LITERAL can't be represented in 64 bits.
+p50 1 The integer literal LITERAL can't be represented in 64 bits.
+p51 1 The integer literal LITERAL can't be represented in 64 bits.
+p52 1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1 The integer literal LITERAL can't be represented in 64 bits.
+p54 1 The integer literal LITERAL can't be represented in 64 bits.
+p55 1 The integer literal LITERAL can't be represented in 64 bits.
+p56 1 The integer literal LITERAL can't be represented in 64 bits.
+p57 1 The integer literal LITERAL can't be represented in 64 bits.
+p58 1 The integer literal LITERAL can't be represented in 64 bits.
+p59 1 The integer literal LITERAL can't be represented in 64 bits.
+p60 1 The integer literal LITERAL can't be represented in 64 bits.
+p61 1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1 The integer literal LITERAL can't be represented in 64 bits.
+p63 1 The integer literal LITERAL can't be represented in 64 bits.
+p64 1 The integer literal LITERAL can't be represented in 64 bits.
+p65 1 The integer literal LITERAL can't be represented in 64 bits.
+p65 2 The integer literal LITERAL can't be represented in 64 bits.
+p65 3 The integer literal LITERAL can't be represented in 64 bits.
+p65 4 The integer literal LITERAL can't be represented in 64 bits.
+p65 5 The integer literal LITERAL can't be represented in 64 bits.
+p65 6 The integer literal LITERAL can't be represented in 64 bits.
+p65 7 The integer literal LITERAL can't be represented in 64 bits.
+p65 8 The integer literal LITERAL can't be represented in 64 bits.
+p65 9 The integer literal LITERAL can't be represented in 64 bits.
+p65 10 The integer literal LITERAL can't be represented in 64 bits.
+p65 11 The integer literal LITERAL can't be represented in 64 bits.
+p65 12 The integer literal LITERAL can't be represented in 64 bits.
+p66 1 The integer literal LITERAL can't be represented in 64 bits.
+p67 1 The integer literal LITERAL can't be represented in 64 bits.
+p68 1 The integer literal LITERAL can't be represented in 64 bits.
+p69 1 The integer literal LITERAL can't be represented in 64 bits.
+p70 1 The integer literal LITERAL can't be represented in 64 bits.
+p70 2 The integer literal LITERAL can't be represented in 64 bits.
+p71 1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1 The integer literal LITERAL can't be represented in 64 bits.
+p79 1 The integer literal LITERAL can't be represented in 64 bits.
+p80 1 The integer literal LITERAL can't be represented in 64 bits.
+p81 1 The integer literal LITERAL can't be represented in 64 bits.
+p82 1 The integer literal LITERAL can't be represented in 64 bits.
+p83 1 The integer literal LITERAL can't be represented in 64 bits.
+p84 1 The integer literal LITERAL can't be represented in 64 bits.
+p85 1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1 The integer literal LITERAL can't be represented in 64 bits.
+p87 1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1 The integer literal LITERAL can't be represented in 64 bits.
+p89 1 The integer literal LITERAL can't be represented in 64 bits.
+p90 1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1 The integer literal LITERAL can't be represented in 64 bits.
+p92 1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1 The integer literal LITERAL can't be represented in 64 bits.
+p94 1 The integer literal LITERAL can't be represented in 64 bits.
+p94 2 The integer literal LITERAL can't be represented in 64 bits.
+p95 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1 The integer literal LITERAL can't be represented in 64 bits.
+p97 1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1 The integer literal LITERAL can't be represented in 64 bits.
+p99 1 The integer literal LITERAL can't be represented in 64 bits.
+p100 1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1 The integer literal LITERAL can't be represented in 64 bits.
+p103 1 The integer literal LITERAL can't be represented in 64 bits.
+p104 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1 The integer literal LITERAL can't be represented in 64 bits.
+p107 1 The integer literal LITERAL can't be represented in 64 bits.
+p108 1 The integer literal LITERAL can't be represented in 64 bits.
+p109 1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1 The integer literal LITERAL can't be represented in 64 bits.
+p113 1 The integer literal LITERAL can't be represented in 64 bits.
+p114 1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== vm -9223372036854775809
+p0 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p1 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p2 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p3 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p5 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p7 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p8 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p10 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p12 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p13 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p14 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p15 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p16 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p18 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p19 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p20 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p21 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p23 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p24 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p25 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p31 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p32 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p33 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p34 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p35 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p36 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p38 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p39 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p40 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p41 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p42 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p47 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p48 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p49 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p50 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p51 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p52 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p54 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p55 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p56 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p57 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p58 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p59 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p60 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p61 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p63 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p64 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 3+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 4+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 5+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 6+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 7+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 8+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 9+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 10+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 11+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 12+1 The integer literal LITERAL can't be represented in 64 bits.
+p66 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p67 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p68 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p69 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p70 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p70 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p71 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p78 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p79 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p80 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p81 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p82 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p83 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p84 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p85 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p87 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p89 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p90 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p92 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p94 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p94 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p95 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p96 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p97 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p99 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p100 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p103 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p104 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p106 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p107 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p108 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p109 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p113 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p114 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1+1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== vm (9007199254740993)
+p2 c32 A value of type 'num' can't be assigned to a variable of type 'double'.
+p12 c40 The argument type 'num' can't be assigned to the parameter type 'double'.
+p20 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p21 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p23 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p24 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p25 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p31 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p32 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p33 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p34 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p35 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p36 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p38 c31 A value of type 'num' can't be assigned to a variable of type 'double'.
+p39 c32 A value of type 'int?' can't be assigned to a variable of type 'double?'.
+p40 1+1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double>'.
+p41 1+1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double?>?'.
+p42 1+1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<FutureOr<double>>'.
+p44 1+1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1+1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1+1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p47 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p48 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p49 1+1 The argument type 'int' can't be assigned to the parameter type 'double?'.
+p50 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p51 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p52 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p54 1+1 A value of type 'int' can't be returned from a function with return type 'double'.
+p55 1+1 A value of type 'int' can't be returned from a function with return type 'double?'.
+p56 1+1 A value of type 'int' can't be returned from a function with return type 'double'.
+p57 1+1 A value of type 'int' can't be returned from an async function with return type 'Future<double>'.
+p58 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p59 1+1 A value of type 'int' can't be returned from a function with return type 'double'.
+p60 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p61 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p63 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p64 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 2+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 3+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 4+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 5+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 6+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 7+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 8+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 9+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 10+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 11+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 12+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p66 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p67 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p68 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p69 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p70 c40 A value of type '(int, {int b})' can't be assigned to a variable of type '(double, {double b})'.
+p79 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p80 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p81 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p82 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p83 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p84 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p85 1+1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p87 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p89 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p90 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p92 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 2+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p97 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p99 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p100 1+1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p103 c27 A value of type 'num' can't be assigned to a variable of type 'double'.
+p109 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p113 c42 A value of type 'int' can't be assigned to a variable of type 'double'.
+p114 1+1 A value of type 'int' can't be assigned to a variable of type 'double'.
+
+=== vm -(9223372036854775808)
+p0 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p1 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p2 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p3 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p4 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p5 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p6 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p7 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p8 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p9 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p10 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p11 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p12 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p13 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p14 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p15 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p16 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p17 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p18 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p19 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p20 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p21 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p22 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p23 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p24 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p25 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p26 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p27 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p28 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p29 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p30 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p31 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p32 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p33 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p34 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p35 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p36 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p37 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p38 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p39 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p40 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p41 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p42 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p43 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p44 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p45 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p46 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p47 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p48 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p49 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p50 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p51 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p52 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p53 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p54 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p55 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p56 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p57 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p58 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p59 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p60 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p61 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p62 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p63 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p64 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 3+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 4+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 5+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 6+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 7+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 8+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 9+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 10+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 11+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 12+2 The integer literal LITERAL can't be represented in 64 bits.
+p66 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p67 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p68 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p69 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p70 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p70 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p71 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p72 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p73 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p74 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p75 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p76 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p77 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p77 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p79 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p80 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p81 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p82 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p83 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p84 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p85 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p86 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p87 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p88 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p89 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p90 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p91 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p92 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p93 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p94 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p94 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p95 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p95 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p97 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p98 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p99 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p100 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p101 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p102 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p103 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p104 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p105 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p105 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p107 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p108 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p109 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p110 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p111 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p112 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p113 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p114 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p116 1+2 The integer literal LITERAL can't be represented in 64 bits.
+
+=== web 1 | 9007199254740992 | 0x8000000000000000
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+
+=== web -0
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+
+=== web 9007199254740993 | 0x20000000000001 | 0xFFFFFFFFFFFFFFFF | 9_007_199_254_740_993
+p0 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p1 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p2 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p3 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p4 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p5 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p6 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p7 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p8 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p9 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p10 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p11 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p12 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p13 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p14 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p15 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p16 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p17 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p18 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p19 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p20 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p21 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p22 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p23 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p24 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p25 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p26 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p27 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p28 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p29 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p30 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p31 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p32 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p33 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p34 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p35 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p36 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p37 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p38 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p39 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p40 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p41 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p42 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p43 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p44 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p45 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p46 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p47 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p48 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p49 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p50 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p51 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p52 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p53 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p54 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p55 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p56 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p57 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p58 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p59 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p60 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p61 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p62 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p63 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p64 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 3 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 4 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 5 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 6 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 7 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 8 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 9 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 10 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 11 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 12 The integer literal LITERAL can't be represented exactly in JavaScript.
+p66 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p67 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p68 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p69 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p71 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p72 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p73 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p74 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p75 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p76 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p78 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p79 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p80 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p81 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p82 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p83 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p84 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p85 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p86 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p87 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p88 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p89 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p90 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p91 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p92 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p93 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p96 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p97 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p98 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p99 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p100 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p101 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p102 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p103 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p104 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 2 The integer literal LITERAL can't be represented exactly in JavaScript.
+p106 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p107 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p108 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p109 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p110 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p111 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p112 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p113 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p114 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p115 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p116 1 The integer literal LITERAL can't be represented exactly in JavaScript.
+
+=== web -9223372030412324863 | -0x20000000000001
+p0 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p1 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p2 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p3 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p4 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p5 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p6 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p7 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p8 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p9 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p10 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p11 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p12 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p13 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p14 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p15 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p16 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p17 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p18 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p19 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p20 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p21 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p22 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p23 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p24 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p25 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p26 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p27 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p28 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p29 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p30 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p31 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p32 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p33 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p34 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p35 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p36 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p37 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p38 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p39 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p40 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p41 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p42 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p43 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p44 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p45 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p46 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p47 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p48 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p49 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p50 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p51 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p52 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p53 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p54 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p55 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p56 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p57 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p58 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p59 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p60 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p61 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p62 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p63 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p64 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 3+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 4+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 5+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 6+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 7+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 8+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 9+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 10+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 11+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 12+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p66 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p67 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p68 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p69 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p71 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p72 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p73 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p74 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p75 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p76 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p78 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p79 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p80 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p81 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p82 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p83 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p84 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p85 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p86 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p87 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p88 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p89 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p90 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p91 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p92 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p93 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p96 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p97 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p98 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p99 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p100 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p101 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p102 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p103 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p104 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p106 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p107 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p108 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p109 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p110 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p111 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p112 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p113 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p114 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p116 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+
+=== web 9223372036854775808 | 100000000000000000000 | 0x20000000000000000
+p3 1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1 The integer literal LITERAL can't be represented in 64 bits.
+p71 1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== web -9223372036854775808
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== web 100000000000000000001
+p0 1 The integer literal LITERAL can't be represented in 64 bits.
+p1 1 The integer literal LITERAL can't be represented in 64 bits.
+p2 1 The integer literal LITERAL can't be represented in 64 bits.
+p3 1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1 The integer literal LITERAL can't be represented in 64 bits.
+p5 1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1 The integer literal LITERAL can't be represented in 64 bits.
+p7 1 The integer literal LITERAL can't be represented in 64 bits.
+p8 1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1 The integer literal LITERAL can't be represented in 64 bits.
+p10 1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1 The integer literal LITERAL can't be represented in 64 bits.
+p12 1 The integer literal LITERAL can't be represented in 64 bits.
+p13 1 The integer literal LITERAL can't be represented in 64 bits.
+p14 1 The integer literal LITERAL can't be represented in 64 bits.
+p15 1 The integer literal LITERAL can't be represented in 64 bits.
+p16 1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1 The integer literal LITERAL can't be represented in 64 bits.
+p18 1 The integer literal LITERAL can't be represented in 64 bits.
+p19 1 The integer literal LITERAL can't be represented in 64 bits.
+p20 1 The integer literal LITERAL can't be represented in 64 bits.
+p21 1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1 The integer literal LITERAL can't be represented in 64 bits.
+p23 1 The integer literal LITERAL can't be represented in 64 bits.
+p24 1 The integer literal LITERAL can't be represented in 64 bits.
+p25 1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1 The integer literal LITERAL can't be represented in 64 bits.
+p31 1 The integer literal LITERAL can't be represented in 64 bits.
+p32 1 The integer literal LITERAL can't be represented in 64 bits.
+p33 1 The integer literal LITERAL can't be represented in 64 bits.
+p34 1 The integer literal LITERAL can't be represented in 64 bits.
+p35 1 The integer literal LITERAL can't be represented in 64 bits.
+p36 1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1 The integer literal LITERAL can't be represented in 64 bits.
+p38 1 The integer literal LITERAL can't be represented in 64 bits.
+p39 1 The integer literal LITERAL can't be represented in 64 bits.
+p40 1 The integer literal LITERAL can't be represented in 64 bits.
+p41 1 The integer literal LITERAL can't be represented in 64 bits.
+p42 1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1 The integer literal LITERAL can't be represented in 64 bits.
+p47 1 The integer literal LITERAL can't be represented in 64 bits.
+p48 1 The integer literal LITERAL can't be represented in 64 bits.
+p49 1 The integer literal LITERAL can't be represented in 64 bits.
+p50 1 The integer literal LITERAL can't be represented in 64 bits.
+p51 1 The integer literal LITERAL can't be represented in 64 bits.
+p52 1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1 The integer literal LITERAL can't be represented in 64 bits.
+p54 1 The integer literal LITERAL can't be represented in 64 bits.
+p55 1 The integer literal LITERAL can't be represented in 64 bits.
+p56 1 The integer literal LITERAL can't be represented in 64 bits.
+p57 1 The integer literal LITERAL can't be represented in 64 bits.
+p58 1 The integer literal LITERAL can't be represented in 64 bits.
+p59 1 The integer literal LITERAL can't be represented in 64 bits.
+p60 1 The integer literal LITERAL can't be represented in 64 bits.
+p61 1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1 The integer literal LITERAL can't be represented in 64 bits.
+p63 1 The integer literal LITERAL can't be represented in 64 bits.
+p64 1 The integer literal LITERAL can't be represented in 64 bits.
+p65 1 The integer literal LITERAL can't be represented in 64 bits.
+p65 2 The integer literal LITERAL can't be represented in 64 bits.
+p65 3 The integer literal LITERAL can't be represented in 64 bits.
+p65 4 The integer literal LITERAL can't be represented in 64 bits.
+p65 5 The integer literal LITERAL can't be represented in 64 bits.
+p65 6 The integer literal LITERAL can't be represented in 64 bits.
+p65 7 The integer literal LITERAL can't be represented in 64 bits.
+p65 8 The integer literal LITERAL can't be represented in 64 bits.
+p65 9 The integer literal LITERAL can't be represented in 64 bits.
+p65 10 The integer literal LITERAL can't be represented in 64 bits.
+p65 11 The integer literal LITERAL can't be represented in 64 bits.
+p65 12 The integer literal LITERAL can't be represented in 64 bits.
+p66 1 The integer literal LITERAL can't be represented in 64 bits.
+p67 1 The integer literal LITERAL can't be represented in 64 bits.
+p68 1 The integer literal LITERAL can't be represented in 64 bits.
+p69 1 The integer literal LITERAL can't be represented in 64 bits.
+p70 1 The integer literal LITERAL can't be represented in 64 bits.
+p70 2 The integer literal LITERAL can't be represented in 64 bits.
+p71 1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1 The integer literal LITERAL can't be represented in 64 bits.
+p79 1 The integer literal LITERAL can't be represented in 64 bits.
+p80 1 The integer literal LITERAL can't be represented in 64 bits.
+p81 1 The integer literal LITERAL can't be represented in 64 bits.
+p82 1 The integer literal LITERAL can't be represented in 64 bits.
+p83 1 The integer literal LITERAL can't be represented in 64 bits.
+p84 1 The integer literal LITERAL can't be represented in 64 bits.
+p85 1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1 The integer literal LITERAL can't be represented in 64 bits.
+p87 1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1 The integer literal LITERAL can't be represented in 64 bits.
+p89 1 The integer literal LITERAL can't be represented in 64 bits.
+p90 1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1 The integer literal LITERAL can't be represented in 64 bits.
+p92 1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1 The integer literal LITERAL can't be represented in 64 bits.
+p94 1 The integer literal LITERAL can't be represented in 64 bits.
+p94 2 The integer literal LITERAL can't be represented in 64 bits.
+p95 1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1 The integer literal LITERAL can't be represented in 64 bits.
+p97 1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1 The integer literal LITERAL can't be represented in 64 bits.
+p99 1 The integer literal LITERAL can't be represented in 64 bits.
+p100 1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1 The integer literal LITERAL can't be represented in 64 bits.
+p103 1 The integer literal LITERAL can't be represented in 64 bits.
+p104 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1 The integer literal LITERAL can't be represented in 64 bits.
+p107 1 The integer literal LITERAL can't be represented in 64 bits.
+p108 1 The integer literal LITERAL can't be represented in 64 bits.
+p109 1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1 The integer literal LITERAL can't be represented in 64 bits.
+p113 1 The integer literal LITERAL can't be represented in 64 bits.
+p114 1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== web -9223372036854775809
+p0 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p1 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p2 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p3 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p4 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p5 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p6 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p7 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p8 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p9 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p10 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p11 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p12 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p13 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p14 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p15 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p16 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p17 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p18 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p19 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p20 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p21 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p22 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p23 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p24 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p25 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p26 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p27 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p28 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p29 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p30 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p31 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p32 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p33 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p34 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p35 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p36 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p37 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p38 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p39 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p40 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p41 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p42 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p43 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p44 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p45 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p46 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p47 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p48 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p49 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p50 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p51 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p52 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p53 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p54 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p55 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p56 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p57 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p58 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p59 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p60 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p61 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p62 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p63 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p64 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 3+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 4+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 5+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 6+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 7+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 8+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 9+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 10+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 11+1 The integer literal LITERAL can't be represented in 64 bits.
+p65 12+1 The integer literal LITERAL can't be represented in 64 bits.
+p66 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p67 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p68 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p69 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p70 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p70 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p71 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p72 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p73 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p74 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p75 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p76 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p77 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p77 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p78 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p79 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p80 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p81 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p82 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p83 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p84 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p85 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p86 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p87 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p88 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p89 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p90 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p91 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p92 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p93 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p94 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p94 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p95 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p95 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p96 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p97 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p98 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p99 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p100 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p101 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p102 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p103 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p104 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p105 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p105 2+1 The integer literal LITERAL can't be represented in 64 bits.
+p106 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p107 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p108 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p109 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p110 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p111 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p112 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p113 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p114 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+1 The integer literal LITERAL can't be represented in 64 bits.
+p116 1+1 The integer literal LITERAL can't be represented in 64 bits.
+
+=== web (9007199254740993)
+p0 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p1 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p2 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p3 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p4 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p5 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p6 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p7 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p8 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p9 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p10 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p11 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p12 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p13 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p14 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p15 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p16 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p17 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p18 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p19 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p20 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p21 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p22 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p23 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p24 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p25 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p26 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p27 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p28 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p29 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p30 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p31 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p32 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p33 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p34 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p35 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p36 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p37 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p38 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p39 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p40 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p41 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p42 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p43 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p44 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p45 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p46 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p47 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p48 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p49 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p50 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p51 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p52 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p53 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p54 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p55 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p56 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p57 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p58 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p59 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p60 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p61 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p62 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p63 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p64 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 3+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 4+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 5+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 6+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 7+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 8+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 9+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 10+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 11+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p65 12+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p66 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p67 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p68 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p69 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p70 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p71 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p72 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p73 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p74 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p75 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p76 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p77 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p78 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p79 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p80 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p81 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p82 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p83 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p84 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p85 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p86 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p87 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p88 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p89 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p90 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p91 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p92 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p93 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p94 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p95 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p96 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p97 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p98 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p99 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p100 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p101 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p102 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p103 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p104 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p105 2+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p106 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p107 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p108 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p109 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p110 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p111 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p112 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p113 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p114 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p115 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+p116 1+1 The integer literal LITERAL can't be represented exactly in JavaScript.
+
+=== web -(1)
+p2 c32 A value of type 'num' can't be assigned to a variable of type 'double'.
+p12 c40 The argument type 'num' can't be assigned to the parameter type 'double'.
+p20 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p21 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p23 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p24 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p25 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p31 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p32 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p33 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p34 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p35 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p36 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p38 c31 A value of type 'num' can't be assigned to a variable of type 'double'.
+p39 c32 A value of type 'int?' can't be assigned to a variable of type 'double?'.
+p40 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double>'.
+p41 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<double?>?'.
+p42 1 A value of type 'int' can't be assigned to a variable of type 'FutureOr<FutureOr<double>>'.
+p44 1 A value of type 'int' can't be assigned to a variable of type 'T'.
+p45 1 A value of type 'int' can't be returned from a function with return type 'T?'.
+p46 1 A value of type 'int' can't be assigned to a variable of type 'X46'.
+p47 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p48 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p49 1 The argument type 'int' can't be assigned to the parameter type 'double?'.
+p50 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p51 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p52 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p54 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p55 1 A value of type 'int' can't be returned from a function with return type 'double?'.
+p56 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p57 1 A value of type 'int' can't be returned from an async function with return type 'Future<double>'.
+p58 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p59 1 A value of type 'int' can't be returned from a function with return type 'double'.
+p60 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p61 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p63 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p64 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 2 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 3 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 4 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 5 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 6 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 7 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 8 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 9 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 10 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 11 A value of type 'int' can't be assigned to a variable of type 'double'.
+p65 12 A value of type 'int' can't be assigned to a variable of type 'double'.
+p66 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p67 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p68 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p69 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p70 c40 A value of type '(int, {int b})' can't be assigned to a variable of type '(double, {double b})'.
+p79 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p80 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p81 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p82 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p83 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p84 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p85 1 A value of type 'int' can't be assigned to a variable of type 'double?'.
+p87 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p89 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p90 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p92 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p94 2 The argument type 'int' can't be assigned to the parameter type 'double'.
+p97 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p99 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p100 1 The argument type 'int' can't be assigned to the parameter type 'double'.
+p103 c27 A value of type 'num' can't be assigned to a variable of type 'double'.
+p109 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p113 c42 A value of type 'int' can't be assigned to a variable of type 'double'.
+p114 1 A value of type 'int' can't be assigned to a variable of type 'double'.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+
+=== web -(9223372036854775808)
+p0 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p1 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p2 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p3 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p4 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p5 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p6 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p7 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p8 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p9 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p10 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p11 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p12 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p13 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p14 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p15 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p16 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p17 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p18 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p19 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p20 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p21 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p22 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p23 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p24 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p25 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p26 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p27 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p28 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p29 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p30 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p31 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p32 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p33 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p34 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p35 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p36 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p37 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p38 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p39 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p40 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p41 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p42 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p43 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p44 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p45 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p46 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p47 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p48 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p49 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p50 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p51 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p52 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p53 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p54 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p55 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p56 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p57 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p58 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p59 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p60 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p61 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p62 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p63 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p64 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 3+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 4+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 5+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 6+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 7+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 8+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 9+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 10+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 11+2 The integer literal LITERAL can't be represented in 64 bits.
+p65 12+2 The integer literal LITERAL can't be represented in 64 bits.
+p66 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p67 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p68 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p69 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p70 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p70 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p71 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p72 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p73 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p74 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p75 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p76 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p77 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p77 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p78 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p79 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p80 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p81 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p82 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p83 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p84 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p85 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p86 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p87 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p88 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p89 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p90 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p91 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p92 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p93 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p94 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p94 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p95 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p95 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p96 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p97 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p98 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p99 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p100 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p101 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p102 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p103 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p104 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p105 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p105 2+2 The integer literal LITERAL can't be represented in 64 bits.
+p106 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p107 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p108 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p109 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p110 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p111 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p112 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p113 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p114 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p115 1 The operator 'unary-' isn't defined for the type 'String'.
+p115 1+2 The integer literal LITERAL can't be represented in 64 bits.
+p116 1+2 The integer literal LITERAL can't be represented in 64 bits.

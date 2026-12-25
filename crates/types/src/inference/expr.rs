@@ -2165,17 +2165,19 @@ pub(crate) fn infer_at(
         ExprKind::Int(_) => {
             let s = inf.greatest_closure_of(ctx);
             let (int, double) = (inf.core.int, inf.core.double);
-            let typ = if !inf.the_is_unknown(ctx) && inf.sub(double, s) && !inf.sub(int, s) {
-                double
-            } else {
-                int
-            };
+            let in_double_context =
+                !inf.the_is_unknown(ctx) && inf.sub(double, s) && !inf.sub(int, s);
             let the_negated = cx.negated_literal == Some(e);
             if the_negated {
                 cx.negated_literal = None;
             }
-            super::integers::literal_out_of_range(inf, cx, e, typ, the_negated);
-            typ
+            if inf.table.for_compile {
+                super::integers::compiled_type(inf, cx, e, in_double_context, the_negated)
+            } else {
+                let typ = if in_double_context { double } else { int };
+                super::integers::literal_out_of_range(inf, cx, e, typ, the_negated);
+                typ
+            }
         }
         ExprKind::Double(_) => inf.core.double,
         ExprKind::Bool(_) => inf.core.bool_,
