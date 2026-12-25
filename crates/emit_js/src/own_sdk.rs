@@ -985,7 +985,7 @@ fn const_int_expr(
 }
 
 /// The unit and initializer of the `const` variable `v`.
-fn const_initializer(
+pub(crate) fn const_initializer(
     p: &dartforge_elements::model::Program,
     v: VariableId,
 ) -> Option<(dartforge_elements::model::UnitId, ast::ExprId)> {
@@ -1012,7 +1012,7 @@ fn const_initializer(
 
 /// A decimal or `0x` hexadecimal `int` literal without separators, if it fits
 /// in 53 bits.
-fn int_literal_value(text: &str) -> Option<i64> {
+pub(crate) fn int_literal_value(text: &str) -> Option<i64> {
     let v = match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
         Some(h) => i64::from_str_radix(h, 16).ok()?,
         None => text.parse::<i64>().ok()?,

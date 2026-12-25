@@ -1,15 +1,13 @@
 //! Patterns: JS conditions with bindings made by side effect.
 
 use crate::body::FnEmitter;
-use crate::js::{self, Js, P_AND, P_OR, P_PRIMARY};
+use crate::js::{self, Js, P_ADD, P_AND, P_ASSIGN, P_EQ, P_OR, P_PRIMARY, P_REL, P_UNARY};
 use crate::ty::Ty;
 use dartforge_frontend::ast::{self, BinaryOp, PatternKind};
 use dartforge_intern::SymbolId;
+use rustc_hash::FxHashMap as HashMap;
 
 impl<'m, 'a> FnEmitter<'m, 'a> {
-    /// JS condition that tests `value_js` (of type `vty`) against the pattern,
-    /// binding variables (`(x = v, true)`); `binds` receives the (symbol, type)
-    /// pairs to declare.
     /// The type schema a declaration pattern gives its initializer as the
     /// context (`var (IntFn a) = C()` tears off `C.call`); `None` for the
     /// unknown `_`.
@@ -85,6 +83,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// JS condition that tests `value_js` (of type `vty`) against the
+    /// pattern, binding variables (`(x = v, true)`); `binds` receives the
+    /// (symbol, type, JS name) triples to declare. `value_js` is evaluated
+    /// as many times as the condition needs: a temporary or a local.
     pub fn pattern_cond(
         &mut self,
         p: ast::PatternId,
@@ -93,37 +95,701 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         binds: &mut Vec<(SymbolId, Ty, String)>,
         irrefutable: bool,
     ) -> String {
-        let pat = self.ast().pattern(p);
-        let v = Js::prim(value_js.to_string());
-        match &pat.kind {
-            PatternKind::Wildcard { ty } => match ty {
-                Some(t) => {
-                    let t = self.resolve_type(*t);
-                    if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
-                        "true".into()
-                    } else {
-                        self.is_test(&v, &t).code
+        let (mut scope, reset) = self.pattern_scope(&[p], vty, irrefutable, false);
+        let c = self.pattern_js(
+            &mut scope,
+            ROOT,
+            p,
+            &Js::prim(value_js),
+            vty,
+            binds,
+            irrefutable,
+        );
+        let c = if scope.writes.is_empty() {
+            c
+        } else {
+            and(c, Js::prim(format!("({}, true)", scope.writes.join(", "))))
+        };
+        match reset {
+            Some(r) => and(Js::prim(format!("({r}, true)")), c).code,
+            None => c.code,
+        }
+    }
+
+    /// [`Self::pattern_cond`] for one of several patterns that match the
+    /// same value (the cases of a `switch`), sharing the reads of `scope`
+    /// (from [`Self::pattern_scope`] over all of them).
+    pub fn pattern_cond_in(
+        &mut self,
+        scope: &mut PatternScope,
+        p: ast::PatternId,
+        value_js: &str,
+        vty: &Ty,
+        binds: &mut Vec<(SymbolId, Ty, String)>,
+        irrefutable: bool,
+    ) -> String {
+        self.pattern_js(scope, ROOT, p, &Js::prim(value_js), vty, binds, irrefutable)
+            .code
+    }
+
+    /// The reads that `patterns`, matched in turn against one value (of
+    /// type `vty`), share: a getter, `length`, `[]`, `sublist`,
+    /// `containsKey`, an operator of a relational pattern or the `==` of a
+    /// constant one reached by the same path runs once, and the others reuse
+    /// its result (the specification's caching of a `switch`, the CFE's
+    /// `MatchingCache`). Each read that more than one place may make gets a
+    /// flag and a value; the text that clears the flags comes back, to run
+    /// before the first pattern. A read without effect (a plain field, a
+    /// primitive comparison) needs neither when nothing with an effect can
+    /// run between two of its places: no `guarded` case and no read with an
+    /// effect in any pattern; it is then made again.
+    pub fn pattern_scope(
+        &mut self,
+        patterns: &[ast::PatternId],
+        vty: &Ty,
+        irrefutable: bool,
+        guarded: bool,
+    ) -> (PatternScope, Option<String>) {
+        let mut counts = ReadCounts::default();
+        for &p in patterns {
+            self.count_pattern_reads(p, ROOT, Some(vty.clone()), irrefutable, &mut counts);
+        }
+        let effects = guarded || counts.effects;
+        let mut shared: Vec<String> = counts
+            .places
+            .into_iter()
+            .filter(|(_, (n, pure))| *n > 1 && (effects || !*pure))
+            .map(|(k, _)| k)
+            .collect();
+        shared.sort();
+        let mut scope = PatternScope::default();
+        let mut resets = Vec::new();
+        for key in shared {
+            let (flag, value) = (self.temp(), self.temp());
+            resets.push(format!("{flag} = false"));
+            scope.slots.insert(key, (flag, value));
+        }
+        let reset = (!resets.is_empty()).then(|| resets.join(", "));
+        (scope, reset)
+    }
+
+    /// Counts, per key, the places of `p` that may make a read (the keys of
+    /// [`Self::pattern_js`], through the same functions), and whether each
+    /// read is free of effects. `known` is the static type of the value at
+    /// `path` when it is known here.
+    fn count_pattern_reads(
+        &mut self,
+        p: ast::PatternId,
+        path: &str,
+        known: Option<Ty>,
+        irrefutable: bool,
+        counts: &mut ReadCounts,
+    ) {
+        match &self.ast().pattern(p).kind {
+            PatternKind::Wildcard { .. } => {}
+            PatternKind::Variable { name, .. } => {
+                if self.is_constant_identifier(p, irrefutable) {
+                    counts.add(constant_key(path, &self.identifier_text(name.sym)), false);
+                }
+            }
+            PatternKind::Constant(e) => {
+                // `c == v` with a literal `c` is a primitive comparison.
+                let pure = self.literal(*e);
+                counts.add(constant_key(path, &self.constant_text(*e)), pure);
+            }
+            PatternKind::Relational { op, value } => {
+                // The operator of a non-null primitive value is JavaScript's,
+                // unless the type lacks it and an extension adds it.
+                let pure = self.literal(*value)
+                    && known
+                        .as_ref()
+                        .is_some_and(|t| self.primitive_operator(t, *op));
+                counts.add(relational_key(path, *op, &self.constant_text(*value)), pure);
+            }
+            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                let (a, b) = (*a, *b);
+                self.count_pattern_reads(a, path, known.clone(), irrefutable, counts);
+                self.count_pattern_reads(b, path, known, irrefutable, counts);
+            }
+            PatternKind::Parenthesized(inner) => {
+                self.count_pattern_reads(*inner, path, known, irrefutable, counts)
+            }
+            PatternKind::NullCheck(inner) => {
+                let known = known.map(|t| t.non_null());
+                self.count_pattern_reads(*inner, path, known, irrefutable, counts)
+            }
+            PatternKind::NullAssert(inner) => {
+                let known = known.map(|t| t.non_null());
+                self.count_pattern_reads(*inner, &format!("{path}!"), known, irrefutable, counts)
+            }
+            PatternKind::Cast { pattern, ty } => {
+                let t = self.resolve_type(*ty);
+                let path = cast_path(path, &t);
+                self.count_pattern_reads(*pattern, &path, Some(t), irrefutable, counts)
+            }
+            PatternKind::List { elements, .. } => {
+                let key = self.list_length_key(path);
+                counts.add(key, false);
+                let rest = elements
+                    .iter()
+                    .position(|e| matches!(e, ast::ListPatternElement::Rest(_)));
+                let n = elements.len();
+                for (i, el) in elements.iter().enumerate() {
+                    let (key, q) = match el {
+                        ast::ListPatternElement::Pattern(q) => (element_key(path, i, n, rest), *q),
+                        ast::ListPatternElement::Rest(Some(q)) => {
+                            (sublist_key(path, i, n - i - 1), *q)
+                        }
+                        ast::ListPatternElement::Rest(None) => continue,
+                    };
+                    counts.add(key.clone(), false);
+                    self.count_pattern_reads(q, &key, None, irrefutable, counts);
+                }
+            }
+            PatternKind::Map { entries, .. } => {
+                for e in entries.iter() {
+                    let k = self.constant_text(e.key);
+                    counts.add(map_contains_key(path, &k), false);
+                    let key = map_get_key(path, &k);
+                    counts.add(key.clone(), false);
+                    self.count_pattern_reads(e.value, &key, None, irrefutable, counts);
+                }
+            }
+            PatternKind::Record { fields } => {
+                let (pos, named) = match known.as_ref().map(Ty::non_null) {
+                    Some(Ty::Record { pos, named, .. }) => (pos, named),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                let mut pi = 0;
+                for f in fields.iter() {
+                    let (sub, fty) = match self.pattern_field_name(f) {
+                        Some(n) => {
+                            let fty = named.iter().find(|(x, _)| *x == n).map(|(_, t)| t.clone());
+                            (format!("{path}{}", js::record_field_access(&n)), fty)
+                        }
+                        None => {
+                            pi += 1;
+                            (format!("{path}.${pi}"), pos.get(pi - 1).cloned())
+                        }
+                    };
+                    self.count_pattern_reads(f.pattern, &sub, fty, irrefutable, counts);
+                }
+            }
+            PatternKind::Object { ty, fields } => {
+                let t = self.resolve_type(*ty);
+                for f in fields.iter() {
+                    let Some(n) = self.pattern_field_name(f) else {
+                        continue;
+                    };
+                    let key = self.getter_key(path, &t, &n);
+                    let field = self.effect_free_field(&t, &n);
+                    let pure = field.is_some();
+                    counts.add(key.clone(), pure);
+                    self.count_pattern_reads(f.pattern, &key, field, irrefutable, counts);
+                }
+            }
+        }
+    }
+
+    /// The type of the field `n` that every instance of `t` reads as a plain
+    /// data property of its own class's declaration (no getter anywhere:
+    /// `accessor_inline::plain_field` and `single_target`), so that reading
+    /// it has no effect.
+    fn effect_free_field(&self, t: &Ty, n: &str) -> Option<Ty> {
+        let m = self.ctx.lookup_member(t, n, false, self.lib)?;
+        let crate::ctx::MemberKind::Field(v) = m.kind else {
+            return None;
+        };
+        let sym = self.ctx.sym(n)?;
+        (crate::accessor_inline::plain_field(self.ctx, m.class, v)
+            && crate::accessor_inline::single_target(self.ctx, &t.non_null(), m.class, &[sym]))
+        .then(|| self.ctx.member_ty(&m))
+    }
+
+    /// The guard `e` of a case whose pattern is `p` writes nothing and calls
+    /// no code of the program: literals, locals and the pattern's own
+    /// variables, `!`, `&&`, `||`, `is`, and the operators of non-null
+    /// primitive values (`==` and `!=` also of nullable ones). A guard that
+    /// may throw (`~/`) is fine: it ends the `switch`.
+    pub fn effect_free_guard(&self, e: ast::ExprId, p: Option<ast::PatternId>) -> bool {
+        let mut names = Vec::new();
+        if let Some(p) = p {
+            self.pattern_variable_names(p, &mut names);
+        }
+        self.effect_free_expr(e, &names)
+    }
+
+    fn effect_free_expr(&self, e: ast::ExprId, names: &[SymbolId]) -> bool {
+        let primitive = |x: ast::ExprId, nullable: bool| {
+            self.common_type(x).is_some_and(|t| {
+                self.ctx.is_js_primitive(&t.non_null()) && (nullable || !t.is_nullable())
+            })
+        };
+        let operator = |x: ast::ExprId, op: &str| {
+            self.common_type(x)
+                .is_some_and(|t| self.primitive_member(&t, op))
+        };
+        match &self.expr(e).kind {
+            // A `late` local with an initializer runs it on its first read.
+            ast::ExprKind::Identifier(n) => {
+                names.contains(&n.sym)
+                    || (matches!(
+                        self.resolve_ident(n.sym),
+                        crate::expr::IdentTarget::Local(..)
+                    ) && self
+                        .lookup_local(n.sym)
+                        .is_some_and(|l| l.lazy_init.is_none()))
+            }
+            ast::ExprKind::Parenthesized(x) => self.effect_free_expr(*x, names),
+            ast::ExprKind::Is { value, .. } => self.effect_free_expr(*value, names),
+            ast::ExprKind::Unary {
+                op: ast::UnaryOp::Not,
+                operand,
+            } => self.effect_free_expr(*operand, names),
+            ast::ExprKind::Unary {
+                op: ast::UnaryOp::Neg,
+                operand,
+            } => self.effect_free_expr(*operand, names) && operator(*operand, "unary-"),
+            ast::ExprKind::Binary { op, left, right } => {
+                let operands =
+                    self.effect_free_expr(*left, names) && self.effect_free_expr(*right, names);
+                operands
+                    && match op {
+                        BinaryOp::And | BinaryOp::Or => true,
+                        BinaryOp::Eq | BinaryOp::NotEq => primitive(*left, true),
+                        BinaryOp::IfNull | BinaryOp::NotBinary => false,
+                        _ => operator(*left, crate::expr::binop_name(*op)),
+                    }
+            }
+            _ => self.literal(e),
+        }
+    }
+
+    /// `op` of a value of type `t` is the SDK's own operator of a non-null
+    /// primitive (`==` and `!=` always are, also of a nullable one).
+    fn primitive_operator(&self, t: &Ty, op: BinaryOp) -> bool {
+        match op {
+            BinaryOp::Eq | BinaryOp::NotEq => self.ctx.is_js_primitive(&t.non_null()),
+            _ => self.primitive_member(t, crate::expr::binop_name(op)),
+        }
+    }
+
+    /// The member `name` of the non-null primitive type `t` is declared by
+    /// the type itself, not added by an extension (`String < String`).
+    fn primitive_member(&self, t: &Ty, name: &str) -> bool {
+        !t.is_nullable()
+            && self.ctx.is_js_primitive(t)
+            && self.ctx.lookup_member(t, name, false, self.lib).is_some()
+    }
+
+    /// The variables that the pattern `p` declares.
+    fn pattern_variable_names(&self, p: ast::PatternId, out: &mut Vec<SymbolId>) {
+        match &self.ast().pattern(p).kind {
+            PatternKind::Variable { name, .. } => out.push(name.sym),
+            PatternKind::Wildcard { .. }
+            | PatternKind::Constant(_)
+            | PatternKind::Relational { .. } => {}
+            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                self.pattern_variable_names(*a, out);
+                self.pattern_variable_names(*b, out);
+            }
+            PatternKind::NullCheck(q)
+            | PatternKind::NullAssert(q)
+            | PatternKind::Parenthesized(q)
+            | PatternKind::Cast { pattern: q, .. } => self.pattern_variable_names(*q, out),
+            PatternKind::List { elements, .. } => {
+                for el in elements.iter() {
+                    match el {
+                        ast::ListPatternElement::Pattern(q)
+                        | ast::ListPatternElement::Rest(Some(q)) => {
+                            self.pattern_variable_names(*q, out)
+                        }
+                        ast::ListPatternElement::Rest(None) => {}
                     }
                 }
-                None => "true".into(),
-            },
+            }
+            PatternKind::Map { entries, .. } => {
+                for en in entries.iter() {
+                    self.pattern_variable_names(en.value, out);
+                }
+            }
+            PatternKind::Record { fields } | PatternKind::Object { fields, .. } => {
+                for f in fields.iter() {
+                    self.pattern_variable_names(f.pattern, out);
+                }
+            }
+        }
+    }
+
+    /// A number, string (without interpolation), `true`, `false` or `null`.
+    fn literal(&self, e: ast::ExprId) -> bool {
+        match &self.expr(e).kind {
+            ast::ExprKind::Int(_)
+            | ast::ExprKind::Double(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::Null => true,
+            ast::ExprKind::String(s) => s
+                .parts
+                .iter()
+                .all(|p| matches!(p, ast::StringPart::Text(_))),
+            _ => false,
+        }
+    }
+
+    /// A bare identifier in a matching context: a constant pattern.
+    fn is_constant_identifier(&self, p: ast::PatternId, irrefutable: bool) -> bool {
+        match &self.ast().pattern(p).kind {
             PatternKind::Variable {
                 ty,
                 name,
                 final_,
                 var_,
-            } if !irrefutable
-                && ty.is_none()
-                && !*final_
-                && !*var_
-                && !matches!(
-                    self.resolve_ident(name.sym),
-                    crate::expr::IdentTarget::Unknown
-                ) =>
+            } => {
+                !irrefutable
+                    && ty.is_none()
+                    && !*final_
+                    && !*var_
+                    && !matches!(
+                        self.resolve_ident(name.sym),
+                        crate::expr::IdentTarget::Unknown
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    /// The text that identifies a constant of a pattern in a key: equal texts
+    /// are the same constant (the CFE keys it by its value, `ConstantKey`).
+    /// Numbers, strings, `true`, `false` and `null` are their values; a name
+    /// of a constant variable is its initializer's text; a constant creation
+    /// or literal is its static type (inferred type arguments included) and
+    /// the texts of its parts. Anything else is its own source, which only
+    /// the same source in the same unit and type shares. User text is always
+    /// quoted, so no two keys run together.
+    fn constant_text(&self, e: ast::ExprId) -> String {
+        self.constant_text_at(e, 0)
+    }
+
+    fn constant_text_at(&self, e: ast::ExprId, depth: usize) -> String {
+        let src = |s: &Self| {
+            let span = s.expr(e).span;
+            format!(
+                "src{:?}:{:?}:{:?}",
+                s.unit,
+                s.common_type(e),
+                &s.source()[span.start..span.end]
+            )
+        };
+        if depth > 8 {
+            return src(self);
+        }
+        let parts = |s: &Self, xs: &mut dyn Iterator<Item = ast::ExprId>| {
+            xs.map(|x| s.constant_text_at(x, depth + 1))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        match &self.expr(e).kind {
+            ast::ExprKind::Int(span) => {
+                let text = &self.source()[span.start..span.end];
+                match crate::own_sdk::int_literal_value(text) {
+                    Some(v) => format!("i{v}"),
+                    None => src(self),
+                }
+            }
+            ast::ExprKind::Double(span) => {
+                let text: String = self.source()[span.start..span.end]
+                    .chars()
+                    .filter(|c| *c != '_')
+                    .collect();
+                match text.parse::<f64>() {
+                    Ok(v) => format!("d{}", v.to_bits()),
+                    Err(_) => src(self),
+                }
+            }
+            ast::ExprKind::Bool(b) => format!("b{b}"),
+            ast::ExprKind::Null => "null".to_string(),
+            ast::ExprKind::String(lit) => match lit.constant_value() {
+                Some(v) => format!("s{v:?}"),
+                None => src(self),
+            },
+            ast::ExprKind::Unary {
+                op: ast::UnaryOp::Neg,
+                operand,
+            } if matches!(
+                self.expr(*operand).kind,
+                ast::ExprKind::Int(_) | ast::ExprKind::Double(_)
+            ) =>
             {
-                // Bare identifier in a matching context: a constant pattern.
+                format!("-{}", self.constant_text_at(*operand, depth + 1))
+            }
+            ast::ExprKind::Parenthesized(x) => self.constant_text_at(*x, depth + 1),
+            ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. } => {
+                let var = match self.common_resolution(e) {
+                    Some(dartforge_types::resolved::Resolved::Element(
+                        dartforge_elements::model::Element::Variable(v),
+                    )) => Some(*v),
+                    Some(dartforge_types::resolved::Resolved::Element(
+                        dartforge_elements::model::Element::Function(f),
+                    )) => self.ctx.program.function(*f).variable,
+                    Some(dartforge_types::resolved::Resolved::Member {
+                        member: dartforge_types::resolved::MemberRef::Variable(v),
+                        ..
+                    }) => Some(*v),
+                    _ => None,
+                };
+                match var {
+                    Some(v) => self.constant_variable_text(v, depth),
+                    None => src(self),
+                }
+            }
+            ast::ExprKind::InstanceCreation { arguments, .. }
+            | ast::ExprKind::Call { arguments, .. } => {
+                let ctor = match self.common_resolution(e) {
+                    Some(dartforge_types::resolved::Resolved::Constructor(f)) => Some(*f),
+                    _ => None,
+                };
+                let Some(ctor) = ctor else {
+                    return src(self);
+                };
+                let mut named: Vec<(String, ast::ExprId)> = Vec::new();
+                let mut positional = Vec::new();
+                for a in arguments.args.iter() {
+                    match a.name {
+                        Some(n) => named.push((self.name(n.sym).to_string(), a.value)),
+                        None => positional.push(a.value),
+                    }
+                }
+                named.sort_by(|a, b| a.0.cmp(&b.0));
+                let named: Vec<String> = named
+                    .iter()
+                    .map(|(n, x)| format!("{n}:{}", self.constant_text_at(*x, depth + 1)))
+                    .collect();
+                format!(
+                    "new{ctor:?}{:?}({};{})",
+                    self.common_type(e),
+                    parts(self, &mut positional.into_iter()),
+                    named.join(",")
+                )
+            }
+            ast::ExprKind::List { elements, .. } | ast::ExprKind::SetOrMap { elements, .. } => {
+                let mut items = Vec::new();
+                for el in elements.iter() {
+                    match el {
+                        ast::CollectionElement::Expression(x) => items.push(*x),
+                        ast::CollectionElement::MapEntry {
+                            key,
+                            value,
+                            null_aware_key: false,
+                            null_aware_value: false,
+                        } => {
+                            items.push(*key);
+                            items.push(*value);
+                        }
+                        _ => return src(self),
+                    }
+                }
+                format!(
+                    "lit{:?}[{}]",
+                    self.common_type(e),
+                    parts(self, &mut items.into_iter())
+                )
+            }
+            _ => src(self),
+        }
+    }
+
+    /// The key text of the constant variable `v`: its initializer's, read in
+    /// the unit that declares it; a constant without one (an enum value) is
+    /// the variable itself.
+    fn constant_variable_text(
+        &self,
+        v: dartforge_elements::model::VariableId,
+        depth: usize,
+    ) -> String {
+        if !self.ctx.program.variable(v).const_ {
+            return format!("var{v:?}");
+        }
+        match crate::own_sdk::const_initializer(self.ctx.program, v) {
+            Some((unit, init)) if unit == self.unit => self.constant_text_at(init, depth + 1),
+            Some((unit, init)) => {
+                FnEmitter::new(self.ctx, self.m, unit, None, true).constant_text_at(init, depth + 1)
+            }
+            None => format!("var{v:?}"),
+        }
+    }
+
+    /// The key text of a bare identifier that a pattern compares with
+    /// (`case limit:`): that of the constant it names.
+    fn identifier_text(&self, sym: SymbolId) -> String {
+        let var = match self.resolve_ident(sym) {
+            crate::expr::IdentTarget::Element(dartforge_elements::model::Element::Variable(v)) => {
+                Some(v)
+            }
+            crate::expr::IdentTarget::Element(dartforge_elements::model::Element::Function(f)) => {
+                self.ctx.program.function(f).variable
+            }
+            crate::expr::IdentTarget::Static(_, crate::ctx::MemberKind::Field(v)) => Some(v),
+            _ => None,
+        };
+        match var {
+            Some(v) => self.constant_variable_text(v, 0),
+            None => format!("id{:?}", self.name(sym)),
+        }
+    }
+
+    /// The key of the getter `n` of a value matched by an object pattern of
+    /// type `t`, as the CFE's `createPropertyGetExpression`: an instance
+    /// member, or a dynamic one, by its name alone (`DynamicAccessKey`: the
+    /// same call on the same value runs the same member, whatever the type
+    /// that named it); an extension member, or one of an extension type, by
+    /// the member and its type arguments (`StaticAccessKey`).
+    fn getter_key(&self, path: &str, t: &Ty, n: &str) -> String {
+        if let Some((owner, args, _)) = self.ext_type_pattern_member(t, n) {
+            return format!("{path}.{n}@{owner:?}{args:?}");
+        }
+        if self.ctx.lookup_member(t, n, false, self.lib).is_some() || t.is_dynamic() {
+            return format!("{path}.{n}");
+        }
+        match self.find_extension_member(t, n, false) {
+            Some((_, fid, subst)) => {
+                let mut subst: Vec<_> = subst.into_iter().collect();
+                subst.sort_by_key(|(k, _)| *k);
+                format!("{path}.{n}@{fid:?}{subst:?}")
+            }
+            None => format!("{path}.{n}"),
+        }
+    }
+
+    /// The member `n` of the erased extension type `t` (or of one it
+    /// implements): its owner, the owner's type arguments and the member.
+    fn ext_type_pattern_member(
+        &self,
+        t: &Ty,
+        n: &str,
+    ) -> Option<(
+        dartforge_elements::model::ClassId,
+        Vec<Ty>,
+        dartforge_types::resolved::MemberRef,
+    )> {
+        let Ty::Iface { class, .. } = t.non_null() else {
+            return None;
+        };
+        if !crate::extension_type::is_erased_extension_type(self.ctx, class) {
+            return None;
+        }
+        let sym = self.ctx.sym(n)?;
+        self.ext_type_and_supers(t.non_null())
+            .into_iter()
+            .find_map(|(c, args)| {
+                let cls = self.ctx.program.class(c);
+                if let Some(&f) = cls.instance_members.get(&sym) {
+                    return Some((c, args, dartforge_types::resolved::MemberRef::Function(f)));
+                }
+                cls.representation
+                    .filter(|r| self.ctx.program.variable(*r).name == sym)
+                    .map(|r| (c, args, dartforge_types::resolved::MemberRef::Variable(r)))
+            })
+    }
+
+    /// The key of the `length` that a list pattern reads: the instance getter
+    /// `length` (`DynamicAccessKey`), so that `List(length: 2) && [_, _]`
+    /// reads it once.
+    fn list_length_key(&self, path: &str) -> String {
+        format!("{path}.length")
+    }
+
+    /// Evaluates `expr` (a read of the value at `key`) at most once for
+    /// `sub`, which builds the condition on the value it is given. The value
+    /// is first a placeholder; how many times the condition uses it decides:
+    /// none, no read (unless `must_eval`: a getter runs even for `_`); one,
+    /// the read in its place; more, a temporary. A key that several places
+    /// read (`PatternScope::slots`) reads into its value once, behind its
+    /// flag.
+    fn read_value<F>(
+        &mut self,
+        scope: &mut PatternScope,
+        key: &str,
+        expr: Js,
+        must_eval: bool,
+        sub: F,
+    ) -> Js
+    where
+        F: FnOnce(&mut Self, &mut PatternScope, &Js) -> Js,
+    {
+        scope.next_mark += 1;
+        let mark = format!("\u{1}p{}\u{1}", scope.next_mark);
+        let c = sub(self, scope, &Js::prim(mark.clone()));
+        let uses = c.code.matches(&mark).count();
+        if uses == 0 && !must_eval {
+            return c;
+        }
+        if let Some((flag, value)) = scope.slots.get(key).cloned() {
+            let read = Js::prim(format!(
+                "({flag} || ({value} = {}, {flag} = true))",
+                expr.at(P_ASSIGN)
+            ));
+            return and(read, replace_mark(c, &mark, &value));
+        }
+        match uses {
+            0 => and(Js::prim(format!("({}, true)", expr.at(P_ASSIGN))), c),
+            1 => {
+                let inline = expr.at(P_PRIMARY).into_owned();
+                replace_mark(c, &mark, &inline)
+            }
+            _ => {
+                let t = self.temp();
+                let read = Js::prim(format!("({t} = {}, true)", expr.at(P_ASSIGN)));
+                and(read, replace_mark(c, &mark, &t))
+            }
+        }
+    }
+
+    /// `test` (a call with possible effects: an operator of the value, the
+    /// `==` of a constant, `containsKey`) evaluated once for all the places
+    /// of `key`.
+    fn shared_test(&mut self, scope: &PatternScope, key: &str, test: Js) -> Js {
+        match scope.slots.get(key) {
+            Some((flag, value)) => Js::new(
+                format!(
+                    "({flag} || ({value} = {}, {flag} = true)) && {value}",
+                    test.at(P_ASSIGN)
+                ),
+                P_AND,
+            ),
+            None => test,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pattern_js(
+        &mut self,
+        scope: &mut PatternScope,
+        path: &str,
+        p: ast::PatternId,
+        v: &Js,
+        vty: &Ty,
+        binds: &mut Vec<(SymbolId, Ty, String)>,
+        irrefutable: bool,
+    ) -> Js {
+        let pat = self.ast().pattern(p);
+        let value_js = v.code.as_str();
+        match &pat.kind {
+            PatternKind::Wildcard { ty } => match ty {
+                Some(t) => {
+                    let t = self.resolve_type(*t);
+                    if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
+                        Js::prim("true")
+                    } else {
+                        self.is_test(v, &t)
+                    }
+                }
+                None => Js::prim("true"),
+            },
+            PatternKind::Variable { name, .. } if self.is_constant_identifier(p, irrefutable) => {
                 let (c, cty) = self.emit_identifier_value(name.sym);
-                self.emit_equals(&c, &cty, &v, vty).code
+                let test = self.emit_equals(&c, &cty, v, vty);
+                let key = constant_key(path, &self.identifier_text(name.sym));
+                self.shared_test(scope, &key, test)
             }
             PatternKind::Variable { ty, name, .. } => {
                 let (test, bty) = match ty {
@@ -132,7 +798,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
                             (None, t)
                         } else {
-                            (Some(self.is_test(&v, &t).code), t)
+                            (Some(self.is_test(v, &t)), t)
                         }
                     }
                     None => (None, vty.clone()),
@@ -168,13 +834,25 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     Some(t)
                         if self.checks.explicit_casts && !crate::own_sdk::is_top(self.ctx, &t) =>
                     {
-                        self.as_cast(&v, &t).code
+                        self.as_cast(v, &t).code
                     }
                     _ => value_js.to_string(),
                 };
-                let assign = format!("({jsn} = {value}, true)");
+                // Inside a `try` or a local function, where a failure leaves
+                // the variables observable, a pattern assignment writes them
+                // only once the whole pattern has matched and its
+                // conversions have passed: the value waits in a temporary.
+                // Elsewhere each is written when matched, as the CFE does
+                // (`hasObservableEffect`, `DelayedAssignment`).
+                let assign = if self.pattern_assign && (self.try_depth > 0 || self.fn_depth > 0) {
+                    let t = self.temp();
+                    scope.writes.push(format!("{jsn} = {t}"));
+                    Js::prim(format!("({t} = {value}, true)"))
+                } else {
+                    Js::prim(format!("({jsn} = {value}, true)"))
+                };
                 match test {
-                    Some(t) => format!("{} && {assign}", Js::new(t, P_PRIMARY).at(P_AND)),
+                    Some(t) => and(t, assign),
                     None => assign,
                 }
             }
@@ -184,7 +862,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let saved = std::mem::replace(&mut self.in_const, true);
                 let (c, cty) = self.emit_expr(*e, Some(vty));
                 self.in_const = saved;
-                self.emit_equals(&c, &cty, &v, vty).code
+                let test = self.emit_equals(&c, &cty, v, vty);
+                let key = constant_key(path, &self.constant_text(*e));
+                self.shared_test(scope, &key, test)
             }
             PatternKind::Relational { op, value } => {
                 // `== .x` / `!= .x` (3.10): the shorthand uses the type of the matched value.
@@ -208,57 +888,80 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         });
                     self.emit_expr(*value, param.as_ref())
                 };
+                let key = relational_key(path, *op, &self.constant_text(*value));
                 match op {
-                    BinaryOp::Eq => self.emit_equals(&v, vty, &c, &cty).code,
-                    BinaryOp::NotEq => {
-                        format!("!{}", self.emit_equals(&v, vty, &c, &cty).paren().code)
+                    BinaryOp::Eq | BinaryOp::NotEq => {
+                        let test = self.emit_equals(v, vty, &c, &cty);
+                        let test = self.shared_test(scope, &key, test);
+                        if *op == BinaryOp::Eq {
+                            test
+                        } else {
+                            Js::new(format!("!{}", test.at(P_UNARY)), P_UNARY)
+                        }
                     }
-                    _ => self.emit_binop_values(*op, v, vty, c, &cty, None).0.code,
+                    _ => {
+                        let test = self.emit_binop_values(*op, v.clone(), vty, c, &cty, None).0;
+                        self.shared_test(scope, &key, test)
+                    }
                 }
             }
             PatternKind::Or(a, b) => {
-                let ca = self.pattern_cond(*a, value_js, vty, binds, irrefutable);
-                let cb = self.pattern_cond(*b, value_js, vty, binds, irrefutable);
-                format!(
-                    "{} || {}",
-                    Js::new(ca, P_PRIMARY).at(P_OR),
-                    Js::new(cb, P_PRIMARY).at(P_OR + 1)
-                )
+                let ca = self.pattern_js(scope, path, *a, v, vty, binds, irrefutable);
+                let cb = self.pattern_js(scope, path, *b, v, vty, binds, irrefutable);
+                or(ca, cb)
             }
             PatternKind::And(a, b) => {
-                let ca = self.pattern_cond(*a, value_js, vty, binds, irrefutable);
-                let cb = self.pattern_cond(*b, value_js, vty, binds, irrefutable);
-                and(&ca, &cb)
+                let ca = self.pattern_js(scope, path, *a, v, vty, binds, irrefutable);
+                let cb = self.pattern_js(scope, path, *b, v, vty, binds, irrefutable);
+                and(ca, cb)
             }
             PatternKind::NullCheck(inner) => {
-                let c = self.pattern_cond(*inner, value_js, &vty.non_null(), binds, irrefutable);
-                and(&format!("{value_js} != null"), &c)
+                let c =
+                    self.pattern_js(scope, path, *inner, v, &vty.non_null(), binds, irrefutable);
+                and(Js::new(format!("{} != null", v.at(P_EQ)), P_EQ), c)
             }
             PatternKind::NullAssert(inner) => {
-                let c = self.pattern_cond(*inner, value_js, &vty.non_null(), binds, irrefutable);
+                let path = format!("{path}!");
+                let c =
+                    self.pattern_js(scope, &path, *inner, v, &vty.non_null(), binds, irrefutable);
                 and(
-                    &format!("({value_js} != null || dart.nullCheck({value_js}))"),
-                    &c,
+                    Js::prim(format!(
+                        "({} != null || dart.nullCheck({value_js}))",
+                        v.at(P_EQ)
+                    )),
+                    c,
                 )
             }
             PatternKind::Cast { pattern, ty } => {
                 let t = self.resolve_type(*ty);
+                let path = cast_path(path, &t);
                 let cast = if self.checks.explicit_casts {
-                    self.as_cast(&v, &t)
+                    self.as_cast(v, &t)
                 } else {
                     v.clone()
                 };
                 if cast.code == v.code {
-                    return self.pattern_cond(*pattern, &cast.code, &t, binds, irrefutable);
+                    return self.pattern_js(scope, &path, *pattern, &cast, &t, binds, irrefutable);
                 }
                 // The cast runs even when the subpattern is statically true
                 // (`(A() || B()) as A` throws for a `B`), and only once.
                 let temp = self.temp();
-                let inner = self.pattern_cond(*pattern, &temp, &t, binds, irrefutable);
-                and(&format!("({temp} = {}, true)", cast.code), &inner)
+                let inner = self.pattern_js(
+                    scope,
+                    &path,
+                    *pattern,
+                    &Js::prim(temp.clone()),
+                    &t,
+                    binds,
+                    irrefutable,
+                );
+                and(
+                    Js::prim(format!("({temp} = {}, true)", cast.at(P_ASSIGN))),
+                    inner,
+                )
             }
             PatternKind::Parenthesized(inner) => {
-                self.pattern_cond(*inner, value_js, vty, binds, irrefutable)
+                self.pattern_js(scope, path, *inner, v, vty, binds, irrefutable)
             }
             PatternKind::List {
                 type_args,
@@ -280,56 +983,79 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         })
                 };
                 let list_ty = self.ctx.t_list(elem_ty.clone());
-                let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &list_ty) && !vty.is_dynamic()) {
-                    conds.push(self.is_test(&v, &list_ty).code);
-                }
-                let rest_idx = elements
+                let is_test = if !(self.ctx.is_subtype(vty, &list_ty) && !vty.is_dynamic()) {
+                    self.is_test(v, &list_ty)
+                } else {
+                    Js::prim("true")
+                };
+                let rest = elements
                     .iter()
                     .position(|e| matches!(e, ast::ListPatternElement::Rest(_)));
                 let n = elements.len();
                 let len_access = self.member_access(&list_ty, "length", false);
                 let get = self.member_access(&list_ty, "[]", false);
-                match rest_idx {
-                    None => conds.push(format!("{value_js}{len_access} === {n}")),
-                    Some(_) => {
-                        if n - 1 > 0 {
-                            conds.push(format!("{value_js}{len_access} >= {}", n - 1));
+                let sublist = self.member_access(&list_ty, "sublist", false);
+                let recv = v.at(P_PRIMARY).into_owned();
+                let len_read = Js::prim(format!("{recv}{len_access}"));
+                let len_key = self.list_length_key(path);
+                // `length` is read once (when something uses it), then the
+                // elements in order; an element whose pattern tests nothing
+                // (`_`) is not read.
+                let rest_of = self.read_value(scope, &len_key, len_read, false, |s, scope, len| {
+                    let mut conds = Vec::new();
+                    match rest {
+                        // `[]` is `length <= 0`, as in the CFE.
+                        None if n == 0 => {
+                            conds.push(Js::new(format!("{} <= 0", len.at(P_REL)), P_REL))
                         }
+                        None => conds.push(Js::new(format!("{} === {n}", len.at(P_EQ)), P_EQ)),
+                        Some(_) if n > 1 => {
+                            conds.push(Js::new(format!("{} >= {}", len.at(P_REL), n - 1), P_REL))
+                        }
+                        Some(_) => {}
                     }
-                }
-                for (i, el) in elements.iter().enumerate() {
-                    match el {
-                        ast::ListPatternElement::Pattern(p) => {
-                            let idx = match rest_idx {
-                                Some(r) if i > r => format!("{value_js}{len_access} - {}", n - i),
-                                _ => i.to_string(),
-                            };
-                            let sub = format!("{value_js}{get}({idx})");
-                            let c = self.pattern_cond(*p, &sub, &elem_ty, binds, irrefutable);
-                            if c != "true" {
+                    for (i, el) in elements.iter().enumerate() {
+                        match el {
+                            ast::ListPatternElement::Pattern(q) => {
+                                let idx = match rest {
+                                    Some(r) if i > r => {
+                                        format!("{} - {}", len.at(P_ADD), n - i)
+                                    }
+                                    _ => i.to_string(),
+                                };
+                                let key = element_key(path, i, n, rest);
+                                let read = Js::prim(format!("{recv}{get}({idx})"));
+                                let q = *q;
+                                let elem_ty = elem_ty.clone();
+                                let c = s.read_value(scope, &key, read, false, |s, scope, e| {
+                                    s.pattern_js(scope, &key, q, e, &elem_ty, binds, irrefutable)
+                                });
                                 conds.push(c);
                             }
-                        }
-                        ast::ListPatternElement::Rest(Some(p)) => {
-                            let after = n - i - 1;
-                            let sublist = self.member_access(&list_ty, "sublist", false);
-                            let sub = if after == 0 {
-                                format!("{value_js}{sublist}({i})")
-                            } else {
-                                format!(
-                                    "{value_js}{sublist}({i}, {value_js}{len_access} - {after})"
-                                )
-                            };
-                            let c = self.pattern_cond(*p, &sub, &list_ty, binds, irrefutable);
-                            if c != "true" {
+                            ast::ListPatternElement::Rest(Some(q)) => {
+                                let after = n - i - 1;
+                                let read = if after == 0 {
+                                    Js::prim(format!("{recv}{sublist}({i})"))
+                                } else {
+                                    Js::prim(format!(
+                                        "{recv}{sublist}({i}, {} - {after})",
+                                        len.at(P_ADD)
+                                    ))
+                                };
+                                let key = sublist_key(path, i, after);
+                                let q = *q;
+                                let list_ty = list_ty.clone();
+                                let c = s.read_value(scope, &key, read, false, |s, scope, r| {
+                                    s.pattern_js(scope, &key, q, r, &list_ty, binds, irrefutable)
+                                });
                                 conds.push(c);
                             }
+                            ast::ListPatternElement::Rest(None) => {}
                         }
-                        ast::ListPatternElement::Rest(None) => {}
                     }
-                }
-                join_and(conds)
+                    join_and(conds)
+                });
+                and(is_test, rest_of)
             }
             PatternKind::Map {
                 type_args, entries, ..
@@ -361,36 +1087,73 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let map_ty = self.ctx.t_map(kt.clone(), vt.clone());
                 let mut conds = Vec::new();
                 if !(self.ctx.is_subtype(vty, &map_ty) && !vty.is_dynamic()) {
-                    conds.push(self.is_test(&v, &map_ty).code);
+                    conds.push(self.is_test(v, &map_ty));
                 }
                 let contains = self.member_access(&map_ty, "containsKey", false);
                 let get = self.member_access(&map_ty, "[]", false);
+                let recv = v.at(P_PRIMARY).into_owned();
+                // `null is V`: whether a `null` from `[]` may be a present
+                // key's value, so that `containsKey` decides (the CFE's
+                // `m[k] != null || null is V && m.containsKey(k)`).
+                let null_value = if vt.is_nullable() {
+                    Some(Js::prim("true"))
+                } else if self.ctx.is_potentially_nullable(&vt) {
+                    Some(self.is_test(&Js::prim("null"), &vt))
+                } else {
+                    None
+                };
                 for e in entries.iter() {
                     let (k, _) = self.emit_expr(e.key, Some(&kt));
-                    conds.push(format!("{value_js}{contains}({})", k.code));
-                    let sub = format!("{value_js}{get}({})", k.code);
-                    let c = self.pattern_cond(e.value, &sub, &vt, binds, irrefutable);
-                    if c != "true" {
-                        conds.push(c);
-                    }
+                    let ktext = self.constant_text(e.key);
+                    let key = map_get_key(path, &ktext);
+                    let contains_key = map_contains_key(path, &ktext);
+                    let read = Js::prim(format!("{recv}{get}({})", k.code));
+                    let (value_pattern, vt) = (e.value, vt.clone());
+                    let null_value = null_value.clone();
+                    // The lookup runs even when the value's pattern tests
+                    // nothing.
+                    let c = self.read_value(scope, &key, read, true, |s, scope, x| {
+                        let not_null = Js::new(format!("{} != null", x.at(P_EQ)), P_EQ);
+                        let present = match null_value {
+                            Some(null_value) => {
+                                let has = Js::prim(format!("{recv}{contains}({})", k.code));
+                                let has = s.shared_test(scope, &contains_key, has);
+                                or(not_null, and(null_value, has))
+                            }
+                            None => not_null,
+                        };
+                        let sub =
+                            s.pattern_js(scope, &key, value_pattern, x, &vt, binds, irrefutable);
+                        and(present, sub)
+                    });
+                    conds.push(c);
                 }
                 join_and(conds)
             }
             PatternKind::Record { fields } => {
-                // Record type: from the value, or a shape of Object?.
+                // The pattern's shape: positional count and sorted names.
+                let npos = fields
+                    .iter()
+                    .filter(|f| self.pattern_field_name(f).is_none())
+                    .count();
+                let mut names: Vec<String> = fields
+                    .iter()
+                    .filter_map(|f| self.pattern_field_name(f))
+                    .collect();
+                names.sort();
+                // The field types: the value's when it is a record of this
+                // shape, else `Object?` (`dynamic` for a `dynamic` value).
+                let same_shape = match &vty.non_null() {
+                    Ty::Record { pos, named, .. } => {
+                        pos.len() == npos
+                            && named.len() == names.len()
+                            && named.iter().all(|(n, _)| names.contains(n))
+                    }
+                    _ => false,
+                };
                 let (pos_tys, named_tys): (Vec<Ty>, Vec<(String, Ty)>) = match &vty.non_null() {
-                    Ty::Record { pos, named, .. } => (pos.clone(), named.clone()),
+                    Ty::Record { pos, named, .. } if same_shape => (pos.clone(), named.clone()),
                     _ => {
-                        let npos = fields
-                            .iter()
-                            .filter(|f| f.name.is_none() && !is_inferred_named(self, f))
-                            .count();
-                        let mut names: Vec<String> = fields
-                            .iter()
-                            .filter_map(|f| self.pattern_field_name(f))
-                            .collect();
-                        names.sort();
-                        // The fields of a `dynamic` value are `dynamic`.
                         let field = if vty.is_dynamic() {
                             Ty::Dynamic
                         } else {
@@ -408,40 +1171,43 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     nullable: false,
                 };
                 let mut conds = Vec::new();
-                if !matches!(
-                    vty,
-                    Ty::Record {
-                        nullable: false,
-                        ..
-                    }
-                ) {
-                    conds.push(self.is_test(&v, &rec_ty).code);
+                // A record of another shape never matches: only a value
+                // statically of this very shape skips the test.
+                if !(same_shape && !vty.is_nullable()) {
+                    conds.push(self.is_test(v, &rec_ty));
                 }
+                let recv = v.at(P_PRIMARY).into_owned();
                 let mut pi = 0;
                 for f in fields.iter() {
-                    match self.pattern_field_name(f) {
-                        Some(n) => {
-                            let sub = format!("{value_js}{}", js::record_field_access(&n));
-                            let fty = named_tys
+                    let (sub, fty) = match self.pattern_field_name(f) {
+                        Some(n) => (
+                            format!("{recv}{}", js::record_field_access(&n)),
+                            named_tys
                                 .iter()
                                 .find(|(x, _)| *x == n)
                                 .map(|(_, t)| t.clone())
-                                .unwrap_or(Ty::Dynamic);
-                            let c = self.pattern_cond(f.pattern, &sub, &fty, binds, irrefutable);
-                            if c != "true" {
-                                conds.push(c);
-                            }
-                        }
+                                .unwrap_or(Ty::Dynamic),
+                        ),
                         None => {
                             pi += 1;
-                            let sub = format!("{value_js}.${pi}");
-                            let fty = pos_tys.get(pi - 1).cloned().unwrap_or(Ty::Dynamic);
-                            let c = self.pattern_cond(f.pattern, &sub, &fty, binds, irrefutable);
-                            if c != "true" {
-                                conds.push(c);
-                            }
+                            (
+                                format!("{recv}.${pi}"),
+                                pos_tys.get(pi - 1).cloned().unwrap_or(Ty::Dynamic),
+                            )
                         }
-                    }
+                    };
+                    // A field of a record is a plain property: read where used.
+                    let sub_path = format!("{path}{}", &sub[recv.len()..]);
+                    let c = self.pattern_js(
+                        scope,
+                        &sub_path,
+                        f.pattern,
+                        &Js::prim(sub),
+                        &fty,
+                        binds,
+                        irrefutable,
+                    );
+                    conds.push(c);
                 }
                 join_and(conds)
             }
@@ -449,17 +1215,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let t = self.resolve_type(*ty);
                 let mut conds = Vec::new();
                 if !(self.ctx.is_subtype(vty, &t) && !vty.is_dynamic()) {
-                    conds.push(self.is_test(&v, &t).code);
+                    conds.push(self.is_test(v, &t));
                 }
                 for f in fields.iter() {
                     let Some(n) = self.pattern_field_name(f) else {
                         continue;
                     };
-                    let (g, gty) = self.emit_member_get(&v, &t, &n, None);
-                    let c = self.pattern_cond(f.pattern, &g.code, &gty, binds, irrefutable);
-                    if c != "true" {
-                        conds.push(c);
-                    }
+                    let key = self.getter_key(path, &t, &n);
+                    // A member of an erased extension type is a static call
+                    // on the representation value.
+                    let (g, gty) = match self.ext_type_pattern_member(&t, &n) {
+                        Some((owner, args, member)) => {
+                            self.ext_type_read_with_args(v, &args, owner, member)
+                        }
+                        None => self.emit_member_get(v, &t, &n, None),
+                    };
+                    let field_pattern = f.pattern;
+                    // The getter runs even when its pattern tests nothing.
+                    let c = self.read_value(scope, &key, g, true, |s, scope, x| {
+                        s.pattern_js(scope, &key, field_pattern, x, &gty, binds, irrefutable)
+                    });
+                    conds.push(c);
                 }
                 join_and(conds)
             }
@@ -475,41 +1251,103 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 }
 
-fn is_inferred_named(_s: &FnEmitter, _f: &ast::PatternField) -> bool {
-    false
+/// The path of the matched value itself in the keys of a pattern's reads.
+const ROOT: &str = "v";
+
+/// The reads shared by the patterns that match one value
+/// ([`FnEmitter::pattern_scope`]).
+#[derive(Default)]
+pub struct PatternScope {
+    /// Key of a read that several places may make: its flag (read already)
+    /// and the temporary that holds what it gave.
+    slots: HashMap<String, (String, String)>,
+    /// Counter of the placeholders of [`FnEmitter::read_value`].
+    next_mark: u32,
+    /// The writes of a pattern assignment, made after the whole pattern
+    /// matched ([`FnEmitter::pattern_cond`]).
+    writes: Vec<String>,
 }
 
-fn and(a: &str, b: &str) -> String {
-    if a == "true" {
-        return b.to_string();
-    }
-    if b == "true" {
-        return a.to_string();
-    }
-    format!(
-        "{} && {}",
-        Js::new(a.to_string(), P_PRIMARY).at(P_AND),
-        Js::new(b.to_string(), P_PRIMARY).at(P_AND + 1)
-    )
+/// Key of the getter-free comparisons: a constant pattern (`c == v`, the
+/// constant's `==`), a bare constant identifier, and a relational pattern
+/// (`v op c`, the value's operator; `!=` shares the key of `==`).
+fn constant_key(path: &str, constant: &str) -> String {
+    format!("{path} const== {constant}")
 }
 
-fn join_and(conds: Vec<String>) -> String {
-    let conds: Vec<String> = conds.into_iter().filter(|c| c != "true").collect();
-    if conds.is_empty() {
-        return "true".into();
-    }
-    conds
-        .iter()
-        .map(|c| paren_cond(c))
-        .collect::<Vec<_>>()
-        .join(" && ")
-}
-
-fn paren_cond(c: &str) -> String {
-    // Parentheses when the condition has low-precedence operators.
-    if c.contains("||") || c.contains(" ? ") || c.contains(", ") {
-        format!("({c})")
+fn relational_key(path: &str, op: BinaryOp, constant: &str) -> String {
+    let op = if op == BinaryOp::NotEq {
+        BinaryOp::Eq
     } else {
-        c.to_string()
+        op
+    };
+    format!("{path} {op:?} {constant}")
+}
+
+/// Key of a list element: `[i]` before the rest, `[-k]` (the `k`-th from
+/// the end) after it.
+fn element_key(path: &str, i: usize, n: usize, rest: Option<usize>) -> String {
+    match rest {
+        Some(r) if i > r => format!("{path}[-{}]", n - i),
+        _ => format!("{path}[{i}]"),
     }
+}
+
+fn sublist_key(path: &str, start: usize, after: usize) -> String {
+    format!("{path}[{start}:-{after}]")
+}
+
+fn map_get_key(path: &str, key: &str) -> String {
+    format!("{path}[{key}]")
+}
+
+fn map_contains_key(path: &str, key: &str) -> String {
+    format!("{path}.containsKey({key})")
+}
+
+/// The value after `as T` is a value of its own (the CFE's `AsKey`).
+fn cast_path(path: &str, t: &Ty) -> String {
+    format!("({path} as {t:?})")
+}
+
+/// The places of each key of a group of patterns, and whether its read is
+/// free of effects ([`FnEmitter::pattern_scope`]).
+#[derive(Default)]
+struct ReadCounts {
+    places: HashMap<String, (usize, bool)>,
+    /// Some read may have an effect.
+    effects: bool,
+}
+
+impl ReadCounts {
+    fn add(&mut self, key: String, pure: bool) {
+        self.effects |= !pure;
+        let entry = self.places.entry(key).or_insert((0, pure));
+        entry.0 += 1;
+        entry.1 &= pure;
+    }
+}
+
+fn replace_mark(c: Js, mark: &str, with: &str) -> Js {
+    Js::new(c.code.replace(mark, with), c.prec)
+}
+
+/// `a && b`, dropping a `true` side (`&&` is associative: neither side needs
+/// parentheses for another `&&`).
+fn and(a: Js, b: Js) -> Js {
+    if a.code == "true" {
+        return b;
+    }
+    if b.code == "true" {
+        return a;
+    }
+    Js::new(format!("{} && {}", a.at(P_AND), b.at(P_AND)), P_AND)
+}
+
+fn or(a: Js, b: Js) -> Js {
+    Js::new(format!("{} || {}", a.at(P_OR), b.at(P_OR)), P_OR)
+}
+
+fn join_and(conds: Vec<Js>) -> Js {
+    conds.into_iter().fold(Js::prim("true"), and)
 }
