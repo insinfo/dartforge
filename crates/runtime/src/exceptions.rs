@@ -472,13 +472,15 @@ pub extern "C" fn dartforge_assertion_error_new(msg_bits: i64, is_ref: u8) -> i6
     allocate_error_with_trace(1009, vec![(msg_bits, is_ref != 0)])
 }
 
+/// The public `TypeError()` constructor has the default Object description.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_type_error_new() -> i64 {
-    // SDK from source: the source's `_TypeError` (`identical_patch.dart`).
-    if let Some(e) = source_error_with_text("_dartforgeTypeError", "TypeError") {
+    const TEXT: &str = "Instance of 'TypeError'";
+    if let Some(e) = source_error_with_text("_dartforgeTypeError", TEXT) {
         return e;
     }
-    allocate_error_with_trace(1011, vec![(0, false)])
+    let m = error_text(TEXT);
+    with_roots(&[m], || allocate_error_with_trace(1011, vec![(m, true)]))
 }
 
 /// A `late` read/write error: 0/1 = field, 2/3 = local, 4/5 = write during the

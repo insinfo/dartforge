@@ -1,0 +1,541 @@
+diff --git a/corpus/native/715_text_of_failed_conversions.dart b/corpus/native/715_text_of_failed_conversions.dart
+new file mode 100644
+index 00000000..a33d286c
+--- /dev/null
++++ b/corpus/native/715_text_of_failed_conversions.dart
+@@ -0,0 +1,131 @@
++// The text of the TypeError of a conversion that the program does not write: a condition, an
++// assignment, an argument, the source of a loop or spread, and `!` in a pattern.
++
++class G<T> {
++  T? x;
++}
++
++void t(String name, Object? Function() f) {
++  try {
++    print('$name: ${f()}');
++  } catch (e) {
++    print('$name: ${e is TypeError} $e');
++  }
++}
++
++int integer(dynamic x) => x;
++double floating(dynamic x) => x;
++bool flag(dynamic x) => x;
++num number(dynamic x) => x;
++int named({required int count}) => count;
++
++void main() {
++  dynamic n, i = 1, s = 'a', d = 2.5, l = <int>[1], g = G<int>();
++  int? z = DateTime.now().year < 2000 ? 3 : null;
++  t('if', () {
++    if (n) {}
++    return 0;
++  });
++  t('while', () {
++    while (l) {}
++    return 0;
++  });
++  t('do', () {
++    do {} while (s);
++    return 0;
++  });
++  t('for', () {
++    for (; d;) {}
++    return 0;
++  });
++  t('not', () => !s);
++  t('and', () => d && true);
++  t('or', () => i || true);
++  t('and, on the right', () => true && n);
++  t('or, on the right', () => false || g);
++  t('conditional', () => g ? 1 : 2);
++  t('not evaluated', () => true || g);
++  t('element', () => [if (n) 1]);
++  t('local', () {
++    bool b = n;
++    return b;
++  });
++  t('int', () => integer(s));
++  t('int from double', () => integer(d));
++  t('double', () => floating(i));
++  t('bool', () => flag(l));
++  t('num', () => number(s));
++  t('allowed', () => [integer(i), floating(d), flag(false), number(d)]);
++  t('dynamic argument', () => (integer as dynamic)(s) + 1);
++  t('named argument', () {
++    dynamic f = named;
++    return f(count: s);
++  });
++  t('covariant', () {
++    g.x = 'a';
++    return 0;
++  });
++  t('string + int', () => s + i);
++  t('string + null', () => s + n);
++  t('int - string', () => i - s);
++  t('loop', () {
++    for (final x in i) print(x);
++    return 0;
++  });
++  t('loop over null', () {
++    for (final x in n) print(x);
++    return 0;
++  });
++  t('loop over a future', () {
++    dynamic f = Future.value(1);
++    for (final x in f) print(x);
++    return 0;
++  });
++  t('loop variable', () {
++    dynamic strings = ['a'];
++    for (int x in strings) print(x);
++    return 0;
++  });
++  t('spread', () => [...i]);
++  t('spread of null', () => [...n]);
++  t('spread in a set', () => {0, ...s});
++  t('spread in a map', () => {0: 0, ...i});
++  t('spread element', () {
++    dynamic strings = ['a'];
++    return <int>[...strings];
++  });
++  t('cast', () => g as int);
++  t('cast of null', () => n as G<int>);
++  t('pattern cast', () {
++    if (n case var v as bool) return v;
++    return 'no';
++  });
++  t('pattern !', () {
++    if (n case var v!) return v;
++    return 'no';
++  });
++  t('pattern !, declaration', () {
++    var (v!) = z;
++    return v;
++  });
++  t('pattern !, record', () {
++    var (a!, b) = (z, 2);
++    return a + b;
++  });
++  t('pattern !, constant', () {
++    switch (z) {
++      case 1!:
++        return 'one';
++      default:
++        return 'another';
++    }
++  });
++  t('pattern !, switch', () => switch (z) { var v! => v });
++  t('pattern ?', () {
++    if (n case var v?) return v;
++    return 'null';
++  });
++  t('!', () => n!);
++  t('constructor', () => throw TypeError());
++  print(TypeError());
++}
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 437ddcf2..3f1dfc16 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -1424,6 +1424,32 @@ void main() {
+             .unwrap();
+     }
+ 
++    #[test]
++    fn null_assert_pattern_uses_the_null_check_error() {
++        std::thread::Builder::new()
++            .stack_size(64 << 20)
++            .spawn(|| {
++                let dir = tempfile::tempdir().unwrap();
++                let entry = dir.path().join("main.dart");
++                std::fs::write(
++                    &entry,
++                    "void check(dynamic x) { if (x case var v!) print(v); }\nvoid main() { check(null); }",
++                )
++                .unwrap();
++                let ir = emit(&entry).text;
++                let start = ir
++                    .lines()
++                    .find(|l| l.starts_with("define ") && l.contains("@df.main$2edart..check("))
++                    .unwrap();
++                let body = ir[ir.find(start).unwrap()..].split("\n}").next().unwrap();
++                assert!(body.contains("null_check_error_new"), "{body}");
++                assert!(!body.contains("type_error_new"), "{body}");
++            })
++            .unwrap()
++            .join()
++            .unwrap();
++    }
++
+     #[test]
+     fn bigint_operator_excludes_smi_without_removing_num_and_dynamic_path() {
+         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+diff --git a/crates/emit_native/src/lower/patterns.rs b/crates/emit_native/src/lower/patterns.rs
+index 440ff573..42d1a880 100644
+--- a/crates/emit_native/src/lower/patterns.rs
++++ b/crates/emit_native/src/lower/patterns.rs
+@@ -447,7 +447,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         else_block: b_ok,
+                     });
+                     self.set_block(b_error);
+-                    let e = self.new_runtime_error("dartforge_type_error_new", Vec::new());
++                    let e = self.new_runtime_error("dartforge_null_check_error_new", Vec::new());
+                     self.emit_throw_op(e);
+                     self.set_block(b_ok);
+                 }
+diff --git a/crates/runtime/src/arc_native_ports.rs b/crates/runtime/src/arc_native_ports.rs
+index 736de479..9547ba09 100644
+--- a/crates/runtime/src/arc_native_ports.rs
++++ b/crates/runtime/src/arc_native_ports.rs
+@@ -877,6 +877,39 @@ mod arc_port_tests {
+         .unwrap();
+     }
+ 
++    #[test]
++    fn unbox_failure_roots_the_input_and_owns_the_sdk_result_until_throw() {
++        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
++        extern "C" fn type_error(message: i64) -> i64 {
++            dartforge_arc_collect();
++            LAST.with(|value| value.set(i64::from(dartforge_arc_observe_heap_v1(value.get()))));
++            dartforge_arc_retain(message);
++            message
++        }
++        std::thread::spawn(|| {
++            dartforge_memory_arc_v1();
++            let pc = type_error as *const () as usize;
++            let version = register(pc, 1);
++            HELPERS.with(|a| a.borrow_mut().insert("_dartforgeTypeError".into(), pc));
++            let input = allocate_str("x");
++            LAST.with(|value| value.set(input));
++            assert_eq!(dartforge_unbox_bool(input), 0);
++            assert_eq!(LAST.with(|value| value.get()), 1);
++            assert!(ARC_NATIVE_PORTS.with(|p| p.borrow().scopes.is_empty()));
++            let error = dartforge_exception_peek_ref();
++            dartforge_arc_collect();
++            assert_eq!(dartforge_arc_observe_heap_v1(input), 0);
++            assert_eq!(dartforge_arc_observe_heap_v1(error), 1);
++            dartforge_exception_clear();
++            dartforge_arc_collect();
++            assert_eq!(dartforge_arc_observe_heap_v1(error), 0);
++            HELPERS.with(|a| a.borrow_mut().remove("_dartforgeTypeError"));
++            dartforge_arc_take_return_owned_v1(pc as i64, version);
++        })
++        .join()
++        .unwrap();
++    }
++
+     #[test]
+     fn typed_target_cache_forgets_a_removed_registration() {
+         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+diff --git a/crates/runtime/src/core.rs b/crates/runtime/src/core.rs
+index 35a907ce..cc811990 100644
+--- a/crates/runtime/src/core.rs
++++ b/crates/runtime/src/core.rs
+@@ -942,17 +942,6 @@ pub extern "C" fn dartforge_box_int(v: i64) -> i64 {
+     HEAP.with(|heap| heap.borrow_mut().box_int(v))
+ }
+ 
+-/// Throws the `TypeError` of a failed implicit coercion (`null` or another type
+-/// where the scalar was expected). In a native scope of its own: under ARC the Dart
+-/// helper's Owned error lives there until the pending exception holds it, so the
+-/// unboxing natives need no scope (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
+-fn throw_type_error() {
+-    in_native_scope_if_arc(|| {
+-        let err = dartforge_type_error_new();
+-        dartforge_exception_throw(err, 3);
+-    });
+-}
+-
+ /// `Unbox` (R3/R10): the `int` of a reference (`Smi` or `_Mint`); null or another
+ /// type throws TypeError. The slow path of `@df.unbox_int`.
+ #[unsafe(no_mangle)]
+@@ -962,7 +951,7 @@ pub extern "C" fn dartforge_unbox_int(h: i64) -> i64 {
+     }
+     let v = HEAP.with(|heap| heap.borrow().int_of(h));
+     v.unwrap_or_else(|| {
+-        throw_type_error();
++        throw_type_error(h, "int", CastContext::Implicit);
+         0
+     })
+ }
+@@ -972,7 +961,7 @@ pub extern "C" fn dartforge_unbox_int(h: i64) -> i64 {
+ pub extern "C" fn dartforge_unbox_double(h: i64) -> f64 {
+     let v = HEAP.with(|heap| heap.borrow().double_of(h));
+     v.unwrap_or_else(|| {
+-        throw_type_error();
++        throw_type_error(h, "double", CastContext::Implicit);
+         0.0
+     })
+ }
+@@ -983,7 +972,7 @@ pub extern "C" fn dartforge_unbox_bool(h: i64) -> u8 {
+     let v = HEAP.with(|heap| heap.borrow().bool_of(h));
+     v.map_or_else(
+         || {
+-            throw_type_error();
++            throw_type_error(h, "bool", CastContext::Implicit);
+             0
+         },
+         u8::from,
+diff --git a/crates/runtime/src/dispatch.rs b/crates/runtime/src/dispatch.rs
+index 572bf728..166ff5ab 100644
+--- a/crates/runtime/src/dispatch.rs
++++ b/crates/runtime/src/dispatch.rs
+@@ -154,8 +154,7 @@ fn double_remainder(a: f64, b: f64) -> f64 {
+ pub extern "C" fn dartforge_dyn_op(op: i64, a: i64, b: i64) -> i64 {
+     if op == OP_ADD && e_string(a) {
+         if !e_string(b) {
+-            let e = dartforge_type_error_new();
+-            with_roots(&[e], || dartforge_exception_throw(e, 3));
++            throw_type_error(b, "String", CastContext::Parameter("other"));
+             return 0;
+         }
+         return dartforge_string_concat(a, b);
+@@ -254,7 +253,7 @@ pub extern "C" fn dartforge_iteravel_get_ref(h: i64, i: i64) -> i64 {
+     match iterable_element(h, i) {
+         Some(v) => HEAP.with(|heap| heap.borrow_mut().to_ref(v)),
+         None => {
+-            throw_type_error();
++            throw_type_error(h, "Iterable<dynamic>", CastContext::Implicit);
+             0
+         }
+     }
+@@ -269,7 +268,7 @@ pub extern "C" fn dartforge_iteravel_get_bits(h: i64, i: i64) -> i64 {
+         Some(crate::heap::Value::Double(d)) => d.to_bits() as i64,
+         Some(crate::heap::Value::Bool(b)) => i64::from(b),
+         None => {
+-            throw_type_error();
++            throw_type_error(h, "Iterable<dynamic>", CastContext::Implicit);
+             0
+         }
+     }
+diff --git a/crates/runtime/src/exceptions.rs b/crates/runtime/src/exceptions.rs
+index 4cc7c409..332038b2 100644
+--- a/crates/runtime/src/exceptions.rs
++++ b/crates/runtime/src/exceptions.rs
+@@ -472,13 +472,15 @@ pub extern "C" fn dartforge_assertion_error_new(msg_bits: i64, is_ref: u8) -> i6
+     allocate_error_with_trace(1009, vec![(msg_bits, is_ref != 0)])
+ }
+ 
++/// The public `TypeError()` constructor has the default Object description.
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_type_error_new() -> i64 {
+-    // SDK from source: the source's `_TypeError` (`identical_patch.dart`).
+-    if let Some(e) = source_error_with_text("_dartforgeTypeError", "TypeError") {
++    const TEXT: &str = "Instance of 'TypeError'";
++    if let Some(e) = source_error_with_text("_dartforgeTypeError", TEXT) {
+         return e;
+     }
+-    allocate_error_with_trace(1011, vec![(0, false)])
++    let m = error_text(TEXT);
++    with_roots(&[m], || allocate_error_with_trace(1011, vec![(m, true)]))
+ }
+ 
+ /// A `late` read/write error: 0/1 = field, 2/3 = local, 4/5 = write during the
+diff --git a/crates/runtime/src/types.rs b/crates/runtime/src/types.rs
+index 4195b869..47e057c7 100644
+--- a/crates/runtime/src/types.rs
++++ b/crates/runtime/src/types.rs
+@@ -2319,54 +2319,82 @@ pub extern "C" fn dartforge_rti_as(v: i64, t: i64) {
+ /// to a dynamic or covariant call (" of 'name'").
+ #[unsafe(no_mangle)]
+ pub extern "C" fn dartforge_rti_as_with_context(v: i64, t: i64, context: i64, name: i64) {
+-    // The suffix is only built on failure: a passing check (almost
+-    // all of them) allocates nothing.
+-    let suffix = || match context {
+-        0 => " in type cast".to_string(),
+-        1 => String::new(),
+-        _ => format!(
+-            " of '{}'",
+-            HEAP.with(|h| h
+-                .borrow()
+-                .text(name)
+-                .map(|t| t.to_dart_string())
+-                .unwrap_or_default())
+-        ),
+-    };
+-    let failure = RTI.with(|u| {
++    let failed = RTI.with(|u| {
+         let mut u = u.borrow_mut();
+         if u.test_without_value(v, t) == Some(true) {
+-            return None;
++            return false;
+         }
+         let key = value_key(v);
+         if key.and_then(|c| u.memo_and_read(c, t)) == Some(true) {
+-            return None;
++            return false;
+         }
+         let s = ref_type(&mut u, v);
+         let r = u.sub(s, t);
+         if let Some(c) = key {
+             u.memo_and_store(c, t, r);
+         }
+-        if r {
+-            None
+-        } else {
+-            Some(format!(
+-                "type '{}' is not a subtype of type '{}'{}",
+-                u.text(s),
+-                u.text(t),
+-                suffix()
+-            ))
+-        }
++        !r
+     });
+-    if let Some(msg) = failure {
+-        // Only the error runs Dart: in a native scope of its own, so the check needs
+-        // none (`dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART`).
+-        in_native_scope_if_arc(|| {
+-            let m = HEAP.with(|h| h.borrow_mut().allocate_str(&msg));
+-            let e = with_roots(&[m], || dartforge_type_error_with_message(m));
+-            with_roots(&[e], || dartforge_exception_throw(e, 3));
++    if failed {
++        throw_rti_cast_error(v, t, context, name);
++    }
++}
++
++#[cold]
++#[inline(never)]
++fn throw_rti_cast_error(value: i64, ty: i64, context: i64, name: i64) {
++    let expected = RTI.with(|u| u.borrow().text(ty));
++    let parameter;
++    let context = match context {
++        0 => CastContext::Explicit,
++        1 => CastContext::Implicit,
++        _ => {
++            parameter = HEAP.with(|h| {
++                h.borrow()
++                    .text(name)
++                    .map(|t| t.to_dart_string())
++                    .unwrap_or_default()
++            });
++            CastContext::Parameter(&parameter)
++        }
++    };
++    throw_type_error(value, &expected, context);
++}
++
++enum CastContext<'a> {
++    Explicit,
++    Implicit,
++    Parameter(&'a str),
++}
++
++/// Only a failed check runs Dart. Keep the input and temporaries owned until
++/// the pending exception takes over, including across the SDK helper call.
++#[cold]
++#[inline(never)]
++fn throw_type_error(value: i64, expected: &str, context: CastContext<'_>) {
++    in_native_scope_if_arc(|| {
++        let actual = type_text_of_value(value);
++        let mut text = format!("type '{actual}' is not a subtype of type '{expected}'");
++        match context {
++            CastContext::Explicit => text.push_str(" in type cast"),
++            CastContext::Implicit => {}
++            CastContext::Parameter(name) => text.push_str(&format!(" of '{name}'")),
++        }
++        let (frame, message) = HEAP.with(|h| {
++            let mut h = h.borrow_mut();
++            let frame = h.push_owning_frame(3);
++            h.set_root(frame, 0, value);
++            let message = h.allocate_str(&text);
++            h.set_root(frame, 1, message);
++            (frame, message)
+         });
+-    }
++        let error = dartforge_type_error_with_message(message);
++        if dartforge_exception_pending() == 0 {
++            HEAP.with(|h| h.borrow_mut().set_root(frame, 2, error));
++            dartforge_exception_throw(error, 3);
++        }
++        HEAP.with(|h| h.borrow_mut().pop_frame(frame));
++    });
+ }
+ 
+ /// `_checkFutureValue(future, value)` of `async_patch.dart`: the value a
+@@ -2490,6 +2518,83 @@ fn dartforge_type_error_with_message(message: i64) -> i64 {
+     allocate_error_with_trace(1011, vec![(message, true)])
+ }
+ 
++#[cfg(test)]
++mod cast_error_tests {
++    use super::*;
++
++    fn check_error(expected: &str) {
++        assert_ne!(dartforge_exception_pending(), 0);
++        let error = dartforge_exception_peek_ref();
++        HEAP.with(|h| {
++            let mut heap = h.borrow_mut();
++            heap.collect();
++            let fields = heap.object(error).unwrap();
++            assert_eq!(fields.class_id, 1011);
++            let (message, is_ref) = fields.get(0).unwrap();
++            assert!(is_ref);
++            assert_eq!(heap.text(message).unwrap().to_dart_string(), expected);
++        });
++        dartforge_exception_clear();
++        HEAP.with(|h| {
++            let mut heap = h.borrow_mut();
++            heap.collect();
++            assert!(!heap.is_live_object(error));
++        });
++    }
++
++    #[test]
++    fn conversions_share_cast_messages_under_collection() {
++        for arc in [false, true] {
++            std::thread::spawn(move || {
++                HEAP.with(|h| h.replace(Heap::new(true)));
++                if arc {
++                    HEAP.with(|h| h.borrow_mut().enable_arc());
++                }
++                register_rti_table(
++                    b"F0 32001\nF3 32002\nC32001 0 int\nC32002 0 String\nC32003 1 Box\n",
++                );
++                let int = units_recipe("C32001".encode_utf16().collect());
++                let n = dartforge_box_int(7);
++                let allocations = HEAP.with(|h| h.borrow().stats().allocations);
++                assert_eq!(dartforge_unbox_int(n), 7);
++                assert_eq!(dartforge_exception_pending(), 0);
++                assert_eq!(HEAP.with(|h| h.borrow().stats().allocations), allocations);
++
++                assert_eq!(dartforge_unbox_bool(0), 0);
++                check_error("type 'Null' is not a subtype of type 'bool'");
++                assert_eq!(dartforge_unbox_double(n), 0.0);
++                check_error("type 'int' is not a subtype of type 'double'");
++                assert_eq!(dartforge_unbox_int(allocate_str("x")), 0);
++                check_error("type 'String' is not a subtype of type 'int'");
++                let value = HEAP.with(|h| h.borrow_mut().new_object(32003, &[]));
++                dartforge_rti_set(value, units_recipe("C32003<C32001>".encode_utf16().collect()));
++                assert_eq!(dartforge_unbox_bool(value), 0);
++                check_error("type 'Box<int>' is not a subtype of type 'bool'");
++                dartforge_rti_as_with_context(0, int, 1, 0);
++                check_error("type 'Null' is not a subtype of type 'int'");
++                dartforge_rti_as(0, int);
++                check_error("type 'Null' is not a subtype of type 'int' in type cast");
++                dartforge_rti_as_with_context(0, int, 2, allocate_str("item"));
++                check_error("type 'Null' is not a subtype of type 'int' of 'item'");
++                let error = dartforge_type_error_new();
++                with_roots(&[error], || dartforge_exception_throw(error, 3));
++                check_error("Instance of 'TypeError'");
++                let error = dartforge_null_check_error_new();
++                with_roots(&[error], || dartforge_exception_throw(error, 3));
++                check_error("Null check operator used on a null value");
++                dartforge_dyn_op(OP_ADD, allocate_str("x"), n);
++                check_error("type 'int' is not a subtype of type 'String' of 'other'");
++                for get in [dartforge_iteravel_get_ref, dartforge_iteravel_get_bits] {
++                    assert_eq!(get(n, 0), 0);
++                    check_error("type 'int' is not a subtype of type 'Iterable<dynamic>'");
++                }
++            })
++            .join()
++            .unwrap();
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests_list_tuple_types {
+     use super::*;
