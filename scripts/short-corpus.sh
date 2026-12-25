@@ -1,60 +1,23 @@
 #!/usr/bin/env bash
-# short-corpus.sh: the programs of corpus/js and corpus/native that the last
-# commit adds or changes, and those that the file .short-programs names (one
-# prefix per word, such as 478), against the Dart VM: development and
-# production at -O1 to -O4, with and without SSA, and the executable, plain,
-# under --gc-stress and in the JIT. Minutes instead of the hours of the whole
-# corpus, so that a long proof does not fail for a new program.
-#
-# The binaries come from target/release; the reports stay in short-reports/.
+# This branch only: do the rounds of the production profile close?
 set -uo pipefail
 cd "$(dirname "$0")/.."
-export DARTFORGE_BIN=$PWD/target/release/dartforge
-harness=$PWD/target/release/dartforge-differential
-work=$(mktemp -d); reports=short-reports; rm -rf ./short-reports; mkdir -p "$reports" "$work/js" "$work/native"
-changed=$(git diff --name-only --diff-filter=d HEAD^ HEAD -- corpus/js corpus/native | cut -d/ -f2,3)
-for entry in $changed; do
-  # A program is NN_name.dart with NN_name.*, or the directory NN_name.
-  suite=${entry%%/*}; name=${entry#*/}; name=${name%%.*}
-  for f in "corpus/$suite/$name" "corpus/$suite/$name".*; do [ -e "$f" ] && cp -R "$f" "$work/$suite/"; done
-done
-if [ -f .short-programs ]; then
-  for prefix in $(cat .short-programs); do
-    found=0
-    for f in corpus/js/"$prefix"_* corpus/native/"$prefix"_*; do
-      [ -e "$f" ] || continue
-      found=1; suite=${f#corpus/}; cp -R "$f" "$work/${suite%%/*}/"
-    done
-    [ "$found" = 1 ] || { echo "no program starts with ${prefix}_"; exit 2; }
+j=$PWD/target/release/dartforge-jsprod; o=$PWD/short-reports; mkdir -p "$o"; bad=0
+printf 'Future<int> f() async => 1;\nvoid main() async { print(await f()); }\n' > "$o/a.dart"
+for f in "$o/a.dart" corpus/js/408_*.dart crates/emit_js_production/tests/programs/waits.dart; do
+  b=$(basename "$f" .dart); dart run "$f" > "$o/$b.vm" 2>&1
+  for level in 1 4; do
+    c=0; DARTFORGE_JSPROD_FIXES=60 DARTFORGE_JSPROD_TRACE=1 DARTFORGE_JSPROD_DUMP="$o/$b.O$level.txt" "$j" "$f" "-O$level" -o "$o/$b.js" > "$o/$b.O$level.log" 2>&1 || c=$?
+    node "$o/$b.js" > "$o/$b.out" 2>&1; same=equal; cmp -s "$o/$b.vm" "$o/$b.out" || same=DIFFERENT
+    echo "== $b -O$level: exit $c, $(wc -c < "$o/$b.js") bytes, $same, $(grep -c '\] round' "$o/$b.O$level.log") lines of rounds"
+    if grep -q 'did not converge' "$o/$b.O$level.log"; then bad=1; echo NOT PRUNED; head -12 "$o/$b.O$level.log" | cut -c1-240; echo ...; tail -45 "$o/$b.O$level.log" | cut -c1-240; fi
   done
-fi
-js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/native" -mindepth 1 -maxdepth 1 | wc -l)
-echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
-[ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }
-bad=0
-# run <title> <accepts known native failures: 0|1> <arguments>...
-run() {
-  local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"
-  "$harness" "$@" --jobs 4 --quiet > "$out" 2> "$reports/$title.progress.txt" || code=$?
-  echo "== $title: exit $code"
-  if ! grep -E '^(DartForge |JIT × AOT|FAIL|PROD!|DEV!|DARTFAIL|DART!|DDC!)|DDC≠VM' "$out" | cut -c1-300; then
-    tail -40 "$out" "$reports/$title.progress.txt"; bad=1; return
-  fi
-  if [ "$known" = 1 ]; then
-    [ "$code" -le 1 ] && sh scripts/check-native-report.sh "$out" || bad=1
-  elif [ "$code" != 0 ]; then bad=1; fi
-}
-if [ $((js)) -gt 0 ]; then
-  for level in 1 2 3 4; do for ssa in 0 1; do
-    export DARTFORGE_JSPROD_SSA=$ssa DARTFORGE_JSPROD_SSA_VERIFY=$ssa
-    run "js-O$level-ssa$ssa" 0 --production --level "$level" --corpus "$work/js"
-  done; done
-  unset DARTFORGE_JSPROD_SSA DARTFORGE_JSPROD_SSA_VERIFY
-fi
-for suite in js native; do
-  [ -n "$(ls -A "$work/$suite")" ] || continue
-  run "native-$suite" 1 --native --corpus "$work/$suite"
-  run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
-  run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
 done
+cargo test --locked --release --no-fail-fast -p dartforge-emit-js-production --test production_forms --test list_loops --test async_state_machine --test deferred_parts --test pruning_converges -- --include-ignored 2>&1 | grep -E '^test |panicked|lacks|^error' | cut -c1-300 || bad=1
+w=$(mktemp -d); cp -R corpus/js/408_* corpus/js/520_* corpus/js/59[78]_* corpus/js/69[0-3]_* "$w/" 2>/dev/null
+export DARTFORGE_BIN=$PWD/target/release/dartforge
+for level in 1 2 3 4; do for ssa in 0 1; do c=0
+  DARTFORGE_JSPROD_SSA=$ssa DARTFORGE_JSPROD_SSA_VERIFY=$ssa ./target/release/dartforge-differential --production --level $level --jobs 4 --quiet --corpus "$w" > "$o/js-O$level-$ssa.txt" 2>&1 || { c=1; bad=1; }
+  echo "== corpus -O$level SSA $ssa: exit $c"; grep -E '^(DartForge |FAIL|PROD!|DEV!)' "$o/js-O$level-$ssa.txt" | cut -c1-200
+done; done
 exit $bad
