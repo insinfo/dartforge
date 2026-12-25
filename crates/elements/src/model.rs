@@ -82,6 +82,8 @@ pub struct Program {
     pub supported_sdk_libraries: HashSet<String>,
     /// Immutable declarations for compiler constant evaluation; absent in analysis.
     pub compilation_environment: Option<std::sync::Arc<crate::environment::CompilationEnvironment>>,
+    /// Access to platform-private libraries for this compilation or analysis.
+    pub private_library_access: crate::sdk::PrivateLibraryAccess,
     pub units: Vec<Unit>,
     pub libraries: Vec<Library>,
     pub classes: Vec<ClassElement>,

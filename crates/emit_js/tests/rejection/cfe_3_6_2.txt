@@ -3678,3 +3678,80 @@ enum Q6 { @K() one, @En.one two }
 @K() extension Q8 on int { @KG<int>() int get twice => 2 * this; }
 @K() @TK.n(1) @EC(1) mixin Q10 {}
 void main() {}
+=== accepted
+// The superclass of each class is the application of a mixin.
+class A {}
+mixin M {}
+mixin N {}
+typedef TA = A;
+class C1 extends A with M implements A {}
+class C2 extends A with M implements TA {}
+class C3 extends A with M, N implements A, M {}
+class C4 = A with M, N implements A, N;
+class C5 = A with M implements M;
+class C6 extends Object with M implements Object {}
+class C7 with M implements Object {}
+class C8 extends A implements Object {}
+abstract class C9 extends A {}
+enum E with M implements Object { a }
+extension type X(A a) implements A, Object {}
+void main() {}
+=== accepted
+class A {}
+class B {}
+mixin M1 on A, B implements A, Object {}
+mixin M2 on A implements B, Object {}
+mixin M3 implements A {}
+void main() {}
+=== every 5 6 7 8 9 10 11 12 13
+class A {}
+class G<T> {}
+mixin M {}
+typedef TA = A;
+class C1 extends A implements A {}
+class C2 extends TA implements A {}
+class C3 = A with M implements TA;
+class C4 = G<int> with M implements G<int>;
+class C5 implements Object {}
+mixin M1 implements Object {}
+mixin M2 on A implements A {}
+mixin M3 on G<int> implements G<int> {}
+abstract interface class C6 extends Object implements Object {}
+void main() {}
+=== accepted
+abstract class A {}
+abstract class G<T> { T? t; }
+abstract class P { P.n(); }
+sealed class S {}
+mixin M {}
+mixin N {}
+typedef TA = A;
+class C1 extends A with M implements A {}
+class C2 extends A with M, N implements TA, M { C2() : super(); }
+class C3<T> extends G<T> with M implements G<T> { C3.n(); }
+class C4 = A with M, N implements A;
+class C5 extends S with M implements S {}
+abstract class C6 extends A with M implements A {}
+class C7 extends C4 with M implements C4, A {}
+class C8 extends P with M implements P { C8() : super.n(); }
+A a() => C1();
+C3<int> b() => C3.n()..t = 1;
+C4 Function() c() => C4.new;
+void main() { a(); b(); c()(); C2(); C5(); C7(); C8(); }
+=== every 7 8 9 10 11 12 13 14 15
+abstract class A {}
+abstract class F { factory F() = I; }
+class I implements F {}
+mixin M {}
+mixin N {}
+typedef TA = A;
+class C1 = A with M implements A;
+abstract class C2 = A with M implements TA;
+class C3 extends A implements A {}
+class C4 extends F with M implements F {}
+class C5 = F with M implements F;
+class C6 = F with M, N implements F;
+class C7 extends A with M implements A { const C7(); }
+class C8 extends A with M implements A { C8() : super(1); }
+class C9 extends A with M implements A { C9() : super.zz(); }
+void main() {}
