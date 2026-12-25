@@ -1804,3 +1804,10 @@ antes disso.
 - **SIMD na VM mais lento que o código escalar:**
   [#62618](https://github.com/dart-lang/sdk/issues/62618) e
   [#61087](https://github.com/dart-lang/sdk/issues/61087).
+- **VM 3.6.2 e 3.14.5 (UP92):** um isolado pausado não responde a um `ping` com
+  `Isolate.beforeNextEvent` enquanto ninguém o retoma. Pela documentação de
+  `Isolate.pause`, a pausa só para os eventos da fila, e o `ping` é uma mensagem
+  de controle. O teste oficial `tests/lib/isolate/ping_pause_test.dart` espera a
+  resposta e está em `Skip` por causa da
+  [#37787](https://github.com/dart-lang/sdk/issues/37787). Caso:
+  `corpus/native/536`.
