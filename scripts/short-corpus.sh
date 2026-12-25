@@ -28,6 +28,10 @@ if [ -f .short-programs ]; then
     [ "$found" = 1 ] || { echo "no program starts with ${prefix}_"; exit 2; }
   done
 fi
+printf 'void main() { print(1); }\n' > "$work/hello.dart"
+"$DARTFORGE_BIN" compile-native "$work/hello.dart" -o "$work/hello" > "$reports/diagnosis.txt" 2>&1 || "$DARTFORGE_BIN" aot "$work/hello.dart" "$work/hello" >> "$reports/diagnosis.txt" 2>&1 || true
+head -c 6000 "$reports/diagnosis.txt"
+exit 1
 js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/native" -mindepth 1 -maxdepth 1 | wc -l)
 echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
 [ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }

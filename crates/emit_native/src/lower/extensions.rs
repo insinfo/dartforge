@@ -163,7 +163,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `completer.completeErrorIfPending`): a closure with the receiver in the
     /// environment, whose entry calls the member like `call_extension`. The
     /// type arguments of a generic extension come from the static type of the
-    /// receiver, so there is one entry per (member, receiver type).
+    /// receiver, so the environment carries their tuple too.
     fn extension_tearoff(
         &mut self,
         recv: Operand,
@@ -174,58 +174,48 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(error) = self.interop_tearoff(fid, span) {
             return error;
         }
-        let target = super::symbol_of(self.ctx, fid);
-        let symbol_ent = match receiver {
-            Some(t) if self.generic_extension(fid) => format!("{target}$tearx{}", t.0),
-            _ => format!("{target}$tearx"),
-        };
+        let generic = self.generic_extension(fid);
+        let symbol_ent = format!("{}$tearx", super::symbol_of(self.ctx, fid));
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
-            let infos = self.function_params(fid);
             let name = self
                 .ctx
                 .symbol_name(self.ctx.program.functions[fid].name)
                 .to_string();
             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
+            e.entry_text = Some(self.tearoff_text(fid, None, false, false));
             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             let env = e.closure_context(clo);
-            let receiver_op = e.emit(Instruction::EnvGet { env, index: 0 }, Type::Ref);
-            if let Some(vals) = e.unpack(&infos, args, desc) {
-                let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
-                    .parameters
-                    .iter()
-                    .zip(vals)
-                    .map(|(p, v)| {
-                        (
-                            if p.kind == ParameterKind::Named {
-                                p.name
-                            } else {
-                                None
-                            },
-                            v,
-                        )
-                    })
-                    .collect();
-                let r = e.call_extension(receiver_op, fid, &evaluated, receiver, None, span);
-                let r = if matches!(e.operand_type(&r), Type::Void) {
-                    Operand::Constant(Constant::Null)
-                } else {
-                    e.coerce(r, Type::Ref)
-                };
-                e.terminate(Terminator::Return(Some(r)));
-            }
+            let receiver_op = e.emit(
+                Instruction::EnvGet {
+                    env: env.clone(),
+                    index: 0,
+                },
+                Type::Ref,
+            );
+            let owner = generic.then(|| e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64));
+            e.extension_tearoff_body(fid, receiver_op, owner, args, desc, receiver, span);
             self.absorb(e);
         }
+        // The type arguments of the owner, taken from the static type of the
+        // receiver: the entry and the signature read them.
+        let tuple = if generic {
+            let saved = self.armed_tuple.take();
+            self.arm_tuple_with_receiver(fid, receiver, None);
+            let tuple = std::mem::replace(&mut self.armed_tuple, saved);
+            Some(tuple.unwrap_or(Operand::Constant(Constant::Int(0))))
+        } else {
+            None
+        };
         let recv = self.coerce(recv, Type::Ref);
-        let env = self.emit(
-            Instruction::AllocEnv {
-                values: vec![recv.clone()],
-            },
-            Type::Ref,
-        );
+        let mut values = vec![recv.clone()];
+        if let Some(t) = &tuple {
+            values.push(self.coerce(t.clone(), Type::I64));
+        }
+        let env = self.emit(Instruction::AllocEnv { values }, Type::Ref);
         let c = self.emit(
             Instruction::AllocClosure {
                 code_symbol: symbol_ent,
@@ -233,17 +223,121 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Ref,
         );
-        // The signature with the owner's type arguments taken from the static
-        // type of the receiver (the tuple of the call the entry would make).
-        let tuple = if self.generic_extension(fid) {
-            let saved = self.armed_tuple.take();
-            self.arm_tuple_with_receiver(fid, receiver, None);
-            std::mem::replace(&mut self.armed_tuple, saved)
-        } else {
-            None
-        };
         self.define_tearoff_rti_with_tuple(c.clone(), fid, Some(recv), tuple);
         c
+    }
+
+    /// The uniform entry of [`Self::extension_tearoff`]: `owner` is the tuple
+    /// with the type arguments of the generic extension.
+    #[allow(clippy::too_many_arguments)]
+    fn extension_tearoff_body(
+        &mut self,
+        fid: usize,
+        recv: Operand,
+        owner: Option<Operand>,
+        args: Operand,
+        desc: Operand,
+        receiver: Option<TypeId>,
+        span: Span,
+    ) {
+        let infos = self.function_params(fid);
+        let count = self.type_parameter_count(fid);
+        let Some(vals) = self.unpack_closure(&infos, args.clone(), desc.clone(), count) else {
+            return;
+        };
+        let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
+            .parameters
+            .iter()
+            .zip(vals.iter().cloned())
+            .map(|(p, v)| (p.name.filter(|_| p.kind == ParameterKind::Named), v))
+            .collect();
+        // The members the interop lowering replaces take no tuple.
+        let r = if super::js_members::function_to_js(self.ctx, fid).is_some()
+            || super::js_members::is_a(self.ctx, fid)
+        {
+            self.call_extension(recv, fid, &evaluated, receiver, None, span)
+        } else {
+            let own = (count > 0).then(|| self.slot_tuple(&args, &desc));
+            let tuple = match &own {
+                Some(own) => Some(self.extension_tuple(fid, owner, own.clone())),
+                None => owner,
+            };
+            self.check_extension_arguments(fid, &vals, own, tuple.clone());
+            self.armed_tuple = tuple;
+            self.call_armed_extension(recv, fid, &evaluated, false, span)
+        };
+        let r = if matches!(self.operand_type(&r), Type::Void) {
+            Operand::Constant(Constant::Null)
+        } else {
+            self.coerce(r, Type::Ref)
+        };
+        self.terminate(Terminator::Return(Some(r)));
+    }
+
+    /// The tuple of the generic extension member `fid`: the type arguments of
+    /// the extension (the first ones of `owner`) followed by the member's own,
+    /// those the call passed (`own`) or, without any, the instantiation to
+    /// bounds, which may use the extension's (`R extends S`).
+    fn extension_tuple(&mut self, fid: usize, owner: Option<Operand>, own: Operand) -> Operand {
+        let n_owner = self.receiver_pattern(fid).map_or(0, |(n, _)| n);
+        let owner = owner.unwrap_or(Operand::Constant(Constant::Int(0)));
+        let params = self.ctx.outline.functions[fid].type_params.to_vec();
+        let mut bounds = Operand::Constant(Constant::Int(0));
+        self.with_member_type_context(fid, None, Some(owner.clone()), |b| {
+            let recipes = b.bounds_instantiation(&params);
+            let text: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
+            let recipe = super::rti::Recipe {
+                text: format!("L<{}>", text.join(",")),
+                variables: recipes.iter().any(|r| r.variables),
+            };
+            bounds = b.recipe_rti(&recipe);
+        });
+        self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_tuple_join".to_string(),
+                args: vec![
+                    (owner, Type::I64),
+                    (Operand::Constant(Constant::Int(n_owner as i64)), Type::I64),
+                    (own, Type::I64),
+                    (bounds, Type::I64),
+                ],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        )
+    }
+
+    /// A dynamic call of the tear-off checks the type arguments it passes (`own`)
+    /// against their bounds and each argument against the type of its parameter,
+    /// like the VM's dynamic entry; `tuple` is that of [`Self::extension_tuple`].
+    fn check_extension_arguments(
+        &mut self,
+        fid: usize,
+        vals: &[Operand],
+        own: Option<Operand>,
+        tuple: Option<Operand>,
+    ) {
+        let data = &self.ctx.outline.functions[fid];
+        let params = data.type_params.to_vec();
+        let checks: Vec<(TypeId, String, Operand)> = data
+            .parameters
+            .iter()
+            .zip(vals)
+            .filter(|(p, _)| !super::typed_entry::is_top(self.ctx, p.ty))
+            .map(|(p, v)| {
+                let name = p.name.map(|n| self.ctx.symbol_name(n).to_string());
+                (p.ty, name.unwrap_or_default(), v.clone())
+            })
+            .collect();
+        self.with_member_type_context(fid, None, tuple, |b| {
+            if let Some(own) = own {
+                b.check_passed_type_argument_bounds(own, &params);
+            }
+            for (ty, name, v) in checks {
+                let rti = b.type_rti(ty);
+                b.cast_rti_in(v, rti, super::rti::CastContext::Parameter(name));
+            }
+        });
     }
 
     /// The member belongs to an extension (or extension type) with type

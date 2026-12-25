@@ -1221,7 +1221,7 @@ fn without_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
 }
 
 /// `TypeSystem.isTop`.
-fn is_top_norm(table: &TypeTable, core: &CoreTypes, t: TypeId) -> bool {
+pub(crate) fn is_top_norm(table: &TypeTable, core: &CoreTypes, t: TypeId) -> bool {
     match table.get(t) {
         Type::Dynamic | Type::Void => true,
         Type::Interface {

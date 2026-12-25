@@ -60,8 +60,9 @@ fn judge(roots: &[&Path], sdk: &SdkLayout, packages: &Path) -> Vec<(String, Stri
     let cache = dartforge_elements::SdkCache::open_or_build(sdk, "dartdevc")
         .ok()
         .map(|(c, _)| c);
-    let (program, load) =
+    let (mut program, load) =
         load_lenient_entries(roots, sdk, Some(packages), &mut interner, cache, None, None);
+    let of_load = rejection::load_errors(&mut program, &load);
     let mut table = TypeTable::new();
     table.for_compile = true;
     table.web_target = true;
@@ -85,7 +86,6 @@ fn judge(roots: &[&Path], sdk: &SdkLayout, packages: &Path) -> Vec<(String, Stri
         .chain(body_units.iter().copied().zip(body_diags))
         .collect();
     let inferred = user.iter().copied().collect();
-    let of_load = rejection::load_errors(&program, &load);
     let of_types = rejection::errors(
         &mut rejection::Analyzed {
             program: &program,

@@ -374,6 +374,9 @@ impl<'p> Provider<'p> for OutlineProvider<'p, '_> {
         self.outline.classes[c.0 as usize].clone()
     }
     fn member_type(&mut self, f: FunctionElementId) -> TypeId {
+        // A patch of the SDK gives the body: the interface has the signature of
+        // the public declaration (`DateTime.==`, whose patch takes a `dynamic`).
+        let f = self.program.public(f);
         let tv = match self.program.function(f).variable {
             Some(v) => self
                 .outline
