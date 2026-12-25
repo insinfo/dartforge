@@ -3010,3 +3010,162 @@ void main() {}
 === accepted
 extension type const E(int c) { const E.t(int a) : this(a + 1); }
 void main() {}
+=== refused 2
+class K { var x = 1; K(this.x); }
+void main() { K('a'); }
+=== accepted
+class K { var x = 1; K(this.x); }
+void main() { K(2); }
+=== refused 2
+class K { var x = 1; K({this.x = 2}); }
+void main() { K(x: 'a'); }
+=== refused 1
+class K { var x = 1; K([this.x = 'a']); }
+void main() {}
+=== refused 1
+class K { var x = 1; K([this.x]); }
+void main() {}
+=== refused 3
+class K { int? x; K([this.x]); }
+class S extends K { S([super.x]); }
+void main() { S('a'); }
+=== refused 1
+class K { var x = 1; K(this.x); K.g(String s) : this(s); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x); factory K.g(String x) = K; }
+void main() {}
+=== accepted
+class K { var x = 1; K(this.x); factory K.g(int x) = K; }
+void main() {}
+=== refused 2
+class K { var x = 1; K(this.x); }
+void main() { K Function(String) f = K.new; }
+=== accepted
+class K { var x = 1; K(this.x); }
+void main() { K Function(int) f = K.new; f(1); }
+=== refused 1
+class K { var x = 1; K(int? this.x); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x) { String s = x; } }
+void main() {}
+=== accepted
+class K { var x = 1; int y; K(this.x) : y = x.abs(); }
+void main() {}
+=== refused 1
+class K { var x = 1; K(this.x) : assert(x.length > 1); }
+void main() {}
+=== accepted
+class K { final x; K(this.x) : assert(x.length > 1); }
+void main() { K('a'); }
+=== refused 3
+class K { var x = 1; K(this.x); }
+class S extends K { S(super.x); }
+void main() { S('a'); }
+=== refused 4
+class K { var x = 1; K(this.x); }
+class S extends K { S(super.x); }
+class T extends S { T(super.x); }
+void main() { T('a'); }
+=== refused 4
+class K { var x = 1; K({this.x = 1}); }
+class S extends K { S({super.x}); }
+class T extends S { T({super.x}); }
+void main() { T(x: 'a'); }
+=== refused 3
+class K { var x = 1; K(this.x); }
+mixin M {}
+class S = K with M; void main() { S('a'); }
+=== refused 3
+abstract class I { int get x; }
+class K implements I { final x; K(this.x); }
+void main() { K('a'); }
+=== refused 3
+abstract class I { set x(int v); }
+class K implements I { var x; K(this.x); }
+void main() { K('a'); }
+=== refused 3
+abstract class I { int get x; }
+class K implements I { final x; const K(this.x); }
+const k = K('a'); void main() {}
+=== accepted
+abstract class I { num get x; }
+class K implements I { final x; const K(this.x); }
+const k = K(1.5); void main() {}
+=== refused 2
+abstract class I { int get x; }
+enum K implements I { a('b'); final x; const K(this.x); }
+void main() {}
+=== refused 2
+class G<T> { var v = <T>[]; G(this.v); }
+void main() { G<int>(<String>[]); }
+=== accepted
+class G<T> { var v = <T>[]; G(this.v); }
+void main() { G<int> g = G([1]); G<num>([1, 2.5]); }
+=== refused 3
+class G<T> { var v = <T>[]; G(this.v); }
+class S extends G<int> { S(super.v); }
+void main() { S(<String>[]); }
+=== refused 1
+class K { var x = K.a(null); K.a(this.x); }
+void main() {}
+=== refused 1
+class K { late var x = K(); K({this.x}); }
+void main() {}
+=== accepted
+class A { var b = B(null); A(this.b); }
+class B { A? a; B(this.a); }
+void main() { A(B(null)); }
+=== refused 1
+class A { var b = B(1); A(this.b); }
+class B { var a = A(null); B(this.a); }
+void main() {}
+=== accepted
+class A { var b = B(1); A(this.b); }
+class B { var c = 1; B(this.c); }
+void main() { A(B(2)); }
+=== accepted
+class K { late final x; K(this.x); }
+void main() { K('a'); K(1); }
+=== accepted
+class K { var x; K(this.x); }
+void main() { K('a'); K(1); }
+=== accepted
+class K { var x = null; K(this.x); }
+void main() { K('a'); }
+=== refused 2
+class K { var f = (int x) => x; K(this.f); }
+void main() { K((x) => x + 1); K((String s) => 1); }
+=== accepted
+class K { var f = (int x) => x; K(this.f); }
+void main() { K((x) => x.abs()); }
+=== refused 3
+class K { void Function(int) f; K(this.f(int x)); }
+class S extends K { S(super.f); }
+void main() { S((String s) {}); }
+=== accepted
+class K { void Function(int) f; K(void this.f(int x)); }
+class S extends K { S(super.f); }
+void main() { S((x) { x.abs(); }); }
+=== refused 2
+extension type E(int c) { E.t(this.c); }
+void main() { E.t('a'); }
+=== accepted
+extension type E(int c) { E.t({required this.c}); }
+void main() { E.t(c: 1); }
+=== refused 2
+extension type E<T>(List<T> c) { E.t(this.c); }
+void main() { E<int>.t(<String>[]); }
+=== accepted
+extension type E<T>(List<T> c) { E.t(this.c); }
+void main() { E<int> e = E.t([]); List<int> l = e.c; }
+=== refused 1
+class K { static var x = 1; K(this.x); }
+void main() {}
+=== refused 1
+class K { K(this.x); }
+void main() { K(1); }
+=== refused 1
+void f(dynamic xs) { for (const x in xs) {} }
+void main() {}
