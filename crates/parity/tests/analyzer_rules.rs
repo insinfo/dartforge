@@ -822,6 +822,33 @@ const CASES: &[AnalyzerCase] = &[
         ],
     ),
     (
+        "typed_data_supertypes_2_19.dart",
+        "// @dart = 2.19\nimport 'dart:typed_data' as td;\ntypedef Alias = td.ByteBuffer;\ntypedef B1 = Alias;\ntypedef B2 = B1;\ntypedef B3 = B2;\ntypedef B4 = B3;\ntypedef B5 = B4;\ntypedef B6 = B5;\ntypedef B7 = B6;\ntypedef B8 = B7;\ntypedef B9 = B8;\ntypedef L<T> = td.Uint8List;\nabstract class A implements B9 {}\nabstract class B extends td.ByteBuffer {}\nmixin C on td.Endian {}\nabstract class D with td.ByteData {}\nabstract class E implements L<int> {}\nabstract class F = Object with td.TypedData;\nmixin G implements td.Float32x4List {}\nabstract class H implements td.TypedDataList<int> {}\nabstract class I implements td.BytesBuilder {}\nabstract class J implements List<int> {}\nextension K on td.ByteBuffer {}\nclass ByteBuffer {}\nclass M implements ByteBuffer {}\nvoid main() {}\n",
+        &[
+            ("subtype_of_disallowed_type", 14, 29, 2),
+            ("subtype_of_disallowed_type", 15, 26, 13),
+            ("subtype_of_disallowed_type", 16, 12, 9),
+            ("subtype_of_disallowed_type", 17, 23, 11),
+            ("subtype_of_disallowed_type", 18, 29, 6),
+            ("subtype_of_disallowed_type", 19, 32, 12),
+            ("subtype_of_disallowed_type", 20, 20, 16),
+        ],
+    ),
+    (
+        "typed_data_supertypes.dart",
+        "// @dart = 3.6\nimport 'dart:typed_data' as td;\ntypedef Alias = td.ByteBuffer;\ntypedef B1 = Alias;\ntypedef B2 = B1;\ntypedef B3 = B2;\ntypedef B4 = B3;\ntypedef B5 = B4;\ntypedef B6 = B5;\ntypedef B7 = B6;\ntypedef B8 = B7;\ntypedef B9 = B8;\ntypedef L<T> = td.Uint8List;\nabstract class A implements B9 {}\nabstract class B extends td.ByteBuffer {}\nmixin C on td.Endian {}\nabstract class D with td.ByteData {}\nabstract class E implements L<int> {}\nabstract class F = Object with td.TypedData;\nmixin G implements td.Float32x4List {}\nabstract class H implements td.TypedDataList<int> {}\nabstract class I implements td.BytesBuilder {}\nextension type J(td.ByteData b) implements td.ByteData {}\nextension K on td.ByteBuffer {}\nclass ByteBuffer {}\nclass M implements ByteBuffer {}\nvoid main() {}\n",
+        &[
+            ("subtype_of_disallowed_type", 14, 29, 2),
+            ("subtype_of_disallowed_type", 15, 26, 13),
+            ("subtype_of_disallowed_type", 16, 12, 9),
+            ("subtype_of_disallowed_type", 17, 23, 11),
+            ("subtype_of_disallowed_type", 18, 29, 6),
+            ("subtype_of_disallowed_type", 19, 32, 12),
+            ("subtype_of_disallowed_type", 20, 20, 16),
+            ("invalid_use_of_type_outside_library", 21, 29, 21),
+        ],
+    ),
+    (
         "this_without_name.dart",
         "class A { A({int? x}); A.p(int y); }\nclass B extends A { B({super.}); }\nclass C extends A { C.p(super.) : super.p(); }\nclass D { int? f; D(this., [this.]); D.n(this.=3); }\n",
         &[
