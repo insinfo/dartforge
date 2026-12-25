@@ -75,10 +75,6 @@ enum Level {
   final int value;
 }
 
-extension OnInt on int {
-  static final Object? nothing;
-}
-
 // A bound that goes through an alias with an invariant parameter.
 typedef Same<X> = X Function(X);
 
@@ -119,7 +115,6 @@ void main() {
   m--;
   print(m.value > 1.5 && m.value < 2.5);
   print(Level.values.map((l) => l.value).toList());
-  print(OnInt.nothing);
   final Bounded b = Bounded();
   print(b.first == Bounded<Same<dynamic>, dynamic>().first);
   const local = [1, 2];

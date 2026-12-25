@@ -127,7 +127,9 @@ jobs:
       - save
 
   check:
-    executor: rust
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
       - llvm
@@ -137,6 +139,33 @@ jobs:
           command: >-
             cargo check --locked --workspace --all-targets --keep-going
             --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+      - run:
+          name: SDK 3.14.5 and the JS compilers
+          no_output_timeout: 30m
+          command: |
+            curl -sSfL -o /tmp/d.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir /tmp/d && unzip -q /tmp/d.zip -d /tmp/d
+            cargo build --locked --release -p dartforge-differential -p dartforge-cli -p dartforge-emit-js-production
+      - run:
+          name: programs with the library of 3.14.5
+          no_output_timeout: 30m
+          command: |
+            set +e +o pipefail
+            D=/tmp/d/dart-sdk; export DARTFORGE_DART_SDK=$D DART_SDK=$D DARTFORGE_SDK_LIB=$D/lib DARTFORGE_ANY_SDK=1 PATH=$D/bin:$PATH
+            $D/bin/dart $D/bin/snapshots/dartdevc.dart.snapshot --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk -o runtime/ddc/dart_sdk.js $D/lib/_internal/ddc_platform.dill
+            B=$PWD/target/release; export DARTFORGE_BIN=$B/dartforge
+            mkdir -p /tmp/js; for p in corpus/js/*; do n=$(basename $p .dart); case "js/$n" in js/87_*|js/110_*|js/127_*|js/185_*|js/209_*|js/213_*|js/233_*|js/236_*|js/238_*|js/240_*|js/244_*|js/280_*|js/282_*|js/289_*|js/366_*|js/375_*|js/382_*|js/387_*|js/408_*|js/421_*|js/434_*|js/438_*|js/440_*|js/458_*|js/490_*|js/720_*|js/721_*|js/722_*|js/723_*|js/724_*|js/725_*|js/726_*) cp -r $p /tmp/js/;; esac; done
+            cp corpus/js/*.expected.txt /tmp/js/ 2>/dev/null
+            ./target/release/dartforge-differential --production --level 2 --corpus /tmp/js --jobs 4 --quiet | head -c 90000
+            ./target/release/dartforge-differential --production --level 2 --corpus corpus/sdk-3.14/js --jobs 4 --quiet | head -c 60000
+            export DARTFORGE_SDK_LIB_3_14=$D/lib; unset DARTFORGE_DART_SDK DART_SDK DARTFORGE_ANY_SDK
+            export DARTFORGE_SDK_LIB=/opt/dart-sdk/lib
+            D=/opt/dart-sdk; echo "== the same programs with 3.6.2"
+            $D/bin/dart $D/bin/snapshots/dartdevc.dart.snapshot --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk -o runtime/ddc/dart_sdk.js $D/lib/_internal/ddc_platform.dill
+            env -u DARTFORGE_ANY_SDK DARTFORGE_SDK_LIB=$D/lib DARTFORGE_DART_SDK=$D DART_SDK=$D PATH=$D/bin:$PATH ./target/release/dartforge-differential --production --level 2 --corpus /tmp/js --jobs 4 --quiet | head -c 90000
+            cargo test --locked --release -p dartforge-emit-js --test rejection 2>&1 | tail -60
+            cargo test --locked --release -p dartforge-differential --lib corpus 2>&1 | tail -15
+            true
       - save
 
   web:

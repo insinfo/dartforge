@@ -425,6 +425,7 @@ dartforge_native_Socket_SetOption	ref:borrow,i64:scalar,i64:scalar,ref:borrow	vo
 dartforge_native_Socket_SetRawOption	ref:borrow,i64:scalar,i64:scalar,ref:borrow	void:scalar	1	1	pending-dart
 dartforge_native_Socket_SetSocketId	ref:borrow,i64:scalar,i64:scalar	void:scalar	1	1	pending
 dartforge_native_Timeline_reportTaskEvent	i64:scalar,i64:scalar,i64:scalar,ref:borrow,ref:borrow	void:scalar	1	1	pending
+dartforge_native_TypedDataBase_memEquals	ref:borrow,i64:scalar,ref:borrow,i64:scalar,i64:scalar	u8:scalar	1	1	pending-dart
 dartforge_native_TypedDataBase_setClampedRange	ref:borrow,i64:scalar,i64:scalar,ref:borrow,i64:scalar	void:scalar	1	1	pending-dart
 dartforge_native_TypedData_SetFloat32x4	ref:borrow,i64:scalar,ref:borrow	void:scalar	1	1	pending-dart
 dartforge_native_TypedData_SetFloat64x2	ref:borrow,i64:scalar,ref:borrow	void:scalar	1	1	pending-dart

@@ -138,6 +138,10 @@ pub struct Invalid {
     pub avoid_report: bool,
     pub unresolved: bool,
     pub exception: bool,
+    /// Reported where it is, once, even inside a constructor that a creation
+    /// evaluates (the CFE's `createExpressionErrorConstant`), and not at the
+    /// creation.
+    pub at_the_node: bool,
     /// `contextMessages`: unit, range and text (the unit decides the file of the
     /// message when the error is reported).
     pub context: Vec<(UnitId, Span, String)>,
@@ -228,6 +232,8 @@ pub struct Engine<'a> {
     creation_args: HashSet<(UnitId, ExprId)>,
     /// Errors reported by the visitor itself (`_valueOf`) when `relatar`.
     pub reports: Vec<Invalid>,
+    /// The errors [`Invalid::at_the_node`] already reported, by offset.
+    pub(super) reported_nodes: HashSet<(UnitId, usize)>,
     /// Analyzer 3.6.2 would throw here (exhaustiveness, see
     /// [`crate::table::TypeTable::without_default_type`]).
     pub analyzer_break: bool,
@@ -280,6 +286,7 @@ impl<'a> Engine<'a> {
             graph: super::cycles::State::default(),
             creation_args: HashSet::new(),
             reports: Vec::new(),
+            reported_nodes: HashSet::new(),
             analyzer_break: false,
             witnesses: None,
             parameters: std::cell::RefCell::new(HashMap::new()),
@@ -442,6 +449,7 @@ impl<'a> Engine<'a> {
             avoid_report: false,
             unresolved: false,
             exception: false,
+            at_the_node: false,
             context: Vec::new(),
         }
     }
@@ -491,6 +499,9 @@ impl<'a> Engine<'a> {
         error: ErrorAt,
     ) -> Invalid {
         let mut n = i.clone();
+        if n.at_the_node {
+            return n;
+        }
         if n.context.is_empty()
             && let Some(f) = f
             && let Some(u) = self.constructor_unit(f)
@@ -1828,8 +1839,21 @@ impl<'a> Engine<'a> {
         // (`visitNode`): the generic error at the node. `visitPrefixExpression`:
         // the operand first (its error wins); only then are `++`/`--` the
         // generic error.
-        // The CFE evaluates `a!`.
+        // `a!`: the analyzer refuses it. The CFE evaluates it before 3.14; from
+        // 3.14 on it is an error at the `!` when it is reached, so a `const`
+        // constructor may have it as long as no constant gets there.
         if op == UnaryOp::NullAssert && self.table.for_compile {
+            let since_3_14 = dartforge_frontend::LanguageVersion::DART_3_14;
+            if self.program.platform_since(since_3_14) {
+                let end = self.span(u, e).end;
+                let bang = Span {
+                    start: end - 1,
+                    end,
+                };
+                let mut i = self.error(u, bang, c::INVALID_CONSTANT);
+                i.at_the_node = true;
+                return Constant::Invalid(Box::new(i));
+            }
             return match self.evaluate(cx, operand, in_const) {
                 Constant::Value(v) if v.state.is_null() => {
                     self.inv(u, e, c::CONST_EVAL_THROWS_EXCEPTION)

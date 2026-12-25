@@ -314,6 +314,7 @@ const SCALAR_NATIVES: &[&str] = &[
     "dartforge_native_Timeline_getNextTaskId",
     "dartforge_native_Timeline_getTraceClock",
     "dartforge_native_Timeline_isDartStreamEnabled",
+    "dartforge_native_TypedDataBase_memEquals",
     "dartforge_native_Uri_isWindowsPlatform",
 ];
 
