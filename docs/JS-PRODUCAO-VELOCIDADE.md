@@ -577,6 +577,13 @@ Regras da VM, agora exatas (antes três divergiam):
   JavaScript normalizava para `0`);
 * uma chave `NaN` nunca é achada de novo (a célula não entra em tabela):
   dois `m[double.nan] = …` dão duas entradas e `m[double.nan]` é `null`;
+* um `null` que em JavaScript é `undefined` (o buraco de uma lista que cresceu,
+  um grupo de `RegExp` que não casou, o resultado de uma função sem `return`) é a
+  chave `null` (JS22). A célula de `null` entra em `_rest` sob as duas chaves:
+  a busca continua com o mesmo texto e sem teste, e só a inserção de uma chave
+  nova e a remoção em `_rest` conferem se ela é `null`. O `IdentitySet` faz o
+  mesmo. Preencher com `null` a lista que cresce não bastaria, porque metade das
+  origens medidas em `corpus/js/657` não é lista;
 * `addAll` só conta como modificação as chaves novas (antes uma chamada
   durante a iteração lançava `ConcurrentModificationError` mesmo sem chave
   nova);
