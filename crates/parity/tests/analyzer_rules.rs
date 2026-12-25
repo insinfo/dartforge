@@ -813,6 +813,15 @@ const CASES: &[AnalyzerCase] = &[
         ],
     ),
     (
+        "const_context_tearoff.dart",
+        "T id<T>(T x) => x;\nint len<T>(List<T> x) => x.length;\nclass C<T> {\n  final T Function(T) g;\n  const C({this.g = id});\n  static void s<U>({int Function(List<U>) h = len, List<U> l = const []}) {}\n  void m([List<T> l = const <Never>[], C<T>? c = const C(g: id)]) {}\n}\nvoid f<T>() {\n  const int Function(List<T>) k = len;\n  const List<T> x = [];\n  print([x, k]);\n}\n",
+        &[
+            ("const_with_type_parameters", 5, 21, 2),
+            ("const_with_type_parameters", 6, 47, 3),
+            ("const_with_type_parameters", 10, 35, 3),
+        ],
+    ),
+    (
         "this_without_name.dart",
         "class A { A({int? x}); A.p(int y); }\nclass B extends A { B({super.}); }\nclass C extends A { C.p(super.) : super.p(); }\nclass D { int? f; D(this., [this.]); D.n(this.=3); }\n",
         &[

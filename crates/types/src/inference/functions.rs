@@ -75,7 +75,7 @@ fn declare_parameters(
     for (i, p) in params.iter().enumerate() {
         let t = types.get(i).copied().unwrap_or(inf.core.dynamic_);
         if let Some(d) = p.default_value {
-            let td = infer(inf, cx, d, t);
+            let td = super::collections::infer_constant(inf, cx, d, t);
             assignable_default_value(inf, cx, d, td, t);
         }
         if skip_initializers && (p.this_ || p.super_) {
@@ -2888,7 +2888,7 @@ fn function_literal(
                 },
             };
             if let Some(d) = p.default_value {
-                let td = infer(inf, cx, d, t);
+                let td = super::collections::infer_constant(inf, cx, d, t);
                 assignable_default_value(inf, cx, d, td, t);
             } else if p.kind != ast::ParameterKind::Required
                 && !p.required

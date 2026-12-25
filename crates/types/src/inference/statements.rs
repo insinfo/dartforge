@@ -1342,7 +1342,12 @@ pub(crate) fn variable_declaration(
                     .get_type(init)
                     .unwrap_or(inf.core.bool_)
             } else {
-                infer(inf, cx, init, declared.unwrap_or(u))
+                let context = declared.unwrap_or(u);
+                if vl.const_ {
+                    super::collections::infer_constant(inf, cx, init, context)
+                } else {
+                    infer(inf, cx, init, context)
+                }
             };
             written = Some(t);
             if let Some(d) = declared {
