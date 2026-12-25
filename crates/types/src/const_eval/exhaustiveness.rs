@@ -1227,10 +1227,7 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
             Type::Record {
                 positional, named, ..
             } => {
-                if let Some(i) = the_name
-                    .strip_prefix('$')
-                    .and_then(|x| x.parse::<usize>().ok())
-                    && i >= 1
+                if let Some(i) = dartforge_frontend::ast::record_position(the_name)
                     && i <= positional.len()
                 {
                     return Some(positional[i - 1]);

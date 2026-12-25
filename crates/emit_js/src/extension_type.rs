@@ -136,11 +136,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// way a class has them), and so are the `external` members of an interop
     /// type, which are JavaScript.
     pub fn ext_type_member(&self, e: ExprId) -> Option<(ClassId, MemberRef)> {
+        self.resolved_ext_type_member(self.common_resolution(e)?)
+    }
+
+    pub(crate) fn resolved_ext_type_member(
+        &self,
+        resolved: &Resolved,
+    ) -> Option<(ClassId, MemberRef)> {
         let Resolved::Member {
             class,
             member,
             via_super: false,
-        } = self.common_resolution(e)?
+        } = resolved
         else {
             return None;
         };
@@ -178,12 +185,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// The static type (shared inference) of `e` when it is an extension type,
     /// as an instance of its declaration, without erasing it.
     fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
-        let mut t = self
+        let t = self
             .ctx
             .bodies
             .units
             .get(self.unit.0 as usize)?
             .get_type(e)?;
+        self.nominal_extension_type(t)
+    }
+
+    pub(crate) fn nominal_extension_type(
+        &self,
+        mut t: dartforge_types::table::TypeId,
+    ) -> Option<Ty> {
         // A type parameter has the members of its bound.
         let (decl, args) = loop {
             match self.ctx.table.get(t) {
@@ -195,7 +209,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         };
         Some(Ty::Iface {
             class: *decl,
-            args: args.iter().map(|a| self.ctx.ty_of(*a)).collect(),
+            args: args
+                .iter()
+                .map(|a| self.ctx.ty_of(*a).subst_prop(&self.shared_params))
+                .collect(),
             nullable: false,
         })
     }
@@ -203,7 +220,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `ty` (an extension type's instance) and the extension types it
     /// implements, breadth first, with their type arguments. The hierarchy of
     /// [`Ctx`] has the latter already erased to their representations.
-    fn ext_type_and_supers(&self, ty: Ty) -> Vec<(ClassId, Vec<Ty>)> {
+    pub(crate) fn ext_type_and_supers(&self, ty: Ty) -> Vec<(ClassId, Vec<Ty>)> {
         let mut found: Vec<(ClassId, Vec<Ty>)> = Vec::new();
         let mut queue = std::collections::VecDeque::from([ty]);
         while let Some(ty) = queue.pop_front() {
@@ -266,7 +283,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if let Some((extension, _)) = self.explicit_extension(value) {
             return Some(extension);
         }
-        self.ext_type_of_expr(value)?;
         match self.common_resolution(node)? {
             Resolved::ExtensionMember { extension, member }
                 if Some(self.ctx.program.function(*member).name) == self.ctx.sym("call") =>
@@ -286,38 +302,51 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         recv: Option<ExprId>,
         owner: ClassId,
     ) -> (Vec<String>, HashMap<u32, Ty>) {
-        let params = self.ctx.class_params[owner.0 as usize].clone();
+        let receiver = self.extension_receiver_type(recv);
+        self.owner_type_args(receiver, owner)
+    }
+
+    fn extension_receiver_type(&self, recv: Option<ExprId>) -> Option<Ty> {
+        match recv {
+            Some(r) => self.ext_type_of_expr(r),
+            None => self
+                .extension_type
+                .map(|c| self.ctx.this_ty(c))
+                .or_else(|| {
+                    self.current_extension.and_then(|x| {
+                        self.nominal_extension_type(self.ctx.outline.extensions[x.0 as usize].on)
+                    })
+                }),
+        }
+    }
+
+    fn owner_type_args(
+        &self,
+        receiver: Option<Ty>,
+        owner: ClassId,
+    ) -> (Vec<String>, HashMap<u32, Ty>) {
+        let params = &self.ctx.class_params[owner.0 as usize];
         if params.is_empty() {
             return (Vec::new(), HashMap::default());
         }
-        let args: Vec<Ty> = match recv {
-            None => params
-                .iter()
-                .map(|p| Ty::Param {
-                    id: p.id,
-                    name: p.name.clone(),
-                    nullable: false,
-                })
-                .collect(),
-            // `owner` may be an extension type the receiver's one implements.
-            Some(r) => self
-                .ext_type_of_expr(r)
-                .and_then(|t| {
-                    self.ext_type_and_supers(t)
-                        .into_iter()
-                        .find(|(c, args)| *c == owner && args.len() == params.len())
-                })
-                .map_or_else(
-                    || params.iter().map(|_| Ty::Dynamic).collect(),
-                    |(_, args)| args,
-                ),
-        };
+        let args = self.owner_args(receiver, owner);
         let subst: HashMap<u32, Ty> = params
             .iter()
             .zip(args.iter())
             .map(|(p, a)| (p.id, a.clone()))
             .collect();
         (args.iter().map(|a| self.rti(a)).collect(), subst)
+    }
+
+    pub(crate) fn owner_args(&self, receiver: Option<Ty>, owner: ClassId) -> Vec<Ty> {
+        receiver
+            .and_then(|t| {
+                self.ext_type_and_supers(t)
+                    .into_iter()
+                    .find(|(c, _)| *c == owner)
+            })
+            .map(|(_, args)| args)
+            .unwrap_or_else(|| vec![Ty::Dynamic; self.ctx.class_params[owner.0 as usize].len()])
     }
 
     /// (Erased) type of the representation of `c` with the given substitution.
@@ -337,7 +366,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         owner: ClassId,
         member: MemberRef,
     ) -> (Js, Ty) {
-        let (targs, subst) = self.receiver_type_args(recv_e, owner);
+        self.ext_type_read_on(recv, self.extension_receiver_type(recv_e), owner, member)
+    }
+
+    pub(crate) fn ext_type_read_on(
+        &mut self,
+        recv: &Js,
+        receiver: Option<Ty>,
+        owner: ClassId,
+        member: MemberRef,
+    ) -> (Js, Ty) {
+        let (targs, subst) = self.owner_type_args(receiver, owner);
         let fid = match member {
             MemberRef::Variable(_) => return (recv.clone(), self.representation(owner, &subst)),
             MemberRef::Function(f) => f,
@@ -384,7 +423,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     ret,
                 )
             }
-            _ => self.ext_type_tearoff(
+            _ => self.extension_tearoff(
                 recv,
                 &support,
                 &instance_key(f.kind, &name),
@@ -397,63 +436,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// Tear-off of an extension type instance method: a closure that fixes the
     /// receiver (evaluated once) and forwards the arguments to the support function.
-    fn ext_type_tearoff(
+    pub(crate) fn extension_tearoff(
         &mut self,
         recv: &Js,
         support: &str,
         key: &str,
-        targs: Vec<String>,
+        mut targs: Vec<String>,
         fid: FunctionElementId,
         subst: &HashMap<u32, Ty>,
     ) -> (Js, Ty) {
         let ty = self.ctx.fn_ty(fid).subst_prop(subst);
-        let Ty::Fn {
-            type_params,
-            pos,
-            opt,
-            named,
-            ..
-        } = &ty
-        else {
-            return (Js::prim("null"), Ty::Dynamic);
+        let function = format!("{support}[{}]", js::string_literal(key));
+        let js = match &ty {
+            Ty::Fn { type_params, .. } if !type_params.is_empty() => {
+                // Capture the receiver outside the generic method's argument list.
+                let params: Vec<_> = (0..type_params.len()).map(|i| format!("t$m{i}")).collect();
+                targs.extend(params.iter().cloned());
+                targs.push("t$recv".into());
+                targs.push("...t$args".into());
+                format!(
+                    "(t$recv => ({}, ...t$args) => {function}({}))({})",
+                    params.join(", "),
+                    targs.join(", "),
+                    recv.at(P_ASSIGN)
+                )
+            }
+            _ => {
+                targs.push(recv.at(P_ASSIGN).into_owned());
+                format!("{function}.bind(null, {})", targs.join(", "))
+            }
         };
-        let mut ps: Vec<String> = type_params
-            .iter()
-            .map(|p| self.type_param_js_name(&p.name))
-            .collect();
-        let tps = ps.clone();
-        ps.extend((0..pos.len() + opt.len()).map(|i| format!("a{i}")));
-        if !named.is_empty() {
-            ps.push("opts".into());
-        }
-        let r = self.temp();
-        let mut args = targs;
-        args.extend(tps.iter().cloned());
-        args.push(r.clone());
-        args.extend(ps[tps.len()..].iter().cloned());
-        let call = format!(
-            "{support}[{}]({})",
-            js::string_literal(key),
-            args.join(", ")
-        );
-        let rti = self.rti(&ty);
-        let value = if type_params.is_empty() {
-            format!("dart.fn(({}) => {call}, {rti})", ps.join(", "))
-        } else {
-            let defaults: Vec<String> = type_params
-                .iter()
-                .map(|p| self.rti(&self.default_type_arg(&p.bound)))
-                .collect();
-            format!(
-                "dart.gFn(({}) => {call}, {rti}, dart.constList(dart_rti._Universe.eval(dart_rti._theUniverse(), \"@\", true), [{}]))",
-                ps.join(", "),
-                defaults.join(", ")
-            )
-        };
-        (
-            Js::new(format!("({r} = {}, {value})", recv.at(P_ASSIGN)), P_PRIMARY),
-            ty,
-        )
+        (self.tearoff_static(&js, &ty), ty)
     }
 
     /// `recv.member(args)`: method or operator through the support function; a
@@ -507,7 +520,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         fid: FunctionElementId,
         operands: &[Js],
     ) -> (Js, Ty) {
-        let (targs, subst) = self.receiver_type_args(recv_e, owner);
+        self.ext_type_operator_on(
+            recv,
+            self.extension_receiver_type(recv_e),
+            owner,
+            fid,
+            operands,
+        )
+    }
+
+    pub(crate) fn ext_type_operator_on(
+        &mut self,
+        recv: &Js,
+        receiver: Option<Ty>,
+        owner: ClassId,
+        fid: FunctionElementId,
+        operands: &[Js],
+    ) -> (Js, Ty) {
+        let (targs, subst) = self.owner_type_args(receiver, owner);
         let f = self.ctx.program.function(fid);
         let key = instance_key(f.kind, self.name(f.name));
         let support = self.class_ref(owner);
@@ -797,97 +827,160 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         )
     }
 
-    /// Tear-off `E.name` / `E.new` of an erased extension type constructor.
+    /// Redirect with an extension type at either end. Its constructor takes the
+    /// type arguments individually, while a class uses one interface RTI.
+    pub(crate) fn extension_redirect_body(
+        &mut self,
+        redir: &ast::RedirectTarget,
+    ) -> Option<String> {
+        let ctx = self.ctx;
+        let unit = self.unit;
+        let (tc, name) = dartforge_types::redirection::aliased_class_and_constructor(
+            ctx.program,
+            ctx.outline,
+            ctx.table,
+            unit,
+            redir,
+        )?;
+        if self.extension_type.is_none() && ctx.program.class(tc).kind != ClassKind::ExtensionType {
+            return None;
+        }
+
+        let name = name.map(|n| ctx.name(n.sym)).unwrap_or("");
+        let name = if name == "new" { "" } else { name };
+        let key = if name.is_empty() {
+            ctx.empty_sym
+        } else {
+            ctx.sym(name)
+        };
+        let fid = key.and_then(|k| ctx.program.class(tc).constructors.get(&k).copied());
+        let resolved = ctx.bodies.units[unit.0 as usize]
+            .redirect_types
+            .get(&redir.ty);
+        let args: Vec<_> = match resolved.map(|t| ctx.table.get(*t)) {
+            Some(Type::Interface { args, .. } | Type::ExtensionType { args, .. }) => {
+                args.iter().map(|a| ctx.ty_of(*a)).collect()
+            }
+            _ => match &self.ast().ty(redir.ty).kind {
+                ast::TypeKind::Named { args, .. } if !args.is_empty() => {
+                    args.iter().map(|a| self.resolve_type(*a)).collect()
+                }
+                _ => ctx.this_ty_default(tc).args().to_vec(),
+            },
+        };
+        let mut forwarded = Vec::new();
+        let callee = if has_support_constructor(ctx, tc, name) {
+            let (callee, external) = self.ext_type_constructor_ref(tc, name, fid);
+            if !external {
+                forwarded.extend(args.iter().map(|t| self.rti(t)));
+            }
+            callee
+        } else if ctx.is_js_class(tc) && fid.is_some_and(|f| ctx.program.function(f).external) {
+            format!(
+                "{}[{}]",
+                self.class_ref(tc),
+                js::string_literal(&format!("_#{}#tearOff", constructor_js_name(name)))
+            )
+        } else {
+            if ctx.requires_rti(tc) {
+                forwarded.push(self.rti(&Ty::Iface {
+                    class: tc,
+                    args,
+                    nullable: false,
+                }));
+            }
+            let new = if fid.is_some_and(|f| ctx.program.function(f).factory) {
+                ""
+            } else {
+                "new "
+            };
+            format!(
+                "{new}{}{}",
+                self.class_ref(tc),
+                js::prop_access(&constructor_js_name(name))
+            )
+        };
+        forwarded.push("...t$args".into());
+        Some(format!("return {callee}({});", forwarded.join(", ")))
+    }
+
+    /// The signature before substituting the type arguments of the extension type.
+    pub(crate) fn ext_ctor_signature(&self, c: ClassId, name: &str) -> Option<Ty> {
+        if primary_constructor_name(self.ctx, c).as_deref() == Some(name) {
+            let rep = self.ctx.var_ty(self.ctx.program.class(c).representation?);
+            return Some(Ty::Fn {
+                type_params: vec![],
+                ret: Box::new(rep.clone()),
+                pos: vec![rep],
+                opt: vec![],
+                named: vec![],
+                nullable: false,
+            });
+        }
+        let key = if name.is_empty() {
+            self.ctx.empty_sym
+        } else {
+            self.ctx.sym(name)
+        }?;
+        let fid = *self.ctx.program.class(c).constructors.get(&key)?;
+        Some(self.ctx.fn_ty(fid))
+    }
+
+    /// Tear-off of a primary, generative or factory extension type constructor.
     pub fn ext_type_ctor_tearoff(
         &mut self,
         c: ClassId,
         targs: Vec<Ty>,
         name: &str,
     ) -> Option<(Js, Ty)> {
-        let ctor_name = if name == "new" { "" } else { name };
-        let params = self.ctx.class_params[c.0 as usize].clone();
-        let subst: HashMap<u32, Ty> = params
-            .iter()
-            .zip(targs.iter())
-            .map(|(p, a)| (p.id, a.clone()))
-            .collect();
-        let rep = self.representation(c, &subst);
-        let value = if self.ctx.interop_ext_types.contains(&c) {
-            Ty::Iface {
-                class: c,
-                args: targs.clone(),
-                nullable: false,
+        let name = if name == "new" { "" } else { name };
+        let sig = self.ext_ctor_signature(c, name)?;
+        if !self.ctx.class_params[c.0 as usize].is_empty() {
+            let (generic, ty) = self.generic_ctor_tearoff(c, sig, name, true);
+            if targs.is_empty() {
+                return Some((generic, ty));
             }
-        } else {
-            rep.clone()
-        };
-        let mut target = None;
-        let ty = if primary_constructor_name(self.ctx, c).as_deref() == Some(ctor_name) {
-            Ty::Fn {
-                type_params: vec![],
-                ret: Box::new(value),
-                pos: vec![rep],
-                opt: vec![],
-                named: vec![],
-                nullable: false,
-            }
-        } else {
-            let key = if ctor_name.is_empty() {
-                self.ctx.empty_sym
-            } else {
-                self.ctx.sym(ctor_name)
-            };
-            let fid = key.and_then(|k| self.ctx.program.class(c).constructors.get(&k).copied())?;
-            target = Some(fid);
-            match self.ctx.fn_ty(fid).subst_prop(&subst) {
-                Ty::Fn {
-                    pos,
-                    opt,
-                    named,
-                    nullable,
-                    ..
-                } => Ty::Fn {
-                    type_params: vec![],
-                    ret: Box::new(value),
-                    pos,
-                    opt,
-                    named,
-                    nullable,
-                },
-                t => t,
-            }
-        };
-        let Ty::Fn {
-            pos, opt, named, ..
-        } = &ty
-        else {
-            return None;
-        };
-        let mut ps: Vec<String> = (0..pos.len() + opt.len())
-            .map(|i| format!("a{i}"))
-            .collect();
-        if !named.is_empty() {
-            ps.push("opts".into());
+            let rtis: Vec<_> = targs.iter().map(|t| self.rti(t)).collect();
+            let code = format!("dart.gbind({}, {})", generic.code, rtis.join(", "));
+            let constant = !targs.iter().any(Ty::mentions_params);
+            let code = self.constant_instantiation(&generic, code, constant);
+            let ty = ty.instantiate_function(&targs);
+            return Some((Js::prim(code), ty));
         }
-        let (callee, external) = self.ext_type_constructor_ref(c, ctor_name, target);
-        let mut args: Vec<String> = if external {
-            Vec::new()
-        } else {
-            params
-                .iter()
-                .map(|p| self.rti(subst.get(&p.id).unwrap_or(&Ty::Dynamic)))
-                .collect()
+        let (callee, external) = self.support_ctor_ref(c, name);
+        let ty = match sig {
+            Ty::Fn {
+                pos,
+                opt,
+                named,
+                nullable,
+                ..
+            } => Ty::Fn {
+                type_params: vec![],
+                ret: Box::new(value_ty(self.ctx, c, Vec::new())),
+                pos,
+                opt,
+                named,
+                nullable,
+            },
+            other => other,
         };
-        args.extend(ps.iter().cloned());
-        let rti = self.rti(&ty);
-        Some((
-            Js::prim(format!(
-                "dart.fn(({}) => {callee}({}), {rti})",
-                ps.join(", "),
-                args.join(", ")
-            )),
-            ty,
-        ))
+        let function = if external {
+            format!("((...a) => {callee}(...a))")
+        } else {
+            callee
+        };
+        Some((self.tearoff_static(&function, &ty), ty))
+    }
+
+    pub(crate) fn support_ctor_ref(&mut self, c: ClassId, name: &str) -> (String, bool) {
+        let key = if name.is_empty() {
+            self.ctx.empty_sym
+        } else {
+            self.ctx.sym(name)
+        };
+        let fid = key.and_then(|k| self.ctx.program.class(c).constructors.get(&k).copied());
+        self.ext_type_constructor_ref(c, name, fid)
     }
 }
 
@@ -1246,51 +1339,21 @@ pub(crate) fn constructor_text(
     let rep = ctx.erase_ext(c, &params).unwrap_or(Ty::Dynamic);
     let this_ty = value_ty(ctx, c, params);
     let name = constructor_js_name(ctor.name.map(|n| ctx.name(n.sym)).unwrap_or(""));
+    if let Some(redir) = &ctor.redirect {
+        let body = e.extension_redirect_body(redir).unwrap_or_default();
+        ps.push("...t$args".into());
+        return format!(
+            "static {}({}) {{ {body} }}",
+            js::prop_key(&name),
+            ps.join(", ")
+        );
+    }
     let sig = ctx.fn_ty(fid);
-    let (pjs, prologue, names) = e.declare_params_with_names(&ctor.parameters, Some(&sig));
+    let (pjs, prologue) = e.declare_params(&ctor.parameters, Some(&sig));
     if !pjs.is_empty() {
         ps.push(pjs);
     }
     let head = format!("static {}({}) {{", js::prop_key(&name), ps.join(", "));
-    if let Some(redir) = &ctor.redirect {
-        // `factory E.f(…) = E2.g;`: forwards the parameters to the target.
-        let target = redirect_target(&e, redir);
-        let body = match target {
-            Some((tc, tname)) => {
-                let mut args: Vec<String> = ctx.class_params[tc.0 as usize]
-                    .iter()
-                    .map(|_| e.rti(&Ty::Dynamic))
-                    .collect();
-                if tc == c {
-                    args = e.fn_type_params.iter().map(|(_, j)| j.clone()).collect();
-                }
-                let mut named = Vec::new();
-                for (k, dart, jsn) in &names {
-                    match k {
-                        ast::ParameterKind::Named => {
-                            named.push(format!("{}: {jsn}", js::prop_key(&ctx.named_key(dart))))
-                        }
-                        _ => args.push(jsn.clone()),
-                    }
-                }
-                if !named.is_empty() {
-                    args.push(format!("{{{}}}", named.join(", ")));
-                }
-                let tref = e.class_ref(tc);
-                if has_support_constructor(ctx, tc, &tname) {
-                    format!(
-                        "return {tref}.{}({});",
-                        constructor_js_name(&tname),
-                        args.join(", ")
-                    )
-                } else {
-                    String::new()
-                }
-            }
-            None => String::new(),
-        };
-        return format!("{head}\n{}{}\n}}", indent(&prologue), indent(&body));
-    }
     if ctor.factory {
         e.ret_ty = this_ty.clone();
         e.emit_body(&ctor.body);
@@ -1393,22 +1456,4 @@ pub(crate) fn constructor_text(
 /// The block body has no statements.
 fn is_empty_block(ctx: &Ctx, unit: dartforge_elements::model::UnitId, b: ast::StmtId) -> bool {
     matches!(&ctx.program.unit(unit).ast.stmt(b).kind, ast::StmtKind::Block(s) if s.is_empty())
-}
-
-/// Class and name of the target constructor of `= Target.name` (the written type
-/// is named; `Target.name` may arrive as a qualified name).
-fn redirect_target(e: &FnEmitter, redir: &ast::RedirectTarget) -> Option<(ClassId, String)> {
-    let ast::TypeKind::Named { name: parts, .. } = &e.ast().ty(redir.ty).kind else {
-        return None;
-    };
-    let class = |sym| match e.ctx.program.lookup(e.lib, sym).and_then(|b| b.getter) {
-        Some(dartforge_elements::model::Element::Class(c)) => Some(c),
-        _ => None,
-    };
-    let name = redir.constructor.map(|n| e.name(n.sym).to_string());
-    match (parts.len(), name) {
-        (1, n) => Some((class(parts[0].sym)?, n.unwrap_or_default())),
-        (2, None) => class(parts[0].sym).map(|c| (c, e.name(parts[1].sym).to_string())),
-        _ => None,
-    }
 }
