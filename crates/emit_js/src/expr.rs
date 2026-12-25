@@ -4770,7 +4770,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 } else {
                     self.ctx.sym(name)
                 };
-                if key.is_some_and(|k| self.ctx.program.class(c).constructors.contains_key(&k)) {
+                if key.is_some_and(|k| self.ctx.has_constructor(c, k)) {
                     return self.alias_ctor_tearoff(td, name, Vec::new());
                 }
                 return self.static_member_get(c, name);
@@ -4903,10 +4903,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             if !named.is_empty() {
                 values.push("opts".into());
             }
-            let values = values.join(", ");
+            let params = values.join(", ");
+            // A class with a generic superclass takes its own rti first.
+            if self.ctx.requires_rti(c) {
+                values.insert(0, self.rti(&Ty::iface(c)));
+            }
             let code = format!(
-                "dart.fn(({values}) => new {}.{cname}({values}), {})",
+                "dart.fn(({params}) => new {}.{cname}({}), {})",
                 self.class_ref(c),
+                values.join(", "),
                 self.rti(&ty)
             );
             self.m.note_const_record(self.lib);
@@ -5010,14 +5015,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } else {
             self.ctx.sym(name)
         };
-        let fid = *self.ctx.program.class(c).constructors.get(&key?)?;
+        let key = key?;
+        let (sig, factory) = match self.ctx.program.class(c).constructors.get(&key) {
+            Some(&fid) => (self.ctx.fn_ty(fid), self.ctx.program.function(fid).factory),
+            None => (self.forwarded_constructor_ty(c, key)?, false),
+        };
         let cname = if name == "new" {
             "new".to_string()
         } else {
             static_member_name(name)
         };
-        let factory = self.ctx.program.function(fid).factory;
-        let sig = self.ctx.fn_ty(fid);
         let (js, ty) =
             self.generic_ctor_tearoff_over(c, sig, &cname, factory, &alias_params, &args);
         self.alias_tearoffs
@@ -5118,7 +5125,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         for (f, js) in fresh.iter().zip(&type_js) {
             self.fn_type_params.push((f.id, js.clone()));
         }
-        let inst_rti = self.rti(&inst);
+        // `inst` only mentions the parameters of this very function, never the
+        // ones of the code around it. They stay open in a constant too: `rti`
+        // would close them to `Never`, and `const q = P<int>.new` would create
+        // a `P<Never>`.
+        let inst_rti = self.rti_unconst(&inst);
         self.fn_type_params.truncate(saved);
         let mut value_js: Vec<String> = (0..pos.len() + opt.len())
             .map(|i| format!("a{i}"))
@@ -7905,6 +7916,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         class: ClassId,
         name: dartforge_intern::SymbolId,
     ) -> Option<Ty> {
+        let (constructor, declares) = self.ctx.program.constructor_or_forwarded(class, name)?;
         let params = &self.ctx.class_params[class.0 as usize];
         let mut current = Ty::Iface {
             class,
@@ -7923,8 +7935,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let Ty::Iface { class: c, args, .. } = &current else {
                 return None;
             };
-            let cls = self.ctx.program.class(*c);
-            if let Some(&f) = cls.constructors.get(&name) {
+            if *c == declares {
                 let Ty::Fn {
                     ret,
                     pos,
@@ -7932,7 +7943,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     named,
                     nullable,
                     ..
-                } = self.ctx.fn_ty(f)
+                } = self.ctx.fn_ty(constructor)
                 else {
                     return None;
                 };
@@ -7969,10 +7980,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     nullable,
                 });
             }
-            if cls.mixin_classes.is_empty() || !cls.constructors.is_empty() {
-                return None;
-            }
-            current = self.ctx.as_super(&current, cls.supertype_class?)?;
+            let superclass = self.ctx.program.class(*c).supertype_class?;
+            current = self.ctx.as_super(&current, superclass)?;
         }
         None
     }

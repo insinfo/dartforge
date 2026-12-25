@@ -3657,7 +3657,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         );
         let mut names: Vec<String> = sup
             .map(|s| {
-                forwarded_constructors(ctx, s)
+                // The superclass may be an application too: it has what it forwards.
+                let declares = ctx.program.constructors_class(s).unwrap_or(s);
+                ctx.program
+                    .class(declares)
+                    .constructors()
                     .into_iter()
                     .filter(|(_, f)| {
                         !ctx.program.function(*f).factory
@@ -5299,9 +5303,14 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         let mref = tmp.class_ref(mx);
         let app = format!("{}$mixin{}", ctx.class_name(c), i);
         crate::emit_line!(w, "const {app} = class {app} extends {base} {{}};");
-        // Forwarding constructors to the superclass.
-        let mut ctor_names: Vec<String> = match base_class {
-            Some(b) if Some(b) != ctx.object => forwarded_constructors(ctx, b)
+        // Forwarding constructors to the superclass, which may be an
+        // application too: it has the constructors that it forwards.
+        let declares = base_class.map(|b| ctx.program.constructors_class(b).unwrap_or(b));
+        let mut ctor_names: Vec<String> = match declares {
+            Some(b) if Some(b) != ctx.object => ctx
+                .program
+                .class(b)
+                .constructors()
                 .into_iter()
                 // With a filter: only forwards to a base constructor that is live.
                 .filter(|(_, f)| {
@@ -5321,7 +5330,7 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         };
         // Base without a declared constructor: its synthetic `new` (with a filter,
         // it exists only if the base is instantiated).
-        let base_without_ctor = base_class.is_some_and(|b| {
+        let base_without_ctor = declares.is_some_and(|b| {
             ctx.program
                 .class(b)
                 .constructors
@@ -5511,29 +5520,6 @@ fn mixin_shell(w: &Writer) -> String {
     } else {
         format!("\n{}", w.out)
     }
-}
-
-/// The constructors that a mixin application over `s` can forward (the
-/// callers keep the generative ones): those declared in `s` or, when `s` is
-/// itself a named mixin application (`class Q = P with M;`, which declares
-/// none and forwards those of `P`), the ones `s` forwards in turn. Without the walk, `class R = Q with M;` got
-/// only `new`, and `R.k(1)` ran the inherited static `Q.k` and built a `Q`.
-fn forwarded_constructors(
-    ctx: &Ctx,
-    s: ClassId,
-) -> Vec<(dartforge_intern::SymbolId, FunctionElementId)> {
-    let mut k = s;
-    for _ in 0..64 {
-        let class = ctx.program.class(k);
-        if !(class.constructors.is_empty() && is_mixin_application(ctx, k)) {
-            return class.constructors();
-        }
-        match ctx.superclass_of(k) {
-            Some(sup) => k = sup,
-            None => return Vec::new(),
-        }
-    }
-    Vec::new()
 }
 
 /// The class is a named mixin application (`class C = S with M;`).

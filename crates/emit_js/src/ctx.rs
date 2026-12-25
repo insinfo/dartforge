@@ -2484,21 +2484,8 @@ impl<'a> Ctx<'a> {
 
     /// Whether `c` has the constructor `name`: declared, or forwarded to the
     /// superclass by a named mixin application (`class D = B with M;`).
-    pub fn has_constructor(&self, mut c: ClassId, name: SymbolId) -> bool {
-        for _ in 0..64 {
-            let class = self.program.class(c);
-            if class.constructors.contains_key(&name) {
-                return true;
-            }
-            if class.mixin_classes.is_empty() || !class.constructors.is_empty() {
-                return false;
-            }
-            match class.supertype_class {
-                Some(s) => c = s,
-                None => return false,
-            }
-        }
-        false
+    pub fn has_constructor(&self, c: ClassId, name: SymbolId) -> bool {
+        self.program.constructor_or_forwarded(c, name).is_some()
     }
 
     /// Whether some class of the program mixes `c` in.

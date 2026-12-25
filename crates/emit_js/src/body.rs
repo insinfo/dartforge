@@ -1237,7 +1237,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.rti_unconst(t)
     }
 
-    fn rti_unconst(&self, t: &Ty) -> String {
+    /// [`Self::rti`] without closing the type parameters of a constant context.
+    pub(crate) fn rti_unconst(&self, t: &Ty) -> String {
         // Closed type (no `Ty::Param`): the recipe does not mention the
         // environment (`used_fn`/`used_class` are only set in the `Ty::Param`
         // branch), so the expression is the same anywhere in the program and is

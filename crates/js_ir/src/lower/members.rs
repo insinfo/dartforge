@@ -266,17 +266,9 @@ impl<'a> Lower<'a> {
         let interner = self.input.interner;
         let name = name.filter(|&n| interner.resolve(n) != "new");
         let name = name.or_else(|| interner.lookup(""))?;
-        let mut class = self.input.program.class(class);
-        loop {
-            if let Some(&f) = class.constructors.get(&name) {
-                return Some(f);
-            }
-            // An application has the constructors of its superclass.
-            if class.kind != ClassKind::MixinApplication {
-                return None;
-            }
-            class = self.input.program.class(class.supertype_class?);
-        }
+        // An application has the constructors of its superclass.
+        let (f, _) = self.input.program.constructor_or_forwarded(class, name)?;
+        Some(f)
     }
 
     /// `super(…)`, written or not, and the arguments that `super.x` add.
