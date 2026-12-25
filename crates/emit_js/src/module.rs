@@ -3164,9 +3164,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 .filter(|p| p.kind != ast::ParameterKind::Named)
                 .count();
             let mut checks = String::new();
-            for (param, ty) in &stub.checks {
-                let rti = se.rti(ty);
-                match param {
+            for check in stub.checks.iter().filter(|check| check.tested) {
+                let rti = se.rti(&check.ty);
+                match &check.param {
                     crate::own_sdk::StubParam::Positional(i) => {
                         let a = format!("args[{}]", offset + i);
                         if data.parameters[*i].kind == ast::ParameterKind::Required {
@@ -3193,14 +3193,17 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 let access = se.member_access(&this_ty, &stub.name, false);
                 (js_member_name(&stub.name), access)
             };
-            cw.line(&format!(
-                "{}(...args) {{ {checks}return super{access}(...args); }}",
-                if access.starts_with('[') {
-                    access.clone()
-                } else {
-                    js::prop_key(&jsname)
-                }
-            ));
+            // Without a test, only the type of the tear-off changes.
+            if !checks.is_empty() {
+                cw.line(&format!(
+                    "{}(...args) {{ {checks}return super{access}(...args); }}",
+                    if access.starts_with('[') {
+                        access.clone()
+                    } else {
+                        js::prop_key(&jsname)
+                    }
+                ));
+            }
             // Reified with the checked parameters as `Object?`.
             let object_q = ctx.t_object_q();
             let reified = match stub.signature {
@@ -3236,7 +3239,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                                 })
                             })
                             .collect();
-                    for param in stub.checks.iter().map(|(p, _)| p).chain(own.iter()) {
+                    for param in stub
+                        .checks
+                        .iter()
+                        .map(|check| &check.param)
+                        .chain(own.iter())
+                    {
                         match param {
                             crate::own_sdk::StubParam::Positional(i) => {
                                 if *i < pos.len() {
