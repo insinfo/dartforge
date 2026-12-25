@@ -68,3 +68,4 @@
 3	444_private_covariance_through_a_foreign_implementer	parameter check	the thrower of a private member of another library no longer checks a covariant parameter: `NoSuchMethodError` instead of `TypeError`
 3	438_functions_given_to_javascript	parameter check	the arguments that JavaScript passes to a function given with `.toJS` or `allowInterop` are no longer checked, as in dart2js
 3	493_forwarded_constructor_tear_offs_dynamic	dynamic-call argument check	every "wrong" line calls a constructor tear-off dynamically with an argument of another type, which no longer throws `TypeError`
+4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)

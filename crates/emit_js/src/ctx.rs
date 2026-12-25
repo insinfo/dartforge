@@ -883,6 +883,13 @@ impl<'a> Ctx<'a> {
             .map_or(crate::filter::Level::Instantiated, |f| f.class_level(c))
     }
 
+    /// `--legacy-browsers`: whoever writes an operator newer than ES2017
+    /// (`??`, `??=`, `?.`, the spread of an object) writes its older form
+    /// instead (`docs/JS-PRODUCAO.md`, "Navegadores antigos").
+    pub fn legacy_browsers(&self) -> bool {
+        self.filter.is_some_and(|f| f.legacy_browsers())
+    }
+
     /// State of the function; without a filter, `Live`.
     /// The name a `LateError` message shows for the `late` variable `name`:
     /// in the production profile none, as `dart2js -O2` (`omitLateNames`)

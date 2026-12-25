@@ -193,6 +193,11 @@ pub trait Liveness {
     fn omit_late_names(&self) -> bool {
         true
     }
+    /// `--legacy-browsers`: the text has no syntax newer than ES2017
+    /// ([`crate::ctx::Ctx::legacy_browsers`]).
+    fn legacy_browsers(&self) -> bool {
+        false
+    }
     /// Every class the world has instantiated below `c` (a receiver's static
     /// class) is an indexable primitive: `JSArray`, `JSString` or a native
     /// typed array, so `r[i]` reads the JavaScript element directly. Without
