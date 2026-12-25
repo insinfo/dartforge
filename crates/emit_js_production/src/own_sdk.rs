@@ -2207,15 +2207,13 @@ pub fn assemble(
         js = crate::rti_rules::prune(&js);
     }
     // The program's rules in one call (`rti_rules::merge_program_rules`):
-    // the program starts at the `NodeList` bridge that `bundle::assemble`
-    // writes right after the SDK.
+    // the program starts at the line that `bundle::assemble` writes right
+    // after the SDK.
     if std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0") {
-        js = crate::parts::per_region(&js, |js, initial| {
-            match js.find("if (typeof NodeList !== 'undefined'") {
-                Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
-                _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
-                _ => js.to_string(),
-            }
+        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
+            Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
+            _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
+            _ => js.to_string(),
         });
     }
     // After pruning the rules: the table is not a citation.
@@ -2230,12 +2228,10 @@ pub fn assemble(
     // Each part apart (`parts::per_region`): a part's classes do not exist
     // when the initial file loads.
     if std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0") {
-        js = crate::parts::per_region(&js, |js, initial| {
-            match js.find("if (typeof NodeList !== 'undefined'") {
-                Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
-                _ if !initial => crate::rti_rules::batch_part_resources(js),
-                _ => js.to_string(),
-            }
+        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
+            Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
+            _ if !initial => crate::rti_rules::batch_part_resources(js),
+            _ => js.to_string(),
         });
     }
     crate::timing::add("assembly", t.elapsed());
