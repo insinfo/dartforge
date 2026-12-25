@@ -1059,7 +1059,7 @@ pub(crate) fn emit_library_rest_parts(
         if v.class.is_none() && ctx.var_state(id) != crate::filter::State::Dead {
             if v.extension.is_none() {
                 variables.push(id);
-            } else {
+            } else if v.static_ || !ctx.is_js_var(id) {
                 ext_variables.push(id);
             }
         }
@@ -4545,7 +4545,7 @@ fn emit_js_interop_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     let c = ctx.named_key(n);
                     format!(
                         "{}: opts && {} ? opts{} : null",
-                        js::prop_key(n),
+                        js::legacy_literal_key(n),
                         js::has_named("opts", &c),
                         js::prop_access(&c)
                     )
@@ -6106,7 +6106,13 @@ fn emit_constructor(
                         match (opts_js, named_js.is_empty()) {
                             (Some(o), true) => all.push(o),
                             (Some(o), false) => {
-                                all.push(format!("{{...{o}, {}}}", named_js.join(", ")))
+                                let named = named_js.join(", ");
+                                all.push(if ctx.legacy_browsers() {
+                                    // `o` is a literal, a new object.
+                                    format!("Object.assign({o}, {{{named}}})")
+                                } else {
+                                    format!("{{...{o}, {named}}}")
+                                })
                             }
                             (None, false) => all.push(format!("{{{}}}", named_js.join(", "))),
                             (None, true) => {}

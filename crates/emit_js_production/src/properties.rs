@@ -220,6 +220,11 @@ const JS_PROTOCOL: &[&str] = &[
 pub struct Names {
     pub renamable: HashSet<String>,
     pub reserved: HashSet<String>,
+    /// Names that the program reads from JavaScript objects: the `external`
+    /// ones, those of `@JS(…)` and the words of the live `JS()` *templates*.
+    pub external: HashSet<String>,
+    /// Named parameters and named record fields that keep their names.
+    pub keys: HashSet<String>,
     /// Labels of the program's libraries (`dartforge_emit_js::recipe_tag`):
     /// the properties of private names end with them.
     pub tags: HashSet<String>,
@@ -236,6 +241,15 @@ pub struct Names {
     /// function), top-level members and classes (on the library objects) and
     /// the runtime helpers. They never share a short name.
     pub solitary: HashSet<String>,
+}
+
+impl Names {
+    /// Whether a property with this name is only of Dart objects: something of
+    /// the program declares it, and nothing reads it from a JavaScript object.
+    /// The renaming may still keep it (`at` of [`JS_PROTOCOL`]).
+    pub fn is_only_of_dart(&self, name: &str) -> bool {
+        (self.renamable.contains(name) || self.keys.contains(name)) && !self.external.contains(name)
+    }
 }
 
 fn has_interop_annotation(p: &Program, i: &Interner, c: ClassId) -> bool {
@@ -303,6 +317,7 @@ pub fn compute(
     {
         parts(x, &mut n.reserved);
     }
+    n.external = n.reserved.clone();
     let from_interop = |c: Option<ClassId>| c.is_some_and(|c| interop[c.0 as usize]);
     for (k, c) in p.classes.iter().enumerate() {
         let name = i.resolve(c.name).to_string();
@@ -312,12 +327,23 @@ pub fn compute(
             n.renamable.insert(name);
         }
     }
-    for f in p.functions.iter() {
+    for (k, f) in p.functions.iter().enumerate() {
         let name = i.resolve(f.name);
         if matches!(
             f.kind,
             FunctionKind::Constructor | FunctionKind::SyntheticConstructor
         ) {
+            if f.external
+                && f.class
+                    .is_some_and(|c| ctx.js_classes.get(&c).is_some_and(|j| j.anonymous))
+            {
+                for param in &a.outline.functions[k].parameters {
+                    if let Some(s) = param.name {
+                        n.reserved
+                            .insert(dartforge_emit_js::js::legacy_name(i.resolve(s)).to_string());
+                    }
+                }
+            }
             // `C.new`, `C.name`: a class property that only the text cites
             // (`new C.new(…)`, `C.name.call(this, …)`).
             if f.class.is_some_and(|c| !interop[c.0 as usize]) {
@@ -341,6 +367,9 @@ pub fn compute(
         } else {
             // An `external` instance member of an extension on an interop
             // type is a JS property read, call or write on the receiver.
+            if f.external && !f.static_ {
+                n.external.insert(name.trim_end_matches("_=").to_string());
+            }
             if f.external && !f.static_ && !p.library(f.library).is_sdk {
                 n.reserved.insert(name.trim_end_matches("_=").to_string());
             }
@@ -350,7 +379,18 @@ pub fn compute(
         // ordinary Dart: the body comes from the patch, nothing in JS calls
         // it by name.
         let external_js = f.external && !(p.library(f.library).is_sdk && f.patched_by.is_some());
+        if external_js {
+            n.external.insert(js.clone());
+            n.external.insert(name.to_string());
+        }
         if external_js || from_interop(f.class) {
+            if let Some(property) = name.strip_prefix("JS$") {
+                let property = property.trim_end_matches("_=").to_string();
+                if external_js {
+                    n.external.insert(property.clone());
+                }
+                n.reserved.insert(property);
+            }
             n.reserved.insert(js);
             n.reserved.insert(name.to_string());
         } else {
@@ -369,7 +409,18 @@ pub fn compute(
         } else {
             top_level_name(name)
         };
+        if v.external {
+            n.external.insert(js.clone());
+            n.external.insert(name.to_string());
+        }
         if v.external || from_interop(v.class) {
+            if let Some(property) = name.strip_prefix("JS$") {
+                let property = property.trim_end_matches("_=").to_string();
+                if v.external {
+                    n.external.insert(property.clone());
+                }
+                n.reserved.insert(property);
+            }
             n.reserved.insert(js);
             n.reserved.insert(name.to_string());
         } else {
@@ -388,12 +439,16 @@ pub fn compute(
                     let name = i.resolve(*s);
                     match named_args.and_then(|m| m.get(name)) {
                         Some(short) => n.reserved.insert(short.clone()),
-                        None => n.reserved.insert(name.to_string()),
+                        None => {
+                            n.keys.insert(name.to_string());
+                            n.reserved.insert(name.to_string())
+                        }
                     };
                 }
             }
             Type::Record { named, .. } => {
                 for (s, _) in named.iter() {
+                    n.keys.insert(i.resolve(*s).to_string());
                     n.reserved.insert(i.resolve(*s).to_string());
                 }
             }
@@ -417,6 +472,12 @@ pub fn compute(
     // JavaScript property: renamed along with it.
     n.reserved
         .extend(js_names.iter().filter(|w| *w != "new").cloned());
+    if js_names.is_empty() {
+        // Without a world the live *templates* are not known: any name may be
+        // read by one.
+        n.external = n.renamable.union(&n.keys).cloned().collect();
+    }
+    n.external.extend(js_names.iter().cloned());
     n.reserved.extend(JS_PROTOCOL.iter().map(|s| s.to_string()));
     if std::env::var("DARTFORGE_JSPROD_SHARED_NAMES").map_or(true, |v| v != "0") {
         cohabitation(a, &mut n);
@@ -572,7 +633,9 @@ mod tests {
             "dart_podado('missing')",
             crate::bundle::STUB_PREAMBLE,
         );
-        let minified = crate::minify::minify_with_properties(&js, &names).unwrap().0;
+        let minified = crate::minify::minify_with_properties(&js, &names)
+            .unwrap()
+            .0;
         let mut node = Command::new("node")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

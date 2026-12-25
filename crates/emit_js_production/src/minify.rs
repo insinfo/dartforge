@@ -1147,6 +1147,22 @@ pub fn minify_with_properties(
     js: &str,
     names: &crate::properties::Names,
 ) -> Result<(String, Option<Parts>), String> {
+    minify_for(js, names, None)
+}
+
+/// Like [`minify_with_properties`]; with `legacy`, no rewrite writes
+/// syntax newer than ES2017 (`a != null ? a : b` stays instead of becoming
+/// `a ?? b`, and so on), and the functions to define are read into it.
+///
+/// # Errors
+///
+/// The same as [`minify_with_properties`].
+pub fn minify_for(
+    js: &str,
+    names: &crate::properties::Names,
+    mut legacy: Option<&mut crate::polyfills::Cited>,
+) -> Result<(String, Option<Parts>), String> {
+    let legacy_browsers = legacy.is_some();
     use crate::timing::{give_back, give_back_when_low, phase};
     use oxc_allocator::Allocator;
     use oxc_ast_visit::Visit;
@@ -1185,7 +1201,9 @@ pub fn minify_with_properties(
     give_back();
     // Compact forms (`shapes.rs`); `DARTFORGE_JSPROD_SHAPES=0` turns it off.
     if std::env::var("DARTFORGE_JSPROD_SHAPES").map_or(true, |v| v != "0") {
-        source = phase("compaction: shapes", || crate::shapes::apply(&source))?;
+        source = phase("compaction: shapes", || {
+            crate::shapes::apply(&source, legacy_browsers)
+        })?;
     }
     // Library IIFEs without declarations unwrapped, names declared where
     // first assigned (`unwrap.rs`); `DARTFORGE_JSPROD_UNWRAP=0` turns it off.
@@ -1217,12 +1235,18 @@ pub fn minify_with_properties(
     let runtime_end = marker_start(&program);
     let mut strings = IdentifierStrings::new(runtime_end);
     strings.visit_program(&program);
+    if let Some(cited) = legacy.as_deref_mut() {
+        cited.read_strings(&program);
+    }
     if std::env::var("DARTFORGE_JSPROD_COMPRESS").map_or(true, |v| v != "0") {
         let mut c = oxc_minifier::CompressOptions::smallest();
         // Match Oxc's implicit twelve-pass release budget explicitly. Its
         // implicit limit panics in debug builds on valid deep hierarchies;
         // reaching a bounded optimization budget must preserve executable JS.
         c.max_iterations = Some(11);
+        if legacy_browsers {
+            c.target = oxc_compat::EngineTargets::from_target("es2017")?;
+        }
         // `Object.create(dart.library)` of a namespace nobody cites: no effect.
         c.treeshake.manual_pure_functions = [
             "dart.privateName",
@@ -1278,6 +1302,10 @@ pub fn minify_with_properties(
     if std::env::var("DARTFORGE_JSPROD_GROUP_EXTENSION_SYMBOLS").map_or(true, |v| v != "0") {
         crate::private_names::group_extension_symbols(&allocator, &mut program);
         crate::private_names::drop_bare_extension_reads(&mut program);
+    }
+    if let Some(cited) = legacy.as_deref_mut() {
+        cited.read_members(&program);
+        cited.drop_members(|n| names.is_only_of_dart(n));
     }
     // The host's names (`host_names`) stay as they are, like the *strings*.
     // `DARTFORGE_JSPROD_HOST_NAMES=1` lists those a Dart member also has

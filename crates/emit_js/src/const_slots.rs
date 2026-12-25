@@ -23,6 +23,10 @@
 //! its own slot (it is evaluated once, with the outer one); the prelude
 //! declares only the slots still used. `DARTFORGE_JSPROD_CONST_SLOTS=0`
 //! turns it off.
+//!
+//! Under `--legacy-browsers` the form is `(K || (K = <constant>))`. A falsy
+//! constant (`static const int zero = …` read through its getter) is then
+//! evaluated at every read, which returns the same value.
 
 use crate::ctx::Ctx;
 use crate::module::ModState;
@@ -49,11 +53,15 @@ pub(crate) fn wrap(ctx: &Ctx, m: &ModState, code: String) -> String {
     }
     let slot = slot_name(m.lib.0, &code);
     m.note_const_slot(&slot);
-    format!("({slot} ??= {code})")
+    if ctx.legacy_browsers() {
+        format!("({slot} || ({slot} = {code}))")
+    } else {
+        format!("({slot} ??= {code})")
+    }
 }
 
-/// `code` without the slot wrappers `(K…$… ??= X)` it contains (each
-/// becomes `X`); the names of the removed slots go to `removed`.
+/// `code` without the slot wrappers `(K…$… ??= X)` and
+/// `(K…$… || (K…$… = X))` it contains (each becomes `X`); the names of the removed slots go to `removed`.
 fn strip_slots(code: &str, removed: &mut Vec<String>) -> String {
     let b = code.as_bytes();
     let mut out = String::with_capacity(code.len());
@@ -67,11 +75,15 @@ fn strip_slots(code: &str, removed: &mut Vec<String>) -> String {
                 continue;
             }
             b'(' => {
-                if let Some(len) = slot_prefix(&code[i..])
+                if let Some((name, len)) = slot_prefix(&code[i..])
                     && let Some(close) = matching_paren(b, i)
                 {
-                    removed.push(code[i + 1..i + len - " ??= ".len()].to_string());
+                    removed.push(name.to_string());
                     drop_close.push(close);
+                    // The parenthesis of the assignment closes right before.
+                    if b[i + 1 + name.len()..i + len].contains(&b'(') {
+                        drop_close.push(close - 1);
+                    }
                     out.push_str(&code[start..i]);
                     i += len;
                     start = i;
@@ -90,14 +102,26 @@ fn strip_slots(code: &str, removed: &mut Vec<String>) -> String {
     out
 }
 
-/// The length of `(K<module>$<12 hex digits> ??= ` at the start of `s`.
-fn slot_prefix(s: &str) -> Option<usize> {
+/// The slot and the length of `(K<module>$<12 hex digits> ??= `, or of
+/// `(K… || (K… = `, at the start of `s`.
+fn slot_prefix(s: &str) -> Option<(&str, usize)> {
     let rest = s.strip_prefix("(K")?;
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let rest = rest[digits..].strip_prefix('$')?;
     let hex = rest.bytes().take_while(u8::is_ascii_hexdigit).count();
-    (digits > 0 && hex == 12 && rest[hex..].starts_with(" ??= "))
-        .then_some(2 + digits + 1 + hex + " ??= ".len())
+    if digits == 0 || hex != 12 {
+        return None;
+    }
+    let name = &s[1..2 + digits + 1 + hex];
+    let after = &rest[hex..];
+    if after.starts_with(" ??= ") {
+        return Some((name, 1 + name.len() + " ??= ".len()));
+    }
+    after
+        .strip_prefix(" || (")?
+        .strip_prefix(name)?
+        .starts_with(" = ")
+        .then_some((name, 1 + 2 * name.len() + " || ( = ".len()))
 }
 
 /// The index after the string literal that starts at `i`.
@@ -295,6 +319,16 @@ mod tests {
         assert_eq!(
             strip_slots(&code, &mut removed),
             "dart.constMap(R, S, [\"(K1$\", dart.constList(T, [1]), \"b\", dart.const(new L$m.P.new(\")(\")), 'x)'])"
+        );
+        assert_eq!(removed, vec![a.clone(), b.clone()]);
+        // The same constants in the form of `--legacy-browsers`.
+        let legacy = format!(
+            "dart.constMap(R, S, [\"(K1$\", ({a} || ({a} = dart.constList(T, [1]))), \"b\", ({b} || ({b} = dart.const(new L$m.P.new(\")(\")))), 'x)'])"
+        );
+        let mut removed = Vec::new();
+        assert_eq!(
+            strip_slots(&legacy, &mut removed),
+            strip_slots(&code, &mut Vec::new())
         );
         assert_eq!(removed, vec![a, b]);
         // Not a slot (the name is not 12 hex digits): left alone.

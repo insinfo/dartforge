@@ -627,6 +627,34 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// `recv.name` or `recv.name = value` with a dynamic receiver. When a `@JS`
+    /// class declares a name that Dart objects have under another property
+    /// ([`Ctx::dynamic_interop`]), the receiver says which one it is.
+    pub(crate) fn dynamic_property(&mut self, recv: &Js, name: &str, value: Option<&Js>) -> Js {
+        let key = self.dynamic_member_key(name);
+        let access = self.ctx.dynamic_interop(name, value.is_some());
+        let Some(access) = access else {
+            return Js::prim(match value {
+                Some(v) => format!("dart.dput({}, {key}, {})", recv.code, v.code),
+                None => format!("dart.dload({}, {key})", recv.code),
+            });
+        };
+        let r = self.temp();
+        let receiver = recv.at(P_ASSIGN);
+        Js::prim(match value {
+            Some(v) => {
+                let t = self.temp();
+                format!(
+                    "({r} = {receiver}, {t} = {}, dart.isJsInterop({r}) ? {r}{access} = {t} : dart.dput({r}, {key}, {t}))",
+                    v.at(P_ASSIGN)
+                )
+            }
+            None => format!(
+                "({r} = {receiver}, dart.isJsInterop({r}) ? {r}{access} : dart.dload({r}, {key}))"
+            ),
+        })
+    }
+
     /// DDC's `_assertInterop`: a function passed to JS without a direct
     /// `allowInterop` becomes `dart.assertInterop(f)` (fails at run time if not wrapped).
     pub fn assert_interop(&self, js: Js, ty: &Ty) -> Js {
@@ -706,24 +734,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
-        if name.starts_with('_') {
+        let private = name.starts_with('_');
+        let member = (private || self.ctx.interop_names)
+            .then(|| self.lookup_member_here(recv_ty, name, setter))
+            .flatten();
+        // An `external` member of an interop type has the JS name of its
+        // `@JS('x')`, when there is one, and a private one its own name.
+        if let Some(m) = &member
+            && self.ctx.is_js_class(m.class)
+            && self.ctx.is_js_member_kind(&m.kind)
+        {
+            return js::path_access(&self.ctx.js_interop_member_name(&m.kind, name));
+        }
+        if private {
             // Private: scope of the library that declares it.
-            let lib = self
-                .lookup_member_here(recv_ty, name, setter)
+            let lib = member
                 .map(|m| self.ctx.lib_of_class(m.class))
                 .unwrap_or(self.lib);
             return format!("[{}]", self.private_sym(lib, name));
-        }
-        // An `external` member of an interop extension type has the JS name of
-        // its `@JS('x')`, when there is one.
-        if !self.ctx.js_classes.is_empty()
-            && let Some(m) = self.ctx.lookup_member(recv_ty, name, setter, self.lib)
-            && self.ctx.is_js_class(m.class)
-            && self.ctx.program.class(m.class).kind
-                == dartforge_elements::model::ClassKind::ExtensionType
-            && self.ctx.is_js_member_kind(&m.kind)
-        {
-            return js::prop_access(&self.ctx.js_interop_member_name(&m.kind, name));
         }
         // A member of a JavaScript object has the name it has there.
         let external = is_reserved_property(name)
@@ -2946,7 +2974,17 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     .filter_map(|c| c.pattern)
                     .any(|p| self.may_match_null(p))
             {
-                vjs = Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN);
+                vjs = if !self.ctx.legacy_browsers() {
+                    Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN)
+                } else if crate::expr::is_simple(&vjs.code) {
+                    Js::prim(format!("({0} == null ? null : {0})", vjs.code))
+                } else {
+                    let t = self.temp();
+                    Js::prim(format!(
+                        "({t} = {}, {t} == null ? null : {t})",
+                        vjs.at(js::P_ASSIGN)
+                    ))
+                };
             }
             if has_case_labels {
                 // `continue label` to another case: a loop with a state variable.
