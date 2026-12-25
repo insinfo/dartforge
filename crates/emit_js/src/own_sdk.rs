@@ -224,7 +224,8 @@ fn field_virtuality<'a>(ctx: &Ctx, sdk: &'a SdkMode) -> &'a FieldVirtuality {
     })
 }
 
-/// Private noSuchMethod accessors collide only within their declaring library.
+/// Private noSuchMethod accessors collide only within their declaring library,
+/// and with the throwers of [`dartforge_types::OutlineTypes::unfit_private_members`].
 /// The same in both SDK modes: the forwarders are emitted in development too.
 pub(crate) fn private_nsm_field_conflict(
     ctx: &Ctx,
@@ -235,7 +236,14 @@ pub(crate) fn private_nsm_field_conflict(
         names.contains(&name)
             && ctx.lib_of_class(k) == ctx.lib_of_class(c)
             && (k == c || ctx.as_super(&ctx.this_ty(k), c).is_some())
-    })
+    }) || (ctx.outline.unfit_private_members)
+        .keys()
+        .any(|&(k, key, library)| {
+            // The class of another library that answers it with a thrower.
+            library == ctx.lib_of_class(c)
+                && ctx.name(key).strip_suffix("_=").unwrap_or(ctx.name(key)) == ctx.name(name)
+                && ctx.as_super(&ctx.this_ty(k), c).is_some()
+        })
 }
 
 /// A public instance field that no class of the program overrides and that does
@@ -504,6 +512,7 @@ impl SdkMode {
                 match n {
                     "extensionSymbol" => Some(Intrinsic::ExtensionSymbol),
                     "_jsInstanceOf" => Some(Intrinsic::InstanceOf),
+                    "extractTypeArguments" => Some(Intrinsic::ExtractTypeArguments),
                     _ => None,
                 }
             } else if lib == js_helper {
@@ -1453,8 +1462,13 @@ pub fn covariance_stubs(ctx: &Ctx, c: ClassId) -> Vec<CovarianceStub> {
                     .filter_map(|st| ctx.lookup_member(st, &name, false, library))
                     .map(|m| ctx.member_ty(&m))
                     .collect();
+                // Two generic functions are not proved to agree.
                 sigs.iter()
-                    .find(|t| sigs.iter().all(|u| ctx.is_subtype(t, u)))
+                    .find(|t| sigs.iter().all(|u| ctx.proves_subtype(t, u)))
+                    .or_else(|| {
+                        sigs.iter()
+                            .find(|t| sigs.iter().all(|u| ctx.fits_with_check(t, u)))
+                    })
                     .or_else(|| sigs.first())
                     .cloned()
                     .unwrap_or(Ty::Dynamic)
@@ -1657,11 +1671,6 @@ pub(crate) fn compute_setter_stubs(ctx: &Ctx) -> SetterStubs {
         for (name, library) in names {
             let text = ctx.name(name);
             let private = text.starts_with('_');
-            // The storage of a private field of another library cannot depend
-            // on this class in development, where a module is written alone.
-            if private && library != class.library && !ctx.production() {
-                continue;
-            }
             if crate::module::own_concrete_setter(ctx, c, library, text).is_some() {
                 continue;
             }
@@ -2519,30 +2528,37 @@ pub fn emit_intrinsic(
             let Ty::Iface { class, .. } = t else {
                 return None;
             };
-            let cname = e.ctx.class_name(class).to_string();
             let params: Vec<String> = e.ctx.class_params[class.0 as usize]
                 .iter()
                 .map(|p| p.name.clone())
                 .collect();
             let (inst, _) = e.emit_expr(*pos.first()?, None);
-            let (f, _) = e.emit_expr(*pos.get(1)?, None);
+            // A function named in the source takes its type arguments first: the
+            // call is direct, without its type and the dynamic calls.
+            let callee = *pos.get(1)?;
+            let named = matches!(e.expr(callee).kind, ExprKind::Identifier(_));
+            let f = if named {
+                foreign_arg(e, callee)
+            } else {
+                e.emit_expr(callee, None).0
+            };
             let tmp = e.temp();
             let extracted: Vec<String> = params
                 .iter()
                 .map(|p| {
                     format!(
                         "dart_rti.evalInInstance({tmp}, {})",
-                        js::string_literal(&format!("{cname}.{p}"))
+                        js::string_literal(&e.ctx.type_var_key(class, p))
                     )
                 })
                 .collect();
+            let call = if named {
+                format!("{}({})", f.code, extracted.join(", "))
+            } else {
+                format!("dart.dgcall({}, [{}], [])", f.code, extracted.join(", "))
+            };
             Some((
-                Js::prim(format!(
-                    "({tmp} = {}, dart.dgcall({}, [{}], []))",
-                    inst.code,
-                    f.code,
-                    extracted.join(", ")
-                )),
+                Js::prim(format!("({tmp} = {}, {call})", inst.code)),
                 Ty::Dynamic,
             ))
         }
