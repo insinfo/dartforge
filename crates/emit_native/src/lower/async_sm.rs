@@ -360,6 +360,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         b.this_extension = self.this_extension;
         b.this_ext_type = self.this_ext_type;
         b.member_class = self.member_class;
+        b.in_try_or_local_function = self.in_try_or_local_function;
         b.class_by_tuple = self.class_by_tuple;
         if self.type_tuple.is_some() {
             let t = b.read_position(frame.clone(), Q_TUPLE, Type::I64);
