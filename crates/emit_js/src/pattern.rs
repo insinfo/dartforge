@@ -757,7 +757,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             PatternKind::Wildcard { ty } => match ty {
                 Some(t) => {
                     let t = self.resolve_type(*t);
-                    if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
+                    if self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic() {
                         Js::prim("true")
                     } else {
                         self.is_test(v, &t)
@@ -775,7 +775,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (test, bty) = match ty {
                     Some(t) => {
                         let t = self.resolve_type(*t);
-                        if self.ctx.is_subtype(vty, &t) && !vty.is_dynamic() {
+                        if self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic() {
                             (None, t)
                         } else {
                             (Some(self.is_test(v, &t)), t)
@@ -890,7 +890,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // (`visitRelationalPattern`): `-O3` and `-O4` keep it.
                         let bool_ = self.ctx.t_bool();
                         let test = if self.checks.explicit_casts
-                            && (ty.is_dynamic() || !self.ctx.is_subtype(&ty, &bool_))
+                            && !self.ctx.proves_subtype(&ty, &bool_)
                         {
                             self.as_cast(&test, &bool_)
                         } else {
@@ -978,7 +978,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         })
                 };
                 let list_ty = self.ctx.t_list(elem_ty.clone());
-                let is_test = if !(self.ctx.is_subtype(vty, &list_ty) && !vty.is_dynamic()) {
+                let is_test = if !(self.ctx.proves_subtype(vty, &list_ty) && !vty.is_dynamic()) {
                     self.is_test(v, &list_ty)
                 } else {
                     Js::prim("true")
@@ -1081,7 +1081,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 let map_ty = self.ctx.t_map(kt.clone(), vt.clone());
                 let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &map_ty) && !vty.is_dynamic()) {
+                if !(self.ctx.proves_subtype(vty, &map_ty) && !vty.is_dynamic()) {
                     conds.push(self.is_test(v, &map_ty));
                 }
                 let contains = self.member_access(&map_ty, "containsKey", false);
@@ -1209,7 +1209,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             PatternKind::Object { ty, fields } => {
                 let (t, nominal) = self.object_pattern_type(p, *ty);
                 let mut conds = Vec::new();
-                if !(self.ctx.is_subtype(vty, &t) && !vty.is_dynamic()) {
+                if !(self.ctx.proves_subtype(vty, &t) && !vty.is_dynamic()) {
                     conds.push(self.is_test(v, &t));
                 }
                 for f in fields.iter() {

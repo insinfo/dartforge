@@ -529,7 +529,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 continue;
             }
-            if self.ctx.is_subtype(&s, &p.bound.subst(subst)) {
+            if self.ctx.fits_with_check(&s, &p.bound.subst(subst)) {
                 continue;
             }
             self.match_type(&p.bound, &s, free, subst);
@@ -1064,7 +1064,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // type the common inference gave the read.
                         let mty = match implicit_this.or(node).and_then(|n| self.common_type(n)) {
                             Some(t)
-                                if !t.is_dynamic() && t != mty && self.ctx.is_subtype(&t, &mty) =>
+                                if !t.is_dynamic()
+                                    && t != mty
+                                    && self.ctx.fits_with_check(&t, &mty) =>
                             {
                                 t
                             }
@@ -2013,7 +2015,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved = self.enter_fn(kind, ret_for_body.clone(), self.is_static);
         self.is_closure_body = true;
         let params: &[ast::Parameter] = f.parameters.as_deref().unwrap_or(&[]);
-        let (param_js, prologue) = self.declare_params(params, expected_fn.as_ref());
+        let (param_js, prologue, names) =
+            self.declare_params_with_names(params, expected_fn.as_ref());
+        let written = self.written_parameters(f, &names);
         // Types of the parameters already declared: read them from the scope.
         let (pos, opt, named) = self.declared_param_tys(params);
         self.emit_body(&f.body);
@@ -2052,7 +2056,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (Some(e), AsyncKind::None)
                         if !e.is_dynamic()
                             && !e.mentions_params()
-                            && self.ctx.is_subtype(&i, e)
+                            && self.ctx.fits_with_check(&i, e)
                             && !matches!(i, Ty::Never) =>
                     {
                         if matches!(e, Ty::Void) {
@@ -2109,7 +2113,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             all_params.push(param_js);
         }
         let head = format!("({}) => {{", all_params.join(", "));
-        let text = self.wrap_async_head(kind, &head, &prologue, &body, &ret_ty);
+        let text = self.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty);
         self.fn_type_params = saved_tps;
         self.shared_params = saved_common_params;
         // SDK mode: `@ReifyFunctionTypes(false)` (the runtime) — a raw JS function.
@@ -2181,7 +2185,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             .and_then(|c| self.ctx.as_super(&r.non_null(), c))
             .and_then(|s| s.args().first().cloned());
         match e {
-            Some(e) if !self.ctx.is_subtype(&inferred, &e) => r.clone(),
+            Some(e) if !self.ctx.fits_with_check(&inferred, &e) => r.clone(),
             _ => inferred,
         }
     }
