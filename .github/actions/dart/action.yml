@@ -6,6 +6,8 @@ description: >
   With generate-dart-sdk-js, generates runtime/ddc/dart_sdk.js (outside git).
   With sdk-313, also installs the SDK 3.13.4 — the oracle of the 3.7–3.13
   features (docs/VERSOES-LINGUAGEM.md §5) — and exports DARTFORGE_DART_SDK_3_13.
+  With sdk-314, also installs the SDK 3.14.5, whose library dartforge compiles
+  in the proof runs, and exports DARTFORGE_DART_SDK_3_14.
 
 # 3.6.2 comes without a cache: setup-dart downloads the SDK zip from
 # storage.googleapis.com in a few seconds, and the version is fixed. 3.13.4
@@ -18,6 +20,10 @@ inputs:
     default: 'false'
   sdk-313:
     description: Also install the SDK 3.13.4 and export DARTFORGE_DART_SDK_3_13
+    default: 'false'
+
+  sdk-314:
+    description: Also install the SDK 3.14.5 and export DARTFORGE_DART_SDK_3_14
     default: 'false'
 
 runs:
@@ -75,3 +81,42 @@ runs:
         & (Join-Path $sdk 'bin/dart.exe') --version
         "DARTFORGE_DART_SDK_3_13=$sdk" >> $env:GITHUB_ENV
         Write-Host "Dart SDK 3.13.4 at $sdk"
+
+    - name: SDK 3.14.5 (cache)
+      if: inputs.sdk-314 == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ runner.temp }}/dart-3.14.5
+        key: dart-sdk-3.14.5-${{ runner.os }}-${{ runner.arch }}
+
+    # The official archive, checked against the sum published next to it.
+    # Outside PATH, like 3.13.4: the `dart` on PATH stays 3.6.2.
+    - name: SDK 3.14.5 (zip)
+      if: inputs.sdk-314 == 'true'
+      shell: pwsh
+      run: |
+        $dir = Join-Path $env:RUNNER_TEMP 'dart-3.14.5'
+        $sdk = Join-Path $dir 'dart-sdk'
+        if (!(Test-Path (Join-Path $sdk 'version'))) {
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $os = @{ Linux = 'linux'; macOS = 'macos'; Windows = 'windows' }[$env:RUNNER_OS]
+          $name = "dartsdk-$os-$($env:RUNNER_ARCH.ToLower())-release.zip"
+          $url = "https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/$name"
+          $zip = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          Invoke-WebRequest -Uri "$url.sha256sum" -OutFile "$zip.sha256sum"
+          $expected = ((Get-Content "$zip.sha256sum" -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "$name has the sum $actual, expected $expected" }
+          # Expand-Archive drops the permission to execute.
+          if ($IsWindows) { Expand-Archive $zip -DestinationPath $dir } else {
+            unzip -q $zip -d $dir
+            if ($LASTEXITCODE -ne 0) { throw "could not extract $name (code $LASTEXITCODE)" }
+          }
+          Remove-Item $zip, "$zip.sha256sum"
+        }
+        $version = (Get-Content (Join-Path $sdk 'version')).Trim()
+        if ($version -ne '3.14.5') { throw "SDK 3.14.5 expected at $sdk, got $version" }
+        & (Join-Path $sdk 'bin' ($IsWindows ? 'dart.exe' : 'dart')) --version
+        "DARTFORGE_DART_SDK_3_14=$sdk" >> $env:GITHUB_ENV
+        Write-Host "Dart SDK 3.14.5 at $sdk"

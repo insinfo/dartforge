@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Regression checks for production-suite execution and trustworthy status files."""
+import contextlib
 import importlib.util
+import io
 import json
 import shutil
 from pathlib import Path
@@ -52,6 +54,42 @@ class ClassificationTests(unittest.TestCase):
                                                {"a": incomplete}, {"a": incomplete}))
         complete = result(out=incomplete["out"] + "unittest-suite-success\n")
         self.assertEqual(suite.matches("native", "a", complete, {"a": complete}, {}), "vm")
+
+
+class SelectionTests(unittest.TestCase):
+    def test_multitest_splits_as_the_sdk_test_runner(self):
+        text = "a\nb //# 01: compile-time error\nc //# 01: continued\nd //# 02: ok\ne\n"
+        programs = suite.split_multitest(text, "x_test.dart")
+        end = "// Test created from multitest named x_test.dart."
+        self.assertEqual(programs, {
+            "none": "\n".join(["a", "", "", "", "e", end, ""]),
+            "01": "\n".join(["a", "b //# 01: compile-time error", "c //# 01: continued", "", "e", end, ""]),
+            "02": "\n".join(["a", "", "", "d //# 02: ok", "e", end, ""])})
+
+    def test_kinds_of_programs(self):
+        for text, kind, rel in (("main() {}", "plain", "tests/language/a_test.dart"),
+                                ("x //# 01: ok", "multi", "tests/language/a_test.dart"),
+                                ("// [cfe] error", "static", "tests/language/a_test.dart"),
+                                ("import 'dart:io';", "platform", "tests/language/a_test.dart"),
+                                ("main() {}", "vm", "tests/language/vm/a_test.dart")):
+            with self.subTest(kind=kind):
+                self.assertEqual(suite.test_kind(rel, text), kind)
+
+    def test_front_ends_agree_only_on_the_same_verdict(self):
+        refused, accepted, crashed = result(254), result(0), result(101)
+        ours = lambda code: {"code": code, "out": "", "err": "", "errors": []}
+        self.assertEqual(suite.matches("static", "a", ours(1), {"a": refused}, {}), "refused")
+        self.assertEqual(suite.matches("static", "a", ours(0), {"a": accepted}, {}), "accepted")
+        for reference, code in ((refused, 0), (accepted, 1), (crashed, 1), (refused, 101), (refused, suite.OVER_TIME)):
+            self.assertIsNone(suite.matches("static", "a", ours(code), {"a": reference}, {}))
+
+    def test_memory_limit_ends_the_program_with_its_own_result(self):
+        import sys
+        with patch.object(suite, "MEMORY_LIMIT", 0.05):
+            code, _, err = suite.run([sys.executable, "-c", "x = bytearray(300 * 10**6)\nimport time\ntime.sleep(20)"], ".")
+        self.assertEqual((code, err), (suite.OVER_MEMORY, "over the memory limit"))
+        code, _, err = suite.run([sys.executable, "-c", "import time\ntime.sleep(20)"], ".", 0.3)
+        self.assertEqual((code, err), (suite.OVER_TIME, "timeout"))
 
 
 class RunnerTests(unittest.TestCase):
@@ -121,6 +159,51 @@ class RunnerTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 suite.main(["vm"])
         self.assertEqual(self.read("vm.run.json")["state"], "interrupted")
+
+    def test_error_stops_the_programs_that_did_not_start(self):
+        (self.root / "list.txt").write_text("".join("t%d.dart\n" % i for i in range(200)))
+        ran = []
+        def vm(test):
+            ran.append(test)
+            raise MemoryError()
+        with patch.object(suite, "vm", side_effect=vm), self.assertRaises(MemoryError):
+            suite.main(["vm", "--jobs", "1"])
+        self.assertLess(len(ran), 200)
+        self.assertEqual(self.read("vm.run.json")["state"], "interrupted")
+
+    def test_shards_cover_the_selection_once(self):
+        names = ["t%d.dart" % i for i in range(10)]
+        (self.root / "list.txt").write_text("".join(n + "\n" for n in names))
+        seen = []
+        with patch.object(suite, "vm", return_value=result()):
+            for i in (1, 2, 3):
+                self.assertEqual(suite.main(["vm", "--shard", "%d/3" % i, "--out", "vm%d" % i]), 0)
+                seen += self.read("vm%d.run.json" % i)["selected"]
+            for bad in ("0/3", "4/3", "1", "a/b"):
+                with self.subTest(shard=bad), self.assertRaises(ValueError):
+                    suite.main(["vm", "--shard", bad])
+        self.assertCountEqual(seen, names)
+
+    def test_batches_continue_until_nothing_remains(self):
+        with patch.object(suite, "vm", return_value=result()) as vm:
+            suite.main(["vm", "--limit", "1"])
+            self.assertEqual(self.read("vm.run.json")["state"], "partial")
+            suite.main(["vm", "--limit", "1"])
+            self.assertEqual(self.read("vm.run.json")["state"], "complete")
+            suite.main(["vm", "--limit", "1"])
+        self.assertEqual(vm.call_count, 2)
+
+    def test_report_shows_only_what_differs(self):
+        self.reference(value=result(out="1\n2\n"))
+        ours = {"a.dart": result(out="1\n2\n"), "b.dart": result(out="1\n3\n", err="some error\n")}
+        with patch.object(suite, "native", side_effect=ours.get):
+            suite.main(["native"])
+        text = io.StringIO()
+        with contextlib.redirect_stdout(text):
+            self.assertEqual(suite.main(["report", "native"]), 0)
+        self.assertEqual(text.getvalue().splitlines(), [
+            "== native: complete, 2 programs, 1 differ", "b.dart: exit 0, reference exit 0",
+            "  - 2", "  + 3", "  | some error"])
 
     def test_production_requires_all_reference_results(self):
         self.reference()

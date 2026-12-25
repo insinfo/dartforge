@@ -26,9 +26,19 @@ executors:
       SCCACHE_CACHE_SIZE: 4G
 
 commands:
+  # The repository is public: HTTPS needs no key, and the project has none for
+  # `checkout`, which clones over SSH.
+  source:
+    steps:
+      - run:
+          name: Checkout over HTTPS
+          command: |
+            git clone --filter=blob:none https://github.com/insinfo/dartforge.git .
+            git checkout --quiet "$CIRCLE_SHA1"
+
   prepare:
     steps:
-      - checkout
+      - source
       - run:
           name: Dart SDK 3.6.2
           command: |
@@ -68,7 +78,7 @@ jobs:
       - image: cimg/base:stable
     resource_class: small
     steps:
-      - checkout
+      - source
       - run: sh scripts/no-ai-trailer.sh --history HEAD
 
   analyzer:
@@ -102,6 +112,13 @@ jobs:
     steps:
       - prepare
       - run: node --version
+      # The command of scripts/generate-dart-sdk.ps1; the image has no pwsh.
+      - run:
+          name: runtime/ddc/dart_sdk.js
+          command: >-
+            dart /opt/dart-sdk/bin/snapshots/dartdevc.dart.snapshot
+            --multi-root-scheme=org-dartlang-sdk --modules=es6 --module-name=dart_sdk
+            -o runtime/ddc/dart_sdk.js /opt/dart-sdk/lib/_internal/ddc_platform.dill
       - run:
           name: web tests
           no_output_timeout: 60m
@@ -114,6 +131,12 @@ jobs:
 
 workflows:
   tests:
+    # Not on the proof/** branches: the credits of the month are few, and
+    # .github/workflows/proof.yml already runs these tests there.
+    when:
+      matches:
+        pattern: ^(main|circle/.+)$
+        value: << pipeline.git.branch >>
     jobs:
       - messages
       - analyzer

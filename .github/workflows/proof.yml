@@ -1,0 +1,300 @@
+# Proof of ONE change before it reaches main, spread over many runners: what a
+# development machine runs one job at a time. Linux and macOS; Windows and the
+# rest of the matrices stay in ci.yml and heavy.yml.
+#
+# How to request a run: push the change to proof/<suite>-<name>; the suite is
+# js, native or all (`git push origin <sha>:refs/heads/proof/js-name`). The
+# branch is deleted when the change is in main. Correctness only: the runners
+# are shared machines, so no time measured here counts.
+#
+# With `sdk314` in the name (proof/js-sdk314, proof/all-sdk314-x) the corpora
+# also run with the library of the Dart SDK 3.14.5, after the usual run. There
+# the 3.14.5 tools are the oracle, and the program has language version 3.14.
+name: Proof
+on:
+  push:
+    branches: ['proof/**']
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: What to prove
+        type: choice
+        options: [all, js, native]
+        default: all
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # The same as in ci.yml, so that the cargo caches of main are valid here.
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  DARTFORGE_HEAP_MAX_MB: '256'
+jobs:
+  js-build:
+    name: js build
+    if: inputs.suite == 'all' || inputs.suite == 'js' || startsWith(github.ref_name, 'proof/js-') || startsWith(github.ref_name, 'proof/all-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-web
+          save-if: 'false'
+      - run: cargo build --locked --release -p dartforge-differential -p dartforge-cli -p dartforge-emit-js-production
+      # `dart run` and dartdevc do not depend on our code: once for all levels.
+      - id: oracles
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/differential/cache
+          key: oracles-${{ runner.os }}-dart3.6.2-${{ hashFiles('corpus/js/**') }}
+          restore-keys: oracles-${{ runner.os }}-dart3.6.2-
+      - name: Oracles (dartforge-differential verify)
+        run: |
+          c=0; ./target/release/dartforge-differential verify --jobs 4 --quiet > verify.txt || c=$?
+          tail -5 verify.txt; echo "verify exited with code $c"
+          [ "$c" -le 1 ]
+          [ "$c" = 0 ] || echo "::warning title=Oracles::$(grep -m1 -E 'DDC≠VM|FAIL' verify.txt || echo "verify exited with code $c")"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.oracles.outputs.cache-hit != 'true'
+        with:
+          path: target/differential/cache
+          key: oracles-${{ runner.os }}-dart3.6.2-${{ hashFiles('corpus/js/**') }}
+      # tar keeps the permission to execute, which the artifact loses.
+      - run: tar -czf binaries.tgz target/release/dartforge target/release/dartforge-jsprod target/release/dartforge-differential target/differential/cache runtime/ddc/dart_sdk.js
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: js-binaries
+          path: binaries.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  js-corpus:
+    name: js corpus -O${{ matrix.level }}${{ matrix.ssa == '1' && ' SSA' || '' }}
+    needs: js-build
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ contains(github.ref_name, 'sdk314') && 120 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [1, 2, 3, 4]
+        ssa: ['0', '1']
+    env:
+      DARTFORGE_JSPROD_SSA: ${{ matrix.ssa }}
+      DARTFORGE_JSPROD_SSA_VERIFY: ${{ matrix.ssa }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/dart
+        with:
+          sdk-314: ${{ contains(github.ref_name, 'sdk314') && matrix.level == 2 }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: js-binaries
+      - run: tar -xzf binaries.tgz
+      - name: Development and production -O${{ matrix.level }} against the VM
+        env:
+          TITLE: js -O${{ matrix.level }} SSA ${{ matrix.ssa }}
+        run: |
+          export DARTFORGE_BIN=$PWD/target/release/dartforge
+          c=0; ./target/release/dartforge-differential --production --level ${{ matrix.level }} --jobs 4 --quiet > report.txt 2> progress.txt || c=$?
+          grep -E '^(DartForge |FAIL|PROD!|DEV!)|DDC≠VM' report.txt || tail -40 report.txt progress.txt
+          line=$(grep -m1 '^DartForge ' report.txt || echo 'no scoreboard')
+          { echo "### $TITLE"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report.txt | cut -c1-300; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=$TITLE::$line (code $c)"
+          exit $c
+      # A target directory of its own: the oracle cache does not carry the
+      # version of the main SDK, and 3.14.5 must not read the answers of 3.6.2.
+      - name: The same with the library of 3.14.5
+        if: ${{ !cancelled() && contains(github.ref_name, 'sdk314') && matrix.level == 2 }}
+        env:
+          TITLE: js -O${{ matrix.level }} SSA ${{ matrix.ssa }}, library 3.14.5
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk314
+          DARTFORGE_DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+          DARTFORGE_SDK_LIB: ${{ env.DARTFORGE_DART_SDK_3_14 }}/lib
+          DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+          DARTFORGE_ANY_SDK: '1'
+        run: |
+          pwsh scripts/generate-dart-sdk.ps1 -Sdk "$DARTFORGE_DART_SDK"
+          export DARTFORGE_BIN=$PWD/target/release/dartforge
+          c=0; ./target/release/dartforge-differential --production --level ${{ matrix.level }} --jobs 4 --quiet > report-sdk314.txt 2> progress-sdk314.txt || c=$?
+          line=$(grep -m1 '^DartForge ' report-sdk314.txt || echo 'no scoreboard')
+          [ "$line" != 'no scoreboard' ] || tail -40 report-sdk314.txt progress-sdk314.txt
+          { echo "### $TITLE"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report-sdk314.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=$TITLE::$line (code $c)"
+          exit $c
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: report-js-O${{ matrix.level }}-ssa${{ matrix.ssa }}
+          path: |
+            report*.txt
+            progress*.txt
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The other tests of these crates run on CircleCI (.circleci/config.yml), on
+  # the branch circle/<name> of the same commit: the runners here are for what
+  # only GitHub can do in parallel.
+  js-tests:
+    name: tests (${{ matrix.name }})
+    if: inputs.suite == 'all' || inputs.suite == 'js' || startsWith(github.ref_name, 'proof/js-') || startsWith(github.ref_name, 'proof/all-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: production emitter, the ignored ones
+            crates: -p dartforge-emit-js-production -- --ignored --test-threads 2
+          - name: elements, build, macros, CLI
+            crates: -p dartforge-elements -p dartforge-build -p dartforge-macros-host -p dartforge-cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+      - uses: ./.github/actions/dart
+        with:
+          generate-dart-sdk-js: 'true'
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-web
+          save-if: 'false'
+      - run: cargo test --locked --release --no-fail-fast ${{ matrix.crates }}
+
+  native:
+    name: native ${{ matrix.part }} (${{ matrix.os }})
+    if: inputs.suite == 'all' || inputs.suite == 'native' || startsWith(github.ref_name, 'proof/native-') || startsWith(github.ref_name, 'proof/all-')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        part: [tests, corpus, jit]
+        include:
+          - os: ubuntu-latest
+            part: gc-stress
+          - os: ubuntu-latest
+            part: arc
+    env:
+      CARGO_BUILD_JOBS: 2
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/dart
+        with:
+          sdk-314: ${{ contains(github.ref_name, 'sdk314') && (matrix.part == 'corpus' || matrix.part == 'jit') }}
+      # The LLVM of ci.yml's native-unix job.
+      - name: LLVM 22 from apt.llvm.org (libLLVM-22.so)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          . /etc/os-release
+          echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-22 lld-22 llvm-22-dev libpolly-22-dev libzstd-dev
+          prefix=/usr/lib/llvm-22
+          echo "DARTFORGE_CLANG=$prefix/bin/clang" >> "$GITHUB_ENV"
+          echo "DARTFORGE_LLVM_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "LLVM_SYS_221_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "DARTFORGE_LLVM_LINK=shared" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/llvm-unix
+      - if: runner.os == 'macOS'
+        id: llvm-dylib
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/llvm-dylib
+          key: llvm-dylib-22.1.8-${{ hashFiles('scripts/prelink-llvm-dylib.sh') }}
+      - name: Prelinked libLLVM-22.dylib (macOS)
+        if: runner.os == 'macOS' && steps.llvm-dylib.outputs.cache-hit != 'true'
+        run: bash scripts/prelink-llvm-dylib.sh "$DARTFORGE_LLVM_DIR" "$RUNNER_TEMP/llvm-dylib/libLLVM-22.dylib"
+      - if: runner.os == 'macOS'
+        run: echo "DARTFORGE_LLVM_DYLIB=$RUNNER_TEMP/llvm-dylib/libLLVM-22.dylib" >> "$GITHUB_ENV"
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
+      - name: emit_native tests (with the ignored ones)
+        if: matrix.part == 'tests'
+        env:
+          DARTFORGE_TEST_SDK_LIB: ${{ env.DARTFORGE_SDK_LIB }}
+        run: cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored
+      - name: Build dartforge and the harness
+        if: matrix.part != 'tests'
+        run: cargo build --locked --release -p dartforge-cli --features native,jit,dartforge-differential/embedded-llvm -p dartforge-differential -p dartforge-jit
+      # The programs that only make sense on the web fail here by design, so
+      # the report lists the names and the scoreboard is compared with main's.
+      - name: Native corpora
+        if: matrix.part != 'tests'
+        shell: bash
+        run: |
+          set -uo pipefail
+          mode=--native
+          case ${{ matrix.part }} in
+            jit) mode=--jit-aot ;;
+            gc-stress) mode='--native --gc-stress --exec-limit 120' ;;
+            arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+          esac
+          bad=0
+          for s in native js; do
+            c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$s.txt 2> progress-$s.txt || c=$?
+            line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)
+            echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"
+            { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$s.txt progress-$s.txt; bad=1; }
+          done
+          exit $bad
+      # See the same step of the js corpus.
+      - name: The same with the library of 3.14.5
+        if: ${{ !cancelled() && contains(github.ref_name, 'sdk314') && (matrix.part == 'corpus' || matrix.part == 'jit') }}
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/sdk314
+          DARTFORGE_DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+          DARTFORGE_SDK_LIB: ${{ env.DARTFORGE_DART_SDK_3_14 }}/lib
+          DART_SDK: ${{ env.DARTFORGE_DART_SDK_3_14 }}
+          DARTFORGE_ANY_SDK: '1'
+        run: |
+          set -uo pipefail
+          mode=${{ matrix.part == 'jit' && '--jit-aot' || '--native' }}
+          bad=0
+          for s in native js; do
+            c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-sdk314-$s.txt 2> progress-sdk314-$s.txt || c=$?
+            line=$(grep -m1 -E '^DartForge ' report-sdk314-$s.txt || true)
+            echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5::$line (code $c)"
+            { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-sdk314-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-sdk314-$s.txt progress-sdk314-$s.txt; bad=1; }
+          done
+          exit $bad
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always() && matrix.part != 'tests'
+        with:
+          name: report-${{ matrix.part }}-${{ matrix.os }}
+          path: |
+            report-*.txt
+            progress-*.txt
+          retention-days: 7
+          if-no-files-found: ignore

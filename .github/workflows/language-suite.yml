@@ -1,0 +1,223 @@
+# The Dart SDK's own tests/language suite, at the tag 3.6.2, against DartForge:
+# what the official tests say, next to our corpora of ci.yml and heavy.yml.
+# scripts/run-language-suite.py splits the suite, runs it and compares it.
+#
+# How to request a run: push the change to proof/lang-<name>. The references
+# (the VM, its front end and dart2js) do not depend on our code and stay in
+# the cache; a branch only reads its own cache and that of main, so keep one
+# name (proof/lang-suite), or run this workflow by hand on main once.
+#
+# Targets:
+#   native   executables (`aot --optimize`) against `dart run`: every program
+#            but those with errors to report
+#   js-O2    production JS against `dart run` and dart2js -O2
+#   js-O4    the same at -O4, where checks are removed: dart2js -O4 decides
+#   static   the multitests and the programs with errors to report: what the
+#            official front end refuses must be refused, and nothing else
+#
+# A part is red only when it did not finish. What differs from the reference
+# is in the summary of the run and in its artifact language-suite. Correctness
+# only: the runners are shared machines, so no time measured here counts.
+name: Language suite
+on:
+  push:
+    branches: ['proof/lang-**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  # The same as in ci.yml, so that the cargo caches of main are valid here.
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_LTO: 'false'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  DARTFORGE_HEAP_MAX_MB: '256'
+  DART_TAG: 3.6.2
+  NODE_VERSION: 24.21.0
+jobs:
+  build:
+    name: suite and binaries
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/dart
+      - name: Tests of the runner
+        run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
+      # Only the folders that `setup` reads; the packages meta and collection
+      # come from pub.dev, at the versions the script pins.
+      - name: tests/language of the Dart SDK ${{ env.DART_TAG }}
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch "$DART_TAG" --filter=blob:none --sparse https://github.com/dart-lang/sdk.git "$RUNNER_TEMP/dart"
+          git -C "$RUNNER_TEMP/dart" sparse-checkout set tests/language pkg/expect pkg/async_helper
+          python3 scripts/run-language-suite.py setup --checkout "$RUNNER_TEMP/dart" --tag "$DART_TAG"
+          cd target/language-suite
+          cat list.txt list-language-multi.txt list-language-vm.txt list-language-platform.txt > part-native.txt
+          cat list.txt list-language-multi.txt > part-js.txt
+          cat list-language-multi.txt list-language-static.txt > part-static.txt
+          wc -l part-*.txt
+      - uses: ./.github/actions/llvm-apt
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
+      - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
+      # The runtime's static libraries are in the OUT_DIR of emit_native, at
+      # the path the binary knows; tar also keeps the permission to execute.
+      - name: Pack
+        run: |
+          set -euo pipefail
+          find target/release/build -path '*/dartforge-emit-native-*/out/dartforge_*.a' > runtime.txt
+          [ -s runtime.txt ]
+          tar -czf suite.tgz target/release/dartforge target/release/dartforge-jsprod target/language-suite -T runtime.txt
+          ls -l suite.tgz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: suite
+          path: suite.tgz
+          retention-days: 1
+          if-no-files-found: error
+
+  suite:
+    name: ${{ matrix.target }} ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        # The number after the slash is the number of parts of the target.
+        include:
+          - { target: native, part: 1/4 }
+          - { target: native, part: 2/4 }
+          - { target: native, part: 3/4 }
+          - { target: native, part: 4/4 }
+          - { target: js-O2, part: 1/3 }
+          - { target: js-O2, part: 2/3 }
+          - { target: js-O2, part: 3/3 }
+          - { target: js-O4, part: 1/3 }
+          - { target: js-O4, part: 2/3 }
+          - { target: js-O4, part: 3/3 }
+          - { target: static, part: 1/2 }
+          - { target: static, part: 2/2 }
+    env:
+      TARGET: ${{ matrix.target }}
+      PART: ${{ matrix.part }}
+      # The memory limit counts the compiler or the program with what it
+      # starts: with 3 at a time, the 16 GB of the runner are enough.
+      LIMITS: --jobs 3 --timeout 60 --memory-limit 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - uses: ./.github/actions/dart
+      - uses: ./.github/actions/llvm-apt
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: suite
+      - id: names
+        run: |
+          tar -xzf suite.tgz && rm suite.tgz
+          mkdir -p target/language-suite/results
+          case "$TARGET" in js-*) list=js;; *) list=$TARGET;; esac
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          echo "part=${PART%/*}-of-${PART#*/}" >> "$GITHUB_OUTPUT"
+          echo "DARTFORGE_CACHE_DIR=$PWD/target/language-suite/forge-cache" >> "$GITHUB_ENV"
+      - id: references
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: target/language-suite/results
+          key: language-${{ env.DART_TAG }}-${{ runner.os }}-${{ matrix.target }}-${{ steps.names.outputs.part }}-node${{ env.NODE_VERSION }}-${{ hashFiles('scripts/run-language-suite.py') }}
+      - name: References
+        if: steps.references.outputs.cache-hit != 'true'
+        env:
+          LIST: ${{ steps.names.outputs.list }}
+        run: |
+          set -uo pipefail
+          # Exit 1 is for programs that fail in the reference too; `complete` is what counts.
+          run() {
+            python3 scripts/run-language-suite.py "$1" --out "$2" --list "target/language-suite/part-$LIST.txt" --shard "$PART" $LIMITS "${@:3}" | cut -c1-300
+            grep -q '"state": "complete"' "target/language-suite/results/$2.run.json" || exit 1
+          }
+          case "$TARGET" in
+            static) run kernel kernel ;;
+            native) run vm vm ;;
+            js-*) run vm vm; run dart2js dart2js --js-level "-${TARGET#js-}" ;;
+          esac
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: steps.references.outputs.cache-hit != 'true'
+        with:
+          path: target/language-suite/results
+          key: ${{ steps.references.outputs.cache-primary-key }}
+      - name: DartForge
+        env:
+          LIST: ${{ steps.names.outputs.list }}
+        run: |
+          set -uo pipefail
+          out="$TARGET-${{ steps.names.outputs.part }}"
+          suite() { python3 scripts/run-language-suite.py "$@"; }
+          select="--out $out --list target/language-suite/part-$LIST.txt --shard $PART $LIMITS"
+          case "$TARGET" in
+            static) suite static $select ;;
+            native) suite native $select ;;
+            js-*) suite jsprod --js-level "-${TARGET#js-}" $select ;;
+          esac 2>&1 | cut -c1-300 | tee counts.txt
+          grep -q '"state": "complete"' "target/language-suite/results/$out.run.json" || exit 1
+          mkdir -p report
+          mv counts.txt "report/$out.counts.txt"
+          suite report "$out" > "report/$out.differences.txt"
+          cp "target/language-suite/results/$out.json" "target/language-suite/results/$out.run.json" report/
+          { echo "### $TARGET $PART"; echo '```text'; head -c 60000 "report/$out.differences.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=$TARGET $PART::$(head -1 "report/$out.differences.txt")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        if: always()
+        with:
+          name: part-${{ matrix.target }}-${{ steps.names.outputs.part }}
+          path: report
+          retention-days: 7
+          if-no-files-found: warn
+
+  differences:
+    name: what differs
+    needs: suite
+    if: always() && needs.suite.result != 'skipped' && needs.suite.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: part-*
+          path: parts
+          merge-multiple: true
+      - name: One list for the four targets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for target in native js-O2 js-O4 static; do
+            files=(parts/$target-*.differences.txt)
+            [ ${#files[@]} -gt 0 ] || { echo "== $target: no part finished"; echo; continue; }
+            programs=$(awk '/^== /{for (i = 1; i < NF; i++) if ($(i + 1) == "programs,") n += $i} END{print n + 0}' "${files[@]}")
+            differ=$(awk '/^== /{n += $(NF - 1)} END{print n + 0}' "${files[@]}")
+            echo "== $target: ${#files[@]} parts, $programs programs, $differ differ"
+            grep -hv '^== ' "${files[@]}" || true
+            echo
+          done > differences.txt
+          { echo '```text'; grep '^== ' differences.txt; echo '```'; echo '```text'; head -c 900000 differences.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep '^== ' differences.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: language-suite
+          path: |
+            differences.txt
+            parts
+          retention-days: 14

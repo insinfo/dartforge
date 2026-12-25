@@ -9,12 +9,27 @@ markers, `// [analyzer]`, `// [cfe]` or `// [web]` annotations), outside
 `vm/`, that import no `dart:io`, `dart:isolate`, `dart:mirrors`, `dart:ffi`,
 `dart:html`, `dart:js` or private `dart:_` library.
 
+Next to list.txt, `setup` writes list-language-multi.txt (the programs of the `//#`
+multitests, split as the SDK's test runner does), -static.txt (static-error
+expectations), -platform.txt (imports of the libraries above) and -vm.txt
+(`vm/`: their VM options only tune its compiler and heap, so most run anywhere), and
+with `--suites language,corelib,lib,web` the same lists for each suite
+(list-corelib.txt, list-corelib-multi.txt…); `setup --lists-only` rewrites them.
+
+`kernel` runs `dart compile kernel` and `static` DartForge's front end over any of
+the lists (`--list`), and compares only the static errors: the program the CFE
+refuses must be refused, the one it accepts must be accepted. The errors
+(file, line, column, message) stay in the results; the number of programs whose
+error lines are the same is printed apart and is not a failure.
+
 usage:
-  run-language-suite.py setup --checkout DIR [--tag 3.6.2] [--meta DIR] [--collection DIR]
+  run-language-suite.py setup --checkout DIR [--tag 3.6.2] [--suites A,B] [--meta DIR] [--collection DIR]
   run-language-suite.py setup --packages-only [--checkout DIR] [--tag 3.6.2] [--meta DIR] [--collection DIR]
-  run-language-suite.py vm|dartaot|ddc|dart2js|dart2wasm|forge|jsprod|wasm|native|jit [--jobs N] [--out NAME]
-        [--list FILE] [--ref NAME] [--alt NAME] [--js-level -O1|-O2]
-        [--stack-trace none|symbolic] [filter...]
+  run-language-suite.py vm|dartaot|ddc|dart2js|dart2wasm|forge|jsprod|wasm|native|jit|kernel|static [--jobs N] [--out NAME]
+        [--list FILE] [--ref NAME] [--alt NAME] [--js-level -O0..-O4]
+        [--stack-trace none|symbolic] [--limit N] [--timeout SECONDS]
+        [--shard I/N] [--memory-limit GB] [--asserts] [--no-optimize] [--flag=FLAG]... [filter...]
+  run-language-suite.py report NAME... [--ref NAME] [--alt NAME]
   run-language-suite.py compare [--forge|--native|--wasm|--dartaot] [--ref NAME] [--alt NAME] OLD NEW
         (by result name: regressions, fixes and the moves between "equal" and
          "rejected by both"; --wasm also accepts dart2wasm's results)
@@ -32,10 +47,31 @@ An exit-zero asynchronous test must print `unittest-suite-success` after
 requesting completion with `unittest-suite-wait-for-done`, as required by
 the SDK test runner. An incomplete test fails without changing its raw status.
 
+`--shard I/N` keeps every N-th program of the selection, from the I-th on: the N
+shards cover it once (.github/workflows/language-suite.yml). `report` prints, for
+finished results, only the programs that failed: the exit codes of the reference and
+of the tool, the first line of the output that differs and the start of the error.
+
+`--limit N` runs at most N of the selected programs that `--out` does not have
+yet, merges them and prints the counts over everything selected and present
+(`--limit 0` only recounts): a long run is split into short batches by repeating
+the same command until it stops printing `N remaining`. The run is `complete` only
+when nothing remains. `--timeout` is the limit of the program's run (default 30 s).
+`--memory-limit` is that of the memory the compiler or the program holds with its
+descendants (default 4 GB). Programs ended by a limit are counted apart from the
+failures and from each other, for the reference too: they still make the exit code 1.
+
+`--asserts` runs the VM, dart2js, jsprod, dart2wasm, dartaot, native and jit with asserts
+on; `vm --asserts --out vm-asserts` is the reference of the profiles that keep
+them (`native --no-optimize`, the development profile of `dartforge aot`, and
+`forge`, whose reference DDC always has them on). `--flag=FLAG` adds a flag to the
+DartForge compiler. The flags and the DARTFORGE_* variables of the environment
+are part of the recorded profile of the DartForge tools, so different modes never merge.
+
 `jsprod` runs the separate production compiler (`JSPROD`, default
 target/release/dartforge-jsprod), using its own SDK and checks enabled. Both
-`jsprod` and `dart2js` use `--js-level` (default -O2; only -O1 and -O2 are
-accepted). A successful result equal to dart2js, but different from the VM,
+`jsprod` and `dart2js` use `--js-level` (default -O2). -O3 and -O4 remove
+checks, so there only a dart2js reference of the same level is meaningful. A successful result equal to dart2js, but different from the VM,
 is counted separately. A shared runtime failure is not accepted by that rule.
 `native --stack-trace symbolic` explicitly enables symbolic traces; without
 the option the CLI/environment default applies. Record profiles separately.
@@ -69,8 +105,9 @@ language flags of `compile-js`, `compile-wasm` and `aot`: an experiment only
 applies to a library at the tool's current version, and the suite's package
 is at 3.6, the 3.6.2 VM's current version). An experiment DartForge does not
 know is refused at the command line with a diagnostic that names it, so it
-shows as a compile failure (a real, visible gap). Other VM options
-(optimization thresholds, `-D` defines) are not passed.
+shows as a compile failure (a real, visible gap). The `-Dname=value` of
+`// SharedOptions=` also go to every tool. Other VM options (optimization
+thresholds) are not passed.
 
 Counting, for every tool other than `vm`, each program is exactly one of:
   - equal: same exit code and same stdout as the VM (`vm.json`);
@@ -115,7 +152,7 @@ target/language-suite), DART_SDK (default: `dart` on PATH), NODE (default:
 `node` on PATH), FORGE (default target/release/dartforge), WASM_RUN (default
 dartforge-wasm-run next to FORGE).
 """
-import json, os, re, subprocess, sys, hashlib, shutil, tarfile, io, time, concurrent.futures as cf
+import ctypes, glob, json, os, re, signal, subprocess, sys, tempfile, hashlib, shutil, tarfile, io, time, concurrent.futures as cf
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.environ.get("DARTFORGE_LANG_WORK", os.path.join(ROOT, "target", "language-suite"))
@@ -136,10 +173,16 @@ FORGE = os.environ.get("FORGE", os.path.join(ROOT, "target", "release", "dartfor
 JSPROD = os.environ.get("JSPROD", os.path.join(ROOT, "target", "release", "dartforge-jsprod"))
 JS_LEVEL = "-O2"
 STACK_TRACE = None
+ASSERTS = False
+OPTIMIZE = True
+EXTRA = []
 WASM_RUN = os.environ.get("WASM_RUN", os.path.join(os.path.dirname(FORGE), "dartforge-wasm-run"))
 WORK = os.path.join(HERE, "work")
 RES = os.path.join(HERE, "results")
 TIMEOUT = 30
+MEMORY_LIMIT = 4.0
+OVER_TIME, OVER_MEMORY = -999, -998
+LIMIT_NAMES = {OVER_TIME: "timeout", OVER_MEMORY: "over the memory limit"}
 EXCLUDED_IMPORTS = ("dart:io", "dart:isolate", "dart:mirrors", "dart:ffi", "dart:_", "dart:html", "dart:js")
 STATIC_ERROR_MARKERS = ("//#", "// [analyzer", "// [cfe", "// [web]")
 # The packages of the suite: name, directory under the work SDK, and the
@@ -207,9 +250,19 @@ def experiments(test):
     return names
 
 
+def defines(test):
+    """The `-Dname=value` of the test's `// SharedOptions=` lines, in order."""
+    try:
+        text = open(os.path.join(SDK, test), encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    return [o for line in text.splitlines() if line.strip().startswith("// SharedOptions=")
+            for o in line.strip()[len("// SharedOptions="):].split() if o.startswith("-D")]
+
+
 def experiment_flags(test):
     names = experiments(test)
-    return ["--enable-experiment=" + ",".join(names)] if names else []
+    return (["--enable-experiment=" + ",".join(names)] if names else []) + defines(test)
 
 
 def forge_experiment_flags(test):
@@ -219,17 +272,118 @@ def forge_experiment_flags(test):
     compared against: DartForge (current 3.13) gets `--language-version=3.6`
     with them, so the experiments apply as in the VM."""
     flags = experiment_flags(test)
-    return ["--language-version=3.6"] + flags if flags else []
+    return (["--language-version=3.6"] if experiments(test) else []) + flags + EXTRA
 
 
-def run(cmd, cwd, timeout=TIMEOUT):
-    try:
-        p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=timeout)
+def assert_flags():
+    return ["--enable-asserts"] if ASSERTS else []
+
+
+class Tree:
+    """A started process and its descendants: the memory they hold (what the system charges
+    them, compressed pages included) and their end. They stay in the group of this script."""
+
+    def __init__(self, process):
+        self.root = process
+        self.job = None
+        if sys.platform == "win32":
+            self.system = ctypes.WinDLL("kernel32", use_last_error=True)
+            self.system.CreateJobObjectW.restype = ctypes.c_void_p
+            self.job = ctypes.c_void_p(self.system.CreateJobObjectW(None, None))
+            self.system.AssignProcessToJobObject(self.job, ctypes.c_void_p(int(process._handle)))
+        elif sys.platform == "darwin":
+            self.system = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+
+    def pids(self):
+        found, todo = [], [self.root.pid]
+        while todo:
+            pid = todo.pop()
+            found.append(pid)
+            if sys.platform == "darwin":
+                children = (ctypes.c_int * 256)()
+                n = self.system.proc_listchildpids(pid, children, ctypes.sizeof(children))
+                todo += children[:max(n, 0)]
+            else:
+                for path in glob.glob("/proc/%d/task/*/children" % pid):
+                    try:
+                        with open(path) as f:
+                            todo += map(int, f.read().split())
+                    except OSError:
+                        pass
+        return found
+
+    def memory(self):
+        """Bytes; on Windows, the most the processes committed together so far."""
+        if self.job:
+            info = (ctypes.c_uint64 * 18)()  # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            self.system.QueryInformationJobObject(self.job, 9, info, ctypes.sizeof(info), None)
+            return info[17]
+        total = 0
+        for pid in self.pids():
+            if sys.platform == "darwin":
+                info = (ctypes.c_uint64 * 12)()  # rusage_info_v0: ri_phys_footprint
+                if self.system.proc_pid_rusage(pid, 0, info) == 0:
+                    total += info[9]
+            else:
+                try:
+                    with open("/proc/%d/status" % pid) as f:
+                        total += 1024 * sum(int(x) for x in re.findall(r"^(?:VmRSS|VmSwap):\s*(\d+)", f.read(), re.M))
+                except OSError:
+                    pass
+        return total
+
+    def kill(self):
+        if self.job:
+            self.system.TerminateJobObject(self.job, 1)
+        else:
+            for pid in self.pids():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        self.root.wait()
+
+    def close(self):
+        if self.job:
+            self.system.CloseHandle(self.job)
+
+
+def run(cmd, cwd, timeout=None):
+    """Exit code, stdout and stderr; OVER_TIME or OVER_MEMORY for a process this script
+    ended because it passed a limit. The time in which the script itself was suspended
+    does not count."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        process = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+        tree, spent, before, ended = Tree(process), 0.0, time.monotonic(), None
+        try:
+            while ended is None:
+                try:
+                    process.wait(0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    spent, before = spent + min(now - before, 1.0), now
+                if tree.memory() > MEMORY_LIMIT * 1e9:
+                    ended = OVER_MEMORY
+                elif spent > (timeout or TIMEOUT):
+                    ended = OVER_TIME
+        finally:
+            if process.poll() is None:
+                tree.kill()
+            tree.close()
+        if ended is not None:
+            return ended, "", LIMIT_NAMES[ended]
         # The Windows runs (`vm-win*.json`) are compared with `\n` endings.
-        text = lambda b: b.decode("utf-8", "replace").replace("\r\n", "\n")
-        return p.returncode, text(p.stdout), text(p.stderr)
-    except subprocess.TimeoutExpired:
-        return -999, "", "timeout"
+        def text(f):
+            f.seek(0)
+            return f.read().decode("utf-8", "replace").replace("\r\n", "\n")
+        return process.returncode, text(out), text(err)
+
+
+def limit_reached(r):
+    """The limit that ended the compiler or the program (OVER_TIME, OVER_MEMORY), or None."""
+    code = r.get("compile_code", r["code"])
+    return code if code in LIMIT_NAMES else None
 
 
 def compile_failure(code, out, err):
@@ -238,9 +392,26 @@ def compile_failure(code, out, err):
             "err": ("[compile] %d " % code + out + err)[-2000:]}
 
 
-JS_PRELUDE = ("globalThis.self = Object.create(globalThis);\n"
-              "self.scheduleImmediate = (f) => { Promise.resolve().then(f); };\n"
-              "require('./main.js');\n")
+# The host of both production compilers: `self` is the global object, as in a page
+# or in d8, and a deferred part is a script evaluated in the global scope.
+JS_PRELUDE = """const fs = require('fs'), path = require('path'), vm = require('vm');
+globalThis.self = globalThis;
+self.scheduleImmediate = (f) => { Promise.resolve().then(f); };
+self.dartDeferredLibraryLoader = (uri, success, error) => {
+  try {
+    const file = path.join(__dirname, path.basename(String(uri)));
+    vm.runInThisContext(fs.readFileSync(file, 'utf8'), { filename: file });
+  } catch (e) {
+    error(e);
+    return;
+  }
+  success();
+};
+// dart2js finds its parts next to `document.currentScript`, read while it loads.
+globalThis.document = { currentScript: { src: 'file://' + __dirname + '/main.js' } };
+require('./main.js');
+delete globalThis.document;
+"""
 
 
 def production_js(test, official=False):
@@ -250,11 +421,11 @@ def production_js(test, official=False):
     packages = os.path.join(SDK, ".dart_tool/package_config.json")
     if official:
         cmd = [DART, "compile", "js", JS_LEVEL, "--packages=" + packages]
-        cmd += experiment_flags(test) + [test, "-o", js]
+        cmd += assert_flags() + experiment_flags(test) + [test, "-o", js]
     else:
         cmd = [JSPROD, test, "-o", js, JS_LEVEL, "--own-sdk", "--sdk",
                os.path.join(DART_SDK, "lib"), "--packages", packages]
-        cmd += forge_experiment_flags(test)
+        cmd += assert_flags() + forge_experiment_flags(test)
     c, o, e = run(cmd, SDK, 300)
     if c != 0 or not os.path.exists(js):
         return compile_failure(c, o, e)
@@ -290,7 +461,7 @@ def work_dir(tool, test):
 
 
 def vm(test):
-    c, o, e = run([DART] + experiment_flags(test) + ["--packages=" + os.path.join(SDK, ".dart_tool/package_config.json"), test], SDK)
+    c, o, e = run([DART] + assert_flags() + experiment_flags(test) + ["--packages=" + os.path.join(SDK, ".dart_tool/package_config.json"), test], SDK)
     return {"code": c, "out": o, "err": e[-2000:]}
 
 
@@ -298,7 +469,7 @@ def dartaot(test):
     # The official AOT compiler, as the Windows measurement's runner does it.
     d = work_dir("dartaot", test)
     exe = os.path.join(d, "main.exe")
-    c, o, e = run([DART, "compile", "exe"] + experiment_flags(test)
+    c, o, e = run([DART, "compile", "exe"] + assert_flags() + experiment_flags(test)
                   + ["--packages=" + os.path.join(SDK, ".dart_tool/package_config.json"), test, "-o", exe], SDK, 300)
     if c != 0 or not os.path.exists(exe):
         return compile_failure(c, o, e)
@@ -329,9 +500,10 @@ def wasm(test):
 
 
 def jit(test):
-    # `dartforge run`: the native lowering in the JIT, as `dart run` (asserts
-    # off, like the VM run of vm.json).
-    c, o, e = run([FORGE, "run", "--packages", os.path.join(SDK, ".dart_tool/package_config.json")]
+    # `dartforge run`: the native lowering in the JIT, as `dart run` (asserts off,
+    # like the VM run of vm.json, unless `--asserts`).
+    # Loading LLVM and generating the code happen in this process.
+    c, o, e = run([FORGE, "run"] + assert_flags() + ["--packages", os.path.join(SDK, ".dart_tool/package_config.json")]
                   + forge_experiment_flags(test) + [test], SDK, 300)
     return {"code": c, "out": o, "err": e[-2000:]}
 
@@ -341,17 +513,67 @@ def native(test):
     d = work_dir("native", test)
     exe = os.path.join(d, "main.exe" if sys.platform == "win32" else "main")
     flags = ["--stack-trace", STACK_TRACE] if STACK_TRACE is not None else []
-    c, o, e = run([FORGE, "aot", test, exe, "--optimize", "--packages", os.path.join(SDK, ".dart_tool/package_config.json")] + flags + forge_experiment_flags(test), SDK, 300)
+    flags += (["--optimize"] if OPTIMIZE else []) + (assert_flags() if OPTIMIZE else [])
+    c, o, e = run([FORGE, "aot", test, exe, "--packages", os.path.join(SDK, ".dart_tool/package_config.json")] + flags + forge_experiment_flags(test), SDK, 300)
     if c != 0 or not os.path.exists(exe):
         return compile_failure(c, o, e)
     c, o, e = run([exe], d)
     return {"code": c, "out": o, "err": e[-2000:]}
 
 
+ERROR_LINE = re.compile(r"^(?:error: )?(.+?\.dart):(\d+):(\d+): Error: (.*)$", re.M)
+
+
+def static_errors(text, cwd):
+    """The errors of the CFE's or DartForge's stderr as [file, line, column,
+    message], files relative to the work SDK."""
+    root = os.path.realpath(SDK) + os.sep
+    found = []
+    for name, line, column, message in ERROR_LINE.findall(text):
+        path = os.path.realpath(os.path.join(cwd, name.replace("file://", "")))
+        found.append([path[len(root):] if path.startswith(root) else name, int(line), int(column), message])
+    return found
+
+
+def check(cmd, output):
+    c, o, e = run(cmd, SDK, 120)
+    if os.path.exists(output):
+        shutil.rmtree(output) if os.path.isdir(output) else os.remove(output)
+    return {"code": c, "out": "", "errors": static_errors(o + "\n" + e, SDK), "err": (o + e)[-2000:]}
+
+
+def kernel(test):
+    """The oracle of the static errors: `dart compile kernel` (the CFE)."""
+    output = os.path.join(work_dir("kernel", test), "main.dill")
+    return check([DART, "compile", "kernel"] + experiment_flags(test)
+                 + ["--packages=" + os.path.join(SDK, ".dart_tool/package_config.json"), test, "-o", output], output)
+
+
+def static(test):
+    """DartForge's front end and development emitter, only for the errors."""
+    output = os.path.join(work_dir("static", test), "js")
+    return check([FORGE, "compile-js", test, "-o", output, "--packages",
+                  os.path.join(SDK, ".dart_tool/package_config.json")] + forge_experiment_flags(test), output)
+
+
+def static_match(ref, r):
+    """`refused` or `accepted` when the CFE and DartForge agree, else None. The
+    CFE refuses with 254; a crash or timeout on either side never agrees."""
+    if ref["code"] not in (0, 254) or r["code"] not in (0, 1):
+        return None
+    if (ref["code"] == 0) != (r["code"] == 0):
+        return None
+    return "accepted" if r["code"] == 0 else "refused"
+
+
+def error_lines(r):
+    return sorted({(e[0], e[1]) for e in r.get("errors", [])})
+
+
 def dart2wasm(test):
     d = work_dir("dart2wasm", test)
     module = os.path.join(d, "main.wasm")
-    c, o, e = run([DART, "compile", "wasm"] + experiment_flags(test) + [test, "-o", module], SDK, 300)
+    c, o, e = run([DART, "compile", "wasm"] + assert_flags() + experiment_flags(test) + [test, "-o", module], SDK, 300)
     if c != 0:
         return compile_failure(c, o, e)
     c, o, e = run([NODE, os.path.join(ROOT, "runtime", "wasm", "run_dart2wasm.mjs"), os.path.join(d, "main.mjs"), module], d)
@@ -420,11 +642,13 @@ def vm_fails_expectation(vm_r, r):
 
 
 def matches(tool, test, r, ref, alt):
-    """`vm`, `dart2wasm` (`wasm`: only the web reference), `ddc` (`forge`: the
+    """The kind of agreement (`static`: see static_match): `vm`, `dart2wasm` (`wasm`: only the web reference), `ddc` (`forge`: the
     same divergence from the VM as DDC's), `rejected` (a program the VM refuses
     to compile, 254, that the tool refuses too: `forge`, `wasm`, `native` and
     `dartaot`), `passes` (the test passes where the VM fails one of its
     expectations), or None (a failure)."""
+    if tool == "static":
+        return static_match(ref[test], r)
     if incomplete_async(r):
         return None
     if r["code"] < 0 or r.get("compile_code", 1) <= 0:
@@ -435,11 +659,15 @@ def matches(tool, test, r, ref, alt):
     # Shared VM failures are not evidence for the production JS contract.
     if tool == "jsprod" and test in alt and alt[test]["code"] == 0 and r["code"] != 0:
         return None
+    # -O3 and -O4 remove checks the VM makes: the contract is dart2js at that level.
+    if (tool == "jsprod" and JS_LEVEL in ("-O3", "-O4") and test in alt and alt[test]["code"] >= 0
+            and same(r, alt[test])):
+        return "dart2js"
     if test in ref and ref[test]["code"] >= 0 and same(r, ref[test]):
         return "vm"
     if test in ref and vm_fails_expectation(ref[test], r):
         return "passes"
-    if tool in ("forge", "wasm", "native", "dartaot", "dart2js", "jsprod") and test in ref and ref[test]["code"] == 254 and r["code"] == -1000 and r.get("compile_code", 1) != 101:
+    if tool in ("forge", "wasm", "native", "jit", "dartaot", "dart2js", "jsprod", "ddc", "dart2wasm") and test in ref and ref[test]["code"] == 254 and r["code"] == -1000 and r.get("compile_code", 1) != 101:
         return "rejected"
     # `jit` compiles and runs in one process: a refusal exits like a compile
     # error of `dartforge` (1) with no output, after the VM refused too.
@@ -535,7 +763,8 @@ def install_packages(checkout, tag, meta, collection):
 
 
 def setup(args):
-    checkout, tag, meta, collection, only = None, "3.6.2", None, None, False
+    checkout, tag, meta, collection, only, lists = None, "3.6.2", None, None, False, False
+    suites = ["language"]
     while args:
         a = args.pop(0)
         if a == "--checkout":
@@ -548,33 +777,106 @@ def setup(args):
             collection = args.pop(0)
         elif a == "--packages-only":
             only = True
+        elif a == "--lists-only":
+            lists = True
+        elif a == "--suites":
+            suites = args.pop(0).split(",")
+        else:
+            raise ValueError("unknown setup option: " + a)
     if only:
         return install_packages(checkout, tag, meta, collection)
+    if lists:
+        return write_lists(suites)
     if not checkout:
         sys.exit("setup needs --checkout <Dart SDK source checkout>")
     shutil.rmtree(SDK, ignore_errors=True)
     os.makedirs(SDK)
     archive = subprocess.run(
-        ["git", "-C", checkout, "archive", tag, "tests/language", "pkg/expect", "pkg/async_helper"],
-        check=True, capture_output=True).stdout
+        ["git", "-C", checkout, "archive", tag] + ["tests/" + suite for suite in suites]
+        + ["pkg/expect", "pkg/async_helper"], check=True, capture_output=True).stdout
     tarfile.open(fileobj=io.BytesIO(archive)).extractall(SDK)
     install_packages(checkout, tag, meta, collection)
-    tests = []
-    for d, _, files in os.walk(os.path.join(SDK, "tests", "language")):
-        for f in files:
-            if not f.endswith("_test.dart"):
-                continue
-            path = os.path.join(d, f)
-            rel = os.path.relpath(path, SDK)
-            if "/vm/" in rel:
-                continue
-            text = open(path, encoding="utf-8", errors="replace").read()
-            if any(m in text for m in STATIC_ERROR_MARKERS) or any(i in text for i in EXCLUDED_IMPORTS):
-                continue
-            tests.append(rel)
-    tests.sort()
-    open(os.path.join(HERE, "list.txt"), "w").write("\n".join(tests) + "\n")
-    print("%d programs from %s at %s" % (len(tests), checkout, tag))
+    write_lists(suites)
+
+
+MULTITEST_OUTCOMES = ("ok", "syntax error", "compile-time error", "runtime error", "static type warning")
+
+
+def split_multitest(text, name):
+    """The programs of a `//#` multitest as {key: source}, as the SDK's
+    pkg/test_runner/lib/src/multitest.dart splits them: the unmarked lines plus
+    the lines of the key, the others left empty so that positions do not move."""
+    newline = "\r\n" if "\r\n" in text.split("\n", 1)[0] + "\n" else "\n"
+    lines = text.split(newline)
+    if lines and not lines[-1]:
+        lines.pop()
+    programs, outcomes = {"none": []}, {"none": {"ok"}}
+    for line in lines:
+        parts = [x.strip() for x in line.split("//#")[1].split(":")] if "//#" in line else []
+        parts = [x for x in parts if x]
+        if len(parts) <= 1:
+            for program in programs.values():
+                program.append(line)
+            continue
+        key, rest = parts[0], parts[1]
+        programs.setdefault(key, list(programs["none"]))
+        for k, program in programs.items():
+            program.append(line if k == key else "")
+        found = outcomes.setdefault(key, set())
+        if rest != "continued":
+            found.update(o for o in (x.strip() for x in rest.split(",")) if o in MULTITEST_OUTCOMES)
+    end = "// Test created from multitest named %s." % name
+    return {k: newline.join(v + [end, ""]) for k, v in programs.items() if outcomes[k]}
+
+
+def imports_of(text, libraries):
+    """The libraries of `libraries` (prefixes) that a directive of `text` names."""
+    uris = re.findall(r"""^\s*(?:import|export)\s*(['"])(.*?)\1""", text, re.M)
+    uris += re.findall(r"""^\s*(?:import|export)\b[^;]*?\bif\s*\([^)]*\)\s*(['"])(.*?)\1""", text, re.M)
+    return sorted({uri for _, uri in uris if uri.startswith(libraries)})
+
+
+def test_kind(rel, text):
+    """The list a program of the suite goes to: `vm` (VM-only tests), `multi`,
+    `static` (static-error expectations), `platform` (imports a library only
+    some targets have) or `plain`."""
+    if "/vm/" in rel:
+        return "vm"
+    if "//#" in text:
+        return "multi"
+    if any(m in text for m in STATIC_ERROR_MARKERS):
+        return "static"
+    return "platform" if imports_of(text, EXCLUDED_IMPORTS) else "plain"
+
+
+def write_lists(suites):
+    """list.txt (the plain programs of `language`) and list-<suite>[-<kind>].txt for the
+    rest; a multitest is replaced by its programs, written next to it."""
+    for suite in suites:
+        lists = {"plain": [], "multi": [], "static": [], "platform": [], "vm": []}
+        for d, _, files in os.walk(os.path.join(SDK, "tests", suite)):
+            for f in sorted(files):
+                if not f.endswith("_test.dart"):
+                    continue
+                path = os.path.join(d, f)
+                rel = os.path.relpath(path, SDK).replace(os.sep, "/")
+                with open(path, encoding="utf-8", errors="replace", newline="") as source:
+                    text = source.read()
+                kind_ = test_kind(rel, text)
+                if "//#" not in text:
+                    lists[kind_].append(rel)
+                    continue
+                for key, program in split_multitest(text, rel).items():
+                    name = "%s_%s.dart" % (rel[:-len(".dart")], re.sub(r"[^A-Za-z0-9_]", "_", key))
+                    with open(os.path.join(SDK, name), "w", encoding="utf-8", newline="") as out:
+                        out.write(program)
+                    lists[kind_].append(name)
+        for kind_, tests in lists.items():
+            name = "list" + ("" if suite == "language" and kind_ == "plain" else
+                             "-" + suite + ("" if kind_ == "plain" else "-" + kind_)) + ".txt"
+            with open(os.path.join(HERE, name), "w") as f:
+                f.write("".join(t + "\n" for t in sorted(tests)))
+            print("%s: %d %s programs" % (name, len(tests), kind_))
 
 
 def kind(tool, test, results, ref, alt):
@@ -615,6 +917,40 @@ def compare(old, new, tool="forge", ref_name="vm", alt_name=None):
         if "failure" not in (ka, kb):
             print("%s -> %s: %s" % (ka, kb, sorted(ts)))
 
+
+def outcome(r):
+    """The end of a run in a few words: its exit code, the compiler's or the limit."""
+    limit = limit_reached(r)
+    if limit is not None:
+        return LIMIT_NAMES[limit]
+    return "does not compile (%s)" % r.get("compile_code") if r["code"] == -1000 else "exit %s" % r["code"]
+
+
+def report(name, ref_name="vm", alt_name=None):
+    """The failures of a finished result, each with what differs from the reference."""
+    status = read_json(os.path.join(RES, name + ".run.json"))
+    tool = status["profile"]["tool"]
+    results = read_json(os.path.join(RES, name + ".json"))
+    if tool == "static" and ref_name == "vm":
+        ref_name = "kernel"
+    ref = read_json(os.path.join(RES, ref_name + ".json")) if tool not in ("vm", "kernel") else {}
+    alt_path = os.path.join(RES, (alt_name or default_alt(tool)) + ".json")
+    alt = read_json(alt_path) if tool in ("wasm", "forge", "jsprod") and os.path.exists(alt_path) else {}
+    bad = [t for t in status["selected"] if t in status.get("failures", ())]
+    print("== %s: %s, %d programs, %d differ" % (name, status["state"], len(status["selected"]), len(bad)))
+    for t in bad:
+        r, others = results[t], [("reference", ref.get(t)), (default_alt(tool), alt.get(t))]
+        print("%s: %s" % (t, ", ".join([outcome(r)] + ["%s %s" % (n, outcome(o)) for n, o in others if o])))
+        o = ref.get(t)
+        k = first_difference(o["out"], r["out"]) if o and r["code"] >= 0 else None
+        if k is not None:
+            for sign, text in (("-", o["out"]), ("+", r["out"])):
+                lines = text.splitlines()
+                print("  %s %s" % (sign, lines[k][:200] if k < len(lines) else "(end)"))
+        for line in [x for x in r["err"].splitlines() if x.strip()][:3]:
+            print("  | " + line[:200])
+
+
 def write_json(path, value):
     """Replace a checkpoint only after its complete JSON has been written."""
     temporary = path + ".tmp"
@@ -640,8 +976,9 @@ def file_hash(path):
 
 
 def main(argv=None):
-    global JS_LEVEL, STACK_TRACE
-    JS_LEVEL, STACK_TRACE = "-O2", None
+    global JS_LEVEL, STACK_TRACE, ASSERTS, OPTIMIZE, EXTRA, TIMEOUT, MEMORY_LIMIT
+    JS_LEVEL, STACK_TRACE, ASSERTS, OPTIMIZE, EXTRA, TIMEOUT, MEMORY_LIMIT = "-O2", None, False, True, [], 30, 4.0
+    limit = None
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         raise ValueError("expected a tool or setup/compare")
@@ -659,6 +996,12 @@ def main(argv=None):
         else:
             rest.append(a)
     args = rest
+    if tool == "report":
+        if not args:
+            raise ValueError("report expects at least one result name")
+        for name in args:
+            report(name, ref_name, alt_name)
+        return 0
     if tool == "compare":
         kind_ = "forge"
         if args[0] in ("--forge", "--native", "--wasm", "--dartaot", "--jit", "--jsprod", "--dart2js"):
@@ -669,6 +1012,7 @@ def main(argv=None):
     listed = False
     out = tool
     filters = []
+    shard = None
     while args:
         a = args.pop(0)
         if a == "--jobs":
@@ -680,8 +1024,31 @@ def main(argv=None):
             out = args.pop(0)
         elif a == "--js-level":
             JS_LEVEL = args.pop(0)
-            if JS_LEVEL not in ("-O1", "-O2") or tool not in ("jsprod", "dart2js"):
-                raise ValueError("--js-level requires jsprod/dart2js and -O1 or -O2")
+            if JS_LEVEL not in ("-O0", "-O1", "-O2", "-O3", "-O4") or tool not in ("jsprod", "dart2js"):
+                raise ValueError("--js-level requires jsprod/dart2js and -O0 to -O4")
+        elif a == "--shard":
+            m = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", args.pop(0))
+            shard = (int(m[1]), int(m[2])) if m else (1, 0)
+            if shard[0] > shard[1]:
+                raise ValueError("--shard expects I/N, with I from 1 to N")
+        elif a == "--limit":
+            limit = int(args.pop(0))
+        elif a == "--timeout":
+            TIMEOUT = int(args.pop(0))
+        elif a == "--memory-limit":
+            MEMORY_LIMIT = float(args.pop(0))
+        elif a == "--asserts":
+            if tool not in ("vm", "dartaot", "dart2js", "dart2wasm", "jsprod", "native", "jit"):
+                raise ValueError("--asserts does not apply to " + tool)
+            ASSERTS = True
+        elif a == "--no-optimize":
+            if tool != "native":
+                raise ValueError("--no-optimize requires native")
+            OPTIMIZE = False
+        elif a.startswith("--flag="):
+            if tool not in ("forge", "wasm", "native", "jit", "jsprod"):
+                raise ValueError("--flag requires a DartForge tool")
+            EXTRA = EXTRA + [a[len("--flag="):]]
         elif a == "--stack-trace":
             STACK_TRACE = args.pop(0)
             if STACK_TRACE not in ("none", "symbolic") or tool != "native":
@@ -694,29 +1061,41 @@ def main(argv=None):
         tests = [l.strip() for l in f if l.strip()]
     if filters:
         tests = [t for t in tests if any(f in t for f in filters)]
+    if shard:
+        tests = tests[shard[0] - 1::shard[1]]
     if jobs < 1 or not tests or len(tests) != len(set(tests)):
         raise ValueError("expected positive jobs and a nonempty list of unique tests")
     fn = {"vm": vm, "dartaot": dartaot, "ddc": ddc, "forge": forge, "wasm": wasm, "native": native,
-          "dart2wasm": dart2wasm, "jit": jit, "dart2js": dart2js, "jsprod": jsprod}[tool]
+          "dart2wasm": dart2wasm, "jit": jit, "kernel": kernel, "static": static, "dart2js": dart2js, "jsprod": jsprod}[tool]
     os.makedirs(RES, exist_ok=True)
     path = os.path.join(RES, out + ".json")
-    results = read_json(path) if os.path.exists(path) and (filters or listed) else {}
-    ref = read_json(os.path.join(RES, ref_name + ".json")) if tool != "vm" else {}
+    results = read_json(path) if os.path.exists(path) and (filters or listed or limit is not None) else {}
+    if tool == "static" and ref_name == "vm":
+        ref_name = "kernel"
+    oracle = tool in ("vm", "kernel")
+    if not oracle and not os.path.exists(os.path.join(RES, ref_name + ".json")):
+        raise ValueError("no reference result named " + ref_name)
+    ref = read_json(os.path.join(RES, ref_name + ".json")) if not oracle else {}
     alt_path = os.path.join(RES, (alt_name or default_alt(tool)) + ".json")
     alt = read_json(alt_path) if tool in ("wasm", "forge", "jsprod") and os.path.exists(alt_path) else {}
-    if tool != "vm" and any(t not in ref for t in tests):
+    if not oracle and any(t not in ref for t in tests):
         raise ValueError("the VM reference does not cover the selected tests")
     if tool == "jsprod" and any(t not in alt for t in tests):
         raise ValueError("jsprod requires a complete dart2js reference (--alt)")
+    ours = tool in ("forge", "wasm", "native", "jit", "jsprod", "static")
+    compiler = (JSPROD if tool == "jsprod" else FORGE) if ours else None
     profile = {"tool": tool, "jsLevel": JS_LEVEL if tool in ("jsprod", "dart2js") else None,
                "stackTrace": STACK_TRACE or os.environ.get("DARTFORGE_STACK_TRACE") if tool == "native" else None,
                "dart": DART, "dartHash": file_hash(DART),
-               "compiler": JSPROD if tool == "jsprod" else FORGE,
-               "compilerHash": file_hash(JSPROD if tool == "jsprod" else FORGE),
+               "asserts": ASSERTS, "optimize": OPTIMIZE if tool == "native" else None,
+               "flags": EXTRA, "timeout": TIMEOUT, "memoryLimit": MEMORY_LIMIT,
+               "environment": {k: v for k, v in os.environ.items() if ours and k.startswith("DARTFORGE_")
+                               and k not in ("DARTFORGE_LANG_WORK", "DARTFORGE_CACHE_DIR")},
+               "compiler": compiler, "compilerHash": file_hash(compiler) if ours else None,
                "node": NODE, "nodeHash": file_hash(shutil.which(NODE) or NODE),
                "runnerHash": file_hash(__file__),
                "packagesHash": file_hash(os.path.join(SDK, ".dart_tool/package_config.json")),
-               "referenceHash": file_hash(os.path.join(RES, ref_name + ".json")) if tool != "vm" else None,
+               "referenceHash": file_hash(os.path.join(RES, ref_name + ".json")) if not oracle else None,
                "alternateHash": file_hash(alt_path) if alt else None}
     if tool == "jsprod":
         alt_status_path = os.path.join(RES, (alt_name or default_alt(tool)) + ".run.json")
@@ -732,34 +1111,60 @@ def main(argv=None):
         previous = read_json(status_path) if os.path.exists(status_path) else {}
         if previous.get("profile") != profile:
             raise ValueError("refusing to merge different or unrecorded profiles; choose a new --out")
+    todo = tests if limit is None else [t for t in tests if t not in results][:limit]
     status = {"state": "running", "profile": profile, "selected": tests, "completed": [],
               "started": time.time(), "jobs": jobs}
     write_json(status_path, status)
     try:
-        with open(os.path.join(RES, out + ".journal.jsonl"), "w", encoding="utf-8") as journal:
+        with open(os.path.join(RES, out + ".journal.jsonl"), "a" if limit is not None else "w", encoding="utf-8") as journal:
             with cf.ThreadPoolExecutor(jobs) as ex:
-                pending = {ex.submit(fn, t): t for t in tests}
-                for future in cf.as_completed(pending):
-                    t = pending[future]
-                    r = future.result()
-                    results[t] = r
-                    status["completed"].append(t)
-                    journal.write(json.dumps({"test": t, "result": r}) + "\n")
-                    journal.flush()
-                    if matches(tool, t, r, ref, alt):
-                        shutil.rmtree(os.path.join(WORK, tool, hashlib.md5(t.encode()).hexdigest()[:12]), ignore_errors=True)
-                    if len(status["completed"]) % 50 == 0:
-                        write_json(path, results)
-                        write_json(status_path, status)
-                        print("%s: %d/%d completed" % (tool, len(status["completed"]), len(tests)), flush=True)
+                pending = {ex.submit(fn, t): t for t in todo}
+                try:
+                    for future in cf.as_completed(pending):
+                        t = pending[future]
+                        r = future.result()
+                        results[t] = r
+                        status["completed"].append(t)
+                        journal.write(json.dumps({"test": t, "result": r}) + "\n")
+                        journal.flush()
+                        if matches(tool, t, r, ref, alt):
+                            shutil.rmtree(os.path.join(WORK, tool, hashlib.md5(t.encode()).hexdigest()[:12]), ignore_errors=True)
+                        if len(status["completed"]) % 50 == 0:
+                            write_json(path, results)
+                            write_json(status_path, status)
+                            print("%s: %d/%d completed" % (tool, len(status["completed"]), len(todo)), flush=True)
+                except BaseException:
+                    # Without this, the pool would run what is left and record none of it.
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise
     except BaseException:
         status["state"] = "interrupted"
         write_json(path, results)
         write_json(status_path, status)
         raise
     write_json(path, results)
+    remaining = [t for t in tests if t not in results]
+    selected, tests = tests, [t for t in tests if t in results]
+    if remaining:
+        print("%s: %d remaining" % (tool, len(remaining)))
     bad = [t for t in tests if results[t]["code"] != 0 or incomplete_async(results[t])] if tool == "vm" else []
-    if tool != "vm":
+    if tool == "kernel":
+        bad = [t for t in tests if results[t]["code"] not in (0, 254)]
+        print("kernel: %d accepted, %d refused, %d crashes or limits" % (
+            len([t for t in tests if results[t]["code"] == 0]), len([t for t in tests if results[t]["code"] == 254]), len(bad)))
+    elif tool == "static":
+        bad = [t for t in tests if not matches(tool, t, results[t], ref, alt)]
+        refused = [t for t in tests if t not in bad and results[t]["code"] != 0]
+        lines = [t for t in refused if error_lines(results[t]) == error_lines(ref[t])]
+        print("static: %d accepted by both, %d refused by both (%d with errors on the same lines)" % (
+            len(tests) - len(bad) - len(refused), len(refused), len(lines)))
+        print("static: %d refused by the CFE and accepted here, %d accepted by the CFE and refused here, %d other failures" % (
+            len([t for t in bad if ref[t]["code"] == 254 and results[t]["code"] == 0]),
+            len([t for t in bad if ref[t]["code"] == 0 and results[t]["code"] == 1]),
+            len([t for t in bad if results[t]["code"] not in (0, 1) or ref[t]["code"] not in (0, 254)])))
+        with open(os.path.join(RES, out + ".fail.txt"), "w") as f:
+            f.writelines(t + "\n" for t in bad)
+    elif tool != "vm":
         kinds = {t: matches(tool, t, results[t], ref, alt) for t in tests}
         ok = [t for t in tests if kinds[t]]
         bad = [t for t in tests if t not in ok]
@@ -777,7 +1182,7 @@ def main(argv=None):
         for t in tests:
             if kinds[t] == "passes":
                 print("  passes:", t)
-        print("%s: %d failures" % (tool, len(bad)))
+        print("%s: %d failures" % (tool, len([t for t in bad if not limit_reached(results[t])])))
         with open(os.path.join(RES, out + ".fail.txt"), "w") as f:
             for t in bad:
                 f.write(t + "\n")
@@ -785,8 +1190,15 @@ def main(argv=None):
             for t in bad:
                 print("FAIL", t, results[t]["code"], ref.get(t, {}).get("code"), (results[t]["err"] or "").strip().splitlines()[:1])
     else:
-        print("vm: %d/%d complete successfully; %d compile/runtime/protocol failures" % (len(tests) - len(bad), len(tests), len(bad)))
-    status.update(state="complete", finished=time.time(), failures=bad, exitCode=1 if bad else 0,
+        print("vm: %d/%d complete successfully; %d compile/runtime/protocol failures" % (len(tests) - len(bad), len(tests), len([t for t in bad if not limit_reached(results[t])])))
+    limited = {}
+    for who, found in ((tool, results), (ref_name, ref), ("the web reference", alt)):
+        for code, name in LIMIT_NAMES.items():
+            names = [t for t in tests if t in found and limit_reached(found[t]) == code]
+            if names:
+                limited["%s: %s" % (who, name)] = names
+                print("%s: %d %s: %s" % (who, len(names), name, " ".join(names)))
+    status.update(state="partial" if remaining else "complete", finished=time.time(), failures=bad, limited=limited, exitCode=1 if bad else 0,
                   resultHash=file_hash(path))
     write_json(status_path, status)
     return status["exitCode"]
