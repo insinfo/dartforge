@@ -82,6 +82,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
 | UP57 | dartdevc | resultado errado sem aviso | `f as int Function({int a})` passa quando `f` é `int Function({required int a})` | continua no 3.14.5 | não buscado |
 | UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
+| UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1170,6 +1171,33 @@ void main() {
 - **Actual:** the VM of 3.6.2 and of 3.14.5 prints `null` and throws `type 'Null' is not a subtype of type 'num' of 'x'`. `dart compile js` does the same at `-O1` and `-O2`, and at `-O4` prints `null` twice, once from a parameter of type `num`. With `dartdevc` the positional one prints `5` and the named one throws a JavaScript error (`Cannot use 'in' operator`).
 - **Notes:** The forwarding method that the front end adds to `R` takes its parameters from the declaration of `Q`, without a default value, and passes `null` on.
 - *Origem:* programa escrito para a JS126, 25/12/2026.
+
+### UP59
+
+**Analyzer: a generic constructor tear-off returned from an `async` function is not instantiated**
+
+```dart
+class Box<T> {
+  final T value;
+  Box(this.value);
+  static Box<X> make<X>(X x) => Box(x);
+}
+
+Future<Box<int> Function(int)> constructor() async => Box.new;
+Future<Box<int> Function(int)> function() async => Box.make;
+Box<int> Function(int) synchronous() => Box.new;
+
+void main() async {
+  print((await constructor())(1).runtimeType);
+  print((await function())(1).runtimeType);
+  print(synchronous()(1).runtimeType);
+}
+```
+
+- **Expected:** no error, as for `function`, which returns a generic function in the same place, and for `synchronous`, which returns the same constructor from a function that is not `async`. The program prints `Box<int>` three times.
+- **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports `return_of_invalid_type` for `constructor` only: "A value of type 'Box<T> Function<T>(T)' can't be returned from the function 'constructor' because it has a return type of 'Future<Box<int> Function(int)>'". The VM and `dart compile js` of both versions compile the program and print `Box<int>` three times.
+- **Notes:** The context of the returned expression is `FutureOr<Box<int> Function(int)>`. For a generic function, `ResolverVisitor.insertGenericFunctionInstantiation` calls `typeSystem.flatten` on that context before it looks for a function type. `ConstructorTearOffResolver` passes the context as it is to `InvocationInferenceHelper.inferTearOff`, which infers type arguments only when `contextType is FunctionTypeImpl`, so nothing is instantiated. `FutureOr<Box<int> Function(int)>` as the declared return type gives the same error.
+- *Origem:* programa escrito para a FE29, 25/12/2026.
 
 ## Como repetir
 
