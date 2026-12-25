@@ -1,0 +1,17 @@
+{
+  "configVersion": 2,
+  "packages": [
+    {
+      "name": "dart_internal",
+      "rootUri": "../dart_internal/",
+      "packageUri": "lib/",
+      "languageVersion": "3.6"
+    },
+    {
+      "name": "dynamic_modules",
+      "rootUri": "../dynamic_modules/",
+      "packageUri": "lib/",
+      "languageVersion": "3.6"
+    }
+  ]
+}
