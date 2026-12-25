@@ -46,7 +46,7 @@ pub enum InstanceState {
     Null {
         invalid: bool,
     },
-    Symbol(Option<Rc<str>>),
+    Symbol(Option<crate::constant::SymbolValue>),
     Type(Option<TypeId>),
     Function {
         element: Function,
@@ -113,6 +113,7 @@ impl InstanceState {
             InstanceState::Int(v) => v.is_none(),
             InstanceState::Double(v) => v.is_none(),
             InstanceState::Str(v) => v.is_none(),
+            InstanceState::Symbol(v) => v.is_none(),
             InstanceState::List { unknown, .. } => *unknown,
             InstanceState::Set {
                 unknown: the_unknown,
@@ -220,7 +221,7 @@ impl InstanceState {
             InstanceState::Double(v) => InstanceState::Str(v.map(|d| the_text(&double_as_dart(d)))),
             InstanceState::Str(v) => InstanceState::Str(v.clone()),
             InstanceState::Null { .. } => InstanceState::Str(Some(the_text("null"))),
-            InstanceState::Symbol(v) => InstanceState::Str(v.as_ref().map(|s| the_text(s))),
+            InstanceState::Symbol(v) => InstanceState::Str(v.as_ref().map(|s| the_text(&s.name))),
             InstanceState::Type(t) => InstanceState::Str(t.map(|t| the_text(&format_type(t)))),
             InstanceState::Function { element, .. } => {
                 InstanceState::Str(Some(the_text(&function_name(*element))))

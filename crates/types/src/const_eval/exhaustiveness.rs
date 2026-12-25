@@ -2098,7 +2098,7 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
             InstanceState::Double(Some(d)) => double_as_dart(*d),
             InstanceState::Str(Some(s)) => format!("'{}'", String::from_utf16_lossy(s)),
             InstanceState::Null { .. } => "null".to_string(),
-            InstanceState::Symbol(Some(s)) => format!("#{s}"),
+            InstanceState::Symbol(Some(s)) => format!("#{}", s.name),
             InstanceState::Type(Some(t)) => self.text(*t),
             InstanceState::List {
                 elements: elems, ..

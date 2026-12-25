@@ -1303,12 +1303,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ExprKind::String(lit) => self.emit_string_lit(lit),
             ExprKind::Symbol(names) => {
                 let text: Vec<&str> = names.iter().map(|n| self.name(n.sym)).collect();
-                self.m.use_sdk("_internal");
+                let symbol = self
+                    .m
+                    .dart_symbol(self.ctx, Some(self.lib), &text.join("."));
                 (
-                    Js::prim(self.const_slot(format!(
-                        "dart.const(new _internal.Symbol.new({}))",
-                        js::string_literal(&text.join("."))
-                    ))),
+                    Js::prim(self.const_slot(symbol)),
                     self.ctx.symbol_.map(Ty::iface).unwrap_or(Ty::Dynamic),
                 )
             }

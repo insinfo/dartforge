@@ -86,6 +86,12 @@ fn private_dynamic_names_print_without_the_library_tag() {
     check("private_dynamic_names", None);
 }
 
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn private_symbol_identity_survives_minification() {
+    check("private_symbols", None);
+}
+
 /// The reverse table only has the names a function type in the file cites, so a
 /// name may leave it while dynamic calls still use its key.
 #[test]

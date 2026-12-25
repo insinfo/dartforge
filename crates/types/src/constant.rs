@@ -8,11 +8,30 @@
 //! - Environment queries (`fromEnvironment`).
 
 use crate::table::{CoreTypes, TypeId, TypeTable};
-use dartforge_elements::model::{ClassId, Program, UnitId};
+use dartforge_elements::model::{ClassId, LibraryId, Program, UnitId};
 use dartforge_frontend::ast::{self, BinaryOp, UnaryOp};
 use dartforge_frontend::text::{DartStr, DartStrBuilder};
 use dartforge_intern::{Interner, SymbolId};
 use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Only a private literal carries a library. `Symbol(String)` never does.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SymbolValue {
+    pub name: Arc<str>,
+    pub library: Option<LibraryId>,
+}
+
+impl SymbolValue {
+    pub(crate) fn literal(parts: &[ast::Name], interner: &Interner, library: LibraryId) -> Self {
+        let parts: Vec<_> = parts.iter().map(|n| interner.resolve(n.sym)).collect();
+        let name = parts.join(".");
+        Self {
+            library: name.starts_with('_').then_some(library),
+            name: name.into(),
+        }
+    }
+}
 
 /// Evaluated value of a constant expression at compile time.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,7 +54,7 @@ pub enum ConstValue {
         fields: Vec<(SymbolId, ConstValue)>,
     },
     Type(TypeId),
-    Symbol(Vec<SymbolId>),
+    Symbol(SymbolValue),
 }
 
 /// Evaluator of constant expressions in a syntactic unit.
@@ -127,10 +146,11 @@ impl<'a> ConstantEvaluator<'a> {
                 }
                 Some(ConstValue::String(builder.finish()))
             }
-            ast::ExprKind::Symbol(names) => {
-                let syms = names.iter().map(|n| n.sym).collect();
-                Some(ConstValue::Symbol(syms))
-            }
+            ast::ExprKind::Symbol(names) => Some(ConstValue::Symbol(SymbolValue::literal(
+                names,
+                self.interner,
+                self.program.unit(unit_id).library,
+            ))),
             ast::ExprKind::Parenthesized(inner) => self.evaluate_expr(unit_id, *inner),
             ast::ExprKind::Unary { op, operand } => {
                 let val = self.evaluate_expr(unit_id, *operand)?;

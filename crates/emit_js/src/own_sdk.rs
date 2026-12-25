@@ -94,6 +94,8 @@ pub struct SdkMode {
     /// Classes that are primitive in JS (`JSBool`, `JSNumber`, `JSString`): they
     /// get `definePrimitiveHashCode` (`compiler.dart:1114-1117`).
     pub primitives: HashSet<ClassId>,
+    /// Dynamic selectors whose keys can escape through `Invocation.memberName`.
+    pub private_invocation_keys: HashMap<LibraryId, HashSet<String>>,
     /// The SDK's `assert`s are not emitted (dart2js does not emit the SDK's
     /// either; the program's stay, as in the development profile).
     pub no_sdk_asserts: bool,
@@ -107,6 +109,37 @@ pub struct SdkMode {
     pub fresh_list_append_certified: std::sync::OnceLock<bool>,
     /// Complete canonical Number modulo certificate, independent of emit order.
     pub number_modulo_certified: std::sync::OnceLock<bool>,
+}
+
+/// DDC builds a private symbol only if dynamic dispatch passes an ES symbol.
+/// Declarations and accesses must agree on the key across emission rounds.
+fn private_invocation_keys(ctx: &Ctx) -> HashMap<LibraryId, HashSet<String>> {
+    use dartforge_types::resolved::Resolved;
+
+    let mut keys: HashMap<LibraryId, HashSet<String>> = HashMap::default();
+    if !ctx
+        .user_nsm_classes()
+        .iter()
+        .any(|&c| !ctx.libs[ctx.lib_of_class(c).0 as usize].is_sdk)
+    {
+        return keys;
+    }
+    for (unit, body) in ctx.program.units.iter().zip(&ctx.bodies.units) {
+        if ctx.program.library(unit.library).is_sdk {
+            continue;
+        }
+        for (i, expr) in unit.ast.exprs.iter().enumerate() {
+            if let ExprKind::Property { name, .. } = &expr.kind
+                && matches!(body.get_resolved(ExprId(i as u32)), Some(Resolved::Dynamic))
+                && ctx.name(name.sym).starts_with('_')
+            {
+                keys.entry(unit.library)
+                    .or_default()
+                    .insert(ctx.name(name.sym).to_string());
+            }
+        }
+    }
+    keys
 }
 
 /// `dart.setLibraryUri(C, uri)` is only read by the error message of `as` when
@@ -433,6 +466,7 @@ impl SdkMode {
                 .flatten()
                 .collect(),
             no_sdk_asserts: true,
+            private_invocation_keys: private_invocation_keys(ctx),
             patches: HashMap::default(),
             virtuality: std::sync::OnceLock::new(),
             repeated_names: std::sync::OnceLock::new(),

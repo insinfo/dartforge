@@ -10,6 +10,7 @@
 //! (`validWithUnknownValue`): no error is proven about it.
 
 use super::value::{Exception, Field, Function, InstanceState, Value, the_text};
+use crate::constant::SymbolValue;
 use crate::resolve::OutlineTypes;
 use crate::resolved::{BodyTypes, MemberRef, Resolved};
 use crate::subtyping::{SubtypeEnv, is_subtype};
@@ -96,6 +97,7 @@ enum PrimitiveKey {
     Int(i64),
     Double(u64),
     Str(super::value::Text),
+    Symbol(SymbolValue),
     Null,
 }
 
@@ -118,6 +120,7 @@ fn primitive_key(v: &Value, web_double: Option<TypeId>) -> Option<(TypeId, Primi
         InstanceState::Int(Some(i)) => PrimitiveKey::Int(*i),
         InstanceState::Double(Some(d)) => PrimitiveKey::Double(d.to_bits()),
         InstanceState::Str(Some(t)) => PrimitiveKey::Str(t.clone()),
+        InstanceState::Symbol(Some(s)) => PrimitiveKey::Symbol(s.clone()),
         InstanceState::Null { .. } => PrimitiveKey::Null,
         _ => return None,
     };
@@ -662,13 +665,14 @@ impl<'a> Engine<'a> {
             ExprKind::Bool(b) => Constant::Value(Value::bool_(self.core, Some(*b))),
             ExprKind::Null => Constant::Value(Value::null(self.core)),
             ExprKind::String(lit) => self.string(cx, e, lit, in_const),
-            ExprKind::Symbol(parts) => {
-                let s: Vec<&str> = parts.iter().map(|n| self.interner.resolve(n.sym)).collect();
-                Constant::Value(Value::new(
-                    self.core.symbol,
-                    InstanceState::Symbol(Some(s.join(".").into())),
-                ))
-            }
+            ExprKind::Symbol(parts) => Constant::Value(Value::new(
+                self.core.symbol,
+                InstanceState::Symbol(Some(SymbolValue::literal(
+                    parts,
+                    self.interner,
+                    self.program.unit(u).library,
+                ))),
+            )),
             ExprKind::Identifier(n) => {
                 if let Some(v) = cx.lexical.as_ref().and_then(|l| l.get(&n.sym)) {
                     return Constant::Value(v.clone());
@@ -4257,7 +4261,11 @@ impl<'a> Engine<'a> {
                 return exception(self);
             }
             let s = String::from_utf16_lossy(first.unwrap().as_text().unwrap());
-            return Constant::Value(Value::new(typ, InstanceState::Symbol(Some(s.into()))));
+            let symbol = SymbolValue {
+                name: s.into(),
+                library: None,
+            };
+            return Constant::Value(Value::new(typ, InstanceState::Symbol(Some(symbol))));
         }
         let t = self.erase(typ);
         Constant::Value(self.unknown(t))

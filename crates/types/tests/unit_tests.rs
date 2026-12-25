@@ -839,3 +839,118 @@ fn members_forbidden_in_enum_implementers() {
         ]
     );
 }
+
+#[test]
+fn private_symbol_constants_keep_their_library() {
+    use dartforge_diagnostics::codes::compile_time_error as c;
+    use dartforge_types::const_eval::{self, evaluation::Engine};
+    use dartforge_types::infer_library_bodies_with_locals;
+    use std::io::Write;
+
+    let tmp = tempdir().unwrap();
+    let sdk = mock_sdk(tmp.path());
+    let mut core_file = fs::OpenOptions::new()
+        .append(true)
+        .open(tmp.path().join("lib/core/core.dart"))
+        .unwrap();
+    core_file
+        .write_all(
+            b"
+        class Symbol { external const factory Symbol(String name); }
+        class Set<E> extends Object implements Iterable<E> {}
+    ",
+        )
+        .unwrap();
+    fs::write(
+        tmp.path().join("other.dart"),
+        r#"
+        const other = #_key;
+        const shared = #key;
+        const nested = [(#_key,)];
+    "#,
+    )
+    .unwrap();
+    fs::write(
+        tmp.path().join("part.dart"),
+        "part of 'main.dart'; const inPart = #_key;",
+    )
+    .unwrap();
+    let main = tmp.path().join("main.dart");
+    fs::write(
+        &main,
+        r#"
+        import 'other.dart';
+        part 'part.dart';
+        const local = #_key;
+        const publicKey = #key;
+        const unscoped = Symbol('_key');
+        const same = [(#_key,)];
+        const differentKeys = {local: 1, other: 2, unscoped: 3};
+        const differentElements = {local, other, unscoped};
+        const duplicateKeys = {local: 1, inPart: 2};
+        const duplicateElements = {publicKey, shared};
+        int match(Symbol key) => switch (key) { #_key => 0, other => 1, _ => 2 };
+    "#,
+    )
+    .unwrap();
+
+    let mut names = Interner::new();
+    let program = load(&main, &sdk, None, &mut names).unwrap();
+    let mut table = TypeTable::new();
+    table.web_target = true;
+    let core = CoreTypes::init(&mut table, &program, &names);
+    let (mut outline, _) = resolve_outline(&program, &names, &mut table, &core);
+    let libs: Vec<_> = program
+        .libraries
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !l.is_sdk)
+        .map(|(i, _)| LibraryId(i as u32))
+        .collect();
+    let (bodies, _) =
+        infer_library_bodies_with_locals(&program, &names, &mut table, &core, &mut outline, &libs);
+    let inferred = libs.iter().copied().collect();
+    let diagnostics = const_eval::verify(
+        &program, &names, &mut table, &core, &outline, &bodies, &inferred, &libs,
+    );
+    for code in [c::EQUAL_KEYS_IN_CONST_MAP, c::EQUAL_ELEMENTS_IN_CONST_SET] {
+        assert_eq!(
+            diagnostics
+                .iter()
+                .filter(|(_, d)| d.code == Some(code))
+                .count(),
+            1,
+            "{diagnostics:?}"
+        );
+    }
+    assert!(!diagnostics.iter().any(
+        |(_, d)| d.code == Some(dartforge_diagnostics::codes::warning::UNREACHABLE_SWITCH_CASE)
+    ));
+
+    let mut engine = Engine::new(
+        &program, &names, &mut table, &core, &outline, &bodies, &inferred,
+    );
+    let mut value = |name: &str| {
+        let i = program
+            .variables
+            .iter()
+            .position(|v| names.resolve(v.name) == name)
+            .unwrap();
+        engine
+            .variable_value(VariableId(i as u32))
+            .unwrap()
+            .value()
+            .unwrap()
+            .clone()
+    };
+    let local = value("local");
+    let part = value("inPart");
+    let other = value("other");
+    let unscoped = value("unscoped");
+    let nested = value("nested");
+    let same = value("same");
+    assert_eq!(engine.identical(&local, &part), Some(true));
+    assert_eq!(engine.identical(&local, &other), Some(false));
+    assert_eq!(engine.identical(&local, &unscoped), Some(false));
+    assert_eq!(engine.identical(&nested, &same), Some(false));
+}

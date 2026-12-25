@@ -159,6 +159,11 @@ fn private_dynamic_names() {
     check("private_dynamic_names");
 }
 
+#[test]
+fn private_symbols() {
+    check("private_symbols");
+}
+
 /// Printed function types as on the VM: the type parameters of generic
 /// function types are `Y0`, `F1Y0`… (DDC's runtime prints `T1`, corrected in
 /// the copied `dart_sdk.js`, `patch_dart_sdk`) and named parameters keep

@@ -74,14 +74,20 @@ impl ModState {
         var
     }
     pub fn private_sym(&self, ctx: &Ctx, lib: LibraryId, name: &str) -> String {
-        // Production profile, program library: the private name is a plain
-        // property with the library tag (`_x$1c`), not a `Symbol` — Dart privacy
-        // is per library, and the tag already separates the `_x` of different
-        // libraries. No `dart.privateName` declaration per name, and property
-        // renaming shortens it (`docs/JS-PRODUCAO-TAMANHO.md` §3.4).
-        if ctx.sdk.is_some() && !ctx.libs[lib.0 as usize].is_sdk {
+        // Production uses tagged properties (`_x$1c`) unless the runtime
+        // needs a symbol for noSuchMethod (docs/JS-PRODUCAO-TAMANHO.md §3.4).
+        if let Some(sdk) = &ctx.sdk
+            && !ctx.libs[lib.0 as usize].is_sdk
+            && sdk
+                .private_invocation_keys
+                .get(&lib)
+                .is_none_or(|keys| !keys.contains(name))
+        {
             return js::string_literal(&crate::production_private_name(name, lib));
         }
+        self.native_private_sym(ctx, lib, name)
+    }
+    fn native_private_sym(&self, ctx: &Ctx, lib: LibraryId, name: &str) -> String {
         let _ = self.lib_var(ctx, lib);
         let ident = ctx.lib_ident(lib).to_string();
         let var = crate::private_variable(&ident, name, ctx.libs[lib.0 as usize].is_sdk);
@@ -89,6 +95,20 @@ impl ModState {
             .borrow_mut()
             .insert(var.clone(), (lib.0, name.to_string()));
         var
+    }
+    /// A setter shares the getter's native key. Only the first component of
+    /// a qualified name determines privacy on the VM.
+    pub(crate) fn dart_symbol(&self, ctx: &Ctx, lib: Option<LibraryId>, name: &str) -> String {
+        let text = js::string_literal(name);
+        if let Some(lib) = lib.filter(|_| name.starts_with('_')) {
+            self.use_sdk("_js_helper");
+            let base = name.split_once('.').map_or(name, |(first, _)| first);
+            let key = self.native_private_sym(ctx, lib, base.trim_end_matches('='));
+            format!("dart.const(new _js_helper.PrivateSymbol.new({text}, {key}))")
+        } else {
+            self.use_sdk("_internal");
+            format!("dart.const(new _internal.Symbol.new({text}))")
+        }
     }
     pub(crate) fn note_const_record(&self, lib: LibraryId) {
         self.const_record_libraries.borrow_mut().insert(lib.0);
@@ -1726,12 +1746,8 @@ fn nsm_forwarder(
             let (cls, rti) = e.map_impl(&Ty::iface(symbol), &Ty::Dynamic);
             let pairs: Vec<String> = named
                 .iter()
-                .map(|(n, j)| {
-                    format!(
-                        "dart.const(new _internal.Symbol.new({})), {j}",
-                        js::string_literal(n)
-                    )
-                })
+                // Argument labels are unscoped, even on a private method.
+                .map(|(n, j)| format!("{}, {j}", m.dart_symbol(ctx, None, n)))
                 .collect();
             format!("new {cls}.from({rti}, [{}])", pairs.join(", "))
         }
@@ -2965,10 +2981,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !live {
                 continue;
             }
-            let sym = format!(
-                "dart.const(new _internal.Symbol.new({}))",
-                js::string_literal(&name)
-            );
+            let sym = if matches!(mk, crate::ctx::MemberKind::Setter(_)) {
+                m.dart_symbol(ctx, declaring, &format!("{name}="))
+            } else {
+                m.dart_symbol(ctx, declaring, &name)
+            };
             // A private member of another library: a thrower, not a forwarder
             // (the class's `noSuchMethod` cannot see the name).
             if inaccessible && let Some(lib) = declaring {
@@ -3013,10 +3030,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                         };
                         cw.line(&format!(
                             "set {key}(v) {{ {check}{} }}",
-                            throw(format!(
-                                "new core._Invocation.setter(dart.const(new _internal.Symbol.new({})), v)",
-                                js::string_literal(&format!("{name}="))
-                            ))
+                            throw(format!("new core._Invocation.setter({sym}, v)"))
                         ));
                         setter_sigs.push((raw, value));
                     }
@@ -3072,10 +3086,6 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     }
                 }
                 crate::ctx::MemberKind::Setter(fid) => {
-                    let ssym = format!(
-                        "dart.const(new _internal.Symbol.new({}))",
-                        js::string_literal(&format!("{name}="))
-                    );
                     let value = nsm_member_type(ctx, c, crate::ctx::MemberKind::Setter(fid));
                     let check = if !matches!(value, Ty::Dynamic | Ty::Void) && se.checks.parameters
                     {
@@ -3083,7 +3093,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     } else {
                         String::new()
                     };
-                    cw.line(&format!("set {}(v) {{ {check}dart.noSuchMethod(this, new core._Invocation.setter({ssym}, v)); }}", sig_key(&name, &se, c)));
+                    cw.line(&format!("set {}(v) {{ {check}dart.noSuchMethod(this, new core._Invocation.setter({sym}, v)); }}", sig_key(&name, &se, c)));
                     // Dynamic writes also need signatures for generic types;
                     // the signature emitter evaluates them with this class's
                     // runtime type arguments.
@@ -6320,6 +6330,47 @@ fn emit_factory(
 #[allow(dead_code)]
 fn _unused(_: Js, _: HashMap<u32, u32>, _: BTreeMap<u32, u32>, _: u8) {
     let _ = P_ASSIGN;
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "compiles the private symbols fixture against the SDK"]
+    fn private_invocations_and_literals_share_a_key_in_both_profiles() {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/programs/private_symbols.dart");
+        crate::compile_with(&file, None, None, &Default::default(), |analysis| {
+            let mut ctx = analysis.ctx();
+            let lib = ctx.program.entry.unwrap();
+            for own_sdk in [false, true] {
+                if own_sdk {
+                    ctx.sdk = Some(crate::own_sdk::SdkMode::new(&ctx).into());
+                }
+                let m = ModState::new(lib);
+                assert_eq!(
+                    m.dart_symbol(&ctx, Some(lib), "value"),
+                    r#"dart.const(new _internal.Symbol.new("value"))"#
+                );
+                assert!(m.private_syms.borrow().is_empty());
+                for name in ["_value", "_read"] {
+                    let key = m.private_sym(&ctx, lib, name);
+                    assert!(m.private_syms.borrow().contains_key(&key));
+                    for text in [name.to_string(), format!("{name}=")] {
+                        assert_eq!(
+                            m.dart_symbol(&ctx, Some(lib), &text),
+                            format!(
+                                r#"dart.const(new _js_helper.PrivateSymbol.new("{text}", {key}))"#
+                            )
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
 }
 
 #[cfg(test)]
