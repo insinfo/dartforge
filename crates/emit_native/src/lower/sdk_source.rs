@@ -3637,6 +3637,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         span: Span,
     ) {
         use dartforge_frontend::ast::{ExprKind, ForInTarget};
+        // An object or a generic function in a variable of a function type.
+        let x = self.written_function(iterable, &x, span).unwrap_or(x);
+        if self.is_terminated() {
+            return;
+        }
         // A `dynamic` element in a typed target: the implicit cast of each
         // element (the CFE puts it in the assignment to the loop variable), with the
         // message of the cast, before converting to the representation.

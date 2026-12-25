@@ -79,6 +79,21 @@ impl Resolved {
     }
 }
 
+/// The conversion of a value to the function that the place written expects
+/// ([`UnitBodyTypes::written_functions`]): the tear-off of its `call`, the
+/// instantiation of a generic function, or both, in this order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenFunction {
+    /// The type of the value.
+    pub from: TypeId,
+    /// The type of the function written.
+    pub to: TypeId,
+    /// The value is an object, and the function is its `call`.
+    pub call: bool,
+    /// The type arguments of the instantiation; empty when there is none.
+    pub type_args: Box<[TypeId]>,
+}
+
 /// Side tables of static types and resolutions for a single compilation unit.
 ///
 /// Keeps vectors indexed directly by [`ast::ExprId::0 as usize`], without hashing
@@ -203,6 +218,11 @@ pub struct UnitBodyTypes {
     /// that an expression of [`Self::implicit_calls`] refers to
     /// (`int Function(int) f = object;`), by that expression.
     pub implicit_call_instantiations: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
+    /// The values that no expression has and that become a function when they
+    /// are written: the element of a `for`-`in`, by the iterable, and the result
+    /// of the operator of `x op= e`, `++x` and `x++`, by that expression. Only
+    /// for a backend: the analyzer does not convert them.
+    pub written_functions: std::collections::HashMap<ast::ExprId, WrittenFunction>,
     /// The type of the parameter that receives each argument (the
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
@@ -286,6 +306,7 @@ impl UnitBodyTypes {
             pattern_names: std::collections::HashMap::new(),
             implicit_calls: std::collections::HashSet::new(),
             implicit_call_instantiations: std::collections::HashMap::new(),
+            written_functions: std::collections::HashMap::new(),
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
@@ -325,6 +346,7 @@ impl UnitBodyTypes {
             && self.pattern_names.is_empty()
             && self.implicit_calls.is_empty()
             && self.implicit_call_instantiations.is_empty()
+            && self.written_functions.is_empty()
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()
