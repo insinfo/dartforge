@@ -276,9 +276,18 @@ pub(crate) fn read_text(path: &Path) -> (FileState, Option<String>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Check, FileState, Kind, read, xx_hash_64};
+    use super::{Check, FileState, Kind, is_settled, read, stat_of, xx_hash_64};
     use std::fs;
+    use std::path::Path;
     use std::time::Duration;
+
+    /// Waits until the clock of the file system goes on: up to two seconds on
+    /// one that only keeps whole seconds, such as HFS+.
+    fn settle(path: &Path) {
+        while !is_settled(stat_of(&fs::metadata(path).unwrap())) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 
     #[test]
     fn hashes_as_the_specification_says() {
@@ -299,7 +308,7 @@ mod tests {
         fs::write(&path, "one").unwrap();
         assert_eq!(missing.check(&path), Check::Changed);
         // Until the clock of the file system goes on, only the content tells.
-        std::thread::sleep(Duration::from_millis(30));
+        settle(&path);
         let (one, text) = read(&path);
         assert_eq!((one.kind, text.as_deref()), (Kind::File, Some(&b"one"[..])));
         let entry = FileState::entry(&path);
@@ -323,7 +332,7 @@ mod tests {
         fs::create_dir(&path).unwrap();
         assert_eq!(one.check(&path), Check::Changed);
         assert_eq!(FileState::entry(&path).check(&path), Check::Same);
-        std::thread::sleep(Duration::from_millis(30));
+        settle(&path);
         let listing = FileState::listing(&path);
         assert_eq!(listing.check(&path), Check::Same);
         fs::write(path.join("b"), "").unwrap();
