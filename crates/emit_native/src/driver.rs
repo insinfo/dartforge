@@ -151,6 +151,7 @@ pub fn compile_and_link(
             &options.clang,
             profile,
             options.flags,
+            crate::sdk_module::ProgramClasses::of_ir(llvm_ir),
             environment,
         )?;
         if let Some(t) = sdk.cold

@@ -30,7 +30,7 @@
 //! `UnsupportedError` "código podado como inalcançável foi chamado: <símbolo>".
 //! `DARTFORGE_NO_PROGRAM_PRUNING=1` turns it off (measurement).
 
-use dartforge_elements::model::{FunctionElementId, Program};
+use dartforge_elements::model::{FunctionElementId, Program, VariableId};
 use dartforge_frontend::ast;
 use dartforge_intern::Interner;
 use dartforge_types::resolve::OutlineTypes;
@@ -92,7 +92,7 @@ pub fn compute(
         preserve_constant_conditions: !weak.calls.is_empty(),
         ..Default::default()
     };
-    let entries = entry_points(program, interner, &mut types, &core, outline, bodies);
+    let (entries, _) = entry_points(program, interner, &mut types, &core, outline, bodies);
     compute_with_weak_references(
         dartforge_world::WorldInput {
             program,
@@ -141,7 +141,8 @@ pub(crate) fn compute_with_weak_references(
 
 /// `@pragma('vm:entry-point')` in the program: the VM retains what the annotation
 /// marks (the embedder calls by name); here it becomes a root — the function (top-level
-/// or method) and the class.
+/// or method) and the class. The variables it marks come apart: something out of
+/// the program may read them (`optimize/unread.rs`).
 pub(crate) fn entry_points(
     program: &Program,
     interner: &Interner,
@@ -149,8 +150,8 @@ pub(crate) fn entry_points(
     core: &dartforge_types::CoreTypes,
     outline: &OutlineTypes,
     bodies: &BodyTypes,
-) -> dartforge_world::Roots {
-    use dartforge_elements::model::{ClassId, FunctionRef, LibraryId, UnitId};
+) -> (dartforge_world::Roots, Vec<VariableId>) {
+    use dartforge_elements::model::{ClassId, FunctionRef, LibraryId, UnitId, VariableRef};
     use dartforge_types::const_eval::{
         evaluation::Engine,
         value::{Field, InstanceState},
@@ -225,7 +226,25 @@ pub(crate) fn entry_points(
             r.instantiated_classes.push(ClassId(i as u32));
         }
     }
-    r
+    let mut variables = Vec::new();
+    for (i, v) in program.variables.iter().enumerate() {
+        if program.library(v.library).is_sdk {
+            continue;
+        }
+        let (unit, metadata) = match v.node {
+            VariableRef::TopLevel { unit, decl, .. } => {
+                (unit, &program.unit(unit).ast.decl(decl).metadata)
+            }
+            VariableRef::Field { unit, member, .. } => {
+                (unit, &program.unit(unit).ast.member(member).metadata)
+            }
+            _ => continue,
+        };
+        if marked(unit, metadata) {
+            variables.push(VariableId(i as u32));
+        }
+    }
+    (r, variables)
 }
 
 /// Every member name written in the SDK libraries.

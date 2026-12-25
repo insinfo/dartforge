@@ -159,6 +159,8 @@ import ctypes, fnmatch, glob, json, os, re, signal, subprocess, sys, tempfile, h
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HERE = os.environ.get("DARTFORGE_LANG_WORK", os.path.join(ROOT, "target", "language-suite"))
 SDK = os.path.join(HERE, "sdk")
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
 
 
 def _dart_sdk():

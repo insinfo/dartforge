@@ -3,7 +3,7 @@
 mod constant_strings;
 mod layout_type_identity;
 
-use dartforge_elements::model::{LibraryId, Program, UnitId};
+use dartforge_elements::model::{FunctionElementId, LibraryId, Program, UnitId};
 use dartforge_intern::{Interner, SymbolId};
 use dartforge_types::resolve::OutlineTypes;
 use dartforge_types::resolved::{BodyTypes, Resolved};
@@ -23,6 +23,9 @@ pub struct Context<'a> {
     pub core: &'a CoreTypes,
     pub outline: &'a OutlineTypes,
     pub bodies: &'a BodyTypes,
+    /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
+    /// which intern types; made on the first one.
+    subtype_table: std::sync::Mutex<Option<TypeTable>>,
     /// Proven interpolated strings for this module, evaluated once during lowering.
     constant_strings: std::sync::OnceLock<
         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
@@ -60,6 +63,9 @@ pub struct Context<'a> {
     root: Option<std::path::PathBuf>,
     /// This context lowers an SDK library into a separate object.
     pub sdk_library: bool,
+    /// With [`Self::sdk_library`]: what the classes of the program may do with
+    /// those of the SDK.
+    pub program_classes: crate::sdk_module::ProgramClasses,
     /// Enables certified enum identity comparisons during constant-pattern lowering.
     pub(crate) enum_pattern_identity_enabled: bool,
     /// Produces ownership facts only for the --memory=arc policy.
@@ -390,6 +396,7 @@ impl<'a> Context<'a> {
             core,
             outline,
             bodies,
+            subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),
@@ -406,6 +413,7 @@ impl<'a> Context<'a> {
             record_shapes: Vec::new(),
             root,
             sdk_library: false,
+            program_classes: crate::sdk_module::ProgramClasses::FollowModifiers,
             enum_pattern_identity_enabled: std::env::var("DARTFORGE_NO_ENUM_PATTERN_IDENTITY")
                 .as_deref()
                 != Ok("1"),
@@ -619,6 +627,31 @@ impl<'a> Context<'a> {
             .collect()
     }
 
+    /// The parameter whose default the `super.x` parameter `i` of the constructor
+    /// `f`, without one of its own, inherits
+    /// ([`dartforge_types::super_parameters`]).
+    pub fn inherited_default(
+        &self,
+        f: FunctionElementId,
+        i: usize,
+    ) -> Option<(FunctionElementId, usize)> {
+        use dartforge_types::super_parameters;
+        // Most have none anywhere (`super.key`): no copy of the table for them.
+        super_parameters::written_default(self.program, self.interner, f, i)?;
+        let mut table =
+            (self.subtype_table.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        super_parameters::inherited_default(
+            self.program,
+            self.interner,
+            table.get_or_insert_with(|| self.table.clone()),
+            Some(self.core),
+            self.outline,
+            Some(self.bodies),
+            f,
+            i,
+        )
+    }
+
     /// Is the body of the functions of the library compiled?
     pub fn compiled_library(&self, lib: LibraryId) -> bool {
         self.compiled[lib.0 as usize]
@@ -787,6 +820,19 @@ impl<'a> Context<'a> {
             .collect();
     }
 
+    /// The name `name` written in the library `lib`, as a `Symbol` carries it: a
+    /// private one belongs to its library, and goes with a hexadecimal mark after an
+    /// `@`, like the VM's mangled name (`Symbol.computeUnmangledName` takes it away).
+    /// The runtime builds the same text from a selector (`selectors.rs`,
+    /// `symbol_name`).
+    pub fn symbol_text(&self, name: &str, lib: LibraryId) -> String {
+        if !name.starts_with('_') {
+            return name.to_string();
+        }
+        let library = crate::lower::closures::hash_name(&self.library_name(lib));
+        format!("{name}@{:016x}", library as u64)
+    }
+
     /// The stable name of a library (P2): `dart:x` and `package:a/b.dart`
     /// as they are; `file:` by the path relative to the directory of the entry
     /// library, with `/` (the same program has the same symbols on
@@ -872,73 +918,10 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub fn is_int(&self, ty: TypeId) -> bool {
-        if self.core.int_class.is_some() && ty == self.core.int {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "int"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_double(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "double"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_bool(&self, ty: TypeId) -> bool {
-        if self.core.bool_class.is_some() && ty == self.core.bool_ {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "bool"
-            }
-            _ => false,
-        }
-    }
-
+    /// `String` or `String?`.
     pub fn is_string(&self, ty: TypeId) -> bool {
-        if self.core.string_class.is_some() && ty == self.core.string {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "String"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_list(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "List"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_map(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "Map"
-            }
-            _ => false,
-        }
+        matches!(self.table.get(ty), Type::Interface { class, .. }
+            if Some(*class) == self.core.string_class)
     }
 
     pub fn is_void(&self, ty: TypeId) -> bool {
