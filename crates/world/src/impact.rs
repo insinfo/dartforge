@@ -2332,19 +2332,33 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     let receiver = use_receiver(m, ctx, id);
     // A call or a creation: its arguments go to the callee's table, and the
     // callee may be used (`Resolved`, the target) without being poisoned.
-    if m.params.is_some()
-        && let ExprKind::Call { arguments, .. } | ExprKind::InstanceCreation { arguments, .. } =
-            &ast.expr(id).kind
+    if let ExprKind::Call { arguments, .. } | ExprKind::InstanceCreation { arguments, .. } =
+        &ast.expr(id).kind
     {
         let callee = callee_of(m, ctx, id);
-        record_arguments(m, ctx, &callee, arguments);
-        set_permit(
-            m,
-            match callee {
-                Callee::Direct(f) => Some(f),
-                _ => None,
-            },
-        );
+        if m.params.is_some() {
+            record_arguments(m, ctx, &callee, arguments);
+            set_permit(
+                m,
+                match callee {
+                    Callee::Direct(f) => Some(f),
+                    _ => None,
+                },
+            );
+        }
+        // A wrapper tears off methods and reads and writes accessors
+        // through the static Dart type, with arguments supplied by JS.
+        if let Callee::Direct(f) = callee
+            && let Some(unit) = e.bodies.units.get(ctx.unit.0 as usize)
+            && let Some(export) = dartforge_types::js_export::resolve(
+                p, e.interner, e.table, e.outline, unit, f, arguments,
+            )
+        {
+            for member in export.members {
+                m.poison_function(member.id);
+                m.use_function_with_receiver(member.id, Some(export.class));
+            }
+        }
     }
     if let Some(u) = e.bodies.units.get(ctx.unit.0 as usize) {
         if let Some(t) = u.get_type(id) {

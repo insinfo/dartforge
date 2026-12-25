@@ -98,6 +98,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
+| UP83 | dart2js e dartdevc | parada de programa válido | com um valor em `@JSExport('x')` na classe, que só deveria dar aviso, `createJSInteropWrapper` e `createDartExport` não são transformados: o dart2js recusa o programa e o dartdevc diz que a função não existe | corrigido no 3.14.5 | não buscado |
+| UP84 | dartdevc | parada de programa válido | uma variável local chamada `dart` ou `core` esconde o módulo do *runtime* de mesmo nome, e o código gerado que usa o módulo quebra | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1605,6 +1607,46 @@ void main() {
 - **Actual:** in 3.6.2 the VM compiles the program, and the call throws `NoSuchMethodError`. dart2js crashes ("The compiler crashed when compiling this element"). The same with `this(c: 1)`; with `this(1, 2)` dart2js compiles too.
 - **Notes:** Fixed in 3.14.5.
 - *Origem:* N117, `crates/emit_js/tests/rejection/cfe_3_6_2.txt`, 25/12/2026.
+
+### UP83
+
+**dart2js and DDC: a value in `@JSExport('x')` on a class stops the export wrappers**
+
+```dart
+import 'dart:js_util' as util;
+import 'dart:js_interop';
+
+@JSExport('x')
+class A {
+  int a = 1;
+}
+
+void main() {
+  final o = util.createDartExport(A());
+  print(util.getProperty<int>(o, 'a'));
+}
+```
+
+- **Expected:** `1`, with the warning *The value in the `@JSExport` annotation on the class or mixin 'A' will be ignored.* The value is ignored and the class exports its members, as without it.
+- **Actual:** dart2js 3.6.2 prints the warning and then refuses the program: *Non-native external members must be js-interop.* at the declaration of `createDartExport` in `js_util.dart`. dartdevc 3.6.2 compiles it and throws `TypeError: js_util.createDartExport is not a function`. `createJSInteropWrapper(A())` is the same: dart2js 3.6.2 throws `self.createJSInteropWrapper is not a function` and dartdevc 3.6.2 the same `TypeError`. dart2js and dartdevc 3.14.5 print `1`.
+- *Origem:* JS157, 25/12/2026. Corrigido no 3.14.5; o dartforge segue o 3.14.5.
+
+### UP84
+
+**DDC: a local variable named `dart` or `core` hides the runtime module**
+
+```dart
+int count([int n = 1]) => n;
+
+void main() {
+  final dart = count;
+  print('${dart()} ${dart(2)}');
+}
+```
+
+- **Expected:** `1 2`.
+- **Actual:** dartdevc 3.6.2 keeps the name `dart` for the local variable, and the interpolation calls `dart.strSafe(...)` on it: `TypeError: dart.strSafe is not a function`. A local named `core` gives `ReferenceError: Cannot access 'core' before initialization`. dartdevc 3.14.5, the VM and dart2js print `1 2`.
+- *Origem:* revisão da JS156, `corpus/js/785`, 25/12/2026. Corrigido no dartdevc 3.14.5.
 
 ## Como repetir
 

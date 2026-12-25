@@ -32,6 +32,7 @@ pub mod field_promotion;
 pub mod hierarchy;
 pub mod inference;
 pub mod inheritance;
+pub mod js_export;
 pub mod ops;
 pub mod optimization_annotations;
 pub mod override_checks;

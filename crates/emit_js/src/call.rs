@@ -556,6 +556,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         subst: &mut HashMap<u32, Ty>,
         expected_ret: Option<&Ty>,
     ) -> (Vec<String>, Vec<Ty>) {
+        self.emit_args_with_keys(fty, arguments, free, subst, expected_ret, false)
+    }
+
+    pub(crate) fn emit_args_with_keys(
+        &mut self,
+        fty: &Ty,
+        arguments: &ast::Arguments,
+        free: &[u32],
+        subst: &mut HashMap<u32, Ty>,
+        expected_ret: Option<&Ty>,
+        anonymous: bool,
+    ) -> (Vec<String>, Vec<Ty>) {
         let (pos_p, opt_p, named_p, ret) = match fty {
             Ty::Fn {
                 pos,
@@ -728,11 +740,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         } else {
                             js
                         };
-                    named_js.push(format!(
-                        "{}: {}",
-                        js::prop_key(&self.ctx.named_key(self.name(nm.sym))),
-                        value
-                    ))
+                    let name = self.name(nm.sym);
+                    let key = if anonymous {
+                        js::legacy_literal_key(name)
+                    } else {
+                        js::prop_key(&self.ctx.named_key(name))
+                    };
+                    named_js.push(format!("{key}: {value}"))
                 }
                 None if pending.is_empty() => pos_js.push(js),
                 None => {
@@ -1245,6 +1259,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (args, named, _) = self.emit_args_plain(arguments);
         let named_js = named.map(|n| format!(", {n}")).unwrap_or_default();
         let key = self.dynamic_member_key(name);
+        if arguments.type_args.is_empty()
+            && named_js.is_empty()
+            && let Some(access) = self.ctx.dynamic_interop(name, false)
+        {
+            let r = self.temp();
+            let a = self.temp();
+            return (
+                Js::prim(format!(
+                    "({r} = {}, {a} = [{}], dart.isJsInterop({r}) ? {r}{access}(...{a}) : dart.dsend({r}, {key}, {a}))",
+                    recv.at(P_ASSIGN),
+                    args.join(", ")
+                )),
+                Ty::Dynamic,
+            );
+        }
         if !arguments.type_args.is_empty() {
             let targs: Vec<String> = arguments
                 .type_args
@@ -1301,7 +1330,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             let call = Js::prim(format!(
                 "{}{}({})",
                 recv.at(P_PRIMARY),
-                js::prop_access(&js_name),
+                js::path_access(&js_name),
                 args.join(", ")
             ));
             return Some((
@@ -1328,7 +1357,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     ret,
                 ))
             }
-            FunctionKind::Getter => {
+            FunctionKind::Getter | FunctionKind::ImplicitAccessor => {
                 // The getter of the same extension, which may be a written one.
                 self.forced_ext = access;
                 let (g, gty) = self.try_extension_get(recv, recv_ty, name)?;
@@ -1761,6 +1790,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     {
                         return r;
                     }
+                }
+                if let Some(export) = dartforge_types::js_export::resolve(
+                    self.ctx.program,
+                    self.ctx.interner,
+                    self.ctx.table,
+                    self.ctx.outline,
+                    &self.ctx.bodies.units[self.unit.0 as usize],
+                    fid,
+                    arguments,
+                ) {
+                    return self.emit_js_export(fid, arguments, export);
                 }
                 let f = self.ctx.program.function(fid);
                 if f.kind == FunctionKind::Getter {
@@ -2272,24 +2312,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         {
             return None;
         }
-        let [t] = &arguments.type_args[..] else {
-            return None;
+        // Read the instantiated type before the emitter erases extension types.
+        // An alias can supply both the declaration and the nullability.
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        let ty = match arguments.type_args.first() {
+            Some(t) => *unit
+                .instantiation(arguments.span.start)
+                .and_then(|args| args.first())
+                .or_else(|| unit.annotation_types.get(t))?,
+            None => self.ctx.core.dynamic_,
         };
-        let node = self.ast().ty(*t);
-        let ast::TypeKind::Named { name: parts, .. } = &node.kind else {
-            return None;
-        };
-        let nullable = node.nullable;
-        let binding = match &parts[..] {
-            [p, n] => self
-                .ctx
-                .program
-                .lookup_prefixed_in_unit(self.unit, p.sym, n.sym),
-            [n] => self.ctx.program.lookup_in_unit(self.unit, n.sym),
-            _ => None,
-        };
-        let Some(Element::Class(c)) = binding.and_then(|b| b.getter) else {
-            return None;
+        let (c, nullable) = match self.ctx.table.get(ty) {
+            dartforge_types::Type::ExtensionType { decl, nullable, .. } => (*decl, *nullable),
+            dartforge_types::Type::Interface {
+                class, nullable, ..
+            } => (*class, *nullable),
+            _ => return None,
         };
         let class = self.ctx.program.class(c);
         let dart_name = self.ctx.name(class.name).to_string();
@@ -2343,7 +2381,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 };
                 return Some(format!("typeof {v} === \"{type_name}\""));
             }
-            if !self.ctx.is_js_class(c) {
+            // An unannotated extension type uses its own constructor name,
+            // even when its representation has a different JS name.
+            if class.kind != dartforge_elements::model::ClassKind::ExtensionType
+                && !self.ctx.is_js_class(c)
+            {
                 return None;
             }
             let type_name = self

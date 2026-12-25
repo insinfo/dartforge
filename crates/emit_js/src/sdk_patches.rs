@@ -582,6 +582,17 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
     SystemHash.hash20(o1.hashCode, o2.hashCode, o3.hashCode, o4.hashCode, o5.hashCode, o6.hashCode, o7.hashCode, o8.hashCode, o9.hashCode, o10.hashCode, o11.hashCode, o12.hashCode, o13.hashCode, o14.hashCode, o15.hashCode, o16.hashCode, o17.hashCode, o18.hashCode, o19.hashCode, o20.hashCode, _hashSeed);
 "##,
     ),
+    // `o.call(x)` with a dynamic `o` that is a JavaScript object (not a
+    // function): the CFE turns it into `o(x)`, which throws a
+    // `NoSuchMethodError` for such an object in dart2js and DDC, instead of
+    // calling its property `call`. A Dart object keeps its member `call`
+    // (`corpus/js/655`). Only a dynamic call named `call` pays for the test.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (JS('!', 'typeof # == \"function\" && # == \"call\"', obj, name)) {\n    return dgcall(obj, typeArgs, args, named);",
+        "  if (JS<bool>('!', '# == \"call\"', name) &&\n      (JS<bool>('!', 'typeof # == \"function\"', obj) || isJsInterop(obj))) {\n    return dgcall(obj, typeArgs, args, named);",
+    ),
     // `-O3`/`-O4` (`dart2js`'s `--omit-implicit-checks`): a dynamic call
     // checks the arity and the names of its arguments (`NoSuchMethodError`)
     // but not their types, nor the type arguments against the bounds, and a
