@@ -7802,12 +7802,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let saved_w = std::mem::take(&mut self.w);
         let t = self.temp();
         crate::emit_line!(self.w, "{t} = {};", vjs.code);
+        // The reads that the cases' patterns share, cleared before the first.
+        let patterns: Vec<ast::PatternId> = cases.iter().map(|c| c.pattern).collect();
+        let guarded = cases.iter().any(|c| {
+            c.guard
+                .is_some_and(|g| !self.effect_free_guard(g, Some(c.pattern)))
+        });
+        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
+        if let Some(reset) = reset {
+            crate::emit_line!(self.w, "{reset};");
+        }
         let mut result_ty: Option<Ty> = None;
         for c in cases {
             self.w.open("{");
             self.push_scope();
             let mut binds = Vec::new();
-            let cond = self.pattern_cond(c.pattern, &t, &vty, &mut binds, false);
+            let cond = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
             for (_, _, jsn) in &binds {
                 crate::emit_line!(self.w, "let {jsn} = null;");
             }

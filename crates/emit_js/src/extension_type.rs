@@ -203,7 +203,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `ty` (an extension type's instance) and the extension types it
     /// implements, breadth first, with their type arguments. The hierarchy of
     /// [`Ctx`] has the latter already erased to their representations.
-    fn ext_type_and_supers(&self, ty: Ty) -> Vec<(ClassId, Vec<Ty>)> {
+    pub(crate) fn ext_type_and_supers(&self, ty: Ty) -> Vec<(ClassId, Vec<Ty>)> {
         let mut found: Vec<(ClassId, Vec<Ty>)> = Vec::new();
         let mut queue = std::collections::VecDeque::from([ty]);
         while let Some(ty) = queue.pop_front() {
@@ -338,6 +338,39 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         member: MemberRef,
     ) -> (Js, Ty) {
         let (targs, subst) = self.receiver_type_args(recv_e, owner);
+        self.ext_type_read_in(recv, targs, subst, owner, member)
+    }
+
+    /// [`Self::ext_type_read`] with the type arguments of `owner` given
+    /// (the type of an object pattern).
+    pub fn ext_type_read_with_args(
+        &mut self,
+        recv: &Js,
+        args: &[Ty],
+        owner: ClassId,
+        member: MemberRef,
+    ) -> (Js, Ty) {
+        let params = self.ctx.class_params[owner.0 as usize].clone();
+        let args: Vec<Ty> = (0..params.len())
+            .map(|i| args.get(i).cloned().unwrap_or(Ty::Dynamic))
+            .collect();
+        let subst: HashMap<u32, Ty> = params
+            .iter()
+            .zip(args.iter())
+            .map(|(p, a)| (p.id, a.clone()))
+            .collect();
+        let targs = args.iter().map(|a| self.rti(a)).collect();
+        self.ext_type_read_in(recv, targs, subst, owner, member)
+    }
+
+    fn ext_type_read_in(
+        &mut self,
+        recv: &Js,
+        targs: Vec<String>,
+        subst: HashMap<u32, Ty>,
+        owner: ClassId,
+        member: MemberRef,
+    ) -> (Js, Ty) {
         let fid = match member {
             MemberRef::Variable(_) => return (recv.clone(), self.representation(owner, &subst)),
             MemberRef::Function(f) => f,
