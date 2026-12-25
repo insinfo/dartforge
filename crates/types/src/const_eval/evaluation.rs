@@ -2945,16 +2945,7 @@ impl<'a> Engine<'a> {
             })
             | Some(Resolved::ExtensionMember { member: f, .. }) => {
                 let fe = self.program.function(f);
-                // An enum's `values`: the synthetic `const` field whose initializer
-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
-                // in the model, a static getter without a node.
-                if fe.node == FunctionRef::None
-                    && fe.static_
-                    && fe.kind == FunctionKind::Getter
-                    && let Some(k) = fe.class
-                    && self.program.class(k).kind == ClassKind::Enum
-                    && self.interner.resolve(fe.name) == "values"
-                {
+                if let Some(k) = super::enum_values_owner(self.program, fe) {
                     return self.enum_values(u, error_at, k);
                 }
                 if fe.kind == FunctionKind::ImplicitAccessor

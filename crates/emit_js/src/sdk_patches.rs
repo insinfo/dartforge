@@ -846,10 +846,10 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
   void _put(Object? key, Object? value) {
     if (value == null) JS('', '# = null', value);
     if (JS<bool>('!', 'typeof # == "string"', key)) {
-      _putIn(_strings ??= JS('', 'Object.create(null)'), key, value);
+      _putIn(_strings ??= JS<Object>('!', 'Object.create(null)'), key, value);
     } else if (JS<bool>(
         '!', 'typeof # == "number" && (# & 0x3fffffff) === #', key, key, key)) {
-      _putIn(_nums ??= JS('', 'Object.create(null)'), key, value);
+      _putIn(_nums ??= JS<Object>('!', 'Object.create(null)'), key, value);
     } else {
       var t = _rest ??= JS('', 'new Map()');
       var c = JS('', '#.get(#)', t, key);
@@ -1146,7 +1146,7 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         Some("DARTFORGE_JSPROD_SHORT_FILL"),
         "_internal/js_dev_runtime/patch/core_patch.dart",
         "    var list = JSArray<E>.of(JS('', 'new Array(#)', length));\n    JS('', '#.fill(#)', list, fill);\n",
-        "    var array = JS('', 'new Array(#)', length);\n    if (length < 64) {\n      for (var i = 0; i < length; i++) {\n        JS('', '#[#] = #', array, i, fill);\n      }\n    } else {\n      JS('', '#.fill(#)', array, fill);\n    }\n    var list = JSArray<E>.of(array);\n",
+        "    var array = JS<Object>('!', 'new Array(#)', length);\n    if (length < 64) {\n      for (var i = 0; i < length; i++) {\n        JS('', '#[#] = #', array, i, fill);\n      }\n    } else {\n      JS('', '#.fill(#)', array, fill);\n    }\n    var list = JSArray<E>.of(array);\n",
     ),
     // `JSArray.join` converted each element into a `List<String>.filled`
     // (the rti of `JSArray<String>` evaluated, and the immutability check of

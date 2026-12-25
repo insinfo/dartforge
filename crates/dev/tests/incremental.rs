@@ -676,3 +676,90 @@ fn what_is_inferred_from_a_library_declared_again() {
         (&[("c.dart", "const limit = 'a';\nint unused = 1;\n")], Kept),
     ]);
 }
+
+/// The storage of a private field depends on the classes of other libraries: a
+/// mixin applied over a class that declares the name, a check that a supertype
+/// asks for, a class that answers with a thrower. An edit of those classes writes
+/// the library of the field again.
+#[test]
+fn classes_of_other_libraries_change_the_storage_of_private_fields() {
+    let lib = |value: &str| {
+        format!(
+            "class Base {{ covariant num _x = {value}; void put(num v) {{ _x = v; }} num get x => _x; }}\nmixin Narrow {{ int _x = 2; }}\nmixin Again on Base {{ num _x = 5; }}\nmixin Getter {{ int get _x => 6; }}\nclass Other {{ num _x = 7; num get y => _x; }}\nabstract class Asks {{ int get _x; }}\n"
+        )
+    };
+    let forwarder = "dynamic noSuchMethod(Invocation i) => 1;";
+    let main = |class: &str| {
+        format!("import 'a.dart';\n{class}\nvoid main() {{ print(K()); print(Base().x); }}\n")
+    };
+    let value = lib("1");
+    let plain = main("class K extends Base {}");
+    scenario(&[
+        (&[("main.dart", &plain), ("a.dart", &value)], Loaded),
+        (
+            &[("main.dart", &main("class K extends Base with Narrow {}"))],
+            Loaded,
+        ),
+        (&[("a.dart", &lib("3"))], Kept),
+        (
+            &[(
+                "main.dart",
+                &main("class K extends Base implements Asks {}"),
+            )],
+            Loaded,
+        ),
+        (&[("a.dart", &lib("4"))], Kept),
+        (&[("main.dart", &plain)], Loaded),
+        (
+            &[("main.dart", &main("class K extends Base with Again {}"))],
+            Loaded,
+        ),
+        (
+            &[("main.dart", &main("class K extends Base with Getter {}"))],
+            Loaded,
+        ),
+        (
+            &[(
+                "main.dart",
+                &main("class K extends Base with Getter {}\nclass L extends Other with Getter {}"),
+            )],
+            Loaded,
+        ),
+        (
+            &[(
+                "main.dart",
+                &main(&format!("class K implements Base {{ {forwarder} }}")),
+            )],
+            Loaded,
+        ),
+        (&[("main.dart", &plain)], Loaded),
+    ]);
+}
+
+/// The warnings of a declaration (a deferred type that only the analyzer refuses)
+/// and of a body are printed again only when their library is compiled again.
+#[test]
+fn the_warnings_are_those_of_the_libraries_compiled_again() {
+    let p = Project::new();
+    let output = p.dir.join("session");
+    let main = "import 'a.dart';\nvoid main() { print(f(1)); }\n";
+    let a = "import 'b.dart' deferred as p;\ntypedef T = p.B;\nint f(int x) { if (x == null) { return 1; } return x; }\n";
+    let write = |name: &str, text: &str| std::fs::write(p.dir.join(name), text).unwrap();
+    write("main.dart", main);
+    write("a.dart", a);
+    write("b.dart", "class B {}\n");
+    let mut session = p.session(&output);
+    let mut warnings = |name: &str, text: &str| {
+        write(name, text);
+        session.file_changed(&p.dir.join(name));
+        let report = session.compile();
+        let report = report.unwrap_or_else(|f| panic!("{:?}", f.errors));
+        report.type_warnings
+    };
+    let all = warnings("main.dart", main);
+    assert!(all >= 2, "{all}");
+    assert_eq!(warnings("main.dart", &main.replace("f(1)", "f(2)")), 0);
+    let edited = a.replace("return 1", "return 2");
+    assert_eq!(warnings("a.dart", &edited), all);
+    assert_eq!(warnings("main.dart", main), 0);
+}

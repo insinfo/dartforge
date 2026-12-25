@@ -3043,6 +3043,7 @@ impl<'a> BodyInferrer<'a> {
     /// to the superclass of a mixin application): types from the supertype's
     /// arguments and return `c<parâmetros>`.
     pub(crate) fn constructor_signature(&mut self, c: ClassId, f: FunctionElementId) -> TypeId {
+        self.complete_constructor(f);
         let sig = self.outline.functions[f.0 as usize].signature;
         if self.program.function(f).class == Some(c) {
             return sig;

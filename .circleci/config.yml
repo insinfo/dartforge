@@ -132,11 +132,9 @@ jobs:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: cost and tests of N154 and N155
+          no_output_timeout: 60m
+          command: bash .ci-cost/run.sh
       - save
 
   web:
