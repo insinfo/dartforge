@@ -1422,6 +1422,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 expected,
             ),
             ExprKind::FunctionExpression(fid) => {
+                // The pattern variables it captures, copied into its own
+                // binding; inside it they are that binding, so the closures
+                // within it copy nothing.
+                let copies = self.closure_copies_of(e);
+                let saved_copies = std::mem::take(&mut self.closure_copies);
                 let saved_const = self.in_const;
                 let saved_once = std::mem::replace(&mut self.evaluated_once, false);
                 self.in_const = false;
@@ -1439,7 +1444,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let r = self.emit_function_expr(*fid, expected, common);
                 self.in_const = saved_const;
                 self.evaluated_once = saved_once;
-                r
+                self.closure_copies = saved_copies;
+                if copies.is_empty() {
+                    return r;
+                }
+                let params = copies.join(", ");
+                let code = format!("(({params}) => {})({params})", r.0.at(P_ASSIGN));
+                (Js::prim(code), r.1)
             }
             ExprKind::TypeArguments { target, type_args } => {
                 let tys: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
@@ -2332,6 +2343,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let (vjs, vty) = self.emit_expr(*condition, None);
                     let t = self.temp();
                     crate::emit_line!(self.w, "{t} = {};", vjs.code);
+                    // A block of its own: another `if (… case …)` of the
+                    // same collection declares its variables again, and the
+                    // names may repeat once this scope is gone.
+                    self.w.open("{");
                     self.push_scope();
                     let mut binds = Vec::new();
                     let cond = self.pattern_cond(*pat, &t, &vty, &mut binds, false);
@@ -2346,12 +2361,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     crate::open_block!(self.w, "if ({full}) {{");
                     self.emit_collection_element(then, elem_ty, value_ty, add);
                     self.w.close("}");
+                    // The else branch does not see the pattern variables: a
+                    // name there is the variable outside (as in the `if`
+                    // statement, `StmtKind::If`).
+                    let pattern_scope = self.scopes.pop();
                     if let Some(e) = else_ {
                         self.w.open("else {");
+                        self.push_scope();
                         self.emit_collection_element(e, elem_ty, value_ty, add);
+                        self.pop_scope();
                         self.w.close("}");
                     }
+                    if let Some(scope) = pattern_scope {
+                        self.scopes.push(scope);
+                    }
                     self.pop_scope();
+                    self.w.close("}");
                     return;
                 }
                 // A proven condition writes only the live branch, as the world
@@ -7838,16 +7863,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     // Switch expression
     // -----------------------------------------------------------------------
 
+    /// A `switch` expression. Without a closure that could capture a variable
+    /// of a pattern, it is a chain of conditionals,
+    /// `(t = value, c1 ? b1 : c2 ? b2 : throw)`, whose pattern variables are
+    /// temporaries of the function; otherwise each case keeps its own block in
+    /// a function called in place (`docs/JS-PRODUCAO-VELOCIDADE.md` §16.34).
     fn emit_switch_expr(
         &mut self,
         value: ExprId,
         cases: &[ast::SwitchExprCase],
         expected: Option<&Ty>,
     ) -> (Js, Ty) {
+        // Per case, the variables that a closure captures, and whether one of
+        // them is also written: a closure then shares the variable with the
+        // rest of the case, and only a block of its own gives that.
+        let captured: Vec<(Vec<dartforge_intern::SymbolId>, bool)> =
+            cases.iter().map(|c| self.case_captures(c)).collect();
+        let shared = captured.iter().any(|(_, written)| *written);
         let (vjs, vty) = self.emit_expr(value, None);
         let saved_w = std::mem::take(&mut self.w);
         let t = self.temp();
-        crate::emit_line!(self.w, "{t} = {};", vjs.code);
+        let mut head = vec![format!("{t} = {}", vjs.at(crate::js::P_ASSIGN))];
         // The reads that the cases' patterns share, cleared before the first.
         let patterns: Vec<ast::PatternId> = cases.iter().map(|c| c.pattern).collect();
         let guarded = cases.iter().any(|c| {
@@ -7855,19 +7891,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .is_some_and(|g| !self.effect_free_guard(g, Some(c.pattern)))
         });
         let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
-        if let Some(reset) = reset {
-            crate::emit_line!(self.w, "{reset};");
-        }
+        head.extend(reset);
         let mut result_ty: Option<Ty> = None;
-        for c in cases {
-            self.w.open("{");
+        // Each case: its condition, its body, the variables its pattern
+        // declares and the statements its emission wrote (none, so far).
+        let mut arms = Vec::new();
+        for (c, (copied, _)) in cases.iter().zip(&captured) {
+            // The statements that the case writes go in its block.
+            self.w.indent = 1;
             self.push_scope();
             let mut binds = Vec::new();
-            let cond = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
-            for (_, _, jsn) in &binds {
-                crate::emit_line!(self.w, "let {jsn} = null;");
+            self.hoist_pattern_vars = !shared;
+            let mut full = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
+            self.hoist_pattern_vars = false;
+            let outer_copies = self.closure_copies.len();
+            if !shared {
+                for (sym, _, jsn) in &binds {
+                    if copied.contains(sym) {
+                        self.closure_copies.push((*sym, jsn.clone()));
+                    }
+                }
             }
-            let mut full = cond;
             if let Some(g) = c.guard {
                 let (gjs, _) = self.emit_expr(g, Some(&self.ctx.t_bool()));
                 full = format!("({full}) && {}", gjs.at(P_AND));
@@ -7877,15 +7921,200 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 None => bty,
                 Some(r) => self.ctx.lub(&r, &bty),
             });
-            crate::emit_line!(self.w, "if ({full}) return {};", bjs.code);
+            self.closure_copies.truncate(outer_copies);
             self.pop_scope();
-            self.w.close("}");
+            let lines = std::mem::take(&mut self.w.out);
+            arms.push((full, bjs, binds, lines));
         }
+        self.w = saved_w;
         self.m.use_sdk("core");
-        self.w
-            .line("dart.throw(new core.StateError.new(\"Pattern matching error\"));");
-        let body = std::mem::replace(&mut self.w, saved_w).out;
-        (self.iife(&body), result_ty.unwrap_or(Ty::Dynamic))
+        let error = "dart.throw(new core.StateError.new(\"Pattern matching error\"))";
+        let result_ty = result_ty.unwrap_or(Ty::Dynamic);
+        if !shared && arms.iter().all(|(.., lines)| lines.is_empty()) {
+            let mut chain = error.to_string();
+            for (full, bjs, ..) in arms.iter().rev() {
+                chain = if full == "true" {
+                    bjs.at(crate::js::P_ASSIGN).into_owned()
+                } else {
+                    format!("({full}) ? {} : {chain}", bjs.at(crate::js::P_ASSIGN))
+                };
+            }
+            head.push(chain);
+            return (Js::new(head.join(", "), P_COMMA).paren(), result_ty);
+        }
+        let mut w = crate::js::Writer::default();
+        for h in &head {
+            crate::emit_line!(w, "{h};");
+        }
+        for (full, bjs, binds, lines) in &arms {
+            w.open("{");
+            // Otherwise the variables are temporaries of the function.
+            if shared {
+                for (_, _, jsn) in binds {
+                    crate::emit_line!(w, "let {jsn} = null;");
+                }
+            }
+            w.out.push_str(lines);
+            crate::emit_line!(w, "if ({full}) return {};", bjs.code);
+            w.close("}");
+        }
+        crate::emit_line!(w, "{error};");
+        (self.iife(&w.out), result_ty)
+    }
+
+    /// The expressions inside `e`, `e` included: they sit right below it in
+    /// the arena, with spans inside its span (`FnEmitter::contains_closure`).
+    fn subexprs(&self, e: ExprId) -> Vec<ExprId> {
+        let ast = self.ast();
+        let span = ast.expr(e).span;
+        (0..=e.0)
+            .rev()
+            .map(ExprId)
+            .take_while(|i| {
+                let s = ast.expr(*i).span;
+                s.start >= span.start && s.end <= span.end
+            })
+            .collect()
+    }
+
+    /// The variables that the pattern `p` declares.
+    fn pattern_var_names(&self, p: ast::PatternId, out: &mut Vec<dartforge_intern::SymbolId>) {
+        use ast::{ListPatternElement, PatternKind};
+        match &self.ast().pattern(p).kind {
+            PatternKind::Variable { name, .. } => {
+                if self.wildcard != Some(name.sym) && !out.contains(&name.sym) {
+                    out.push(name.sym);
+                }
+            }
+            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+                self.pattern_var_names(*a, out);
+                self.pattern_var_names(*b, out);
+            }
+            PatternKind::NullCheck(x)
+            | PatternKind::NullAssert(x)
+            | PatternKind::Parenthesized(x)
+            | PatternKind::Cast { pattern: x, .. } => self.pattern_var_names(*x, out),
+            PatternKind::List { elements, .. } => {
+                for el in elements.iter() {
+                    if let ListPatternElement::Pattern(x) | ListPatternElement::Rest(Some(x)) = el {
+                        self.pattern_var_names(*x, out);
+                    }
+                }
+            }
+            PatternKind::Map { entries, .. } => {
+                for entry in entries.iter() {
+                    self.pattern_var_names(entry.value, out);
+                }
+            }
+            PatternKind::Record { fields } | PatternKind::Object { fields, .. } => {
+                for f in fields.iter() {
+                    self.pattern_var_names(f.pattern, out);
+                }
+            }
+            PatternKind::Wildcard { .. }
+            | PatternKind::Constant(_)
+            | PatternKind::Relational { .. } => {}
+        }
+    }
+
+    /// The variables of the `switch` expression case `c` that a closure in
+    /// its guard or body names, and whether one of them may be written in the
+    /// case: by an assignment, `++`/`--`, a pattern assignment (any variable)
+    /// or a `for (x in …)`.
+    fn case_captures(&self, c: &ast::SwitchExprCase) -> (Vec<dartforge_intern::SymbolId>, bool) {
+        let mut vars = Vec::new();
+        self.pattern_var_names(c.pattern, &mut vars);
+        if vars.is_empty() {
+            return (vars, false);
+        }
+        let ast = self.ast();
+        let mut ids = self.subexprs(c.body);
+        if let Some(g) = c.guard {
+            ids.extend(self.subexprs(g));
+        }
+        let closures: Vec<_> = ids
+            .iter()
+            .map(|i| ast.expr(*i))
+            .filter(|x| matches!(x.kind, ExprKind::FunctionExpression(_)))
+            .map(|x| x.span)
+            .collect();
+        if closures.is_empty() {
+            return (Vec::new(), false);
+        }
+        let ident = |e: ExprId| match &ast.expr(e).kind {
+            ExprKind::Identifier(n) => Some(n.sym),
+            _ => None,
+        };
+        let mut copied = Vec::new();
+        let mut written = Vec::new();
+        let mut any_written = false;
+        for &i in &ids {
+            let x = ast.expr(i);
+            match &x.kind {
+                ExprKind::Identifier(n)
+                    if vars.contains(&n.sym)
+                        && !copied.contains(&n.sym)
+                        && closures
+                            .iter()
+                            .any(|c| x.span.start >= c.start && x.span.end <= c.end) =>
+                {
+                    copied.push(n.sym);
+                }
+                ExprKind::Assign { target, .. } => written.extend(ident(*target)),
+                ExprKind::Unary {
+                    op:
+                        UnaryOp::PrefixInc
+                        | UnaryOp::PrefixDec
+                        | UnaryOp::PostfixInc
+                        | UnaryOp::PostfixDec,
+                    operand,
+                } => written.extend(ident(*operand)),
+                ExprKind::PatternAssign { .. } => any_written = true,
+                ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
+                    for el in elements.iter() {
+                        for_in_targets(el, &ident, &mut written);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for st in &ast.stmts {
+            if st.span.start >= c.span.start
+                && st.span.end <= c.span.end
+                && let ast::StmtKind::ForIn {
+                    target: ast::ForInTarget::Expression(t),
+                    ..
+                } = &st.kind
+            {
+                written.extend(ident(*t));
+            }
+        }
+        let shared = copied.iter().any(|s| any_written || written.contains(s));
+        (copied, shared)
+    }
+
+    /// The temporaries that the closure `e` copies: those of the pattern
+    /// variables in `closure_copies` that it names and that still are what
+    /// the name means here (not a variable of the same name declared after).
+    fn closure_copies_of(&self, e: ExprId) -> Vec<String> {
+        if self.closure_copies.is_empty() {
+            return Vec::new();
+        }
+        let ast = self.ast();
+        let mut out: Vec<String> = Vec::new();
+        for i in self.subexprs(e) {
+            if let ExprKind::Identifier(n) = &ast.expr(i).kind
+                && let Some(l) = self.lookup_local(n.sym)
+                && self
+                    .closure_copies
+                    .iter()
+                    .any(|(s, j)| *s == n.sym && *j == l.js)
+                && !out.contains(&l.js)
+            {
+                out.push(l.js.clone());
+            }
+        }
+        out
     }
 
     // -----------------------------------------------------------------------
@@ -8901,5 +9130,30 @@ pub(crate) fn negation(v: &Js) -> String {
         format!("-({x})")
     } else {
         format!("-{x}")
+    }
+}
+
+/// The variables that a `for (x in …)` of the collection element `el` (or of
+/// one inside it) writes.
+fn for_in_targets(
+    el: &CollectionElement,
+    ident: &dyn Fn(ExprId) -> Option<dartforge_intern::SymbolId>,
+    out: &mut Vec<dartforge_intern::SymbolId>,
+) {
+    match el {
+        CollectionElement::If { then, else_, .. } => {
+            for_in_targets(then, ident, out);
+            if let Some(e) = else_ {
+                for_in_targets(e, ident, out);
+            }
+        }
+        CollectionElement::For { body, .. } => for_in_targets(body, ident, out),
+        CollectionElement::ForIn { target, body, .. } => {
+            if let ast::ForInTarget::Expression(t) = target {
+                out.extend(ident(*t));
+            }
+            for_in_targets(body, ident, out);
+        }
+        _ => {}
     }
 }

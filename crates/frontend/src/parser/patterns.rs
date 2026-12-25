@@ -1121,6 +1121,22 @@ mod tests {
         );
     }
 
+    /// `parseSwitchExpression` turns function literals back on for the value
+    /// and the case bodies, also inside a constructor initializer.
+    #[test]
+    fn switch_expression_body_reads_function_literals_in_initializer() {
+        assert_eq!(
+            unit_errors(
+                "class A { Object f; A(Object o) : f = switch (o) { int n => () => n, _ => (x) { return x; } }; }"
+            ),
+            vec![]
+        );
+        assert_eq!(
+            unit_errors("class A { Object f; A(Object o) : f = switch (() => o) { _ => 0 }; }"),
+            vec![]
+        );
+    }
+
     /// `ensureCloseParen`: the missing `)` is reported at the current token and
     /// the rest up to the matching `)` is skipped; the following statements go
     /// on.

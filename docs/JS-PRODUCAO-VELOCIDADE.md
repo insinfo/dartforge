@@ -5343,3 +5343,176 @@ em produção, em todos os níveis:
 
 Os sete saem iguais na VM 3.6.2 e 3.14.5, no dart2js 3.6.2 e 3.14.5 e no
 DDC.
+
+### 16.34 A expressão `switch` sem função anônima
+
+**O defeito** (JS103, `docs/PENDENCIAS.md`). Toda expressão `switch` virava
+uma função chamada no lugar, `(() => { … })()`, ou, num corpo `async`,
+`sync*` ou `async*`, um gerador delegado com `yield*`. Cada avaliação criava
+uma *closure* e um quadro de chamada. O gerador ainda impedia que o corpo
+`async` fosse escrito como máquina de estados (§9), porque a máquina recusa
+`yield*`.
+
+**A regra** (`FnEmitter::emit_switch_expr`, `emit_js/src/expr.rs`):
+
+1. **Cadeia.** A expressão é `(t = valor, zera, c1 ? b1 : c2 ? b2 : erro)`:
+   - `t` é o temporário do valor;
+   - `zera` são as flags das leituras compartilhadas (§16.33);
+   - `ci` é a condição do padrão do caso `i`, com `&& guarda` quando há
+     guarda;
+   - `bi` é o corpo;
+   - `erro` é o mesmo `StateError("Pattern matching error")` de antes.
+
+   Um caso cuja condição é `true` fecha a cadeia: os casos depois dele não
+   podem casar.
+2. **Variáveis do padrão.** Com `FnEmitter::hoist_pattern_vars`, cada
+   variável que um padrão declara é um temporário da função (`t$N`),
+   declarado com os outros no começo dela. O nome é único na função: não
+   colide com uma variável de mesmo nome do Dart declarada antes, depois ou
+   num bloco de fora.
+3. **Captura.** Uma *closure* de uma guarda ou de um corpo que cita uma
+   variável do seu caso recebe uma cópia dela no momento em que é criada:
+   `((t$5) => closure)(t$5)`. O parâmetro tem o nome do temporário, então o
+   texto da *closure* não muda; dentro dela o nome é o parâmetro.
+   - Quem decide é `FnEmitter::case_captures`: as variáveis do padrão citadas
+     dentro de uma `FunctionExpression` do caso.
+   - `FnEmitter::closure_copies` guarda essas variáveis e os seus
+     temporários enquanto a guarda e o corpo são escritos. O ramo de
+     `FunctionExpression` em `emit_expr` copia as que a *closure* cita
+     (`closure_copies_of`), mas só se o nome ainda for aquele temporário, e
+     não uma variável de mesmo nome declarada depois.
+   - As *closures* dentro dessa *closure* não copiam de novo.
+4. **Variável capturada e escrita.** Se uma variável capturada pode ser
+   escrita no caso, a expressão continua como a função chamada no lugar, com
+   as variáveis do padrão como `let` do bloco do caso, como antes.
+   - Contam como escrita: atribuição, `++`, `--`, `for (x in …)`, e qualquer
+     atribuição por padrão (que vale para todas as variáveis).
+   - A *closure* e o resto do caso têm de dividir a mesma variável, e só um
+     bloco por avaliação dá isso.
+   - Toda forma de escrita conta igual, inclusive `n = …`, `n += …` e `n++`
+     no corpo. O front end oficial recusa essas formas no corpo de uma
+     expressão `switch` (UP64, `docs/BUGS-DART-UPSTREAM.md`), mas elas são
+     válidas: a especificação só proíbe a atribuição dentro da guarda. O
+     dartforge as aceita, e a atribuição dentro da guarda continua recusada.
+5. **Comandos.** Se a emissão de uma condição, de uma guarda ou de um corpo
+   escreveu comandos, a expressão também continua como a função chamada no
+   lugar, com esses comandos no bloco do caso, como antes. Hoje nenhuma
+   expressão escreve comandos fora do bloco da sua própria função anônima
+   (coleções com `if`, `for` e `?e`), então a regra fica de guarda.
+6. **Posições.** A cadeia é uma expressão entre parênteses, válida em
+   qualquer posição:
+   - retorno, inicializador, argumento, operando;
+   - condição e passo de `for`;
+   - inicializador de campo, de campo `static`, de campo `late` e de
+     variável de topo;
+   - argumento de `super(...)` na lista de inicialização.
+
+   Os temporários vão para quem declara os da expressão nessas posições: o
+   construtor, a função do inicializador preguiçoso ou o bloco do campo,
+   como todo temporário de expressão. Um valor padrão de parâmetro não pode
+   ter a expressão, porque ele tem de ser constante e a expressão `switch`
+   nunca é.
+
+7. **Inicializador de local `late`.** O texto do inicializador é escrito de
+   novo em cada leitura do local, e uma leitura pode rodar enquanto outra
+   ainda o avalia (uma *closure* chamada de dentro dele). Se a emissão do
+   inicializador criou temporários, ele vira
+   `(() => { let t$…; return valor; })()`, com temporários próprios a cada
+   avaliação (`emit_var_list`, `emit_js/src/body.rs`). Isso também corrige o
+   temporário do valor do `switch`, que já era dividido antes desta seção.
+   O inicializador de um local `late` não pode ter `await` nem `yield`, então
+   a função comum basta.
+
+**Por que é correta.**
+
+- **Ordem.** O valor é avaliado uma vez, antes de tudo. As condições são
+  avaliadas na ordem dos casos, cada guarda logo depois da sua condição, e só
+  o corpo do primeiro caso que casa roda. É a ordem do `if (c) return b;` de
+  cada bloco da função anônima.
+- **Erro.** Sem caso que case, o resultado é o mesmo `dart.throw` de antes, no
+  mesmo ponto.
+- **Variáveis.** Toda variável de um caso é gravada pela condição desse caso
+  antes de qualquer leitura: pela guarda, pelo corpo ou pelo outro lado de um
+  `||`, cujos dois lados declaram as mesmas variáveis. Por isso o valor de
+  uma volta anterior de um laço, ou de outro caso, nunca é lido. Só uma
+  *closure* poderia ler a variável depois, numa volta seguinte, e é a
+  regra 3 que a impede.
+- **Cópia.** A cópia tem o valor que a variável tem quando a *closure* é
+  criada. Sem escrita no caso (regra 4), a variável não muda depois de
+  casada: a cópia vale o mesmo que ela por toda a vida da *closure*, como a
+  variável própria de cada avaliação no Dart. Um objeto é copiado como
+  referência, então as mudanças nele continuam visíveis.
+- **Captura indireta.** Uma função local, um `late` com inicializador ou
+  uma *closure* de fora da expressão não podem citar uma variável do padrão,
+  que só existe na guarda e no corpo do caso. Dentro da expressão, uma
+  *closure* é sempre uma `FunctionExpression`, e `case_captures` a vê. As
+  funções anônimas que o próprio emissor cria (coleções, a forma da regra 4)
+  são chamadas no lugar, antes que a variável mude.
+- **Reentrância.** Os temporários são da função em que a expressão está.
+  Uma chamada recursiva tem os seus, e uma *closure* que contém a expressão
+  tem os seus. A única forma de a mesma função avaliar a mesma expressão de
+  novo antes de terminar a avaliação anterior é o inicializador de um local
+  `late`, lido de dentro dele mesmo por uma *closure*; a regra 7 dá a ele
+  temporários próprios.
+- **`await` e `yield`.** Num corpo `async` ou `async*`, o `await` de uma
+  guarda ou de um corpo é um `yield` dentro da cadeia. Os temporários são
+  variáveis da função: o gerador os guarda entre os passos, e a máquina de
+  estados (§9) os leva para o estado, como a qualquer variável da função.
+
+**Casos.** `corpus/js/546_switch_expression_in_place.dart` cobre:
+- variáveis de mesmo nome em todos os casos, num laço;
+- recursão pelos corpos;
+- `sync*`, `async` com `await` na guarda e no corpo, e `async*`;
+- a ordem de avaliação;
+- uma variável do Dart de mesmo nome declarada depois da expressão no mesmo
+  bloco, e outra num bloco de fora;
+- expressões `switch` aninhadas com os mesmos nomes;
+- as posições que podem não rodar (`&&`, `??`, condicional);
+- argumento, inicializador de campo e variável de topo;
+- *closure* no corpo, uma por volta;
+- *closure* na guarda;
+- valor e guarda que lançam;
+- cascata, coleção com `if` e `for`, condição e passo de `for`;
+- `try/finally`, `Future.wait` e `runZoned`.
+
+`corpus/js/549_switch_expression_case_writes.dart` (`// sdk-wrong: UP64`,
+com a saída esperada versionada) cobre a escrita no corpo sem *closure*,
+dentro da *closure* (cada volta com a sua variável) e depois de criar a
+*closure* (que vê o valor novo), e a *closure* que escreve a variável que o
+corpo lê depois.
+
+`corpus/js/548_switch_expression_closures_and_fields.dart` cobre:
+- *closures* que capturam, uma por volta, no corpo e na guarda;
+- *closures* que citam as variáveis de duas expressões aninhadas;
+- atribuição por padrão dentro da *closure*: cada volta guarda e muda a sua
+  variável, e a *closure* divide a variável com o resto do corpo;
+- variável de mesmo nome declarada dentro da *closure*;
+- um objeto capturado e mudado depois;
+- *closures* em `sync*`, em `async` com `await` na guarda, e em `async*`;
+- a ordem de avaliação com *closures* no corpo;
+- campo, campo `static`, campo `late`, argumento de `super(...)` e
+  variável de topo;
+- local `late` cujo inicializador é avaliado de novo enquanto roda, com a
+  variável do padrão e com a guarda, numa função síncrona. O local `late` de
+  laço num corpo `async` fica no caso 712, porque ali o dartdevc 3.6.2 guarda
+  uma só variável para todas as voltas (UP74).
+
+**Medidas.** Bench de padrões (`shapes` é o laço com a expressão `switch`;
+`fields` e `lists` usam o comando `switch`), no Mac mini, em sessão única,
+com as rodadas intercaladas; mediana de 9 rodadas, em ms:
+
+| | antes | JS103 | dart2js 3.6.2 | dart2js 3.14.5 |
+|---|---|---|---|---|
+| `shapes` -O2 | 40 | 23 | 17 | 18 |
+| `shapes` -O4 | 41 | 24 | 17 | 17 |
+| `fields` -O2 / -O4 | 7 / 7 | 7 / 7 | 10 / 9 | 10 / 9 |
+| `lists` -O2 / -O4 | 7 / 7 | 7 / 7 | 10 / 9 | 10 / 10 |
+
+O arquivo do bench fica 98 bytes menor. Os aplicativos ficam menores em
+todos os casos, de 288 bytes (`diag`, `suite`, `forms`) a 3.608
+(`synth1000`), porque as expressões `switch` do ngx_next e do SDK deixam de
+ser funções anônimas (no `showcase`, 8 a menos; no `synth1000`, 49).
+
+O que ainda falta no `shapes` deixa a JS103 parcial em `docs/PENDENCIAS.md`:
+o dart2js testa cada classe e lê cada campo uma vez para todos os casos; nós
+repetimos o `instanceof` e a leitura em cada caso.

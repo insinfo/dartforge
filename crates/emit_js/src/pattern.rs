@@ -794,7 +794,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         }
                     },
                     None => {
-                        let j = self.declare(name.sym, bty.clone());
+                        let j = if self.hoist_pattern_vars && self.wildcard != Some(name.sym) {
+                            let j = self.temp();
+                            self.declare_js(name.sym, j.clone(), bty.clone());
+                            j
+                        } else {
+                            self.declare(name.sym, bty.clone())
+                        };
                         binds.push((name.sym, bty, j.clone()));
                         j
                     }

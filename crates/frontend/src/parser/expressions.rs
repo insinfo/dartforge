@@ -2197,7 +2197,10 @@ impl<'s, 'i> Parser<'s, 'i> {
     fn parse_switch_expression(&mut self, start: Span) -> PResult<ExprId> {
         self.expect_kw(Keyword::Switch)?;
         self.expect_op(Op::LParen)?;
-        let value = self.parse_expression()?;
+        // `parseSwitchExpression` turns function literals back on for the
+        // value and for each case body, also inside a constructor initializer;
+        // only the pattern and the guard go without them.
+        let value = self.with_functions(|p| p.parse_expression())?;
         self.expect_op(Op::RParen)?;
         let opener = self.pos;
         // `ensureBlock(…, switchExpression)`: without `{`, the error at the `)` and
@@ -2254,7 +2257,7 @@ impl<'s, 'i> Parser<'s, 'i> {
             } else {
                 self.expect_op(Op::Arrow)?;
             }
-            let body = self.parse_expression()?;
+            let body = self.with_functions(|p| p.parse_expression())?;
             cases.push(SwitchExprCase {
                 span: self.span_from(case_start),
                 pattern,

@@ -155,6 +155,15 @@ pub struct FnEmitter<'m, 'a> {
     pub compound_guards: Vec<crate::expr::Guard>,
     /// Assignment pattern: the variables already exist.
     pub pattern_assign: bool,
+    /// The variables that a pattern declares are temporaries of the function
+    /// (a `switch` expression written as a chain of conditionals, without a
+    /// block of its own).
+    pub hoist_pattern_vars: bool,
+    /// The variables of the `switch` expression cases being written that a
+    /// closure inside them captures. Being temporaries of the function, each
+    /// closure that names one gets its own copy of it
+    /// (`FnEmitter::closure_copies_of`).
+    pub closure_copies: Vec<(dartforge_intern::SymbolId, String)>,
     /// Inside a constant expression (implicit instantiations become `dart.const`).
     pub in_const: bool,
     /// The initializer of a lazy static or top-level variable, outside any
@@ -309,6 +318,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             param_names: Vec::new(),
             compound_guards: Vec::new(),
             pattern_assign: false,
+            hoist_pattern_vars: false,
+            closure_copies: Vec::new(),
             in_const: false,
             evaluated_once: false,
             interop_args: false,
@@ -2387,8 +2398,23 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     if list.const_ {
                         self.in_const = true;
                     }
-                    let (js, ty) = self.emit_expr(e, declared.as_ref());
+                    let temps_before = self.temps.len();
+                    let (mut js, ty) = self.emit_expr(e, declared.as_ref());
                     self.in_const = saved_const;
+                    // The initializer of a `late` local is written again at
+                    // each read, and a read may run while another is still
+                    // evaluating it (a closure called from the initializer).
+                    // Its temporaries are then its own, one set per
+                    // evaluation: the temporary of a `switch` expression's
+                    // value, the variables of its patterns.
+                    if list.late && self.temps.len() > temps_before {
+                        let own: Vec<String> = self.temps.drain(temps_before..).collect();
+                        js = Js::prim(format!(
+                            "(() => {{\nlet {};\nreturn {};\n}})()",
+                            own.join(", "),
+                            js.code
+                        ));
+                    }
                     let ty = match &declared {
                         Some(d) => d.clone(),
                         None => ty,
@@ -2519,7 +2545,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     /// Whether a function expression occurs inside `e`. Sub-expressions are
     /// allocated before their parent, so they sit right below `e` in the
     /// arena, with spans inside its span.
-    fn contains_closure(&self, e: ExprId) -> bool {
+    pub(crate) fn contains_closure(&self, e: ExprId) -> bool {
         let ast = self.ast();
         let span = ast.expr(e).span;
         (0..=e.0)
@@ -3206,7 +3232,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.case_labels.pop();
             }
             if let Some(Some((_, _, true))) = self.continue_scopes.pop() {
-                self.continue_after_switch(&state);
+                self.continue_after_switch(state);
             }
         } else {
             self.w.close("}");

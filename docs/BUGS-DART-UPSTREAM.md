@@ -94,7 +94,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP69 | dart2js e dartdevc | resultado errado sem aviso | o mesmo *mixin* duas vezes na cadeia de superclasses tem um só conjunto de campos, em vez de um por aplicação | continua no 3.14.5 | não buscado |
 | UP70 | dart2js e dartdevc | parada de programa válido | `d.call(5)`, com `d` dinâmico e `call` campo ou *getter*, dá `NoSuchMethodError`; no dart2js, uma leitura de `call` em outro ponto do programa muda o resultado | continua no 3.14.5 | não buscado |
 | UP71 | VM | resultado errado sem aviso | o tipo de `void f({int? b, int? a}) {}` é diferente de `void Function({int? b, int? a})`: a VM guarda a ordem declarada dos parâmetros nomeados e compara por ela | continua no 3.14.5 | não buscado |
+| UP72 | dartdevc | parada de programa válido | no ramo `else` de um elemento `if (o case int n) … else …` de coleção, `n` é a variável do padrão (`null`) e não a de fora com o mesmo nome | corrigido no 3.14.5 | não buscado |
 | UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
+| UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 
 ## Texto para as issues
@@ -1525,6 +1527,23 @@ void main() {
 - **Notes:** The same happens to the tear-offs of static, instance and extension methods and of constructors. The type of a local function, and one written in the program, have the names in alphabetical order. `f is F` is `true`.
 - *Origem:* `corpus/native/367_named_parameters_in_another_order.dart`.
 
+### UP72
+
+**DDC: the else branch of an if-case collection element sees the pattern variable**
+
+```dart
+void main() {
+  final n = 5;
+  Object o = 'a';
+  print([if (o case int n) n else n]);
+}
+```
+
+- **Expected:** `[5]`. The pattern variable `n` is in scope only in the `then` element; in the `else` element, `n` is the local variable declared outside (the patterns feature specification, "Scope": the variables of an if-case pattern are in scope in its guard and its then branch only).
+- **Actual:** dartdevc 3.6.2 reads the pattern variable, which is `null` there, and throws `TypeError: null: type 'Null' is not a subtype of type 'int'`. With `'else $n'` in place of `n` it also throws (a `TypeError` reading `toString` of `null`). dartdevc 3.14.5, the VM and dart2js of both versions print `[5]`.
+- **Notes:** Two such elements with the same variable name in one collection are fine in dartdevc 3.6.2.
+- *Origem:* JS144, `corpus/js/711`, 25/12/2026. Corrigido no dartdevc 3.14.5.
+
 ### UP73
 
 **`Stream.cast` ignores `cancelOnError`: `first` completes its future twice**
@@ -1548,6 +1567,25 @@ Future<void> main() async {
 - **Actual:** in 3.6.2 and in 3.14.5, the VM, `dart compile exe` and dart2js print `TypeError` and then stop with an uncaught error: `type 'AsyncError' is not a subtype of type '_FutureListener<dynamic, dynamic>?'`. dartdevc, whose library has the assertions on, stops at `assert(!_isComplete)` in `Future._completeError`.
 - **Notes:** `Stream.first` listens with `cancelOnError: true`. `CastStreamSubscription._onData` (`sdk/lib/internal/async_cast.dart`) gives the error of the failed cast to the error handler itself and does not cancel the source, as the subscription of `map` does. The done event then arrives, and `first` completes its future with "No element" after the error.
 - *Origem:* N117, `corpus/native/703`, 25/12/2026.
+
+### UP74
+
+**DDC: a `late` local in a loop of an `async` function is one variable for all the iterations**
+
+```dart
+Future<void> main() async {
+  final reads = <int Function()>[];
+  for (var i = 0; i < 2; i++) {
+    late int g = i * 10;
+    reads.add(() => g);
+  }
+  print('${reads[1]()} ${reads[0]()}');
+}
+```
+
+- **Expected:** `10 0`. Each execution of the declaration in the loop body makes a new variable, and each closure keeps the one of its own iteration (the language specification, "Local Variable Declaration" and "Closures"; `late` changes only when the initializer runs).
+- **Actual:** dartdevc 3.6.2 prints `10 10`: the variable lives in the object that holds the state of the `async` body, so all the iterations share it, and a closure created in an earlier iteration reads the value of the last one. A `late final` written after an `await` (`[4, 4]` in place of `[3, 4]`) and a `while` loop are wrong too, and an initializer runs only once. Without `late`, or in a function that is not `async`, it is right. dartdevc 3.14.5, the VM and dart2js of both versions print `10 0`.
+- *Origem:* JS103, `corpus/js/712`, 25/12/2026. Corrigido no dartdevc 3.14.5.
 
 ### UP76
 

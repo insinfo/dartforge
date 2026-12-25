@@ -157,8 +157,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 match self.ident_target(id.sym, target) {
                     IdentTarget::Local(js, ty) => {
-                        let (r, rt) =
-                            self.emit_fn_value_call(&Js::prim(js), &ty, arguments, expected);
+                        // A `late` local is read as everywhere else: its
+                        // initializer runs on the first read, and one without
+                        // a value throws (`LateError`).
+                        let late = self
+                            .lookup_local(id.sym)
+                            .is_some_and(|l| l.lazy_init.is_some() || l.late_check);
+                        let callee = if late {
+                            self.emit_expr(target, None).0
+                        } else {
+                            Js::prim(js)
+                        };
+                        let (r, rt) = self.emit_fn_value_call(&callee, &ty, arguments, expected);
                         (r, rt, vec![])
                     }
                     IdentTarget::ThisMember(_) => {
