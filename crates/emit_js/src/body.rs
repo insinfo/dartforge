@@ -845,23 +845,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     (None, name[0].sym)
                 };
                 let n = self.name(sym);
-                if lib.is_none() {
-                    match n {
-                        "dynamic" => return Ty::Dynamic,
-                        "void" => return Ty::Void,
-                        "Never" => return if nullable { Ty::Null } else { Ty::Never },
-                        "Null" => return Ty::Null,
-                        _ => {}
-                    }
-                    if let Some(p) = self.type_param_by_name(n) {
-                        return p.with_nullable(nullable);
-                    }
-                }
                 let binding = match lib {
                     Some(p) => self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym),
                     None => self.ctx.program.lookup_in_unit(self.unit, sym),
                 };
-                match binding.and_then(|b| b.getter) {
+                let element = binding.and_then(|b| b.getter);
+                if lib.is_none()
+                    && let Some(p) = self.type_param_by_name(n)
+                {
+                    return p.with_nullable(nullable);
+                }
+                // `dart:core`'s names without an element; a declaration of the program
+                // with the name comes first (`class Never {}`).
+                match (element, n) {
+                    (None, "dynamic") => return Ty::Dynamic,
+                    (None, "void") => return Ty::Void,
+                    (None, "Never") => return if nullable { Ty::Null } else { Ty::Never },
+                    (Some(Element::Class(c)), _) if Some(c) == self.ctx.core.null_class => {
+                        return Ty::Null;
+                    }
+                    _ => {}
+                }
+                match element {
                     Some(Element::Class(c)) => {
                         let class = self.ctx.program.class(c);
                         if class.kind == dartforge_elements::model::ClassKind::ExtensionType
@@ -894,6 +899,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             };
                         }
                         let nparams = self.ctx.class_params[c.0 as usize].len();
+                        if args.is_empty()
+                            && nparams > 0
+                            && let Some(raw) = self.recorded_type(t)
+                        {
+                            return raw;
+                        }
                         let mut args = args;
                         while args.len() < nparams {
                             // Raw type: instantiation to bounds. The implicit
@@ -935,6 +946,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                     Some(Element::Typedef(tid)) => {
                         let data = &self.ctx.outline.typedefs[tid.0 as usize];
+                        if args.is_empty()
+                            && !data.type_params.is_empty()
+                            && let Some(raw) = self.recorded_type(t)
+                        {
+                            return raw;
+                        }
                         let mut map = HashMap::default();
                         for (p, a) in data.type_params.iter().zip(args.iter()) {
                             map.insert(p.0, a.clone());
@@ -1003,6 +1020,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
+    }
+
+    /// The type that the analysis gave to an annotation. A raw generic name
+    /// takes it from here: its arguments are the default types of the
+    /// parameters, whose bounds may depend on each other.
+    fn recorded_type(&self, t: ast::TypeId) -> Option<Ty> {
+        let body = self.ctx.bodies.units.get(self.unit.0 as usize);
+        let recorded = body
+            .and_then(|b| b.annotation_types.get(&t))
+            .or_else(|| self.ctx.outline.written_types.get(&(self.unit, t)))?;
+        Some(self.ctx.ty_of(*recorded))
     }
 
     /// Lightweight copy of the emitter with extra type parameters in scope (only for resolving types).
@@ -2920,7 +2948,17 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     .filter_map(|c| c.pattern)
                     .any(|p| self.may_match_null(p))
             {
-                vjs = Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN);
+                vjs = if !self.ctx.legacy_browsers() {
+                    Js::new(format!("{} ?? null", vjs.at(js::P_PRIMARY)), js::P_ASSIGN)
+                } else if crate::expr::is_simple(&vjs.code) {
+                    Js::prim(format!("({0} == null ? null : {0})", vjs.code))
+                } else {
+                    let t = self.temp();
+                    Js::prim(format!(
+                        "({t} = {}, {t} == null ? null : {t})",
+                        vjs.at(js::P_ASSIGN)
+                    ))
+                };
             }
             if has_case_labels {
                 // `continue label` to another case: a loop with a state variable.

@@ -1147,7 +1147,71 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return self.call_typed_closure(callee, evaluated, &reprs, ret, abi);
         }
         let tuple = self.value_call_tuple(typ, call);
+        if call.is_some_and(|call| !self.passes_the_type_arguments_of(typ, call)) {
+            self.check_type_argument_count(callee.clone(), tuple.clone());
+        }
         self.call_uniform_closure(callee, evaluated, tuple)
+    }
+
+    /// The call `call` writes no type arguments, or as many as the static type `typ` of
+    /// the function value has: only a dynamic call can write another count.
+    fn passes_the_type_arguments_of(&self, typ: Option<TypeId>, call: ExprId) -> bool {
+        use dartforge_types::table::Type as T;
+        let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
+        let ast::ExprKind::Call { arguments, .. } = &unit_ast.expr(call).kind else {
+            return true;
+        };
+        let written = arguments.type_args.len();
+        written == 0
+            || typ.is_some_and(|t| {
+                matches!(self.ctx.table.get(t), T::Function { type_params, .. }
+                    if type_params.len() == written)
+            })
+    }
+
+    /// The type arguments `tuple` against the type of the function value `callee`
+    /// (`dartforge_check_type_argument_count`).
+    fn check_type_argument_count(&mut self, callee: Operand, tuple: Operand) {
+        self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_check_type_argument_count".to_string(),
+                args: vec![(callee, Type::Ref), (tuple, Type::I64)],
+                ret_ty: Type::Void,
+            },
+            Type::Void,
+        );
+    }
+
+    /// The same for a call that arrives in the uniform convention at a getter or field
+    /// and goes on to its value `callee`.
+    pub(super) fn check_forwarded_type_arguments(
+        &mut self,
+        callee: &Operand,
+        args: &Operand,
+        desc: &Operand,
+    ) {
+        let tuple = self.slot_tuple(args, desc);
+        let passed = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Ne,
+                tuple.clone(),
+                Operand::Constant(Constant::Int(0)),
+            ),
+            Type::I1,
+        );
+        let b_check = self.new_block();
+        let b_end = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: passed,
+            then_block: b_check,
+            else_block: b_end,
+        });
+        self.set_block(b_check);
+        self.check_type_argument_count(callee.clone(), tuple);
+        if !self.is_terminated() {
+            self.terminate(Terminator::Branch(b_end));
+        }
+        self.set_block(b_end);
     }
 
     /// The type argument tuple that the call `call` of a function value
@@ -2443,8 +2507,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let d = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             if let Some(vals) = e.unpack(&infos, a.clone(), d.clone()) {
-                let slot = e.slot_tuple(&a, &d);
-                e.type_tuple = Some(slot);
+                let own = e.slot_tuple(&a, &d);
+                let tuple = e.constructor_type_arguments(params, own);
+                e.type_tuple = Some(tuple);
                 e.check_constructor_arguments(fid, concrete, &strings, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]
                     .parameters
@@ -2579,10 +2644,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // Constructor of a generic class: the tear-off is a generic
                 // function in the class parameters (`C<T> Function<T>()`),
                 // and the type arguments of the call come in the hidden slot
-                // (none: `dynamic`).
+                // (none: the instantiation to bounds).
                 let class = concrete.or(self.ctx.program.functions[fid].class);
                 let vars = class_tuple_args(self.ctx, class);
-                let tuple = (!vars.is_empty()).then(|| e.slot_tuple(&args, &desc));
+                let tuple = (!vars.is_empty()).then(|| {
+                    let own = e.slot_tuple(&args, &desc);
+                    let params = class
+                        .map(|c| self.ctx.outline.classes[c.0 as usize].type_params.to_vec())
+                        .unwrap_or_default();
+                    e.constructor_type_arguments(&params, own)
+                });
                 e.type_tuple = tuple.clone();
                 e.check_constructor_arguments(fid, concrete, &vars, &vals);
                 let evaluated: Vec<Evaluated> = self.ctx.outline.functions[fid]

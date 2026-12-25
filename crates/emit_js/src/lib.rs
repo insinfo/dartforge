@@ -448,7 +448,7 @@ impl<'a> Analysis<'a> {
 
     /// Emits the program **and the SDK** through our own pipeline (SDK mode,
     /// [`own_sdk`]; `docs/JS-PRODUCAO-SDK-PROPRIO.md`). The SDK bodies must
-    /// have been inferred ([`compile_with_options`] with `infer_sdk`).
+    /// have been inferred ([`SdkBodies::Inferred`]).
     ///
     /// # Errors
     ///
@@ -901,12 +901,33 @@ pub fn compile_with_generator<R>(
     generator: Option<Generator<'_>>,
     finish: impl FnOnce(&Analysis<'_>) -> Result<R, String>,
 ) -> Result<(R, Report), String> {
-    compile_with_options(entry, sdk_lib, packages, language, generator, false, finish)
+    compile_with_options(
+        entry,
+        sdk_lib,
+        packages,
+        language,
+        generator,
+        SdkBodies::Outline,
+        finish,
+    )
 }
 
-/// Like [`compile_with_generator`]; with `infer_sdk`, the bodies of the SDK
-/// libraries are inferred as well — which SDK mode ([`Analysis::emit_with_sdk`])
-/// and the closed world with the SDK need.
+/// What [`compile_with_options`] does with the bodies of the SDK libraries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SdkBodies {
+    /// Only the outline: the program runs on `dart_sdk.js`.
+    Outline,
+    /// Inferred as the program's, from the sources with `sdk_patches`: what
+    /// SDK mode ([`Analysis::emit_with_sdk`]) and the closed world with the
+    /// SDK need.
+    Inferred {
+        /// `--legacy-browsers`: the patches' JavaScript has no syntax newer
+        /// than ES2017.
+        legacy_browsers: bool,
+    },
+}
+
+/// Like [`compile_with_generator`], with the choice of the SDK's bodies.
 ///
 /// # Errors
 ///
@@ -917,7 +938,7 @@ pub fn compile_with_options<R>(
     packages: Option<&std::path::Path>,
     language: &dartforge_elements::sdk::LanguageOptions,
     generator: Option<Generator<'_>>,
-    infer_sdk: bool,
+    sdk_bodies: SdkBodies,
     finish: impl FnOnce(&Analysis<'_>) -> Result<R, String>,
 ) -> Result<(R, Report), String> {
     use dartforge_elements::sdk::SdkLayout;
@@ -940,10 +961,13 @@ pub fn compile_with_options<R>(
     .install(&mut sdk);
     // The production profile compiles the SDK too: the patches that drop
     // dynamic dispatch from the runtime (`sdk_patches`).
-    if infer_sdk && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0") {
+    if let SdkBodies::Inferred { legacy_browsers } = sdk_bodies
+        && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0")
+    {
         sdk_patches::apply(
             &mut sdk,
             &dartforge_elements::SdkCache::directory().join("js-sdk-patches"),
+            legacy_browsers,
         );
     }
     rel.phase("SDK layout", t);
@@ -1173,7 +1197,7 @@ pub fn compile_with_options<R>(
     // Constant legality needs the identities of local reads and constructor
     // parameters, even when emission can resolve them in its own scopes.
     let all: Vec<dartforge_elements::model::LibraryId>;
-    let to_infer = if infer_sdk {
+    let to_infer = if sdk_bodies != SdkBodies::Outline {
         all = (0..program.libraries.len() as u32)
             .map(dartforge_elements::model::LibraryId)
             .collect();
@@ -1389,7 +1413,10 @@ pub fn write_with_options(
 ///   of the canonicalization tables (`_lookupNonTerminal`) goes in as
 ///   `dart.constants`, since a `Map` does not separate it from `0`
 ///   (`docs/PENDENCIAS.md`, JS45; the production profile patches
-///   `operations.dart`, `sdk_patches`).
+///   `operations.dart`, `sdk_patches`);
+/// * `await` on a future written by the user hands its `then` a function of
+///   the type of that future, and an error thrown there completes the function
+///   at once (JS116; the production profile patches `async_patch.dart`).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1424,6 +1451,26 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
+        ),
+        // JS116: the continuation of an `await` on a future written by the
+        // user takes the type argument of that future, and the error that its
+        // `then` throws completes the function at once (see `sdk_patches`).
+        // The development output calls these helpers, those of dart2js, and
+        // not the `async.async` of DDC.
+        (
+            r#"    object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), thenCallback, {onError: errorCallback});
+"#,
+            r#"    try {
+      object.then(dart_rti._Universe.eval(dart_rti._theUniverse(), "@", true), dart.fn(value => thenCallback(value), dart_rti.evalInInstance(object, "@(Future.T)")), {onError: errorCallback});
+    } catch (e) {
+      Object(e).$fromThen = true;
+      throw e;
+    }
+"#,
+        ),
+        (
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n",
+            "async._asyncRethrow = function _asyncRethrow(object, completer) {\n  if (Object(object).$fromThen === true) completer.isSync = true;\n",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);

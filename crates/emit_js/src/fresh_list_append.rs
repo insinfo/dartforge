@@ -443,7 +443,7 @@ impl FnEmitter<'_, '_> {
         {
             return None;
         }
-        if !self.ctx.is_subtype(&Ty::iface(class), &fact.element) {
+        if !self.ctx.proves_subtype(&Ty::iface(class), &fact.element) {
             return None;
         }
         Some(fact)
@@ -463,6 +463,17 @@ pub(crate) fn emit_helper(
     let name = helper_name(ctx);
     let add = m.dartx("add");
     let grow = m.dartx("checkGrowable");
+    // `d?.value`, `d` a descriptor or `null`.
+    let value = |d: &str| {
+        if ctx.legacy_browsers() {
+            format!("({d} || {{}}).value")
+        } else {
+            format!("{d}?.value")
+        }
+    };
+    let array_add = value("data(arrayPrototype, addKey)");
+    let first_key = value("data(array, keys[0])");
+    let token_key = value("data(list, token.key)");
     format!(
         r#"
 {name} = ((owner, addKey, growKey) => {{
@@ -477,14 +488,14 @@ pub(crate) fn emit_helper(
   }};
   const ready = (token, list) => token.valid && token.list === list &&
     prototype(list) === arrayPrototype && !descriptor(list, addKey) &&
-    data(arrayPrototype, addKey)?.value === originalAdd;
+    {array_add} === originalAdd;
   return {{
     create(factory, receiver, rti, array) {{
       const list = apply(factory, receiver, [rti, array]);
       const token = {{list, rti, key: null, valid: false}};
       if (factory === originalFactory && list === array && prototype(array) === arrayPrototype) {{
         const keys = symbols(array);
-        if (keys.length === 1 && data(array, keys[0])?.value === rti) {{
+        if (keys.length === 1 && {first_key} === rti) {{
           token.key = keys[0]; token.valid = true;
           token.valid = ready(token, array);
         }}
@@ -500,7 +511,7 @@ pub(crate) fn emit_helper(
       list.push(value);
     }},
     append(token, list, callee, before, value) {{
-      if (!before || !ready(token, list) || callee !== originalAdd || data(list, token.key)?.value !== token.rti)
+      if (!before || !ready(token, list) || callee !== originalAdd || {token_key} !== token.rti)
         return apply(callee, list, [value]);
       list[growKey]('add');
       list.push(value);

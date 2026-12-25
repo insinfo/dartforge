@@ -114,6 +114,7 @@ dartforge_call_trace_exit	1	1	0
 dartforge_canonical_constant	1	0	0
 dartforge_canonical_tearoff	0	0	0
 dartforge_cell_get_ref	1	1	0
+dartforge_check_type_argument_count	1	1	1
 dartforge_closure_code	1	1	0
 dartforge_closure_entry	1	1	1
 dartforge_closure_header	1	1	0

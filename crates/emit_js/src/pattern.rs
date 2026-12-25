@@ -890,7 +890,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // (`visitRelationalPattern`): `-O3` and `-O4` keep it.
                         let bool_ = self.ctx.t_bool();
                         let test = if self.checks.explicit_casts
-                            && (ty.is_dynamic() || !self.ctx.is_subtype(&ty, &bool_))
+                            && !self.ctx.proves_subtype(&ty, &bool_)
                         {
                             self.as_cast(&test, &bool_)
                         } else {

@@ -790,31 +790,11 @@ impl<'a> Visitor<'a> {
 
     /// The `<…>` type-argument list of a pattern.
     fn type_list(&self, types: &[ast::TypeId]) -> Option<Span> {
-        let first = self.a.ty(*types.first()?).span;
-        let last = self.a.ty(*types.last()?).span;
-        let bytes = self.source.as_bytes();
-        let mut start = first.start;
-        while start > 0
-            && bytes
-                .get(start - 1)
-                .is_some_and(|b| b.is_ascii_whitespace())
-        {
-            start -= 1;
-        }
-        if start == 0 || bytes.get(start - 1) != Some(&b'<') {
-            return None;
-        }
-        let mut end = last.end;
-        while bytes.get(end).is_some_and(|b| b.is_ascii_whitespace()) {
-            end += 1;
-        }
-        if bytes.get(end) != Some(&b'>') {
-            return None;
-        }
-        Some(Span {
-            start: start - 1,
-            end: end + 1,
-        })
+        let inside = Span {
+            start: self.a.ty(*types.first()?).span.start,
+            end: self.a.ty(*types.last()?).span.end,
+        };
+        dartforge_frontend::comments::between(self.source, inside, b'<', b'>')
     }
 
     /// Repeated fields of a record or object pattern: on the repeated field's

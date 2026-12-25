@@ -507,7 +507,9 @@ fn named_prologue(source: &str, it: &oxc_ast::ast::ConditionalExpression<'_>) ->
 /// # Errors
 ///
 /// The text is not valid JS for the parser.
-pub fn apply(source: &str) -> Result<String, String> {
+///
+/// With `legacy_browsers`, the text it writes has no `??`.
+pub fn apply(source: &str, legacy_browsers: bool) -> Result<String, String> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, source, oxc_span::SourceType::cjs()).parse();
     if let Some(e) = parsed.diagnostics.first() {
@@ -602,7 +604,12 @@ pub fn apply(source: &str) -> Result<String, String> {
                 // cache variables are initialized. Keep their original lookup
                 // available until the canonical cached value exists.
                 let value = if *i < sdk_end {
-                    format!("({n} ?? t$R({}))", dartforge_emit_js::js::string_literal(r))
+                    // The value is an `Rti` object, never falsy.
+                    let or = if legacy_browsers { "||" } else { "??" };
+                    format!(
+                        "({n} {or} t$R({}))",
+                        dartforge_emit_js::js::string_literal(r)
+                    )
                 } else {
                     n.clone()
                 };
@@ -658,7 +665,7 @@ mod tests {
     #[test]
     fn constructor_with_prototype() {
         let js = "(function () {\nvar C = class {};\n(C.new = function(x) {\n  this.x = x;\n}).prototype = C.prototype;\n(C.n = function() {}).prototype = D.prototype;\n})();\n";
-        let s = apply(js).unwrap();
+        let s = apply(js, false).unwrap();
         assert!(
             s.contains("t$P(C.new = function(x) {\n  this.x = x;\n}, C);"),
             "{s}"
@@ -673,7 +680,7 @@ mod tests {
     #[test]
     fn named_prologue_stays_inline_by_default() {
         let js = "(function () {\nvar C = class {};\n(C.n = function(o) {\n  let k = o && \"k\" in o ? o.k : null;\n}).prototype = C.prototype;\n})();\n";
-        let s = apply(js).unwrap();
+        let s = apply(js, false).unwrap();
         if std::env::var("DARTFORGE_JSPROD_SHAPES_NAMED").is_err() {
             assert!(s.contains("let k = o && \"k\" in o ? o.k : null;"), "{s}");
             assert!(!s.contains("t$O"), "{s}");
@@ -683,7 +690,7 @@ mod tests {
     #[test]
     fn class_with_default_constructor() {
         let js = "(function () {\nC = class C extends P {\n  m() { return 1; }\n};\n(C.new = function(x) {\n  this.x = x;\n}).prototype = C.prototype;\n(C.n = function() {}).prototype = C.prototype;\nD = class {};\nf();\n(D.new = function() {}).prototype = D.prototype;\n})();\n";
-        let s = apply(js).unwrap();
+        let s = apply(js, false).unwrap();
         assert!(s.contains("C = t$C(class C extends P {\n  m() { return 1; }\n}, function(x) {\n  this.x = x;\n});"), "{s}");
         assert!(s.contains("t$P(C.n = function() {}, C);"), "{s}");
         // Not adjacent: the usual prototype form.
@@ -696,7 +703,7 @@ mod tests {
     #[test]
     fn generic_constructor_prologue() {
         let js = "(function () {\nvar C = class {};\nfunction f(_ti) { let r = this; r.$ti = r.$ti || _ti || G(r); }\nfunction g(_ti) { this.$ti = this.$ti || _ti || G(this); }\nfunction h(_ti) { this.$ti = this.$ti || _ti || G(this); }\nfunction i(_ti) { this.$ti = this.$ti || _ti || G(this); }\nfunction j(_ti) { this.$ti = this.$ti || _ti || H(this); }\n})();\n";
-        let s = apply(js).unwrap();
+        let s = apply(js, false).unwrap();
         assert!(
             s.contains("var t$Q = function(o, t) { o.$ti = o.$ti || t || G(o); };"),
             "{s}"
@@ -709,7 +716,7 @@ mod tests {
     #[test]
     fn class_signature() {
         let js = "(function () {\nvar C = class {};\nS(C, () => ({__proto__: G(C.__proto__), m: _ti => R, [k]: X}));\nS(C, () => ({__proto__: G(D.__proto__), m: X}));\n})();\n";
-        let s = apply(js).unwrap();
+        let s = apply(js, false).unwrap();
         assert!(
             s.contains("t$G(S, G, C, () => ({m: _ti => R, [k]: X}));"),
             "{s}"
