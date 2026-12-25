@@ -678,10 +678,14 @@ fn emit_ir_internal(
     // legality is independent of reachability and of what the lowering supports.
     // SDK bodies stay opaque, with their public declarations available.
     let inferred = user_libraries.iter().copied().collect();
-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(outline_diags))
-        .chain(body_units.iter().copied().zip(body_diags))
+    let outline_count = outline_diags.len();
+    let typed = outline_units
+        .into_iter()
+        .map(Some)
+        .zip(outline_diags)
+        .chain(body_units.into_iter().zip(body_diags))
         .collect();
-    let errors = rejection::errors(
+    let (errors, warnings) = rejection::check(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,
@@ -694,9 +698,16 @@ fn emit_ir_internal(
             bounds: None,
         },
         typed,
+        outline_count,
     );
     if !errors.is_empty() {
         return Err(refusal(&errors, &rejection::summary(&errors)));
+    }
+
+    // Without pruning it is the JIT, whose stderr is the program's: `dart run`
+    // prints none of these either.
+    if prune {
+        warnings.print(&program);
     }
 
     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
@@ -1418,6 +1429,32 @@ void main() {
                 )
                 .unwrap();
                 assert!(emit(&entry).text.contains("@dart_main"));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn null_assert_pattern_uses_the_null_check_error() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let entry = dir.path().join("main.dart");
+                std::fs::write(
+                    &entry,
+                    "void check(dynamic x) { if (x case var v!) print(v); }\nvoid main() { check(null); }",
+                )
+                .unwrap();
+                let ir = emit(&entry).text;
+                let start = ir
+                    .lines()
+                    .find(|l| l.starts_with("define ") && l.contains("@df.main$2edart..check("))
+                    .unwrap();
+                let body = ir[ir.find(start).unwrap()..].split("\n}").next().unwrap();
+                assert!(body.contains("null_check_error_new"), "{body}");
+                assert!(!body.contains("type_error_new"), "{body}");
             })
             .unwrap()
             .join()

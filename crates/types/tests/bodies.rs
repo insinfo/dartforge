@@ -3382,6 +3382,143 @@ fn constant_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Di
 }
 
 #[test]
+fn enum_values_are_constant_during_inference() {
+    let diags = diagnostics_of(
+        "enum Flag { off, on }
+         typedef State = Flag;
+         extension Ext on Flag { static Flag first() => Flag.off; }
+         void f() {
+           const first = Ext.first;
+           const all = Flag.values;
+           const nested = [State.values, [Flag.on]];
+           const map = {'flags': Flag.values};
+         }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let diags = diagnostics_of(
+        "enum E { a, b; static const all = values; }
+         enum G<T> { x<int>(1); const G(this.v); final T v; static const all = [values]; }
+         typedef S = E;
+         class A { final Object o; const A(this.o); const A.named({this.o = E.values}); }
+         class B extends A {
+           final List<E> l;
+           const B([List<E> l = S.values]) : l = l, super(E.values);
+           const B.redirect() : this(S.values);
+         }
+         @A(E.values)
+         extension type const X(List<E> v) { static const all = X(E.values); }
+         const spread = [...E.values], sets = {...E.values}, maps = {E.values: S.values};
+         const elements = [if (sets != maps) ...G.values else ...E.values];
+         const cond = sets != maps ? E.values : S.values, same = identical(E.values, S.values);
+         const rec = (E.values, name: G.values), typed = <List<E>>[E.values];
+         String f([List<E> l = E.values]) => '$l';
+         void g(Object o) { switch (o) { case E.values: print(f()); } }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// `E.values` and a value without arguments of a generic enum mention no
+/// parameter of the enum: bounds for the list, the inferred creation `E()` for
+/// the value.
+#[test]
+fn values_of_a_generic_enum_are_instantiated_to_bounds() {
+    let source = "enum G<T extends num> {
+          x(1), y<double>(2.5), z;
+          const G([this.v]);
+          final T? v;
+          static const all = values;
+          static final inferred = values;
+          static List<G<num>> get mine => values;
+          void look() { var l = values; l = [G.x]; }
+        }
+        enum U<T> { a, b(); const U(); }
+        enum D<T, S extends List<T>> { raw }
+        class K {
+          final G<int> one;
+          final List<G<num>> all;
+          const K(this.one, [this.all = G.values]);
+        }
+        const c = G.values;
+        const List<G<num>> typed = [G.x, G.y, G.z];
+        const Map<G<int>, int> keys = {G.x: 1};
+        const k = K(G.x);
+        void main() {
+          var l = G.values;
+          l = [G.y];
+          final num? v = l.first.v;
+          List<U<dynamic>> u = U.values;
+          D<dynamic, List<Object?>> d = D.raw;
+          print([v, u, d]);
+        }";
+    let diags = diagnostics_of(source);
+    assert!(diags.is_empty(), "{diags:?}");
+    if let Some(diags) = constant_diagnostics_of(source) {
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+    let diags = diagnostics_of(
+        "enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
+         enum H<T extends num, U extends Map<T, U>?> { raw }",
+    );
+    assert_eq!(
+        code_names(&diags),
+        [
+            "return_of_invalid_type",
+            "type_argument_not_matching_bounds"
+        ],
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn enum_constants_and_sdk_constants_in_const_contexts() {
+    let source = "import 'dart:math' as math;
+        import 'dart:core';
+        import 'dart:core' as core;
+        enum Flag {
+          off(0), on(1);
+          const Flag(this.code);
+          final int code;
+          static const all = values;
+        }
+        typedef State = Flag;
+        const states = State.values;
+        class Holder {
+          static const items = Flag.values;
+          final List<Flag> flags;
+          final List<Flag> other;
+          const Holder([this.flags = State.values]) : other = Flag.values;
+        }
+        void main() {
+          const local = [State.on, Flag.all, Holder.items, states, Holder()];
+          const sdk = [core.Duration.secondsPerMinute, DateTime.january, math.pi];
+          print([local, sdk]);
+        }";
+    let Some(diags) = constant_diagnostics_of(source) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn written_getters_and_unknown_enum_members_are_not_constants() {
+    let source = "class Source { static int get values => 1; }
+        enum Flag { on, off }
+        void f() { const a = Source.values; const b = Flag.absent; }";
+    let diags = diagnostics_of(source);
+    assert!(
+        diags.iter().any(|d| {
+            d.message == CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE.template
+                && &source[d.span.start..d.span.end] == "Source.values"
+        }),
+        "{diags:?}"
+    );
+    assert!(
+        code_names(&diags).contains(&"undefined_enum_constant"),
+        "{diags:?}"
+    );
+}
+
+#[test]
 fn constant_modern_null_aware_elements_omit_null_values() {
     let source = "// @dart=3.13\n
         const int? absent = null;
@@ -4392,4 +4529,21 @@ void main() {
         })
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// A `dynamic` iterable is nullable, and the analyzer then says nothing of the
+/// `const` (the CFE does: `emit_js/tests/rejection`).
+#[test]
+fn a_const_loop_variable_over_dynamic_is_not_reported() {
+    let source = |t: &str| {
+        format!("library test; import 'dart:core'; void f({t} xs) {{ for (const x in xs) {{}} }}")
+    };
+    let reported = |t: &str| {
+        (diagnostics_of(&source(t)).iter()).any(|d| {
+            d.message
+                .contains("A for-in loop variable can't be a 'const'")
+        })
+    };
+    assert!(!reported("dynamic"));
+    assert!(reported("List<int>"));
 }

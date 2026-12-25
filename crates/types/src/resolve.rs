@@ -148,6 +148,8 @@ impl OutlineTypes {
             program.function(o.function).class.is_some()
                 && program.variable(o.field).class.is_some()
         });
+        self.inferred_formals
+            .retain(|&(f, _)| program.function(f).class.is_some());
         let mut headers = Vec::new();
         for (&u, map) in trees {
             for (old, new) in map {
@@ -183,6 +185,22 @@ pub struct OutlineTypes {
     /// initializer, and body inference completes the signature before anything
     /// else.
     pub field_overrides: Vec<FieldOverride>,
+    /// The constructor parameters `this.x` and `super.x` without a type of
+    /// their own whose type is the inferred one of a field (`var x = 1;
+    /// K(this.x);`): the constructor and the index of the parameter. Body
+    /// inference completes the signature
+    /// (`BodyInferrer::complete_formals`).
+    pub inferred_formals: Vec<(FunctionElementId, usize)>,
+    /// The private members of another library whose implementation, in a concrete
+    /// class, does not have the type of the class's interface: the class, the
+    /// member's key and library, and the member of the interface
+    /// ([`crate::override_checks::unfit_private_members`]). The class cannot
+    /// write the member, so it answers `NoSuchMethodError` (language
+    /// specification, "The Method noSuchMethod", *forced by privacy*). Filled for
+    /// the compilers, by each inference of the bodies, for the whole program.
+    pub unfit_private_members: HashMap<(ClassId, SymbolId, LibraryId), FunctionElementId>,
+    /// The classes where such a member can be: `None` until an inference asks.
+    pub repeated_private_names: Option<crate::override_checks::RepeatedNames>,
     /// The type of each type annotation that the outline resolved (signatures,
     /// clauses, bounds, and the annotations inside them), by unit and node: the
     /// analyzer's `TypeAnnotation.type`. Those of the bodies are in
@@ -261,6 +279,10 @@ impl OutlineTypes {
         self.field_overrides.retain(|o| {
             (o.function.0 as usize) < at.functions && (o.field.0 as usize) < at.variables
         });
+        self.inferred_formals
+            .retain(|&(f, _)| (f.0 as usize) < at.functions);
+        self.unfit_private_members.clear();
+        self.repeated_private_names = None;
         self.written_types
             .retain(|(u, _), _| (u.0 as usize) < at.units);
     }
@@ -579,6 +601,8 @@ pub struct OutlineResolver<'a> {
     broken_bounds: Option<std::collections::HashSet<(dartforge_elements::model::DeclRef, usize)>>,
     /// Ver [`OutlineTypes::field_overrides`].
     pub field_overrides: Vec<FieldOverride>,
+    /// See [`OutlineTypes::inferred_formals`].
+    inferred_formals: Vec<(FunctionElementId, usize)>,
     /// Ver [`OutlineTypes::written_types`].
     pub written_types: HashMap<(UnitId, ast::TypeId), TypeId>,
     /// Where the elements this resolver resolves start ([`Self::onto`]).
@@ -615,6 +639,7 @@ impl<'a> OutlineResolver<'a> {
             self_referencing_typedefs: vec![None; num_typedefs],
             broken_bounds: None,
             field_overrides: Vec::new(),
+            inferred_formals: Vec::new(),
             written_types: HashMap::new(),
             from: Default::default(),
             prefix: None,
@@ -646,6 +671,7 @@ impl<'a> OutlineResolver<'a> {
             this.extension_type_params[i] = e.type_params.clone();
         }
         this.field_overrides = std::mem::take(&mut prefix.field_overrides);
+        this.inferred_formals = std::mem::take(&mut prefix.inferred_formals);
         this.written_types = std::mem::take(&mut prefix.written_types);
         this.from = at;
         this.prefix = Some(prefix);
@@ -762,7 +788,10 @@ impl<'a> OutlineResolver<'a> {
             typedefs: typedef_type_data,
             hierarchy,
             field_overrides: std::mem::take(&mut self.field_overrides),
+            inferred_formals: std::mem::take(&mut self.inferred_formals),
             written_types: std::mem::take(&mut self.written_types),
+            unfit_private_members: HashMap::new(),
+            repeated_private_names: None,
             inferred_overrides: false,
             overrides_from,
             overrides_again: Default::default(),
@@ -809,6 +838,7 @@ impl<'a> OutlineResolver<'a> {
             variables,
             hierarchy,
             field_overrides: std::mem::take(&mut this.field_overrides),
+            inferred_formals: std::mem::take(&mut this.inferred_formals),
             written_types: std::mem::take(&mut this.written_types),
             ..this.prefix.take().expect("set by `onto`")
         };
@@ -1519,10 +1549,7 @@ impl<'a> OutlineResolver<'a> {
                 }
                 VariableRef::EnumConstant { unit, decl, index } => {
                     if let Some(cls) = var.class {
-                        // Generic enum: `a<int>()` gives `E<int>`; without written
-                        // arguments, the bounds (inference from the constructor's
-                        // arguments is left out). Without this the type came out as `E`
-                        // without arguments and the UP of two constants leaked `E<T>`.
+                        // Generic enum: `a<int>()` gives `E<int>`.
                         let n = self.class_type_params[cls.0 as usize].len();
                         let written_ones: Vec<ast::TypeId> =
                             match &self.program.unit(unit).ast.decl(decl).kind {
@@ -1533,20 +1560,13 @@ impl<'a> OutlineResolver<'a> {
                                     .unwrap_or_default(),
                                 _ => Vec::new(),
                             };
-                        let with_arguments = match &self.program.unit(unit).ast.decl(decl).kind {
-                            DeclKind::Enum(en) => en
-                                .constants
-                                .get(index)
-                                .is_some_and(|k| k.arguments.is_some()),
-                            _ => false,
-                        };
                         // An enum constant is implicitly typed: the type is
                         // that of the inferred creation `E(args)` (the type
                         // arguments from the arguments, `enum E<T> { v('') }`
-                        // gives `E<String>`). A generic one, without written
-                        // type arguments and with arguments, is left to
-                        // inference (`functions.rs::infer_untyped_variable_type`).
-                        if n > 0 && written_ones.is_empty() && with_arguments {
+                        // gives `E<String>`). A generic one without written
+                        // type arguments is left to inference
+                        // (`functions.rs::infer_untyped_variable_type`).
+                        if n > 0 && written_ones.is_empty() {
                             (None, None)
                         } else {
                             let args: Vec<TypeId> = if n == 0 {
@@ -1940,7 +1960,7 @@ impl<'a> OutlineResolver<'a> {
                 let mut optional = Vec::new();
                 let mut named = Vec::new();
 
-                for p in ctor.parameters.iter() {
+                for (i, p) in ctor.parameters.iter().enumerate() {
                     let p_name = p.name.as_ref().map(|n| n.sym);
                     let p_ty = if p.function_parameters.is_some() {
                         self.resolve_function_typed_parameter(unit, p, func.library, &scope)
@@ -1948,10 +1968,16 @@ impl<'a> OutlineResolver<'a> {
                         self.resolve_annotation(unit, ast_ty, func.library, &scope)
                     } else if p.this_ {
                         self.field_type_for_this_param(func, p_name)
-                            .unwrap_or(self.core.dynamic_)
+                            .unwrap_or_else(|| {
+                                self.inferred_formals.push((func_id, i));
+                                self.core.dynamic_
+                            })
                     } else if p.super_ {
                         self.super_param_type(func, ctor, p, 0, hierarchy)
-                            .unwrap_or(self.core.dynamic_)
+                            .unwrap_or_else(|| {
+                                self.inferred_formals.push((func_id, i));
+                                self.core.dynamic_
+                            })
                     } else {
                         self.core.dynamic_
                     };
@@ -2033,7 +2059,20 @@ impl<'a> OutlineResolver<'a> {
                     // Synthetic enum getters: `values`, `index`, `name`.
                     let name = self.interner.resolve(func.name);
                     let ret = if name == "values" {
-                        let elem = self.instantiate_self_class(func.class);
+                        // `List<E>` with `E` raw, so instantiated to bounds: the list is
+                        // static, and the enum's own parameters mean nothing in it
+                        // (`SourceEnumBuilder.listType`).
+                        let elem = match func.class {
+                            Some(class) => {
+                                let args = self.args_or_bounds(class, Vec::new());
+                                self.table.intern(Type::Interface {
+                                    class,
+                                    args: args.into_boxed_slice(),
+                                    nullable: false,
+                                })
+                            }
+                            None => self.core.dynamic_,
+                        };
                         match self.core.list_class {
                             Some(l) => self.table.intern(Type::Interface {
                                 class: l,
