@@ -411,6 +411,7 @@ pub fn emit_with_world(
     index: &sdk::SdkIndex,
     op: Options,
 ) -> Result<(dartforge_emit_js::Emitted, Option<WorldReport>), String> {
+    require_main(a)?;
     validate_weak_references(a)?;
     if !op.prune_user {
         return Ok((a.emit(None)?, None));
@@ -648,6 +649,19 @@ pub fn assemble_with_index(
         prune_time,
         phases: Vec::new(),
         total: Duration::ZERO,
+    }
+}
+
+/// Refuses a program whose entry library neither declares nor exports `main`,
+/// as `dart2js` does: the file would only fail when it runs.
+fn require_main(a: &dartforge_emit_js::Analysis<'_>) -> Result<(), String> {
+    match dartforge_emit_js::module::entry_main_library(a.program, a.interner) {
+        Some(_) => Ok(()),
+        None => Err(
+            "compile error: the program does not define a `main` function \
+             (Invoked Dart programs must have a 'main' function defined)"
+                .to_string(),
+        ),
     }
 }
 

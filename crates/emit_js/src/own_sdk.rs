@@ -2485,30 +2485,37 @@ pub fn emit_intrinsic(
             let Ty::Iface { class, .. } = t else {
                 return None;
             };
-            let cname = e.ctx.class_name(class).to_string();
             let params: Vec<String> = e.ctx.class_params[class.0 as usize]
                 .iter()
                 .map(|p| p.name.clone())
                 .collect();
             let (inst, _) = e.emit_expr(*pos.first()?, None);
-            let (f, _) = e.emit_expr(*pos.get(1)?, None);
+            // A function named in the source takes its type arguments first: the
+            // call is direct, without its type and the dynamic calls.
+            let callee = *pos.get(1)?;
+            let named = matches!(e.expr(callee).kind, ExprKind::Identifier(_));
+            let f = if named {
+                foreign_arg(e, callee)
+            } else {
+                e.emit_expr(callee, None).0
+            };
             let tmp = e.temp();
             let extracted: Vec<String> = params
                 .iter()
                 .map(|p| {
                     format!(
                         "dart_rti.evalInInstance({tmp}, {})",
-                        js::string_literal(&format!("{cname}.{p}"))
+                        js::string_literal(&e.ctx.type_var_key(class, p))
                     )
                 })
                 .collect();
+            let call = if named {
+                format!("{}({})", f.code, extracted.join(", "))
+            } else {
+                format!("dart.dgcall({}, [{}], [])", f.code, extracted.join(", "))
+            };
             Some((
-                Js::prim(format!(
-                    "({tmp} = {}, dart.dgcall({}, [{}], []))",
-                    inst.code,
-                    f.code,
-                    extracted.join(", ")
-                )),
+                Js::prim(format!("({tmp} = {}, {call})", inst.code)),
                 Ty::Dynamic,
             ))
         }

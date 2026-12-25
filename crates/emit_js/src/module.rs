@@ -1592,7 +1592,8 @@ pub(crate) fn function_text(
         e.extension_this = Some(t.clone());
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue) = e.declare_params(ps, Some(&sig_ty));
+    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let written = e.written_parameters(af, &names);
     // SDK mode: `@rest` on the last parameter.
     let pjs = crate::own_sdk::with_rest(&e, ps, pjs);
     if !pjs.is_empty() {
@@ -1619,7 +1620,7 @@ pub(crate) fn function_text(
         None => format!("function({}) {{", params_js.join(", ")),
     };
     (
-        e.wrap_async_head(kind, &head, &extra_prologue, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &extra_prologue, &written, &body, &ret_ty),
         kind,
     )
 }
@@ -1954,7 +1955,8 @@ fn function_text_ext(
         }
     }
     let ps: &[ast::Parameter] = af.parameters.as_deref().unwrap_or(&[]);
-    let (pjs, prologue) = e.declare_params(ps, Some(&sig_ty));
+    let (pjs, prologue, names) = e.declare_params_with_names(ps, Some(&sig_ty));
+    let written = e.written_parameters(af, &names);
     if !pjs.is_empty() {
         params_js.push(pjs);
     }
@@ -1962,7 +1964,7 @@ fn function_text_ext(
     let body = finish_body(&mut e);
     let head = format!("function({}) {{", params_js.join(", "));
     (
-        e.wrap_async_head(kind, &head, &prologue, &body, &ret_ty),
+        e.wrap_async_head(kind, &head, &prologue, &written, &body, &ret_ty),
         kind,
     )
 }
@@ -2221,20 +2223,25 @@ pub(crate) fn late_accessors(
     (getter, setter)
 }
 
+/// Whether every JavaScript function has a property `name` of its own that is
+/// read-only, or an inherited one that throws when read or written (`caller`,
+/// `arguments`): on a class only a definition shadows it, not an assignment.
+fn owned_by_functions(name: &str) -> bool {
+    matches!(
+        name,
+        "length" | "name" | "prototype" | "caller" | "arguments"
+    )
+}
+
 /// Production profile: the literal that a static or top-level variable's
 /// initializer text (`return null;`, `return 0;`, `return "a";`) returns,
 /// when there is nothing else in it. Such a variable needs no lazy getter:
 /// evaluating the literal at load has no effect, so `C.x = literal` reads and
 /// writes the same. `None` in development, for any other initializer and for
-/// the names a JS function owns or guards (`length`, `caller`…), which an
+/// the names a JS function owns or guards ([`owned_by_functions`]), which an
 /// assignment on a class cannot shadow.
 pub(crate) fn eager_literal(ctx: &Ctx, init: &str, name: &str) -> Option<String> {
-    if !ctx.production()
-        || matches!(
-            name,
-            "length" | "name" | "prototype" | "caller" | "arguments"
-        )
-    {
+    if !ctx.production() || owned_by_functions(name) {
         return None;
     }
     let lit = init.strip_prefix("return ")?.strip_suffix(';')?;
@@ -4281,7 +4288,9 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // module adds only at its end (with `--enable-asserts`, two enums
             // with the same index and name were one object); each value is
             // created once, here, so it is canonical by construction.
-            // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters.
+            // `DARTFORGE_JSPROD_EAGER_ENUMS=0` keeps the getters, and so does
+            // a value called `length`, `caller` or `arguments`, which the
+            // assignment does not define (JS119).
             //
             // Creating the value early must run no code of the program, which
             // could read what is not defined yet (another enum, a `static
@@ -4291,6 +4300,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             // ([`enum_construction_runs_no_code`]).
             if ctx.production()
                 && !generic
+                && !owned_by_functions(&static_member_name(&n))
                 && enum_construction_runs_no_code(ctx, c)
                 && ec.arguments.is_none()
                 && ctor_name.is_empty()
@@ -6321,7 +6331,7 @@ fn emit_factory(
     e.emit_body(&ctor.body);
     let body = finish_body(&mut e);
     let head = format!("static {}({}) {{", js::prop_key(&name), params.join(", "));
-    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &body, &ret_ty);
+    let text = e.wrap_async_head(AsyncKind::None, &head, &prologue, &[], &body, &ret_ty);
     for line in text.lines() {
         cw.line(line);
     }

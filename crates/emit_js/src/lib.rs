@@ -1392,6 +1392,16 @@ pub fn write_with_options(
 /// assert!(dartforge_emit_js::patch_dart_sdk(line).contains(r#""Y" + dart.strSafe(i - 1)"#));
 /// ```
 pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
+    // JS116: the continuation of an `await` on a future written by the user
+    // takes the type argument of that future (see `sdk_patches`).
+    const FOREIGN_AWAIT: (&str, &str) = (
+        r#"      f[_chainForeignFuture](value);
+    } else {
+      f = new async._Future.value("#,
+        r#"      f[_chainForeignFuture]({then: (R, next, options) => value.then(R, dart.fn(v => next(v), dart_rti.evalInInstance(value, "core|Null(Future.T)")), options)});
+    } else {
+      f = new async._Future.value("#,
+    );
     const EDITS: &[(&str, &str)] = &[
         (
             r#"genericContext[$add]("T" + dart.strSafe(offset + i));"#,
@@ -1421,6 +1431,9 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  let result = map.get(key);",
             "dart._lookupNonTerminal = function _lookupNonTerminal(map, key) {\n  if (key === 0 && 1 / key < 0) key = dart.constants;\n  let result = map.get(key);",
         ),
+        // `await` in an `async*` body and in an `async` one.
+        FOREIGN_AWAIT,
+        FOREIGN_AWAIT,
     ];
     let mut out = std::borrow::Cow::Borrowed(text);
     for (old, new) in EDITS {
