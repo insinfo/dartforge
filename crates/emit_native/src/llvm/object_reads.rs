@@ -19,7 +19,7 @@ const MARK: &str = ", !invariant.load !{}";
 /// The use that keeps the value `v` of type `ty` from being computed any later:
 /// an empty instruction with a side effect, which costs no code. It touches only
 /// memory that no load reads ([`EFFECT`]), so the loads around it stay free.
-pub(super) fn pin(v: u32, ty: Type) -> String {
+pub(crate) fn pin(v: u32, ty: Type) -> String {
     // `X`: the register of the target that holds a `double` or a vector.
     let floating = ty == Type::F64 || ty.is_vector();
     let register = if floating && !crate::target::is_wasm() {
@@ -33,13 +33,45 @@ pub(super) fn pin(v: u32, ty: Type) -> String {
 
 /// The same for a constant: the branch that decides which value the function
 /// returns stays before it.
-pub(super) fn hold() -> String {
+pub(crate) fn hold() -> String {
     format!("  call void asm sideeffect \"\", \"\"() {EFFECT}\n")
 }
 
 /// `gc-leaf-function`: with the roots by maps, any other call is taken for one
 /// that may collect, and gets a statepoint, which an `asm` cannot have.
 const EFFECT: &str = "nounwind willreturn memory(inaccessiblemem: readwrite) \"gc-leaf-function\"";
+
+/// Whether `line` is exactly what [`pin`] or [`hold`] write. The inventories
+/// refuse any other `asm`: this one has no instruction, names no symbol and
+/// gives no value.
+pub(crate) fn is_empty_use(line: &str) -> bool {
+    let operand = (line.trim())
+        .strip_prefix("call void asm sideeffect \"\", \"")
+        .and_then(|rest| rest.strip_suffix(EFFECT))
+        .and_then(|rest| rest.strip_suffix(") "));
+    let Some((register, operand)) = operand.and_then(|o| o.split_once("\"(")) else {
+        return false;
+    };
+    if register.is_empty() {
+        return operand.is_empty();
+    }
+    matches!(register, "r" | "X")
+        && operand.rsplit_once(" %v").is_some_and(|(ty, v)| {
+            !v.is_empty()
+                && v.bytes().all(|b| b.is_ascii_digit())
+                && [
+                    Type::I64,
+                    Type::I8,
+                    Type::I1,
+                    Type::F64,
+                    Type::V4F32,
+                    Type::V4I32,
+                    Type::V2F64,
+                ]
+                .iter()
+                .any(|t| t.llvm_ir() == ty)
+        })
+}
 
 /// Whether the value of the marked load on line `at` of the helper `body` only
 /// decides a branch with a call of the runtime in one arm. LLVM never removes

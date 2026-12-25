@@ -64,7 +64,10 @@ fn opaque_assembly(line: &str) -> bool {
     let Some(line) = super::uncomment(line) else {
         return true;
     };
-    if !line.contains("asm") || line.trim() == REVIEWED_TSD_READ {
+    if !line.contains("asm")
+        || line.trim() == REVIEWED_TSD_READ
+        || crate::llvm::object_reads::is_empty_use(line)
+    {
         return false;
     }
     let mut unquoted = String::new();

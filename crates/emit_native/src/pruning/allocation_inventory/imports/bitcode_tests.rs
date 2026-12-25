@@ -149,6 +149,15 @@ pub(super) fn compare_selected_objects(
             actual.module_asm
         );
         for asm in &actual.inline_asm {
+            // The empty uses of `llvm::object_reads`.
+            if asm.template.is_empty() {
+                let operand = asm.signature.strip_prefix("void (").unwrap();
+                assert_eq!(asm.constraints.is_empty(), operand == ")", "{asm:?}");
+                assert!(matches!(&asm.constraints[..], b"" | b"r" | b"X"), "{asm:?}");
+                assert!(!asm.aligned_stack && !asm.can_unwind && !asm.intel_dialect);
+                assert!(asm.side_effects);
+                continue;
+            }
             assert_eq!(asm.template, b"mrs $0, TPIDRRO_EL0");
             assert_eq!(asm.constraints, b"=r");
             assert_eq!(asm.signature, "i64 ()");

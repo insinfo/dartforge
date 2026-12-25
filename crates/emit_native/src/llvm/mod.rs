@@ -9,7 +9,7 @@ mod numeric_vectors;
 pub(crate) mod roots;
 pub(crate) use numeric_vectors::numeric_vector_pooling_enabled;
 mod context_helpers;
-mod object_reads;
+pub(crate) mod object_reads;
 mod simd;
 mod stack_trace;
 pub mod verify_maps;
