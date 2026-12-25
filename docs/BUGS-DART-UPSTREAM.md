@@ -84,6 +84,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
 | UP59 | Analisador | programa válido recusado | `Future<Box<int> Function(int)> f() async => Box.new;` dá `return_of_invalid_type`; com uma função genérica no lugar do construtor, é aceito | continua no 3.14.5 | não buscado |
 | UP60 | Analisador sintático (CFE e analisador) | programa válido recusado | `await as int`, com `await` como nome de um parâmetro numa função comum; `(await) as int` é aceito | continua no 3.14.5 | não buscado |
+| UP61 | Analisador | programa válido recusado | numa extensão de `X Function<X>(X)`, `int Function(int) f() => this;` dá `return_of_invalid_type`; com `this` copiado numa variável, é aceito | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1219,6 +1220,33 @@ void main() {
 - **Actual:** the VM, `dart compile js` and `dart analyze` of 3.6.2 and of 3.14.5 refuse the cast with `Unexpected token 'await'`, `Expected ';' after this` and `Undefined name 'as'`. The test `await is! int`, one line above, is accepted, and so is `(await) as int`.
 - **Notes:** The same line with `yield` in the place of `await` compiles.
 - *Origem:* programa escrito para a N35, 25/12/2026.
+
+### UP61
+
+**Analyzer: `this` is not instantiated in an extension of a generic function type**
+
+```dart
+X same<X>(X x) => x;
+
+extension on X Function<X>(X) {
+  int Function(int) getThis() => this;
+  int Function(int) getCopy() {
+    final copy = this;
+    return copy;
+  }
+}
+
+void main() {
+  const X Function<X>(X) f = same;
+  print(f.getThis().runtimeType);
+  print(f.getCopy().runtimeType);
+}
+```
+
+- **Expected:** no error. The context `int Function(int)` instantiates an expression whose static type is a generic function type, as it does with `copy`. The program prints `(int) => int` twice.
+- **Actual:** `dart analyze` of 3.6.2 and of 3.14.5 reports `return_of_invalid_type` for `getThis` only. The VM and `dart compile js` of both versions compile the program and print `(int) => int` twice.
+- **Notes:** `ResolverVisitor.visitThisExpression` inserts the implicit `call` tear-off, but does not call `insertGenericFunctionInstantiation`, as the visitors of the other expressions of this kind do. `(this)` gives the same error.
+- *Origem:* programa escrito para a JS129, 25/12/2026.
 
 ## Como repetir
 
