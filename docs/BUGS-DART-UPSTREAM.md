@@ -75,6 +75,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP44 | Compilador comum (CFE) | quebra do compilador | quebra em padrão relacional com operador de `extension` genérica | corrigido até o 3.14.5 | — |
 | UP45 | Compilador comum (CFE) | programa válido recusado | padrão `||` recusado quando os tipos só são iguais depois de normalizados | continua no 3.14.5 | — |
 | UP47 | dart2js | resultado errado sem aviso | `f<int> == f<String>` vale `true` em execução quando o tipo das duas funções é o mesmo | continua no 3.14.5 | parecida, fechada como corrigida: [#47054](https://github.com/dart-lang/sdk/issues/47054) |
+| UP48 | VM (AOT) | resultado errado sem aviso | no executável, `NativeFinalizer(p).callback` devolve `null`, que o tipo não aceita | só no 3.14.5: o membro não existe no 3.6.2 | não buscado |
 
 ## Texto para as issues
 
@@ -1001,6 +1002,24 @@ void main() {
 - **Actual:** dart2js 3.6.2 and 3.14.5 print `true`, `1` and `2 true` in the last three lines, from -O0 to -O4. The constant comparison is `false`, so the answer depends on when it is computed, and a constant set has two equal elements.
 - **Notes:** `Instantiation.operator ==` in `sdk/lib/_internal/js_runtime/lib/instantiation.dart` compares the generic closure and `runtimeType`, which is the type of the function, and not the type arguments. dartdevc 3.6.2 is right. The issue #47054 ("RTI need doesn't take closure equality into account") is similar and was closed as fixed.
 - *Origem:* igualdade de destaques constantes (JS109), 24/12/2026.
+
+### UP48
+
+**AOT: `NativeFinalizer.callback` is null in an executable**
+
+```dart
+import 'dart:ffi';
+
+void main() {
+  final address = Pointer<NativeFinalizerFunction>.fromAddress(4096);
+  final callback = NativeFinalizer(address).callback;
+  print([callback.runtimeType, callback == address]);
+}
+```
+
+- **Expected:** `[Pointer<Never>, true]`, as `dart run` 3.14.5 prints. The type of the getter, `Pointer<NativeFinalizerFunction>`, does not accept `null`.
+- **Actual:** The executable that `dart compile exe` 3.14.5 makes prints `[Null, false]`. The getter does not exist in 3.6.2.
+- *Origem:* biblioteca do 3.14.5 no nativo, 24/12/2026.
 
 ## Como repetir
 
