@@ -1201,18 +1201,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .get(cid.0 as usize)
                     .map(|d| d.type_params.to_vec())
                     .unwrap_or_default();
-                let mut args = super::rti::Recipe {
-                    text: String::new(),
-                    variables: false,
-                };
-                for (i, a) in self.bounds_instantiation(&params).iter().enumerate() {
-                    if i > 0 {
-                        args.text.push(',');
-                    }
-                    args.text.push_str(&a.text);
-                    args.variables |= a.variables;
-                }
-                let r = self.class_recipe(cid, args);
+                let r = self.class_recipe(cid, self.bounds_instantiation(&params));
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {

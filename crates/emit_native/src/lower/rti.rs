@@ -2249,12 +2249,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// The type that the class `c`, written in an expression, denotes with the
-    /// type arguments `args` (recipes separated by `,`). `Null` is the `Null`
+    /// type arguments `args`. `Null` is the `Null`
     /// type, the one `null.runtimeType` is, and `FutureOr<T>`, declared as a
     /// class, is a union: the runtime normalizes it (`FutureOr<dynamic>` is
-    /// `dynamic`).
-    pub(super) fn class_recipe(&self, c: ClassId, args: Recipe) -> Recipe {
+    /// `dynamic`). An extension type is the type it is on, with the arguments in
+    /// place of its parameters.
+    pub(super) fn class_recipe(&self, c: ClassId, args: Vec<Recipe>) -> Recipe {
         let class = &self.ctx.program.classes[c.0 as usize];
+        if self.ctx.is_extension_type(c)
+            && let Some(representation) = class
+                .representation
+                .and_then(|v| self.ctx.outline.variables.get(v.0 as usize)?.declared_type)
+            && let Some(data) = self.ctx.outline.classes.get(c.0 as usize)
+        {
+            let subst = data.type_params.iter().copied().zip(args).collect();
+            return self.substituted_type_recipe(representation, &subst);
+        }
+        let args = Recipe {
+            text: (args.iter().map(|a| a.text.as_str()).collect::<Vec<_>>()).join(","),
+            variables: args.iter().any(|a| a.variables),
+        };
         let text = if Some(c) == self.ctx.core.null_class {
             "U".to_string()
         } else if Some(class.library) == self.ctx.core.async_library
