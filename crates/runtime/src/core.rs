@@ -159,6 +159,12 @@ pub fn finalize_program() -> i32 {
         });
         return 255;
     }
+    // `Isolate.kill` on the main isolate: the VM's message and code.
+    if ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down)) {
+        use std::io::Write;
+        let _ = writeln!(crate::console::stderr(), "isolate terminated by Isolate.kill");
+        return 255;
+    }
     // `DARTFORGE_GC_STATS=1` writes the statistics; `=require` too, and returns 70
     // if the run did not exercise the collector: no collection, or an image with
     // roots by maps and no root read from a map

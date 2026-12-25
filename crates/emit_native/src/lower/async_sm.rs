@@ -2405,6 +2405,102 @@ mod frame_abi_tests {
     }
 
     #[test]
+    fn finally_preserves_the_pending_trace_without_symbolic_frames() {
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let module = lower_source(
+                    r#"
+import 'dart:async';
+void syncExit(void Function() f) { try { f(); } finally { print('done'); } }
+Future<void> asyncExit(Future<int> f) async { try { await f; } finally { await null; } }
+Stream<int> streamExit(Future<int> f) async* { try { yield await f; } finally { yield 2; } }
+Future<void> consume(Stream<int> s) async { await for (var x in s) { if (x == 0) break; } }
+void main() {
+  syncExit(() {});
+  asyncExit(Future<int>.value(1));
+  consume(streamExit(Future<int>.value(1)));
+}
+"#,
+                    true,
+                );
+                assert!(module.errors.is_empty(), "{:?}", module.errors);
+                for name in ["syncExit", "asyncExit", "streamExit", "consume"] {
+                    let (body, trace) = module
+                        .functions
+                        .iter()
+                        .filter(|f| f.name == name)
+                        .find_map(|f| {
+                            f.blocks
+                                .iter()
+                                .flat_map(|b| &b.instructions)
+                                .find_map(|(id, i, _)| {
+                                    matches!(i, Instruction::CallRuntime { name, .. }
+                                    if name == "dartforge_exception_peek_trace")
+                                    .then_some((f, Operand::Val(*id)))
+                                })
+                        })
+                        .expect("trace captured on exceptional entry");
+                    check_finally_trace(body, trace, name != "syncExit");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn check_finally_trace(f: &Function, trace: Operand, suspends: bool) {
+        let instructions = || f.blocks.iter().flat_map(|b| &b.instructions);
+        let saved = instructions()
+            .find_map(|(v, i, _)| match i {
+                Instruction::Phi {
+                    incoming,
+                    ty: Type::Ref,
+                } if incoming.iter().any(|(_, o)| *o == trace) => {
+                    assert!(
+                        incoming
+                            .iter()
+                            .any(|(_, o)| *o == Operand::Constant(Constant::Null))
+                    );
+                    Some(Operand::Val(*v))
+                }
+                _ => None,
+            })
+            .expect("normal entry bypasses trace capture");
+        let restored = if suspends {
+            let (frame, slot) = instructions()
+                .find_map(|(_, i, _)| match i {
+                    Instruction::CallRuntime { name, args, .. }
+                        if name == "dartforge_object_set" && args[2].0 == saved =>
+                    {
+                        assert_eq!(args[3].0, Operand::Constant(Constant::Int(1)));
+                        Some((&args[0].0, &args[1].0))
+                    }
+                    _ => None,
+                })
+                .expect("saved trace must be a reference in the frame");
+            instructions()
+                .find_map(|(v, i, ty)| {
+                    matches!(i, Instruction::GetField { object, index }
+                    if object == frame && *slot == Operand::Constant(Constant::Int(*index as i64))
+                        && *ty == Type::Ref)
+                    .then_some(Operand::Val(*v))
+                })
+                .expect("trace restored on resumption")
+        } else {
+            saved
+        };
+        assert!(
+            instructions().any(|(_, i, _)| matches!(i,
+                Instruction::CallRuntime { name, args, .. }
+                    if name == "dartforge_throw_with_stack_trace" && args[2].0 == restored
+            )),
+            "{} must rethrow with the saved trace",
+            f.name
+        );
+    }
+
+    #[test]
     fn actual_async_and_generator_allocators_publish_per_resume_body_layouts() {
         std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
             let module = lower_source(r#"

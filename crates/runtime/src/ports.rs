@@ -1506,6 +1506,20 @@ pub extern "C" fn dartforge_release_isolates(stopped_flag: usize, area: usize, r
     barrier.sig_num.notify_all();
 }
 
+/// Whether something other than events waits for the loop: a request at the
+/// safepoint, a control message or the interrupt request of one.
+fn has_requests() -> bool {
+    // A WebAssembly module has a single isolate and no ports.
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    dartforge_pending_interrupt() != 0
+        || QUEUE.with(|f| {
+            let m = f.messages.lock().unwrap_or_else(|e| e.into_inner());
+            !m.safepoints.is_empty() || !m.control.is_empty()
+        })
+}
+
 /// Serves the requests at this isolate's safepoint (the event loop).
 fn serve_safepoints() {
     // A WebAssembly module has a single isolate and no ports (`dart:isolate`

@@ -586,6 +586,10 @@ pub const EXTERNS: &[Extern] = &[
         },
     },
     Extern {
+        decl: "declare i64 @dartforge_arc_exception_trace_owned_v1() nounwind",
+        effects: ALLOCATES_WITHOUT_THROWING,
+    },
+    Extern {
         decl: "declare i64 @dartforge_arc_stack_trace_owned_v1() nounwind",
         effects: Effects {
             allocates: true,
@@ -911,6 +915,10 @@ pub const EXTERNS: &[Extern] = &[
     Extern {
         decl: "declare i64 @dartforge_exception_peek_ref()",
         effects: CONSERVATIVE,
+    },
+    Extern {
+        decl: "declare i64 @dartforge_exception_peek_trace()",
+        effects: ALLOCATES_WITHOUT_THROWING,
     },
     Extern {
         decl: "declare void @dartforge_exception_throw(i64, i8)",

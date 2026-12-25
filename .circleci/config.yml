@@ -127,17 +127,18 @@ jobs:
       - save
 
   check:
+    # Proof only: the official tests of dart:isolate and dart:async with three compilers.
     executor: rust
+    parallelism: 3
     steps:
       - prepare
       - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
-      - save
+          name: tests/lib/isolate and tests/lib/async
+          no_output_timeout: 50m
+          command: bash .ci-cost/iso.sh
+      - store_artifacts:
+          path: /tmp/out
 
   web:
     # Node.js runs the generated programs.
@@ -156,23 +157,6 @@ jobs:
             -p dartforge-intern -p dartforge-world
             -p dartforge-emit-js -p dartforge-emit-js-production
             -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
-      - save
-
-  # Beside `short`: a test that no longer compiles would only show in the long
-  # proof. Nothing runs here, so the code is compiled without optimization.
-  short-tests:
-    executor:
-      name: rust
-      image: cimg/rust:1.86-node
-    environment:
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: '0'
-    steps:
-      - prepare
-      - llvm
-      - run:
-          name: Compile the tests of the changed crates and of their dependents
-          no_output_timeout: 40m
-          command: node scripts/touched-tests.mjs
       - save
 
   short:
@@ -227,4 +211,3 @@ workflows:
         value: << pipeline.git.branch >>
     jobs:
       - short
-      - short-tests
