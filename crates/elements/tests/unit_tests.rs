@@ -616,7 +616,7 @@ fn import_scope_per_unit() {
 }
 
 /// A `part` of the file itself (the language's `part/self_test.dart`): the
-/// load ends, with the unit only once.
+/// load ends, with the unit only once and an error at the directive.
 #[test]
 fn part_of_itself_does_not_reload() {
     let dir = tempdir().unwrap();
@@ -624,9 +624,175 @@ fn part_of_itself_does_not_reload() {
     let main = dir.path().join("self_test.dart");
     fs::write(&main, "part 'self_test.dart';\nmain() {}\n").unwrap();
     let mut names_ = Interner::new();
-    let (p, _) = dartforge_elements::load::load_lenient(&main, &sdk, None, &mut names_);
+    let (p, errors) = dartforge_elements::load::load_lenient(&main, &sdk, None, &mut names_);
     let lib = p.library(p.entry.unwrap());
     assert_eq!(lib.units.len(), 1);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code.unwrap().info().name, "part_of_non_part");
+}
+
+/// The CFE refuses a file named by two `part` directives, of one library or
+/// of two that have the same name (`part/of_multiple_libs_test.dart`).
+#[test]
+fn a_file_is_a_part_only_once() {
+    let dir = tempdir().unwrap();
+    let sdk = empty_sdk(dir.path());
+    let file = |name: &str, text: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        path
+    };
+    file("p.dart", "part of l;\nint f() => 1;\n");
+    file("other.dart", "library l;\npart 'p.dart';\n");
+    let twice = file(
+        "twice.dart",
+        "library l;\npart 'p.dart';\npart './p.dart';\n",
+    );
+    let two = file(
+        "two.dart",
+        "library l;\nimport 'other.dart';\npart 'p.dart';\n",
+    );
+    let one = file("one.dart", "library l;\npart 'p.dart';\n");
+    let mut names = Interner::new();
+    let mut errors = |path| dartforge_elements::load::load_lenient(path, &sdk, None, &mut names).1;
+    assert!(errors(&one).is_empty());
+    let found = errors(&twice);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].code.unwrap().info().name, "duplicate_part");
+    let found = errors(&two);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("part of more than one library"));
+}
+
+/// `part of` with a URI names the file of the `part` directive: the forms that the VM of
+/// 3.6.2 and of 3.14.5 accepts. Otherwise the error is at the `part` directive, with the words
+/// of `dart analyze` 3.6.2.
+#[test]
+fn part_of_names_the_file_that_includes_it() {
+    let dir = tempdir().unwrap();
+    let sdk = empty_sdk(dir.path());
+    let proj = dir.path().canonicalize().unwrap().join("proj");
+    fs::create_dir_all(proj.join("lib/src")).unwrap();
+    fs::create_dir_all(proj.join("bin/src")).unwrap();
+    let config = proj.join("package_config.json");
+    fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"./","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    let mut names = Interner::new();
+    let mut errors = |folder: &str, library: &str, part: &str| {
+        let main = proj.join(folder).join("a.dart");
+        fs::write(&main, format!("{library}part 'src/p.dart';\n")).unwrap();
+        fs::write(proj.join(folder).join("src/p.dart"), part).unwrap();
+        let (_, errors) =
+            dartforge_elements::load::load_lenient(&main, &sdk, Some(&config), &mut names);
+        for e in &errors {
+            assert_eq!(e.span.start as usize, library.len() + "part ".len());
+        }
+        let text = |m: &str| {
+            m.rsplit_once(": ")
+                .map_or(m.to_string(), |(_, m)| m.to_string())
+        };
+        errors.iter().map(|e| text(&e.message)).collect::<Vec<_>>()
+    };
+    let file_uri = |path: &str| url::Url::from_file_path(proj.join(path)).unwrap();
+    for (folder, library, part) in [
+        ("lib", "", "part of 'package:p/a.dart';\n".to_string()),
+        ("lib", "", "part of '../a.dart';\n".to_string()),
+        ("lib", "", "part of './x/../../a.dart';\n".to_string()),
+        ("lib", "", "part of '/a.dart';\n".to_string()),
+        ("lib", "library l.m;\n", "part of l.m;\n".to_string()),
+        (
+            "lib",
+            "library l;\n",
+            "part of 'package:p/a.dart';\n".to_string(),
+        ),
+        ("bin", "", "part of '../a.dart';\n".to_string()),
+        (
+            "bin",
+            "",
+            format!("part of '{}';\n", file_uri("bin/a.dart")),
+        ),
+    ] {
+        assert_eq!(errors(folder, library, &part), [""; 0], "{library}{part}");
+    }
+    let other =
+        "Expected this library to be part of 'package:p/a.dart', not 'package:p/src/p.dart'.";
+    for (library, part, message) in [
+        (
+            "library l;\n",
+            "part of l.m;\n".to_string(),
+            "Expected this library to be part of 'l', not 'l.m'.",
+        ),
+        (
+            "",
+            "part of l.m;\n".to_string(),
+            "The library is unnamed. A URI is expected, not a library name 'l.m', in the part-of directive.",
+        ),
+        (
+            "library l;\n",
+            "part of 'package:p/b.dart';\n".to_string(),
+            other,
+        ),
+        ("", "part of 'a.dart';\n".to_string(), other),
+        // The library is `package:p/a.dart`, whatever its file is.
+        (
+            "",
+            format!("part of '{}';\n", file_uri("lib/a.dart")),
+            other,
+        ),
+        (
+            "",
+            "int x = 1;\n".to_string(),
+            "The included part 'package:p/src/p.dart' must have a part-of directive.",
+        ),
+    ] {
+        assert_eq!(errors("lib", library, &part), [message], "{library}{part}");
+    }
+}
+
+/// A file that two packages reach (`q` is a link to `p`) is two files for `part of`; the
+/// results are those of the VM of 3.6.2 and of 3.14.5.
+#[cfg(unix)]
+#[test]
+fn part_of_in_a_file_with_two_package_names() {
+    let dir = tempdir().unwrap();
+    let sdk = empty_sdk(dir.path());
+    let root = dir.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("p/lib/src")).unwrap();
+    fs::create_dir_all(root.join("q")).unwrap();
+    std::os::unix::fs::symlink(root.join("p/lib"), root.join("q/lib")).unwrap();
+    let config = root.join("package_config.json");
+    fs::write(
+        &config,
+        r#"{"configVersion":2,"packages":[{"name":"p","rootUri":"p/","packageUri":"lib/","languageVersion":"3.6"},{"name":"q","rootUri":"q/","packageUri":"lib/","languageVersion":"3.6"}]}"#,
+    )
+    .unwrap();
+    let main = root.join("main.dart");
+    let mut names = Interner::new();
+    let mut accepted = |library: &str, part: &str, part_of: &str| {
+        fs::write(&main, format!("import '{library}';\n")).unwrap();
+        fs::write(root.join("p/lib/a.dart"), format!("part '{part}';\n")).unwrap();
+        fs::write(
+            root.join("p/lib/src/p.dart"),
+            format!("part of '{part_of}';\n"),
+        )
+        .unwrap();
+        dartforge_elements::load::load_lenient(&main, &sdk, Some(&config), &mut names)
+            .1
+            .is_empty()
+    };
+    let (p, q) = ("package:p/a.dart", "package:q/a.dart");
+    for (part, part_of, by_p, by_q) in [
+        ("src/p.dart", q, false, true),
+        ("package:q/src/p.dart", p, true, false),
+        ("package:q/src/p.dart", "../a.dart", false, true),
+        ("package:q/src/p.dart", q, false, true),
+    ] {
+        assert_eq!(accepted(p, part, part_of), by_p, "{part} {part_of} by p");
+        assert_eq!(accepted(q, part, part_of), by_q, "{part} {part_of} by q");
+    }
 }
 
 /// `part 'package:p/x.dart'` (`diff_match_patch`,
