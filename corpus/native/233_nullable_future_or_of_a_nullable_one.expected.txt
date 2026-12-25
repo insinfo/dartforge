@@ -1,0 +1,43 @@
+FutureOr<FutureOr<int>?>
+true
+FutureOr<int?>
+FutureOr<int>?
+FutureOr<FutureOr<int?>>
+C<FutureOr<FutureOr<String>?>>
+FutureOr<FutureOr<int>?>
+dynamic dynamic dynamic
+dynamic dynamic
+true
+C<dynamic>
+Object Object Object
+Object? Object?
+true
+C<Object?>
+Null C<Null>? C<Null>?
+C<Null>? C<Null>?
+true
+C<C<Null>?>
+Never C<Never> C<Never>
+C<Never>? C<Null>?
+true
+C<C<Never>?>
+String FutureOr<String> FutureOr<String>
+FutureOr<String>? FutureOr<String?>
+true
+C<FutureOr<String>?>
+String? FutureOr<String?> FutureOr<String?>
+FutureOr<String?> FutureOr<String?>
+true
+C<FutureOr<String?>>
+FutureOr<String> FutureOr<FutureOr<String>> FutureOr<FutureOr<String>>
+FutureOr<FutureOr<String>>? FutureOr<FutureOr<String>?>
+true
+C<FutureOr<FutureOr<String>>?>
+FutureOr<String>? FutureOr<FutureOr<String>?> FutureOr<FutureOr<String>?>
+FutureOr<FutureOr<String>?> FutureOr<FutureOr<String>?>
+true
+C<FutureOr<FutureOr<String>?>>
+FutureOr<String?> FutureOr<FutureOr<String?>> FutureOr<FutureOr<String?>>
+FutureOr<FutureOr<String?>> FutureOr<FutureOr<String?>>
+true
+C<FutureOr<FutureOr<String?>>>

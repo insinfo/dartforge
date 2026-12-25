@@ -1912,10 +1912,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.resolution_or_name(ast, *target) =>
             {
                 let args = self.type_argument_recipes(type_args);
-                let t = self.recipe_rti(&super::rti::Recipe {
-                    text: format!("C{}<{}>", self.ctx.id_rti(c), args.text),
-                    variables: args.variables,
-                });
+                let recipe = self.class_recipe(c, args);
+                let t = self.recipe_rti(&recipe);
                 self.emit(
                     Instruction::CallRuntime {
                         name: "dartforge_rti_object_type".to_string(),

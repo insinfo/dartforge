@@ -2248,6 +2248,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.set_block(join);
     }
 
+    /// The type that the class `c`, written in an expression, denotes with the
+    /// type arguments `args` (recipes separated by `,`). `Null` is the `Null`
+    /// type, the one `null.runtimeType` is, and `FutureOr<T>`, declared as a
+    /// class, is a union: the runtime normalizes it (`FutureOr<dynamic>` is
+    /// `dynamic`).
+    pub(super) fn class_recipe(&self, c: ClassId, args: Recipe) -> Recipe {
+        let class = &self.ctx.program.classes[c.0 as usize];
+        let text = if Some(c) == self.ctx.core.null_class {
+            "U".to_string()
+        } else if Some(class.library) == self.ctx.core.async_library
+            && self.ctx.symbol_name(class.name) == "FutureOr"
+        {
+            format!("O<{}>", args.text)
+        } else if args.text.is_empty() {
+            format!("C{}", self.ctx.id_rti(c))
+        } else {
+            format!("C{}<{}>", self.ctx.id_rti(c), args.text)
+        };
+        let variables = args.variables;
+        Recipe { text, variables }
+    }
+
     /// The instantiation to bounds of `params`, as recipes (the type literal
     /// of a generic class written without arguments, `C` for `C<num>`): a
     /// parameter without a bound is `dynamic`; one with a bound, the bound

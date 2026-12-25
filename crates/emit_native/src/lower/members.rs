@@ -1201,28 +1201,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .get(cid.0 as usize)
                     .map(|d| d.type_params.to_vec())
                     .unwrap_or_default();
-                // `Null` is the `Null` type, the one `null.runtimeType` is.
-                let null = Some(cid) == self.ctx.core.null_class;
-                let mut r = super::rti::Recipe {
-                    text: if null {
-                        "U".to_string()
-                    } else {
-                        format!("C{}", self.ctx.id_rti(cid))
-                    },
+                let mut args = super::rti::Recipe {
+                    text: String::new(),
                     variables: false,
                 };
-                if !params.is_empty() {
-                    let args = self.bounds_instantiation(&params);
-                    r.text.push('<');
-                    for (i, a) in args.iter().enumerate() {
-                        if i > 0 {
-                            r.text.push(',');
-                        }
-                        r.text.push_str(&a.text);
-                        r.variables |= a.variables;
+                for (i, a) in self.bounds_instantiation(&params).iter().enumerate() {
+                    if i > 0 {
+                        args.text.push(',');
                     }
-                    r.text.push('>');
+                    args.text.push_str(&a.text);
+                    args.variables |= a.variables;
                 }
+                let r = self.class_recipe(cid, args);
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {
