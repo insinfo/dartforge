@@ -5116,3 +5116,230 @@ Tamanho em `-O4`, bruto e gzip:
 
 Compilar o `synth1000` custa 0,5% a mais de instruções (298 → 299,4 G), no mesmo
 tempo e memória.
+
+### 16.33 Padrões: cada valor lido uma vez, a forma das condições, a atribuição depois do casamento e o `break` e o `continue` em `switch`
+
+**Os defeitos** (JS80 a JS84 e JS99, `docs/PENDENCIAS.md`), em desenvolvimento e
+em produção, em todos os níveis:
+
+- **Leituras repetidas.** O texto do valor que um padrão testa era repetido em
+  cada uso:
+  - `Counter(value: > 0 && < 2)` chamava o *getter* duas vezes e comparava
+    valores diferentes;
+  - `[int x]` lia `values[0]` duas vezes;
+  - `||`, `?`, `!`, `as`, constantes e relacionais repetiam a leitura;
+  - `value: _` não chamava o *getter*;
+  - o mapa chamava `containsKey` e `[]` sempre;
+  - os casos de um `switch` liam cada um por si.
+- **Precedência.** As condições eram texto sem precedência: `(1 || 2) && > 1`
+  saía como `v === 1 || v === 2 && v > 1`.
+- **Forma do registro.** O teste de forma era pulado sempre que o tipo
+  estático era um registro: `(1, 2)` casava com `(int _,)`.
+- **Atribuição antes do casamento.** Na atribuição por padrão,
+  `(a, [_]) = (1, []);` gravava `a` antes de o resto do padrão falhar.
+- **`break` em laço.** Um `break` sem rótulo dentro de um laço de um caso saía
+  do `switch` inteiro.
+- **`continue` depois de `switch`.** Um `continue` sem rótulo dentro de um
+  `switch` com rótulos de caso, que estava num caso de outro `switch` com
+  rótulos de caso dentro de um laço, voltava ao `while (true)` do `switch` de
+  fora e repetia o caso, em vez de ir para a próxima volta do laço.
+
+**A regra** (`emit_js/src/pattern.rs`):
+
+1. **Precedência.** A condição de cada padrão é um `Js` com a precedência do
+   seu operador de fora. `&&` e `||` põem parênteses no que tem precedência
+   menor.
+2. **Leitura com marcador.** Cada leitura com efeito passa por
+   `FnEmitter::read_value`: *getter*, `length`, `[]`, `sublist`, a consulta do
+   mapa e o valor de um `as`. O subpadrão é escrito primeiro sobre um marcador
+   no lugar do valor (`\u{1}pN\u{1}`, um nome simples para `is_simple`), e o
+   número de marcadores no texto decide:
+   - **0:** não lê. Exceções: o *getter* de um padrão de objeto e o `[]` de um
+     padrão de mapa leem mesmo para `_`, como o `EffectExpression` do CFE.
+   - **1:** a leitura vai para o lugar do marcador.
+   - **2 ou mais:** `(t = leitura, true) && …` com o temporário `t`.
+3. **Lista e mapa.** Na lista, `length` é lido uma vez (comparação, índices
+   do fim e `sublist`), e o elemento cujo padrão não usa o valor não é lido.
+   No mapa, a condição é `m[k] != null || null is V && m.containsKey(k)`
+   (`visitMapPattern` do CFE). `null is V` é `true` para `V` anulável, sai do
+   texto para `V` não anulável e é um teste para uma variável de tipo. A
+   chave de `length` é a do *getter* `List.length` (`list_length_key`), como o
+   `lengthTarget` do CFE: `List(length: 2) && [_, _]` lê `length` uma vez.
+4. **Leituras compartilhadas.** Os padrões que casam com um mesmo valor
+   compartilham as leituras: os casos de um `switch` (instrução e expressão)
+   e os ramos de `||`. A chave de uma leitura segue a do `MatchingCache` do
+   CFE (`createPropertyGetExpression`, `ConstantKey`). Ela junta:
+   - o caminho desde o valor;
+   - o *getter*: só o nome, para membro de instância ou acesso dinâmico
+     (`DynamicAccessKey`: a mesma chamada no mesmo valor roda o mesmo
+     membro, qualquer que seja o tipo que o nomeou: uma sobrescrita, duas
+     interfaces, `List.length` e `Iterable.length`); o membro e os seus
+     argumentos de tipo, para membro de extensão ou de *extension type*
+     (`StaticAccessKey`);
+   - o índice (`[i]` do começo, `[-k]` do fim) e o intervalo do `sublist`;
+   - a constante da chave do mapa, do relacional ou do padrão de constante,
+     pelo valor (`FnEmitter::constant_text`): números, *strings*, `true`,
+     `false` e `null` são o próprio valor; o nome de uma constante é o
+     texto do seu inicializador; `const C(…)` e os literais `const` são o
+     construtor, o tipo estático (com os argumentos de tipo inferidos) e os
+     textos das partes; o resto é o seu texto-fonte, com a unidade e o tipo;
+   - `as T` e `!`, como valores próprios.
+
+   Todo texto do usuário entra na chave entre aspas, e então duas chaves
+   não se emendam (`{'a][0': 5}` e `{'a': [_]}`). `FnEmitter::pattern_scope` conta, antes de
+   escrever, os lugares de cada chave. Uma chave com dois ou mais lugares
+   ganha uma flag e um valor, `(f || (v = leitura, f = true))`. As flags são
+   zeradas antes do primeiro caso. Um relacional e o `==` de uma constante
+   guardam o resultado da comparação. Medido na VM e no dart2js: com uma
+   guarda que falha, o segundo caso não chama de novo nem o operador nem o
+   `==`.
+5. **Leitura sem efeito.** Uma leitura sem efeito dispensa a flag quando nada
+   com efeito pode rodar entre dois dos seus lugares. Isso exige duas
+   condições:
+   - nenhuma guarda tem efeito (`FnEmitter::effect_free_guard`);
+   - nenhuma leitura de nenhum padrão do grupo tem efeito.
+
+   Uma guarda não tem efeito quando só usa:
+   - literais;
+   - locais, menos os `late` com inicializador, que o rodam na primeira
+     leitura;
+   - as variáveis do próprio padrão;
+   - parênteses, `is`, `!` e `&&` e `||`;
+   - o `-` de um primitivo não nulo;
+   - `==` e `!=` com o lado esquerdo primitivo, anulável ou não;
+   - os outros operadores com o lado esquerdo primitivo não nulo, quando o
+     próprio tipo os declara.
+
+   `??`, as chamadas, os *getters* e os operadores do programa ficam de fora,
+   inclusive um operador que uma extensão acrescenta a um primitivo
+   (`String < String`, `bool > bool`). O mesmo vale para o relacional sem
+   efeito da lista acima.
+
+   São leituras sem efeito:
+   - um campo que toda instância do tipo do padrão lê como propriedade de
+     dados da mesma declaração (`accessor_inline::plain_field` e
+     `single_target`);
+   - um relacional com operando literal sobre um valor primitivo não nulo;
+   - o `==` de uma constante literal.
+
+   Dessas, algumas nunca precisam de flag, haja o efeito que houver no grupo
+   (`Read::Stable`): o campo `final`, que nenhum código muda depois que o
+   objeto existe, o relacional e o `==` de literal. Um campo que não é
+   `final` (`Read::Plain`) precisa das duas condições acima. O caso comum
+   (campos `final` comparados com literais, num `switch` que também tem
+   *getters* ou guardas) fica então como antes, sem flag.
+6. **Registro.** O teste de forma só é pulado quando o tipo estático é um
+   registro não anulável com os mesmos posicionais e os mesmos nomes.
+7. **`break`** (`emit_js/src/body.rs`). Cada `switch` guarda o tamanho de
+   `continue_scopes` quando os seus casos começam, e todo laço empilha ali. O
+   `break` sem rótulo usa o rótulo do `switch` só se a pilha não cresceu
+   desde então; senão é o `break;` do laço. Vale para o `switch` geral, para
+   o `while (true)` dos rótulos de caso (clássico e geral) e dentro de
+   *closures*. O SSA (`js_ir`) já resolvia o alvo por uma pilha e recusa
+   padrões.
+
+   **`continue`** (JS99). Um `continue` sem rótulo dentro do `while (true)` de
+   um `switch` com rótulos de caso sai dele com `state = -2`, e depois do
+   `switch` vem o `continue` de novo (`continue_after_switch`). Quando esse
+   `switch` está dentro de outro com rótulos de caso, esse segundo `continue`
+   segue a mesma regra do `continue` sem rótulo (`emit_unlabeled_continue`):
+   sai também do `switch` de fora, até chegar ao laço.
+8. **Atribuição.** Dentro de um `try` (corpo, `catch` e `finally`) ou de uma
+   função local, onde uma falha no meio deixa as variáveis visíveis, a
+   atribuição por padrão grava o valor de cada variável num temporário e
+   guarda `a = t` em `PatternScope::writes`. `pattern_cond` põe
+   `(a = t1, b = t2, true)` no fim da condição. Fora disso, cada variável é
+   gravada quando casa. É a regra do CFE (`hasObservableEffect`,
+   `DelayedAssignment`), e a VM, o dart2js e o DDC fazem igual: um *getter*
+   que lê a variável por uma *closure* vê o valor novo fora do `try`, e o
+   velho dentro dele.
+9. **Outros.** O padrão `[]` testa `length <= 0`, como o CFE. O membro de um
+   *extension type* apagado num padrão de objeto é a chamada estática sobre
+   a representação (`ext_type_read_with_args`). Um `switch` rotulado vai
+   num bloco rotulado: o rótulo marcava a atribuição do valor, e `break L`
+   era um erro de sintaxe.
+
+**Por que é correta.**
+
+- **2.** O marcador conta exatamente as vezes que o texto final avalia o
+  valor. Com 0 o texto não o usa, e só as leituras que o CFE faz mesmo sem
+  uso são escritas. Com 1 a leitura acontece uma vez, no ponto em que o
+  texto a usaria, depois do que vem antes dela na condição. Com 2 ou mais
+  ela acontece uma vez, antes do primeiro uso, e os usos leem o temporário.
+- **4.** A flag faz a leitura acontecer na primeira vez que algum lugar
+  precisa dela, e os outros lugares recebem o mesmo valor, qualquer que seja
+  o caminho de avaliação (curto-circuito, caso que falhou antes). É o que o
+  CFE faz com as variáveis do cache.
+- **5.** Ler de novo uma propriedade de dados dá o mesmo valor se nada a
+  escreveu no meio. Entre dois lugares da mesma chave só rodam:
+  - testes de tipo, que não têm efeito;
+  - atribuições a variáveis do padrão;
+  - leituras do grupo, todas sem efeito por hipótese;
+  - guardas sem efeito: os operadores de um primitivo são os do SDK e não
+    rodam código do programa, ler um local sem inicializador `late` não roda
+    nada, e uma guarda que lança (`~/` por zero) encerra o `switch`.
+
+  Um campo `final` simples recebe o valor nos inicializadores, antes que
+  qualquer código veja o objeto, e nada o escreve depois: relê-lo dá sempre
+  o mesmo valor, com efeito no meio ou não. O mesmo vale para comparar um
+  literal com um valor que já foi lido.
+  Uma `as` ou um `!` que falham lançam e encerram o casamento. Excluídos,
+  porque podem escrever o campo, e com eles as chaves sem efeito voltam a ter
+  flag:
+  - as guardas;
+  - os *getters*;
+  - `[]`, `length` e `containsKey` de coleções não provadas;
+  - os operadores do programa;
+  - o `==` de constantes que não são literais.
+- **7.** O `continue` depois do `switch` só roda quando o `switch` foi
+  deixado por um `continue` sem rótulo. A regra do `continue` sem rótulo leva
+  ao laço mais próximo; repeti-la de onde o `switch` está chega ao mesmo
+  laço.
+- **8.** Os temporários recebem os valores na ordem em que o padrão os
+  casa, e a lista de gravações só roda depois do último teste e da última
+  conversão. Uma falha lança antes de qualquer gravação. As variáveis do
+  padrão são distintas (é erro de compilação repetir uma), e então a ordem
+  das gravações não muda o resultado.
+- **Chaves.** Duas chaves iguais são a mesma leitura: o mesmo nome de
+  instância chama o mesmo membro no mesmo objeto, e textos iguais de
+  constante são o mesmo valor (o tipo estático entra nas criações e nos
+  literais, e o texto-fonte só vale na mesma unidade e com o mesmo tipo).
+- **Limite.** Uma constante que a chave não reduz a valor (`const (1 + 1)`)
+  e o mesmo valor escrito de outra forma são duas chaves. Cada uma lê uma
+  vez, e as duas nunca se misturam.
+
+**Casos.**
+
+- `corpus/js/478_patterns_read_each_value_once.dart` conta as leituras de
+  cada forma com *getters*, um `ListBase` e um `MapBase` que contam. Inclui:
+  - `switch` com guarda que escreve um campo simples;
+  - guarda que lê um local `late` cujo inicializador escreve o campo;
+  - *getter* com efeito no mesmo caso;
+  - valor `dynamic`, aninhamento e o mesmo `||` num laço, para ver as flags
+    zeradas a cada volta.
+- `479_pattern_conditions_keep_their_shape.dart`: precedência em todas as
+  combinações e formas de registro (posicionais, nomes, anulável, `dynamic`,
+  `Object?`).
+- `540_break_in_a_loop_inside_a_switch.dart`: `break` e `continue` em `for`,
+  `while`, `do`, `for-in` e `await for`, `switch` dentro de `switch` e de
+  laço, `try/finally`, rótulos de caso nos dois tipos de `switch`, `async`,
+  `sync*` e *closure*. `continueThroughSwitches` é o JS99, com `switch`
+  clássico e de padrões.
+- `547_pattern_reads_keyed_like_the_front_end.dart`:
+  - *getter* sobrescrito, `G<int>`/`G<num>`, duas interfaces, duas
+    extensões, `Iterable(length:)` com padrão de lista;
+  - constantes pelo valor, com espaço e com `][` no texto;
+  - operador de extensão num primitivo, no relacional e na guarda;
+  - *extension types*;
+  - atribuição vista por um *getter* fora e dentro de `try` e numa função
+    local;
+  - `break` com rótulo de `switch`.
+- `543_pattern_assignment_writes_after_the_match.dart`: atribuição por padrão
+  que falha numa lista, numa conversão de registro `dynamic`, num `!`, no
+  comprimento, num objeto e num mapa, a troca `(a, b) = (b, a)` e o sucesso.
+- `544_collection_patterns_read_once.dart` e
+  `545_patterns_read_each_member_once.dart`: contagens de leituras em listas,
+  mapas e membros, vindas dos testes do nativo.
+
+Os sete saem iguais na VM 3.6.2 e 3.14.5, no dart2js 3.6.2 e 3.14.5 e no
+DDC.

@@ -179,10 +179,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// The shapes with field `name` (`$k` or named): (id, index).
     pub fn shapes_with_field(&self, name: &str) -> Vec<(i64, usize)> {
-        let positional = name
-            .strip_prefix('$')
-            .and_then(|d| d.parse::<usize>().ok())
-            .filter(|k| *k >= 1);
+        let positional = dartforge_frontend::ast::record_position(name);
         let mut exit = Vec::new();
         for (k, (npos, names)) in self.ctx.record_shapes.iter().enumerate() {
             let id = i64::from(SHAPE_BASE_ID) + k as i64;
@@ -225,10 +222,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         pattern: &mut dyn FnMut(&mut Self) -> Operand,
     ) -> Option<Operand> {
         let shapes = self.shapes_with_field(name);
-        let positional = name
-            .strip_prefix('$')
-            .and_then(|d| d.parse::<i64>().ok())
-            .filter(|k| *k >= 1);
+        let positional =
+            dartforge_frontend::ast::record_position(name).and_then(|k| i64::try_from(k).ok());
         if shapes.is_empty() && positional.is_none() {
             return None;
         }
