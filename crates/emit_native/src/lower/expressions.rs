@@ -8,6 +8,7 @@ use crate::hir::*;
 use dartforge_frontend::ast::{self, BinaryOp, ExprId, ExprKind, UnaryOp};
 use dartforge_types::resolved::ExtensionSite;
 use dartforge_types::resolved::{MemberRef, Resolved};
+use dartforge_types::table::TypeId;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Lowers the three short-circuit operators of Dart: &&, || and ??.
@@ -274,29 +275,74 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         {
             return value;
         }
+        let ctx = self.ctx;
+        let member = self.implicit_call_te(ast, expr_id);
+        let class_member = self.call_member_of(expr_id);
+        let args = ctx.bodies.units[self.unit_id.0 as usize]
+            .implicit_call_instantiations
+            .get(&expr_id);
         let span = ast.expr(expr_id).span;
-        let tearoff = if let Some((call, receiver)) = self.implicit_call_te(ast, expr_id) {
+        self.call_as_function(value, member, class_member, args.map(|a| &**a), span)
+    }
+
+    /// The tear-off of the `call` of `value`: `member`, of an extension type
+    /// (with that type), or `class_member`, of a class. A generic `call` where a
+    /// function that is not generic is expected takes `args`, the type arguments
+    /// of the context.
+    fn call_as_function(
+        &mut self,
+        value: Operand,
+        member: Option<(MemberRef, Option<TypeId>)>,
+        class_member: Option<usize>,
+        args: Option<&[TypeId]>,
+        span: dartforge_diagnostics::Span,
+    ) -> Operand {
+        let tearoff = if let Some((call, receiver)) = member {
             self.read_member_te(value, call, receiver, span)
-        } else if let Some(call) = self.call_member_of(expr_id) {
+        } else if let Some(call) = class_member {
             self.method_tearoff(value, call, span)
         } else {
             return value;
         };
-        // A generic `call` where a function that is not generic is expected: the
-        // tear-off with the type arguments of the context.
-        let bodies = &self.ctx.bodies.units[self.unit_id.0 as usize];
-        let Some(args) = bodies.implicit_call_instantiations.get(&expr_id) else {
-            return tearoff;
-        };
-        if self.is_terminated() {
-            return tearoff;
+        match args {
+            Some(args) if !self.is_terminated() => {
+                let tuple = self.type_argument_tuple(args);
+                self.instantiate_closure_value(tearoff, tuple, None)
+            }
+            _ => tearoff,
         }
-        let tuple = self.type_argument_tuple(args);
-        self.instantiate_closure_value(tearoff, tuple, None)
+    }
+
+    /// The function that `value` becomes before it is written, where inference
+    /// says so (`UnitBodyTypes::written_functions`): the element of the
+    /// `for`-`in` over `node`, or the result of the operator of the compound
+    /// assignment, `++` or `--` `node`. No expression has that value.
+    pub(super) fn written_function(
+        &mut self,
+        node: ExprId,
+        value: &Operand,
+        span: dartforge_diagnostics::Span,
+    ) -> Option<Operand> {
+        let ctx = self.ctx;
+        let conversion = ctx.bodies.units[self.unit_id.0 as usize]
+            .written_functions
+            .get(&node)?;
+        let value = value.clone();
+        if self.is_terminated() {
+            return Some(value);
+        }
+        let args = Some(&*conversion.type_args).filter(|a| !a.is_empty());
+        if conversion.call {
+            let member = self.implicit_call_of_type_te(conversion.from);
+            let class_member = self.call_member_of_type(conversion.from);
+            return Some(self.call_as_function(value, member, class_member, args, span));
+        }
+        let tuple = self.type_argument_tuple(args?);
+        Some(self.instantiate_closure_value(value, tuple, None))
     }
 
     /// The tuple of the type arguments `args`, in the current type context.
-    fn type_argument_tuple(&mut self, args: &[dartforge_types::table::TypeId]) -> Operand {
+    fn type_argument_tuple(&mut self, args: &[TypeId]) -> Operand {
         let recipes: Vec<_> = args.iter().map(|&t| self.type_recipe(t)).collect();
         let text: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
         self.recipe_rti(&super::rti::Recipe {
@@ -354,7 +400,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The `call` of the class of `e`'s static type, or of the bound of the type
     /// variable that this type is.
     fn call_member_of(&self, e: ExprId) -> Option<usize> {
-        let t = self.bound_of(self.ctx.get_type_raw(self.unit_id, e)?);
+        self.call_member_of_type(self.ctx.get_type_raw(self.unit_id, e)?)
+    }
+
+    /// [`Self::call_member_of`] a value of static type `t`.
+    fn call_member_of_type(&self, t: TypeId) -> Option<usize> {
+        let t = self.bound_of(t);
         match self.ctx.table.get(self.ctx.erase(t)) {
             dartforge_types::table::Type::Interface { class, .. } => {
                 self.interface_member(*class, "call")
@@ -513,8 +564,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // R5: the expression comes out in the representation of its static type. A
         // `dynamic` (or absent) type forces nothing: the operand stays in the
         // representation it was produced in, and each boundary coerces by the
-        // real type of the operand.
-        if let Some(t) = self.ctx.get_type(self.unit_id, expr_id)
+        // real type of the operand. `(e)` is `e`, which has done it, and which may
+        // be a function by now (`implicit_call_tearoff`) that the type recorded for
+        // `(e)`, an extension type, does not have.
+        if !matches!(ast.expr(expr_id).kind, ExprKind::Parenthesized(_))
+            && let Some(t) = self.ctx.get_type(self.unit_id, expr_id)
             && t != self.ctx.core.dynamic_
             && !self.ctx.is_void(t)
             && !self.is_terminated()

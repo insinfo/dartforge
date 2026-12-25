@@ -4364,6 +4364,18 @@ fn instantiate_async_value(
     if !inf.table.for_compile {
         return t;
     }
+    // The `call` of an object, torn off in the context `FutureOr<value>`, or
+    // here when `value` is itself a `FutureOr`.
+    let inner = expr::inside_parentheses(inf, cx, e);
+    if inf.body_types.units[cx.unit.0 as usize]
+        .implicit_calls
+        .contains(&inner)
+    {
+        return expr::instantiate_implicit_call(inf, cx, inner, t, value);
+    }
+    if let Some(t) = expr::record_implicit_call(inf, cx, inner, t, value) {
+        return t;
+    }
     let instantiated = expr::instantiate_in_context(inf, cx, e, t, value);
     if instantiated != t {
         expr::record_type(inf, cx, e, instantiated);
