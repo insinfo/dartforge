@@ -76,6 +76,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP45 | Compilador comum (CFE) | programa válido recusado | padrão `||` recusado quando os tipos só são iguais depois de normalizados | continua no 3.14.5 | — |
 | UP47 | dart2js | resultado errado sem aviso | `f<int> == f<String>` vale `true` em execução quando o tipo das duas funções é o mesmo | continua no 3.14.5 | parecida, fechada como corrigida: [#47054](https://github.com/dart-lang/sdk/issues/47054) |
 | UP48 | VM (AOT) | resultado errado sem aviso | no executável, `NativeFinalizer(p).callback` devolve `null`, que o tipo não aceita | só no 3.14.5: o membro não existe no 3.6.2 | não buscado |
+| UP49 | Compilador comum (CFE) | programa inválido aceito | padrão constante `case T<int>.new():` sem `const` é aceito | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1020,6 +1021,31 @@ void main() {
 - **Expected:** `[Pointer<Never>, true]`, as `dart run` 3.14.5 prints. The type of the getter, `Pointer<NativeFinalizerFunction>`, does not accept `null`.
 - **Actual:** The executable that `dart compile exe` 3.14.5 makes prints `[Null, false]`. The getter does not exist in 3.6.2.
 - *Origem:* biblioteca do 3.14.5 no nativo, 24/12/2026.
+
+### UP49
+
+**CFE: a constructor call with type arguments is accepted as a constant pattern without `const`**
+
+```dart
+class T<X> {
+  const T();
+}
+
+void main() {
+  Object? x = const T<int>();
+  switch (x) {
+    case T<int>.new():
+      print('matched');
+    default:
+      print('not matched');
+  }
+}
+```
+
+- **Expected:** A compile-time error. In the grammar of the patterns specification, a `constantPattern` that creates an object is a `constObjectExpression`, which starts with `const`: `case const T<int>.new():`.
+- **Actual:** `dart run` and `dart compile js -O2`, 3.6.2 and 3.14.5, compile the program and it prints `matched`. A named constructor (`case T<int>.n():`) is accepted too. Without the parentheses, `case T<int>.new:` is refused, as it should be.
+- **Notes:** `dart analyze` 3.6.2 and 3.14.5 reports `constant_pattern_with_non_constant_expression`.
+- *Origem:* padrões com destaque de construtor (FE28), 24/12/2026.
 
 ## Como repetir
 
