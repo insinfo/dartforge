@@ -87,6 +87,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP61 | Analisador | programa válido recusado | numa extensão de `X Function<X>(X)`, `int Function(int) f() => this;` dá `return_of_invalid_type`; com `this` copiado numa variável, é aceito | continua no 3.14.5 | não buscado |
 | UP63 | Compilador comum (CFE) | programa válido recusado | `b ? f : next`, `g ?? f` e o `switch` com `f` num dos braços, quando `f` é uma variável de tipo função genérica e o contexto não é genérico; com o nome da função no lugar de `f`, é aceito | continua no 3.14.5 | não buscado |
 | UP64 | Compilador comum (CFE) | programa válido recusado | `switch (1) { var n => n++ }` dá erro de atribuição dentro da guarda, mas não há guarda; `case var n: n++;` é aceito | continua no 3.14.5 | não buscado |
+| UP66 | Compilador comum (CFE) | programa válido recusado | com `T extends List<int>`, `final [value, ...] = list;` dá `Object?` a `value`, e não `int`; o mesmo no padrão de mapa; no `for`, o tipo sai certo | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1305,6 +1306,41 @@ void main() {
 - **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 report "Pattern variables can't be assigned inside the guard of the enclosing guarded pattern" for the two lines with `n++` in a `switch` expression. The `switch` statement and the pattern assignment `(n, _) = (n + 1, 0)` are accepted. `dart analyze` of both versions reports no issue.
 - **Notes:** `BodyBuilder.declaredInCurrentGuard` is cleared when the scope of kind `caseHead` ends. For a `switch` expression, `endSwitchExpressionCase` leaves that scope only after the body, so the body still counts as a guard.
 - *Origem:* programa escrito para a JS103, 25/12/2026.
+
+### UP66
+
+**CFE: a list or map pattern over a type variable ignores the bound and gives `Object?` to the elements**
+
+```dart
+int first<T extends List<int>>(T list) {
+  final [value, ...] = list;
+  return value;
+}
+
+int find<T extends Map<String, int>>(T map) {
+  final {'key': value} = map;
+  return value;
+}
+
+int sum<T extends List<int>>(T list) {
+  var total = 0;
+  for (final value in list) {
+    total += value;
+  }
+  return total;
+}
+
+void main() {
+  print(first([1, 2]));
+  print(find({'key': 3}));
+  print(sum([1, 2]));
+}
+```
+
+- **Expected:** `1`, `3`, `3`. The patterns specification gives the element type `T` when the matched type "implements `List<T>`", and `Object?` only when it does not. A value of type `T extends List<int>` has the elements of a `List<int>`, as the `for` loop of `sum` shows.
+- **Actual:** the VM and `dart compile js` of 3.6.2 and of 3.14.5 refuse `first` and `find`: "A value of type 'Object?' can't be returned from a function with return type 'int'". `sum` is accepted. `dart analyze` of both versions reports no issue and infers `int`.
+- **Notes:** Without the `return` the program compiles, and the variable has the static type `Object?`. In `type_inference_engine.dart`, `matchListType` and `matchMapType` look for the superclass only when the type is a `TypeDeclarationType`, so a type parameter gives no match. The analyzer calls `asInstanceOf`, which follows the bound.
+- *Origem:* programa escrito para a suíte de linguagem, 25/12/2026.
 
 ## Como repetir
 
