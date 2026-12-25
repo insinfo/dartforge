@@ -1,0 +1,2228 @@
+diff --git a/corpus/js/716_enum_values_are_constant/main.dart b/corpus/js/716_enum_values_are_constant/main.dart
+new file mode 100644
+index 00000000..8ea7fb61
+--- /dev/null
++++ b/corpus/js/716_enum_values_are_constant/main.dart
+@@ -0,0 +1,102 @@
++// The list of the values of an enum is a constant wherever a constant may be written: through an
++// alias, a prefix, an implicit list of an enhanced enum, a default value, an initializer of a
++// constant constructor, a pattern and an annotation. So is a static function of an extension that
++// comes through a prefix.
++import 'dart:math' as math;
++import 'shades.dart' as p;
++import 'shades.dart' show Shade;
++
++enum E { a, b }
++
++enum G<T> {
++  x<int>(1),
++  y<String>('s');
++
++  const G(this.v);
++  final T v;
++  static const all = values;
++}
++
++mixin M {
++  int get twice => 2;
++}
++
++enum W with M implements Comparable<W> {
++  one,
++  two;
++
++  int compareTo(W o) => index - o.index;
++}
++
++typedef S = E;
++
++class A {
++  final Object o;
++  const A(this.o);
++  const A.named({this.o = E.values});
++}
++
++class B extends A {
++  final List<E> l;
++  const B([List<E> l = S.values])
++      : l = l,
++        super(E.values);
++  const B.more()
++      : l = E.values,
++        super(p.Tint.values);
++  const B.redirect() : this(S.values);
++}
++
++@A(E.values)
++extension type const X(List<E> v) {
++  static const all = X(E.values);
++}
++const spread = [...E.values, ...?p.Shade.values],
++    sets = {...E.values},
++    maps = {E.values: S.values, for2: 1};
++const for2 = [if (true) ...G.values else ...W.values];
++const cond = true ? E.values : p.Shade.values,
++    same = identical(E.values, S.values),
++    eq = E.values == S.values,
++    nn = E.values ?? 1;
++const rec = (E.values, name: p.Shade.values),
++    typed = <List<E>>[E.values],
++    cast = E.values as List<E>,
++    test = E.values is List<E>;
++String f([List<E> l = E.values, List<Shade>? s = p.Tint.all]) => '$l $s';
++String g({List<W> l = W.values}) => '$l';
++void main() {
++  const local = E.values, viaPrefix = p.Shade.values, both = p.Tint.pairs;
++  print([spread, sets, maps, for2]);
++  print([cond, same, eq, nn, rec, typed, cast, test]);
++  print([local, viaPrefix, both, G.all, W.values]);
++  print([
++    const A.named().o,
++    const B().l,
++    const B().o,
++    const B.more().o,
++    const B.redirect().l,
++    X.all
++  ]);
++  print(f());
++  print(g());
++  switch (E.values as Object) {
++    case E.values:
++      print('case');
++    default:
++      print('no');
++  }
++  print(switch (p.Shade.values as Object) {
++    p.Shade.values => 'pattern',
++    _ => 'no'
++  });
++  const twice = p.Value.twice, base = p.Value.base;
++  print([twice(base), const Holder().action(base), p.defaultShade.code]);
++  const sdk = [Duration.secondsPerMinute, DateTime.january, math.pi];
++  print(sdk);
++}
++
++class Holder {
++  final int Function(int) action;
++  const Holder() : action = p.Value.twice;
++}
+diff --git a/corpus/js/716_enum_values_are_constant/shades.dart b/corpus/js/716_enum_values_are_constant/shades.dart
+new file mode 100644
+index 00000000..4520a863
+--- /dev/null
++++ b/corpus/js/716_enum_values_are_constant/shades.dart
+@@ -0,0 +1,18 @@
++enum Shade {
++  pale(1),
++  dark(2);
++
++  const Shade(this.code);
++  final int code;
++  static const first = pale;
++  static const all = values;
++  static const pairs = [values, all];
++}
++
++typedef Tint = Shade;
++const defaultShade = Shade.dark;
++
++extension Value on int {
++  static int twice(int value) => value * 2;
++  static const base = 3;
++}
+diff --git a/corpus/js/717_values_of_a_generic_enum/main.dart b/corpus/js/717_values_of_a_generic_enum/main.dart
+new file mode 100644
+index 00000000..7a31d726
+--- /dev/null
++++ b/corpus/js/717_values_of_a_generic_enum/main.dart
+@@ -0,0 +1,94 @@
++// `E.values` of a generic enum is a `List` of the enum instantiated to bounds, inside the
++// enum and outside it: the enum's own parameters mean nothing in a static member.
++enum Unbounded<T> {
++  x<int>(1),
++  y<String>('s');
++
++  const Unbounded(this.v);
++  final T v;
++  static const all = values;
++}
++
++enum Bounded<T extends num> {
++  x<int>(1),
++  y<double>(2.5);
++
++  const Bounded(this.v);
++  final T v;
++  static final inferred = values;
++  static List<Object> get mine => values;
++
++  static void look() {
++    var l = values;
++    print(l.runtimeType);
++    l = [Bounded.x];
++    print(l.runtimeType);
++    print([...values].runtimeType);
++    print({for (final e in values) e.name: e.v.isNegative});
++    print(values.map((e) => e.v + 1).toList());
++  }
++
++  List<Object> here() {
++    var l = values;
++    return [l.first.v, l.runtimeType, l == inferred];
++  }
++}
++
++enum Dependent<T, U extends List<T>> {
++  written<int, List<int>>(),
++  raw;
++
++  const Dependent();
++  static final all = values;
++}
++
++enum OneOfTwo<K extends Comparable<Object>, V extends Map<K, V?>?> {
++  a<String, Null>(),
++  b<num, Null>();
++
++  static Object get type {
++    final l = values;
++    return l.runtimeType;
++  }
++}
++
++enum Raw<T extends num> { only }
++
++enum Nullable<T extends Object?> { only }
++
++T first<T>(List<T> l) {
++  print(T);
++  return l.first;
++}
++
++const unbounded = Unbounded.values, bounded = Bounded.values;
++const pair = (Unbounded.values, list: [Bounded.values]);
++
++void main() {
++  print([unbounded.runtimeType, Unbounded.all.runtimeType]);
++  print([bounded.runtimeType, Bounded.inferred.runtimeType]);
++  print([Bounded.values.runtimeType, Bounded.mine.runtimeType]);
++  print([pair.$1.runtimeType, pair.list.runtimeType]);
++  print(identical(Bounded.values, bounded));
++  Bounded.look();
++  print(Bounded.x.here());
++  print([
++    bounded is List<Bounded<num>>,
++    (bounded as Object) is List<Bounded<int>>,
++    (unbounded as Object) is List<Unbounded<Object>>,
++  ]);
++  print([Dependent.values.runtimeType, Dependent.all.runtimeType]);
++  print([Dependent.written.runtimeType, Dependent.raw.runtimeType]);
++  print([OneOfTwo.values.runtimeType, OneOfTwo.type]);
++  print([Raw.values.runtimeType, Raw.only.runtimeType]);
++  print([Nullable.values.runtimeType, Nullable.only.runtimeType]);
++  var l = Bounded.values;
++  l = [Bounded.y];
++  print([l, l.runtimeType]);
++  print(first(Bounded.values).v);
++  try {
++    Bounded.values.add(Bounded.x);
++  } catch (e) {
++    print(e is UnsupportedError);
++  }
++}
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 5efcc20f..9ff0d5f0 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -662,17 +662,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+     /// `n` is the number of type parameters the emitter expects; another
+     /// arity is not used.
+     pub fn common_instantiation(&self, arguments: &ast::Arguments, n: usize) -> Option<Vec<Ty>> {
++        self.common_instantiation_at(arguments.span.start, n)
++    }
++
++    /// [`Self::common_instantiation`] of the arguments that start at `offset`.
++    pub fn common_instantiation_at(&self, offset: usize, n: usize) -> Option<Vec<Ty>> {
+         let inst = (|| {
+             let ids = self
+                 .ctx
+                 .bodies
+                 .units
+                 .get(self.unit.0 as usize)?
+-                .instantiation(arguments.span.start)?;
++                .instantiation(offset)?;
+             let tys: Option<Vec<Ty>> = ids.iter().map(|&t| self.common_ty_in_scope(t)).collect();
+             tys.filter(|t| t.len() == n)
+         })();
+-        self.count_instantiation_origin(arguments.span.start, inst.is_some());
++        self.count_instantiation_origin(offset, inst.is_some());
+         inst
+     }
+ 
+diff --git a/crates/emit_js/src/module.rs b/crates/emit_js/src/module.rs
+index af55af4a..3439cf9d 100644
+--- a/crates/emit_js/src/module.rs
++++ b/crates/emit_js/src/module.rs
+@@ -2583,6 +2583,15 @@ fn emit_field_accessors(
+     }
+ }
+ 
++/// The enum `c` as `E.values` has it, `List<E>`: a generic one instantiated to bounds.
++fn raw_enum_type(ctx: &Ctx, c: ClassId) -> Ty {
++    ctx.sym("values")
++        .and_then(|s| ctx.program.class(c).static_members.get(&s).copied())
++        .map(|f| ctx.ty_of(ctx.outline.functions[f.0 as usize].return_type))
++        .and_then(|list| list.args().first().cloned())
++        .unwrap_or_else(|| Ty::iface(c))
++}
++
+ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+     let class = ctx.program.class(c);
+     let Some(decl) = class.decl else { return };
+@@ -4268,18 +4277,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+                     tys = args;
+                 }
+                 // Otherwise the instantiation the common inference chose for
+-                // the value's arguments, or the bounds when it has none.
++                // the value.
+                 let params = ctx.class_params[c.0 as usize].clone();
+                 if tys.is_empty() {
+-                    tys = match &ec.arguments {
+-                        Some(a) if !a.args.is_empty() => {
+-                            e.common_instantiation(a, params.len()).unwrap_or_default()
+-                        }
+-                        _ => params
+-                            .iter()
+-                            .map(|p| e.default_type_arg(&p.bound))
+-                            .collect(),
+-                    };
++                    tys = e
++                        .common_instantiation_at(ec.arguments_start(), params.len())
++                        .unwrap_or_else(|| raw_enum_type(ctx, c).args().to_vec());
+                 }
+                 while tys.len() < params.len() {
+                     tys.push(Ty::Dynamic);
+@@ -4337,7 +4340,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+             ));
+         }
+         if enum_values_live {
+-            let rti = e.rti(&Ty::iface(c));
++            let rti = e.rti(&raw_enum_type(ctx, c));
+             lazy.insert(
+                 0,
+                 format!(
+diff --git a/crates/emit_js/tests/rejection.rs b/crates/emit_js/tests/rejection.rs
+index 225ec374..4e79be2d 100644
+--- a/crates/emit_js/tests/rejection.rs
++++ b/crates/emit_js/tests/rejection.rs
+@@ -146,3 +146,31 @@ fn with_a_large_stack(test: fn()) {
+         .join()
+         .unwrap();
+ }
++
++#[test]
++fn prefixed_enum_constants_in_constructor_initializers() {
++    let dir = tempfile::tempdir().unwrap();
++    let main = dir.path().join("main.dart");
++    std::fs::write(
++        dir.path().join("flag.dart"),
++        "enum Flag { off, on }
++         typedef State = Flag;
++         extension Ext on Flag { static Flag first() => Flag.off; }",
++    )
++    .unwrap();
++    std::fs::write(
++        &main,
++        "import 'flag.dart' as p;
++         class Holder {
++           final List<p.Flag> flags;
++           final p.Flag Function() first;
++           const Holder() : flags = p.State.values, first = p.Ext.first;
++         }
++         void main() { const h = Holder(); print(h.flags); }",
++    )
++    .unwrap();
++    for web in [true, false] {
++        let found = errors(std::slice::from_ref(&main), web);
++        assert!(found.is_empty(), "{found:?}");
++    }
++}
+diff --git a/crates/emit_js/tests/rejection/cfe_3_6_2.txt b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+index 34e4b5ec..2b2c33af 100644
+--- a/crates/emit_js/tests/rejection/cfe_3_6_2.txt
++++ b/crates/emit_js/tests/rejection/cfe_3_6_2.txt
+@@ -4450,3 +4450,899 @@ mixin M { late final String _m; }
+ === refused 1
+ void f(dynamic xs) { for (const x in xs) {} }
+ void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.mine;
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = [E.mine];
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.zz;
++void main() {}
++=== refused 2
++enum E { a } typedef S = E;
++const x = S.zz;
++void main() {}
++=== refused 2
++enum E { a }
++const x = E.values.length;
++void main() {}
++=== refused 2
++enum E { a }
++const x = E.values[0];
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++const x = C.values;
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++const x = {...C.values};
++void main() {}
++=== refused 2
++class C { static List<int> get values => [1]; }
++void q([Object o = C.values]) {}
++void main() {}
++=== refused 2
++extension X on int { static List<int> get values => []; }
++const x = X.values;
++void main() {}
++=== refused 2
++extension type T(int i) { static List<int> get values => []; }
++const x = T.values;
++void main() {}
++=== refused 2
++enum E { a; int g() => 1; }
++void q() { const x = E.a.g; print(x); }
++void main() {}
++=== refused 2
++enum E { a, b; static List<E> get mine => values; static int f() => 1; }
++const x = E.f();
++void main() {}
++=== refused 2
++enum E { a }
++const List<int> x = E.values;
++void main() {}
++=== refused 2
++import 'lib.dart' as p;
++const x = p.Tint.zz;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== refused 2
++import 'lib.dart' deferred as p;
++const x = p.Shade.values;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object o; const Z() : o = p.Tint.values; }
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== accepted
++import 'lib.dart' as p;
++class Z { final Object o; const Z() : o = p.Shade.values; } const z = Z(); const f = p.Tint.values;
++void main() {}
++// lib.dart
++enum Shade { pale, dark }
++typedef Tint = Shade;
++=== refused 1
++enum H<T extends num, U extends Map<T, U>?> { raw; const H(); }
++void main() { print(H.raw); }
++=== refused 1
++enum H<T extends num, U extends Map<T, U>?> { raw }
++void main() { print(H.raw); }
++=== refused 1
++enum F<T extends F<T>> { raw }
++void main() { print(F.raw); }
++=== refused 1
++enum F<T extends Comparable<T>> { raw }
++void main() { print(F.raw); }
++=== refused 2
++enum G<T extends num> { x(1); const G(this.v); final T v; }
++void main() { List<G<int>> l = G.values; print(l); }
++=== refused 1
++enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
++void main() { print(G.x.l); }
++=== refused 2
++enum G<T extends num> { x(1); const G(this.v); final T v; }
++void main() { for (final g in G.values) { int i = g.v; print(i); } }
++=== refused 2
++enum G<T> { x, y(); T? get t => null; List<T> get l => []; }
++void main() { List<int> l = G.x.l; print([l, G.y.t]); }
++=== refused 1
++enum E<T extends num> { a<String>() }
++void main() { print(E.a); }
++=== refused 1
++enum E<T> { a(1) }
++void main() { print(E.a); }
++=== refused 1
++enum E<T> { a<int, int>() }
++void main() { print(E.a); }
++=== refused 1
++enum E<T extends Object> { a, b(); static List<E<int>> l = values; }
++void main() { print(E.l); }
++=== accepted
++enum G<T> { x(1); const G(this.v); final T v; } void main() { for (final g in G.values) { int i = g.v; print(i); } }
++=== accepted
++enum G<T extends num> {
++          x(1), y<double>(2.5), z;
++          const G([this.v]);
++          final T? v;
++          static const all = values;
++          static final inferred = values;
++          static List<G<num>> get mine => values;
++          void look() { var l = values; l = [G.x]; }
++        }
++        enum U<T> { a, b(); const U(); }
++        enum D<T, S extends List<T>> { raw }
++        class K {
++          final G<int> one;
++          final List<G<num>> all;
++          const K(this.one, [this.all = G.values]);
++        }
++        const c = G.values;
++        const List<G<num>> typed = [G.x, G.y, G.z];
++        const Map<G<int>, int> keys = {G.x: 1};
++        const k = K(G.x);
++        void main() {
++          var l = G.values;
++          l = [G.y];
++          final num? v = l.first.v;
++          List<U<dynamic>> u = U.values;
++          D<dynamic, List<Object?>> d = D.raw;
++          print([v, u, d]);
++        }
++=== refused 3
++import 'lib.dart' deferred as p;
++class N { const N(Object? o); }
++@N(const p.K())
++void main() {}
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.Shade.pale) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.Shade.first) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.K.c) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((const p.K()) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.K) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.Tint) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.top) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.fn) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert(((p.K.c, 1)) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.K.c + 1) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.fn as p.K Function()) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((p.gen<int>) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { const Z() : assert((identical(p.K.c, 1)) != 5); }
++void main() { Z(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() { switch (1 as Object) { case const (const p.K()): print(1); default: print(2); } }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void f([Object? o = const p.K()]) => print(o);
++void main() { f(); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o = const p.K(); const Z(); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.Shade.pale; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.Shade.first; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.K.c; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = const p.K(); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.K; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.Tint; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.top; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.fn; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = (p.K.c, 1); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.K.c + 1; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.fn as p.K Function(); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = p.gen<int>; }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++class Z { final Object? o; const Z() : o = identical(p.K.c, 1); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() { const x = [const p.K()]; print(x); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.Shade.pale); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.Shade.first); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.K.c); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(const p.K()); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.K); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.Tint); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.top); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.fn); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super((p.K.c, 1)); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.K.c + 1); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.fn as p.K Function()); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(p.gen<int>); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 3
++import 'lib.dart' deferred as p;
++class A { final Object? o; const A(this.o); }
++class Z extends A { const Z() : super(identical(p.K.c, 1)); }
++void main() { print(Z().o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++const x = const p.K();
++void main() { print(x); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const [p.K()]); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const [p.K.n()]); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const p.K.n()); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print([const p.K()]); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const p.G<int>()); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const [p.G<int>()]); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const p.TK()); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const {1: p.TK.n()}); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== refused 2
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(const p.G()); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== accepted
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print(p.K()); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== accepted
++import 'lib.dart' deferred as p;
++void main() async { await p.loadLibrary(); print([p.K.n()]); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
++=== accepted
++import 'lib.dart' deferred as p;
++import 'lib.dart' as q;
++class p2 {}
++class Z { final Object? o; const Z(q.K p) : o = p; const Z.a(Object p) : o = q.K.c; const Z.b() : o = const q.K(); const Z.c(p) : o = p == 1; }
++Object f(q.K p) => [p.runtimeType, p.hashCode];
++void main() { print(const Z.b().o is q.K); print(Z.a(1).o); }
++// lib.dart
++enum Shade { pale, dark; static const first = pale; static int f() => 1; }
++typedef Tint = Shade;
++class K { static const c = 1; static int f() => 2; const K(); const K.n(); }
++const top = 5;
++int fn() => 1;
++T gen<T>(T t) => t;
++class G<T> { const G(); }
++typedef TK = K;
+diff --git a/crates/emit_native/src/lower/enums.rs b/crates/emit_native/src/lower/enums.rs
+index 0ce22161..56eef2e7 100644
+--- a/crates/emit_native/src/lower/enums.rs
++++ b/crates/emit_native/src/lower/enums.rs
+@@ -426,6 +426,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             crate::context::escape_str(self.ctx.symbol_name(class.name))
+         );
+         let consts: Vec<VariableId> = class.enum_constants.clone();
++        let list_type = self.enum_values_type(cid);
+         self.generated_constant(&symbol, true, |b| {
+             let mut elements = Vec::with_capacity(consts.len());
+             for v in consts {
+@@ -433,17 +434,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 elements.push((x, 3));
+             }
+             let l = b.emit(Instruction::AllocList { elements }, Type::Ref);
+-            if let Some(list) = b.ctx.core.list_class {
+-                let ty = b.recipe_rti(&super::rti::Recipe {
+-                    text: format!("C{}<C{}>", b.ctx.id_rti(list), b.ctx.id_rti(cid)),
+-                    variables: false,
+-                });
++            if let Some(list_type) = list_type {
++                let recipe = b.type_recipe(list_type);
++                let ty = b.recipe_rti(&recipe);
+                 b.define_rti(l.clone(), ty);
+             }
+             l
+         })
+     }
+ 
++    /// The static type of `E.values`: `List<E>`, with a generic enum
++    /// instantiated to bounds.
++    fn enum_values_type(&self, cid: ClassId) -> Option<dartforge_types::table::TypeId> {
++        let class = &self.ctx.program.classes[cid.0 as usize];
++        let getter = self
++            .ctx
++            .interner
++            .lookup("values")
++            .and_then(|s| class.static_members.get(&s))?;
++        Some(self.ctx.outline.functions[getter.0 as usize].return_type)
++    }
++
++    /// The arguments of the raw enum, from the element type of its `values`.
++    fn raw_enum_arguments(&self, cid: ClassId) -> Vec<dartforge_types::table::TypeId> {
++        use dartforge_types::table::Type::Interface;
++        let Some(list) = self.enum_values_type(cid) else {
++            return Vec::new();
++        };
++        let Interface { args, .. } = self.ctx.table.get(list) else {
++            return Vec::new();
++        };
++        match args.first().map(|&e| self.ctx.table.get(e)) {
++            Some(Interface { args, .. }) => args.to_vec(),
++            _ => Vec::new(),
++        }
++    }
++
+     /// Body of the lazy getter of an enum value: creates the canonical
+     /// object on the first read.
+     pub fn lower_enum_value(&mut self, vid: VariableId) {
+@@ -518,49 +544,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let params_len = self.ctx.outline.classes[cid.0 as usize].type_params.len();
+             // Without written arguments, those that inference gave the
+             // constructor call (`v2(y: 2)` is an `EnumAll<num, int>`).
+-            let inferred: Option<Vec<dartforge_types::table::TypeId>> = e.constants[index]
+-                .arguments
+-                .as_ref()
+-                .and_then(|a| {
+-                    self.ctx
+-                        .bodies
+-                        .units
+-                        .get(unit.0 as usize)?
+-                        .instantiation(a.span.start)
+-                })
+-                .filter(|t| t.len() == params_len)
+-                .map(<[dartforge_types::table::TypeId]>::to_vec);
+-            let recipe = if let Some(types) = inferred.filter(|_| written_set.is_empty()) {
++            let recipe = if written_set.is_empty() {
++                let types = self
++                    .ctx
++                    .bodies
++                    .units
++                    .get(unit.0 as usize)
++                    .and_then(|b| b.instantiation(e.constants[index].arguments_start()))
++                    .filter(|t| t.len() == params_len)
++                    .map_or_else(|| self.raw_enum_arguments(cid), |t| t.to_vec());
+                 let mut r = super::rti::Recipe {
+                     text: String::new(),
+                     variables: false,
+                 };
+-                for (i, t) in types.iter().enumerate() {
++                for (i, t) in types.into_iter().enumerate() {
+                     if i > 0 {
+                         r.text.push(',');
+                     }
+-                    let x = self.type_recipe(*t);
+-                    r.text.push_str(&x.text);
+-                    r.variables |= x.variables;
+-                }
+-                r
+-            } else if written_set.is_empty() {
+-                let params = self.ctx.outline.classes[cid.0 as usize].type_params.clone();
+-                let mut r = super::rti::Recipe {
+-                    text: String::new(),
+-                    variables: false,
+-                };
+-                for (i, p) in params.iter().enumerate() {
+-                    if i > 0 {
+-                        r.text.push(',');
+-                    }
+-                    // Without a written bound, `dynamic` (instantiate to bounds).
+-                    let d = self.ctx.table.param(*p);
+-                    if !d.explicit {
+-                        r.text.push('D');
+-                        continue;
+-                    }
+-                    let x = self.type_recipe(d.bound);
++                    let x = self.type_recipe(t);
+                     r.text.push_str(&x.text);
+                     r.variables |= x.variables;
+                 }
+diff --git a/crates/frontend/src/ast.rs b/crates/frontend/src/ast.rs
+index 22097931..e6f57746 100644
+--- a/crates/frontend/src/ast.rs
++++ b/crates/frontend/src/ast.rs
+@@ -370,6 +370,17 @@ pub struct EnumConstant {
+     pub arguments: Option<Arguments>,
+ }
+ 
++impl EnumConstant {
++    /// Where the inference records the type arguments of the value's creation:
++    /// the start of its arguments, or the end of its name without them (`E()`
++    /// is implicit), where no written list starts.
++    pub fn arguments_start(&self) -> usize {
++        self.arguments
++            .as_ref()
++            .map_or(self.name.span.end, |a| a.span.start)
++    }
++}
++
+ #[derive(Debug, serde::Serialize, serde::Deserialize)]
+ pub struct ExtensionDecl {
+     pub name: Option<Name>,
+diff --git a/crates/types/src/const_eval/citations.rs b/crates/types/src/const_eval/citations.rs
+index 6e05a7c1..79049854 100644
+--- a/crates/types/src/const_eval/citations.rs
++++ b/crates/types/src/const_eval/citations.rs
+@@ -202,17 +202,10 @@ impl Citations {
+ 
+     fn function(&mut self, program: &Program, f: FunctionElementId) {
+         let fe = program.function(f);
+-        match (fe.variable, fe.class) {
+-            (Some(v), _) => self.variable(program, v),
+-            // `values`, whose value is that of every constant.
+-            (None, Some(k))
+-                if fe.static_
+-                    && fe.node == FunctionRef::None
+-                    && program.class(k).kind == ClassKind::Enum =>
+-            {
+-                self.cite(program, Cited::Class(k));
+-            }
+-            _ => {}
++        if let Some(v) = fe.variable {
++            self.variable(program, v);
++        } else if let Some(k) = super::enum_values_owner(program, fe) {
++            self.cite(program, Cited::Class(k));
+         }
+     }
+ 
+diff --git a/crates/types/src/const_eval/cycles.rs b/crates/types/src/const_eval/cycles.rs
+index 42c1d554..d260350b 100644
+--- a/crates/types/src/const_eval/cycles.rs
++++ b/crates/types/src/const_eval/cycles.rs
+@@ -1179,14 +1179,7 @@ impl<'p, 'a> Walk<'p, 'a> {
+                 if fe.kind == FunctionKind::ImplicitAccessor {
+                     fe.variable
+                 } else {
+-                    // The enum's synthetic `values` getter.
+-                    if fe.node == FunctionRef::None
+-                        && fe.variable.is_none()
+-                        && fe.static_
+-                        && let Some(k) = fe.class
+-                        && program.class(k).kind == ClassKind::Enum
+-                        && m.interner.resolve(fe.name) == "values"
+-                    {
++                    if let Some(k) = super::enum_values_owner(program, fe) {
+                         self.output.push(Target::Values(k));
+                     }
+                     None
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index bbbbacd5..8b2d7bfc 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -2553,13 +2553,32 @@ impl<'a> Engine<'a> {
+         let ExprKind::Identifier(n) = &self.ast(u).expr(p).kind else {
+             return false;
+         };
++        self.deferred_prefix_name(u, n.sym)
++    }
++
++    /// [`Self::deferred_prefix`] of the import prefix that `e` starts with (`p` of
++    /// `p.C.the_name`).
++    pub(super) fn starts_with_deferred_prefix(&self, u: UnitId, mut e: ExprId) -> bool {
++        while let ExprKind::Property { target, .. } | ExprKind::TypeArguments { target, .. } =
++            &self.ast(u).expr(e).kind
++        {
++            e = *target;
++        }
++        matches!(
++            self.resolved(u, e),
++            Some(Resolved::Prefix(_)) | Some(Resolved::Element(Element::Prefix(..)))
++        ) && self.deferred_prefix(u, e)
++    }
++
++    /// [`Self::deferred_prefix`] by the name of the prefix.
++    pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
+         let lib = self.program.unit(u).library;
+         let mut imports = self
+             .program
+             .library(lib)
+             .imports
+             .iter()
+-            .filter(|i| i.unit == u && i.prefix == Some(n.sym));
++            .filter(|i| i.unit == u && i.prefix == Some(prefix));
+         match (imports.next(), imports.next()) {
+             (Some(i), None) => i.deferred,
+             _ => false,
+@@ -2945,16 +2964,7 @@ impl<'a> Engine<'a> {
+             })
+             | Some(Resolved::ExtensionMember { member: f, .. }) => {
+                 let fe = self.program.function(f);
+-                // An enum's `values`: the synthetic `const` field whose initializer
+-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
+-                // in the model, a static getter without a node.
+-                if fe.node == FunctionRef::None
+-                    && fe.static_
+-                    && fe.kind == FunctionKind::Getter
+-                    && let Some(k) = fe.class
+-                    && self.program.class(k).kind == ClassKind::Enum
+-                    && self.interner.resolve(fe.name) == "values"
+-                {
++                if let Some(k) = super::enum_values_owner(self.program, fe) {
+                     return self.enum_values(u, error_at, k);
+                 }
+                 if fe.kind == FunctionKind::ImplicitAccessor
+@@ -3117,16 +3127,24 @@ impl<'a> Engine<'a> {
+         self.generic(u, error_at, false)
+     }
+ 
++    /// The enum `k` as `k.values` has it, `List<k>`: instantiated to bounds.
++    fn raw_enum(&mut self, k: ClassId) -> TypeId {
++        let list = self
++            .interner
++            .lookup("values")
++            .and_then(|s| self.program.class(k).static_members.get(&s))
++            .map(|f| self.outline.functions[f.0 as usize].return_type);
++        match list.map(|t| self.table.get(t)) {
++            Some(Type::Interface { args, .. }) if args.len() == 1 => args[0],
++            _ => self.core.dynamic_,
++        }
++    }
++
+     /// The value of `E.values`: `List<E>` with the value of each constant, in
+     /// order; an invalid constant invalidates the list (without its own
+     /// report).
+     fn enum_values(&mut self, u: UnitId, error_at: ExprId, k: ClassId) -> R {
+-        let n = self.program.class(k).type_params.len();
+-        let element = self.table.intern(Type::Interface {
+-            class: k,
+-            args: vec![self.core.dynamic_; n].into_boxed_slice(),
+-            nullable: false,
+-        });
++        let element = self.raw_enum(k);
+         let element = self.erase(element);
+         let typ = self.interface(self.core.list_class, vec![element]);
+         let mut list = Vec::new();
+@@ -3543,7 +3561,6 @@ impl<'a> Engine<'a> {
+         decl: ast::DeclId,
+         index: usize,
+     ) -> Constant {
+-        let _ = (unit, decl);
+         let Some(k) = self.program.variable(v).class else {
+             return Constant::Value(Value::new(
+                 self.core.dynamic_,
+@@ -3553,18 +3570,30 @@ impl<'a> Engine<'a> {
+                 },
+             ));
+         };
+-        // The constant's type (the written instantiation, `a<int>()`, or the one
+-        // from the bounds), like the analyzer's `DartObject`.
++        // The constant's type (the written instantiation, `a<int>()`, the inferred
++        // one, or the bounds), like the analyzer's `DartObject`.
+         let vd = &self.outline.variables[v.0 as usize];
+         let typ = match vd.declared_type.or(vd.inferred) {
+             Some(t) => t,
+             None => {
+-                let n = self.program.class(k).type_params.len();
+-                self.table.intern(Type::Interface {
+-                    class: k,
+-                    args: vec![self.core.dynamic_; n].into_boxed_slice(),
+-                    nullable: false,
+-                })
++                let inferred = match &self.ast(unit).decl(decl).kind {
++                    ast::DeclKind::Enum(en) => en.constants.get(index),
++                    _ => None,
++                }
++                .and_then(|value| {
++                    self.body
++                        .units
++                        .get(unit.0 as usize)?
++                        .instantiation(value.arguments_start())
++                });
++                match inferred {
++                    Some(args) => self.table.intern(Type::Interface {
++                        class: k,
++                        args: args.into(),
++                        nullable: false,
++                    }),
++                    None => self.raw_enum(k),
++                }
+             }
+         };
+         let the_name = self.interner.resolve(self.program.variable(v).name);
+diff --git a/crates/types/src/const_eval/mod.rs b/crates/types/src/const_eval/mod.rs
+index 474b3503..3d1fd73b 100644
+--- a/crates/types/src/const_eval/mod.rs
++++ b/crates/types/src/const_eval/mod.rs
+@@ -19,7 +19,9 @@ use crate::resolve::OutlineTypes;
+ use crate::resolved::BodyTypes;
+ use crate::table::{CoreTypes, TypeTable};
+ use dartforge_diagnostics::Diagnostic;
+-use dartforge_elements::model::{LibraryId, Program, UnitId};
++use dartforge_elements::model::{
++    ClassId, ClassKind, FunctionElement, FunctionKind, FunctionRef, LibraryId, Program, UnitId,
++};
+ use dartforge_intern::Interner;
+ use std::collections::HashSet;
+ 
+@@ -27,6 +29,16 @@ pub(crate) use evaluation::forwards_const;
+ pub use exhaustiveness::WitnessPart;
+ pub use verifier::CODES;
+ 
++/// The enum's list is its only synthetic static const getter.
++pub(crate) fn enum_values_owner(program: &Program, f: &FunctionElement) -> Option<ClassId> {
++    if f.kind == FunctionKind::Getter && f.static_ && f.const_ && f.node == FunctionRef::None {
++        f.class
++            .filter(|&k| program.class(k).kind == ClassKind::Enum)
++    } else {
++        None
++    }
++}
++
+ /// The witnesses with parts of the non-exhaustive `switch`es of library
+ /// `lib`, by (unit, offset of the `switch`): the `diagnostic.data` that
+ /// `AddMissingSwitchCases` reads. Runs the constant verifier only for that
+diff --git a/crates/types/src/const_eval/potential.rs b/crates/types/src/const_eval/potential.rs
+index 7a62cb9a..752971bb 100644
+--- a/crates/types/src/const_eval/potential.rs
++++ b/crates/types/src/const_eval/potential.rs
+@@ -170,9 +170,13 @@ pub fn collect_into(
+             if let ExprKind::Property { target: t2, .. } = &a.expr(*target).kind
+                 && matches!(a.expr(*t2).kind, ExprKind::Identifier(_))
+             {
+-                match getter_variable(m, cx, e) {
+-                    Some(Some(true)) | Some(None) => return,
+-                    Some(Some(false)) => {
++                if m.starts_with_deferred_prefix(u, *t2) {
++                    nodes.push(span);
++                    return;
++                }
++                match prefixed_constant(m, cx, e) {
++                    Some(true) => return,
++                    Some(false) => {
+                         nodes.push(name.span);
+                         return;
+                     }
+@@ -351,26 +355,27 @@ fn element(
+     }
+ }
+ 
+-/// A getter that reads a variable: `Some(Some(const))`; a getter without a
+-/// variable: `Some(None)`; something else: `None`.
+-fn getter_variable(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<Option<bool>> {
++/// Whether the resolved member of `prefix.Type.member` can be constant.
++fn prefixed_constant(m: &Engine<'_>, cx: &Ctx, e: ExprId) -> Option<bool> {
+     match m.resolved(cx.unit, e)? {
+         Resolved::Element(Element::Variable(v))
+         | Resolved::Member {
+             member: MemberRef::Variable(v),
+             ..
+-        } => Some(Some(m.program.variable(*v).const_)),
++        } => Some(m.program.variable(*v).const_),
+         Resolved::Element(Element::Function(f))
+         | Resolved::Member {
+             member: MemberRef::Function(f),
+             ..
+-        } => {
++        }
++        | Resolved::ExtensionMember { member: f, .. } => {
+             let fe = m.program.function(*f);
+             match fe.kind {
++                FunctionKind::Function | FunctionKind::Operator if fe.static_ => Some(true),
+                 FunctionKind::ImplicitAccessor => {
+-                    Some(fe.variable.map(|v| m.program.variable(v).const_))
++                    Some(fe.variable.is_none_or(|v| m.program.variable(v).const_))
+                 }
+-                FunctionKind::Getter => Some(Some(false)),
++                FunctionKind::Getter => Some(super::enum_values_owner(m.program, fe).is_some()),
+                 _ => None,
+             }
+         }
+@@ -385,6 +390,11 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+     let span = a.expr(e).span;
+     let res = m.resolved(u, e);
+     if let ExprKind::Property { target, name, .. } = &a.expr(e).kind {
++        // `PrefixedIdentifier.isDeferred`.
++        if m.starts_with_deferred_prefix(u, *target) {
++            nodes.push(span);
++            return;
++        }
+         if m.interner.resolve(name.sym) == "length" {
+             collect_into(m, cx, *target, params_list, true, nodes);
+             return;
+@@ -434,7 +444,8 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+         | Some(Resolved::Member {
+             member: MemberRef::Function(f),
+             ..
+-        }) => {
++        })
++        | Some(Resolved::ExtensionMember { member: f, .. }) => {
+             let fe = m.program.function(*f);
+             match fe.kind {
+                 FunctionKind::ImplicitAccessor => {
+@@ -442,6 +453,7 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+                         nodes.push(span);
+                     }
+                 }
++                FunctionKind::Getter if super::enum_values_owner(m.program, fe).is_some() => {}
+                 FunctionKind::Getter | FunctionKind::Setter => nodes.push(span),
+                 _ => {
+                     let top_level = fe.class.is_none() && fe.extension.is_none();
+diff --git a/crates/types/src/const_eval/verifier.rs b/crates/types/src/const_eval/verifier.rs
+index 4904ce81..1657d0c2 100644
+--- a/crates/types/src/const_eval/verifier.rs
++++ b/crates/types/src/const_eval/verifier.rs
+@@ -451,6 +451,35 @@ impl Verifier<'_, '_> {
+         !is_const
+     }
+ 
++    /// `_checkForConstDeferredClass` (`error_verifier.dart`): a constant creation
++    /// of a class that comes through a deferred prefix, at the constructor's name.
++    fn deferred_creation(&mut self, a: &ast::Ast, ty: ast::TypeId, constructor: Option<ast::Name>) {
++        let ast::TypeKind::Named { name, .. } = &a.ty(ty).kind else {
++            return;
++        };
++        let ([p, class] | [p, class, _]) = &name[..] else {
++            return;
++        };
++        let named = (self.m.program)
++            .lookup_prefixed_in_unit(self.unit, p.sym, class.sym)
++            .and_then(|b| b.getter);
++        if named.is_some() && self.m.deferred_prefix_name(self.unit, p.sym) {
++            let written = a.ty(ty).span;
++            let span = Span {
++                start: written.start,
++                end: constructor.map_or(written.end, |n| n.span.end),
++            };
++            self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
++        }
++    }
++
++    /// From `start` to the `>` that follows `end`.
++    fn up_to_the_bracket(&self, start: usize, end: usize) -> Span {
++        let source = &self.m.program.unit(self.unit).source;
++        let end = source[end..].find('>').map_or(end, |i| end + i + 1);
++        Span { start, end }
++    }
++
+     /// Whether the constructor `name` of `class` is `const`, also a forwarded one
+     /// and the primary of an extension type; `None` without that constructor.
+     fn const_constructor(&self, class: ClassId, name: dartforge_intern::SymbolId) -> Option<bool> {
+@@ -1796,6 +1825,7 @@ impl Verifier<'_, '_> {
+                 // `visitInstanceCreationExpression` (`isConst`: `const`, or
+                 // without a keyword in a constant context).
+                 if const_ || (keyword.is_none() && in_const) {
++                    self.deferred_creation(a, *ty, *constructor);
+                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                 }
+                 if const_ {
+@@ -1821,6 +1851,17 @@ impl Verifier<'_, '_> {
+                     {
+                         written_ones.extend(type_args.iter().copied());
+                     }
++                    // `_checkForConstDeferredClass`: at `p.C<T>` or `p.C.the_name`.
++                    if self.m.starts_with_deferred_prefix(u, *target) {
++                        let written = a.expr(*target).span;
++                        let span = match arguments.type_args.last() {
++                            Some(&last) => {
++                                self.up_to_the_bracket(written.start, a.ty(last).span.end)
++                            }
++                            None => written,
++                        };
++                        self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
++                    }
+                     for x in written_ones {
+                         self.without_type_parameters(a, x, c::CONST_WITH_TYPE_PARAMETERS, &[]);
+                     }
+diff --git a/crates/types/src/inference/calls.rs b/crates/types/src/inference/calls.rs
+index 4bd9a6de..a07ed4b2 100644
+--- a/crates/types/src/inference/calls.rs
++++ b/crates/types/src/inference/calls.rs
+@@ -3029,10 +3029,15 @@ impl<'a> BodyInferrer<'a> {
+             .and_then(|v| self.outline.variables[v.0 as usize].declared_type)
+             .unwrap_or(self.core.dynamic_);
+         let this = self.class_this_type(c);
++        // An enum without a declared constructor has the implicit `const E()`.
++        let positional: Box<[TypeId]> = match self.program.class(c).kind {
++            dartforge_elements::model::ClassKind::Enum => Box::new([]),
++            _ => Box::new([t]),
++        };
+         self.table.intern(Type::Function {
+             type_params: Box::new([]),
+             ret: this,
+-            positional: Box::new([t]),
++            positional,
+             optional: Box::new([]),
+             named: Box::new([]),
+             nullable: false,
+diff --git a/crates/types/src/inference/expr.rs b/crates/types/src/inference/expr.rs
+index 17ae7f7e..6f20b754 100644
+--- a/crates/types/src/inference/expr.rs
++++ b/crates/types/src/inference/expr.rs
+@@ -8323,9 +8323,12 @@ impl<'a> BodyInferrer<'a> {
+             let fe = self.program.function(f);
+             match (fe.kind, fe.variable) {
+                 (FunctionKind::ImplicitAccessor, Some(v)) => var_const(v),
+-                (FunctionKind::Getter | FunctionKind::Setter, _) => false,
++                (FunctionKind::Getter, _) => {
++                    crate::const_eval::enum_values_owner(self.program, fe).is_some()
++                }
++                (FunctionKind::Setter, _) => false,
+                 // A tear-off of a top-level or static function is constant.
+-                _ => fe.static_ || fe.class.is_none(),
++                _ => fe.static_ || (fe.class.is_none() && fe.extension.is_none()),
+             }
+         };
+         let ref_const = |r: Option<&Resolved>| match r {
+@@ -8340,7 +8343,8 @@ impl<'a> BodyInferrer<'a> {
+             Some(Resolved::Member {
+                 member: MemberRef::Function(f),
+                 ..
+-            }) => fun_const(*f),
++            })
++            | Some(Resolved::ExtensionMember { member: f, .. }) => fun_const(*f),
+             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
+             _ => false,
+         };
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index 6999affe..280ec6c9 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -2572,6 +2572,16 @@ fn enum_has_synthetic(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
+     })
+ }
+ 
++/// The arguments of the enum value `k`, which has none.
++fn no_arguments(k: &ast::EnumConstant) -> ast::Arguments {
++    let start = k.arguments_start();
++    ast::Arguments {
++        span: dartforge_diagnostics::Span { start, end: start },
++        type_args: Box::new([]),
++        args: Box::new([]),
++    }
++}
++
+ /// The implicit type of a generic enum constant without written type
+ /// arguments: that of the creation `E.the_name(args)` inferred without a context
+ /// (the synthetic initialization of `ElementBuilder`, typed like an untyped
+@@ -2590,18 +2600,30 @@ fn enum_constant_type(
+         return None;
+     };
+     let k = en.constants.get(index)?;
+-    let args = k.arguments.as_ref()?;
++    let implicit;
++    let args = match &k.arguments {
++        Some(args) => args,
++        // A value without arguments is the creation `E()`.
++        None if !inf.outline.classes[c.0 as usize].type_params.is_empty() => {
++            implicit = no_arguments(k);
++            &implicit
++        }
++        None => return None,
++    };
+     let key = match k.constructor.map(|n| n.sym) {
+         Some(x) if Some(x) == inf.sym.new_ => inf.sym.empty,
+         Some(x) => Some(x),
+         None => inf.sym.empty,
+     };
+-    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied())?;
++    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied());
++    if f.is_none() && !(key == inf.sym.empty && enum_has_synthetic(inf, c)) {
++        return None;
++    }
+     let before = inf.diagnostics.len();
+     let saved_target = inf.arity_target.take();
+     let mut cx = Body::new(inf, unit, Some(c), None, true);
+     let u = inf.core.unknown;
+-    let t = super::calls::build(inf, &mut cx, None, c, Some(f), None, args, u);
++    let t = super::calls::build(inf, &mut cx, None, c, f, None, args, u);
+     inf.arity_target = saved_target;
+     inf.diagnostics.truncate(before);
+     inf.warning_units.truncate(before);
+@@ -3483,10 +3505,13 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
+                         );
+                     }
+                 }
++                let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
++                let exists = f.is_some() || (key == inf.sym.empty && enum_has_synthetic(inf, c));
++                let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
++                let enum_name = inf.interner.resolve(en.name.sym).to_string();
+                 if let Some(args) = &k.arguments {
+                     let mut cx = Body::new(inf, unit, Some(c), None, true);
+-                    let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
+-                    if let Some(f) = f {
++                    if exists {
+                         let explicit = if k.type_args.is_empty() {
+                             None
+                         } else {
+@@ -3498,78 +3523,49 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
+                             )
+                         };
+                         let u = inf.core.unknown;
+-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
+                         super::calls::define_target(inf, Some(enum_name), k.name.span);
+-                        super::calls::build(inf, &mut cx, None, c, Some(f), explicit, args, u);
++                        super::calls::build(inf, &mut cx, None, c, f, explicit, args, u);
+                         inf.arity_target = None;
+-                        // `TypeArgumentsVerifier`'s `checkEnumConstantDeclaration`: the
+-                        // constructor's type arguments (written or inferred), at the written
+-                        // argument or at the name.
+-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
+-                        if let Some(types) = inf.body_types.units[unit.0 as usize]
+-                            .instantiation(args.span.start)
+-                            .map(|x| x.to_vec())
+-                            && types.len() == params.len()
+-                        {
+-                            let nodes = k.type_args.to_vec();
+-                            super::calls::check_explicit_bounds(
+-                                inf,
+-                                unit,
+-                                &params,
+-                                &types,
+-                                &nodes,
+-                                k.name.span,
+-                                None,
+-                            );
+-                        }
+-                    } else if key == inf.sym.empty && enum_has_synthetic(inf, c) {
+-                        // Implicit unnamed constructor `const E()`: the arguments go through its
+-                        // arity (no parameters).
+-                        let ret = inf.class_this_type(c);
+-                        let sig = inf.table.intern(Type::Function {
+-                            type_params: Box::new([]),
+-                            ret,
+-                            positional: Box::new([]),
+-                            optional: Box::new([]),
+-                            named: Box::new([]),
+-                            nullable: false,
+-                        });
+-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
+-                        super::calls::define_target(inf, Some(enum_name), k.name.span);
+-                        let u = inf.core.unknown;
+-                        super::calls::invoke(inf, &mut cx, sig, args, u, None);
+-                        inf.arity_target = None;
+-                        // `checkEnumConstantDeclaration`: the written arguments of the implicit
+-                        // constructor.
+-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
+-                        if !k.type_args.is_empty() && k.type_args.len() == params.len() {
+-                            let nodes = k.type_args.to_vec();
+-                            let types: Vec<TypeId> = nodes
+-                                .iter()
+-                                .map(|&t| inf.type_argument_type(&cx, t))
+-                                .collect();
+-                            super::calls::check_explicit_bounds(
+-                                inf,
+-                                unit,
+-                                &params,
+-                                &types,
+-                                &nodes,
+-                                k.name.span,
+-                                None,
+-                            );
+-                        }
+                     } else {
+                         for x in args.args.iter() {
+                             infer_free(inf, &mut cx, x.value);
+                         }
+                     }
+-                } else if let Some(f) = inf
+-                    .sym
+-                    .empty
+-                    .and_then(|v| inf.program.class(c).constructors.get(&v).copied())
++                } else if exists {
++                    if let Some(f) = f {
++                        super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
++                    }
++                    // The type arguments of the implicit creation `E()`; the arity is
++                    // already checked.
++                    if !params.is_empty() {
++                        let mut cx = Body::new(inf, unit, Some(c), None, true);
++                        let u = inf.core.unknown;
++                        let before = inf.diagnostics.len();
++                        super::calls::build(inf, &mut cx, None, c, f, None, &no_arguments(k), u);
++                        inf.diagnostics.truncate(before);
++                        inf.warning_units.truncate(before);
++                    }
++                }
++                // `TypeArgumentsVerifier.checkEnumConstantDeclaration`: the type
++                // arguments of the constructor (written or inferred), at the written
++                // argument or at the name.
++                if exists
++                    && !params.is_empty()
++                    && let Some(types) = inf.body_types.units[unit.0 as usize]
++                        .instantiation(k.arguments_start())
++                        .map(<[TypeId]>::to_vec)
++                    && types.len() == params.len()
+                 {
+-                    let enum_name = inf.interner.resolve(en.name.sym).to_string();
+-                    super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
++                    let nodes = k.type_args.to_vec();
++                    super::calls::check_explicit_bounds(
++                        inf,
++                        unit,
++                        &params,
++                        &types,
++                        &nodes,
++                        k.name.span,
++                        None,
++                    );
+                 }
+             }
+         }
+@@ -3829,11 +3825,6 @@ fn static_getter(
+             {
+                 return Some(Some(true));
+             }
+-            if k.kind == dartforge_elements::model::ClassKind::Enum
+-                && inf.interner.resolve(the_name) == "values"
+-            {
+-                return Some(Some(true));
+-            }
+             (&k.static_members, k.fields.clone())
+         }
+         (None, Some(x)) => {
+@@ -3846,6 +3837,9 @@ fn static_getter(
+         let fe = inf.program.function(f);
+         return match (fe.kind, fe.variable) {
+             (K::ImplicitAccessor, Some(v)) => Some(Some(inf.program.variable(v).const_)),
++            (K::Getter, _) if crate::const_eval::enum_values_owner(inf.program, fe).is_some() => {
++                Some(Some(true))
++            }
+             (K::Getter, _) => Some(None),
+             _ => None,
+         };
+diff --git a/crates/types/src/resolve.rs b/crates/types/src/resolve.rs
+index b0e8d9b3..946c0fbf 100644
+--- a/crates/types/src/resolve.rs
++++ b/crates/types/src/resolve.rs
+@@ -1549,10 +1549,7 @@ impl<'a> OutlineResolver<'a> {
+                 }
+                 VariableRef::EnumConstant { unit, decl, index } => {
+                     if let Some(cls) = var.class {
+-                        // Generic enum: `a<int>()` gives `E<int>`; without written
+-                        // arguments, the bounds (inference from the constructor's
+-                        // arguments is left out). Without this the type came out as `E`
+-                        // without arguments and the UP of two constants leaked `E<T>`.
++                        // Generic enum: `a<int>()` gives `E<int>`.
+                         let n = self.class_type_params[cls.0 as usize].len();
+                         let written_ones: Vec<ast::TypeId> =
+                             match &self.program.unit(unit).ast.decl(decl).kind {
+@@ -1563,20 +1560,13 @@ impl<'a> OutlineResolver<'a> {
+                                     .unwrap_or_default(),
+                                 _ => Vec::new(),
+                             };
+-                        let with_arguments = match &self.program.unit(unit).ast.decl(decl).kind {
+-                            DeclKind::Enum(en) => en
+-                                .constants
+-                                .get(index)
+-                                .is_some_and(|k| k.arguments.is_some()),
+-                            _ => false,
+-                        };
+                         // An enum constant is implicitly typed: the type is
+                         // that of the inferred creation `E(args)` (the type
+                         // arguments from the arguments, `enum E<T> { v('') }`
+-                        // gives `E<String>`). A generic one, without written
+-                        // type arguments and with arguments, is left to
+-                        // inference (`functions.rs::infer_untyped_variable_type`).
+-                        if n > 0 && written_ones.is_empty() && with_arguments {
++                        // gives `E<String>`). A generic one without written
++                        // type arguments is left to inference
++                        // (`functions.rs::infer_untyped_variable_type`).
++                        if n > 0 && written_ones.is_empty() {
+                             (None, None)
+                         } else {
+                             let args: Vec<TypeId> = if n == 0 {
+@@ -2069,7 +2059,20 @@ impl<'a> OutlineResolver<'a> {
+                     // Synthetic enum getters: `values`, `index`, `name`.
+                     let name = self.interner.resolve(func.name);
+                     let ret = if name == "values" {
+-                        let elem = self.instantiate_self_class(func.class);
++                        // `List<E>` with `E` raw, so instantiated to bounds: the list is
++                        // static, and the enum's own parameters mean nothing in it
++                        // (`SourceEnumBuilder.listType`).
++                        let elem = match func.class {
++                            Some(class) => {
++                                let args = self.args_or_bounds(class, Vec::new());
++                                self.table.intern(Type::Interface {
++                                    class,
++                                    args: args.into_boxed_slice(),
++                                    nullable: false,
++                                })
++                            }
++                            None => self.core.dynamic_,
++                        };
+                         match self.core.list_class {
+                             Some(l) => self.table.intern(Type::Interface {
+                                 class: l,
+diff --git a/crates/types/tests/bodies.rs b/crates/types/tests/bodies.rs
+index 5fcd1bc9..7ac687ca 100644
+--- a/crates/types/tests/bodies.rs
++++ b/crates/types/tests/bodies.rs
+@@ -3381,6 +3381,143 @@ fn constant_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Di
+     diagnostics_in_mode(source, false)
+ }
+ 
++#[test]
++fn enum_values_are_constant_during_inference() {
++    let diags = diagnostics_of(
++        "enum Flag { off, on }
++         typedef State = Flag;
++         extension Ext on Flag { static Flag first() => Flag.off; }
++         void f() {
++           const first = Ext.first;
++           const all = Flag.values;
++           const nested = [State.values, [Flag.on]];
++           const map = {'flags': Flag.values};
++         }",
++    );
++    assert!(diags.is_empty(), "{diags:?}");
++    let diags = diagnostics_of(
++        "enum E { a, b; static const all = values; }
++         enum G<T> { x<int>(1); const G(this.v); final T v; static const all = [values]; }
++         typedef S = E;
++         class A { final Object o; const A(this.o); const A.named({this.o = E.values}); }
++         class B extends A {
++           final List<E> l;
++           const B([List<E> l = S.values]) : l = l, super(E.values);
++           const B.redirect() : this(S.values);
++         }
++         @A(E.values)
++         extension type const X(List<E> v) { static const all = X(E.values); }
++         const spread = [...E.values], sets = {...E.values}, maps = {E.values: S.values};
++         const elements = [if (sets != maps) ...G.values else ...E.values];
++         const cond = sets != maps ? E.values : S.values, same = identical(E.values, S.values);
++         const rec = (E.values, name: G.values), typed = <List<E>>[E.values];
++         String f([List<E> l = E.values]) => '$l';
++         void g(Object o) { switch (o) { case E.values: print(f()); } }",
++    );
++    assert!(diags.is_empty(), "{diags:?}");
++}
++
++/// `E.values` and a value without arguments of a generic enum mention no
++/// parameter of the enum: bounds for the list, the inferred creation `E()` for
++/// the value.
++#[test]
++fn values_of_a_generic_enum_are_instantiated_to_bounds() {
++    let source = "enum G<T extends num> {
++          x(1), y<double>(2.5), z;
++          const G([this.v]);
++          final T? v;
++          static const all = values;
++          static final inferred = values;
++          static List<G<num>> get mine => values;
++          void look() { var l = values; l = [G.x]; }
++        }
++        enum U<T> { a, b(); const U(); }
++        enum D<T, S extends List<T>> { raw }
++        class K {
++          final G<int> one;
++          final List<G<num>> all;
++          const K(this.one, [this.all = G.values]);
++        }
++        const c = G.values;
++        const List<G<num>> typed = [G.x, G.y, G.z];
++        const Map<G<int>, int> keys = {G.x: 1};
++        const k = K(G.x);
++        void main() {
++          var l = G.values;
++          l = [G.y];
++          final num? v = l.first.v;
++          List<U<dynamic>> u = U.values;
++          D<dynamic, List<Object?>> d = D.raw;
++          print([v, u, d]);
++        }";
++    let diags = diagnostics_of(source);
++    assert!(diags.is_empty(), "{diags:?}");
++    if let Some(diags) = constant_diagnostics_of(source) {
++        assert!(diags.is_empty(), "{diags:?}");
++    }
++    let diags = diagnostics_of(
++        "enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
++         enum H<T extends num, U extends Map<T, U>?> { raw }",
++    );
++    assert_eq!(
++        code_names(&diags),
++        [
++            "return_of_invalid_type",
++            "type_argument_not_matching_bounds"
++        ],
++        "{diags:?}"
++    );
++}
++
++#[test]
++fn enum_constants_and_sdk_constants_in_const_contexts() {
++    let source = "import 'dart:math' as math;
++        import 'dart:core';
++        import 'dart:core' as core;
++        enum Flag {
++          off(0), on(1);
++          const Flag(this.code);
++          final int code;
++          static const all = values;
++        }
++        typedef State = Flag;
++        const states = State.values;
++        class Holder {
++          static const items = Flag.values;
++          final List<Flag> flags;
++          final List<Flag> other;
++          const Holder([this.flags = State.values]) : other = Flag.values;
++        }
++        void main() {
++          const local = [State.on, Flag.all, Holder.items, states, Holder()];
++          const sdk = [core.Duration.secondsPerMinute, DateTime.january, math.pi];
++          print([local, sdk]);
++        }";
++    let Some(diags) = constant_diagnostics_of(source) else {
++        return;
++    };
++    assert!(diags.is_empty(), "{diags:?}");
++}
++
++#[test]
++fn written_getters_and_unknown_enum_members_are_not_constants() {
++    let source = "class Source { static int get values => 1; }
++        enum Flag { on, off }
++        void f() { const a = Source.values; const b = Flag.absent; }";
++    let diags = diagnostics_of(source);
++    assert!(
++        diags.iter().any(|d| {
++            d.message == CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE.template
++                && &source[d.span.start..d.span.end] == "Source.values"
++        }),
++        "{diags:?}"
++    );
++    assert!(
++        code_names(&diags).contains(&"undefined_enum_constant"),
++        "{diags:?}"
++    );
++}
++
+ #[test]
+ fn constant_modern_null_aware_elements_omit_null_values() {
+     let source = "// @dart=3.13\n

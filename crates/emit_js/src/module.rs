@@ -2583,6 +2583,15 @@ fn emit_field_accessors(
     }
 }
 
+/// The enum `c` as `E.values` has it, `List<E>`: a generic one instantiated to bounds.
+fn raw_enum_type(ctx: &Ctx, c: ClassId) -> Ty {
+    ctx.sym("values")
+        .and_then(|s| ctx.program.class(c).static_members.get(&s).copied())
+        .map(|f| ctx.ty_of(ctx.outline.functions[f.0 as usize].return_type))
+        .and_then(|list| list.args().first().cloned())
+        .unwrap_or_else(|| Ty::iface(c))
+}
+
 pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let class = ctx.program.class(c);
     let Some(decl) = class.decl else { return };
@@ -2997,22 +3006,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !user_nsm && !inaccessible {
                 continue;
             }
-            // A superclass of the declaring library that has the member in its
-            // interface already forwards it.
-            let owner = match mk {
-                crate::ctx::MemberKind::Method(f)
-                | crate::ctx::MemberKind::Getter(f)
-                | crate::ctx::MemberKind::Setter(f) => ctx.program.function(f).class,
-                crate::ctx::MemberKind::Field(_) => None,
-            };
+            // A concrete superclass of the declaring library that has a member
+            // of the name in its interface already forwards it.
+            let setter = matches!(mk, crate::ctx::MemberKind::Setter(_));
             if inaccessible
-                && let Some(owner) = owner
-                && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
-                    Some(ctx.lib_of_class(k)) == declaring
-                        && !ctx.program.class(k).modifiers.abstract_
-                        && ctx.has_user_nsm(k)
-                        && ctx.as_super(&ctx.this_ty(k), owner).is_some()
-                })
+                && let Some(library) = declaring
+                && forwarded_by_superclass(ctx, c, &name, setter, library)
             {
                 continue;
             }
@@ -4278,18 +4277,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     tys = args;
                 }
                 // Otherwise the instantiation the common inference chose for
-                // the value's arguments, or the bounds when it has none.
+                // the value.
                 let params = ctx.class_params[c.0 as usize].clone();
                 if tys.is_empty() {
-                    tys = match &ec.arguments {
-                        Some(a) if !a.args.is_empty() => {
-                            e.common_instantiation(a, params.len()).unwrap_or_default()
-                        }
-                        _ => params
-                            .iter()
-                            .map(|p| e.default_type_arg(&p.bound))
-                            .collect(),
-                    };
+                    tys = e
+                        .common_instantiation_at(ec.arguments_start(), params.len())
+                        .unwrap_or_else(|| raw_enum_type(ctx, c).args().to_vec());
                 }
                 while tys.len() < params.len() {
                     tys.push(Ty::Dynamic);
@@ -4347,7 +4340,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             ));
         }
         if enum_values_live {
-            let rti = e.rti(&Ty::iface(c));
+            let rti = e.rti(&raw_enum_type(ctx, c));
             lazy.insert(
                 0,
                 format!(
@@ -4648,6 +4641,27 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
         );
     }
     false
+}
+
+/// Whether `c`, of another library, inherits a `noSuchMethod` forwarder for the
+/// private member `name` of `library`: that of a concrete superclass of `library`
+/// with a member of the name in its interface.
+fn forwarded_by_superclass(
+    ctx: &Ctx,
+    c: ClassId,
+    name: &str,
+    setter: bool,
+    library: LibraryId,
+) -> bool {
+    ctx.unfit_private_member(c, name, setter, library).is_none()
+        && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
+            ctx.lib_of_class(k) == library
+                && !ctx.program.class(k).modifiers.abstract_
+                && ctx.has_user_nsm(k)
+                && std::iter::once(&k).chain(ctx.class_supers(k)).any(|&s| {
+                    ctx.lib_of_class(s) == library && ctx.declared_member(s, name, setter).is_some()
+                })
+        })
 }
 
 /// A private `late` field without an initializer under
