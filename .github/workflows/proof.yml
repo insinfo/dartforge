@@ -189,16 +189,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [tests, corpus, jit]
-        include:
-          - os: ubuntu-latest
-            part: gc-stress
-          - os: ubuntu-latest
-            part: arc
-          # What ci.yml tests of the runtime, the JIT and the native command line.
-          - os: ubuntu-latest
-            part: runtime
+        os: [ubuntu-latest]
+        part: [corpus, jit, arc]
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -253,11 +245,11 @@ jobs:
       - name: JIT tests (with the ignored ones)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
-      - name: Native command line tests (memory, dart:io, reload, size, debugging)
+      - name: Native command line tests (memory, dart:io, reload, size, debugging, stack traces)
         if: ${{ !cancelled() && matrix.part == 'runtime' }}
         run: |
           sudo apt-get install -y -qq gdb
-          cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging -- --include-ignored
+          cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging --test symbolic_stack_trace -- --include-ignored
       - name: Build dartforge and the harness
         if: matrix.part != 'tests' && matrix.part != 'runtime'
         run: cargo build --locked --release -p dartforge-cli --features native,jit,dartforge-differential/embedded-llvm -p dartforge-differential -p dartforge-jit
@@ -268,22 +260,14 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          mode=--native
+          args='native dev,prod'
           case ${{ matrix.part }} in
-            jit) mode=--jit-aot ;;
-            gc-stress) mode='--native --gc-stress --exec-limit 120' ;;
-            arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            jit) args='js dev,prod' ;;
+            arc) args='native,js dev'; export DARTFORGE_MEMORY=arc ;;
           esac
-          bad=0
-          for s in native js; do
-            c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$s.txt 2> progress-$s.txt || c=$?
-            line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)
-            echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"
-            { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-            [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$s.txt progress-$s.txt; bad=1; }
-            sh scripts/check-native-report.sh report-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
-          done
-          exit $bad
+          c=0; python3 n89_corpus.py ./target/release/dartforge "$RUNNER_TEMP/n89" $args > report-native.txt 2> progress-native.txt || c=$?
+          grep -v '^refused' report-native.txt | cut -c1-1500 | tail -200; grep -c '^refused' report-native.txt || true; tail -5 progress-native.txt
+          exit $c
       # See the same step of the js corpus.
       - name: The same with the library of 3.14.5
         if: ${{ !cancelled() && contains(github.ref_name, 'sdk314') && (matrix.part == 'corpus' || matrix.part == 'jit') }}

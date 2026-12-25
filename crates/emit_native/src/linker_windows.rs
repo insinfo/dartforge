@@ -1028,6 +1028,8 @@ pub fn arguments(sysroot: &SysrootWindows, l: &Linkage<'_>) -> Vec<std::ffi::OsS
     match &l.product {
         Product::Executable { subsystem } => {
             a.push(subsystem.linker_argument().into());
+            let stack = dartforge_runtime::layout::PROGRAM_STACK;
+            a.push(format!("/stack:{stack}").into());
             // The minimal CRT initializes TLS and calls generated main(). The explicit
             // entry also serves GUI executables; no WinMain wrapper is needed.
             a.push("/entry:mainCRTStartup".into());

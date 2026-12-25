@@ -35,7 +35,9 @@ enum Type {
     Nullable(i64),
     FutureOr(i64),
     /// `R Function<X…>(pos…, [opt…], {named…})`: `n_required` of the
-    /// positionals are required; the named ones come sorted by name.
+    /// positionals are required; the named ones come sorted by name, those of
+    /// a tear-off in the order of the declaration, as the VM writes them. The
+    /// order is only for the text: [`Universe::with_sorted_names`].
     Function {
         generics: usize,
         /// The bounds of the type parameters (which may name them, `B<i>`);
@@ -425,6 +427,21 @@ impl Universe {
         }
         let i = memo_slot(k[0], k[1], k[2] ^ k[3].rotate_left(32));
         self.memo_eval[i] = [k[0], k[1], k[2], k[3], r];
+    }
+    /// The type `t`, or, for a function type with the named parameters in the order
+    /// of the declaration, the same type with them in alphabetical order.
+    fn with_sorted_names(&mut self, t: i64) -> i64 {
+        let Type::Function { named, .. } = self.ty(t) else {
+            return t;
+        };
+        if named.is_sorted_by(|a, b| a.0 <= b.0) {
+            return t;
+        }
+        let mut sorted = self.ty(t).clone();
+        if let Type::Function { named, .. } = &mut sorted {
+            sort_named(named, |e| e.0.as_str());
+        }
+        self.intern(sorted)
     }
 
     fn intern(&mut self, mut t: Type) -> i64 {
@@ -1070,11 +1087,12 @@ impl Universe {
 ///    | 'C' n [ '<' T (',' T)* '>' ]       class (RTI id) with arguments
 ///    | 'O' '<' T '>'                      FutureOr
 ///    | 'P' n | 'M' n | 'B' n              class parameter, function parameter, bound variable
-///    | 'F' '<' g [':' T*] ';' T ';' n ';' T* ';' (name ':' T ['!'])* '>'
+///    | 'F' '<' g [':' T*] ';' T ';' n ';' T* ';' ['='] (name ':' T ['!'])* '>'
 ///                                         function: generics (and their bounds,
 ///                                         when one is not a top type), ret,
 ///                                         required count, positional, named
-///                                         ('!' = required)
+///                                         ('!' = required; '=' = in the order
+///                                         of the declaration)
 ///    | 'R' '<' T* ';' (name ':' T)* '>'   record
 ///    | 'L' '<' T* '>'                     tuple of type arguments
 ///    | T '?'                              nullable
@@ -1189,6 +1207,10 @@ impl Reader<'_> {
                 self.wait_for(';');
                 let pos = self.list(u, ';');
                 self.wait_for(';');
+                let declared = self.peek() == Some('=');
+                if declared {
+                    self.i += 1;
+                }
                 let mut named = Vec::new();
                 while self.peek() != Some('>') {
                     let n = self.name();
@@ -1204,7 +1226,9 @@ impl Reader<'_> {
                     }
                 }
                 self.wait_for('>');
-                sort_named(&mut named, |e| e.0.as_str());
+                if !declared {
+                    sort_named(&mut named, |e| e.0.as_str());
+                }
                 u.intern(Type::Function {
                     generics,
                     bounds,
@@ -1653,7 +1677,9 @@ pub(crate) fn copied_list_type(origin: i64, concrete_class: Option<i64>) -> Opti
 /// per registration — `C<id> <parameters> <name>` (the class name),
 /// `R<id> <recipe>` (a supertype rule), `F<shape> <id>` (the class of
 /// a runtime shape) and `V<id> <digits>` (the variance of each parameter,
-/// `Universe::variances`) —, read in order. A large table comes compressed,
+/// `Universe::variances`), `B<id> <uri> <name>` (the declaration, for
+/// `dart:mirrors`), `U<id> <kind> …` (not sendable in a message) and
+/// `D<id> <kind> …` (its identity text) —, read in order. A large table comes compressed,
 /// to [`dartforge_rti_init_table_compressed`].
 ///
 /// # Safety
@@ -1712,6 +1738,10 @@ fn register_rti_table(bytes: &[u8]) {
                 u.cache_sub.clear();
                 u.forget_memos();
             }),
+            // A class whose instances no message carries (`ports.rs`).
+            "U" => register_unsendable_class(id, b),
+            // An SDK class with an identity text of its own (`identity_text.rs`).
+            "D" => register_identity_text(id, b),
             // The library and the declared name of the class (`dart:mirrors`).
             "B" => {
                 let (uri, name) = b.split_once(' ').unwrap_or((b, ""));
@@ -2383,18 +2413,44 @@ pub extern "C" fn dartforge_rti_as_with_context(v: i64, t: i64, context: i64, na
 /// not a subtype of type 'String' of 'value'").
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_check_future_value(future: i64, value: i64) {
-    let t = RTI.with(|u| {
-        let mut u = u.borrow_mut();
-        let s = ref_type(&mut u, future);
-        let Type::Interface(class, args) = u.ty(s).clone() else {
-            return None;
-        };
-        let target = u.rt.future;
-        u.as_supertype(class, &args, target)?.first().copied()
-    });
-    let Some(t) = t else { return };
+    let Some(t) = RTI.with(|u| future_value_type(&mut u.borrow_mut(), future)) else {
+        return;
+    };
     let name = HEAP.with(|h| h.borrow_mut().allocate_str("value"));
     with_roots(&[name], || dartforge_rti_as_with_context(value, t, 2, name));
+}
+
+/// The `T` of the object `future` as a `Future<T>`.
+fn future_value_type(u: &mut Universe, future: i64) -> Option<i64> {
+    let s = ref_type(u, future);
+    let Type::Interface(class, args) = u.ty(s).clone() else {
+        return None;
+    };
+    let target = u.rt.future;
+    u.as_supertype(class, &args, target)?.first().copied()
+}
+
+/// `_setContinuationType(callback, future)` of `async_patch.dart`: the
+/// continuation of an `await` of a user-defined `Future<T>` is a
+/// `dynamic Function(T)`, as the VM's callback instantiated with `T`
+/// (`_awaitUserDefinedFuture`). Its code takes any value and checks it with
+/// [`dartforge_native_DartForge_check_future_value`].
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_set_continuation_type(callback: i64, future: i64) {
+    let ty = RTI.with(|u| {
+        let mut u = u.borrow_mut();
+        let t = future_value_type(&mut u, future)?;
+        let f = ref_type(&mut u, callback);
+        let mut function = u.ty(f).clone();
+        let Type::Function { pos, .. } = &mut function else {
+            return None;
+        };
+        *pos.first_mut()? = t;
+        Some(u.intern(function))
+    });
+    if let Some(ty) = ty {
+        dartforge_rti_set(callback, ty);
+    }
 }
 
 /// Heap class id of the `Type` object (the VM's `_Type`): an object with the
@@ -2448,6 +2504,31 @@ pub extern "C" fn dartforge_arc_rti_object_type_owned_v1(t: i64) -> i64 {
     let h = dartforge_rti_object_type(t);
     HEAP.with(|heap| heap.borrow_mut().retain_code_owner(h));
     h
+}
+
+/// The type id of the `Type` object `h`, with the named parameters of a function
+/// type in alphabetical order; `None` for any other object.
+fn type_of_type_object(h: i64) -> Option<i64> {
+    let t = HEAP.with(|heap| {
+        let heap = heap.borrow();
+        heap.object(h).filter(|o| o.class_id == TYPE_CLASS).and_then(|o| o.first()).map(|f| f.0)
+    })?;
+    Some(RTI.with(|u| u.borrow_mut().with_sorted_names(t)))
+}
+
+/// `Type.==` of the `Type` object `a` and any `b`: each type has one object, but two
+/// function types that differ only in the order of the named parameters, which are
+/// the same type, have one each.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_rti_type_equal(a: i64, b: i64) -> u8 {
+    u8::from(a == b || type_of_type_object(b).is_some_and(|t| type_of_type_object(a) == Some(t)))
+}
+
+/// `Type.hashCode` of the `Type` object `a`: equal types have equal hashes.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_rti_type_hash(a: i64) -> i64 {
+    let t = type_of_type_object(a).unwrap_or(0) as u64;
+    ((t + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 34) as i64
 }
 
 /// The text of a type (`Type.toString()`), as a heap `String`.

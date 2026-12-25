@@ -374,6 +374,8 @@ fn start_process(
                 close(fd);
                 _exit(1)
             };
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            restore_stack_limit();
             let mut msg = [0u8; 1];
             if read_blocking(read_input[0], &mut msg) != 1 {
                 _exit(1);

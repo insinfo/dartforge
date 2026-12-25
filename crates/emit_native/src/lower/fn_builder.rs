@@ -189,6 +189,9 @@ pub struct FnBuilder<'a, 'c> {
     /// canonical getter builds (`constants.rs`): its plain elements go into the
     /// data without hashing (`literals.rs`, `_dfConstAdd`).
     pub const_source_span: Option<dartforge_diagnostics::Span>,
+    /// How the list literal being built stores its elements (`literals.rs`): `I64`,
+    /// `F64` or `I1` in the compact storage of its type, or `Ref`.
+    pub literal_element: Type,
     /// The application (counted from the base of the chain) whose copy of a
     /// mixin member this function is (`members::applications_of`): `super`
     /// resolves after that application of the mixin. 1 outside a copy.
@@ -504,6 +507,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             extra_globals: Vec::new(),
             constant_in_progress: None,
             const_source_span: None,
+            literal_element: Type::Ref,
             mixin_application: 1,
             wildcard_formals: HashMap::new(),
             application_of: None,
@@ -924,7 +928,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 op => self.emit(Instruction::IntToDouble(op), Type::F64),
             },
-            (Type::F64, Type::I64) => self.emit(Instruction::DoubleToInt(op), Type::I64),
+            // Not a conversion: a `double` is never the value of an `int`, whatever
+            // the static types said. The unboxing throws the `TypeError`; the
+            // instruction has no defined result for a value out of the range.
+            (Type::F64, Type::I64) => {
+                if let Ok(path) = std::env::var("DARTFORGE_N89") {
+                    use std::io::Write;
+                    let mut file = (std::fs::OpenOptions::new().create(true).append(true).open(path)).unwrap();
+                    writeln!(file, "coercion {} {op:?}", self.func.symbol).unwrap();
+                }
+                let op = self.coerce(op, Type::Ref);
+                self.coerce(op, Type::I64)
+            }
             (Type::I1, Type::I64 | Type::I8) => self.emit(
                 Instruction::ZExt {
                     op,
@@ -1409,8 +1424,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         let res_op = self.emit(inst, ret_ty);
+        self.check_exception();
+        res_op
+    }
+
+    /// The check of the pending exception: leaves for the handler, the `finally` or
+    /// the caller if there is one, and goes on in a new block if not.
+    pub fn check_exception(&mut self) {
         if self.is_terminated() {
-            return res_op;
+            return;
         }
         let pending = self.emit(
             Instruction::CallRuntime {
@@ -1458,7 +1480,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         self.set_block(cont_b);
-        res_op
     }
 
     /// The check after every extern, also those that do not throw (the
