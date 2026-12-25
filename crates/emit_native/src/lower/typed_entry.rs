@@ -680,10 +680,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })?;
         let (class, ty) = match member {
             MemberRef::Variable(v) => {
-                if access != e {
+                let var = &self.ctx.program.variables[v.0 as usize];
+                // A static one has no receiver, and the type variables of its class
+                // in its type are those of the function that it holds
+                // (`static const create = Box.new;`).
+                if access != e || var.static_ {
                     return None;
                 }
-                let var = &self.ctx.program.variables[v.0 as usize];
                 (var.class?, super::members::variable_type(self.ctx, v))
             }
             MemberRef::Function(f) => {
