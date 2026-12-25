@@ -323,7 +323,6 @@ const NATIVES_WITHOUT_RESULT: &[&str] = &[
     "dartforge_native_DartForge_List_copy",
     "dartforge_native_DartForge_List_fill",
     "dartforge_native_DartForge_Timer_cancel",
-    "dartforge_native_DartForge_class_not_sendable",
     "dartforge_native_DartForge_class_transferable",
     "dartforge_native_DartForge_ffi_callback_delete",
     "dartforge_native_DartForge_ffi_callback_keep",
@@ -470,6 +469,7 @@ fn arc_contracts_cover_exports_without_inventing_contracts_for_other_externs() {
                         | "dartforge_rti_as_with_context"
                         | "dartforge_is_subclass"
                         | "dartforge_nsm_call"
+                        | "dartforge_string_check_room"
                         | "dartforge_unbox_int"
                         | "dartforge_unbox_double"
                         | "dartforge_unbox_bool"

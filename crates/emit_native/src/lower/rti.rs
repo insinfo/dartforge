@@ -1831,7 +1831,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// constructor tear-off whose static type (`ty`) is already instantiated by
     /// inference (`C<int> Function()`, without type parameters of its own);
     /// `None` for a non-generic class or a generic tear-off.
-    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Operand, Operand)> {
+    pub fn tearoff_instantiation(&mut self, c: ClassId, ty: TypeId) -> Option<(Recipe, Recipe)> {
         let n = self
             .ctx
             .outline
@@ -1865,14 +1865,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             variables |= r.variables;
             strings.push(r.text);
         }
-        let object = self.recipe_rti(&Recipe {
+        let object = Recipe {
             text: format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
             variables,
-        });
-        let tuple = self.recipe_rti(&Recipe {
+        };
+        let tuple = Recipe {
             text: format!("L<{}>", strings.join(",")),
             variables,
-        });
+        };
         Some((object, tuple))
     }
 
@@ -2388,14 +2388,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `extra`: the parameters a forwarding stub of the receiver's class makes
     /// covariant besides those of `fid`.
     fn tearoff_recipe(&self, sig: TypeId, fid: usize, extra: &[usize]) -> Recipe {
-        let covariant: Vec<usize> = match self.ctx.outline.functions.get(fid) {
+        let covariant = self.reified_covariant(fid, extra);
+        self.tearoff_recipe_with(sig, fid, &covariant)
+    }
+
+    /// The recipe of the function type `t`, that of a tear-off of `fid` (whose
+    /// type parameters or those of its class it may have instantiated).
+    pub(super) fn tearoff_type_recipe(&self, t: TypeId, fid: usize) -> Recipe {
+        self.tearoff_recipe_with(t, fid, &[])
+    }
+
+    /// The parameters of `fid` whose reified type is `Object?`.
+    fn reified_covariant(&self, fid: usize, extra: &[usize]) -> Vec<usize> {
+        match self.ctx.outline.functions.get(fid) {
             Some(o) => (0..o.parameters.len())
                 .filter(|&i| {
                     extra.contains(&i) || super::typed_entry::covariant_parameter(self.ctx, fid, i)
                 })
                 .collect(),
             None => Vec::new(),
-        };
+        }
+    }
+
+    /// The recipe of the function type `sig` of a tear-off of `fid`, with
+    /// `Object?` in the parameters `covariant`. The named parameters keep the
+    /// order of the declaration, as in the VM, where that of any other function
+    /// type is alphabetical: `=` before them tells the runtime.
+    fn tearoff_recipe_with(&self, sig: TypeId, fid: usize, covariant: &[usize]) -> Recipe {
         let T::Function {
             type_params,
             ret,
@@ -2407,10 +2426,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         else {
             return self.type_recipe(sig);
         };
-        if covariant.is_empty() {
-            return self.type_recipe(sig);
-        }
-        let params = &self.ctx.outline.functions[fid].parameters;
+        let params = match self.ctx.outline.functions.get(fid) {
+            Some(o) => &o.parameters[..],
+            None => &[],
+        };
         // The index in the declaration of each parameter of the signature.
         let positional_index: Vec<usize> = params
             .iter()
@@ -2423,6 +2442,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .iter()
                 .position(|p| p.kind == ast::ParameterKind::Named && p.external_name == Some(name))
         };
+        let mut named = named.to_vec();
+        named.sort_by_key(|n| named_index(n.0));
+        let alphabetical = named.is_sorted_by_key(|n| self.ctx.symbol_name(n.0))
+            || named.iter().any(|n| named_index(n.0).is_none());
+        if covariant.is_empty() && alphabetical {
+            return self.type_recipe(sig);
+        }
         let top = self.type_recipe(self.ctx.core.object_nullable).text;
         let mut linked_set: Vec<TypeParamId> = type_params.to_vec();
         let subst = HashMap::new();
@@ -2447,7 +2473,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.write_type(*p, &mut linked_set, &subst, &mut r);
             }
         }
-        r.text.push(';');
+        r.text.push_str(if alphabetical { ";" } else { ";=" });
         for (i, (name, p, required)) in named.iter().enumerate() {
             if i > 0 {
                 r.text.push(',');
@@ -2611,10 +2637,39 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
             },
             Type::Ref,
         );
-        let equal = equality.emit(Instruction::ICmp(ICmpOp::Eq, recv, other), Type::I1);
+        let equal = equality.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_type_equal".to_string(),
+                args: vec![(recv, Type::Ref), (other, Type::Ref)],
+                ret_ty: Type::I8,
+            },
+            Type::I8,
+        );
         let equal = equality.coerce(equal, Type::Ref);
         equality.terminate(Terminator::Return(Some(equal)));
         equality.finish(module);
+        let mut hash = FnBuilder::new(
+            ctx,
+            u,
+            "df.$type.hashCode$c".to_string(),
+            "hashCode".to_string(),
+            Type::Ref,
+        );
+        let recv = Operand::Val(hash.add_param("this".to_string(), Type::Ref));
+        hash.add_param_vector(DartEntryVector::Arguments);
+        hash.add_param_vector(DartEntryVector::Descriptor);
+        hash.declare_arc_uniform_return();
+        let value = hash.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_type_hash".to_string(),
+                args: vec![(recv, Type::Ref)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        let value = hash.coerce(value, Type::Ref);
+        hash.terminate(Terminator::Return(Some(value)));
+        hash.finish(module);
         let mut text = FnBuilder::new(
             ctx,
             u,
@@ -2638,6 +2693,7 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         text.finish(module);
         let mut methods = vec![
             ("c:==".to_string(), "df.$type.$3d$3d$c".to_string()),
+            ("g:hashCode".to_string(), "df.$type.hashCode$c".to_string()),
             ("c:toString".to_string(), "df.$type.toString$c".to_string()),
         ];
         // `_Type` is created by the runtime, outside the element hierarchy of the
@@ -2787,6 +2843,8 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
         entry
             .lines
             .push_str(&format!("B{id} {uri} {}\n", ctx.symbol_name(class.name)));
+        entry.lines.extend(super::unsendable::line(ctx, c));
+        entry.lines.extend(super::identity_text::line(ctx, c));
         if let Some(d) = ctx.outline.hierarchy.get(c) {
             let mut sups: Vec<(i64, TypeId)> = d
                 .supertypes
@@ -2854,7 +2912,7 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
     );
     table.roots.sort_unstable();
     table.roots.dedup();
-    let (bytes, compressed) = table_bytes(&table, None, true);
+    let (bytes, compressed) = table_bytes(&table, None, &['B', 'U']);
     let data = b.emit(Instruction::ConstArray(table_words(&bytes)), Type::Ptr);
     b.emit(
         Instruction::CallRuntime {
@@ -2888,24 +2946,21 @@ pub fn table_entry(compressed: bool) -> &'static str {
 }
 
 /// The bytes of `table` with only the classes of `keep` (all of them without
-/// it) and, unless `libraries`, without the `B` lines (the library of each
-/// class, which only `dart:mirrors` reads), compressed from the threshold on,
-/// and whether they are compressed.
+/// it), compressed from the threshold on, and whether they are compressed. Of
+/// the lines that only some natives read, `B` (the library of each class, for
+/// `dart:mirrors`) and `U` (the classes no message carries, for the ports),
+/// only the kinds in `optional` stay.
 pub fn table_bytes(
     table: &RtiTable,
     keep: Option<&std::collections::HashSet<i64>>,
-    libraries: bool,
+    optional: &[char],
 ) -> (Vec<u8>, bool) {
     let mut text = table.head.clone();
     for c in &table.classes {
         if keep.is_none_or(|k| k.contains(&c.id)) {
-            if libraries {
-                text.push_str(&c.lines);
-            } else {
-                for l in c.lines.split_inclusive('\n') {
-                    if !l.starts_with('B') {
-                        text.push_str(l);
-                    }
+            for l in c.lines.split_inclusive('\n') {
+                if !l.starts_with(['B', 'U']) || l.starts_with(optional) {
+                    text.push_str(l);
                 }
             }
         }

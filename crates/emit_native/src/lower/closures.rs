@@ -331,6 +331,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             readable.clone(),
             ret_repr,
         );
+        b.mixin_application = self.mixin_application;
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_consts = self.local_consts.clone();
@@ -1618,11 +1619,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// value and the type argument tuple, and whose entry puts the tuple in the
     /// slot after the call's arguments and forwards the call (one entry per
     /// library). Its runtime type is that of the value with the type arguments, or
-    /// `typ`, the static one. A `null` value stays `null`.
+    /// `typ`, the static one. `constant`: `e` is a constant, and so is its
+    /// instantiation when the type arguments have no type variables. A `null`
+    /// value stays `null`.
     pub fn instantiate_closure_value(
         &mut self,
         value: Operand,
-        tuple: Operand,
+        constant: bool,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let lib = self.ctx.program.unit(self.unit_id).library;
@@ -1679,6 +1683,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             e.instantiation_entries.insert(symbol.clone());
             self.absorb(e);
         }
+        let constant = constant && !tuple.variables;
         let value = self.coerce(value, Type::Ref);
         if value == Operand::Constant(Constant::Null) {
             return value;
@@ -1702,7 +1707,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else_block: function,
         });
         self.set_block(function);
-        let instantiated = self.instantiate_function_value(value, tuple, typ, symbol);
+        let instantiated = self.instantiate_function_value(value, constant, tuple, typ, symbol);
         if !self.is_terminated() {
             entries.push((self.current_block, instantiated));
             self.terminate(Terminator::Branch(join));
@@ -1722,10 +1727,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn instantiate_function_value(
         &mut self,
         value: Operand,
-        tuple: Operand,
+        constant: bool,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
         symbol: String,
     ) -> Operand {
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         // The type arguments against the bounds of the value's own runtime
         // type, eagerly, as the VM (`C<Object> c = C<int>(); void
@@ -1761,7 +1768,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_rti(c.clone(), typ);
-        c
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
     }
 
     /// Records the tear-off entry `symbol` of `fid` (`Module::tearoff_names`):
@@ -2136,7 +2147,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
-        tuple: Operand,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
@@ -2186,6 +2197,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
+        let constant = !tuple.variables;
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2201,7 +2214,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per function and type arguments, as in the VM.
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
+    }
+
+    /// The constant that the instantiated tear-off `c` of a static function is: one
+    /// per function and type arguments (`identical(f<int>, f<int>)`). Type arguments
+    /// with type variables make no constant, and each evaluation a closure.
+    pub(super) fn canonical_tearoff(&mut self, c: Operand) -> Operand {
         self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_canonical_tearoff".to_string(),
@@ -2219,8 +2242,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &mut self,
         fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
-        object: Operand,
-        tuple: Operand,
+        object: &super::rti::Recipe,
+        tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
         span: Span,
     ) -> Operand {
@@ -2287,7 +2310,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The type of the object and the tuple go raw (`I64`), as the entry reads them.
+        let constant = !tuple.variables;
+        let object = self.recipe_rti(object);
         let object = self.coerce(object, Type::I64);
+        let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
             Instruction::AllocEnv {
@@ -2303,16 +2329,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         self.define_instantiation_rti(c.clone(), fid, typ);
-        // Canonical per constructor and type arguments, as in the VM
-        // (`identical(GGen<int>.new, GGen<int>.new)`).
-        self.emit(
-            Instruction::CallRuntime {
-                name: "dartforge_canonical_tearoff".to_string(),
-                args: vec![(c, Type::Ref)],
-                ret_ty: Type::Ref,
-            },
-            Type::Ref,
-        )
+        if constant {
+            self.canonical_tearoff(c)
+        } else {
+            c
+        }
     }
 
     /// The reified type of an instantiated tear-off: the static type of the
@@ -2322,7 +2343,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match typ {
             Some(t) if matches!(self.ctx.table.get(t), dartforge_types::table::Type::Function { type_params, .. } if type_params.is_empty()) =>
             {
-                let r = self.type_rti(t);
+                let r = self.tearoff_type_recipe(t, fid);
+                let r = self.recipe_rti(&r);
                 self.define_rti(clo, r);
             }
             _ => self.define_tearoff_rti(clo, fid, None),
@@ -2399,15 +2421,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// Constructor tear-off (`C.new`, `C.name`): canonical, and the entry
     /// builds the object with the received arguments.
-    /// Generic tear-off of the constructor `fid` of the class `c` whose static type
+    /// Generic tear-off of the constructor `fid` of the class `c` through the alias
+    /// `alias`, a function of the alias's own, whose static type
     /// is `C<A…> Function<P…>(…)` (`ty`, the `P`s in `params`, the `A`s in
     /// `args`): the call passes the `P`s in the hidden slot, and the object is born
-    /// `C<A…>` with `P` replaced by them (an alias `typedef F<T> = C<int, T>`
+    /// `C<A…>` with `P` replaced by them (`typedef F<T> = C<int, T>`
     /// gives `C<int, T>`).
+    #[allow(clippy::too_many_arguments)]
     pub fn generic_constructor_tearoff(
         &mut self,
         fid: usize,
         c: dartforge_elements::model::ClassId,
+        alias: dartforge_elements::model::TypedefId,
         params: &[dartforge_types::table::TypeParamId],
         args: &[TypeId],
         typ: TypeId,
@@ -2423,13 +2448,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .map(|a| self.type_recipe_with(*a, params, &vars).text)
             .collect();
-        let string_object = format!("C{}<{}>", self.ctx.id_rti(c), strings.join(","));
+        let string_object = match strings.as_slice() {
+            [] => format!("C{}", self.ctx.id_rti(c)),
+            _ => format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
+        };
         let tuple_text = format!("L<{}>", strings.join(","));
         let target = self.constructor_tearoff_target(fid, concrete);
-        let symbol_ent = format!(
-            "{target}$teara{:08x}",
-            (hash_name(&string_object) as u64) as u32
-        );
+        let symbol_ent = format!("{target}$tear{}", self.alias_suffix(alias));
+        let name = self.alias_tearoff_name(alias, self.ctx.program.functions[fid].name);
+        self.tearoff_names.insert(symbol_ent.clone(), (name, true));
         if !self.done_entries.contains(&symbol_ent) {
             self.done_entries.insert(symbol_ent.clone());
             let infos = self.function_params(fid);
@@ -2489,7 +2516,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         // The signature is the static type (the generic function).
-        let r = self.type_recipe(typ);
+        let r = self.tearoff_type_recipe(typ, fid);
         let rti = self.recipe_rti(&r);
         self.define_rti(t.clone(), rti);
         t
@@ -2504,13 +2531,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     pub fn tearoff_generic_signature(
         &mut self,
         t: &Operand,
+        fid: usize,
         concrete: Option<dartforge_elements::model::ClassId>,
         e: ast::ExprId,
     ) {
         if let Some(typ) = self.ctx.get_type(self.unit_id, e)
             && matches!(self.ctx.table.get(typ), dartforge_types::table::Type::Function { type_params, .. } if concrete.is_some() || !type_params.is_empty())
         {
-            let r = self.type_recipe(typ);
+            let r = self.tearoff_type_recipe(typ, fid);
             let rti = self.recipe_rti(&r);
             self.define_rti(t.clone(), rti);
         }

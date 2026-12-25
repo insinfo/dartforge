@@ -222,7 +222,6 @@ dartforge_native_DartForge_Timer_new	1	1	0
 dartforge_native_DartForge_Timer_tick	1	1	0
 dartforge_native_DartForge_capability_new	1	1	0
 dartforge_native_DartForge_check_future_value	1	1	0
-dartforge_native_DartForge_class_not_sendable	1	1	0
 dartforge_native_DartForge_class_transferable	1	1	0
 dartforge_native_DartForge_current_message	1	1	0
 dartforge_native_DartForge_double_bits	1	1	0
@@ -864,6 +863,8 @@ dartforge_rti_string	1	1	0
 dartforge_rti_subtype	1	1	0
 dartforge_rti_tuple_join	1	0	0
 dartforge_rti_tuple_len	0	0	0
+dartforge_rti_type_equal	0	0	0
+dartforge_rti_type_hash	0	0	0
 dartforge_safepoint	1	1	1
 dartforge_selector	1	1	0
 dartforge_set_main_arguments	1	1	0
@@ -879,6 +880,7 @@ dartforge_stack_trace_string	1	0	0
 dartforge_state_error_new	1	1	1
 dartforge_stop_isolates	1	1	1
 dartforge_string_allocate	1	0	0
+dartforge_string_check_room	1	1	1
 dartforge_string_concat	1	0	0
 dartforge_string_equals	0	0	0
 dartforge_string_hash	0	0	0

@@ -1,0 +1,17 @@
+field(5) NoSuchMethodError
+field.call(5) 6
+(field.call)(5) 6
+getter(5) NoSuchMethodError
+getter.call(5) 6
+(getter.call)(5) 6
+method(5) 6
+method.call(5) 6
+(method.call)(5) 6
+field?.call(5) 6
+getter?.call(5) 6
+closure.call(5) 7
+closure?.call(5) 7
+generic.call<num>(5) num
+function.call<num>(5) num
+null.call(5) NoSuchMethodError
+field.call() NoSuchMethodError

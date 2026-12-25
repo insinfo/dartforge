@@ -292,17 +292,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return tearoff;
         }
         let tuple = self.type_argument_tuple(args);
-        self.instantiate_closure_value(tearoff, tuple, None)
+        self.instantiate_closure_value(tearoff, false, &tuple, None)
     }
 
-    /// The tuple of the type arguments `args`, in the current type context.
-    fn type_argument_tuple(&mut self, args: &[dartforge_types::table::TypeId]) -> Operand {
+    /// The recipe of the tuple of the type arguments `args`, in the current type context.
+    fn type_argument_tuple(
+        &self,
+        args: &[dartforge_types::table::TypeId],
+    ) -> super::rti::Recipe {
         let recipes: Vec<_> = args.iter().map(|&t| self.type_recipe(t)).collect();
         let text: Vec<&str> = recipes.iter().map(|r| r.text.as_str()).collect();
-        self.recipe_rti(&super::rti::Recipe {
+        super::rti::Recipe {
             text: format!("L<{}>", text.join(",")),
             variables: recipes.iter().any(|r| r.variables),
-        })
+        }
     }
 
     /// `super == e` / `super != e`: as any `==`, a `null` operand does not
@@ -403,6 +406,51 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// `e` is a constant that a closure value may come from: in a constant
+    /// context anything, elsewhere the name of a `const` variable. (The
+    /// tear-off of a static function has a lowering of its own.)
+    fn names_constant(&self, ast: &ast::Ast, e: ExprId) -> bool {
+        if self.in_const_context {
+            return true;
+        }
+        let variable = match &ast.expr(e).kind {
+            ExprKind::Parenthesized(e) => return self.names_constant(ast, *e),
+            ExprKind::Identifier(name) if self.lookup_local(name.sym).is_some() => {
+                return self.local_consts.get(name.sym).is_some();
+            }
+            ExprKind::Identifier(_) | ExprKind::Property { .. } => {
+                match self.ctx.get_resolved(self.unit_id, e) {
+                    Some(Resolved::Element(dartforge_elements::model::Element::Variable(v)))
+                    | Some(Resolved::Member {
+                        member: MemberRef::Variable(v),
+                        ..
+                    }) => Some(*v),
+                    Some(Resolved::Element(dartforge_elements::model::Element::Function(f)))
+                    | Some(Resolved::Member {
+                        member: MemberRef::Function(f),
+                        ..
+                    }) => self.ctx.program.functions[f.0 as usize].variable,
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        variable.is_some_and(|v| self.ctx.program.variables[v.0 as usize].const_)
+    }
+
+    /// The `Type` object of the type that `recipe` gives.
+    fn type_object(&mut self, recipe: &super::rti::Recipe) -> Operand {
+        let typ = self.recipe_rti(recipe);
+        self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_object_type".to_string(),
+                args: vec![(typ, Type::I64)],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        )
+    }
+
     fn lower_expr_with_in_place(
         &mut self,
         ast: &ast::Ast,
@@ -441,7 +489,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if let Some(error) = self.interop_tearoff(fid, ast.expr(expr_id).span) {
                 return error;
             }
-            return self.instantiated_tearoff(fid, tuple, typ);
+            return self.instantiated_tearoff(fid, &tuple, typ);
         }
         // Any other value the inference instantiates implicitly (a method
         // tear-off `int Function() f = o.m;`, a local generic function): the
@@ -463,7 +511,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             let tuple = self.type_argument_tuple(&args);
             let typ = self.ctx.get_type(self.unit_id, expr_id);
-            return self.instantiate_closure_value(value, tuple, typ);
+            let constant = self.names_constant(ast, expr_id);
+            return self.instantiate_closure_value(value, constant, &tuple, typ);
         }
         let proceed = std::mem::replace(&mut self.continue_chain, false);
         let saved = if proceed {
@@ -758,6 +807,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Some(Resolved::Element(el)) => {
                         return self.read_element(el, span);
                     }
+                    // Not what the library calls `T`, a class for one.
+                    Some(Resolved::TypeParameter(_))
+                        if let Some(r) = self.type_variable_recipe(sym) =>
+                    {
+                        return self.type_object(&r);
+                    }
                     Some(Resolved::ExtensionMember { member, .. }) => {
                         let this = self
                             .this_param
@@ -826,15 +881,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // A type variable as an expression (`T`): the `Type` object
                 // of the current type argument.
                 if let Some(r) = self.type_variable_recipe(sym) {
-                    let typ = self.recipe_rti(&r);
-                    return self.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_rti_object_type".to_string(),
-                            args: vec![(typ, Type::I64)],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
+                    return self.type_object(&r);
                 }
                 let name_str = self.ctx.symbol_name(sym).to_string();
                 // `dynamic`, `Never` and `Null` are also expressions that
@@ -1230,55 +1277,42 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         return self.unsupported(&format!("constructor `{prop_name}`"), span);
                     };
                     let args = self.type_argument_recipes(type_args);
-                    let object = self.recipe_rti(&super::rti::Recipe {
+                    let object = super::rti::Recipe {
                         text: format!("C{}<{}>", self.ctx.id_rti(c), args.text),
                         variables: args.variables,
-                    });
-                    let tuple = self.recipe_rti(&super::rti::Recipe {
+                    };
+                    let tuple = super::rti::Recipe {
                         text: format!("L<{}>", args.text),
                         variables: args.variables,
-                    });
+                    };
                     let typ = self.ctx.get_type(self.unit_id, expr_id);
                     return self.instantiated_constructor_tearoff(
                         f.0 as usize,
                                     concrete,
-                        object,
-                        tuple,
+                        &object,
+                        &tuple,
                         typ,
                         span,
                     );
                 }
-                // `Alias<T…>.new` / `Alias<T…>.name` with `typedef Alias<…> =
-                // C<…>`: the tear-off of `C`'s constructor instantiated with
-                // the alias's arguments substituted into `C<…>`, which the
-                // static type (`C<int> Function(int)`) already carries; it is
-                // the same tear-off as `C<int>.new` (canonicalized with it).
-                if let ExprKind::TypeArguments { target: alias, .. } = &ast.expr(*target).kind
-                    && let Some(Resolved::Element(dartforge_elements::model::Element::Typedef(td))) =
-                        self.resolution_or_name(ast, *alias)
-                    && let Some(data) = self.ctx.outline.typedefs.get(td.0 as usize)
-                    && let dartforge_types::table::Type::Interface { class: c, .. } =
-                        self.ctx.table.get(data.target_type).clone()
-                    && self
-                        .ctx
-                        .compiled_library(self.ctx.program.classes[c.0 as usize].library)
-                    && let Some((f, concrete)) = (if prop_name == "new" {
+                // `Alias.new`, `Alias<T…>.name`: a constructor torn off through a
+                // type alias of a class (`alias_tearoffs.rs`).
+                let (alias, written) = match &ast.expr(*target).kind {
+                    ExprKind::TypeArguments { target, .. } => (*target, true),
+                    _ => (*target, false),
+                };
+                if let Some(Resolved::Element(dartforge_elements::model::Element::Typedef(td))) =
+                    self.resolution_or_name(ast, alias)
+                    && !matches!(resolved, Some(Resolved::Member { .. }))
+                    && let Some(constructor) = (if prop_name == "new" {
                         self.ctx.interner.lookup("")
                     } else {
                         Some(name.sym)
                     })
-                    .and_then(|k| self.forwarded_constructor(c, k))
-                    && let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
-                    && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
+                    && let Some(tearoff) =
+                        self.alias_constructor_tearoff(expr_id, td, written, constructor, span)
                 {
-                    return self.instantiated_constructor_tearoff(
-                        f.0 as usize,
-                                    concrete,
-                        object,
-                        tuple,
-                        Some(typ),
-                        span,
-                    );
+                    return tearoff;
                 }
                 // `E.new`/`E.name` of an extension type: a constructor tear-off
                 // (the primary one too).
@@ -1295,145 +1329,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 .contains_key(&k))
                         && !matches!(resolved, Some(Resolved::Member { .. }))
                     {
-                        return self.constructor_tearoff_te(expr_id, c, k, span);
-                    }
-                }
-                // `Alias.new`/`Alias.name` with `typedef Alias<…> = C<…>`:
-                // a tear-off of the constructor of `C` (riverpod's `NotifierFamilyProvider
-                // .internal`). With the static type instantiated
-                // by inference, the object is born with the arguments; without it,
-                // only when the alias forwards the parameters in order (then the
-                // tear-off is the generic one of `C`).
-                if let Some(Resolved::Element(dartforge_elements::model::Element::Typedef(td))) =
-                    self.ctx.get_resolved(self.unit_id, *target).cloned()
-                    && let Some(data) = self.ctx.outline.typedefs.get(td.0 as usize)
-                    && let dartforge_types::table::Type::Interface { class: c, args, .. } =
-                        self.ctx.table.get(data.target_type).clone()
-                    && self
-                        .ctx
-                        .compiled_library(self.ctx.program.classes[c.0 as usize].library)
-                    && !matches!(resolved, Some(Resolved::Member { .. }))
-                {
-                    let key = if prop_name == "new" {
-                        self.ctx.interner.lookup("")
-                    } else {
-                        Some(name.sym)
-                    };
-                    if let Some((f, concrete)) = key.and_then(|k| self.forwarded_constructor(c, k)) {
-                        if let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
-                            && let Some((object, tuple)) = self.tearoff_instantiation(c, typ)
-                        {
-                            return self.instantiated_constructor_tearoff(
-                                f.0 as usize,
-                                    concrete,
-                                object,
-                                tuple,
-                                Some(typ),
-                                span,
-                            );
-                        }
-                        // A proper rename (`typedef Direct<T> = C<T>`: the
-                        // parameters of `C` in order, with the same bounds):
-                        // the uninstantiated tear-off is `C`'s own, identical
-                        // to `C.new` (`typedef/aliased_constructor_tear_off`).
-                        let class_params = &self.ctx.outline.classes[c.0 as usize].type_params;
-                        let forwards = args.len() == data.type_params.len()
-                            && args.iter().zip(data.type_params.iter()).all(|(a, p)| {
-                                matches!(self.ctx.table.get(*a),
-                                    dartforge_types::table::Type::TypeParameter { param, nullable: false } if param == p)
-                            });
-                        let proper_rename = forwards
-                            && class_params.len() == data.type_params.len()
-                            && class_params.iter().zip(data.type_params.iter()).all(|(k, p)| {
-                                let (kb, pb) =
-                                    (self.ctx.table.param(*k).bound, self.ctx.table.param(*p).bound);
-                                let top = |b: dartforge_types::table::TypeId| {
-                                    b == self.ctx.core.object_nullable
-                                        || matches!(
-                                            self.ctx.table.get(b),
-                                            dartforge_types::table::Type::Dynamic
-                                        )
-                                };
-                                kb == pb || (top(kb) && top(pb))
-                            });
-                        if proper_rename
-                            && self.ctx.bodies.units[self.unit_id.0 as usize]
-                                .tearoff_instantiation(expr_id)
-                                .is_none()
-                        {
-                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, concrete, expr_id);
-                            return t;
-                        }
-                        // A generic tear-off through an alias that does not just forward the
-                        // parameters (`typedef F<T> = C<int, T>`): the generic
-                        // function of the static type, with the object written
-                        // in its parameters — or, with the implicit instantiation
-                        // that inference chose (`C<int,
-                        // String> Function() g = F.name;`), already instantiated.
-                        if let Some(typ) = self.ctx.get_type(self.unit_id, expr_id)
-                            && let dartforge_types::table::Type::Function {
-                                type_params, ret, ..
-                            } = self.ctx.table.get(typ).clone()
-                            && !type_params.is_empty()
-                            && let dartforge_types::table::Type::Interface {
-                                class: c2,
-                                args: a2,
-                                ..
-                            } = self.ctx.table.get(ret).clone()
-                            && c2 == c
-                        {
-                            if let Some(inst) = self.ctx.bodies.units[self.unit_id.0 as usize]
-                                .tearoff_instantiation(expr_id)
-                                .map(<[_]>::to_vec)
-                                .filter(|i| i.len() == type_params.len())
-                            {
-                                let mut variables = false;
-                                let real_set: Vec<String> = inst
-                                    .iter()
-                                    .map(|t| {
-                                        let r = self.type_recipe(*t);
-                                        variables |= r.variables;
-                                        r.text
-                                    })
-                                    .collect();
-                                let strings: Vec<String> = a2
-                                    .iter()
-                                    .map(|a| {
-                                        self.type_recipe_with(*a, &type_params, &real_set).text
-                                    })
-                                    .collect();
-                                let object = self.recipe_rti(&super::rti::Recipe {
-                                    text: format!("C{}<{}>", self.ctx.id_rti(c), strings.join(",")),
-                                    variables,
-                                });
-                                let tuple = self.recipe_rti(&super::rti::Recipe {
-                                    text: format!("L<{}>", strings.join(",")),
-                                    variables,
-                                });
-                                return self.instantiated_constructor_tearoff(
-                                    f.0 as usize,
-                                    concrete,
-                                    object,
-                                    tuple,
-                                    None,
-                                    span,
-                                );
-                            }
-                            return self.generic_constructor_tearoff(
-                                f.0 as usize,
-                                c,
-                                &type_params,
-                                &a2,
-                                typ,
-                                span,
-                            );
-                        }
-                        if forwards {
-                            let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, concrete, expr_id);
-                            return t;
-                        }
+                        let td = match self.resolution_or_name(ast, alias) {
+                            Some(Resolved::Element(
+                                dartforge_elements::model::Element::Typedef(td),
+                            )) if !written => Some(td),
+                            _ => None,
+                        };
+                        return self.constructor_tearoff_te(expr_id, c, td, k, span);
                     }
                 }
                 // `C.x`: a static member (the target is a class literal, or
@@ -1471,14 +1373,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                                 return self.instantiated_constructor_tearoff(
                                     f.0 as usize,
                                     concrete,
-                                    object,
-                                    tuple,
+                                    &object,
+                                    &tuple,
                                     Some(typ),
                                     span,
                                 );
                             }
                             let t = self.constructor_tearoff(f.0 as usize, concrete, span);
-                            self.tearoff_generic_signature(&t, concrete, expr_id);
+                            self.tearoff_generic_signature(&t, f.0 as usize, concrete, expr_id);
                             return t;
                         }
                     }
@@ -1900,15 +1802,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(fid) = self.target_generic_function(ast, *target) =>
             {
                 let args = self.type_argument_recipes(type_args);
-                let tuple = self.recipe_rti(&super::rti::Recipe {
+                let tuple = super::rti::Recipe {
                     text: format!("L<{}>", args.text),
                     variables: args.variables,
-                });
+                };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
                 if let Some(error) = self.interop_tearoff(fid, expr.span) {
                     return error;
                 }
-                self.instantiated_tearoff(fid, tuple, typ)
+                self.instantiated_tearoff(fid, &tuple, typ)
             }
             // `C<T…>` as an expression: the canonical `Type` object of the instantiated
             // type (the raw literal `C` is in `members.rs`).
@@ -1981,12 +1883,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             {
                 let value = self.lower_expr(ast, *target);
                 let args = self.type_argument_recipes(type_args);
-                let tuple = self.recipe_rti(&super::rti::Recipe {
+                let tuple = super::rti::Recipe {
                     text: format!("L<{}>", args.text),
                     variables: args.variables,
-                });
+                };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
-                self.instantiate_closure_value(value, tuple, typ)
+                let constant = self.names_constant(ast, *target);
+                self.instantiate_closure_value(value, constant, &tuple, typ)
             }
             // `o<T…>` on an object whose class has a generic `call`
             // (`EnumAll.v1<String>`): the instantiation of its `call` tear-off.
@@ -2007,12 +1910,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.method_tearoff(value, call, ast.expr(*target).span)
                 };
                 let args = self.type_argument_recipes(type_args);
-                let tuple = self.recipe_rti(&super::rti::Recipe {
+                let tuple = super::rti::Recipe {
                     text: format!("L<{}>", args.text),
                     variables: args.variables,
-                });
+                };
                 let typ = self.ctx.get_type(self.unit_id, expr_id);
-                self.instantiate_closure_value(value, tuple, typ)
+                self.instantiate_closure_value(value, false, &tuple, typ)
             }
             other => {
                 let what = match other {
