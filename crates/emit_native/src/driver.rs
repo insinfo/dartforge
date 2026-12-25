@@ -151,6 +151,7 @@ pub fn compile_and_link(
             &options.clang,
             profile,
             options.flags,
+            crate::sdk_module::ProgramClasses::of_ir(llvm_ir),
             environment,
         )?;
         if let Some(t) = sdk.cold
@@ -1026,6 +1027,8 @@ fn link_old_with_clang(
         // with `/OPT:REF`) merges functions with identical bodies, and the tear-off of a
         // top-level function is compared by address.
         cmd.arg("-Wl,/OPT:NOICF");
+        let stack = dartforge_runtime::layout::PROGRAM_STACK;
+        cmd.arg(format!("-Wl,/STACK:{stack}"));
     }
     let exit = cmd
         .arg("-o")
