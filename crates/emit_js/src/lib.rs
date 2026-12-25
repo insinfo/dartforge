@@ -1525,6 +1525,43 @@ pub fn default_dart_sdk_js() -> std::path::PathBuf {
 }
 
 #[cfg(test)]
+mod interop_tests {
+    use super::{body::js_member_name, js};
+
+    #[test]
+    fn legacy_escape_is_removed_once_only_on_js_keys() {
+        assert_eq!(js::legacy_name("JS$JS$class"), "JS$class");
+        assert_eq!(js::legacy_name("beforeJS$name"), "beforeJS$name");
+        assert_eq!(js::legacy_literal_key("JS$__proto__"), r#"["__proto__"]"#);
+        assert_eq!(js::legacy_literal_key("JS$_prop"), r#"["_prop"]"#);
+        assert_eq!(js_member_name("JS$class"), "JS$class");
+    }
+
+    #[test]
+    fn dart_and_js_property_names_are_independent() {
+        for name in ["constructor", "prototype"] {
+            assert_eq!(js_member_name(name), format!("_{name}"));
+            assert_eq!(js::prop_access(name), format!(".{name}"));
+        }
+        assert_eq!(js::prop_access("__proto__"), ".__proto__");
+        assert_eq!(js_member_name("[]"), "_get");
+        assert_eq!(js_member_name("[]="), "_set");
+    }
+
+    #[test]
+    fn js_index_assignment_keeps_operand_order_and_precedence() {
+        use js::{Js, P_ASSIGN, P_COMMA, P_COND};
+        let write = super::body::FnEmitter::js_index_set(
+            &Js::new("test ? a : b", P_COND),
+            &Js::prim("next()"),
+            &Js::new("first(), last()", P_COMMA),
+        );
+        assert_eq!(write.prec, P_ASSIGN);
+        assert_eq!(write.code, "(test ? a : b)[next()] = (first(), last())");
+    }
+}
+
+#[cfg(test)]
 mod private_name_tests {
     use super::{body::js_member_name, private_variable, production_private_name};
     use dartforge_elements::model::LibraryId;
