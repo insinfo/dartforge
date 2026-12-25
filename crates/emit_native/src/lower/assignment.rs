@@ -146,8 +146,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Span { start: 0, end: 0 },
                 );
                 self.extension_access = None;
-                self.downcast_written(op, value, &v);
-                v
+                self.written_result(op, value, v)
             }
             (ast::AssignOp::Compound(b), Some(cur)) => {
                 let ty = self.operand_type(&cur);
@@ -160,8 +159,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let rhs = self.lower_rhs(ast, value, ty);
                 self.cast_operand(value, &rhs);
                 let v = self.lower_binary_op_helper(b, cur, rhs, admits_smi);
-                self.downcast_written(op, value, &v);
-                v
+                self.written_result(op, value, v)
             }
             _ => {
                 let v = self.lower_rhs(ast, value, Type::Ref);
@@ -169,6 +167,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 v
             }
         }
+    }
+
+    /// `v`, the result of the operator of the assignment in progress, as the
+    /// target takes it: converted to a function, or cast when it is `dynamic`.
+    fn written_result(&mut self, op: ast::AssignOp, value: Rhs, v: Operand) -> Operand {
+        let span = Span { start: 0, end: 0 };
+        if let Some(e) = self.active_compound
+            && let Some(function) = self.written_function(e, &v, span)
+        {
+            return function;
+        }
+        self.downcast_written(op, value, &v);
+        v
     }
 
     /// The operand of `x op= e` against the parameter of the operator.

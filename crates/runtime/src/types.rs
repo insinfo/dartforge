@@ -982,7 +982,14 @@ impl Universe {
                     format!("{name}<{}>", a.join(", "))
                 }
             }
-            Type::Nullable(x) => format!("{}?", self.text_in(*x, names, depth)),
+            Type::Nullable(x) => {
+                let text = self.text_in(*x, names, depth);
+                // `(() => int)?` is not `() => int?`.
+                match self.ty(*x) {
+                    Type::Function { .. } => format!("({text})?"),
+                    _ => format!("{text}?"),
+                }
+            }
             Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names, depth)),
             Type::Function {
                 ret,

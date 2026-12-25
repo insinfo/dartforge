@@ -17,6 +17,14 @@ external bool identical(Object? a, Object? b);
 @pragma("vm:entry-point", "call")
 int identityHashCode(Object? object) => object._identityHashCode;
 
+// A copied key can have a different identity hash in the receiving heap.
+@pragma("vm:entry-point")
+int _dartforgeRehashExpando(Object object) {
+  if (object is! Expando) return -1;
+  object._rehash();
+  return 1;
+}
+
 @pragma("vm:entry-point")
 Object _dartforgeTypeError(String message) =>
     new _TypeError._create("", 0, 0, message);

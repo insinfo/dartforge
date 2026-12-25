@@ -410,7 +410,10 @@ pub unsafe extern "C" fn dartforge_register_class_name(class_id: i64, ptr: *cons
         unsafe { std::slice::from_raw_parts(ptr, len) }
     };
     let name = std::str::from_utf8(bytes).expect("UTF-8").to_string();
-    CLASS_NAMES.with(|map| map.borrow_mut().insert(class_id, name));
+    if CLASS_NAMES.with(|map| map.borrow_mut().insert(class_id, name)).is_some() {
+        // A reload can change the superclass. Field registration follows the names.
+        ERROR_TRACE_FIELDS.with(|slots| slots.borrow_mut().remove(&class_id));
+    }
 }
 
 /// Registers the entry `code` of a function tear-off: the function's name and
