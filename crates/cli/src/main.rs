@@ -169,6 +169,9 @@ fn run_compile_js(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error:
     let (Some(input), Some(out)) = (input, out) else {
         return Err(usage.into());
     };
+    language
+        .defines
+        .push(dartforge_emit_js::DEVELOPMENT_DECLARATION.into());
     // Deep bodies (long chains of `+`, widget trees) recurse deeply: own stack.
     let (i2, s2, p2) = (input.clone(), sdk.clone(), packages.clone());
     let (emitted, mut report, engine_report) = std::thread::Builder::new()

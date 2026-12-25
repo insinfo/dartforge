@@ -1122,13 +1122,18 @@ pub fn dartforge_production(env: &Environment, program: &Program, dir: &Path) ->
         args.push("--packages".into());
         args.push(packages.to_string_lossy().into_owned());
     }
+    // A file that went out without pruning, because the rounds of the closed
+    // world did not close, gives the right answers and none of the size and
+    // speed of the profile: a failure here.
+    let strict = [("DARTFORGE_JSPROD_STRICT", "1")];
     let s = match &bin {
-        Some(b) => run_with_path(
+        Some(b) => run_with_env(
             &b.to_string_lossy(),
             &args,
             program.dartforge_dir(),
             env.timeout,
             &env.extra_path,
+            &strict,
         ),
         None => {
             let mut a: Vec<String> = vec![
@@ -1140,12 +1145,13 @@ pub fn dartforge_production(env: &Environment, program: &Program, dir: &Path) ->
                 "--".into(),
             ];
             a.extend(args);
-            run_with_path(
+            run_with_env(
                 "cargo",
                 &a,
                 &env.root,
                 Duration::from_secs(1800),
                 &env.extra_path,
+                &strict,
             )
         }
     };
