@@ -879,6 +879,7 @@ dartforge_stack_trace_string	1	0	0
 dartforge_state_error_new	1	1	1
 dartforge_stop_isolates	1	1	1
 dartforge_string_allocate	1	0	0
+dartforge_string_check_room	1	1	1
 dartforge_string_concat	1	0	0
 dartforge_string_equals	0	0	0
 dartforge_string_hash	0	0	0

@@ -27,6 +27,7 @@
 
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
+use dartforge_runtime::heap::LARGE_REQUEST_WORDS;
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The external string member done inline, or `None` (the usual
@@ -62,7 +63,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 None,
             ) if args.len() == 1 => {
                 let len = self.coerce(args[0].clone(), Type::I64);
-                let two = Operand::Constant(Constant::Bool(n == "Internal_allocateTwoByteString"));
+                let two = n == "Internal_allocateTwoByteString";
+                self.check_string_room(len.clone(), two);
+                let two = Operand::Constant(Constant::Bool(two));
                 Some(self.helper(
                     "df.string_allocate",
                     vec![(len, Type::I64), (two, Type::I1)],
@@ -137,6 +140,45 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => None,
         }
+    }
+
+    /// A string of [`LARGE_REQUEST_WORDS`] or more may not fit the heap: the
+    /// runtime throws `OutOfMemoryError` before `@df.string_allocate`, which does
+    /// not throw (and whose size in bytes would overflow).
+    fn check_string_room(&mut self, len: Operand, two: bool) {
+        let large = LARGE_REQUEST_WORDS as i64 * if two { 4 } else { 8 };
+        // A negative length (a product that overflowed) is as large as it gets.
+        let small = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Ult,
+                len.clone(),
+                Operand::Constant(Constant::Int(large)),
+            ),
+            Type::I1,
+        );
+        let b_large = self.new_block();
+        let b_ok = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: small,
+            then_block: b_ok,
+            else_block: b_large,
+        });
+        self.set_block(b_large);
+        self.emit_call_with_check(
+            Instruction::CallRuntime {
+                name: "dartforge_string_check_room".to_string(),
+                args: vec![
+                    (len, Type::I64),
+                    (Operand::Constant(Constant::Int(i64::from(two))), Type::I64),
+                ],
+                ret_ty: Type::Void,
+            },
+            Type::Void,
+        );
+        if !self.is_terminated() {
+            self.terminate(Terminator::Branch(b_ok));
+        }
+        self.set_block(b_ok);
     }
 
     /// The operand is a `Ref` (the receiver of a string native always is; another
