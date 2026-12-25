@@ -919,7 +919,10 @@ impl SysrootMacos {
                 });
             }
             let tmp = root.join(format!("{key}.tmp.{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&tmp);
+            use dartforge_elements::cache_dir::{Names, remove, remove_unfinished};
+            remove_unfinished(&root, &Names::folders("arm64-", 16, ".tmp.#"));
+            remove_unfinished(&root, &Names::folders("x86_64-", 16, ".tmp.#"));
+            remove(&tmp);
             generate(&tmp, arch)?;
             std::fs::write(tmp.join("pronto"), b"").map_err(|e| e.to_string())?;
             if std::fs::rename(&tmp, &dir).is_err() {
@@ -928,7 +931,7 @@ impl SysrootMacos {
                 // generation or of a previous version without the mark (CI
                 // restores `target/` from a cache): it goes away, and ours comes in.
                 if !dir.join("pronto").is_file() {
-                    let _ = std::fs::remove_dir_all(&dir);
+                    dartforge_elements::cache_dir::remove(&dir);
                     if std::fs::rename(&tmp, &dir).is_err() && !dir.join("pronto").is_file() {
                         let _ = std::fs::remove_dir_all(&tmp);
                         return Err(format!("could not install {}", dir.display()));

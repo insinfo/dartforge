@@ -937,13 +937,10 @@ pub fn compile_with_options<R>(
     // The production profile compiles the SDK too: the patches that drop
     // dynamic dispatch from the runtime (`sdk_patches`).
     if infer_sdk && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0") {
-        sdk_patches::apply(
-            &mut sdk,
-            &dartforge_elements::SdkCache::directory().join("js-sdk-patches"),
-        );
+        sdk_patches::apply(&mut sdk);
     }
     rel.phase("SDK layout", t);
-    // Cache of the analyzed SDK (`target/dartforge/sdk-<hash>.bin`); the first
+    // Cache of the analyzed SDK (`sdk-<hash>.bin`, in the user's cache); the first
     // compilation builds it. `DARTFORGE_SDK_CACHE=0` turns it off.
     let t = Instant::now();
     let cache = if std::env::var("DARTFORGE_SDK_CACHE").is_ok_and(|v| v == "0") {
@@ -1075,10 +1072,7 @@ pub fn compile_with_options<R>(
             let cfg = dartforge_macros_host::vm::VmConfig {
                 dart,
                 api,
-                work_dir: entry
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join(".dart_tool/dartforge/macros"),
+                work_dir: dartforge_macros_host::work_dir(entry, packages)?,
             };
             let package_config_path = packages
                 .map(std::path::Path::to_path_buf)

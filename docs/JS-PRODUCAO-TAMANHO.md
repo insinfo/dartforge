@@ -1121,7 +1121,7 @@ receptor `dynamic` e mantinham vivos `dart.dload`/`dsend`, e com eles o
 
 Os arquivos remendados entram pela sobreposição do `SdkLayout` (o conteúdo
 troca, o caminho fica), escritos uma vez por conteúdo em
-`target/dartforge/js-sdk-patches/`; a chave do cache do SDK cobre o
+`js-sdk-patches/` no cache do usuário; a chave do cache do SDK cobre o
 conteúdo. Remendo cujo texto não aparece (outro SDK) é pulado.
 `DARTFORGE_JSPROD_SDK_PATCHES=0` desliga. `print('hi')`: 84,7 → 52,0 KB;
 corpus 23,24 → 17,06 MB.

@@ -9,13 +9,16 @@
 //! Rust. The name carries the hash of the runtime source and of
 //! `Cargo.lock`: only the runtime of this compiler matches.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Directory of the native backend caches (objects, source SDK):
-/// `DARTFORGE_NATIVE_CACHE`; in the distribution, the user cache
-/// (`~/.cache/dartforge/native`…); in a development tree,
-/// `$CARGO_TARGET_DIR/native_cache` or `target/native_cache` of the repository
-/// that compiled this binary.
+/// `DARTFORGE_NATIVE_CACHE`; `native/` in the folder `DARTFORGE_CACHE_DIR` (or
+/// `--cache-dir`) names; `native_cache/` of the Cargo build folder the
+/// executable runs from; otherwise `native/` in the user cache
+/// (`~/.cache/dartforge/native`…, [`dartforge_elements::cache_dir`]). Without
+/// permission to write there, a folder of this process. A folder that was already
+/// there and is not of this program is left alone: the cache goes inside it
+/// ([`dartforge_elements::cache_dir::own`]).
 pub fn native_cache_dir() -> PathBuf {
     let base = host_cache_dir();
     if crate::target::is_cross() {
@@ -26,18 +29,38 @@ pub fn native_cache_dir() -> PathBuf {
 }
 
 fn host_cache_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DARTFORGE_NATIVE_CACHE") {
-        return PathBuf::from(d);
+    use dartforge_elements::cache_dir;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    let dir = if let Some(d) = std::env::var_os("DARTFORGE_NATIVE_CACHE") {
+        PathBuf::from(d)
+    } else if cache_dir::is_named() {
+        cache_dir::shared().map_or_else(PathBuf::new, |d| d.join("native"))
+    } else if let Some(d) = cache_dir::build_folder() {
+        d.join("native_cache")
+    } else if let Some(d) = cache_dir::shared() {
+        d.join("native")
+    } else {
+        // No home folder: `shared_or_private` finds another.
+        PathBuf::new()
+    };
+    // Asked for every object: whether it can be written is checked once.
+    static CHECKED: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
+    let mut checked = CHECKED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(usable) = checked.get(&dir) {
+        return usable.clone();
     }
-    if dartforge_elements::distribution::root().is_some()
-        && let Some(c) = dartforge_elements::distribution::user_cache()
-    {
-        return c.join("native");
-    }
-    if let Some(t) = std::env::var_os("CARGO_TARGET_DIR") {
-        return PathBuf::from(t).join("native_cache");
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native_cache")
+    let usable = if dir.as_os_str().is_empty() {
+        cache_dir::shared_or_private().map(|d| d.join("native"))
+    } else {
+        cache_dir::own_or_private(&dir, "native")
+    };
+    let usable = usable.unwrap_or_else(|_| dir.clone());
+    checked.insert(dir, usable.clone());
+    usable
 }
 
 pub struct RuntimeCache {

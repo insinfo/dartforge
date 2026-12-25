@@ -52,7 +52,10 @@ if (-not $All) {
 $alvos += Get-ChildItem "$raiz\target\native_cache" -File -Filter 'dartforge_runtime_*.lib' -EA SilentlyContinue |
   Sort-Object LastWriteTime -Descending | Select-Object -Skip 2 |
   ForEach-Object { [pscustomobject]@{ Caminho = $_.FullName; Quando = 'sempre' } }
-$alvos += [pscustomobject]@{ Caminho = "$raiz\target\native_cache\obj"; Quando = 'tudo' }
+# `dartforge\` dentro dela: o cache novo ao lado do que as versões antigas deixaram.
+foreach ($d in 'native_cache', 'native_cache\dartforge') {
+  $alvos += [pscustomobject]@{ Caminho = "$raiz\target\$d\obj"; Quando = 'tudo' }
+}
 $alvos += [pscustomobject]@{ Caminho = "$raiz\target\differential"; Quando = 'tudo' }
 $alvos += [pscustomobject]@{ Caminho = "$raiz\target\release"; Quando = 'tudo' }
 

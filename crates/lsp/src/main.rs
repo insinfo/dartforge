@@ -34,7 +34,26 @@ enum Entry {
 }
 
 fn main() {
-    let code = run(std::env::args().skip(1).collect());
+    let mut arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    match dartforge_elements::cache_dir::take_option(&mut arguments) {
+        Ok(Some(dir)) => {
+            // SAFETY: the first thing `main` does, before any other thread exists.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var(dartforge_elements::cache_dir::VARIABLE, dir);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(64);
+        }
+    }
+    let code = run(arguments
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect());
+    dartforge_elements::cache_dir::finish();
     std::process::exit(code);
 }
 
@@ -59,7 +78,7 @@ fn run(arguments: Vec<String>) -> i32 {
         .iter()
         .any(|a| a == "--help" || a == "-h" || (!a.starts_with('-') && a != "--stdio"))
     {
-        println!("Usage: dartforge-lsp [--stdio] [--version]");
+        println!("Usage: dartforge-lsp [--cache-dir <dir>] [--stdio] [--version]");
         return 0;
     }
     serve_stdio()

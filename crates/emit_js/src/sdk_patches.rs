@@ -1492,8 +1492,13 @@ fn switched_off(switch: Option<&str>) -> bool {
 }
 
 /// Applies `PATCHES` to `sdk` as overlay replacements. The patched files
-/// are written once, by content, under `dir`.
-pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
+/// are written once, by content, in the cache every project shares.
+///
+/// Without permission to write there, the patched files go to a folder of this
+/// process; without any place, the original stays (correct, only larger).
+pub fn apply(sdk: &mut SdkLayout) {
+    let shared = dartforge_elements::cache_dir::shared()
+        .and_then(|d| dartforge_elements::cache_dir::own(&d.join(FOLDER)));
     let mut by_file: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
     for &(switch, file, old, new) in PATCHES {
         if switched_off(switch) {
@@ -1515,7 +1520,7 @@ pub fn apply(sdk: &mut SdkLayout, dir: &Path) {
         let Some(text) = apply_edits(&text, &edits) else {
             continue;
         };
-        if let Some(path) = write_by_content(dir, file, &text) {
+        if let Some(path) = write_by_content(shared.as_deref(), file, &text) {
             sdk.replacements.insert(original, path);
         }
     }
@@ -1581,23 +1586,43 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// Writes `text` to `dir/<hash>/<file>` unless it is already there, and
+/// Writes `text` to `<folder>/<hash>-<name>` unless it is already there, and
 /// returns the path. Concurrent compilations write the same bytes; the
 /// rename makes each write atomic.
-fn write_by_content(dir: &Path, file: &str, text: &str) -> Option<PathBuf> {
+fn write_by_content(shared: Option<&Path>, file: &str, text: &str) -> Option<PathBuf> {
+    use dartforge_elements::cache_dir;
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
-    let path = dir.join(format!("{:016x}", h.finish())).join(file);
-    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
-        return Some(path);
+    let base = file.rsplit('/').next().unwrap_or(file);
+    let name = format!("{:016x}-{base}", h.finish());
+    if let Some(dir) = shared {
+        let path = dir.join(&name);
+        if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+            cache_dir::used(&path);
+            return Some(path);
+        }
+        if cache_dir::write(&path, text.as_bytes()).is_ok() {
+            cache_dir::tidy(dir, &NAMES, MOST_FILES, Some(&path));
+            return Some(path);
+        }
     }
-    std::fs::create_dir_all(path.parent()?).ok()?;
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, text).ok()?;
-    std::fs::rename(&tmp, &path).ok()?;
+    let path = cache_dir::shared_or_private()
+        .ok()?
+        .join(FOLDER)
+        .join(&name);
+    cache_dir::write(&path, text.as_bytes()).ok()?;
     Some(path)
 }
+
+/// The folder of the patched files, in the shared cache.
+const FOLDER: &str = "js-sdk-patches";
+const NAMES: dartforge_elements::cache_dir::Names =
+    dartforge_elements::cache_dir::Names::files("", 16, "-*.dart");
+
+/// How many patched files are kept: each compiler version has one per file of
+/// [`PATCHES`].
+const MOST_FILES: usize = 256;
 
 #[cfg(test)]
 mod tests {

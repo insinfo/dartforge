@@ -25,6 +25,7 @@
 //! `hosted` packages, by content.
 use crate::graph::AssetId;
 use crate::query::{Digest, Query};
+use dartforge_elements::cache_dir::{Names, entries_of_tool, write};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -94,6 +95,9 @@ pub fn executable_identity() -> String {
     let identity = dartforge_elements::file_mark::identity(&exe).unwrap_or_else(|_| "0|0".into());
     format!("{}|{identity}", exe.display())
 }
+
+/// The files of `blobs/`: [`hex`] of their content.
+const BLOBS: Names = Names::files("", 64, "");
 
 fn hex(d: &Digest) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
@@ -300,9 +304,7 @@ pub fn write_state(
         let name = hex(d);
         let p = blobs.join(&name);
         if !p.is_file() {
-            let tmp = blobs.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, &b[..]).map_err(|e| format!("{}: {e}", tmp.display()))?;
-            std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+            write(&p, b).map_err(|e| format!("{}: {e}", p.display()))?;
         }
         live.insert(name);
     }
@@ -321,16 +323,12 @@ pub fn write_state(
         "actions": actions,
     });
     let file = dir.join("state.json");
-    let tmp = dir.join("state.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&v).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &file).map_err(|e| format!("{}: {e}", file.display()))?;
-    if let Ok(ls) = std::fs::read_dir(&blobs) {
-        for e in ls.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if !live.contains(&n) {
-                let _ = std::fs::remove_file(e.path());
-            }
+    write(&file, &serde_json::to_vec(&v).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    for (path, _) in entries_of_tool(&blobs, &BLOBS) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !live.contains(name.as_ref()) {
+            let _ = std::fs::remove_file(&path);
         }
     }
     Ok(())

@@ -217,7 +217,7 @@ Regras do fluxo:
   servidor ficaria no pico do maior pacote. `DARTFORGE_LSP_TYPED_IN_PROCESS=1`
   volta à análise na thread (o padrão de testes e de quem embute o
   `Server`). O motor usa o cache do SDK em disco (`SdkCache`, o mesmo do
-  `analyze`, em `DARTFORGE_CACHE_DIR` ou `target/dartforge`).
+  `analyze`, no cache do usuário ou em `DARTFORGE_CACHE_DIR`).
 * **Sem SDK** (`AnalisadorSemantico::novo(None)`, ou SDK não descoberto) ou
   com `DARTFORGE_LSP_TYPED=0`, só a publicação imediata existe. Pânico na
   análise tipada é contido: fica a imediata.
@@ -2264,7 +2264,7 @@ na documentação (`documented_field_parameter`) e o pivô do `implementation`
   filho (`--reference-index`). Ele faz a carga ampla e infere, registra e solta cada biblioteca
   por vez. No `new_sali/frontend` leva 45 s de CPU e chega a 1,1 GB no filho; o arquivo tem
   71 MB. Enquanto isso, a busca segue pelo caminho antigo.
-- **Entre sessões:** o índice fica no *cache* do usuário (`~/Library/Caches/dartforge/lsp`). A
+- **Entre sessões:** o índice fica com o projeto, em `.dart_tool/dartforge/lsp`. A
   sessão seguinte o lê se os arquivos do SDK e dos pacotes têm a mesma data e o mesmo tamanho.
 - **Antes de cada resposta:** os arquivos do projeto cujo registro não é do texto atual são
   registrados de novo. A biblioteca do documento vem da sessão, quando ela a tem; o resto

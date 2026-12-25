@@ -12,6 +12,7 @@
 use crate::applications::Application;
 use crate::executor::DfexecExecutor;
 use crate::protocol::ProcessChannel;
+use dartforge_elements::cache_dir;
 use std::path::{Path, PathBuf};
 
 /// Who compiles, and where.
@@ -47,6 +48,9 @@ pub fn start(
     )?))
 }
 
+const EXECUTORS: cache_dir::Names =
+    cache_dir::Names::files("executor-", 16, std::env::consts::EXE_SUFFIX);
+
 /// The native executable of the bootstrap for `apps` (compiled now or taken
 /// from the cache).
 ///
@@ -59,11 +63,11 @@ pub fn compile(
     project_package_config: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let error = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    std::fs::create_dir_all(&cfg.work_dir).map_err(|e| error(&cfg.work_dir, e))?;
+    cache_dir::make(&cfg.work_dir).map_err(|e| error(&cfg.work_dir, e))?;
     let main = cfg.work_dir.join("bootstrap.dart");
     let text = crate::vm::bootstrap(apps);
     if std::fs::read_to_string(&main).ok().as_deref() != Some(text.as_str()) {
-        std::fs::write(&main, &text).map_err(|e| error(&main, e))?;
+        cache_dir::write(&main, text.as_bytes()).map_err(|e| error(&main, e))?;
     }
     let pc = cfg.work_dir.join("package_config.json");
     let json = serde_json::to_string_pretty(&crate::vm::package_config(
@@ -72,7 +76,7 @@ pub fn compile(
     )?)
     .unwrap_or_default();
     if std::fs::read_to_string(&pc).ok().as_deref() != Some(json.as_str()) {
-        std::fs::write(&pc, &json).map_err(|e| error(&pc, e))?;
+        cache_dir::write(&pc, json.as_bytes()).map_err(|e| error(&pc, e))?;
     }
     let key = cache_key(cfg, &main, &pc)?;
     let exe = cfg
@@ -82,7 +86,8 @@ pub fn compile(
         return Ok(exe);
     }
     let provisional = cfg.work_dir.join(format!(
-        "executor-{key}.tmp{}",
+        "executor-{key}.tmp-{}{}",
+        cache_dir::unique(),
         std::env::consts::EXE_SUFFIX
     ));
     let output = std::process::Command::new(&cfg.compiler)
@@ -103,20 +108,24 @@ pub fn compile(
         .output()
         .map_err(|e| format!("could not run {}: {e}", cfg.compiler.display()))?;
     if !output.status.success() || !provisional.is_file() {
+        let _ = std::fs::remove_file(&provisional);
         return Err(format!(
             "the native compilation of the macro executor failed:\n{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    std::fs::rename(&provisional, &exe).map_err(|e| error(&exe, e))?;
+    if let Err(e) = std::fs::rename(&provisional, &exe) {
+        let _ = std::fs::remove_file(&provisional);
+        // Another process made the same one first and is running it.
+        if !exe.is_file() {
+            return Err(error(&exe, e));
+        }
+    }
     // Executables with old keys are of no use anymore.
-    if let Ok(ls) = std::fs::read_dir(&cfg.work_dir) {
-        for e in ls.flatten() {
-            let n = e.file_name().to_string_lossy().to_string();
-            if n.starts_with("executor-") && !n.contains(&key) {
-                let _ = std::fs::remove_file(e.path());
-            }
+    for (path, _) in cache_dir::entries(&cfg.work_dir, &EXECUTORS) {
+        if path != exe {
+            cache_dir::remove(&path);
         }
     }
     Ok(exe)

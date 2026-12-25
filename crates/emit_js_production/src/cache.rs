@@ -28,6 +28,7 @@
 //! `DARTFORGE_CACHE_DIR` changes the directory, as for the Dart SDK cache.
 
 use crate::sdk::{SdkIndex, index};
+use dartforge_elements::cache_dir;
 use std::path::{Path, PathBuf};
 
 /// Format version; changing it invalidates every index.
@@ -89,9 +90,9 @@ fn check_hash(text: &str) -> u64 {
     fnv(0x84222325cbf29ce4, &[text.as_bytes()])
 }
 
-/// The cache directory (the same as the Dart SDK cache).
-pub fn directory() -> PathBuf {
-    dartforge_elements::sdk_cache::SdkCache::directory()
+/// The cache directory (the same as the Dart SDK cache), if there is one.
+pub fn directory() -> Option<PathBuf> {
+    cache_dir::shared()
 }
 
 /// The index file of `text` with `per_member` in `dir`.
@@ -122,7 +123,6 @@ pub fn write(
     per_member: bool,
     index: &SdkIndex,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let a = CacheFile {
         format: FORMAT,
         key: key(text, per_member),
@@ -132,72 +132,53 @@ pub fn write(
     };
     let bytes = postcard::to_allocvec(&a).map_err(|e| e.to_string())?;
     let destination = path(dir, text, per_member);
-    // Temporary file with the process id: two simultaneous compilations do
-    // not write to the same file, and `rename` is atomic.
-    let tmp = dir.join(format!(
-        ".jsprod-sdk-{}-{:016x}.tmp",
-        std::process::id(),
-        a.key
-    ));
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &destination).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", destination.display())
-    })?;
+    cache_dir::make(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    cache_dir::write(&destination, &bytes)
+        .map_err(|e| format!("{}: {e}", destination.display()))?;
     evict_old(dir, &destination);
     Ok(destination)
 }
 
+const NAMES: cache_dir::Names = cache_dir::Names::files("jsprod-sdk-", 16, ".bin");
+
 /// Keeps at most [`MAX_ENTRIES`] indexes in `dir`, the most recent ones;
-/// `keep` (the one just written) never goes.
+/// `keep` (the one just written) never goes. Nothing goes from a folder that
+/// this program did not make.
 fn evict_old(dir: &Path, keep: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut indexes: Vec<(std::time::SystemTime, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("jsprod-sdk-") && n.ends_with(".bin"))
-        })
-        .filter_map(|p| {
-            std::fs::metadata(&p)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(|t| (t, p))
-        })
+    let mut indexes: Vec<_> = cache_dir::entries(dir, &NAMES)
+        .into_iter()
+        .filter_map(|(p, m)| Some((p, m.modified().ok()?)))
         .collect();
     // Most recent first; ties broken by name, so the order does not depend
     // on the file system.
-    indexes.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let mut kept = usize::from(indexes.iter().any(|(_, p)| p == keep));
-    for (_, p) in indexes {
+    indexes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut kept = usize::from(indexes.iter().any(|(p, _)| p == keep));
+    for (p, _) in indexes {
         if p == keep {
             continue;
         }
         if kept < MAX_ENTRIES {
             kept += 1;
         } else {
-            let _ = std::fs::remove_file(&p);
+            cache_dir::remove(&p);
         }
     }
 }
 
 /// The index of `text`: from the cache in `dir` when there is a valid one,
-/// otherwise built (and written). `dir` `None` turns the cache off.
+/// otherwise built (and written, where that is possible). `dir` `None` turns
+/// the cache off.
 pub fn load_in(dir: Option<&Path>, text: &str, per_member: bool) -> (SdkIndex, Origin) {
     if let Some(d) = dir
         && let Some(i) = read(&path(d, text, per_member), text, per_member)
     {
+        cache_dir::used(&path(d, text, per_member));
         return (i, Origin::Cache);
     }
     let idx = index(text, per_member);
-    if let Some(d) = dir
-        && let Err(e) = write(d, text, per_member, &idx)
-    {
-        eprintln!("warning: runtime index cache: {e}");
+    if let Some(d) = dir {
+        // Without permission to write, it is built again the next time.
+        let _ = write(d, text, per_member, &idx);
     }
     (idx, Origin::Built)
 }
@@ -206,7 +187,7 @@ pub fn load_in(dir: Option<&Path>, text: &str, per_member: bool) -> (SdkIndex, O
 /// `DARTFORGE_JSPROD_CACHE=0`.
 pub fn load(text: &str, per_member: bool) -> (SdkIndex, Origin) {
     let enabled = !std::env::var("DARTFORGE_JSPROD_CACHE").is_ok_and(|v| v == "0");
-    let dir = enabled.then(directory);
+    let dir = enabled.then(directory).flatten();
     load_in(dir.as_deref(), text, per_member)
 }
 

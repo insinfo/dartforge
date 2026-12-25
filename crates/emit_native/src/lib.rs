@@ -320,8 +320,7 @@ fn sdk_version(root: &Path) -> Option<String> {
         });
     match complete {
         Some(v) => {
-            let _ = std::fs::create_dir_all(cache::native_cache_dir());
-            let _ = std::fs::write(&saved, &v);
+            let _ = dartforge_elements::cache_dir::write(&saved, v.as_bytes());
             Some(v)
         }
         None => Some(number),

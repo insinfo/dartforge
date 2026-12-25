@@ -13,7 +13,7 @@ use dartforge_emit_js_production::{OptimizationLevel, Options, compile};
 #[global_allocator]
 static ALLOCATOR: dartforge_allocator::PoolAllocator = dartforge_allocator::PoolAllocator;
 
-const USAGE: &str = "usage: dartforge-jsprod <input.dart> -o <output.js> \
+const USAGE: &str = "usage: dartforge-jsprod [--cache-dir <dir>] <input.dart> -o <output.js> \
 [-O1|-O2|-O3|-O4] \
 [--sdk <lib>] [--packages <package_config.json>] [--dart-sdk-js <file>] \
 [--no-prune] [--no-members] [--no-user-prune] [--minify|--no-minify] [--verify-stub] [--own-sdk|--sdk-ddc] [--enable-asserts] \
@@ -34,14 +34,28 @@ DARTFORGE_MEMORY_PROFILE chooses.
 says). The result is the same for any profile and any N";
 
 fn main() {
-    if let Err(e) = run() {
+    let result = run();
+    dartforge_elements::cache_dir::finish();
+    if let Err(e) = result {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
 }
 
 fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(dir) = dartforge_elements::cache_dir::take_option(&mut args)? {
+        // SAFETY: the first thing `main` does, before any other thread exists.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(dartforge_elements::cache_dir::VARIABLE, dir);
+        }
+    }
+    let args = args
+        .into_iter()
+        .map(|a| a.into_string())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|a| format!("not valid Unicode: {}", a.to_string_lossy()))?;
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut sdk: Option<PathBuf> = None;

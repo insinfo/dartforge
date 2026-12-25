@@ -43,3 +43,23 @@ pub use session::{
 pub fn has_macros(program: &dartforge_elements::model::Program) -> bool {
     !program.classes_macro.is_empty()
 }
+
+/// Where the executor of `entry`'s macros is kept: a folder of the entry's own
+/// beside the package configuration in use
+/// ([`dartforge_elements::cache_dir::project`]).
+///
+/// # Errors
+/// There is nowhere to write.
+pub fn work_dir(
+    entry: &std::path::Path,
+    package_config: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
+    use dartforge_elements::cache_dir;
+    let project = cache_dir::project(entry, package_config)?;
+    let macros = cache_dir::own_or_private(&project.join("macros"), "macros")?;
+    let dir = macros.join(cache_dir::key_of(entry));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    cache_dir::used(&dir);
+    cache_dir::tidy(&macros, &cache_dir::KEYS, 32, Some(&dir));
+    Ok(dir)
+}
