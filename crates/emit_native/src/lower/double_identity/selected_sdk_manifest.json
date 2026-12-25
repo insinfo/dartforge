@@ -276,11 +276,6 @@
     {
       "library": "dart:collection",
       "role": 2,
-      "source_blake3": "499ff82663e581eebd5afe19b6ede876dccdd4e8bf69b384e106c9f62d34f6d6"
-    },
-    {
-      "library": "dart:collection",
-      "role": 2,
       "source_blake3": "724d10dc3f81e812791f23bc026ef32c098d7b9b40c84f184348f2a036827e64"
     },
     {
@@ -297,6 +292,11 @@
       "library": "dart:collection",
       "role": 2,
       "source_blake3": "add4c0cf7d7ca6d8d35e10bd5012a3f2d94250029b7aa7210e82f99193c7138c"
+    },
+    {
+      "library": "dart:collection",
+      "role": 2,
+      "source_blake3": "b5541bd878534851ed1f01846fc3ee759de07c219634c58c303ae882d7cda89b"
     },
     {
       "library": "dart:collection",

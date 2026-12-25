@@ -1221,11 +1221,14 @@ pub fn compile_with_options<R>(
     // opaque; their public declarations still determine constructor legality.
     let t = Instant::now();
     let inferred = user_libraries.iter().copied().collect();
-    let typed = (outline_units.iter().map(|u| Some(*u)).zip(&outline_diags))
-        .chain(body_units.iter().copied().zip(&body_diags))
-        .map(|(u, d)| (u, d.clone()))
+    let outline_count = outline_diags.len();
+    let typed = outline_units
+        .into_iter()
+        .map(Some)
+        .zip(outline_diags)
+        .chain(body_units.into_iter().zip(body_diags))
         .collect();
-    let mut errors = rejection::errors(
+    let (mut errors, warnings) = rejection::check(
         &mut rejection::Analyzed {
             program: &program,
             interner: &interner,
@@ -1238,6 +1241,7 @@ pub fn compile_with_options<R>(
             bounds: None,
         },
         typed,
+        outline_count,
     );
     if language.internal_libraries {
         errors.retain(|e| !rejection::is_internal_library(e));
@@ -1249,32 +1253,7 @@ pub fn compile_with_options<R>(
         }
         return Err(rejection::summary(&errors));
     }
-    rel.outline_warnings = outline_diags.len();
-    rel.body_warnings = body_diags.len();
-    let warnings = outline_diags.len() + body_diags.len();
-    if warnings > 0 {
-        let limit = std::env::var("DARTFORGE_WARNINGS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20usize);
-        for d in outline_diags.iter().chain(body_diags.iter()).take(limit) {
-            eprintln!("warning: {d}");
-        }
-        eprintln!("({warnings} type warning(s); DARTFORGE_WARNINGS=N shows more)");
-        if std::env::var("DARTFORGE_WARNINGS_SUMMARY").is_ok() {
-            // Most frequent messages (without the position).
-            let mut counts: rustc_hash::FxHashMap<String, usize> = rustc_hash::FxHashMap::default();
-            for d in outline_diags.iter().chain(body_diags.iter()) {
-                *counts.entry(d.message.clone()).or_default() += 1;
-            }
-            let mut v: Vec<(String, usize)> = counts.into_iter().collect();
-            // Ties in the count are broken by the message (the `HashMap` has no order).
-            v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            for (m, n) in v.iter().take(30) {
-                eprintln!("{n:6}  {m}");
-            }
-        }
-    }
+    (rel.outline_warnings, rel.body_warnings) = warnings.print(&program);
     let t = Instant::now();
     let emitted = finish(&Analysis {
         program: &program,

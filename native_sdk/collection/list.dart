@@ -329,8 +329,9 @@ abstract mixin class ListBase<E> implements List<E> {
     // DartForge: with a comparator that accepts `int`, the same typed sort
     // (`Sort.sortIntsWith`): the same comparator calls, in the same order,
     // without boxing each element read nor checking `E` on each store.
-    if (compare is int Function(int, int) && this is List<int>) {
-      Sort.sortIntsWith(this as List<int>, compare);
+    final Object? ofInts = compare;
+    if (ofInts is int Function(int, int) && this is List<int>) {
+      Sort.sortIntsWith(this as List<int>, ofInts);
       return;
     }
     Sort.sort(this, compare ?? _compareAny);

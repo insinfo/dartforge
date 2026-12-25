@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use dartforge_elements::parallel::Memory;
-use dartforge_emit_js_production::{OptimizationLevel, Options, compile};
+use dartforge_emit_js_production::{OptimizationLevel, Options, WorldReport, compile};
 
 /// The process compiles one program and ends.
 #[global_allocator]
@@ -296,21 +296,9 @@ fn run() -> Result<(), String> {
             ms(m.emit_time),
             ms(m.verify_time),
         );
-        let limit = std::env::var("DARTFORGE_JSPROD_FIXES")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(20usize);
-        if m.fixes.len() > limit {
-            eprintln!(
-                "warning: verifier: {} gap(s) fixed; DARTFORGE_JSPROD_FIXES=N shows more",
-                m.fixes.len()
-            );
-        }
-        for c in m.fixes.iter().take(limit) {
-            eprintln!("warning: verifier: {c}");
-        }
-        for s in m.no_element.iter().take(20) {
-            eprintln!("warning: pending reference with no element: {s}");
+        let fixes = std::env::var("DARTFORGE_JSPROD_FIXES").ok();
+        for line in verifier_lines(m, fixes.as_deref()) {
+            eprintln!("verifier: {line}");
         }
         if let Some(n) = m.inconsistencies {
             println!("world check: {n} inconsistency(ies)");
@@ -330,4 +318,46 @@ fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn verifier_lines(report: &WorldReport, setting: Option<&str>) -> Vec<String> {
+    let Some(value) = setting else {
+        return Vec::new();
+    };
+    let limit = value.parse().unwrap_or(20usize);
+    // Signature passes can rediscover a dependency. Keep discovery order.
+    let mut seen = rustc_hash::FxHashSet::default();
+    let fixes: Vec<_> = report.fixes.iter().filter(|s| seen.insert(*s)).collect();
+    let mut lines = Vec::new();
+    if fixes.len() > limit {
+        lines.push(format!(
+            "{} dependencies; DARTFORGE_JSPROD_FIXES=N shows more",
+            fixes.len()
+        ));
+    }
+    lines.extend(fixes.into_iter().take(limit).cloned());
+    for s in report.no_element.iter().take(20) {
+        lines.push(format!("pending reference with no element: {s}"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verifier_output_is_opt_in_and_counts_each_dependency_once() {
+        let report = WorldReport {
+            fixes: ["b", "a", "b", "c", "a"].map(String::from).into(),
+            no_element: vec!["lib.C.m".to_string()],
+            ..Default::default()
+        };
+        assert!(verifier_lines(&report, None).is_empty());
+        let lines = verifier_lines(&report, Some("2"));
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("3 dependencies"));
+        assert_eq!(&lines[1..3], ["b", "a"]);
+        assert!(lines[3].ends_with("lib.C.m"));
+    }
 }
