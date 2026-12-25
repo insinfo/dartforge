@@ -2331,6 +2331,7 @@ fn function_body(
                 .unwrap_or(inf.core.unknown);
             let t = infer(inf, cx, *e, ctx);
             if let Some(fc) = cx.functions.last().cloned() {
+                let t = async_return_value(inf, cx, &fc, *e, t);
                 verify_expression_return(inf, cx, &fc, *e, t);
             }
         }
@@ -3056,8 +3057,9 @@ fn function_literal(
     let saved_bases = std::mem::take(&mut cx.cascade_bases);
     let (body_t, completes) = match &af.body {
         FunctionBody::Expression(e) => {
-            let t = infer(inf, cx, *e, ctx_ret);
+            let mut t = infer(inf, cx, *e, ctx_ret);
             if let Some(fc) = cx.functions.last().cloned() {
+                t = async_return_value(inf, cx, &fc, *e, t);
                 verify_expression_return(inf, cx, &fc, *e, t);
             }
             if let Some(f) = cx.functions.last_mut() {
@@ -3102,7 +3104,7 @@ fn function_literal(
     cx.cascades = saved_cascades;
     cx.cascade_targets = saved_targets;
     cx.cascade_bases = saved_bases;
-    let fc = cx.functions.pop().unwrap();
+    let mut fc = cx.functions.pop().unwrap();
     cx.pop_scope();
     cx.flow = flow_before;
     for &id in &captured {
@@ -3167,6 +3169,13 @@ fn function_literal(
                 }
             };
             let static_ = wrap(inf, t);
+            // Only now is the future value type of an `async` closure known.
+            if m == AsyncModifier::Async {
+                let value = inf.flatten(static_);
+                for (e, s) in &mut fc.returned_expressions {
+                    *s = instantiate_async_value(inf, cx, *e, *s, value);
+                }
+            }
             // `ReturnTypeVerifier` checks every `return` of the closure against its
             // return type (the inferred one, already adjusted to the context); a
             // `=> e` with a flattened `void` return accepts any expression
@@ -4318,6 +4327,49 @@ fn closure_returns(
             inf.warning_with_code(dartforge_diagnostics::codes::compile_time_error::RETURN_OF_INVALID_TYPE_FROM_CLOSURE, sp, &[&of, &for_]);
         }
     }
+}
+
+/// The type of the value of `return e;` (or `=> e`) in the body of `fc`, with
+/// `e` of type `t`: in an `async` one with a declared return, `e` converted to
+/// the future value type ([`instantiate_async_value`]).
+pub(crate) fn async_return_value(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    fc: &FunctionCtx,
+    e: ExprId,
+    t: TypeId,
+) -> TypeId {
+    match fc.the_return {
+        Some(r) if fc.modifier == AsyncModifier::Async => {
+            let value = inf.future_value_type(r);
+            instantiate_async_value(inf, cx, e, t, value)
+        }
+        _ => t,
+    }
+}
+
+/// The implicit instantiation of a generic function `e` of type `t` returned
+/// from an `async` body whose future value type is `value`. The context of `e`
+/// is `FutureOr<value>`, which instantiates nothing (UP28); the front end of
+/// the compilers converts the whole returned expression to `value` afterwards
+/// (`_AsyncContext._checkValidReturn`, 3.14.5
+/// `body_inference_context.dart`). The analyzer flattens the context and has
+/// instantiated it already.
+fn instantiate_async_value(
+    inf: &mut BodyInferrer<'_>,
+    cx: &Body,
+    e: ExprId,
+    t: TypeId,
+    value: TypeId,
+) -> TypeId {
+    if !inf.table.for_compile {
+        return t;
+    }
+    let instantiated = expr::instantiate_in_context(inf, cx, e, t, value);
+    if instantiated != t {
+        expr::record_type(inf, cx, e, instantiated);
+    }
+    instantiated
 }
 
 /// `=> e`: the analyzer's `verifyExpressionFunctionBody`: a return (after

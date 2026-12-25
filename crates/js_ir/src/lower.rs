@@ -688,6 +688,10 @@ impl<'a> Lower<'a> {
         if self.types.implicit_calls.contains(&e) {
             return refuse("implicit call tear-off");
         }
+        // The operand of `e!` has a context, `T?`, that may instantiate it.
+        if self.types.tearoff_instantiation(e).is_some() {
+            return refuse("instantiated receiver");
+        }
         let value = self.chain(e)?;
         if !null_aware {
             return Ok(value);

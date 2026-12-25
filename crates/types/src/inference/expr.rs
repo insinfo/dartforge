@@ -24,8 +24,13 @@ use dartforge_intern::SymbolId;
 /// Infers `e` in context `ctx` (the unknown `_` = no context).
 pub(crate) fn infer(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, ctx: TypeId) -> TypeId {
     let (t, ctx) = infer_keeping_context(inf, cx, e, ctx);
+    // `(e)` passes its context on: the reference replaces the expression inside.
+    let mut inner = e;
+    while let ExprKind::Parenthesized(i) = &ast(inf, cx).expr(inner).kind {
+        inner = *i;
+    }
     // The implicit `call` reference has the (instantiated) type of the method.
-    record_implicit_call(inf, cx, e, t, ctx).unwrap_or(t)
+    record_implicit_call(inf, cx, inner, t, ctx).unwrap_or(t)
 }
 
 /// [`infer`] where the form of the parent forbids the implicit `call`
@@ -2011,7 +2016,7 @@ pub(crate) fn field_read(
 /// would infer `P<Never> Function(Never)`, which `build` does not accept.
 /// The front end of the compilers does close it when the function is read from
 /// a variable, and refuses the program (docs/BUGS-DART-UPSTREAM.md, UP25).
-fn instantiate_in_context(
+pub(crate) fn instantiate_in_context(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
     e: ExprId,
@@ -2199,7 +2204,9 @@ pub(crate) fn infer_at(
         // `factory`s (the `this` there is `INVALID_REFERENCE_TO_THIS`, but has
         // its type).
         ExprKind::This => match cx.this_type {
-            Some(t) => t,
+            // In an extension of a generic function type. The analyzer does not
+            // instantiate it (docs/BUGS-DART-UPSTREAM.md, UP61).
+            Some(t) => instantiate_in_context(inf, cx, e, t, ctx),
             None if !cx.untyped_this => analyzer_this_type(inf, cx).unwrap_or(inf.core.dynamic_),
             None => inf.core.dynamic_,
         },

@@ -1923,6 +1923,7 @@ fn return_(
     match e {
         Some(e) => {
             let t = infer(inf, cx, e, fc.return_context);
+            let t = super::functions::async_return_value(inf, cx, &fc, e, t);
             match fc.the_return {
                 Some(_) => {
                     let _ = span;
