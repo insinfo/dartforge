@@ -98,6 +98,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
+| UP82 | dart2js | resultado errado sem aviso | `JS$class` numa classe `@JS` de `package:js` lê `class` quando o objeto vem de um *getter* e `JS$class` quando a classe é construída ali mesmo; o mesmo objeto dá 5 e depois `undefined` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1605,6 +1606,41 @@ void main() {
 - **Actual:** in 3.6.2 the VM compiles the program, and the call throws `NoSuchMethodError`. dart2js crashes ("The compiler crashed when compiling this element"). The same with `this(c: 1)`; with `this(1, 2)` dart2js compiles too.
 - **Notes:** Fixed in 3.14.5.
 - *Origem:* N117, `crates/emit_js/tests/rejection/cfe_3_6_2.txt`, 25/12/2026.
+
+### UP82
+
+**dart2js: the `JS$` prefix of a `package:js` member is only removed in some accesses**
+
+```dart
+@JS()
+library names;
+
+import 'package:js/js.dart';
+
+@JS()
+external void eval(String code);
+
+@JS()
+class Box {
+  external Box();
+  external int get JS$class;
+}
+
+@JS('box')
+external Box get box;
+
+void main() {
+  eval('self.Box = function () { this["class"] = 5; }; self.box = new Box();');
+  print(box.JS$class);
+  final other = Box();
+  print(other.JS$class);
+}
+```
+
+- **Expected:** `5` twice. `package:js` escapes a JavaScript name that Dart cannot write with `JS$` (`tests/lib/js/js_util/js_prefix_test.dart`), so both reads are of the property `class`.
+- **Actual:** dart2js of 3.6.2 and of 3.14.5, `-O1` to `-O4`, prints `5` and then `undefined`.
+- **Notes:** A read through an interceptor uses `computeUnescapedJSInteropName`; when the compiler knows the class of the receiver, it writes the name that `extractJsInteropAnnotations` stored for the member, which still has the prefix. Methods (`JS$for`) fail the same way with `NoSuchMethodError`.
+- *Origem:* JS151, teste `legacy_interop_names`, 25/12/2026.
 
 ## Como repetir
 
