@@ -194,6 +194,9 @@ jobs:
             part: gc-stress
           - os: ubuntu-latest
             part: arc
+          # What ci.yml tests of the runtime, the JIT and the native command line.
+          - os: ubuntu-latest
+            part: runtime
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -242,13 +245,24 @@ jobs:
         env:
           DARTFORGE_TEST_SDK_LIB: ${{ env.DARTFORGE_SDK_LIB }}
         run: cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored
+      - name: Runtime tests
+        if: matrix.part == 'runtime'
+        run: cargo test --locked --release --no-fail-fast -p dartforge-runtime
+      - name: JIT tests (with the ignored ones)
+        if: ${{ !cancelled() && matrix.part == 'runtime' }}
+        run: cargo test --locked --release --no-fail-fast -p dartforge-jit -- --include-ignored
+      - name: Native command line tests (memory, dart:io, reload, size, debugging)
+        if: ${{ !cancelled() && matrix.part == 'runtime' }}
+        run: |
+          sudo apt-get install -y -qq gdb
+          cargo test --locked --release --no-fail-fast -p dartforge-cli --features native,jit --test memory_cli --test io_regression --test reload_state --test jit_program --test size_budget --test debugging -- --include-ignored
       - name: Build dartforge and the harness
-        if: matrix.part != 'tests'
+        if: matrix.part != 'tests' && matrix.part != 'runtime'
         run: cargo build --locked --release -p dartforge-cli --features native,jit,dartforge-differential/embedded-llvm -p dartforge-differential -p dartforge-jit
       # The programs that only make sense on the web fail here by design, so
       # the report lists the names and the scoreboard is compared with main's.
       - name: Native corpora
-        if: matrix.part != 'tests'
+        if: matrix.part != 'tests' && matrix.part != 'runtime'
         shell: bash
         run: |
           set -uo pipefail
