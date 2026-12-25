@@ -158,7 +158,31 @@ int negatives(Object? o) {
   return -1;
 }
 
+int shadowed(Object? o) {
+  const a = V(1);
+  {
+    const b = V(a);
+    {
+      const a = V(b);
+      switch (o) {
+        case a when no():
+          return 0;
+        case b when no():
+          return 1;
+        case const V(b) when no():
+          return 2;
+        case const V(V(V(1))) when no():
+          return 3;
+        case const V(V(1)) when no():
+          return 4;
+      }
+    }
+  }
+  return -1;
+}
+
 void main() {
+  print(shadowed(const V(9)));
   print(records((const V(3), const V(4))));
   print(negatives(const V(3)));
   print(plain(const V(3)));

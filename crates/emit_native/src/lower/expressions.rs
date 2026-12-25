@@ -770,8 +770,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 // A local `const` seen from inside the getter of a canonical
                 // constant: its initializer, again.
-                if let Some((_, init)) = self.local_const_keys.get(&sym).cloned() {
-                    return self.lower_in_const_context(ast, init);
+                if let Some(c) = self.local_consts.get(sym) {
+                    let (init, outer) = (c.initializer(), c.outer.clone());
+                    return self
+                        .with_local_consts(outer, |b| b.lower_in_const_context(ast, init));
                 }
                 // `$this` in an interpolation arrives as an identifier.
                 if self.ctx.symbol_name(sym) == "this"

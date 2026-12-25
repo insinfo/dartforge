@@ -1,7 +1,7 @@
 // The members that patterns read once: a getter and the one that overrides it
 // are one read; a member of an extension is one read for each list of type
-// arguments. An assignment writes captured, `late` and `async` variables only
-// after the whole pattern has matched.
+// arguments. An assignment inside a `try` writes its variables only after the
+// whole pattern has matched.
 class A {
   int get x {
     print('A.x');

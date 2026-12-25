@@ -68,6 +68,11 @@ pub struct Capture {
     pub passing: Passing,
     pub ty: Type,
     pub local: Local,
+    /// The body names the variable; otherwise it only goes on to a direct
+    /// function that the body calls.
+    pub named: bool,
+    /// The body, or a direct function that it calls, writes the variable.
+    pub written: bool,
 }
 
 /// A direct function visible in the current builder.
@@ -79,12 +84,6 @@ pub struct Direct {
     pub captures: Vec<Capture>,
     pub reprs: Vec<Type>,
     pub ret: Type,
-}
-
-/// The identity of where a variable lives (to join the captures of
-/// different functions that are the same variable).
-fn identity(l: &Local) -> String {
-    format!("{:?}", l.mode)
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -123,10 +122,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         // The captures: the free variables visible here, and those of the direct
         // functions the body calls (forwarded).
-        let (free_set, _) = super::capture::free_set(self.ctx, self.unit_id, ast, fid);
+        let free = super::capture::free_set(self.ctx, self.unit_id, ast, fid);
         let mut captures: Vec<Capture> = Vec::new();
         let mut calls: Vec<(SymbolId, usize)> = Vec::new();
-        for s in free_set {
+        for s in free.names {
             let Some(l) = self.lookup_local(s) else {
                 continue;
             };
@@ -137,23 +136,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             let passing = self.passing_of(&l);
-            if !captures.iter().any(|c| identity(&c.local) == identity(&l)) {
-                captures.push(Capture {
-                    sym: s,
-                    passing,
-                    ty: l.ty,
-                    local: l,
-                });
-            }
+            captures.push(Capture {
+                sym: s,
+                passing,
+                ty: l.ty,
+                local: l,
+                named: true,
+                written: free.stored.contains(&s),
+            });
         }
         for (_, o) in &calls {
             if let Some(d) = self.direct_functions.get(o) {
-                for c in d.captures.clone() {
-                    if !captures
-                        .iter()
-                        .any(|x| identity(&x.local) == identity(&c.local))
+                for mut c in d.captures.clone() {
+                    match captures
+                        .iter_mut()
+                        .find(|x| x.local.same_variable(&c.local))
                     {
-                        captures.push(c);
+                        Some(x) => x.written |= c.written,
+                        None => {
+                            c.named = false;
+                            captures.push(c);
+                        }
                     }
                 }
             }
@@ -208,8 +211,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // --- corpo ---------------------------------------------------------
         let readable = self.ctx.symbol_name(name.sym).to_string();
         let mut b = FnBuilder::new(self.ctx, self.unit_id, symbol, readable, ret);
-        b.local_const_keys = self.local_const_keys.clone();
-        b.local_value_keys = self.local_value_keys.clone();
+        b.local_consts = self.local_consts.clone();
         b.in_try_or_local_function = true;
         b.return_context = ty.and_then(|t| match self.ctx.table.get(t) {
             dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
@@ -223,8 +225,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.enclosing_class = self.enclosing_class;
         }
         // Each capture, bound in the body; the function forwards the same place to the
-        // direct functions it calls.
-        let mut linked_set: Vec<(String, Local)> = Vec::new();
+        // direct functions it calls. One that is only forwarded has no name here:
+        // the same name may denote another variable of the body.
+        let mut linked_set: Vec<(Local, Local)> = Vec::new();
         for c in &direct.captures {
             let name_p = self.ctx.symbol_name(c.sym).to_string();
             let local = match c.passing {
@@ -276,8 +279,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
             };
-            linked_set.push((identity(&c.local), local.clone()));
-            b.bind_local_as(c.sym, local);
+            linked_set.push((c.local.clone(), local.clone()));
+            if c.named {
+                b.bind_local_as(c.sym, local);
+            }
         }
         if with_tuple {
             let t = b.add_param_rti("$outer_types".to_string());
@@ -300,7 +305,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             let mut d = d.clone();
             for c in d.captures.iter_mut() {
-                if let Some((_, l)) = linked_set.iter().find(|(id, _)| *id == identity(&c.local)) {
+                if let Some((_, l)) = linked_set
+                    .iter()
+                    .find(|(outside, _)| outside.same_variable(&c.local))
+                {
                     c.local = l.clone();
                 }
             }

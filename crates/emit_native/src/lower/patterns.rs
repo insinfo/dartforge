@@ -826,7 +826,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             for _ in cases {
                 self.open_scope();
                 successes.push(None);
-                case_scopes.push(self.scopes.pop().expect("case scope"));
+                case_scopes.push(self.take_scope());
             }
         } else {
             let (v, outer) = self.open_match(v, value);
@@ -852,7 +852,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 };
                 self.terminate(Terminator::Branch(passing.unwrap_or(body_i)));
                 successes.push(passing);
-                case_scopes.push(self.scopes.pop().expect("case scope"));
+                case_scopes.push(self.take_scope());
                 self.set_block(next_item);
             }
             self.close_match(outer);
@@ -944,7 +944,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 continue;
             }
             self.set_block(bodies[i]);
-            self.scopes.push(case_scopes[i].clone());
+            self.restore_scope(case_scopes[i].clone());
             // The statements have their own scope inside that of the pattern
             // variables (`case var x: var x = 1;` is not a collision).
             self.open_scope();

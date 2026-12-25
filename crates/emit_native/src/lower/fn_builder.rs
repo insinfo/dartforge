@@ -213,9 +213,7 @@ pub struct FnBuilder<'a, 'c> {
     /// arguments of a `const C(…)`): `C(…)`, `[…]` and `{…}` are constants.
     pub in_const_context: bool,
     /// The value key (`constants.rs`) of each visible `const` local.
-    pub local_const_keys: HashMap<SymbolId, (String, ExprId)>,
-    /// Their keys by value, when they are others (`value_keys.rs`).
-    pub local_value_keys: HashMap<SymbolId, String>,
+    pub local_consts: super::locals::LocalConsts,
     /// Set in a builder that reads the keys of constants by value.
     pub keys_by_value: Option<super::value_keys::ValueKeys>,
     /// The current pattern is a matching one (`case`, `if-case`): a bare name
@@ -513,8 +511,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             extension_access: None,
             field_application: None,
             in_const_context: false,
-            local_const_keys: HashMap::new(),
-            local_value_keys: HashMap::new(),
+            local_consts: super::locals::LocalConsts::default(),
             keys_by_value: None,
             refutable_pattern: false,
             in_try_or_local_function: false,
