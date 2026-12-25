@@ -5555,6 +5555,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .is_none_or(|v| v != "0")
                 {
                     let r = recv.at(P_PRIMARY);
+                    // Neither operand has effects: the older form of `??`
+                    // reads the element twice and needs no temporary.
+                    if self.ctx.legacy_browsers() {
+                        let i = idx.at(P_ASSIGN);
+                        return (
+                            Js::prim(format!(
+                                "({r}[{i}] == null ? {r}{access}({}) : {r}[{i}])",
+                                idx.code
+                            )),
+                            ty,
+                        );
+                    }
                     return (
                         Js::prim(format!(
                             "({r}[{}] ?? {r}{access}({}))",
