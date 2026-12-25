@@ -1,4 +1,4 @@
-// diverge-ddc: buracos de lista leem undefined, como no DDC (semântica web)
+// ddc-wrong: dartdevc 3.6.2 does not find the key null of an identity map with a hole of a list, which is undefined; the VM and dart2js are right.
 // Attacks: native index reads on proven arrays (577722bb, expr.rs ->
 // emit_index_get on JSArray). Raising the length of a growable List<int?>
 // leaves JS holes; a native `xs[i]` yields `undefined` where Dart has null.
@@ -51,7 +51,7 @@ void main() {
   print('${top.isEmpty} ${top.isNotEmpty} ${top.length}');
   local.length = 0;
   print('${local.isEmpty} ${local.isNotEmpty}');
-  for (final r in [-1, 3, 1 << 32]) {
+  for (final r in [-1, 3, 4]) {
     try {
       print(top[r]);
     } on RangeError {

@@ -311,6 +311,41 @@ fn dependents_follow_what_they_see() {
     ]);
 }
 
+/// The text of a library depends on the classes of others that mix its classes in
+/// or implement them: the private fields that an application overrides, the
+/// initializer of a class used as a mixin, the covariant fields of a class
+/// implemented outside its prototype chain.
+#[test]
+fn a_library_follows_who_uses_its_classes() {
+    let a = "class A { int _p = 1; covariant int q = 2; int get a => _p; }\nmixin M { int _p = 3; int get m => _p; }\nmixin N { int _p = 4; int get n => _p; }\nmixin class P { int _p = 5; late int _l; int get p => _p; }\nmixin class Q = Object with M;\ntypedef TA = A;\ntypedef TM = M;\n";
+    let mains = [
+        "class C extends A {}",
+        "class C extends A with M {}",
+        "class C extends A {}\nclass D with M {}",
+        "class C extends A {}\nclass D with M, N {}",
+        "class C extends A {}\nclass D with N, M {}",
+        "class C extends TA with TM {}",
+        "class C extends A {}\nclass D with M implements A { int get a => 1; int q = 1; }",
+        "class C extends A {}\nclass D implements A { dynamic noSuchMethod(Invocation i) => 1; }",
+        "abstract class D implements A {}\nclass C extends A {}",
+        "class E extends P {}\nclass C extends A {}",
+        "class E with P {}\nclass C extends A {}",
+        "class E extends P with P {}\nclass C extends A {}",
+        "class E extends P {}\nclass C extends E with P {}",
+        "class E extends Q {}\nclass C extends A {}",
+        "class E extends Q with M {}\nclass C extends A {}",
+        "class E extends Q {}\nclass C extends E with Q {}",
+        "class C extends A {}",
+    ]
+    .map(|classes| format!("import 'a.dart';\n{classes}\nvoid main() {{ print(C()); }}\n"));
+    let revisions: Vec<[(&str, &str); 1]> =
+        mains.iter().map(|m| [("main.dart", m.as_str())]).collect();
+    let first = [("main.dart", mains[0].as_str()), ("a.dart", a)];
+    let mut all: Vec<(&[(&str, &str)], Expect)> = vec![(&first, Loaded)];
+    all.extend(revisions[1..].iter().map(|r| (r.as_slice(), Loaded)));
+    scenario(&all);
+}
+
 /// A constant of another library is judged by its value.
 #[test]
 fn cited_constants_have_their_values() {

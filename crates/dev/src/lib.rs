@@ -11,6 +11,7 @@
 //! `live_bytes`).
 pub mod generation;
 pub mod hashes;
+mod placements;
 
 pub mod protocol;
 pub mod server;
@@ -214,6 +215,8 @@ pub struct Session {
     /// The order of the libraries and classes of that compilation: the cached
     /// fragments go by their ids.
     numbering: Numbering,
+    /// [`World::placements`] of that compilation.
+    placements: Vec<u64>,
     /// The program of the last compilation that loaded, whose units are then not
     /// in `units`. `None` with generation stages, which load in two steps.
     world: Option<World>,
@@ -346,6 +349,7 @@ impl Session {
             modules: HashMap::new(),
             paths: Default::default(),
             numbering: Numbering::default(),
+            placements: Vec::new(),
             world: None,
             dirty: std::collections::HashSet::new(),
             emitting: false,
@@ -814,6 +818,7 @@ impl Session {
         for (l, h) in hashes {
             self.hashes.insert(program.library(l).uri.clone(), h);
         }
+        self.placements.clone_from(&world.placements);
         self.dirty.clear();
         self.first = false;
         Ok(())
@@ -822,10 +827,13 @@ impl Session {
     /// Hashes the libraries with a changed file, fills in the report what changed
     /// and says **which libraries need to be reemitted**: those whose content
     /// changed (the JS comes from the body) and, through an API change, their
-    /// dependents. `None` means "emit everything": the first compilation, or one
-    /// with other libraries, or the same ones in another order (the imports of a
-    /// module follow it). The session keeps the previous hashes until the
-    /// revision compiles.
+    /// dependents; and those whose classes another library mixes in or implements
+    /// in another way ([`placements`]).
+    ///
+    /// `None` means "emit everything": the first compilation, or one with other
+    /// libraries, or the same ones in another order (the imports of a module
+    /// follow it). The session keeps the previous hashes until the revision
+    /// compiles.
     fn compare_hashes(&self, world: &World, rel: &mut Report) -> Comparison {
         let program = &world.program;
         let whole = self.hashes.is_empty()
@@ -865,6 +873,12 @@ impl Session {
             if *old != h {
                 affected.push(lib);
             }
+        }
+        if !whole {
+            let changed = (0u32..)
+                .zip(self.placements.iter().zip(&world.placements))
+                .filter(|(_, (old, new))| old != new);
+            affected.extend(changed.map(|(i, _)| LibraryId(i)));
         }
         let mut dependents = world.dependents(&api_changed);
         dependents.extend(world.with_subclasses(&private_changed));

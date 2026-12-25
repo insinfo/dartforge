@@ -98,6 +98,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
+| UP88 | dart2js e dartdevc | resultado errado sem aviso | `-0.0` como chave vira `0.0`: no dart2js em `HashMap` e `HashSet`, no dartdevc em toda coleção | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1605,6 +1606,26 @@ void main() {
 - **Actual:** in 3.6.2 the VM compiles the program, and the call throws `NoSuchMethodError`. dart2js crashes ("The compiler crashed when compiling this element"). The same with `this(c: 1)`; with `this(1, 2)` dart2js compiles too.
 - **Notes:** Fixed in 3.14.5.
 - *Origem:* N117, `crates/emit_js/tests/rejection/cfe_3_6_2.txt`, 25/12/2026.
+
+### UP88
+
+**dart2js: `HashSet` and `HashMap` keep `-0.0` as `0.0`**
+
+```dart
+import 'dart:collection';
+
+void main() {
+  print((HashSet<double>()..add(-0.0)).single.isNegative);
+  print((HashMap<double, int>()..[-0.0] = 1).keys.single.isNegative);
+  print((<double>{}..add(-0.0)).single.isNegative);
+  print((<double, int>{}..[-0.0] = 1).keys.single.isNegative);
+}
+```
+
+- **Expected:** `true` four times, as the VM prints: the element of the set is the value that was added.
+- **Actual:** in 3.6.2 and in 3.14.5, dart2js prints `false`, `false`, `true`, `true`. dartdevc prints `false` four times.
+- **Notes:** the numeric table of `_HashMap` and `_HashSet` of dart2js (`_nums`) is a JavaScript object, and the key comes back from the name of the property, `"0"`. In dartdevc the store is a JavaScript `Map` or `Set`, which replaces `-0` with `0` when it adds a key.
+- *Origem:* JS164, `corpus/js/666`, 25/12/2026.
 
 ## Como repetir
 
