@@ -973,10 +973,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         let trivial = |t: &dartforge_frontend::ast::TypeAnnotation| match &t.kind {
             dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
-                name.last().is_some_and(|n| {
-                    let s = self.ctx.symbol_name(n.sym);
-                    s == "dynamic" || (s == "Object" && t.nullable)
-                })
+                let s = self.core_type_name(name);
+                s == "dynamic" || (s == "Object" && t.nullable)
             }
             _ => false,
         };
@@ -997,7 +995,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return Some(self.test_rti(op, ty));
         }
         let last_one = name.last()?;
-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
+        // Empty for a type of the program, even if named `num`.
+        let name_str = self.core_type_name(name);
         // Class parameters come from the RTI of `this` (`P<i>`). Those of a method
         // come from the hidden tuple passed on by the selector adapter (`M<i>`).
         if in_sdk
@@ -1011,6 +1010,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.recipe_rti(&recipe);
             return Some(self.test_rti(op, ty));
         }
+        // `FutureOr<Object?>` accepts every value; the class of that name in the SDK, none.
+        if name_str == "FutureOr" && (!arguments || self.cast_by_class_only) {
+            return Some(Operand::Constant(Constant::Bool(true)));
+        }
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
@@ -1018,7 +1021,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // the rest (`_Smi`, `_IntegerImplementation`, `Pattern`…) by the
             // class of the box — an `int` is a `_Smi` or a `_Mint` depending on the value.
             let correct = matches!(
-                (name_str.as_str(), repr),
+                (name_str, repr),
                 ("int", Type::I64)
                     | ("double", Type::F64)
                     | ("bool", Type::I1 | Type::I8)
@@ -1056,15 +1059,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Instruction::ICmp(ICmpOp::Eq, op.clone(), zero.clone()),
             Type::I1,
         );
-        if name_str == "Null"
-            && cid.is_some_and(|c| {
-                self.ctx
-                    .program
-                    .library(self.ctx.program.classes[c.0 as usize].library)
-                    .uri
-                    == "dart:core"
-            })
-        {
+        if name_str == "Null" {
             return Some(null);
         }
         let cls = self.emit(
@@ -2359,6 +2354,7 @@ fn generate_nsm_forwarder(
         });
     }
     let r = if calls_value && !b.is_terminated() {
+        b.check_forwarded_type_arguments(&r, &args, &desc);
         b.emit_call_with_check(
             Instruction::CallClosureForward {
                 arc_owned: false,
@@ -2462,6 +2458,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
             (Adapter::Call, FunctionKind::Getter) => {
                 let v = b.call_direct(fid, Some(recv), Vec::new());
                 let v = b.coerce(v, Type::Ref);
+                b.check_forwarded_type_arguments(&v, &args, &desc);
                 b.emit_call_with_check(
                     Instruction::CallClosureForward {
                         arc_owned: false,
@@ -2702,6 +2699,7 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
             Adapter::Call => {
                 let x = b.read_field_with_late(recv, vid, span);
                 let x = b.coerce(x, Type::Ref);
+                b.check_forwarded_type_arguments(&x, &args, &desc);
                 b.emit_call_with_check(
                     Instruction::CallClosureForward {
                         arc_owned: false,

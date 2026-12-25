@@ -1240,12 +1240,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(data) = self.ctx.outline.typedefs.get(tid.0 as usize) else {
                     return self.unsupported("type alias without its type", span);
                 };
-                // A bound that mentions the alias's own parameters takes
-                // `dynamic` for them (`B` is `List<List<dynamic>>` for
-                // `typedef B<T extends List<T>> = List<T>`).
-                let bounds = self.bounds_instantiation(&data.type_params);
-                let subst = data.type_params.iter().copied().zip(bounds).collect();
-                let r = self.substituted_type_recipe(data.target_type, &subst);
+                // `B` is `List<List<dynamic>>` for
+                // `typedef B<T extends List<T>> = List<T>`.
+                let r = self.type_recipe(data.raw_type.unwrap_or(data.target_type));
                 let t = self.recipe_rti(&r);
                 self.emit(
                     Instruction::CallRuntime {
@@ -1694,6 +1691,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let (target, concrete) = self.redirect_target(unit, c.redirect.as_ref()?)?;
         let target = target.0 as usize;
         (target != fid).then_some((target, concrete))
+    }
+
+    /// The factory `fid` redirects to a constructor of a deferred library: its
+    /// body checks that the library is loaded, so the call goes through it.
+    fn redirects_to_deferred(&self, fid: usize) -> bool {
+        let FunctionRef::Constructor { unit, member } = self.ctx.program.functions[fid].node else {
+            return false;
+        };
+        let MemberKind::Constructor(c) = &self.ctx.program.unit(unit).ast.member(member).kind
+        else {
+            return false;
+        };
+        c.redirect.as_ref().is_some_and(|r| {
+            dartforge_types::redirection::deferred_prefix(self.ctx.program, unit, r).is_some()
+        })
     }
 
     /// Matches evaluated arguments with the parameters of `fid`: positional ones in
@@ -2335,6 +2347,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && explicit_rti.is_none()
             && explicit_tuple.is_none()
             && !self.generic_class(cid_ctor)
+            && !self.redirects_to_deferred(fid)
             && let Some((target, target_concrete)) = self.redirected_target(fid)
             && let Some(target_class) = target_concrete.or(self.ctx.program.functions[target].class)
             && !self.generic_class(target_class)
