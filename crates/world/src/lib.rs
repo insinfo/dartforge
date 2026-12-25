@@ -2727,7 +2727,7 @@ impl<'a> Engine<'a> {
                 let a = *arg;
                 self.visit_type(a);
             }
-            Type::Intersection { param, bound } => {
+            Type::Intersection { param, bound, .. } => {
                 let (b, pb) = (*bound, table.param(*param).bound);
                 self.visit_type(b);
                 self.visit_type(pb);

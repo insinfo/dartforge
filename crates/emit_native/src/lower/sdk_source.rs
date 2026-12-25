@@ -974,10 +974,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         let trivial = |t: &dartforge_frontend::ast::TypeAnnotation| match &t.kind {
             dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
-                name.last().is_some_and(|n| {
-                    let s = self.ctx.symbol_name(n.sym);
-                    s == "dynamic" || (s == "Object" && t.nullable)
-                })
+                let s = self.core_type_name(name);
+                s == "dynamic" || (s == "Object" && t.nullable)
             }
             _ => false,
         };
@@ -998,7 +996,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return Some(self.test_rti(op, ty));
         }
         let last_one = name.last()?;
-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
+        // Empty for a type of the program, even if named `num`.
+        let name_str = self.core_type_name(name);
         // Class parameters come from the RTI of `this` (`P<i>`). Those of a method
         // come from the hidden tuple passed on by the selector adapter (`M<i>`).
         if in_sdk
@@ -1012,6 +1011,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ty = self.recipe_rti(&recipe);
             return Some(self.test_rti(op, ty));
         }
+        // `FutureOr<Object?>` accepts every value; the class of that name in the SDK, none.
+        if name_str == "FutureOr" && (!arguments || self.cast_by_class_only) {
+            return Some(Operand::Constant(Constant::Bool(true)));
+        }
         let mut op = op;
         let repr = self.operand_type(&op);
         if repr != Type::Ref {
@@ -1019,7 +1022,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // the rest (`_Smi`, `_IntegerImplementation`, `Pattern`…) by the
             // class of the box — an `int` is a `_Smi` or a `_Mint` depending on the value.
             let correct = matches!(
-                (name_str.as_str(), repr),
+                (name_str, repr),
                 ("int", Type::I64)
                     | ("double", Type::F64)
                     | ("bool", Type::I1 | Type::I8)
@@ -1057,15 +1060,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Instruction::ICmp(ICmpOp::Eq, op.clone(), zero.clone()),
             Type::I1,
         );
-        if name_str == "Null"
-            && cid.is_some_and(|c| {
-                self.ctx
-                    .program
-                    .library(self.ctx.program.classes[c.0 as usize].library)
-                    .uri
-                    == "dart:core"
-            })
-        {
+        if name_str == "Null" {
             return Some(null);
         }
         let cls = self.emit(
@@ -1810,6 +1805,10 @@ fn found_implementation(
     sym: dartforge_intern::SymbolId,
     origin: Option<LibraryId>,
 ) -> Option<Implementation> {
+    // The class answers with a member that throws.
+    if origin.is_some_and(|o| (ctx.outline.unfit_private_members).contains_key(&(kid, sym, o))) {
+        return None;
+    }
     let lin = super::members::full_linearization(ctx, kid);
     lin.iter().enumerate().find_map(|(pos, c)| {
         let &f = ctx.program.classes[c.0 as usize]
@@ -1979,7 +1978,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
             .collect();
         members.sort();
         for (key, fid) in members {
-            if !implemented(ctx, fid) {
+            if !implemented(ctx, fid) || unfit_private_member(ctx, cid, fid).is_some() {
                 continue;
             }
             let f = &ctx.program.functions[fid];
@@ -2104,6 +2103,8 @@ fn members_to_forward(
                 continue;
             }
             let name_str = key.strip_suffix("_=").unwrap_or(key);
+            // The forwarder has the signature of the interface's member.
+            let fid = unfit_private_member(ctx, cid, fid).unwrap_or(fid);
             let uses: &[AccessKind] = match f.kind {
                 FunctionKind::Setter => &[AccessKind::Write],
                 FunctionKind::ImplicitAccessor if key.ends_with("_=") => &[AccessKind::Write],
@@ -2129,11 +2130,16 @@ fn members_to_forward(
 /// in that library brings into its interface: the class cannot declare its
 /// `noSuchMethod` forwarder (the member is not accessible there), so the VM
 /// gives it a stub that throws `NoSuchMethodError` without calling
-/// `noSuchMethod` (`inference_update_2/no_such_method_restriction`).
+/// `noSuchMethod` (`inference_update_2/no_such_method_restriction`). So does one
+/// that the chain implements with a type that does not fit
+/// (`OutlineTypes::unfit_private_members`).
 fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool {
     let f = &ctx.program.functions[fid];
     if !ctx.symbol_name(f.name).starts_with('_') {
         return false;
+    }
+    if unfit_private_member(ctx, cid, fid).is_some() {
+        return true;
     }
     let Some(owner) = f.class else { return false };
     !linearization(ctx, cid).into_iter().any(|k| {
@@ -2145,6 +2151,30 @@ fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool 
                     .get(k)
                     .is_some_and(|d| d.supertypes.contains_key(&owner)))
     })
+}
+
+/// The member of `cid`'s interface that the private member `fid` stands for, when
+/// what `cid` inherits as its implementation does not have its type
+/// (`OutlineTypes::unfit_private_members`).
+fn unfit_private_member(ctx: &Context, cid: ClassId, fid: usize) -> Option<usize> {
+    let unfit = &ctx.outline.unfit_private_members;
+    if unfit.is_empty() {
+        return None;
+    }
+    let f = &ctx.program.functions[fid];
+    let setter = f.kind == FunctionKind::Setter
+        || (f.variable).is_some_and(|v| {
+            ctx.program.variables[v.0 as usize]
+                .setter
+                .map(|s| s.0 as usize)
+                == Some(fid)
+        });
+    let key = if setter {
+        (ctx.interner).lookup(&format!("{}_=", ctx.symbol_name(f.name)))?
+    } else {
+        f.name
+    };
+    unfit.get(&(cid, key, f.library)).map(|r| r.0 as usize)
 }
 
 /// Whether an interface of `cid` has such a member
@@ -2360,6 +2390,7 @@ fn generate_nsm_forwarder(
         });
     }
     let r = if calls_value && !b.is_terminated() {
+        b.check_forwarded_type_arguments(&r, &args, &desc);
         b.emit_call_with_check(
             Instruction::CallClosureForward {
                 arc_owned: false,
@@ -2463,6 +2494,7 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
             (Adapter::Call, FunctionKind::Getter) => {
                 let v = b.call_direct(fid, Some(recv), Vec::new());
                 let v = b.coerce(v, Type::Ref);
+                b.check_forwarded_type_arguments(&v, &args, &desc);
                 b.emit_call_with_check(
                     Instruction::CallClosureForward {
                         arc_owned: false,
@@ -2703,6 +2735,7 @@ pub fn lower_field_adapters(ctx: &Context, module: &mut Module, vid: VariableId)
             Adapter::Call => {
                 let x = b.read_field_with_late(recv, vid, span);
                 let x = b.coerce(x, Type::Ref);
+                b.check_forwarded_type_arguments(&x, &args, &desc);
                 b.emit_call_with_check(
                     Instruction::CallClosureForward {
                         arc_owned: false,

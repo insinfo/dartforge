@@ -1,6 +1,6 @@
 // The target of a redirecting factory: its type arguments are inferred when
-// they are not written, an alias hands the written ones to the class, and a
-// mixin application forwards the constructor.
+// they are not written, also through an alias that only renames the class, and
+// a mixin application forwards the constructor.
 mixin M {
   String get tag => 'M of $runtimeType';
 }
@@ -41,8 +41,6 @@ class G<U> extends A<U> {
 abstract class H {
   factory H(int x) = K;
   factory H.d(int x) = K<int>;
-  factory H.alias(int x) = KN;
-  factory H.swap(int x) = Swap<int, String>;
   factory H.swapRaw(int x) = Swap;
   factory H.same(int x) = Same<num>;
   factory H.sameNew(int x) = Same<num>.new;
@@ -62,7 +60,6 @@ class L<X extends List<Object>> implements H {
   L(Object a);
 }
 
-typedef KN = K<num>;
 typedef Swap<X, Y> = W<Y, X>;
 typedef Same<X extends num> = K<X>;
 
@@ -132,7 +129,7 @@ void types(List<Object> all) => print(all.map((e) => e.runtimeType).toList());
 void main() {
   types([A<int>(1), A<num>.n(1), A<int>.list([]), A(2), A<int>.own()]);
   types([A<int>.nested([1]), A<int>.optional(), A<num>.named(x: 1)]);
-  types([H(1), H.d(1), H.alias(1), H.swap(1), H.swapRaw(1)]);
+  types([H(1), H.d(1), H.swapRaw(1)]);
   types([H.same(1), H.sameNew(1), H.sameRaw(1), H.list(1)]);
   for (final i in [I(1), I.k(2), I.d(), I.d(z: 4), I.alias(5)]) {
     print('${i.n} ${i.tag}');

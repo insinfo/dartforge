@@ -709,6 +709,17 @@ impl<'s, 'i> Parser<'s, 'i> {
             next,
             Kind::Op(Op::Dot | Op::Lt | Op::PlusPlus | Op::MinusMinus)
         ) {
+            // `parsePrimaryPattern` reads `id '.' id` before it knows that this is not
+            // an object pattern, so `case C.new` needs `const (C.new)`; in `p.C.new`
+            // and `== C.new` only the expression parser reads the `new`.
+            if next == Kind::Op(Op::Dot) && self.kind_of(pos + 2) == Kind::Keyword(Keyword::New) {
+                let span = self.tokens[pos + 2].span;
+                self.error_at(
+                    codes::parser::EXPECTED_IDENTIFIER_BUT_GOT_KEYWORD,
+                    span,
+                    &["new"],
+                );
+            }
             return self.parse_constant_pattern(start);
         }
         // `a + 1`: a lone identifier, in a refutable context, is a constant pattern
@@ -721,7 +732,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 return self.parse_constant_pattern(start);
             }
         }
-        let name = self.identifier();
+        let name = self.expect_identifier()?;
         self.check_variable_pattern(None, false, false, name);
         Ok(self.finish_variable(start, false, false, None, name))
     }
@@ -1097,6 +1108,26 @@ mod tests {
         assert_eq!(case_("const (b * 2)"), vec![]);
         assert_eq!(case_("const (1, 2)"), vec![]);
         assert_eq!(case_("A<int>"), e("invalid_constant_pattern_generic", "<"));
+        let keyword = || e("expected_identifier_but_got_keyword", "new");
+        for p in [
+            "A.new",
+            "(A.new)",
+            "1 || A.new",
+            "[A.new]",
+            "B(f: A.new)",
+            "A.new && 1",
+        ] {
+            assert_eq!(case_(p), keyword(), "{p}");
+        }
+        for p in [
+            "const (A.new)",
+            "p.A.new",
+            "== A.new",
+            "{A.new: 1}",
+            "const A.new()",
+        ] {
+            assert_eq!(case_(p), vec![], "{p}");
+        }
         assert_eq!(
             case_("_ as int as num"),
             e("invalid_inside_unary_pattern", "_ as int")

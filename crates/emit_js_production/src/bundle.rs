@@ -233,6 +233,13 @@ fn entry_namespace(mjs: &str, modules: &[Module]) -> Option<String> {
 /// and go on with different behavior.
 pub const STUB_PREAMBLE: &str = "function dart_podado(nome) {\n  const m = 'DARTFORGE-PODADO: ' + nome;\n  if (typeof process !== 'undefined') { process.stderr.write(m + '\\n'); process.exit(97); }\n  throw new Error(m);\n}\n";
 
+/// `--legacy-browsers`: the first statement of the file. A browser without
+/// `globalThis` (Chrome before 71, Firefox before 65, Safari before 12.1)
+/// gets it as the standard defines it, an own property of the global object
+/// that is not enumerable. `self` is the global object of a window and of a
+/// worker; Node has had `globalThis` since version 12.
+pub const DEFINE_GLOBAL_THIS: &str = "typeof globalThis==\"undefined\"&&Object.defineProperty(self,\"globalThis\",{value:self,writable:true,configurable:true});\n";
+
 /// Assembles the single file; `entry` is the call that starts the program
 /// ([`entry_from_mjs`]). `preamble` goes right after the header (empty in
 /// normal mode).
