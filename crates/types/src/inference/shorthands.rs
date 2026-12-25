@@ -168,7 +168,7 @@ fn member_type(inf: &mut BodyInferrer<'_>, d: ClassId, the_name: SymbolId) -> Op
     }
     let k = constructor_key(inf, the_name)?;
     match inf.constructor_or_primary(d, k) {
-        Some(Some(fid)) => Some(inf.outline.functions[fid.0 as usize].signature),
+        Some(Some(fid)) => Some(inf.constructor_signature(d, fid)),
         Some(None) => Some(inf.primary_signature(d)),
         None => has_constructor(inf, d, k).then_some(inf.core.dynamic_),
     }
@@ -193,12 +193,12 @@ pub(crate) fn value_(
             // without constructors) of an abstract class, at the node.
             let k = inf.program.class(d);
             if !reported
-                && k.kind == dartforge_elements::model::ClassKind::Class
+                && matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
                 && k.modifiers.abstract_
             {
                 let generator =
-                    match constructor_key(inf, the_name).and_then(|c| k.constructors.get(&c)) {
-                        Some(&f) => !inf.program.function(f).factory,
+                    match constructor_key(inf, the_name).and_then(|c| inf.constructor_of(d, c)) {
+                        Some(f) => !inf.program.function(f).factory,
                         None => Some(the_name) == inf.sym.new_ && k.constructors.is_empty(),
                     };
                 if generator {
@@ -325,9 +325,7 @@ pub(crate) fn construction(
         let fe = inf.program.function(f);
         !inf.interner.resolve(fe.name).starts_with('_') || fe.library == cx.lib
     };
-    let finding = constructor_key(inf, the_name)
-        .and_then(|k| class.constructors.get(&k))
-        .copied();
+    let finding = constructor_key(inf, the_name).and_then(|k| inf.constructor_of(d, k));
     let finding = if const_ {
         finding.filter(|&f| accessible(inf, f))
     } else {
@@ -388,7 +386,7 @@ pub(crate) fn construction(
             return None;
         };
         let k = inf.program.class(d);
-        if k.kind == dartforge_elements::model::ClassKind::Class
+        if matches!(k.kind, ClassKind::Class | ClassKind::MixinApplication)
             && k.modifiers.abstract_
             && !inf.program.function(fid).factory
         {

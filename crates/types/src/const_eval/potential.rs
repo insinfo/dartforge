@@ -453,7 +453,7 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
         }
         Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {}
         Some(Resolved::TypeParameter(_)) => {}
-        Some(Resolved::Constructor(_)) => {}
+        Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {}
         _ => nodes.push(span),
     }
 }

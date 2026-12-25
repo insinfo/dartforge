@@ -937,6 +937,7 @@ fn name_target(m: &Engine<'_>, ctx: &Context, id: ExprId) -> NameTarget {
             | Resolved::TypeParameter(_)
             | Resolved::Prefix(_)
             | Resolved::Constructor(_)
+            | Resolved::ForwardedConstructor { .. }
             | Resolved::Element(_)
             | Resolved::ExtensionMember { .. },
         ) => NameTarget::Skip,
@@ -2055,6 +2056,13 @@ fn apply_resolved(m: &mut Engine<'_>, r: &Resolved, receiver: Option<ClassId>) {
         },
         Resolved::ExtensionMember { member, .. } => m.use_function(*member),
         Resolved::Constructor(f) => m.use_constructor(*f, false),
+        Resolved::ForwardedConstructor {
+            application,
+            constructor,
+        } => {
+            let name = m.name(m.e.program.function(*constructor).name).to_string();
+            m.create(*application, &name, false);
+        }
         Resolved::Local(_)
         | Resolved::Parameter { .. }
         | Resolved::TypeParameter(_)
@@ -2536,7 +2544,8 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                                 || k.enum_constants
                                     .iter()
                                     .any(|v| p.variable(*v).name == name.sym)
-                                || ctor_key.is_some_and(|s| k.constructors.contains_key(&s))
+                                || ctor_key
+                                    .is_some_and(|s| p.constructor_or_forwarded(c, s).is_some())
                         })
                         .collect()
                 }

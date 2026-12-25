@@ -568,7 +568,10 @@ impl<'a> Engine<'a> {
         let u = cx.unit;
         // A constructor tear-off is a `ConstructorReference`
         // (`visitConstructorReference`), not a `FunctionReference`.
-        if matches!(self.resolved(u, e), Some(Resolved::Constructor(_))) {
+        if matches!(
+            self.resolved(u, e),
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
+        ) {
             return Constant::Value(val);
         }
         let Some(args) = self
@@ -863,11 +866,18 @@ impl<'a> Engine<'a> {
                 let tgt = *target;
                 // `const a = E.k(1);` through the forwarded constructor of a
                 // mixin application.
-                if in_const && let Some((f, typ)) = self.forwarded_call(u, e, tgt) {
+                let explicit_const = matches!(
+                    a.expr(tgt).kind,
+                    ExprKind::DotShorthand { const_: true, .. }
+                );
+                if (in_const || explicit_const)
+                    && let Some((f, typ)) = self.forwarded_call(u, e, tgt)
+                {
                     if !self.forwards_const(typ) {
                         return self.inv(u, e, c::CONST_WITH_NON_CONST);
                     }
-                    let r = self.call_constructor(cx, e, f, arguments, None, Some(typ));
+                    let keyword = self.creation_keyword(u, e, explicit_const);
+                    let r = self.call_constructor(cx, e, f, arguments, keyword, Some(typ));
                     return self.format_constructor_error(u, e, r);
                 }
                 // The primary constructor of an extension type (`A(true)`,
@@ -2288,7 +2298,10 @@ impl<'a> Engine<'a> {
             );
         // `C<T>.new`, `C.the_name`: the `ConstructorReference` (constructor
         // tear-off), not a property access on the `Type`.
-        if matches!(self.resolved(u, e), Some(Resolved::Constructor(_))) {
+        if matches!(
+            self.resolved(u, e),
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
+        ) {
             return self.constant_value(cx, e, e, true);
         }
         if !is_interface && let Some(r) = self.property_access(u, e, &prefix, the_name) {
@@ -2821,7 +2834,11 @@ impl<'a> Engine<'a> {
                     ));
                 }
             }
-            Some(Resolved::Constructor(f)) => {
+            // The type tells a forwarded constructor from the superclass's, and
+            // from another application's: it returns the application.
+            Some(
+                Resolved::Constructor(f) | Resolved::ForwardedConstructor { constructor: f, .. },
+            ) => {
                 let t = self.the_static(u, e);
                 return Constant::Value(self.value(
                     t,
@@ -3687,20 +3704,8 @@ impl<'a> Engine<'a> {
             Some(n) if self.interner.resolve(n) != "new" => Some(n),
             _ => empty,
         };
-        let mut current = self.program.class(*class).supertype_class;
-        for _ in 0..64 {
-            let k = current?;
-            let cls = self.program.class(k);
-            if cls.kind != ClassKind::MixinApplication {
-                // Factories are not forwarded.
-                return the_key
-                    .and_then(|k| cls.constructors.get(&k).copied())
-                    .filter(|&f| !self.program.function(f).factory)
-                    .map(|f| (f, typ));
-            }
-            current = cls.supertype_class;
-        }
-        None
+        let (f, _) = self.program.constructor_or_forwarded(*class, the_key?)?;
+        Some((f, typ))
     }
 
     /// [`Self::forwarded_constructor`] of a creation written without a keyword:
@@ -3723,6 +3728,8 @@ impl<'a> Engine<'a> {
             )
         };
         let the_name = match &ast.expr(tgt).kind {
+            // `.name(…)`: the class is the context's.
+            ExprKind::DotShorthand { name, .. } if class(tgt) => Some(name.sym),
             _ if class(tgt) => None,
             ExprKind::Property { target, name, .. } if class(*target) => Some(name.sym),
             _ => return None,
@@ -4013,7 +4020,7 @@ impl<'a> Engine<'a> {
             Some(n) => n,
             None => self.interner.lookup("")?,
         };
-        let g = *self.program.class(tgt).constructors.get(&the_key)?;
+        let (g, _) = self.program.constructor_or_forwarded(tgt, the_key)?;
         // The type arguments go through the declaration
         // (`ConstructorMember.redirectedConstructor`): a written target whose
         // arguments are type parameters of the factory's class
@@ -4276,7 +4283,12 @@ impl<'a> Engine<'a> {
             .get(k.0 as usize)
             .map(|d| d.type_params.clone())
             .unwrap_or_default();
-        let type_args: Vec<TypeId> = match self.table.get(typ) {
+        // The object is a `typ`, whose superclass `k` declares the constructor
+        // when a mixin application forwards it (`class E = C<int> with M;`).
+        let declaring = (self.outline.hierarchy)
+            .supertype_of(typ, k, self.table, self.core)
+            .unwrap_or(typ);
+        let type_args: Vec<TypeId> = match self.table.get(declaring) {
             Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args.to_vec(),
             _ => Vec::new(),
         };

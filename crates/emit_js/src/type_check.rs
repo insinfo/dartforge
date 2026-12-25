@@ -1006,7 +1006,9 @@ fn shared_key(ctx: &Ctx, r: &Resolved) -> String {
         Resolved::Prefix(_) => "prefix".into(),
         Resolved::Dynamic => "dynamic".into(),
         Resolved::ExtensionMember { member, .. } => element_key(ctx, &Element::Function(*member)),
-        Resolved::Constructor(f) => format!("constructor #{}", f.0),
+        Resolved::Constructor(f) | Resolved::ForwardedConstructor { constructor: f, .. } => {
+            format!("constructor #{}", f.0)
+        }
     }
 }
 

@@ -49,6 +49,13 @@ pub enum Resolved {
     },
     /// Class constructor called in an instantiation (`new C()`, `C.named()`).
     Constructor(FunctionElementId),
+    /// The tear-off `E.new` or `E.named` of a constructor that the mixin
+    /// application `class E = A with M;` forwards from a superclass. It creates
+    /// an `E`, which the element alone does not say: it is the superclass's.
+    ForwardedConstructor {
+        application: ClassId,
+        constructor: FunctionElementId,
+    },
 }
 
 /// Side tables of static types and resolutions for a single compilation unit.

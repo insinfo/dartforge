@@ -2940,15 +2940,14 @@ impl<'a> BodyInferrer<'a> {
         c: ClassId,
         the_name: dartforge_intern::SymbolId,
     ) -> Option<FunctionElementId> {
-        let cl = self.program.class(c);
-        if let Some(&f) = cl.constructors.get(&the_name) {
-            return Some(f);
-        }
-        if cl.kind != ClassKind::MixinApplication {
-            return None;
-        }
-        let f = self.constructor_of(cl.supertype_class?, the_name)?;
-        (!self.program.function(f).factory).then_some(f)
+        let (f, declares) = self.program.constructor_or_forwarded(c, the_name)?;
+        // To the analyzer, a private constructor of another library is not
+        // accessible to the application; the CFE forwards it.
+        let accessible = self.table.for_compile
+            || declares == c
+            || !self.interner.resolve(the_name).starts_with('_')
+            || self.program.class(c).library == self.program.function(f).library;
+        accessible.then_some(f)
     }
 
     /// Constructor `the_name` of `c`, or `Some(None)` for the primary constructor of

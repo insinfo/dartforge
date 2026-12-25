@@ -774,7 +774,10 @@ pub fn unused_elements(
                     Resolved::Local(_)
                     | Resolved::Parameter { .. }
                     | Resolved::TypeParameter(_)
-                    | Resolved::Prefix(_),
+                    | Resolved::Prefix(_)
+                    // To the analyzer, the application's own element: the
+                    // superclass's is not used.
+                    | Resolved::ForwardedConstructor { .. },
                 ) => {}
                 Some(Resolved::Element(e)) => {
                     let Some(el) = cx.of_element(*e) else {

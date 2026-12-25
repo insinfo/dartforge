@@ -256,7 +256,9 @@ impl Collector<'_> {
                 self.name(s, "class", &combine(&["constructor"]))
             }
             Some(Resolved::Element(el)) => self.element(s, *el, extra),
-            Some(Resolved::Constructor(f)) => {
+            Some(
+                Resolved::Constructor(f) | Resolved::ForwardedConstructor { constructor: f, .. },
+            ) => {
                 let class = p.function(*f).class.map(|c| p.class(c).name);
                 let text = &p.unit(self.unit).source[s.start..s.end];
                 if class.is_some_and(|c| self.project.name(c) == text) {

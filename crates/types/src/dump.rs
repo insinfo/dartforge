@@ -214,7 +214,9 @@ pub fn format_resolution(r: &Resolved, prog: &Program, i: &Interner) -> String {
         Resolved::ExtensionMember { member, .. } => {
             format!("EXTENSION:{}", i.resolve(prog.function(*member).name))
         }
-        Resolved::Constructor(f) => format!("CONSTRUCTOR:{}", i.resolve(prog.function(*f).name)),
+        Resolved::Constructor(f) | Resolved::ForwardedConstructor { constructor: f, .. } => {
+            format!("CONSTRUCTOR:{}", i.resolve(prog.function(*f).name))
+        }
     }
 }
 

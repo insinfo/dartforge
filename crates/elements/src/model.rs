@@ -796,14 +796,20 @@ impl Program {
         class: ClassId,
         name: SymbolId,
     ) -> Option<(FunctionElementId, ClassId)> {
+        let c = self.constructors_class(class)?;
+        let &f = self.class(c).constructors.get(&name)?;
+        (c == class || !self.function(f).factory).then_some((f, c))
+    }
+
+    /// The class whose constructors `class` has: itself, or, through a chain
+    /// of mixin applications (`class E = A with M;`, `class F = E with N;`),
+    /// the superclass that is not an application.
+    pub fn constructors_class(&self, class: ClassId) -> Option<ClassId> {
         let mut c = class;
         for _ in 0..64 {
             let k = self.class(c);
-            if let Some(&f) = k.constructors.get(&name) {
-                return (c == class || !self.function(f).factory).then_some((f, c));
-            }
             if k.kind != ClassKind::MixinApplication || !k.constructors.is_empty() {
-                return None;
+                return Some(c);
             }
             c = k.supertype_class?;
         }

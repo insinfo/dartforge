@@ -426,6 +426,53 @@ fn defaults_of_super_parameters_are_followed_across_libraries() {
     ]);
 }
 
+/// A constant made by a constructor that a mixin application forwards reads the
+/// superclass, two libraries away.
+#[test]
+fn constants_of_forwarded_constructors_are_followed_across_libraries() {
+    let a = "import 'c.dart';\n\
+             class Base { final Object? x; const Base([this.x]) : assert(allowed);\n\
+             const Base.named() : x = 1, assert(allowed); }\n";
+    let b = "import 'a.dart';\nmixin M {}\nclass First = Base with M;\n\
+             class Second = First with M;\ntypedef Alias = Second;\n";
+    let c = |allowed: &str| format!("const allowed = {allowed};\n");
+    for constant in [
+        "Second(1)",
+        "const Second(1)",
+        "Second.named()",
+        "const Second.named()",
+        "p.First()",
+        "const p.First.named()",
+        "Alias()",
+        "const Alias()",
+        "const Alias.named()",
+    ] {
+        let main = |made: &str| {
+            format!(
+                "import 'b.dart';\nimport 'b.dart' as p;\nconst made = {made};\n\
+                 void main() {{ print(made); print(Second); print(p.First); }}\n"
+            )
+        };
+        scenario(&[
+            // The failing value is there before the edit that reads it, which
+            // compiles only `main.dart`.
+            (
+                &[
+                    ("main.dart", &main("1")),
+                    ("a.dart", a),
+                    ("b.dart", b),
+                    ("c.dart", &c("1 == 2")),
+                ],
+                Loaded,
+            ),
+            (&[("main.dart", &main(constant))], Refused),
+            (&[("c.dart", &c("true"))], Kept),
+            (&[("main.dart", &main("2"))], Kept),
+            (&[("main.dart", &main(constant))], Kept),
+        ]);
+    }
+}
+
 /// A revision with more expressions than the last one: the types of the last ones
 /// decide the code.
 #[test]

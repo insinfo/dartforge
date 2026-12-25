@@ -911,9 +911,13 @@ impl<'a> Lower<'a> {
             Some(Resolved::Member { .. }) => refuse("super member"),
             Some(Resolved::TypeParameter(_)) => refuse("type literal"),
             Some(Resolved::ExtensionMember { member, .. }) => self.extension_get(e, *member, None),
-            Some(Resolved::Prefix(_) | Resolved::Dynamic | Resolved::Constructor(_)) | None => {
-                refuse("identifier not recorded")
-            }
+            Some(
+                Resolved::Prefix(_)
+                | Resolved::Dynamic
+                | Resolved::Constructor(_)
+                | Resolved::ForwardedConstructor { .. },
+            )
+            | None => refuse("identifier not recorded"),
         }
     }
 
@@ -1052,7 +1056,9 @@ impl<'a> Lower<'a> {
             Some(Resolved::ExtensionMember { member, .. }) => {
                 self.extension_get(e, *member, Some((target, *name, null_aware)))
             }
-            Some(Resolved::Constructor(_)) => refuse("constructor tear-off"),
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {
+                refuse("constructor tear-off")
+            }
             _ => refuse("property not recorded"),
         }
     }
@@ -1268,9 +1274,12 @@ impl<'a> Lower<'a> {
                 let ty = self.type_of(e)?;
                 self.call_extension(f, target, receiver, types, &source, ty, offset)
             }
-            Some(Resolved::TypeParameter(_) | Resolved::Prefix(_)) | None => {
-                refuse("call not recorded")
-            }
+            Some(
+                Resolved::TypeParameter(_)
+                | Resolved::Prefix(_)
+                | Resolved::ForwardedConstructor { .. },
+            )
+            | None => refuse("call not recorded"),
         }
     }
 

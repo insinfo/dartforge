@@ -257,7 +257,8 @@ pub fn canonical(
         | Resolved::Constructor(f) => function_canonical(sem, interner, *f),
         Resolved::Element(x) => Canonical::Element(*x),
         Resolved::Prefix(lib) => Canonical::Prefix(*lib),
-        Resolved::Dynamic => return None,
+        // The application's own element, which the program does not have.
+        Resolved::Dynamic | Resolved::ForwardedConstructor { .. } => return None,
     })
 }
 

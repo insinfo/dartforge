@@ -59,8 +59,9 @@ impl Citations {
             ..Citations::default()
         };
         for (i, k) in program.classes.iter().enumerate() {
-            if c.whole.contains(&k.library) && has_const_constructor(program, k) {
-                c.superclasses(program, ClassId(i as u32));
+            let id = ClassId(i as u32);
+            if c.whole.contains(&k.library) && has_const_constructor(program, id) {
+                c.superclasses(program, id);
             }
             if c.whole.contains(&k.library) {
                 for (_, f) in k.constructors() {
@@ -161,8 +162,30 @@ impl Citations {
                         self.cite(program, Cited::Class(k));
                     }
                 }
+                // A creation through a constructor that a mixin application
+                // forwards has no resolution: its class does (`E(1)`), or is
+                // written as a type (`const E(1)`).
+                Some(Resolved::Element(el @ (Element::Class(_) | Element::Typedef(_)))) => {
+                    self.application(program, class_of(program, *el, 0));
+                }
+                None => {
+                    if let ast::ExprKind::InstanceCreation { ty, .. } = &e.kind {
+                        self.application(program, written_class(program, unit, *ty, 0));
+                    }
+                }
                 _ => {}
             }
+        }
+    }
+
+    /// Cites `class` when it is a mixin application with a `const` constructor
+    /// to forward.
+    fn application(&mut self, program: &Program, class: Option<ClassId>) {
+        if let Some(k) = class.filter(|&k| {
+            program.class(k).kind == ClassKind::MixinApplication
+                && has_const_constructor(program, k)
+        }) {
+            self.cite(program, Cited::Class(k));
         }
     }
 
@@ -244,16 +267,7 @@ impl Citations {
         let Some(r) = c.redirect.as_ref().filter(|_| c.const_) else {
             return;
         };
-        let ast::TypeKind::Named { name, .. } = &program.unit(unit).ast.ty(r.ty).kind else {
-            return;
-        };
-        // `p.D`, `D` or `D.name` (the last two may read as the same thing).
-        let of_prefix = match &name[..] {
-            [p, n, ..] => program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
-            _ => None,
-        };
-        let binding = of_prefix.or_else(|| program.lookup_in_unit(unit, name.first()?.sym));
-        if let Some(Element::Class(k)) = binding.and_then(|b| b.getter) {
+        if let Some(k) = written_class(program, unit, r.ty, 0) {
             self.cite(program, Cited::Class(k));
         }
     }
@@ -270,8 +284,50 @@ impl Citations {
     }
 }
 
-fn has_const_constructor(program: &Program, k: &dartforge_elements::model::ClassElement) -> bool {
-    k.constructors.values().any(|f| program.function(*f).const_)
+/// Whether `k` declares a `const` constructor, or forwards one.
+fn has_const_constructor(program: &Program, k: ClassId) -> bool {
+    program.constructors_class(k).is_some_and(|k| {
+        let mut constructors = program.class(k).constructors.values();
+        constructors.any(|f| program.function(*f).const_)
+    })
+}
+
+/// The class that the written type `ty` of `unit` names, also through type
+/// aliases: `p.D`, `D` or `D.name` (the last two may read as the same thing).
+fn written_class(
+    program: &Program,
+    unit: UnitId,
+    ty: ast::TypeId,
+    depth: usize,
+) -> Option<ClassId> {
+    let ast::TypeKind::Named { name, .. } = &program.unit(unit).ast.ty(ty).kind else {
+        return None;
+    };
+    let of_prefix = match &name[..] {
+        [p, n, ..] => program.lookup_prefixed_in_unit(unit, p.sym, n.sym),
+        _ => None,
+    };
+    let binding = of_prefix.or_else(|| program.lookup_in_unit(unit, name.first()?.sym));
+    class_of(program, binding?.getter?, depth)
+}
+
+/// The class that `el` is, or that it is an alias of. A cycle of aliases, an
+/// error reported elsewhere, ends at the 64th.
+fn class_of(program: &Program, el: Element, depth: usize) -> Option<ClassId> {
+    match el {
+        Element::Class(k) => Some(k),
+        Element::Typedef(td) if depth < 64 => {
+            let decl = program.typedef(td).decl;
+            match &program.unit(decl.unit).ast.decl(decl.decl).kind {
+                ast::DeclKind::Typedef(ast::TypedefDecl {
+                    kind: ast::TypedefKind::Alias(ty),
+                    ..
+                }) => written_class(program, decl.unit, *ty, depth + 1),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 fn library_of(program: &Program, cited: Cited) -> LibraryId {

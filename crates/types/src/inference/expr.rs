@@ -4106,6 +4106,11 @@ fn constructor_tearoff(
     // `Some(None)`, with the signature `(Representação) -> E`.
     let primary = inf.constructor_or_primary(c, the_key) == Some(None);
     let constructor = inf.constructor_of(c, the_key);
+    // A private one of another library is not found.
+    let (primary, constructor) = match inf.visible_constructor(c, the_key, cx.lib) {
+        Some(_) => (primary, constructor),
+        None => (false, None),
+    };
     // Generative enum constructors only create the enum's own constants.
     // The implicit unnamed one does not appear in the table, but `E.new` is
     // also a reference to it. Factories declared in the enum can be
@@ -4219,9 +4224,15 @@ fn constructor_tearoff(
         );
         return inf.core.dynamic_;
     };
-    if inf.program.function(f).class == Some(c) {
-        resolver(inf, cx, e, Resolved::Constructor(f));
-    }
+    let resolved = if inf.program.function(f).class == Some(c) {
+        Resolved::Constructor(f)
+    } else {
+        Resolved::ForwardedConstructor {
+            application: c,
+            constructor: f,
+        }
+    };
+    resolver(inf, cx, e, resolved);
     let sig = inf.constructor_signature(c, f);
     tearoff_with_arguments(inf, c, sig, args)
 }
@@ -6445,6 +6456,7 @@ fn assignment(
                             Some(
                                 Resolved::TypeParameter(_)
                                 | Resolved::Constructor(_)
+                                | Resolved::ForwardedConstructor { .. }
                                 | Resolved::Prefix(_),
                             ) => true,
                             _ => false,
@@ -8162,7 +8174,7 @@ impl<'a> BodyInferrer<'a> {
                 member: MemberRef::Function(f),
                 ..
             }) => fun_const(*f),
-            Some(Resolved::Constructor(_)) => true,
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
             _ => false,
         };
         match &a.expr(e).kind {

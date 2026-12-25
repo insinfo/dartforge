@@ -426,7 +426,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 via_super: true, ..
             }
             | Resolved::Dynamic
-            | Resolved::Constructor(_) => None,
+            | Resolved::Constructor(_)
+            | Resolved::ForwardedConstructor { .. } => None,
         }
     }
 
