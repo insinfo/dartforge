@@ -80,6 +80,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP50 | dart2js | resultado errado sem aviso | `void main({int x = 3})`: o valor padrão de um parâmetro nomeado de `main` se perde quando ela não tem posicionais | continua no 3.14.5 | não buscado |
 | UP51 | dart2js, dartdevc | resultado errado sem aviso | `await` de um `Future` escrito pelo programa aceita um valor de outro tipo: um `String` fica com `10` | continua no 3.14.5 (dart2js); dartdevc só visto no 3.6.2 | não buscado |
 | UP52 | dartdevc | resultado errado sem aviso | `sync*` com parâmetro nomeado: o que uma iteração escreve nele a seguinte vê (`[[1], [2]]` em vez de `[[1], [1]]`) | continua no 3.14.5 | não buscado |
+| UP57 | dartdevc | resultado errado sem aviso | `f as int Function({int a})` passa quando `f` é `int Function({required int a})` | continua no 3.14.5 | não buscado |
+| UP58 | Compilador comum (CFE) | resultado errado sem aviso | um método herdado perde o valor padrão quando uma classe abstrata o declara de novo com `covariant` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1117,6 +1119,57 @@ void main() {
 - **Actual:** `[[1], [2]]` with the `dartdevc` of 3.6.2 and of 3.14.5.
 - **Notes:** With a positional parameter the output is right. The generated function copies the positional parameters inside the closure that makes an iterator (`let i = i$;`); of the named ones it copies only the `opts` object, and the variables read from it stay outside.
 - *Origem:* testes oficiais de linguagem (JS118), 24/12/2026.
+
+### UP57
+
+**dartdevc: a cast between function types that differ only in `required` is dropped**
+
+```dart
+int required({required int a}) => a;
+
+void main() {
+  final int Function({required int a}) f = required;
+  print(f is int Function({int a}));
+  try {
+    print(f as int Function({int a}) == f);
+  } on TypeError {
+    print('TypeError');
+  }
+}
+```
+
+- **Expected:** `false` and `TypeError`, as `dart run` and `dart compile js`, 3.6.2 and 3.14.5, print. A function type with a required named parameter is not a subtype of one where that parameter is optional (language specification, function subtyping with null safety).
+- **Actual:** `false` and `true` with the `dartdevc` of 3.6.2 and of 3.14.5: the test and the cast of one value to one type disagree.
+- **Notes:** The generated code has no cast. The cast stays when the value has the static type `Object`. The same happens to `List<int Function({required int a})>` cast to `List<int Function({int a})>`.
+- *Origem:* testes oficiais de linguagem (JS124), 24/12/2026.
+
+### UP58
+
+**CFE: an inherited method loses its default values when an abstract class redeclares it with `covariant`**
+
+```dart
+class P {
+  void named({num x = 5}) => print(x);
+  void positional([num? x = 5]) => print(x);
+}
+
+abstract class Q extends P {
+  void named({covariant int x});
+  void positional([covariant int? x]);
+}
+
+class R extends Q {}
+
+void main() {
+  R().positional();
+  R().named();
+}
+```
+
+- **Expected:** `5` and `5`. The body that runs is that of `P`, with the default values written there. The specification says "It is an implementation specific choice whether or not an implicitly induced forwarding method is used", so the choice cannot change the values that the program sees; the abstract declarations of `Q` have no body to give a default value to.
+- **Actual:** the VM of 3.6.2 and of 3.14.5 prints `null` and throws `type 'Null' is not a subtype of type 'num' of 'x'`. `dart compile js` does the same at `-O1` and `-O2`, and at `-O4` prints `null` twice, once from a parameter of type `num`. With `dartdevc` the positional one prints `5` and the named one throws a JavaScript error (`Cannot use 'in' operator`).
+- **Notes:** The forwarding method that the front end adds to `R` takes its parameters from the declaration of `Q`, without a default value, and passes `null` on.
+- *Origem:* programa escrito para a JS126, 25/12/2026.
 
 ## Como repetir
 
