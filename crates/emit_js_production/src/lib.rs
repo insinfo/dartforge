@@ -30,6 +30,7 @@ pub mod polyfills;
 pub mod private_names;
 pub mod properties;
 pub mod reach;
+pub mod regexp;
 pub mod rti_rules;
 pub mod scan;
 pub mod sdk;

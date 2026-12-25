@@ -257,9 +257,10 @@ fn run(file: &Path, before: &str) -> String {
 /// As a browser: `self` is the global object. And as an old one, which has no
 /// `globalThis`.
 const BROWSER: &str = "globalThis.self=globalThis";
-/// Neither has it the functions of `src/polyfills.rs`.
+/// Neither has it the functions of `src/polyfills.rs` or lookbehind.
 const OLD_BROWSER: &str = concat!(
     include_str!("polyfills/remove.js"),
+    include_str!("regexp/refuse.js"),
     "globalThis.self=globalThis;delete self.globalThis"
 );
 
@@ -297,6 +298,54 @@ fn the_polyfills_behave_like_the_functions_of_the_engine() {
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
 fn rounding_and_trimming() {
     check("rounding", "corpus/js/483_rounding_and_trimming.dart", true);
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn regular_expressions_the_browser_refuses() {
+    check("regexp", "corpus/js/484_regexp_lookbehind.dart", true);
+}
+
+/// Random expressions, flags and texts, against the `RegExp` of Node.
+#[test]
+#[ignore = "requires Node on PATH"]
+fn the_regexp_engine_answers_like_the_one_of_node() {
+    let run = Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/regexp/fuzz.js"))
+        .args(["1", "100000"])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+/// The engine is only in the file of a program that may need it.
+#[test]
+#[ignore = "requires Dart 3.6.2"]
+fn the_regexp_engine_goes_only_where_it_may_be_needed() {
+    let output = Output::new("engine");
+    let source = output.directory.join("engine.dart");
+    for (expression, expected) in [
+        ("RegExp(r'^\\d+$', multiLine: true)", false),
+        ("RegExp(r'(?<!a)b')", true),
+        ("RegExp(a.first)", true),
+        ("a.map(RegExp.new).first", true),
+    ] {
+        std::fs::write(
+            &source,
+            format!("void main(List<String> a) => print({expression}.hasMatch('1'));\n"),
+        )
+        .unwrap();
+        for level in ["-O1", "-O4"] {
+            let (_, texts) = output.compile(&source, &[level, "--legacy-browsers"], false);
+            let found = texts.iter().any(|t| t.contains("var dartforgeRegExp="));
+            assert_eq!(found, expected, "{level} {expression}");
+        }
+    }
 }
 
 /// The program's own interop reaches the functions, by member and by
