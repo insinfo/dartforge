@@ -599,7 +599,7 @@ fn emit_ir_internal(
         None => (None, None),
     };
     if let Some(v) = options.language_version {
-        sdk.current_version = v;
+        sdk.set_language(v)?;
     }
     for experiment in &options.experiments {
         if !sdk.experiments.contains(experiment) {

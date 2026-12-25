@@ -24,6 +24,7 @@ pub mod redeclare;
 pub mod sdk;
 pub mod sdk_cache;
 pub mod sdk_discovery;
+pub mod sdk_symbols;
 pub mod switches;
 pub mod unit_cache;
 

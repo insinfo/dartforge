@@ -6,7 +6,7 @@
 //! (docs/FRONTEND-ARQUITETURA.md §5); the `dart2js` section has the same
 //! source libraries with different patches, and switching models means
 //! switching sections.
-use dartforge_frontend::{Feature, LanguageVersion};
+use dartforge_frontend::{Feature, LanguageVersion, LibraryFeatures};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -19,9 +19,62 @@ pub struct SdkLibrary {
     pub path: PathBuf,
     /// Patch files, in the order the SDK applies them.
     pub patches: Vec<PathBuf>,
-    /// `supported: false` in `libraries.json` (`dart:io` in DDC): importable,
-    /// but every use throws `UnsupportedError`.
+    /// `supported: false` in `libraries.json` (`dart:io` in DDC), or
+    /// `support_conditional_import: false` in later SDKs: importable, but every
+    /// use throws `UnsupportedError`.
     pub supported: bool,
+    /// False with `support_direct_import: "never"` or `"with_flag"` (`dart:ffi`
+    /// in the DDC of 3.14): a library outside the SDK may not import it. The CFE
+    /// takes the second only with `--include-unsupported-platform-library-stubs`.
+    pub importable: bool,
+}
+
+/// Version of a Dart SDK, `major.minor.patch` (a prerelease suffix is dropped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SdkVersion {
+    pub language: LanguageVersion,
+    pub patch: u16,
+}
+
+impl SdkVersion {
+    /// Reads `3.14.5` and `3.14.5-1.0.dev (dev) …`, the first word of the SDK's
+    /// `version` file.
+    pub fn parse(text: &str) -> Option<SdkVersion> {
+        let word = text.split_whitespace().next()?;
+        let (release, _) = word.split_once(['-', '+']).unwrap_or((word, ""));
+        let (language, patch) = release.rsplit_once('.')?;
+        Some(SdkVersion {
+            language: LanguageVersion::parse(language)?,
+            patch: patch.parse().ok()?,
+        })
+    }
+
+    /// The version of the SDK whose libraries are in `lib_dir`: the `version`
+    /// file next to it in a built SDK, or `tools/VERSION` in a checkout of the
+    /// sources (`sdk/lib`). `None` when there is neither.
+    pub fn of_lib(lib_dir: &Path) -> Option<SdkVersion> {
+        if let Ok(text) = std::fs::read_to_string(lib_dir.join("../version")) {
+            return Self::parse(&text);
+        }
+        let text = std::fs::read_to_string(lib_dir.join("../../tools/VERSION")).ok()?;
+        let field = |name: &str| {
+            let mut lines = text.lines().map(str::split_whitespace);
+            lines.find_map(|mut words| (words.next() == Some(name)).then(|| words.next()))?
+        };
+        Some(SdkVersion {
+            language: LanguageVersion::new(
+                field("MAJOR")?.parse().ok()?,
+                field("MINOR")?.parse().ok()?,
+            ),
+            patch: field("PATCH")?.parse().ok()?,
+        })
+    }
+}
+
+impl std::fmt::Display for SdkVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.language, self.patch)
+    }
 }
 
 /// Map `dart:x` → files, for one `libraries.json` target.
@@ -29,6 +82,8 @@ pub struct SdkLibrary {
 pub struct SdkLayout {
     /// The SDK's `lib/` directory.
     pub root: PathBuf,
+    /// The SDK's version, when it declares one ([`SdkVersion::of_lib`]).
+    pub version: Option<SdkVersion>,
     pub libraries: HashMap<String, SdkLibrary>,
     /// Explicit declared variables for conditional imports/exports. `None`
     /// retains compiler-profile library support; `Some(empty)` declares none,
@@ -79,7 +134,7 @@ impl LanguageOptions {
     /// option. `Ok(false)` when `arg` is not one.
     ///
     /// # Errors
-    /// A version not in the `x.y` format, above the current one or below 2.12,
+    /// A version not in the `x.y` format or below 2.12,
     /// a missing declaration after `--define` or `-D`, and an unknown experiment (a released one,
     /// [`Feature::RELEASED_AT_FLOOR`], is accepted and changes nothing).
     pub fn read_option<'a>(
@@ -112,12 +167,9 @@ impl LanguageOptions {
             };
             let v = LanguageVersion::parse(&value)
                 .ok_or_else(|| format!("--language-version: '{value}' is not x.y"))?;
-            if v > LanguageVersion::CURRENT || v < LanguageVersion::MINIMUM {
-                return Err(format!(
-                    "--language-version {v}: outside the supported range ({} to {})",
-                    LanguageVersion::MINIMUM,
-                    LanguageVersion::CURRENT
-                ));
+            // The ceiling depends on the SDK: `SdkLayout::set_language`.
+            if v < LanguageVersion::MINIMUM {
+                return Err(outside_range(v, LanguageVersion::CURRENT));
             }
             self.current_version = Some(v);
             return Ok(true);
@@ -147,16 +199,28 @@ impl LanguageOptions {
     }
 
     /// Applies to the layout (what was not requested stays as it is).
-    pub fn apply(&self, sdk: &mut SdkLayout) {
+    ///
+    /// # Errors
+    /// Those of [`SdkLayout::set_language`].
+    pub fn apply(&self, sdk: &mut SdkLayout) -> Result<(), String> {
         if let Some(v) = self.current_version {
-            sdk.current_version = v;
+            sdk.set_language(v)?;
         }
         for f in &self.experiments {
             if !sdk.experiments.contains(f) {
                 sdk.experiments.push(*f);
             }
         }
+        Ok(())
     }
+}
+
+/// The refusal of `--language-version v` when `newest` is the ceiling.
+fn outside_range(v: LanguageVersion, newest: LanguageVersion) -> String {
+    format!(
+        "--language-version {v}: outside the supported range ({} to {newest})",
+        LanguageVersion::MINIMUM
+    )
 }
 
 impl SdkLayout {
@@ -178,12 +242,14 @@ impl SdkLayout {
             .map_err(|e| format!("{} is invalid: {e}", path.display()))?;
         let mut libraries = HashMap::new();
         Self::read_section(&json, lib_dir, target, &path, &mut libraries, 0)?;
+        let version = SdkVersion::of_lib(lib_dir);
         Ok(SdkLayout {
             root: lib_dir.to_path_buf(),
+            version,
             libraries,
             conditional_import_variables: None,
             compilation_environment: None,
-            current_version: LanguageVersion::CURRENT,
+            current_version: Self::newest_language(version),
             experiments: Vec::new(),
             replacements: HashMap::new(),
             user_import_errors: HashMap::new(),
@@ -260,18 +326,21 @@ impl SdkLayout {
                     path: lib_dir.join(path),
                     patches: Vec::new(),
                     supported: true,
+                    importable: true,
                 },
             );
         }
         if libraries.is_empty() {
             return Self::load(lib_dir, "dartdevc");
         }
+        let version = SdkVersion::of_lib(lib_dir);
         Ok(SdkLayout {
             root: lib_dir.to_path_buf(),
+            version,
             libraries,
             conditional_import_variables: None,
             compilation_environment: None,
-            current_version: LanguageVersion::CURRENT,
+            current_version: Self::newest_language(version),
             experiments: Vec::new(),
             replacements: HashMap::new(),
             user_import_errors: HashMap::new(),
@@ -308,6 +377,7 @@ impl SdkLayout {
         let section_ = json
             .get(target)
             .ok_or_else(|| format!("section {target} missing in {}", path.display()))?;
+        let section_ = &Self::section_of_version(section_, SdkVersion::of_lib(lib_dir));
         let base = section_
             .get("base")
             .and_then(|b| b.as_str())
@@ -375,15 +445,16 @@ impl SdkLayout {
             }
         }
         if let Some(swaps) = section_.get("replaces").and_then(|s| s.as_object()) {
-            for (original, new_) in swaps {
-                let new_ = new_.as_str().ok_or_else(|| {
-                    format!(
-                        "{target}.replaces[{original}] is not a string in {}",
-                        path.display()
-                    )
-                })?;
-                let original = crate::load::normalize(&lib_dir.join(original));
-                let new_ = crate::load::normalize(&overlay_dir.join(new_));
+            for (key, new_) in swaps {
+                let original = crate::load::normalize(&lib_dir.join(key));
+                let new_ = match new_ {
+                    serde_json::Value::String(file) => {
+                        crate::load::normalize(&overlay_dir.join(file))
+                    }
+                    parts => sdk.merged_file(key, parts, overlay_dir).map_err(|e| {
+                        format!("{target}.replaces[{key}] in {}: {e}", path.display())
+                    })?,
+                };
                 if !original.is_file() {
                     return Err(format!(
                         "the overlay replaces {}, which does not exist in the SDK",
@@ -400,6 +471,77 @@ impl SdkLayout {
             }
         }
         Ok(sdk)
+    }
+
+    /// A section of an overlay for an SDK of `version`: its `versions` has, by
+    /// `major.minor`, what is not the same there, over the rest of the section.
+    /// `replaces` and `libraries` are taken entry by entry (`null` leaves the
+    /// entry out), the other keys whole.
+    fn section_of_version(
+        section: &serde_json::Value,
+        version: Option<SdkVersion>,
+    ) -> serde_json::Value {
+        let mut out = section.clone();
+        let own = version.and_then(|v| section.get("versions")?.get(v.language.to_string()));
+        let (Some(own), Some(all)) = (own.and_then(|o| o.as_object()), out.as_object_mut()) else {
+            return out;
+        };
+        for (key, value) in own {
+            match (all.get_mut(key).and_then(|v| v.as_object_mut()), value) {
+                (Some(entries), serde_json::Value::Object(new)) => {
+                    for (name, entry) in new {
+                        if entry.is_null() {
+                            entries.remove(name);
+                        } else {
+                            entries.insert(name.clone(), entry.clone());
+                        }
+                    }
+                }
+                _ => {
+                    all.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// The file `original` of the SDK with declarations taken from files of the
+    /// overlay ([`crate::sdk_symbols`]): one `{"from": file, "take": [names],
+    /// "remove": [names]}`, or a list of them, applied in order.
+    fn merged_file(
+        &self,
+        original: &str,
+        parts: &serde_json::Value,
+        overlay_dir: &Path,
+    ) -> Result<PathBuf, String> {
+        let read = |p: &Path| {
+            std::fs::read_to_string(p).map_err(|e| format!("could not read {}: {e}", p.display()))
+        };
+        let mut text = read(&self.root.join(original))?;
+        let one = std::slice::from_ref(parts);
+        for part in parts.as_array().map_or(one, Vec::as_slice) {
+            let names = |key: &str| match part.get(key) {
+                None => Ok(Vec::new()),
+                Some(list) => serde_json::from_value::<Vec<String>>(list.clone())
+                    .map_err(|e| format!("{key}: {e}")),
+            };
+            let (take, remove) = (names("take")?, names("remove")?);
+            let from = match part.get("from").map(|f| f.as_str()) {
+                Some(Some(file)) => read(&overlay_dir.join(file))?,
+                None if take.is_empty() && !remove.is_empty() => String::new(),
+                _ => return Err("neither a file nor {from, take, remove}".into()),
+            };
+            text = crate::sdk_symbols::with_declarations(
+                &text,
+                &from,
+                &take,
+                &remove,
+                self.platform_features(),
+            )?;
+        }
+        let dir = crate::SdkCache::directory().join("sdk-overlay");
+        crate::sdk_symbols::write_by_content(&dir, original, &text)
+            .ok_or_else(|| format!("could not write in {}", dir.display()))
     }
 
     /// The file to read in place of `path`, if the overlay swaps it.
@@ -491,15 +633,76 @@ impl SdkLayout {
                 .collect(),
             Some(_) => return Err(format!("library {name} with invalid patches")),
         };
-        let supported = entry
-            .get("supported")
-            .and_then(|s| s.as_bool())
-            .unwrap_or(true);
+        let flag = |key: &str| entry.get(key).and_then(|s| s.as_bool()).unwrap_or(true);
+        let supported = flag("supported") && flag("support_conditional_import");
+        let importable = entry
+            .get("support_direct_import")
+            .is_none_or(|v| v.as_str() == Some("always"));
         Ok(SdkLibrary {
             name: name.to_string(),
             path: resolve(uri),
             patches,
             supported,
+            importable,
+        })
+    }
+
+    /// The current language version with an SDK of `version`: that of the tool,
+    /// or the SDK's when it is newer.
+    fn newest_language(version: Option<SdkVersion>) -> LanguageVersion {
+        version.map_or(LanguageVersion::CURRENT, |v| {
+            v.language.max(LanguageVersion::CURRENT)
+        })
+    }
+
+    /// Makes `v` the current language version (`--language-version`).
+    ///
+    /// # Errors
+    /// A version newer than both the tool's and the SDK's.
+    pub fn set_language(&mut self, v: LanguageVersion) -> Result<(), String> {
+        let newest = Self::newest_language(self.version);
+        if v > newest {
+            return Err(outside_range(v, newest));
+        }
+        self.current_version = v;
+        Ok(())
+    }
+
+    /// Refuses an SDK whose libraries `target` does not compile, by its version:
+    /// its patches and its runtime are written for each one. An SDK that does not
+    /// declare a version is let through (a reduced one of a test), and
+    /// `DARTFORGE_ANY_SDK=1` lets every one.
+    ///
+    /// # Errors
+    /// The version of the SDK, where it is and the versions that `target` takes.
+    pub fn require_supported(
+        &self,
+        target: &str,
+        supported: &[LanguageVersion],
+    ) -> Result<(), String> {
+        let Some(version) = self.version else {
+            return Ok(());
+        };
+        if supported.contains(&version.language)
+            || std::env::var("DARTFORGE_ANY_SDK").is_ok_and(|v| v == "1")
+        {
+            return Ok(());
+        }
+        let known: Vec<_> = supported.iter().map(|v| format!("{v}.x")).collect();
+        Err(format!(
+            "the Dart SDK {version} at {} is not supported by the {target} target: DartForge compiles the libraries of Dart {}",
+            self.root.display(),
+            known.join(" and ")
+        ))
+    }
+
+    /// The language features of the `dart:*` libraries, patches and parts: those
+    /// of the SDK's own version, as in the CFE, where a `dart:` library has the
+    /// language version of the SDK. An SDK that does not declare its version is
+    /// at the floor.
+    pub fn platform_features(&self) -> LibraryFeatures {
+        self.version.map_or(LibraryFeatures::floor(), |v| {
+            LibraryFeatures::new(v.language, &[])
         })
     }
 
@@ -519,6 +722,112 @@ impl SdkLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_version_of_a_built_sdk_and_of_a_checkout() {
+        let version = |text: &str| SdkVersion::parse(text).map(|v| v.to_string());
+        assert_eq!(version("3.6.2\n").as_deref(), Some("3.6.2"));
+        assert_eq!(
+            version("3.14.0-12.0.dev (dev) (Mon)").as_deref(),
+            Some("3.14.0")
+        );
+        assert_eq!(version("main"), None);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let lib = tmp.path().join("sdk/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        assert_eq!(SdkVersion::of_lib(&lib), None);
+        std::fs::create_dir_all(tmp.path().join("tools")).unwrap();
+        std::fs::write(
+            tmp.path().join("tools/VERSION"),
+            "#  MAJOR 1\nCHANNEL stable\nMAJOR 3\nMINOR 14\nPATCH 5\nPRERELEASE 0\n",
+        )
+        .unwrap();
+        assert_eq!(SdkVersion::of_lib(&lib).unwrap().to_string(), "3.14.5");
+        std::fs::write(tmp.path().join("sdk/version"), "3.6.2").unwrap();
+        assert_eq!(SdkVersion::of_lib(&lib).unwrap().to_string(), "3.6.2");
+    }
+
+    #[test]
+    fn the_ceiling_of_the_language_option_is_the_newest_of_the_tool_and_the_sdk() {
+        let option = |v: &str| {
+            let mut options = LanguageOptions::default();
+            options
+                .read_option("--language-version", &mut [v].into_iter())
+                .map(|_| options)
+        };
+        assert!(option("2.11").is_err());
+        let mut sdk = SdkLayout {
+            version: SdkVersion::parse("3.6.2"),
+            ..SdkLayout::default()
+        };
+        assert_eq!(
+            option("3.14").unwrap().apply(&mut sdk).unwrap_err(),
+            "--language-version 3.14: outside the supported range (2.12 to 3.13)"
+        );
+        option("3.13").unwrap().apply(&mut sdk).unwrap();
+        assert_eq!(sdk.current_version, LanguageVersion::new(3, 13));
+        sdk.version = SdkVersion::parse("3.14.5");
+        option("3.14").unwrap().apply(&mut sdk).unwrap();
+        assert_eq!(sdk.current_version, LanguageVersion::new(3, 14));
+        assert!(option("3.15").unwrap().apply(&mut sdk).is_err());
+    }
+
+    #[test]
+    fn an_unsupported_sdk_is_refused_by_its_version() {
+        let mut sdk = SdkLayout::default();
+        let supported = [LanguageVersion::FLOOR];
+        assert_eq!(sdk.require_supported("native", &supported), Ok(()));
+        sdk.version = SdkVersion::parse("3.6.2");
+        assert_eq!(sdk.require_supported("native", &supported), Ok(()));
+        sdk.version = SdkVersion::parse("3.9.1");
+        let error = sdk.require_supported("native", &supported).unwrap_err();
+        assert!(error.contains("Dart SDK 3.9.1") && error.contains("Dart 3.6.x"));
+    }
+
+    #[test]
+    fn an_overlay_has_what_changes_in_each_version() {
+        let section = serde_json::json!({
+            "base": "vm",
+            "replaces": {"a.dart": "a.dart", "b.dart": "b.dart"},
+            "remove": ["x"],
+            "versions": {"3.14": {
+                "replaces": {"a.dart": null, "b.dart": {"from": "b.dart", "take": ["f"]}},
+                "remove": []
+            }}
+        });
+        let of = |v: &str| SdkLayout::section_of_version(&section, SdkVersion::parse(v));
+        assert_eq!(of("3.6.2"), section);
+        let new = of("3.14.5");
+        assert_eq!(new["base"], "vm");
+        assert_eq!(
+            new["replaces"],
+            serde_json::json!({"b.dart": {"from": "b.dart", "take": ["f"]}})
+        );
+        assert_eq!(new["remove"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn reads_the_support_keys_of_both_formats() {
+        let entry = |text: &str| {
+            let json = serde_json::from_str(text).unwrap();
+            let library = SdkLayout::library_entry("x", &json, Path::new("lib")).unwrap();
+            (library.supported, library.importable)
+        };
+        assert_eq!(entry(r#"{"uri": "x.dart"}"#), (true, true));
+        assert_eq!(
+            entry(r#"{"uri": "x.dart", "supported": false}"#),
+            (false, true)
+        );
+        assert_eq!(
+            entry(r#"{"uri": "x.dart", "support_conditional_import": false}"#),
+            (false, true)
+        );
+        assert_eq!(
+            entry(r#"{"uri": "x.dart", "support_direct_import": "with_flag"}"#),
+            (true, false)
+        );
+    }
 
     #[test]
     fn reads_dartdevc_section_of_local_sdk() {
