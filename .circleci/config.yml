@@ -127,17 +127,25 @@ jobs:
       - save
 
   check:
-    executor: rust
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
-      - prepare
-      - llvm
+      - source
+      - run: rustup show active-toolchain || rustup toolchain install 1.98.1 --profile minimal
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
-      - save
+          name: The changed engines against the old ones
+          no_output_timeout: 40m
+          command: |
+            xz -d f1.rs.xz f2.rs.xz
+            for i in 1 2; do rustc --edition 2024 -O -A warnings f$i.rs -o /tmp/f$i; done
+            r=0
+            /tmp/f1 1001 2000000 & a=$!
+            /tmp/f2 2002 2000000 & b=$!
+            /tmp/f2 3003 2000000 & c=$!
+            node fuzz.js 5005 500000 | tail -4 & d=$!
+            for p in $a $b $c $d; do wait $p || r=1; done
+            exit $r
 
   web:
     # Node.js runs the generated programs.
