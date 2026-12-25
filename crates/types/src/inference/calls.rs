@@ -3183,7 +3183,7 @@ pub(crate) fn inferable_alias(
 /// the class was named: the inferred parameters are the alias's and the
 /// signature is the constructor's with the arguments of the alias's target.
 #[allow(clippy::too_many_arguments)]
-fn build_with(
+pub(crate) fn build_with(
     inf: &mut BodyInferrer<'_>,
     cx: &mut Body,
     e: Option<ExprId>,

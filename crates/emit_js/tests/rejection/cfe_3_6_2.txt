@@ -3327,3 +3327,210 @@ class Q14 = P0 with X;
 class Q15 extends P0 with X { factory Q15() => throw 1; }
 typedef T0 = F0;
 void main() {}
+=== every 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99 100 101 102 103 104 105 106 107 108 109 110 111 112 113 114 115 116 117 118 119 120 121 122 123 124 125 126
+abstract class C1 { const C1(); const C1.n(int a); static const v = 1; factory C1.f() = Impl; const factory C1.cf() = Impl; }
+class Impl implements C1 { const Impl(); }
+mixin X { int? x; }
+mixin Z {}
+mixin ZS { static int s = 1; }
+class K = C1 with Z;
+class K2 = K with Z;
+class KS = C1 with ZS;
+class KF = C1 with X;
+class KG<T> = C1 with Z;
+enum En { one; const En(); const En.n(int i); static const v = 1; }
+extension type E(int i) {}
+extension type const EC(int i) {}
+extension type const EN.n(int i) { static const v = 1; }
+extension type EF._(int i) { const factory EF.f(int i) = EF.g; const EF.g(this.i); }
+typedef TX = X;
+typedef TK = K;
+typedef TC = C1;
+typedef TI = Impl;
+typedef TE = E;
+typedef TEn = En;
+typedef TKG = KG<int>;
+typedef TG<T> = KG<T>;
+typedef TF = void Function();
+int run = 1;
+enum E0 { one }
+enum EM { one(), two.n(2); const EM(); const EM.n(int i); }
+class Box<T> { final T v; const Box(this.v); }
+typedef TB<T> = Box<T>;
+typedef TEC = EC;
+extension type const EG<T>(T v) {}
+typedef TEG = EG<int>;
+typedef TEGG<T> = EG<T>;
+sealed class S { const S(); factory S.n() = Sub; }
+class Sub extends S {}
+@K void g1() {}
+@K.n void g4() {}
+@K.f() void g5() {}
+@K.cf() void g6() {}
+@K.zz() void g7() {}
+@K(1) void g9() {}
+@K.n() void g10() {}
+@K.n(run) void g11() {}
+@K.n('a') void g12() {}
+@K2.n(run) void g15() {}
+@KF() void g17() {}
+@KF.n(1) void g18() {}
+@En void g22() {}
+@En() void g23() {}
+@En.n(1) void g24() {}
+@En.zz() void g25() {}
+@En.new() void g28() {}
+@E void g29() {}
+@E(1) void g30() {}
+@EC void g31() {}
+@EC.zz(1) void g34() {}
+@EC(run) void g35() {}
+@EN(1) void g36() {}
+@EF(1) void g39() {}
+@X void g42() {}
+@X() void g43() {}
+@X.n() void g44() {}
+@Z() void g45() {}
+@ZS.s void g46() {}
+@TX() void g47() {}
+@TX void g48() {}
+@TK.n(run) void g51() {}
+@TK.zz() void g52() {}
+@TK void g53() {}
+@TC() void g54() {}
+@TC.f() void g56() {}
+@TC.n void g58() {}
+@TI void g60() {}
+@TI(1) void g61() {}
+@TE(1) void g62() {}
+@TEn() void g63() {}
+@TF() void g67() {}
+@TF void g68() {}
+@C1 void g69() {}
+@C1.n void g70() {}
+@C1.zz() void g71() {}
+@C1.zz void g72() {}
+@C1.f void g73() {}
+@C1(1) void g74() {}
+@C1() void g75() {}
+@Impl(1) void g76() {}
+@Impl.zz() void g77() {}
+@List() void g78() {}
+@int() void g79() {}
+@E0() void g81() {}
+@E0 void g82() {}
+@E0.n() void g83() {}
+@EM() void g84() {}
+@EM.n(1) void g85() {}
+@C1.zz(run) void g96() {}
+@TKG(1) void g97() {}
+@TG<int>.n('a') void g99() {}
+@TG<int, int>() void g100() {}
+@TKG<int>() void g101() {}
+@TB<String>(1) void g104() {}
+@TB<int>(run) void g106() {}
+@TEC(run) void g108() {}
+@TEC('a') void g109() {}
+@TEC void g110() {}
+@EG<String>(1) void g113() {}
+@EG<int, int>(1) void g115() {}
+@C1.new() void g116() {}
+@TC.new() void g118() {}
+@K.zz(run) void g120() {}
+@S() void g121() {}
+@S.n() void g122() {}
+@EC('a') void g123() {}
+@EG<String>(run) void g124() {}
+@TEGG<String>(1) void g125() {}
+@TEGG<int>(run) void g126() {}
+@Box<String>(1) void g129() {}
+@Box<int, int>(1) void g130() {}
+@K<int>() void g131() {}
+@EC<int>(1) void g132() {}
+@EG(run) void g134() {}
+class Q1 { @C1() int f = 1; @K() int g = 1; }
+class Q2 { @C1() void m() {} @K.n(2) void n() {} }
+void q3(@C1() int p, @K() int q) {}
+void q5() { @C1() var l = 1; print(l); }
+@C1() class Q7<@K() T> {}
+@En() typedef Q9 = int;
+void main() {}
+=== accepted
+abstract class C1 { const C1(); const C1.n(int a); static const v = 1; factory C1.f() = Impl; const factory C1.cf() = Impl; }
+class Impl implements C1 { const Impl(); }
+mixin X { int? x; }
+mixin Z {}
+mixin ZS { static int s = 1; }
+class K = C1 with Z;
+class K2 = K with Z;
+class KS = C1 with ZS;
+class KF = C1 with X;
+class KG<T> = C1 with Z;
+enum En { one; const En(); const En.n(int i); static const v = 1; }
+extension type E(int i) {}
+extension type const EC(int i) {}
+extension type const EN.n(int i) { static const v = 1; }
+extension type EF._(int i) { const factory EF.f(int i) = EF.g; const EF.g(this.i); }
+typedef TX = X;
+typedef TK = K;
+typedef TC = C1;
+typedef TI = Impl;
+typedef TE = E;
+typedef TEn = En;
+typedef TKG = KG<int>;
+typedef TG<T> = KG<T>;
+typedef TF = void Function();
+int run = 1;
+enum E0 { one }
+enum EM { one(), two.n(2); const EM(); const EM.n(int i); }
+class Box<T> { final T v; const Box(this.v); }
+typedef TB<T> = Box<T>;
+typedef TEC = EC;
+extension type const EG<T>(T v) {}
+typedef TEG = EG<int>;
+typedef TEGG<T> = EG<T>;
+sealed class S { const S(); factory S.n() = Sub; }
+class Sub extends S {}
+@K() void g2() {}
+@K.n(1) void g3() {}
+@K.new() void g8() {}
+@K2() void g13() {}
+@K2.n(1) void g14() {}
+@KS() void g16() {}
+@KG<int>() void g19() {}
+@KG() void g20() {}
+@KG<int>.n(2) void g21() {}
+@En.one void g26() {}
+@En.v void g27() {}
+@EC(1) void g32() {}
+@EC.new(1) void g33() {}
+@EN.n(1) void g37() {}
+@EN.v void g38() {}
+@EF.f(1) void g40() {}
+@EF.g(1) void g41() {}
+@TK() void g49() {}
+@TK.n(1) void g50() {}
+@TC.cf() void g55() {}
+@TC.v void g57() {}
+@TI() void g59() {}
+@TEn.one void g64() {}
+@TKG() void g65() {}
+@TG<int>() void g66() {}
+@Deprecated('a') void g80() {}
+@TG<int>.n(1) void g98() {}
+@TB<int>(1) void g102() {}
+@TB(1) void g103() {}
+@TB.new(1) void g105() {}
+@TEC(1) void g107() {}
+@EG<int>(1) void g111() {}
+@EG(1) void g112() {}
+@TEG(1) void g114() {}
+@Impl.new() void g117() {}
+@TK.new() void g119() {}
+@TEGG(1) void g127() {}
+@EG<num>.new(1) void g128() {}
+void q4() { @K() var l = 1; @K.n(1) void h() {} print(l); h(); }
+enum Q6 { @K() one, @En.one two }
+@K() extension Q8 on int { @KG<int>() int get twice => 2 * this; }
+@K() @TK.n(1) @EC(1) mixin Q10 {}
+void main() {}
