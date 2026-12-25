@@ -3,6 +3,8 @@
 //! `rejection/cfe_3_6_2.txt` has programs with the verdict the official compiler
 //! gave them. The ones it accepts must pass with no error, which matters more
 //! than the rest: they are the programs an analyzer-like checker would refuse.
+//! `rejection/cfe_3_14_5.txt` has the verdicts that change with the libraries of
+//! 3.14.5 (`DARTFORGE_SDK_LIB_3_14`), the front end that goes with them.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -12,8 +14,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// The errors of `files`, loaded as the roots of one program.
-fn errors(files: &[PathBuf]) -> Vec<CompileError> {
-    let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
+fn errors(files: &[PathBuf], sdk_lib: &Path) -> Vec<CompileError> {
+    let sdk = SdkLayout::load(sdk_lib, "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (program, load) = dartforge_elements::load::load_lenient_entries(
@@ -65,22 +67,51 @@ fn errors(files: &[PathBuf]) -> Vec<CompileError> {
     found
 }
 
-fn check() {
-    let cases = include_str!("rejection/cfe_3_6_2.txt");
+/// The cases of a file: the verdict and the source.
+fn cases(text: &str) -> Vec<(&str, &str)> {
+    (text.split("\n=== ").skip(1))
+        .map(|case| case.split_once('\n').unwrap())
+        .collect()
+}
+
+/// Checks the verdicts with the library `sdk_lib`; those of `changed` take the
+/// place of the ones of 3.6.2.
+fn check(sdk_lib: &Path, changed: &str) {
+    let changed = cases(changed);
+    let mut used = vec![0; changed.len()];
     let tmp = tempfile::tempdir().unwrap();
     // Errors carry the canonical path of their file.
     let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
     let mut files = Vec::new();
     let mut verdicts = Vec::new();
-    for (i, case) in cases.split("\n=== ").skip(1).enumerate() {
-        let (verdict, source) = case.split_once('\n').unwrap();
+    for (i, (verdict, source)) in cases(include_str!("rejection/cfe_3_6_2.txt"))
+        .into_iter()
+        .enumerate()
+    {
+        let new = changed.iter().position(|(_, s)| {
+            let s = s.trim_end();
+            // The long programs, by their beginning: the accepted one of the
+            // pair, since the refused one keeps its verdict.
+            s.strip_suffix("\n...")
+                .map_or(source.trim_end() == s, |start| {
+                    verdict == "accepted" && source.starts_with(start)
+                })
+        });
+        let verdict = new.map_or(verdict, |n| {
+            used[n] += 1;
+            changed[n].0
+        });
         let file = dir.join(format!("case_{i}.dart"));
         std::fs::write(&file, source).unwrap();
         files.push(file);
         verdicts.push((verdict, source));
     }
     let mut found: HashMap<String, Vec<CompileError>> = HashMap::new();
-    for e in errors(&files) {
+    assert!(
+        used.iter().all(|&n| n == 1),
+        "changed cases found: {used:?}"
+    );
+    for e in errors(&files, sdk_lib) {
         found.entry(e.file.clone()).or_default().push(e);
     }
     let mut wrong = Vec::new();
@@ -104,13 +135,27 @@ fn check() {
     assert!(found.is_empty(), "errors outside the cases: {found:#?}");
 }
 
-#[test]
-fn the_verdicts_are_the_cfes() {
-    // The inference of the batch recurses more than a test thread's stack holds.
+/// [`check`] in a thread of its own: the inference of the batch recurses more
+/// than a test thread's stack holds.
+fn check_in_thread(sdk_lib: PathBuf, changed: &'static str) {
     std::thread::Builder::new()
         .stack_size(1 << 29)
-        .spawn(check)
+        .spawn(move || check(&sdk_lib, changed))
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn the_verdicts_are_the_cfes() {
+    check_in_thread(SdkLayout::discover().expect("an SDK"), "");
+}
+
+#[test]
+fn the_verdicts_of_3_14_are_the_cfes() {
+    let Some(lib) = std::env::var_os("DARTFORGE_SDK_LIB_3_14") else {
+        eprintln!("DARTFORGE_SDK_LIB_3_14 not set; test skipped");
+        return;
+    };
+    check_in_thread(lib.into(), include_str!("rejection/cfe_3_14_5.txt"));
 }

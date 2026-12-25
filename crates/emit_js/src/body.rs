@@ -680,16 +680,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
         }
-        if name.starts_with('_') {
-            // Private: scope of the library that declares it.
-            let lib = self
-                .lookup_member_here(recv_ty, name, setter)
-                .map(|m| self.ctx.lib_of_class(m.class))
-                .unwrap_or(self.lib);
-            return format!("[{}]", self.private_sym(lib, name));
-        }
         // An `external` member of an interop extension type has the JS name of
-        // its `@JS('x')`, when there is one.
+        // its `@JS('x')`, when there is one, and a private one its own name.
         if !self.ctx.js_classes.is_empty()
             && let Some(m) = self.ctx.lookup_member(recv_ty, name, setter, self.lib)
             && self.ctx.is_js_class(m.class)
@@ -698,6 +690,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             && self.ctx.is_js_member_kind(&m.kind)
         {
             return js::prop_access(&self.ctx.js_interop_member_name(&m.kind, name));
+        }
+        if name.starts_with('_') {
+            // Private: scope of the library that declares it.
+            let lib = self
+                .lookup_member_here(recv_ty, name, setter)
+                .map(|m| self.ctx.lib_of_class(m.class))
+                .unwrap_or(self.lib);
+            return format!("[{}]", self.private_sym(lib, name));
         }
         // A member of a JavaScript object has the name it has there.
         let external = is_reserved_property(name)
@@ -729,6 +729,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     pub fn class_ref(&self, c: ClassId) -> String {
         let lib = self.ctx.lib_of_class(c);
         format!("{}.{}", self.lib_var(lib), self.ctx.class_name(c))
+    }
+
+    /// The static member `name` (read or called) of the class `c`.
+    pub fn static_member_ref(&self, c: ClassId, name: &str) -> String {
+        self.ddc_ext_type_function(c, name).unwrap_or_else(|| {
+            let member = js::prop_access(&static_member_name(name));
+            format!("{}{member}", self.class_ref(c))
+        })
     }
 
     /// Reference to a top-level element.

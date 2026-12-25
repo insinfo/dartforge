@@ -1234,6 +1234,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(r) = self.call_annotated_native(fid, args, span) {
                     return Some(r);
                 }
+                if let Some(r) = self.ffi_field_accessor(fid, this.as_ref(), args) {
+                    return Some(r);
+                }
                 // An `external` of the program that nothing implements (no
                 // native, no interop): the VM throws `NoSuchMethodError` at the
                 // call (`external const A.foo(dynamic arg);`).
@@ -3189,10 +3192,7 @@ pub fn lower_adapters_and_tables(ctx: &Context, module: &mut Module) {
             // selector table must use that same body, including when the
             // value is printed by the source `List.toString`.
             if super::enums::is_enum(ctx, cid)
-                && module
-                    .classes
-                    .iter()
-                    .any(|c| c.id == id && c.to_string_symbol.is_none())
+                && !super::enums::overrides_to_string(ctx, cid)
                 && let Some(decl) = class.decl
             {
                 let base = format!(

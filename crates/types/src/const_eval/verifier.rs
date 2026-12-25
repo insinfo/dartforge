@@ -553,9 +553,20 @@ impl Verifier<'_, '_> {
         self.output.push((self.unit, d));
     }
 
+    /// An error [`Invalid::at_the_node`]: in its own unit, the first time.
+    fn report_at_the_node(&mut self, i: &Invalid) {
+        if self.m.reported_nodes.insert((i.unit, i.span.start)) {
+            let d = Diagnostic::with_code(i.code, i.span, i.args.clone());
+            self.output.push((i.unit, d));
+        }
+    }
+
     /// `_reportError`: the specific code carries the context messages; the
     /// default one does not.
     fn report_invalid(&mut self, i: &Invalid, the_pattern: Option<Code>) {
+        if i.at_the_node {
+            return self.report_at_the_node(i);
+        }
         if i.avoid_report || i.unit != self.unit {
             return;
         }
@@ -2265,7 +2276,9 @@ impl Verifier<'_, '_> {
         }
         match r {
             Constant::Invalid(i) => {
-                if !i.avoid_report && i.unit == self.unit {
+                if i.at_the_node {
+                    self.report_at_the_node(&i);
+                } else if !i.avoid_report && i.unit == self.unit {
                     self.report_with_context(&i);
                 }
             }

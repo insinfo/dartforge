@@ -599,7 +599,7 @@ fn emit_ir_internal(
         None => (None, None),
     };
     if let Some(v) = options.language_version {
-        sdk.current_version = v;
+        sdk.set_language(v)?;
     }
     for experiment in &options.experiments {
         if !sdk.experiments.contains(experiment) {
@@ -699,6 +699,29 @@ fn emit_ir_internal(
         return Err(refusal(&errors, &rejection::summary(&errors)));
     }
 
+    let ffi_layout = dartforge_types::phase_ffi::layout_annotations(
+        &program,
+        &interner,
+        &mut table,
+        &core,
+        &outline,
+        &bodies,
+        &inferred,
+        &user_libraries,
+    );
+    if !ffi_layout.errors.is_empty() {
+        let errors: Vec<_> = ffi_layout
+            .errors
+            .iter()
+            .map(|(unit, span, message)| {
+                let file = program.unit_path(*unit);
+                let source = &program.unit(*unit).source;
+                rejection::CompileError::in_source(&file, source, span.start, message, None)
+            })
+            .collect();
+        return Err(refusal(&errors, &rejection::summary(&errors)));
+    }
+
     let mut weak_references = dartforge_types::static_weak_references::normalize_for(
         &program,
         &interner,
@@ -740,6 +763,7 @@ fn emit_ir_internal(
 
     let te = erasure::compute(&program, &outline, &mut table);
     let mut ctx = Context::new(&program, &interner, &table, &core, &outline, &bodies);
+    ctx.ffi_annotations = ffi_layout.values;
     ctx.arc_memory = arc_memory;
     ctx.arc_nursery_writes = arc_memory && target::arc_nursery_writes();
     ctx.enable_asserts = flags.enable_asserts;

@@ -354,7 +354,13 @@ fn main() {
         dartforge_emit_native::target::select(dartforge_emit_native::target::NativeTarget::Wasm32)
             .expect("select the WebAssembly destination before any compilation");
     }
-    let mut programs = list(&corpus, filter.as_deref());
+    let mut programs: Vec<_> = list(&corpus, filter.as_deref())
+        .into_iter()
+        .map(|p| match env.oracle(&p).map(|sdk| sdk.version) {
+            Ok(version) => p.with_sdk(version),
+            Err(_) => p,
+        })
+        .collect();
     if let Some((k, n)) = shard {
         programs = corpus::shard(programs, k, n);
         eprintln!("shard {k}/{n}: {} programs", programs.len());

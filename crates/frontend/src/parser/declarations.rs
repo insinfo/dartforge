@@ -2083,7 +2083,7 @@ impl<'s, 'i> Parser<'s, 'i> {
     /// synthetic type and name); without a type, `EXPECTED_REPRESENTATION_TYPE`;
     /// `var`/`final` (before 3.13, where `final` declares),
     /// `REPRESENTATION_FIELD_MODIFIER`; the comma after it,
-    /// `REPRESENTATION_FIELD_TRAILING_COMMA` (a single parameter) or
+    /// `REPRESENTATION_FIELD_TRAILING_COMMA` (a single parameter, before 3.13) or
     /// `MULTIPLE_REPRESENTATION_FIELDS`.
     fn parse_representation(&mut self) -> PResult<(Vec<Annotation>, TypeId, Name)> {
         let opener = self.pos;
@@ -2317,12 +2317,19 @@ impl<'s, 'i> Parser<'s, 'i> {
             .filter(|t| t.kind == Kind::Op(Op::Comma))
         {
             let span = comma.span;
-            let code = if n == 1 {
-                codes::parser::REPRESENTATION_FIELD_TRAILING_COMMA
-            } else {
-                codes::parser::MULTIPLE_REPRESENTATION_FIELDS
-            };
-            self.error_at(code, span, &[]);
+            if n > 1 {
+                self.error_at(codes::parser::MULTIPLE_REPRESENTATION_FIELDS, span, &[]);
+            } else if !self.features.has(Feature::PrimaryConstructors) {
+                // With primary constructors (3.13) the list is an ordinary one,
+                // and a comma may end it (`outline_builder.dart`,
+                // `endFormalParameters`; `error_verifier.dart`,
+                // `_checkForExtensionTypeRepresentationErrorCodes`).
+                self.error_at(
+                    codes::parser::REPRESENTATION_FIELD_TRAILING_COMMA,
+                    span,
+                    &[],
+                );
+            }
         }
         let name = p.name.expect("a simple parameter has a name");
         Ok((p.metadata.into_vec(), ty, name))

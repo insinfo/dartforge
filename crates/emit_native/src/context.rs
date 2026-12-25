@@ -110,6 +110,11 @@ pub struct Context<'a> {
     pub with_source_body: std::sync::OnceLock<std::collections::HashSet<String>>,
     /// `dart:ffi`: the layout of the structs and unions of the program (`lower::ffi::composites`).
     pub ffi_composites: std::sync::OnceLock<Option<crate::lower::ffi::Composites>>,
+    /// The values of the `dart:ffi` annotations of the program's compounds and
+    /// native variables (`dartforge_types::phase_ffi::layout_annotations`). The
+    /// SDK has none.
+    pub ffi_annotations:
+        std::collections::HashMap<(UnitId, usize), dartforge_types::phase_ffi::LayoutAnnotation>,
     /// The mixins that some concrete class applies more than once, with the
     /// largest number of applications (`lower::members::applied_more_than_once`).
     pub repeated_mixins:
@@ -426,6 +431,7 @@ impl<'a> Context<'a> {
             uses_dart_async: false,
             with_source_body: std::sync::OnceLock::new(),
             ffi_composites: std::sync::OnceLock::new(),
+            ffi_annotations: Default::default(),
             repeated_mixins: std::sync::OnceLock::new(),
             implementations_memo: Default::default(),
             void_value_memo: Default::default(),

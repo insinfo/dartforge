@@ -116,6 +116,11 @@ pub struct Facts {
     pub js_interop_fns: HashSet<FunctionElementId>,
     pub js_interop_vars: HashSet<VariableId>,
     pub js_interop_libs: HashSet<LibraryId>,
+    /// `dart:js_interop`: its extension types have `external` static members
+    /// (`JSArray.from`) and, since Dart 3.14, members with a body next to the
+    /// `external` ones and `external` top-level functions with `@JS`, as a
+    /// program's library has.
+    pub sdk_interop_lib: Option<LibraryId>,
     /// `dart:_interceptors::JSObject`: target of the erasure of interop
     /// extension types in rti recipes (it is what the DDC emits).
     pub js_object_ic: Option<ClassId>,
@@ -549,8 +554,19 @@ impl<'a> Ctx<'a> {
             .is_some_and(|n| self.interner.resolve(n.sym) == name)
     }
 
-    /// Classes, libraries, functions and variables annotated with `@JS` (outside the SDK).
+    /// The members of `lib` are JavaScript interop by the rules of a program's
+    /// library: any library outside the SDK, and [`Facts::sdk_interop_lib`].
+    fn follows_interop_rules(&self, lib: LibraryId) -> bool {
+        !self.libs[lib.0 as usize].is_sdk || self.sdk_interop_lib == Some(lib)
+    }
+
+    /// Classes, libraries, functions and variables annotated with `@JS`
+    /// (outside the SDK, and those of [`Facts::sdk_interop_lib`]).
     fn compute_js_interop(&mut self) {
+        let program = self.program;
+        self.facts_mut().sdk_interop_lib = (program.libraries.iter())
+            .position(|l| l.uri == "dart:js_interop")
+            .map(|i| LibraryId(i as u32));
         let mut fn_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
         let mut ctor_index: HashMap<(u32, u32), FunctionElementId> = HashMap::default();
         for (i, f) in self.program.functions.iter().enumerate() {
@@ -592,11 +608,11 @@ impl<'a> Ctx<'a> {
             // extension members of `dart:js_interop` (`callAsFunction`, which
             // the CFE lowers to `f.call(…)` at each call site:
             // `interop_extension_member`).
-            let sdk_extensions_only = self.libs[li].is_sdk;
+            let lib_id = LibraryId(li as u32);
+            let sdk_extensions_only = !self.follows_interop_rules(lib_id);
             if sdk_extensions_only && lib.uri != "dart:js_interop" {
                 continue;
             }
-            let lib_id = LibraryId(li as u32);
             for (ui, &uid) in lib.units.iter().enumerate() {
                 let unit = self.program.unit(uid);
                 if ui == 0 && !sdk_extensions_only {
@@ -687,7 +703,7 @@ impl<'a> Ctx<'a> {
             }
         }
         for (i, c) in self.program.classes.iter().enumerate() {
-            if self.libs[c.library.0 as usize].is_sdk {
+            if !self.follows_interop_rules(c.library) {
                 continue;
             }
             let Some(decl) = c.decl else { continue };
@@ -720,6 +736,7 @@ impl<'a> Ctx<'a> {
             if info.is_none()
                 && c.kind == ClassKind::ExtensionType
                 && (js_libs.contains_key(&c.library)
+                    || self.sdk_interop_lib == Some(c.library)
                     || matches!(&d.kind, DeclKindRef::ExtensionType(ed) if external_members(ed)))
             {
                 info = Some(JsClass {
@@ -1252,12 +1269,15 @@ impl<'a> Ctx<'a> {
         self.js_classes.contains_key(&c)
     }
 
-    /// `external` interop member (the DDC's `isJsMember`): outside the SDK,
-    /// with `@JS` on the member itself, on the class or (top-level) on the
+    /// `external` interop member (the DDC's `isJsMember`): outside the SDK (or
+    /// in [`Facts::sdk_interop_lib`], without a patch), with `@JS` on the member itself, on the class or (top-level) on the
     /// library.
     pub fn is_js_member(&self, fid: FunctionElementId) -> bool {
         let f = self.program.function(fid);
-        if !f.external || self.libs[f.library.0 as usize].is_sdk {
+        if !f.external || !self.follows_interop_rules(f.library) {
+            return false;
+        }
+        if self.sdk_interop_lib == Some(f.library) && f.patched_by.is_some() {
             return false;
         }
         if self.fn_js.contains_key(&fid) || f.variable.is_some_and(|v| self.var_js.contains_key(&v))
@@ -1306,7 +1326,7 @@ impl<'a> Ctx<'a> {
 
     pub fn is_js_var(&self, vid: VariableId) -> bool {
         let v = self.program.variable(vid);
-        if !v.external || self.libs[v.library.0 as usize].is_sdk {
+        if !v.external || !self.follows_interop_rules(v.library) {
             return false;
         }
         if self.var_js.contains_key(&vid) {

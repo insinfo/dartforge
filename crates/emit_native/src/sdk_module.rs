@@ -124,8 +124,19 @@ pub fn overlay_dir() -> PathBuf {
 
 /// The native SDK: the `vm` section of `lib_dir` with the overlay.
 pub fn load_native_sdk(lib_dir: &Path) -> Result<SdkLayout, String> {
+    // By the version first: the overlay replaces files another SDK may not have.
+    let unpatched = SdkLayout {
+        root: lib_dir.to_path_buf(),
+        version: dartforge_elements::sdk::SdkVersion::of_lib(lib_dir),
+        ..SdkLayout::default()
+    };
+    unpatched.require_supported("native", SUPPORTED_SDKS)?;
     SdkLayout::load_with_overlay(lib_dir, &overlay_dir(), overlay_target())
 }
+
+/// The SDKs whose libraries this target compiles.
+const SUPPORTED_SDKS: &[dartforge_frontend::LanguageVersion] =
+    &[dartforge_frontend::LanguageVersion::FLOOR];
 
 fn resolve_environment(
     lib_dir: &Path,

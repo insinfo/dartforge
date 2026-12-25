@@ -131,12 +131,21 @@ jobs:
         run: |
           pwsh scripts/generate-dart-sdk.ps1 -Sdk "$DARTFORGE_DART_SDK"
           export DARTFORGE_BIN=$PWD/target/release/dartforge
-          c=0; ./target/release/dartforge-differential --production --level ${{ matrix.level }} --jobs 4 --quiet > report-sdk314.txt 2> progress-sdk314.txt || c=$?
-          line=$(grep -m1 '^DartForge ' report-sdk314.txt || echo 'no scoreboard')
-          [ "$line" != 'no scoreboard' ] || tail -40 report-sdk314.txt progress-sdk314.txt
-          { echo "### $TITLE"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report-sdk314.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "::notice title=$TITLE::$line (code $c)"
-          exit $c
+          bad=0
+          # corpus/sdk-3.14: programs that 3.6.2 cannot run.
+          for s in js sdk-3.14/js; do
+            r=sdk314-${s//\//-}
+            c=0; ./target/release/dartforge-differential --production --level ${{ matrix.level }} --corpus corpus/$s --jobs 4 --quiet > report-$r.txt 2> progress-$r.txt || c=$?
+            line=$(grep -m1 '^DartForge ' report-$r.txt || echo 'no scoreboard')
+            [ "$line" != 'no scoreboard' ] || tail -40 report-$r.txt progress-$r.txt
+            { echo "### $TITLE, corpus/$s"; echo '```text'; grep -E '^(DartForge |FAIL|PROD!|DEV!)' report-$r.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=$TITLE, corpus/$s::$line (code $c)"
+            [ "$c" = 0 ] || bad=$c
+            # A report that covers less than the folder proves nothing.
+            ran=$(sed -n 's/^(\([0-9]*\) programs in .*/\1/p' report-$r.txt); want=$(find corpus/$s -mindepth 1 -maxdepth 2 \( -path "corpus/$s/*/main.dart" -o -path "corpus/$s/*.dart" ! -path "corpus/$s/*/*" \) | wc -l)
+            [ "${ran:-0}" -eq "$want" ] || { echo "::error::corpus/$s: ${ran:-0} programs of $want"; bad=1; }
+          done
+          exit $bad
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: always()
         with:
@@ -296,13 +305,17 @@ jobs:
           set -uo pipefail
           mode=${{ matrix.part == 'jit' && '--jit-aot' || '--native' }}
           bad=0
-          for s in native js; do
-            c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-sdk314-$s.txt 2> progress-sdk314-$s.txt || c=$?
-            line=$(grep -m1 -E '^DartForge ' report-sdk314-$s.txt || true)
+          for s in native js sdk-3.14/native; do
+            r=sdk314-${s//\//-}
+            c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$r.txt 2> progress-$r.txt || c=$?
+            line=$(grep -m1 -E '^DartForge ' report-$r.txt || true)
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5::$line (code $c)"
-            { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-sdk314-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-            [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-sdk314-$s.txt progress-sdk314-$s.txt; bad=1; }
-            sh scripts/check-native-report.sh report-sdk314-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
+            { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s, library 3.14.5"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$r.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+            [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$r.txt progress-$r.txt; bad=1; }
+            sh scripts/check-native-report.sh report-$r.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
+            # A report that covers less than the folder proves nothing.
+            ran=$(sed -n 's/^(\([0-9]*\) programs in .*/\1/p' report-$r.txt); want=$(find corpus/$s -mindepth 1 -maxdepth 2 \( -path "corpus/$s/*/main.dart" -o -path "corpus/$s/*.dart" ! -path "corpus/$s/*/*" \) | wc -l)
+            [ "${ran:-0}" -eq "$want" ] || { echo "::error::corpus/$s: ${ran:-0} programs of $want"; bad=1; }
           done
           exit $bad
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
