@@ -119,8 +119,8 @@ enum ReOp {
 /// that only `DartForge_regexp_compile` mentions them: an executable without
 /// `RegExp` has neither the engine nor the Unicode data.
 struct ReEngine {
-    one_byte: fn(&ReProgram, &[u8], usize, bool) -> Option<Vec<i64>>,
-    two_byte: fn(&ReProgram, &[u16], usize, bool) -> Option<Vec<i64>>,
+    one_byte: fn(&ReProgram, &[u8], usize, bool, &mut ReScratch) -> bool,
+    two_byte: fn(&ReProgram, &[u16], usize, bool, &mut ReScratch) -> bool,
     recompile: fn(&[u16], [bool; 4]) -> i64,
 }
 
@@ -1359,17 +1359,16 @@ impl<U: Copy + Into<u32>> ReMachine<'_, U> {
         (i == end).then_some(if behind { begin } else { end })
     }
 
-    /// The groups of the match that `run` found.
-    fn groups(&self, start: usize, end: usize) -> Vec<i64> {
-        let mut caps = self.registers[..2 * (self.p.groups + 1)].to_vec();
-        caps[0] = start as i64;
-        caps[1] = end as i64;
-        for g in caps.chunks_exact_mut(2) {
+    /// Leaves in the registers the positions of the match that `run` found.
+    fn finish(&mut self, start: usize, end: usize) {
+        self.registers.truncate(2 * (self.p.groups + 1));
+        self.registers[0] = start as i64;
+        self.registers[1] = end as i64;
+        for g in self.registers.chunks_exact_mut(2) {
             if g[0] < 0 || g[1] < 0 {
                 g.fill(-1);
             }
         }
-        caps
     }
 
     /// Matches from `start`: the end, with the groups in the registers.
@@ -1514,21 +1513,47 @@ impl<U: Copy + Into<u32>> ReMachine<'_, U> {
     }
 }
 
-/// Matches `p` in `s` from `start` (only there, if `sticky`). Returns the
-/// positions `[start, end]` of each group (−1 when it did not participate).
-fn run_re<U: Copy + Into<u32>>(p: &ReProgram, s: &[U], start: usize, sticky: bool) -> Option<Vec<i64>> {
-    let mut m = ReMachine { s, p, registers: vec![-1; p.registers], stack: Vec::new() };
+/// What a search writes on, kept from one to the next: a short search costs less
+/// than the allocation of these two.
+#[derive(Default)]
+struct ReScratch {
+    /// After a match, the positions `[start, end]` of each group (−1 when it did
+    /// not participate).
+    registers: Vec<i64>,
+    stack: Vec<ReBack>,
+}
+
+/// Matches `p` in `s` from `start` (only there, if `sticky`). The positions stay
+/// in the registers of `scratch`.
+fn run_re<U: Copy + Into<u32>>(p: &ReProgram, s: &[U], start: usize, sticky: bool, scratch: &mut ReScratch) -> bool {
+    let mut registers = std::mem::take(&mut scratch.registers);
+    registers.resize(p.registers, -1);
+    let mut m = ReMachine { s, p, registers, stack: std::mem::take(&mut scratch.stack) };
+    let found = search(&mut m, start, sticky);
+    if let Some((start, end)) = found {
+        m.finish(start, end);
+    }
+    scratch.registers = m.registers;
+    // The stack of a long text is not kept.
+    if m.stack.capacity() <= 1 << 12 {
+        scratch.stack = m.stack;
+    }
+    found.is_some()
+}
+
+fn search<U: Copy + Into<u32>>(m: &mut ReMachine<'_, U>, start: usize, sticky: bool) -> Option<(usize, usize)> {
+    let p = m.p;
     // From the middle of a pair, first the pair is what comes next.
     if sticky && m.inside_pair(start) {
         // Then, as in the VM, the position itself: an assertion may hold there.
         if let Some(end) = m.run(start - 1) {
-            return Some(m.groups(start - 1, end));
+            return Some((start - 1, end));
         }
     }
-    for i in start..=s.len() {
+    for i in start..=m.s.len() {
         let possible = p.first.is_none_or(|t| m.read(i).is_some_and(|(c, _)| p.accepts(t, c)));
         if possible && let Some(end) = m.run(i) {
-            return Some(m.groups(i, end));
+            return Some((i, end));
         }
         if sticky || p.anchored {
             break;
@@ -1541,9 +1566,12 @@ fn run_re<U: Copy + Into<u32>>(p: &ReProgram, s: &[U], start: usize, sticky: boo
 // Natives of the overlay's `_RegExp`.
 
 thread_local! {
-    /// The positions of the last match and the message of the last failed
-    /// compilation (read right after by Dart, on the same thread).
-    static LAST_RE: std::cell::RefCell<(Vec<i64>, String)> = const { std::cell::RefCell::new((Vec::new(), String::new())) };
+    /// The positions of the last match (read right after by Dart, on the same
+    /// thread).
+    static LAST_RE: std::cell::RefCell<ReScratch> =
+        const { std::cell::RefCell::new(ReScratch { registers: Vec::new(), stack: Vec::new() }) };
+    /// The message of the last failed compilation, read in the same way.
+    static LAST_RE_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
 /// Releases the program of a dead `_ProgramaDeRegExp` (called by the collector).
@@ -1603,25 +1631,29 @@ fn re_program_from_pattern(source: &[u16], options: [bool; 4]) -> i64 {
     new_re_program(p)
 }
 
-/// Matches `p` in `t` from `start` (only there, if `sticky`): the positions
-/// `[start, end]` of each group.
-fn re_match(p: &ReProgram, t: crate::text::TextRef<'_>, start: usize, sticky: bool) -> Option<Vec<i64>> {
-    match t {
-        crate::text::TextRef::OneByte(s) => {
-            let p = match &p.narrow {
-                ReNarrow::Never => return None,
-                ReNarrow::Other(q) => q,
-                ReNarrow::Same => p,
-            };
-            (p.engine.one_byte)(p, s, start, sticky)
+/// Matches `p` in `t` from `start` (only there, if `sticky`). The positions stay
+/// in `LAST_RE`.
+fn re_match(p: &ReProgram, t: crate::text::TextRef<'_>, start: usize, sticky: bool) -> bool {
+    LAST_RE.with(|u| {
+        let scratch = &mut *u.borrow_mut();
+        match t {
+            crate::text::TextRef::OneByte(s) => {
+                let p = match &p.narrow {
+                    ReNarrow::Never => return false,
+                    ReNarrow::Other(q) => q,
+                    ReNarrow::Same => p,
+                };
+                (p.engine.one_byte)(p, s, start, sticky, scratch)
+            }
+            crate::text::TextRef::TwoByte(s) => (p.engine.two_byte)(p, s, start, sticky, scratch),
         }
-        crate::text::TextRef::TwoByte(s) => (p.engine.two_byte)(p, s, start, sticky),
-    }
+    })
 }
 
-/// [`re_match`] with program `h`.
-fn regexp_match_at(h: i64, t: crate::text::TextRef<'_>, start: usize, sticky: bool) -> Option<Vec<i64>> {
-    HEAP.with(|heap| re_match(re_program(&heap.borrow(), h), t, start, sticky))
+/// The start and the end of the next match of program `h` in `t` from `start`.
+fn regexp_match_at(h: i64, t: crate::text::TextRef<'_>, start: usize) -> Option<(usize, usize)> {
+    let found = HEAP.with(|heap| re_match(re_program(&heap.borrow(), h), t, start, false));
+    found.then(|| LAST_RE.with(|u| (u.borrow().registers[0] as usize, u.borrow().registers[1] as usize)))
 }
 
 /// `DartForge_regexp_compile`: compiles the pattern and returns the
@@ -1641,7 +1673,7 @@ pub extern "C" fn dartforge_native_DartForge_regexp_compile(
     match r {
         Ok(p) => new_re_program(p),
         Err(e) => {
-            LAST_RE.with(|u| u.borrow_mut().1 = e);
+            LAST_RE_ERROR.with(|u| *u.borrow_mut() = e);
             0
         }
     }
@@ -1650,7 +1682,7 @@ pub extern "C" fn dartforge_native_DartForge_regexp_compile(
 /// `DartForge_regexp_error`: the message of the last failed compilation.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_error() -> i64 {
-    let m = LAST_RE.with(|u| u.borrow().1.clone());
+    let m = LAST_RE_ERROR.with(|u| u.borrow().clone());
     allocate_str(&m)
 }
 
@@ -1683,28 +1715,18 @@ pub extern "C" fn dartforge_native_DartForge_regexp_name_index(program: i64, i: 
 /// `DartForge_regexp_capture`. The units are read directly from the block.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_exec(program: i64, target: i64, start: i64, sticky: u8) -> u8 {
-    let r = HEAP.with(|heap| {
+    HEAP.with(|heap| {
         let heap = heap.borrow();
         let p = re_program(&heap, program);
         let t = heap.text(target).expect("compiler bug: string expected");
-        if start < 0 || start as usize > t.len() {
-            return None;
-        }
-        re_match(p, t, start as usize, sticky != 0)
-    });
-    match r {
-        Some(caps) => {
-            LAST_RE.with(|u| u.borrow_mut().0 = caps);
-            1
-        }
-        None => 0,
-    }
+        (start >= 0 && start as usize <= t.len() && re_match(p, t, start as usize, sticky != 0)).into()
+    })
 }
 
 /// `DartForge_regexp_capture`: position `i` of the last match.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_regexp_capture(i: i64) -> i64 {
-    LAST_RE.with(|u| u.borrow().0.get(i as usize).copied().unwrap_or(-1))
+    LAST_RE.with(|u| u.borrow().registers.get(i as usize).copied().unwrap_or(-1))
 }
 
 #[cfg(test)]
@@ -1790,12 +1812,13 @@ mod regexp_tests {
             ("(((.*)*)*x)\\p{Script=Greek}|foo", "u", Some(52)),
         ] {
             let p = compile(pattern, flags).ok().expect(pattern);
+            let mut scratch = ReScratch::default();
             let found = match &p.narrow {
                 ReNarrow::Same => panic!("{pattern}"),
-                ReNarrow::Other(q) => run_re(q, text, 0, false),
-                ReNarrow::Never => None,
+                ReNarrow::Other(q) => run_re(q, text, 0, false, &mut scratch),
+                ReNarrow::Never => false,
             };
-            assert_eq!(found.map(|m| m[0]), start, "{pattern}");
+            assert_eq!(found.then(|| scratch.registers[0]), start, "{pattern}");
         }
     }
 
@@ -1815,7 +1838,9 @@ mod regexp_tests {
         let n = text.len() as i64;
         for (pattern, start, end) in [("^(?:ab)*$", 0, n), ("^(?:a|b)*?$", 0, n), ("(?<=^(?:ab)*)$", n, n)] {
             let p = compile(pattern, "").ok().expect(pattern);
-            assert_eq!(run_re(&p, &text, start as usize, true).map(|m| (m[0], m[1])), Some((start, end)), "{pattern}");
+            let mut scratch = ReScratch::default();
+            assert!(run_re(&p, &text, start as usize, true, &mut scratch), "{pattern}");
+            assert_eq!(scratch.registers[..2], [start, end], "{pattern}");
         }
     }
 }
