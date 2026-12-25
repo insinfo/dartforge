@@ -180,6 +180,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         && let Some(init_id) = var.initializer
                         && let Some(k) = self.constant_key(ast, init_id, true)
                     {
+                        self.note_local_value_key(ast, sym, init_id, &k);
                         self.local_const_keys.insert(sym, (k, init_id));
                     }
                     let elided = var.initializer.is_some_and(|expr| {
@@ -612,7 +613,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 catches,
                 finally_,
             } => {
+                let outer = std::mem::replace(&mut self.in_try_or_local_function, true);
                 self.lower_try_stmt(ast, *body, catches, *finally_);
+                self.in_try_or_local_function = outer;
             }
             StmtKind::Labeled { labels, body } => {
                 let loop_fn = matches!(

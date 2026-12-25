@@ -209,6 +209,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let readable = self.ctx.symbol_name(name.sym).to_string();
         let mut b = FnBuilder::new(self.ctx, self.unit_id, symbol, readable, ret);
         b.local_const_keys = self.local_const_keys.clone();
+        b.local_value_keys = self.local_value_keys.clone();
+        b.in_try_or_local_function = true;
         b.return_context = ty.and_then(|t| match self.ctx.table.get(t) {
             dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
             _ => None,

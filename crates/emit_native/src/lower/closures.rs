@@ -345,6 +345,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // The local `const`s in scope (a default value may name one): their
         // initializers, which are constant, evaluated again.
         b.local_const_keys = self.local_const_keys.clone();
+        b.local_value_keys = self.local_value_keys.clone();
+        b.in_try_or_local_function = true;
         if f.modifier == AsyncModifier::None {
             b.return_context = typ.and_then(|t| match self.ctx.table.get(t) {
                 dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
@@ -525,6 +527,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         e.local_const_keys = self.local_const_keys.clone();
+        e.local_value_keys = self.local_value_keys.clone();
         let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
         let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
         let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));

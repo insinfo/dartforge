@@ -3,7 +3,7 @@
 mod constant_strings;
 mod layout_type_identity;
 
-use dartforge_elements::model::{LibraryId, Program, UnitId};
+use dartforge_elements::model::{FunctionElementId, LibraryId, Program, UnitId};
 use dartforge_intern::{Interner, SymbolId};
 use dartforge_types::resolve::OutlineTypes;
 use dartforge_types::resolved::{BodyTypes, Resolved};
@@ -23,6 +23,9 @@ pub struct Context<'a> {
     pub core: &'a CoreTypes,
     pub outline: &'a OutlineTypes,
     pub bodies: &'a BodyTypes,
+    /// A copy of `table` for the subtype tests of [`Context::inherited_default`],
+    /// which intern types; made on the first one.
+    subtype_table: std::sync::Mutex<Option<TypeTable>>,
     /// Proven interpolated strings for this module, evaluated once during lowering.
     constant_strings: std::sync::OnceLock<
         std::collections::HashMap<(UnitId, dartforge_frontend::ast::ExprId), Vec<u8>>,
@@ -390,6 +393,7 @@ impl<'a> Context<'a> {
             core,
             outline,
             bodies,
+            subtype_table: std::sync::Mutex::new(None),
             constant_strings: std::sync::OnceLock::new(),
             js_value: std::sync::OnceLock::new(),
             code_units: std::sync::OnceLock::new(),
@@ -617,6 +621,31 @@ impl<'a> Context<'a> {
                 Some((id, crate::lower::enums::layout_base(self, c), fields))
             })
             .collect()
+    }
+
+    /// The parameter whose default the `super.x` parameter `i` of the constructor
+    /// `f`, without one of its own, inherits
+    /// ([`dartforge_types::super_parameters`]).
+    pub fn inherited_default(
+        &self,
+        f: FunctionElementId,
+        i: usize,
+    ) -> Option<(FunctionElementId, usize)> {
+        use dartforge_types::super_parameters;
+        // Most have none anywhere (`super.key`): no copy of the table for them.
+        super_parameters::written_default(self.program, self.interner, f, i)?;
+        let mut table =
+            (self.subtype_table.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        super_parameters::inherited_default(
+            self.program,
+            self.interner,
+            table.get_or_insert_with(|| self.table.clone()),
+            Some(self.core),
+            self.outline,
+            Some(self.bodies),
+            f,
+            i,
+        )
     }
 
     /// Is the body of the functions of the library compiled?

@@ -3482,6 +3482,27 @@ void main() => E(1).a();
     assert!(diags.is_empty(), "{diags:?}");
 }
 
+#[test]
+fn representation_lookup_uses_lexical_scope() {
+    let Some(diags) = constant_diagnostics_of(
+        r#"
+const value = false;
+extension type Base(String value) {
+  String get local => value;
+  bool shadow(bool value) => value;
+}
+extension type Child(String field) implements Base {
+  String get inherited => this.value;
+  bool get libraryValue => value;
+}
+void main() {}
+"#,
+    ) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
 /// `Exactly<T>` of the SDK's `static_type_helper.dart`: a wrong static type is a
 /// `type_argument_not_matching_bounds` on `expectStaticType`.
 const STATIC_TYPE_HELPER: &str = r#"

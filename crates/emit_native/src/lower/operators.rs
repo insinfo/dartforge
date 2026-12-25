@@ -390,8 +390,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Type::F64,
                 ),
                 BinaryOp::TruncDiv => {
+                    // `(a / b).truncate()`, as in the SDK: a quotient that is not
+                    // finite throws, and one out of the range of `int` saturates.
                     let q = self.emit(Instruction::FDiv(a, b), Type::F64);
-                    self.emit(Instruction::DoubleToInt(q), Type::I64)
+                    self.double_intrinsic(q, "truncate")
                 }
                 BinaryOp::Lt => cmp(self, FCmpOp::Lt, a, b),
                 BinaryOp::LtEq => cmp(self, FCmpOp::Le, a, b),

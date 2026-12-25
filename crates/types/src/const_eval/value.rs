@@ -8,7 +8,7 @@
 
 use crate::table::{CoreTypes, Type, TypeId, TypeTable};
 use dartforge_diagnostics::{Code, codes::compile_time_error as c};
-use dartforge_elements::model::{ClassId, FunctionElementId, VariableId};
+use dartforge_elements::model::{ClassId, FunctionElementId, TypedefId, VariableId};
 use dartforge_intern::SymbolId;
 use std::rc::Rc;
 
@@ -30,6 +30,12 @@ pub enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Function {
     Element(FunctionElementId),
+    /// The constructor of a superclass that the mixin application forwards:
+    /// another function than the superclass's, or another application's.
+    Forwarded {
+        application: ClassId,
+        constructor: FunctionElementId,
+    },
     /// The primary constructor of an extension type (without an element).
     Primary(ClassId),
 }
@@ -50,7 +56,14 @@ pub enum InstanceState {
     Type(Option<TypeId>),
     Function {
         element: Function,
+        /// The type arguments that instantiate it, those of the class for a
+        /// constructor; `None` for a function that is still generic, and for
+        /// one that never was.
         args: Option<Rc<[TypeId]>>,
+        /// The type alias that a generic constructor tear-off goes through
+        /// (`F.new` of `typedef F<T extends num> = C<T>;`), unless the alias
+        /// is only another name of the class: another function than `C.new`.
+        alias: Option<TypedefId>,
     },
     List {
         element: TypeId,
