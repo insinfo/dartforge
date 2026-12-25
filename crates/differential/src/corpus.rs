@@ -19,6 +19,10 @@
 //! * `// prod-follows-vm: reason` — with `// diverge-ddc:`, only the
 //!   development profile follows DDC: the reference of the production one,
 //!   whose contract is dart2js, stays the VM;
+//! * `// prod-follows-dart2js: reason` — with `// diverge-ddc:`, the three
+//!   official tools differ (the text of an object with the name of its class
+//!   in the library of each one): the development profile follows DDC and the
+//!   production one `dart2js -O1`, the level that keeps the names;
 //! * `// vm-wrong: reason` — the VM violates the language on this program
 //!   (the reason is the written argument); the reference of every mode is
 //!   the versioned expected output next to the entry (`<entry
@@ -64,6 +68,9 @@ pub struct Program {
     /// Reason declared in the header (`// prod-follows-vm: …`) when the
     /// declared divergence is not of the production profile.
     pub prod_follows_vm: Option<String>,
+    /// Reason declared in the header (`// prod-follows-dart2js: …`) when the
+    /// production profile answers to dart2js, which differs from DDC and the VM.
+    pub prod_follows_dart2js: Option<String>,
     /// Reason declared in the header (`// diverge-hosts: …`) when the browser
     /// and the executor print different things by definition.
     pub diverge_hosts: Option<String>,
@@ -110,6 +117,8 @@ pub struct Header {
     /// Reason declared in the header (`// prod-follows-vm: …`) when the
     /// declared divergence is not of the production profile.
     pub prod_follows_vm: Option<String>,
+    /// Reason declared in the header (`// prod-follows-dart2js: …`).
+    pub prod_follows_dart2js: Option<String>,
     pub diverge_hosts: Option<String>,
     pub ddc_wrong: Option<String>,
     pub vm_wrong: Option<String>,
@@ -174,6 +183,9 @@ pub fn read_header(source: &str) -> Header {
             c.diverge_ddc.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("prod-follows-vm:") {
             c.prod_follows_vm
+                .get_or_insert_with(|| m.trim().to_string());
+        } else if let Some(m) = rest.strip_prefix("prod-follows-dart2js:") {
+            c.prod_follows_dart2js
                 .get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("diverge-hosts:") {
             c.diverge_hosts.get_or_insert_with(|| m.trim().to_string());
@@ -243,6 +255,7 @@ impl Program {
             files,
             diverge_ddc: c.diverge_ddc,
             prod_follows_vm: c.prod_follows_vm,
+            prod_follows_dart2js: c.prod_follows_dart2js,
             diverge_hosts: c.diverge_hosts,
             ddc_wrong: c.ddc_wrong,
             vm_wrong: c.vm_wrong,
@@ -267,6 +280,7 @@ impl Program {
             files: vec![],
             diverge_ddc: None,
             prod_follows_vm: None,
+            prod_follows_dart2js: None,
             diverge_hosts: None,
             ddc_wrong: None,
             vm_wrong: None,
@@ -476,6 +490,14 @@ mod tests {
             Some("64-bit int".into())
         );
         assert_eq!(read_diverge_ddc("void main() {}"), None);
+    }
+
+    #[test]
+    fn production_reference_header() {
+        let h = read_header("// diverge-ddc: a\n// prod-follows-dart2js: b\nvoid main() {}");
+        assert_eq!(h.diverge_ddc, Some("a".into()));
+        assert_eq!(h.prod_follows_dart2js, Some("b".into()));
+        assert_eq!(h.prod_follows_vm, None);
     }
 
     #[test]

@@ -19,7 +19,7 @@ impl ProgramResult {
     /// let output = Output { stdout: "ok\n".into(), stderr: String::new(), code: 0 };
     /// let result = ProgramResult { program: Program::test("example"),
     ///     dart: output.clone(), ddc: output, forge: None, native: false,
-    ///     production: None, production_vm: None, jit: None, alternative: None };
+    ///     production: None, production_oracle: None, jit: None, alternative: None };
     /// assert!(result.oracle_failure().is_none());
     /// ```
     ///
@@ -135,7 +135,7 @@ impl ProgramResult {
     /// program.sdk_wrong = Some("UP30, language specification, \"Types\": reason".into());
     /// program.expected = Some(out("right\n"));
     /// let result = ProgramResult { program, dart: out("wrong\n"), ddc: out("wrong\n"),
-    ///     forge: None, native: false, production: None, production_vm: None,
+    ///     forge: None, native: false, production: None, production_oracle: None,
     ///     jit: None, alternative: None };
     /// let known = |number: &str| number == "UP30";
     /// assert!(result.sdk_wrong_failure(Some(&out("wrong\n")), known).is_none());
@@ -186,7 +186,7 @@ impl ProgramResult {
     /// program.vm_wrong = Some("unchecked covariant write".into());
     /// program.expected = Some(out("TypeError\n"));
     /// let result = ProgramResult { program, dart: out("ok\n"), ddc: out("ok\n"),
-    ///     forge: None, native: false, production: None, production_vm: None,
+    ///     forge: None, native: false, production: None, production_oracle: None,
     ///     jit: None, alternative: None };
     /// assert!(result.vm_wrong_failure(Some(&out("TypeError\n"))).is_none());
     /// ```
@@ -208,12 +208,45 @@ impl ProgramResult {
     }
 }
 
-/// Runs `dart2js -O2` on a `// vm-wrong:` or `// sdk-wrong:` program and
-/// returns why its marker does not hold ([`ProgramResult::vm_wrong_failure`],
-/// [`ProgramResult::sdk_wrong_failure`]); `None` without either marker.
+impl ProgramResult {
+    /// Why the `// prod-follows-dart2js:` marker of the program does not hold,
+    /// if it does not: a header that excludes it, a `dart2js -O1` (`dart2js`)
+    /// that failed, or one that prints what DDC or the VM prints. `None` for a
+    /// program without the marker.
+    pub fn prod_follows_dart2js_failure(&self, dart2js: &Output) -> Option<String> {
+        self.program.prod_follows_dart2js.as_ref()?;
+        let why = if self.program.diverge_ddc.is_none() {
+            "the header has no diverge-ddc".to_string()
+        } else if self.program.prod_follows_vm.is_some() || self.program.expected_marker().is_some()
+        {
+            "another marker gives the reference of the production profile".to_string()
+        } else if dart2js.code != 0 {
+            failure("dart2js -O1", dart2js)
+        } else if crate::report::compare(&self.ddc, dart2js).is_none() {
+            "dart2js -O1 prints what DDC prints: remove the marker".to_string()
+        } else if crate::report::compare(&self.dart, dart2js).is_none() {
+            "dart2js -O1 prints what the VM prints: the marker is prod-follows-vm".to_string()
+        } else {
+            return None;
+        };
+        Some(format!("declares prod-follows-dart2js but {why}"))
+    }
+}
+
+/// Runs dart2js on a `// vm-wrong:`, `// sdk-wrong:` or
+/// `// prod-follows-dart2js:` program and returns why its marker does not hold
+/// ([`ProgramResult::vm_wrong_failure`], [`ProgramResult::sdk_wrong_failure`],
+/// [`ProgramResult::prod_follows_dart2js_failure`]); `None` without a marker.
 pub fn check_marker(env: &crate::Environment, r: &ProgramResult) -> Option<String> {
     if let Some(failure) = r.marker_failure() {
         return Some(failure);
+    }
+    if r.program.prod_follows_dart2js.is_some() {
+        let dir = env.output_dir("dart2js-names", &r.program);
+        let d = crate::oracles::dart2js_names_oracle(env, &r.program, &dir);
+        if let Some(failure) = r.prod_follows_dart2js_failure(&d) {
+            return Some(failure);
+        }
     }
     r.program.expected_marker()?;
     let d = crate::oracles::dart2js_oracle(env, &r.program, &env.output_dir("dart2js", &r.program));
@@ -303,7 +336,7 @@ mod tests {
             forge: None,
             native,
             production: None,
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         }
@@ -322,6 +355,33 @@ mod tests {
         r.program.vm_wrong = Some("the VM skips a covariant check".into());
         r.program.expected = Some(out(expected.unwrap_or("")));
         r
+    }
+
+    #[test]
+    fn prod_follows_dart2js_holds_when_the_three_tools_differ() {
+        let out = |text: &str| Output {
+            stdout: text.into(),
+            ..output(0, "")
+        };
+        let mut r = result(out("vm\n"), out("ddc\n"), true, false);
+        assert_eq!(r.prod_follows_dart2js_failure(&out("ddc\n")), None);
+        r.program.prod_follows_dart2js = Some("the names of the classes".into());
+        assert_eq!(r.prod_follows_dart2js_failure(&out("dart2js\n")), None);
+        for (dart2js, reason) in [
+            (out("ddc\n"), "what DDC prints"),
+            (out("vm\n"), "what the VM prints"),
+            (output(1, "crash"), "exited with 1"),
+        ] {
+            let failure = r.prod_follows_dart2js_failure(&dart2js).unwrap();
+            assert!(failure.contains(reason), "{failure}");
+        }
+        // The production profile answers to it, and the development one to DDC.
+        r.production_oracle = Some(out("dart2js\n"));
+        r.production = Some(out("dart2js\n"));
+        r.forge = Some(out("ddc\n"));
+        assert!(r.ok());
+        r.program.diverge_ddc = None;
+        assert!(r.prod_follows_dart2js_failure(&out("dart2js\n")).is_some());
     }
 
     #[test]
