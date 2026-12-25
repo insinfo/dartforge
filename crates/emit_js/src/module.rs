@@ -2997,22 +2997,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !user_nsm && !inaccessible {
                 continue;
             }
-            // A superclass of the declaring library that has the member in its
-            // interface already forwards it.
-            let owner = match mk {
-                crate::ctx::MemberKind::Method(f)
-                | crate::ctx::MemberKind::Getter(f)
-                | crate::ctx::MemberKind::Setter(f) => ctx.program.function(f).class,
-                crate::ctx::MemberKind::Field(_) => None,
-            };
+            // A concrete superclass of the declaring library that has a member
+            // of the name in its interface already forwards it.
+            let setter = matches!(mk, crate::ctx::MemberKind::Setter(_));
             if inaccessible
-                && let Some(owner) = owner
-                && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
-                    Some(ctx.lib_of_class(k)) == declaring
-                        && !ctx.program.class(k).modifiers.abstract_
-                        && ctx.has_user_nsm(k)
-                        && ctx.as_super(&ctx.this_ty(k), owner).is_some()
-                })
+                && let Some(library) = declaring
+                && forwarded_by_superclass(ctx, c, &name, setter, library)
             {
                 continue;
             }
@@ -4648,6 +4638,27 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
         );
     }
     false
+}
+
+/// Whether `c`, of another library, inherits a `noSuchMethod` forwarder for the
+/// private member `name` of `library`: that of a concrete superclass of `library`
+/// with a member of the name in its interface.
+fn forwarded_by_superclass(
+    ctx: &Ctx,
+    c: ClassId,
+    name: &str,
+    setter: bool,
+    library: LibraryId,
+) -> bool {
+    ctx.unfit_private_member(c, name, setter, library).is_none()
+        && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
+            ctx.lib_of_class(k) == library
+                && !ctx.program.class(k).modifiers.abstract_
+                && ctx.has_user_nsm(k)
+                && std::iter::once(&k).chain(ctx.class_supers(k)).any(|&s| {
+                    ctx.lib_of_class(s) == library && ctx.declared_member(s, name, setter).is_some()
+                })
+        })
 }
 
 /// A private `late` field without an initializer under

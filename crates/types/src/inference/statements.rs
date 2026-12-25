@@ -1800,7 +1800,9 @@ fn for_in_invalid_type(
         return false;
     }
     if inf.is_dynamic(t) || inf.the_is_unknown(t) {
-        return !matches!(target, ast::ForInTarget::Pattern { .. });
+        // `isNullable` in the analyzer, which then says nothing of a `const`
+        // variable; the CFE refuses it.
+        return inf.table.for_compile;
     }
     // `resolveToBound`.
     let mut base = t;

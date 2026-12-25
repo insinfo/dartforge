@@ -71,3 +71,5 @@
 3	701_the_value_a_factory_returns	implicit downcast	the implicit conversion of the `dynamic` value that a factory returns is no longer checked
 3	702_dynamic_objects_out_of_every_body	implicit downcast	the implicit conversion of the `dynamic` value that a body gives back is no longer checked
 4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)
+3	704_type_of_a_parameter_that_writes_a_field	implicit downcast	the implicit conversion of the `dynamic` argument to the type of the field is no longer checked
+3	705_private_members_of_a_mixin_of_another_library	parameter check	the argument of a `covariant` parameter or field that the mixin narrows is no longer checked
