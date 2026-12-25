@@ -39,7 +39,7 @@ use dartforge_elements::model::{
 };
 use dartforge_frontend::ast::{self, DeclKind, ExprId, MemberKind};
 use dartforge_types::resolved::{MemberRef, Resolved};
-use dartforge_types::table::Type;
+use dartforge_types::table::{Type, TypeId};
 use rustc_hash::FxHashMap as HashMap;
 
 /// `c` is an erased extension type (not JS interop).
@@ -184,7 +184,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The static type (shared inference) of `e` when it is an extension type,
     /// as an instance of its declaration, without erasing it.
-    fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
+    pub(crate) fn ext_type_of_expr(&self, e: ExprId) -> Option<Ty> {
         let t = self
             .ctx
             .bodies
@@ -194,10 +194,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.nominal_extension_type(t)
     }
 
-    pub(crate) fn nominal_extension_type(
-        &self,
-        mut t: dartforge_types::table::TypeId,
-    ) -> Option<Ty> {
+    pub(crate) fn nominal_extension_type(&self, mut t: TypeId) -> Option<Ty> {
         // A type parameter has the members of its bound.
         let (decl, args) = loop {
             match self.ctx.table.get(t) {
@@ -256,19 +253,45 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// an extension type: erasure leaves the value with the representation
     /// type, which does not have it.
     pub fn ext_type_implicit_call(&self, value: ExprId) -> Option<(ClassId, MemberRef)> {
+        let (class, f) = self.ext_type_call_member(self.ext_type_of_expr(value)?)?;
+        (!self.ctx.is_js_member(f)).then_some((class, MemberRef::Function(f)))
+    }
+
+    /// The tear-off of the `call` of `value`, whose static type is an extension
+    /// type, for a context that expects a function. `None` when no extension
+    /// type declares it: the `call` is that of a class it implements.
+    pub(crate) fn ext_type_call_tearoff(&mut self, js: &Js, value: ExprId) -> Option<(Js, Ty)> {
+        let ty = self.ext_type_of_expr(value)?;
+        self.ext_type_call_of(js, ty)
+    }
+
+    /// [`Self::ext_type_call_tearoff`] of the value `js` of static type `t`.
+    pub(crate) fn ext_type_call_of_type(&mut self, js: &Js, t: TypeId) -> Option<(Js, Ty)> {
+        let ty = self.nominal_extension_type(t)?;
+        self.ext_type_call_of(js, ty)
+    }
+
+    /// The tear-off of the `call` of `js`, of the extension type `ty`.
+    fn ext_type_call_of(&mut self, js: &Js, ty: Ty) -> Option<(Js, Ty)> {
+        let (class, f) = self.ext_type_call_member(ty.clone())?;
+        Some(self.ext_type_read_on(js, Some(ty), class, MemberRef::Function(f)))
+    }
+
+    /// The `call` that the extension type `ty`, or one it implements, declares.
+    fn ext_type_call_member(&self, ty: Ty) -> Option<(ClassId, FunctionElementId)> {
         let call = self.ctx.sym("call")?;
         let (class, f) = self
-            .ext_type_and_supers(self.ext_type_of_expr(value)?)
+            .ext_type_and_supers(ty)
             .into_iter()
             .find_map(|(c, _)| {
                 let members = &self.ctx.program.class(c).instance_members;
                 members.get(&call).map(|f| (c, *f))
             })?;
-        (matches!(
+        matches!(
             self.ctx.program.function(f).kind,
             FunctionKind::Function | FunctionKind::Getter
-        ) && !self.ctx.is_js_member(f))
-        .then_some((class, MemberRef::Function(f)))
+        )
+        .then_some((class, f))
     }
 
     /// The extension whose `call` the invocation `node` of `value` runs, when the

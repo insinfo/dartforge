@@ -75,7 +75,7 @@ fn declare_parameters(
     for (i, p) in params.iter().enumerate() {
         let t = types.get(i).copied().unwrap_or(inf.core.dynamic_);
         if let Some(d) = p.default_value {
-            let td = infer(inf, cx, d, t);
+            let td = super::collections::infer_constant(inf, cx, d, t);
             assignable_default_value(inf, cx, d, td, t);
         }
         if skip_initializers && (p.this_ || p.super_) {
@@ -1709,7 +1709,15 @@ fn super_initializer(
         x => x,
     };
     let lib = inf.program.class(c).library;
-    let Some(k) = find_constructor(inf, s, key, lib) else {
+    // A mixin application forwards the constructors under their own names: a
+    // private one stays private to the library that declares it.
+    let accessible = |k: &Constructor| match (*k, key) {
+        (Constructor::Declared(f), Some(n)) => {
+            !inf.interner.resolve(n).starts_with('_') || inf.program.function(f).library == lib
+        }
+        _ => true,
+    };
+    let Some(k) = find_constructor(inf, s, key, lib).filter(accessible) else {
         let displayed = inf.table.format(st, inf.interner, inf.program);
         match constructor {
             Some(n) => {
@@ -2918,7 +2926,7 @@ fn function_literal(
                 },
             };
             if let Some(d) = p.default_value {
-                let td = infer(inf, cx, d, t);
+                let td = super::collections::infer_constant(inf, cx, d, t);
                 assignable_default_value(inf, cx, d, td, t);
             } else if p.kind != ast::ParameterKind::Required
                 && !p.required
@@ -4363,6 +4371,18 @@ fn instantiate_async_value(
     value: TypeId,
 ) -> TypeId {
     if !inf.table.for_compile {
+        return t;
+    }
+    // The `call` of an object, torn off in the context `FutureOr<value>`, or
+    // here when `value` is itself a `FutureOr`.
+    let inner = expr::inside_parentheses(inf, cx, e);
+    if inf.body_types.units[cx.unit.0 as usize]
+        .implicit_calls
+        .contains(&inner)
+    {
+        return expr::instantiate_implicit_call(inf, cx, inner, t, value);
+    }
+    if let Some(t) = expr::record_implicit_call(inf, cx, inner, t, value) {
         return t;
     }
     let instantiated = expr::instantiate_in_context(inf, cx, e, t, value);
