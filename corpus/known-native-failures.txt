@@ -6,4 +6,5 @@
 458_defaults_of_super_parameters N58
 492_forwarded_constructor_tear_offs N58
 494_chains_of_mixin_applications N58
-182_tear_off_de_aplicacao_de_mixin JS109
+593_constant_tear_offs_through_type_aliases N81
+569_constant_instantiations_read_from_constants N83, N92

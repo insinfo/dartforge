@@ -2149,6 +2149,11 @@ pub fn assemble(
         n => n,
     };
     let mut sdk_body = e.sdk;
+    if !parts {
+        let mut bodies: Vec<&mut String> = vec![&mut sdk_body];
+        bodies.extend(modules.iter_mut().map(|m| &mut m.body));
+        crate::constant_sites::write_single_constants(&mut bodies);
+    }
     let hoisted = if std::env::var("DARTFORGE_JSPROD_HOIST_PRELUDES").map_or(true, |v| v != "0") {
         let mut bodies: Vec<&mut String> = vec![&mut sdk_body];
         bodies.extend(modules.iter_mut().map(|m| &mut m.body));
