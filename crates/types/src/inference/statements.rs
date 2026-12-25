@@ -1160,7 +1160,7 @@ fn exhaustive_switch(
 /// *erasure*; `FutureOr<T>` through `T`; a type parameter through its
 /// promoted or declared bound; a record when all its fields are.
 fn always_exhaustive(inf: &mut BodyInferrer<'_>, t: TypeId, prof: u32) -> bool {
-    if prof > 32 {
+    if prof > crate::table::MAX_NESTING {
         return false;
     }
     match inf.table.get(t).clone() {
@@ -1182,7 +1182,7 @@ fn always_exhaustive(inf: &mut BodyInferrer<'_>, t: TypeId, prof: u32) -> bool {
             always_exhaustive(inf, erased, prof + 1)
         }
         Type::FutureOr { arg, .. } => always_exhaustive(inf, arg, prof + 1),
-        Type::Intersection { param, bound } => {
+        Type::Intersection { param, bound, .. } => {
             always_exhaustive(inf, bound, prof + 1) || {
                 let b = inf.table.param(param).bound;
                 always_exhaustive(inf, b, prof + 1)
@@ -1450,7 +1450,13 @@ fn const_collections(inf: &mut BodyInferrer<'_>, cx: &Body, init: ExprId) {
 /// Initialization of a classic `for`.
 pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init: &ast::ForInit) {
     match init {
-        ast::ForInit::Variables(vl) => variable_declaration(inf, cx, vl),
+        ast::ForInit::Variables(vl) => {
+            // As in a block, a name hides the outer one before its declaration.
+            for v in vl.variables.iter() {
+                cx.declare_forward(v.name.sym, v.name.span);
+            }
+            variable_declaration(inf, cx, vl);
+        }
         ast::ForInit::Expression(e) => {
             infer_free(inf, cx, *e);
         }
@@ -1822,7 +1828,9 @@ fn for_in_invalid_type(
         return false;
     }
     if inf.is_dynamic(t) || inf.the_is_unknown(t) {
-        return !matches!(target, ast::ForInTarget::Pattern { .. });
+        // `isNullable` in the analyzer, which then says nothing of a `const`
+        // variable; the CFE refuses it.
+        return inf.table.for_compile;
     }
     // `resolveToBound`.
     let mut base = t;

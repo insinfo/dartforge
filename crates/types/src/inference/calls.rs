@@ -580,12 +580,12 @@ fn mentions_free(
     allowed: &std::collections::HashSet<TypeParamId>,
     prof: u32,
 ) -> bool {
-    if prof > 32 {
+    if prof > crate::table::MAX_NESTING {
         return false;
     }
     match table.get(t) {
         Type::TypeParameter { param, .. } => !allowed.contains(param),
-        Type::Intersection { param, bound } => {
+        Type::Intersection { param, bound, .. } => {
             !allowed.contains(param) || mentions_free(table, *bound, allowed, prof + 1)
         }
         Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
@@ -3043,6 +3043,7 @@ impl<'a> BodyInferrer<'a> {
     /// to the superclass of a mixin application): types from the supertype's
     /// arguments and return `c<parâmetros>`.
     pub(crate) fn constructor_signature(&mut self, c: ClassId, f: FunctionElementId) -> TypeId {
+        self.complete_constructor(f);
         let sig = self.outline.functions[f.0 as usize].signature;
         if self.program.function(f).class == Some(c) {
             return sig;
@@ -3601,6 +3602,16 @@ pub(crate) fn instantiation(
     } else {
         inf.program.lookup_in_unit(cx.unit, name[0].sym)
     };
+    // `new Amb()`, `new p.Amb()`, `new Amb.the_name()`.
+    if expr::ambiguous_written_type(inf, cx.unit, name) {
+        for &x in targs.iter() {
+            inf.type_argument_type(cx, x);
+        }
+        for x in args.args.iter() {
+            infer_free(inf, cx, x.value);
+        }
+        return inf.table.invalid(inf.core.dynamic_);
+    }
     // `new C.the_name()` arrives as a two-part type when `C` is not a prefix;
     // `C` may be an alias of a class.
     let names_class = |el: Option<Element>| match el {
@@ -3731,9 +3742,7 @@ pub(crate) fn instantiation(
             }
         }
         _ => {
-            if !binding.is_some_and(|b| b.ambiguous) {
-                creation_without_class(inf, cx, name);
-            }
+            creation_without_class(inf, cx, name);
             for x in args.args.iter() {
                 infer_free(inf, cx, x.value);
             }

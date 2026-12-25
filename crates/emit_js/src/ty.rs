@@ -216,6 +216,71 @@ impl Ty {
         }
     }
 
+    /// [`Ty::subst`] by the upper types of `map`, with `Never` instead where
+    /// the parameter is in a contravariant position (`against` for the whole
+    /// type). The bounds of a generic function type take the upper types.
+    pub fn subst_by_position(&self, map: &HashMap<u32, Ty>, against: bool) -> Ty {
+        let by = |t: &Ty| t.subst_by_position(map, against);
+        let flipped = |t: &Ty| t.subst_by_position(map, !against);
+        match self {
+            Ty::Dynamic | Ty::Void | Ty::Never | Ty::Null => self.clone(),
+            Ty::Iface {
+                class,
+                args,
+                nullable,
+            } => Ty::Iface {
+                class: *class,
+                args: args.iter().map(by).collect(),
+                nullable: *nullable,
+            },
+            Ty::Fn {
+                type_params,
+                ret,
+                pos,
+                opt,
+                named,
+                nullable,
+            } => {
+                // A bound that mentions a replaced parameter makes the whole
+                // type take the upper types (`replace_rec` of the analysis).
+                let mut bound = Vec::new();
+                for p in type_params {
+                    p.bound.collect_params(&mut bound);
+                }
+                if bound.iter().any(|id| map.contains_key(id)) {
+                    return self.subst(map);
+                }
+                Ty::Fn {
+                    type_params: type_params.clone(),
+                    ret: Box::new(by(ret)),
+                    pos: pos.iter().map(flipped).collect(),
+                    opt: opt.iter().map(flipped).collect(),
+                    named: (named.iter())
+                        .map(|(n, t, required)| (n.clone(), flipped(t), *required))
+                        .collect(),
+                    nullable: *nullable,
+                }
+            }
+            Ty::Record {
+                pos,
+                named,
+                nullable,
+            } => Ty::Record {
+                pos: pos.iter().map(by).collect(),
+                named: named.iter().map(|(n, t)| (n.clone(), by(t))).collect(),
+                nullable: *nullable,
+            },
+            Ty::Param { id, nullable, .. } if against && map.contains_key(id) => {
+                Ty::Never.with_nullable(*nullable)
+            }
+            Ty::Param { .. } => self.subst(map),
+            Ty::FutureOr { arg, nullable } => Ty::FutureOr {
+                arg: Box::new(by(arg)),
+                nullable: *nullable,
+            },
+        }
+    }
+
     /// The type with `top` in place of each `dynamic` and `void`. The emitter's
     /// subtyping accepts a `dynamic` as any type; with `Object?` as `top` the
     /// answer is that of the language.
