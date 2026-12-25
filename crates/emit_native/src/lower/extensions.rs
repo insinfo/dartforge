@@ -215,7 +215,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .as_ref()
                 .map(|_| e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64));
             let method_params = &self.ctx.outline.functions[fid].type_params;
-            if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone()) {
+            let count = method_params.len();
+            if let Some(vals) = e.unpack_closure(&infos, args.clone(), desc.clone(), count) {
                 let passed = (!method_params.is_empty()).then(|| e.slot_tuple(&args, &desc));
                 let joined = match (owner, &passed) {
                     (Some(owner), Some(own)) => {
@@ -247,10 +248,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         ))
                     }
                     (None, Some(own)) => Some(e.tuple_or_bounds(fid, own.clone())),
-                    (owner, None) => {
-                        e.reject_type_arguments(&args, &desc);
-                        owner
-                    }
+                    (owner, None) => owner,
                 };
                 e.with_member_type_context(fid, None, joined.clone(), |e| {
                     if let Some(own) = passed {

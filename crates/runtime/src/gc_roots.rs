@@ -30,7 +30,9 @@ pub extern "C" fn dartforge_context() -> *const crate::heap::Context {
                 .set(crate::heap::TABLES.with(|t| std::ptr::from_ref(t)));
         }
         if c.stack_limit.get() == 0 {
-            c.stack_limit.set(thread_stack_limit());
+            let (limit, enough) = thread_stack();
+            c.stack_limit.set(limit);
+            c.enough_stack.set(enough);
             if c.areas.get().is_null() {
                 c.areas.set(empty_area_table());
             }
@@ -103,12 +105,6 @@ fn fatal_context(message: &str) -> ! {
     std::process::abort()
 }
 
-/// Slack between the limit that generated code checks and the end of the thread's
-/// stack: what the runtime still uses to build and throw the `StackOverflowError`
-/// (the stack trace, the allocation) and for the native calls of a function that
-/// got past its prologue.
-const STACK_SLACK: usize = 256 * 1024;
-
 /// The stack Dart code may use on one thread: that of the main thread on macOS and
 /// Linux. An isolate thread reserves more ([`crate::isolates`], 64 MiB) as room
 /// for the runtime, not for deeper Dart recursion: an unbounded recursion on it
@@ -118,20 +114,24 @@ const STACK_SLACK: usize = 256 * 1024;
 /// up to 128 KiB of headroom, and throws at about 58 thousand frames of a simple
 /// recursion; frames here are larger (the roots frame), so the budget stays
 /// above the VM's rather than risk a recursion the VM accepts.
-const DART_STACK: usize = 8 * 1024 * 1024;
+const DART_STACK: usize = crate::layout::PROGRAM_STACK;
 
 /// The lowest address Dart code on the current thread may use: the bottom of the
-/// stack plus the [`STACK_SLACK`], and no more than [`DART_STACK`] below its top;
-/// 1 when the system does not tell (no check).
-fn thread_stack_limit() -> usize {
+/// stack plus the [`crate::layout::STACK_SLACK`], and no more than [`DART_STACK`] below its top;
+/// 1 when the system does not tell (no check). With it, the room in which any frame
+/// is taken to fit ([`dartforge_stack_room`]): half of what is above that address.
+fn thread_stack() -> (usize, usize) {
     // The `slack` sabotage (D8, docs/NATIVO-MAPAS-DE-PILHA-E-EXCECOES.md §7.3):
     // without slack, building and throwing the `StackOverflowError` overflows the
     // stack. (4 KiB were not enough on Windows x86-64, but they are for the code
     // with roots by maps on macOS arm64.)
-    let slack = if crate::heap::sabotage("slack") { 0 } else { STACK_SLACK };
+    let slack = if crate::heap::sabotage("slack") { 0 } else { crate::layout::STACK_SLACK };
     match stack_bounds() {
-        Some((low, high)) if low != 0 => (low + slack).max(high.saturating_sub(DART_STACK)),
-        _ => 1,
+        Some((low, high)) if low != 0 => {
+            let limit = (low + slack).max(high.saturating_sub(DART_STACK));
+            (limit, high.saturating_sub(limit) / 2)
+        }
+        _ => (1, 0),
     }
 }
 
@@ -234,6 +234,21 @@ pub extern "C" fn dartforge_stack_overflow() {
     crate::heap::CONTEXT.with(|c| c.stack_limit.set(limit));
     #[cfg(target_arch = "wasm32")]
     ENGINE_BUDGET.fetch_sub(ENGINE_RESERVE, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Is there room on the stack for a frame of up to `frame` bytes? The entry of a
+/// function whose frame the slack may not hold asks before the body takes it
+/// (`llvm/mod.rs`, `emit_large_frame_entry`). `frame` is an estimate, often many
+/// times the real one, so it refuses nothing while half of the stack of this thread
+/// is left (`Context::enough_stack`): a program that fits must not fail because of
+/// the estimate. Of the 8 MiB of [`DART_STACK`], a frame that really takes more than
+/// that half has over 170 thousand references alive at once.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_stack_room(frame: i64) -> i64 {
+    let (limit, enough) = crate::heap::CONTEXT.with(|c| (c.stack_limit.get(), c.enough_stack.get()));
+    let here = std::ptr::from_ref(&limit) as usize;
+    let room = here.checked_sub(limit);
+    i64::from(room.is_some_and(|room| room >= (frame as usize).min(enough)))
 }
 
 /// Current value of a program `Ref` global, kept as a permanent root.
@@ -665,13 +680,51 @@ mod tests_gc_roots {
                 let Some((low, high)) = stack_bounds() else { return };
                 let here = &low as *const usize as usize;
                 assert!(low < here && here < high);
-                let limit = thread_stack_limit();
-                assert_eq!(limit, high - DART_STACK);
-                assert!(limit > low + STACK_SLACK);
+                let (limit, enough) = thread_stack();
+                assert_eq!((limit, enough), (high - DART_STACK, DART_STACK / 2));
+                assert!(limit > low + crate::layout::STACK_SLACK);
             })
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn a_large_frame_has_room_until_the_limit_or_while_half_of_the_stack_is_left() {
+        /// The answers for a frame of `frame` bytes, and for one larger than any
+        /// stack, where less than `left` bytes are left.
+        #[inline(never)]
+        fn answers(left: usize, frame: usize) -> (i64, i64) {
+            let mut used = [0u8; 16 * 1024];
+            std::hint::black_box(&mut used);
+            let limit = crate::heap::CONTEXT.with(|c| c.stack_limit.get());
+            if used.as_ptr() as usize - limit > left {
+                let result = answers(left, frame);
+                std::hint::black_box(&mut used);
+                return result;
+            }
+            (dartforge_stack_room(frame as i64), dartforge_stack_room(1 << 30))
+        }
+        // The stack is what the system gave the thread, not always 8 MiB.
+        for size in [DART_STACK / 8, DART_STACK] {
+            std::thread::Builder::new()
+                .stack_size(size)
+                .spawn(move || {
+                    dartforge_context();
+                    let enough = crate::heap::CONTEXT.with(|c| c.enough_stack.get());
+                    assert!(enough <= size / 2);
+                    assert_eq!(dartforge_stack_room(1 << 30), 1);
+                    assert_eq!(answers(enough * 3 / 2, enough / 4), (1, 1));
+                    assert_eq!(answers(enough * 3 / 4, enough / 4), (1, 0));
+                    assert_eq!(answers(enough / 5, enough / 4), (0, 0));
+                    // The heap asks for an error.
+                    crate::heap::CONTEXT.with(|c| c.stack_limit.set(usize::MAX));
+                    assert_eq!(dartforge_stack_room(1), 0);
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        }
     }
 
     #[test]

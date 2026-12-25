@@ -61,6 +61,9 @@ const FRAGMENTS: &[&str] = &[
     "natives_hash",
     // Clock, time zone and entropy.
     "natives_system",
+    // `Object.toString` and `Error.safeToString`: the text of a value that does
+    // not run its `toString`.
+    "identity_text",
     // The `RegExp` regular expression engine.
     "regexp",
     // The Unicode data of those expressions, measured on the VM.

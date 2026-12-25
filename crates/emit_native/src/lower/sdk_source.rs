@@ -2566,15 +2566,6 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                     }
                     // Type arguments of another arity: the receiver's
                     // `noSuchMethod`, as in the VM.
-                    let n = ctx.outline.functions[fid].type_params.len() as i64;
-                    let len = b.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_rti_tuple_len".to_string(),
-                            args: vec![(own.clone(), Type::I64)],
-                            ret_ty: Type::I64,
-                        },
-                        Type::I64,
-                    );
                     let none = b.emit(
                         Instruction::ICmp(
                             ICmpOp::Eq,
@@ -2583,10 +2574,8 @@ fn lower_function_adapters_at(ctx: &Context, module: &mut Module, fid: usize, ap
                         ),
                         Type::I1,
                     );
-                    let same = b.emit(
-                        Instruction::ICmp(ICmpOp::Eq, len, Operand::Constant(Constant::Int(n))),
-                        Type::I1,
-                    );
+                    let n = ctx.outline.functions[fid].type_params.len();
+                    let same = b.type_argument_count_is(own.clone(), n);
                     let ok = b.emit(Instruction::Or(none, same), Type::I1);
                     let b_ok = b.new_block();
                     let b_nsm = b.new_block();
@@ -3045,6 +3034,7 @@ pub const RUNTIME_HELPERS: &[&str] = &[
     "_dartforgeMessageResources",
     "_dartforgeNoSuchMethod",
     "_dartforgeOSError",
+    "_dartforgeOutOfMemoryError",
     "_dartforgePointer",
     "_dartforgePortAndCapabilities",
     "_dartforgeRangeError",

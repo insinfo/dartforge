@@ -2,7 +2,3 @@
 # wrong, with the row of docs/PENDENCIAS.md that follows each one. The proof of a
 # change fails for any other (scripts/check-native-report.sh). Remove a line with
 # the fix.
-593_constant_tear_offs_through_type_aliases N81
-569_constant_instantiations_read_from_constants N83
-624_one_constant_under_two_names N83
-625_one_constant_under_two_names_in_a_deferred_library N83

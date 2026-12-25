@@ -188,7 +188,7 @@ impl FnBuilder<'_, '_> {
             e.declare_arc_uniform_return();
             // The flag and the `.mark` entry are already this function's.
             e.done_entries = self.done_entries.clone();
-            if e.unpack(&[], args, desc).is_some() {
+            if e.unpack_closure(&[], args, desc, 0).is_some() {
                 let future = e.load_library_of(p, span);
                 if !e.is_terminated() {
                     e.terminate(Terminator::Return(Some(future)));
@@ -226,7 +226,7 @@ impl FnBuilder<'_, '_> {
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            if e.unpack(&[], args, desc).is_some() {
+            if e.unpack_closure(&[], args, desc, 0).is_some() {
                 e.emit(
                     Instruction::StoreGlobal {
                         symbol: flag,
