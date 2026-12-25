@@ -46,7 +46,9 @@ pub(super) fn tuple_read(
 /// `FnBuilder::unpack` and the type-argument check of a generic entry): the
 /// runtime only reads the declared vector and descriptor, borrowing the `Ref`
 /// arguments for the duration of the call, like a forwarding adapter. The
-/// name may carry the scope or Owned-thunk prefix of a later preparation.
+/// name may carry the scope or Owned-thunk prefix of a later preparation. The
+/// check of a torn-off method's call (`dartforge_tearoff_check_shape(closure,
+/// args, desc)`) reads them the same way.
 pub(super) fn mismatch_forward(
     inst: &Instruction,
     roles: &HashMap<ValueId, DartEntryVector>,
@@ -62,8 +64,15 @@ pub(super) fn mismatch_forward(
         Operand::Val(v) => roles.get(v).copied(),
         _ => None,
     };
-    base == "dartforge_nsm_mismatch"
+    let shape = base == "dartforge_tearoff_check_shape"
         && matches!(args.as_slice(),
+            [(closure, Type::Ref), (a, Type::Ptr), (d, Type::Ptr)]
+                if role(closure).is_none()
+                    && role(a) == Some(DartEntryVector::Arguments)
+                    && role(d) == Some(DartEntryVector::Descriptor));
+    shape
+        || base == "dartforge_nsm_mismatch"
+            && matches!(args.as_slice(),
             [(recv, Type::Ref), (text, Type::Ref), (code, Type::I64), (a, Type::Ptr), (d, Type::Ptr)]
                 if role(recv).is_none() && role(text).is_none() && role(code).is_none()
                     && role(a) == Some(DartEntryVector::Arguments)

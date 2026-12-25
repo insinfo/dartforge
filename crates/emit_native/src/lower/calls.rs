@@ -83,7 +83,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .symbol_name(self.ctx.program.functions[member.0 as usize].name)
                 == "call"
         {
-            let recv = self.lower_expr(ast, *target);
+            let recv = self.lower_target(ast, *target);
             return self
                 .call_extension_member(ast, recv, member, expr_id, *target, expr_id, arguments);
         }
@@ -747,7 +747,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // Any other expression as the target (`f()()`, m['k']!(x),
         // (closure)(x)): its value is called (P1).
         if !matches!(ast.expr(*target).kind, ExprKind::Identifier(_)) {
-            let f = self.lower_expr(ast, *target);
+            let f = self.lower_target(ast, *target);
             let evaluated = self.evaluate_args(ast, &arguments.args);
             return self.call_function_value(f, &evaluated);
         }
@@ -946,9 +946,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         match self.ctx.table.get(t) {
             dartforge_types::table::Type::Function { .. } => true,
             dartforge_types::table::Type::Interface { class, .. } => {
-                self.ctx
-                    .symbol_name(self.ctx.program.classes[class.0 as usize].name)
-                    == "Function"
+                Some(*class) == self.ctx.core.function_class
             }
             _ => t == self.ctx.core.dynamic_,
         }
@@ -1026,6 +1024,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         arguments: &ast::Arguments,
     ) -> Operand {
         let ev = self.evaluate_args(ast, &arguments.args);
+        self.method_by_selector_evaluated(m_name, recv_op, arguments, &ev)
+    }
+
+    /// [`Self::method_by_selector`] with the arguments already evaluated.
+    fn method_by_selector_evaluated(
+        &mut self,
+        m_name: &str,
+        recv_op: Operand,
+        arguments: &ast::Arguments,
+        ev: &[super::members::Evaluated],
+    ) -> Operand {
         if !arguments.type_args.is_empty() {
             let args = self.type_argument_recipes(&arguments.type_args);
             let tuple = self.recipe_rti(&super::rti::Recipe {
@@ -1039,9 +1048,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 m_name,
                 lib,
             );
-            return self.call_by_selector_with_tuple(recv_op, s, &ev, tuple);
+            return self.call_by_selector_with_tuple(recv_op, s, ev, tuple);
         }
-        self.call_by_name(recv_op, super::sdk_source::AccessKind::Call, m_name, &ev)
+        self.call_by_name(recv_op, super::sdk_source::AccessKind::Call, m_name, ev)
     }
 
     /// `target.m(args)` when `m` is not a static member of the type of the target: the
@@ -1061,11 +1070,69 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // `f.call(…)` on a function value.
         if m_name == "call" && self.is_function_value(*inner_target) {
             let evaluated = self.evaluate_args(ast, &arguments.args);
+            let ty = self.ctx.get_type(self.unit_id, *inner_target);
+            if ty == Some(self.ctx.core.dynamic_) {
+                return self.call_member_named_call(recv_op, arguments, &evaluated);
+            }
             return self.call_function_value(recv_op, &evaluated);
         }
 
         let _ = (expr, target);
         self.method_by_selector(ast, m_name, recv_op, arguments)
+    }
+
+    /// `d.call(…)` with `d` dynamic: a closure is called; any other object is asked
+    /// for its member `call`, which may be a field or a getter whose value is called.
+    /// `d(…)` is not this: only a method `call` makes an object callable
+    /// (`dartforge_closure_entry`).
+    fn call_member_named_call(
+        &mut self,
+        recv_op: Operand,
+        arguments: &ast::Arguments,
+        evaluated: &[super::members::Evaluated],
+    ) -> Operand {
+        let recv = self.coerce(recv_op, Type::Ref);
+        let class = self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_value_class".to_string(),
+                args: vec![(recv.clone(), Type::Ref)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        let closure = Constant::Int(i64::from(dartforge_runtime::layout::cid::CLOSURE));
+        let is_closure = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, class, Operand::Constant(closure)),
+            Type::I1,
+        );
+        let (b_closure, b_object, join) = (self.new_block(), self.new_block(), self.new_block());
+        self.terminate(Terminator::CondBranch {
+            cond: is_closure,
+            then_block: b_closure,
+            else_block: b_object,
+        });
+        let mut incoming = Vec::new();
+        for block in [b_closure, b_object] {
+            self.set_block(block);
+            let r = if block == b_closure {
+                self.call_function_value(recv.clone(), evaluated)
+            } else {
+                self.method_by_selector_evaluated("call", recv.clone(), arguments, evaluated)
+            };
+            if !self.is_terminated() {
+                let r = self.coerce(r, Type::Ref);
+                incoming.push((self.current_block, r));
+                self.terminate(Terminator::Branch(join));
+            }
+        }
+        self.set_block(join);
+        self.emit(
+            Instruction::Phi {
+                incoming,
+                ty: Type::Ref,
+            },
+            Type::Ref,
+        )
     }
 
     /// `prefix.name` with `prefix` from an `import … as prefix`: the element.

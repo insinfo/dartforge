@@ -816,6 +816,19 @@ impl<'a> Context<'a> {
             .collect();
     }
 
+    /// The name `name` written in the library `lib`, as a `Symbol` carries it: a
+    /// private one belongs to its library, and goes with a hexadecimal mark after an
+    /// `@`, like the VM's mangled name (`Symbol.computeUnmangledName` takes it away).
+    /// The runtime builds the same text from a selector (`selectors.rs`,
+    /// `symbol_name`).
+    pub fn symbol_text(&self, name: &str, lib: LibraryId) -> String {
+        if !name.starts_with('_') {
+            return name.to_string();
+        }
+        let library = crate::lower::closures::hash_name(&self.library_name(lib));
+        format!("{name}@{:016x}", library as u64)
+    }
+
     /// The stable name of a library (P2): `dart:x` and `package:a/b.dart`
     /// as they are; `file:` by the path relative to the directory of the entry
     /// library, with `/` (the same program has the same symbols on
@@ -901,73 +914,10 @@ impl<'a> Context<'a> {
         }
     }
 
-    pub fn is_int(&self, ty: TypeId) -> bool {
-        if self.core.int_class.is_some() && ty == self.core.int {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "int"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_double(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "double"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_bool(&self, ty: TypeId) -> bool {
-        if self.core.bool_class.is_some() && ty == self.core.bool_ {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "bool"
-            }
-            _ => false,
-        }
-    }
-
+    /// `String` or `String?`.
     pub fn is_string(&self, ty: TypeId) -> bool {
-        if self.core.string_class.is_some() && ty == self.core.string {
-            return true;
-        }
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "String"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_list(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "List"
-            }
-            _ => false,
-        }
-    }
-
-    pub fn is_map(&self, ty: TypeId) -> bool {
-        match self.table.get(ty) {
-            Type::Interface { class, .. } => {
-                let name = self.symbol_name(self.program.classes[class.0 as usize].name);
-                name == "Map"
-            }
-            _ => false,
-        }
+        matches!(self.table.get(ty), Type::Interface { class, .. }
+            if Some(*class) == self.core.string_class)
     }
 
     pub fn is_void(&self, ty: TypeId) -> bool {

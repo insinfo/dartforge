@@ -115,9 +115,11 @@ pub extern "C" fn dartforge_cell_get_ref(handle: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_closure_entry(handle: i64) -> i64 {
     let code = HEAP.with(|heap| heap.borrow().closure(handle).map(|c| c.code));
-    // An object of a class with `call` (callable class): the method's entry in
-    // the class table has the same convention (receiver, args, desc).
-    code.or_else(|| class_method(dartforge_value_class(handle), name_hash("c:call")).map(|f| f as i64))
+    // An object of a class with a method `call` (callable class): the method's entry
+    // in the class table has the same convention (receiver, args, desc). A field or
+    // a getter `call` does not make the object a function
+    // (`emit_native/src/pruning.rs`, `CALL_OF_OBJECT`).
+    code.or_else(|| class_method(dartforge_value_class(handle), name_hash("f:call")).map(|f| f as i64))
         .unwrap_or_else(|| {
             // Another object without `call`: its `noSuchMethod` receives the
             // `Invocation` of `call`, as in the VM (the entry of a missing

@@ -67,6 +67,9 @@ fn typed_fields_reinitialize_at_allocation_point_and_reject_mixed_bits() {
         (Type::F64, Constant::Double(0.0), Constant::Double(-0.0)),
         (Type::I1, Constant::Bool(false), Constant::Bool(true)),
         (Type::I8, Constant::Int(0), Constant::Int(255)),
+        // A new object in each iteration: also what always started zeroed.
+        (Type::I64, Constant::Int(0), Constant::Int(7)),
+        (Type::Ref, Constant::Null, Constant::String("hi".into())),
     ] {
         let mut f = Function {
             symbol: "local_tipado".into(),
@@ -147,9 +150,12 @@ fn typed_fields_reinitialize_at_allocation_point_and_reject_mixed_bits() {
             ],
             ret_ty: Type::Void,
         };
-        let before = format!("{mixed:?}");
-        assert!(!escape::replace_objects(&mut mixed));
-        assert_eq!(format!("{mixed:?}"), before);
+        // That call writes the bits of an `int`: in an `int` field nothing is mixed.
+        if ty != Type::I64 {
+            let before = format!("{mixed:?}");
+            assert!(!escape::replace_objects(&mut mixed));
+            assert_eq!(format!("{mixed:?}"), before);
+        }
         assert!(escape::replace_objects(&mut f));
         assert!(matches!(f.blocks[0].instructions.as_slice(),
             [(_, Instruction::Alloca(t), Type::Ptr)] if *t == ty));
