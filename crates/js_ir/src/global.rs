@@ -93,11 +93,8 @@ impl RecordShape {
         if let Some(i) = self.names.iter().position(|n| *n == name) {
             return Some(self.positional as usize + i);
         }
-        let digits = text.strip_prefix('$')?;
-        let position = digits.parse::<u32>().ok()?;
-        // `$01` and `$+1` are names, not positions.
-        (position >= 1 && position <= self.positional && position.to_string() == digits)
-            .then(|| position as usize - 1)
+        let position = dartforge_frontend::ast::record_position(text)?;
+        (position <= self.positional as usize).then(|| position - 1)
     }
 }
 

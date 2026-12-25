@@ -1779,8 +1779,14 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
             }
         }
         PatternKind::Relational { op, value } => {
-            // The matched value's type is not at hand: unrestricted.
-            if m.operators_by_selector()
+            let resolved = e
+                .bodies
+                .units
+                .get(ctx.unit.0 as usize)
+                .and_then(|u| u.relational_operators.get(&id));
+            if let Some(r) = resolved.filter(|r| r.is_extension_member(e.program)) {
+                apply_resolved(m, r, None);
+            } else if m.operators_by_selector()
                 && let Some(n) = binary_operator_name(*op)
             {
                 m.new_selector(n);
@@ -1861,11 +1867,12 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
                 }
                 // A field that reads an extension member (`P(:var b)` with `b`
                 // of an extension on `P`): the function itself, not a selector.
-                if let Some(r @ Resolved::ExtensionMember { .. }) = e
+                if let Some(r) = e
                     .bodies
                     .units
                     .get(ctx.unit.0 as usize)
                     .and_then(|u| u.field_elements.get(&f.pattern))
+                    .filter(|r| r.is_extension_member(e.program))
                 {
                     apply_resolved(m, r, None);
                 }
@@ -2342,6 +2349,9 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
     if let Some(u) = e.bodies.units.get(ctx.unit.0 as usize) {
         if let Some(t) = u.get_type(id) {
             m.visit_type(t);
+        }
+        if let Some((r, _)) = u.compound_extension_members.get(&id) {
+            apply_resolved(m, r, receiver);
         }
         if let Some(r) = u.get_resolved(id)
             && !operator_member(m, ctx, ast, id, r)
