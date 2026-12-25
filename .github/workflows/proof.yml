@@ -161,8 +161,8 @@ jobs:
         include:
           - name: production emitter, the ignored ones
             crates: -p dartforge-emit-js-production -- --ignored --test-threads 2
-          - name: elements, build, macros, CLI
-            crates: -p dartforge-elements -p dartforge-build -p dartforge-macros-host -p dartforge-cli
+          - name: elements, build, macros, CLI, differential
+            crates: -p dartforge-elements -p dartforge-build -p dartforge-macros-host -p dartforge-cli -p dartforge-differential
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
