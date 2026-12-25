@@ -611,7 +611,7 @@ fn emit_ir_internal(
     // With the build engine (DF-BUILD-009): a tolerant load without the
     // generated files serves as `BuildStep.solve`; the generation comes back in memory and
     // the real load reads it before the disk.
-    let (program, elements_diags) = match options.generator {
+    let (mut program, elements_diags) = match options.generator {
         Some(generate) => {
             let mut resolution_names = Interner::new();
             let (resolution, _) =
@@ -630,9 +630,11 @@ fn emit_ir_internal(
         None => load_lenient(entry, &sdk, options.packages, &mut interner),
     };
     if !elements_diags.is_empty() {
-        let errors = rejection::load_errors(&program, &elements_diags);
-        let count = format!("{} error(s) loading the program", errors.len());
-        return Err(refusal(&errors, &count));
+        let errors = rejection::load_errors(&mut program, &elements_diags);
+        if !errors.is_empty() {
+            let count = format!("{} error(s) loading the program", errors.len());
+            return Err(refusal(&errors, &count));
+        }
     }
     // A repeated `_` in a library without wildcard variables (before 3.7, or
     // without the experiment) is a duplicate definition, as in the CFE.

@@ -159,15 +159,19 @@ fn of_the_evaluation(program: &Program, unit: UnitId, d: &Diagnostic) -> bool {
         .is_some_and(|c| dartforge_types::const_eval::CODES.contains(&c.info().name))
 }
 
-/// The errors of a load ([`dartforge_elements::load`]), which are all fatal.
-pub fn load_errors(program: &Program, diagnostics: &[Diagnostic]) -> Vec<CompileError> {
+/// The errors of a load ([`dartforge_elements::load`]) the CFE refuses the
+/// program on: all of them, but for what an enum may have in a library older
+/// than enhanced enums, where the CFE ignores the arguments of a constant:
+/// `program` loses them here. Comes before resolving the outline.
+pub fn load_errors(program: &mut Program, diagnostics: &[Diagnostic]) -> Vec<CompileError> {
+    let analyzer_only = analyzer_only::old_enum_syntax(program, diagnostics);
     let sources: HashMap<&Path, &str> = program
         .units
         .iter()
         .filter_map(|u| Some((u.path.as_deref()?, u.source.as_str())))
         .collect();
     let mut out: Vec<CompileError> = Vec::new();
-    for d in diagnostics {
+    for (d, _) in (diagnostics.iter().zip(&analyzer_only)).filter(|(_, only)| !**only) {
         let code = d.code.map(|c| c.info().name);
         let e = match &d.place {
             None => CompileError::without_place(d.message.clone()),
@@ -188,6 +192,7 @@ pub fn load_errors(program: &Program, diagnostics: &[Diagnostic]) -> Vec<Compile
             out.push(e);
         }
     }
+    analyzer_only::drop_old_enum_arguments(program, diagnostics);
     out
 }
 

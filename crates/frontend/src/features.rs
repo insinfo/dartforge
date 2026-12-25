@@ -74,8 +74,8 @@ impl std::fmt::Display for LanguageVersion {
 /// A language feature whose presence depends on the version (or on an
 /// experiment).
 ///
-/// Only the features after the 3.6 floor and the experiments DartForge
-/// tracks go here. The names are those of `tools/experimental_features.yaml`.
+/// The features whose syntax or meaning depends on the version of the library,
+/// before and after the 3.6 floor, and the experiments DartForge tracks go here. The names are those of `tools/experimental_features.yaml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Feature {
@@ -124,12 +124,35 @@ pub enum Feature {
     /// Experiment (no `enabledIn`): declaration-site variance, `class C<in T>`,
     /// `<out T>`, `<inout T>`.
     Variance,
+    /// 2.15 — `C.new`, the constructor tear-off `C.name` and the explicit
+    /// instantiation `f<int>`.
+    ConstructorTearoffs,
+    /// 3.6 — `1_000`.
+    DigitSeparators,
+    /// 2.17 — enums with type parameters, clauses, constructor arguments and
+    /// members.
+    EnhancedEnums,
+    /// 3.3 — `extension type`.
+    InlineClass,
+    /// 2.17 — a positional argument after a named one.
+    NamedArgumentsAnywhere,
+    /// 3.0 — patterns, `switch` expressions, `if`-`case` and the implicit break of
+    /// a `case`.
+    Patterns,
+    /// 3.0 — record types and literals.
+    Records,
+    /// 2.17 — `super.x` in a parameter list.
+    SuperParameters,
+    /// 2.14 — `>>>`, `>>>=` and `operator >>>`.
+    TripleShift,
+    /// 2.19 — `library;`.
+    UnnamedLibraries,
 }
 
 impl Feature {
     /// All of them, in declaration order (the index is the bit in
     /// [`LibraryFeatures`]).
-    pub const ALL: [Feature; 19] = [
+    pub const ALL: [Feature; 29] = [
         Feature::WildcardVariables,
         Feature::InferenceUsingBounds,
         Feature::NullAwareElements,
@@ -149,6 +172,16 @@ impl Feature {
         Feature::InferenceUpdate2,
         Feature::InferenceUpdate3,
         Feature::Variance,
+        Feature::ConstructorTearoffs,
+        Feature::DigitSeparators,
+        Feature::EnhancedEnums,
+        Feature::InlineClass,
+        Feature::NamedArgumentsAnywhere,
+        Feature::Patterns,
+        Feature::Records,
+        Feature::SuperParameters,
+        Feature::TripleShift,
+        Feature::UnnamedLibraries,
     ];
 
     /// Experiment name in `tools/experimental_features.yaml` (also the value of
@@ -174,6 +207,16 @@ impl Feature {
             Feature::InferenceUpdate1 => "inference-update-1",
             Feature::InferenceUpdate2 => "inference-update-2",
             Feature::InferenceUpdate3 => "inference-update-3",
+            Feature::ConstructorTearoffs => "constructor-tearoffs",
+            Feature::DigitSeparators => "digit-separators",
+            Feature::EnhancedEnums => "enhanced-enums",
+            Feature::InlineClass => "inline-class",
+            Feature::NamedArgumentsAnywhere => "named-arguments-anywhere",
+            Feature::Patterns => "patterns",
+            Feature::Records => "records",
+            Feature::SuperParameters => "super-parameters",
+            Feature::TripleShift => "triple-shift",
+            Feature::UnnamedLibraries => "unnamed-libraries",
         }
     }
 
@@ -201,6 +244,16 @@ impl Feature {
             Feature::InferenceUpdate1 => Some(LanguageVersion::new(2, 18)),
             Feature::InferenceUpdate2 => Some(LanguageVersion::new(3, 2)),
             Feature::InferenceUpdate3 => Some(LanguageVersion::new(3, 4)),
+            Feature::ConstructorTearoffs => Some(LanguageVersion::new(2, 15)),
+            Feature::DigitSeparators => Some(LanguageVersion::new(3, 6)),
+            Feature::EnhancedEnums => Some(LanguageVersion::new(2, 17)),
+            Feature::InlineClass => Some(LanguageVersion::new(3, 3)),
+            Feature::NamedArgumentsAnywhere => Some(LanguageVersion::new(2, 17)),
+            Feature::Patterns => Some(LanguageVersion::new(3, 0)),
+            Feature::Records => Some(LanguageVersion::new(3, 0)),
+            Feature::SuperParameters => Some(LanguageVersion::new(2, 17)),
+            Feature::TripleShift => Some(LanguageVersion::new(2, 14)),
+            Feature::UnnamedLibraries => Some(LanguageVersion::new(2, 19)),
         }
     }
 
@@ -236,23 +289,13 @@ impl Feature {
     /// compiled at the current version, so `--enable-experiment` accepts them
     /// and does nothing, as the 3.6.2 tools do with a released flag
     /// (`experiments.g.dart`, `releaseVersion`).
-    pub const RELEASED_AT_FLOOR: [&'static str; 16] = [
+    pub const RELEASED_AT_FLOOR: [&'static str; 6] = [
         "constant-update-2018",
-        "constructor-tearoffs",
         "control-flow-collections",
-        "digit-separators",
-        "enhanced-enums",
         "extension-methods",
-        "inline-class",
-        "named-arguments-anywhere",
         "non-nullable",
-        "patterns",
-        "records",
         "set-literals",
         "spread-collections",
-        "super-parameters",
-        "triple-shift",
-        "unnamed-libraries",
     ];
 
     /// `name` is one of [`Feature::RELEASED_AT_FLOOR`].
@@ -541,6 +584,16 @@ mod tests {
             Feature::InferenceUpdate1,
             Feature::InferenceUpdate2,
             Feature::InferenceUpdate3,
+            Feature::ConstructorTearoffs,
+            Feature::DigitSeparators,
+            Feature::EnhancedEnums,
+            Feature::InlineClass,
+            Feature::NamedArgumentsAnywhere,
+            Feature::Patterns,
+            Feature::Records,
+            Feature::SuperParameters,
+            Feature::TripleShift,
+            Feature::UnnamedLibraries,
         ];
         assert!(
             Feature::ALL
