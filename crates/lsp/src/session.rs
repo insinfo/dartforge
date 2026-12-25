@@ -29,6 +29,7 @@
 
 use crate::DocumentStore;
 use crate::project::{Project, project_dirs};
+use dartforge_elements::file_mark::FileMark;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -57,17 +58,27 @@ pub(crate) enum Scope {
     Search { root: PathBuf, name: String },
 }
 
+impl Scope {
+    /// The project's root.
+    fn root(&self) -> PathBuf {
+        match self {
+            Scope::Library(file) => crate::project::project_root(file),
+            Scope::Project(root) | Scope::Search { root, .. } => root.clone(),
+        }
+    }
+}
+
 /// What must stay the same for the entry to be valid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Key {
     scope: Scope,
     /// (URI, version, size) of each open document, in order.
     open: Vec<(String, i32, usize)>,
-    /// Files read from disk during the load, with (date, size).
-    disk: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
-    /// The folders of the project at load time, with their modification
-    /// times (a file created or removed in one changes it).
-    dirs: Vec<(PathBuf, Option<SystemTime>)>,
+    /// Files read from disk during the load, as they were read.
+    disk: Vec<(PathBuf, FileMark)>,
+    /// The folders of the project as they were before the load (a file created
+    /// or removed in one changes it).
+    dirs: Vec<(PathBuf, FileMark)>,
 }
 
 /// Session counters (measurement and tests).
@@ -185,7 +196,7 @@ impl Session {
 
     /// The entry's files are as on disk (compared, unless the watcher is
     /// trusted and reported nothing since a recent comparison).
-    fn disk_still_equal(&mut self, key: &Key) -> bool {
+    fn disk_still_equal(&mut self, key: &mut Key) -> bool {
         if self.trust_watcher
             && !self.disk_dirty
             && self.disk_checked.is_some_and(|t| t.elapsed() < DISK_TRUST)
@@ -251,6 +262,7 @@ impl Session {
     /// `didClose` of `uri` (already out of `documents`): the entry stays valid
     /// when the disk text is what the unit has; otherwise it drops.
     pub(crate) fn close(&mut self, documents: &DocumentStore, uri: &str) {
+        let since = SystemTime::now();
         let disk = crate::project::uri_file(uri).and_then(|c| std::fs::read_to_string(c).ok());
         if !self.keep(documents, uri, disk) {
             self.invalidate();
@@ -262,9 +274,9 @@ impl Session {
             && let Some(p) = project.program().unit(u).path.clone()
             && !key.disk.iter().any(|(q, _)| *q == p)
         {
-            let m = metadata(&p);
-            key.disk.push((p, m));
-            key.disk.sort();
+            let mark = FileMark::of_text(&p, &project.program().unit(u).source, since);
+            key.disk.push((p, mark));
+            key.disk.sort_by(|a, b| a.0.cmp(&b.0));
         }
     }
 
@@ -374,8 +386,8 @@ impl Session {
             (key, project, serves)
         });
         let serve = match key {
-            Some((key, project, serves)) => {
-                let serve = serves && self.disk_still_equal(&key);
+            Some((mut key, project, serves)) => {
+                let serve = serves && self.disk_still_equal(&mut key);
                 self.entry = Some((key, project));
                 serve
             }
@@ -387,6 +399,9 @@ impl Session {
         }
         self.invalidate();
         crate::memory::log("before a session load");
+        // Before the load, so that what changes during it is seen.
+        let since = SystemTime::now();
+        let dirs = project_dirs(&scope.root());
         let project = load()?;
         crate::memory::log("after a session load");
         self.stats.loaded += 1;
@@ -400,8 +415,8 @@ impl Session {
             return Some(Use::Own(Box::new(project)));
         }
         let key = Key {
-            disk: read_files(&project, documents),
-            dirs: project_dirs(&project.root),
+            disk: read_files(&project, documents, since),
+            dirs,
             scope,
             open,
         };
@@ -458,12 +473,6 @@ fn open(documents: &DocumentStore) -> Vec<(String, i32, usize)> {
     v
 }
 
-/// Modification date and size of a file.
-fn metadata(path: &Path) -> Option<(SystemTime, u64)> {
-    let m = std::fs::metadata(path).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-
 /// The roots of the pub cache: `PUB_CACHE`, or pub's default for the platform.
 fn pub_cache_roots() -> &'static [PathBuf] {
     static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
@@ -501,38 +510,38 @@ fn immutable(project: &Project, unit: &dartforge_elements::model::Unit) -> bool 
     })
 }
 
-/// The files the load read from disk (the open ones came from the editor),
-/// without the [`immutable`] ones.
+/// The files the load that started at `since` read from disk (the open ones
+/// came from the editor), without the [`immutable`] ones.
 fn read_files(
     project: &Project,
     documents: &DocumentStore,
-) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
-    let mut v: Vec<(PathBuf, Option<(SystemTime, u64)>)> = project
+    since: SystemTime,
+) -> Vec<(PathBuf, FileMark)> {
+    let mut v: Vec<(PathBuf, FileMark)> = project
         .program()
         .units
         .iter()
         .filter(|u| !immutable(project, u))
-        .filter_map(|u| u.path.clone())
-        .filter(|p| {
+        .filter_map(|u| Some((u.path.clone()?, u)))
+        .filter(|(p, _)| {
             url::Url::from_file_path(p)
                 .ok()
                 .is_none_or(|u| documents.get(u.as_str()).is_none())
         })
-        .map(|p| {
-            let m = metadata(&p);
-            (p, m)
+        .map(|(p, u)| {
+            let mark = FileMark::of_text(&p, &u.source, since);
+            (p, mark)
         })
         .collect();
-    v.sort();
-    v.dedup();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v.dedup_by(|a, b| a.0 == b.0);
     v
 }
 
 /// The disk is still as it was at load time.
-fn disk_equal(key: &Key) -> bool {
-    key.disk.iter().all(|(p, m)| metadata(p) == *m)
-        && key
-            .dirs
-            .iter()
-            .all(|(d, m)| std::fs::metadata(d).and_then(|x| x.modified()).ok() == *m)
+fn disk_equal(key: &mut Key) -> bool {
+    key.disk
+        .iter_mut()
+        .chain(&mut key.dirs)
+        .all(|(path, mark)| mark.still(path))
 }

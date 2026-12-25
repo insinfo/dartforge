@@ -829,7 +829,8 @@ fn resolve_open(base_uri: &str, path: &str) -> Option<String> {
     if resolved.scheme() != "file" || resolved.query().is_some() || resolved.fragment().is_some() {
         return None;
     }
-    Some(resolved.to_string())
+    let resolved = resolved.to_string();
+    Some(crate::spelling::on_disk(&resolved).unwrap_or(resolved))
 }
 
 /// Resolves the symbol under the cursor to the open document that declares it.

@@ -26,6 +26,7 @@ use crate::executor::{
     ExecutorError, ExtensionsRequest, RuntimeExtensions,
 };
 use dartforge_dfexec::ProcessChannel;
+use dartforge_elements::cache_dir;
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -279,14 +280,38 @@ fn mtime(p: &Path) -> Option<SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// Is the kernel still valid? It exists, and no file the compilation read
-/// is newer than it (or has disappeared).
-fn kernel_is_valid(dill: &Path, depfile: &Path) -> bool {
-    let (Some(t), Ok(text)) = (mtime(dill), std::fs::read_to_string(depfile)) else {
+/// Gives `artifact` the date its compilation started, for
+/// [`artifact_is_valid`]: a source that changed while it was compiled is newer.
+///
+/// # Errors
+/// The date cannot be set.
+pub(crate) fn date_from_start(artifact: &Path, start: SystemTime) -> Result<(), String> {
+    std::fs::File::options()
+        .write(true)
+        .open(artifact)
+        .and_then(|f| f.set_modified(start))
+        .map_err(|e| format!("{}: {e}", artifact.display()))
+}
+
+/// Is the kernel or executable still valid? It exists, and every file its
+/// compilation read is still there and older than the start of that
+/// compilation ([`date_from_start`]). One with the same date (a file system of
+/// whole seconds) may have changed after it was read. The files in `work_dir`
+/// are the bootstrap's: their content is in the artifact's key, and they are
+/// written right before the compilation.
+pub(crate) fn artifact_is_valid(artifact: &Path, depfile: &Path, work_dir: &Path) -> bool {
+    let (Some(start), Ok(text)) = (mtime(artifact), std::fs::read_to_string(depfile)) else {
         return false;
     };
+    let canonical = dartforge_elements::config::canonicalize(work_dir).ok();
+    let in_key = |d: &Path| {
+        d.starts_with(work_dir) || canonical.as_deref().is_some_and(|w| d.starts_with(w))
+    };
     let deps = depfile_deps(&text);
-    !deps.is_empty() && deps.iter().all(|d| mtime(d).is_some_and(|m| m <= t))
+    !deps.is_empty()
+        && deps
+            .iter()
+            .all(|d| mtime(d).is_some_and(|m| m < start || in_key(d)))
 }
 
 /// The files the builder bootstrap needs, already written.
@@ -396,11 +421,12 @@ impl VmExecutor {
         let dill = t.join(format!("bootstrap-{key}.dill"));
         let depfile = t.join(format!("bootstrap-{key}.d"));
         self.measurement = VmMeasurement::default();
-        if kernel_is_valid(&dill, &depfile) {
+        if artifact_is_valid(&dill, &depfile, t) {
             self.measurement.kernel_reused = true;
         } else {
             let t0 = Instant::now();
-            let temporary = t.join(format!("bootstrap-{key}.dill.tmp"));
+            let start = SystemTime::now();
+            let temporary = t.join(format!("bootstrap-{key}.{}.tmp", cache_dir::unique()));
             let output = std::process::Command::new(&self.cfg.dart)
                 .current_dir(&self.cfg.root)
                 .arg("compile")
@@ -414,12 +440,14 @@ impl VmExecutor {
                 .output()
                 .map_err(|e| format!("could not run {}: {e}", self.cfg.dart.display()))?;
             if !output.status.success() {
+                let _ = std::fs::remove_file(&temporary);
                 return Err(format!(
                     "compiling the builder bootstrap failed:\n{}{}",
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
+            date_from_start(&temporary, start)?;
             std::fs::rename(&temporary, &dill).map_err(|e| error(&dill, e))?;
             // Kernels with old keys are no longer useful.
             if let Ok(ls) = std::fs::read_dir(t) {
@@ -561,6 +589,41 @@ impl DartExecutor for VmExecutor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A source with the date of the compilation's start (a file system of
+    /// whole seconds) may have changed after it was read.
+    #[test]
+    fn an_artifact_is_valid_only_over_older_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let (source, own, artifact, dep) = (
+            dir.path().join("a.dart"),
+            work.join("main.dart"),
+            work.join("x.dill"),
+            work.join("x.d"),
+        );
+        for file in [&source, &own, &artifact] {
+            std::fs::write(file, "").unwrap();
+        }
+        let list = |files: &[&Path]| {
+            let names: Vec<_> = files.iter().map(|f| f.to_string_lossy()).collect();
+            std::fs::write(&dep, format!("x.dill: {}\n", names.join(" "))).unwrap();
+        };
+        let at = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        date_from_start(&artifact, at(1000)).unwrap();
+        date_from_start(&own, at(1000)).unwrap();
+        list(&[&source, &own]);
+        date_from_start(&source, at(999)).unwrap();
+        assert!(artifact_is_valid(&artifact, &dep, &work));
+        date_from_start(&source, at(1000)).unwrap();
+        assert!(!artifact_is_valid(&artifact, &dep, &work));
+        // What the bootstrap wrote is in the key.
+        list(&[&own]);
+        assert!(artifact_is_valid(&artifact, &dep, &work));
+        std::fs::remove_file(&own).unwrap();
+        assert!(!artifact_is_valid(&artifact, &dep, &work));
+    }
 
     #[test]
     fn depfile_with_escaped_spaces() {

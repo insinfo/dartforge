@@ -239,7 +239,7 @@ Duas aplicações concretas, nesta ordem:
    depende do arquivo, não do programa: é um índice (símbolo → unidades,
    unidade → referências e seletores) que deveria ser construído uma vez e
    lido do disco, como já se faz com o outline do SDK
-   (`target/dartforge/sdk-<hash>.bin`, 5 ms para ler contra ~105 ms de
+   (`sdk-<hash>.bin` no cache do usuário, 5 ms para ler contra ~105 ms de
    reanálise — `ESTADO.md` §1.6). O ponto fixo em cima do índice é barato;
    construir o índice é que não é.
 2. **Resumo por biblioteca do usuário**, para a etapa 5: declarações e

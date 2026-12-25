@@ -86,6 +86,7 @@ mod session;
 mod signature;
 mod snippets;
 mod sort_members;
+mod spelling;
 mod structure;
 mod symbol_metadata;
 mod symbols;

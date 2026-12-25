@@ -18,13 +18,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
-/// What one `stat` said.
+/// What one `stat` said, and when it was asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Entry {
     Missing,
-    File(crate::unit_cache::FileStamp),
-    Dir,
+    File(crate::unit_cache::FileStamp, SystemTime),
+    Dir(crate::unit_cache::FileStamp, SystemTime),
     Other,
 }
 
@@ -107,11 +108,14 @@ pub fn forget(paths: &[PathBuf]) {
 }
 
 fn entry(path: &Path) -> Entry {
-    let read = || match std::fs::metadata(path) {
-        Err(_) => Entry::Missing,
-        Ok(m) if m.is_file() => Entry::File(crate::unit_cache::FileStamp::of(&m)),
-        Ok(m) if m.is_dir() => Entry::Dir,
-        Ok(_) => Entry::Other,
+    let read = || {
+        let asked = SystemTime::now();
+        match std::fs::metadata(path) {
+            Err(_) => Entry::Missing,
+            Ok(m) if m.is_file() => Entry::File(crate::unit_cache::FileStamp::of(&m), asked),
+            Ok(m) if m.is_dir() => Entry::Dir(crate::unit_cache::FileStamp::of(&m), asked),
+            Ok(_) => Entry::Other,
+        }
     };
     {
         let mut s = state();
@@ -135,19 +139,28 @@ fn entry(path: &Path) -> Entry {
 
 /// [`Path::is_file`], from the cache when it is on.
 pub fn is_file(path: &Path) -> bool {
-    matches!(entry(path), Entry::File(_))
+    matches!(entry(path), Entry::File(..))
 }
 
 /// [`Path::is_dir`], from the cache when it is on.
 pub fn is_dir(path: &Path) -> bool {
-    entry(path) == Entry::Dir
+    matches!(entry(path), Entry::Dir(..))
 }
 
 /// The date and size of the file at `path` (`None` when it is not a file
 /// there), from the cache when it is on.
 pub fn stamp(path: &Path) -> Option<crate::unit_cache::FileStamp> {
     match entry(path) {
-        Entry::File(s) => Some(s),
+        Entry::File(s, _) => Some(s),
+        _ => None,
+    }
+}
+
+/// The date and size of the file or folder at `path`, with the moment the disk
+/// was asked for them ([`crate::file_mark::is_settled`]).
+pub(crate) fn dated(path: &Path) -> Option<(crate::unit_cache::FileStamp, SystemTime)> {
+    match entry(path) {
+        Entry::File(s, asked) | Entry::Dir(s, asked) => Some((s, asked)),
         _ => None,
     }
 }

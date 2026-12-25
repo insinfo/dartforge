@@ -15,9 +15,12 @@
 //!
 //! Condition of use: the same [`dartforge_intern::Interner`] as the previous
 //! analyses, because the nodes keep `SymbolId`s from that arena.
+use crate::file_mark::{Check, FileMark};
 use crate::model::{Program, Unit, UnitRole};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::SystemTime;
 
 /// Cheap identity of a file: what the `mtime` and the size say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,12 +52,14 @@ impl FileStamp {
 }
 
 /// Units kept between compilations, by path.
-#[derive(Default)]
 pub struct AnalyzedUnitCache {
     units: HashMap<PathBuf, Unit>,
-    /// The file's stamp when the unit was analyzed; `None` for a file the load
-    /// asked for and could not read (its creation is a change too).
-    marks: HashMap<PathBuf, Option<FileStamp>>,
+    /// The file's mark when the unit was analyzed, also of a file the load
+    /// asked for and could not read (its creation is a change too). A scan
+    /// settles the marks it finds unchanged.
+    marks: Mutex<HashMap<PathBuf, FileMark>>,
+    /// The current load started here: the files it reads are read after this.
+    since: SystemTime,
     /// Units reused in the current load.
     pub reused: usize,
     /// The paths of the units of each reclaimed `dart:` library, in order, by
@@ -64,9 +69,25 @@ pub struct AnalyzedUnitCache {
     sdk_libraries: HashMap<String, Vec<PathBuf>>,
 }
 
+impl Default for AnalyzedUnitCache {
+    fn default() -> Self {
+        Self {
+            units: HashMap::new(),
+            marks: Mutex::default(),
+            since: SystemTime::UNIX_EPOCH,
+            reused: 0,
+            sdk_libraries: HashMap::new(),
+        }
+    }
+}
+
 impl AnalyzedUnitCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn marks(&self) -> MutexGuard<'_, HashMap<PathBuf, FileMark>> {
+        self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn len(&self) -> usize {
@@ -80,7 +101,7 @@ impl AnalyzedUnitCache {
     /// Forgets a unit (edited or deleted file).
     pub fn invalidate(&mut self, path: &Path) {
         self.units.remove(path);
-        self.marks.remove(path);
+        self.marks().remove(path);
     }
 
     /// Drops the kept unit of `path` but goes on watching the file: the next
@@ -102,12 +123,12 @@ impl AnalyzedUnitCache {
     /// file again. Called before the read, so that a write after it counts as a
     /// change.
     pub fn watch(&mut self, path: &Path) {
-        self.annotate_marker(path);
+        self.annotate_marker(path, None);
     }
 
     pub fn clear(&mut self) {
         self.units.clear();
-        self.marks.clear();
+        self.marks().clear();
         self.sdk_libraries.clear();
     }
 
@@ -116,14 +137,14 @@ impl AnalyzedUnitCache {
     /// again, and the maps keep the capacity of the largest such moment.
     pub fn shrink(&mut self) {
         self.units.shrink_to_fit();
-        self.marks.shrink_to_fit();
+        self.marks().shrink_to_fit();
         self.sdk_libraries.shrink_to_fit();
     }
 
     /// Takes every kept unit out of the cache, which ends up empty (the
     /// resident's memory measure drops them group by group).
     pub fn take_all(&mut self) -> Vec<Unit> {
-        self.marks.clear();
+        self.marks().clear();
         self.sdk_libraries.clear();
         self.units.drain().map(|(_, u)| u).collect()
     }
@@ -137,6 +158,7 @@ impl AnalyzedUnitCache {
     /// Resets the load counters (the loader calls this when starting).
     pub fn start_load(&mut self) {
         self.reused = 0;
+        self.since = SystemTime::now();
     }
 
     /// Kept paths whose file changed (or disappeared) since the analysis.
@@ -145,42 +167,51 @@ impl AnalyzedUnitCache {
     /// parallel** (on Windows each `stat` goes through the antivirus and in
     /// series would cost seconds), without reading content.
     pub fn changed(&self) -> Vec<PathBuf> {
-        let paths: Vec<(&PathBuf, Option<FileStamp>)> =
-            self.marks.iter().map(|(p, m)| (p, *m)).collect();
+        let mut marks = self.marks();
+        let paths: Vec<(&PathBuf, FileMark)> = marks.iter().map(|(p, m)| (p, *m)).collect();
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4)
             .min(8);
-        if paths.len() < 32 || threads < 2 {
-            return paths
-                .into_iter()
-                .filter(|(p, m)| FileStamp::read(p) != *m)
-                .map(|(p, _)| p.clone())
-                .collect();
-        }
-        let next_index = std::sync::atomic::AtomicUsize::new(0);
-        let batches: Vec<Vec<PathBuf>> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..threads)
-                .map(|_| {
-                    s.spawn(|| {
-                        let mut mine = Vec::new();
-                        loop {
-                            let i = next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some((p, m)) = paths.get(i) else { break };
-                            if FileStamp::read(p) != *m {
-                                mine.push((*p).clone());
+        let different = |(p, mark): &(&PathBuf, FileMark)| match mark.check(p) {
+            Check::Same => None,
+            found => Some((p.to_path_buf(), found)),
+        };
+        let found: Vec<(PathBuf, Check)> = if paths.len() < 32 || threads < 2 {
+            paths.iter().filter_map(different).collect()
+        } else {
+            let next_index = std::sync::atomic::AtomicUsize::new(0);
+            std::thread::scope(|s| {
+                let handles: Vec<_> = (0..threads)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let mut mine = Vec::new();
+                            loop {
+                                let i =
+                                    next_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(x) = paths.get(i) else { break };
+                                mine.extend(different(x));
                             }
-                        }
-                        mine
+                            mine
+                        })
                     })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap_or_default())
-                .collect()
-        });
-        batches.into_iter().flatten().collect()
+                    .collect();
+                handles
+                    .into_iter()
+                    .flat_map(|h| h.join().unwrap_or_default())
+                    .collect()
+            })
+        };
+        let mut changed = Vec::new();
+        for (path, check) in found {
+            match check {
+                Check::Settled(mark) => {
+                    marks.insert(path, mark);
+                }
+                _ => changed.push(path),
+            }
+        }
+        changed
     }
 
     /// Kept paths (what the session watches).
@@ -222,11 +253,17 @@ impl AnalyzedUnitCache {
         Some(units)
     }
 
-    /// Records the stamp of a freshly read file, or that it could not be read
-    /// (one `stat`, at read time — it is the only disk query the load makes per
-    /// new file).
-    pub(crate) fn annotate_marker(&mut self, path: &Path) {
-        self.marks.insert(path.to_path_buf(), FileStamp::read(path));
+    /// Records the mark of a file the current load read as `text`, or (`None`)
+    /// of what is there now: it could not be read, is about to be, or the load
+    /// has its text from elsewhere (an open document). One `stat`: the only disk
+    /// query the load makes per new file, but for the ones written in the last
+    /// two seconds ([`crate::file_mark`]).
+    pub(crate) fn annotate_marker(&mut self, path: &Path, text: Option<&str>) {
+        let mark = match text {
+            Some(text) => FileMark::of_text(path, text, self.since),
+            None => FileMark::read(path),
+        };
+        self.marks().insert(path.to_path_buf(), mark);
     }
 
     /// Collects units taken out of a program that stays in use (those after its

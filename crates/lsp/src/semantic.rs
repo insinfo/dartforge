@@ -97,7 +97,11 @@ impl SemanticAnalyzer {
     /// let a = dartforge_lsp::SemanticAnalyzer::new(None);
     /// assert_eq!(a.session_stats().loaded, 0);
     /// ```
-    pub fn new(sdk: Option<SdkLayout>) -> Self {
+    pub fn new(mut sdk: Option<SdkLayout>) -> Self {
+        // The programs are compared with folder listings and open documents.
+        if let Some(sdk) = &mut sdk {
+            sdk.disk_names = true;
+        }
         let display_reference = sdk.as_ref().map_or(
             crate::query::DisplayReference::default(),
             crate::query::DisplayReference::for_sdk,
@@ -1250,7 +1254,8 @@ pub(crate) fn owning_library(
             return dartforge_elements::config::PackageConfig::load(&config)
                 .ok()?
                 .resolve_package_uri(&uri)
-                .ok();
+                .ok()
+                .map(|p| key(&p));
         }
         return Some(key(&path.parent()?.join(uri)));
     }
@@ -2295,18 +2300,32 @@ fn run_index_child(exe: &std::path::Path, request: &IndexRequest) -> Option<Vec<
     output.status.success().then_some(output.stdout)
 }
 
-/// Where the index of `root` is kept between sessions (the user's cache).
+/// Where the index of `root` is kept between sessions: beside the package
+/// configuration of the project it describes.
 fn index_cache_path(root: &std::path::Path, sdk: &std::path::Path) -> Option<std::path::PathBuf> {
     let key = format!("{}\n{}", root.display(), sdk.display());
     let name = format!(
         "reference-index-{:016x}.bin",
         crate::reference_index::text_stamp(&key)
     );
-    Some(
-        dartforge_elements::distribution::user_cache()?
-            .join("lsp")
-            .join(name),
-    )
+    let project = dartforge_elements::cache_dir::project(&root.join("pubspec.yaml"), None).ok()?;
+    Some(project.join("lsp").join(name))
+}
+
+/// Keeps `bytes` as the index at `path`, and removes the indexes nobody reads
+/// any more (those of other SDKs, and those the versions up to 24/12/2026 kept
+/// in the user's cache).
+fn keep_index(path: &std::path::Path, bytes: &[u8]) {
+    use dartforge_elements::{cache_dir, distribution};
+    let (prefix, suffix) = ("reference-index-", ".bin");
+    if cache_dir::write(path, bytes).is_ok()
+        && let Some(dir) = path.parent()
+    {
+        cache_dir::tidy(dir, prefix, suffix, 8, Some(path));
+    }
+    if let Some(old) = distribution::user_cache() {
+        cache_dir::tidy(&old.join("lsp"), prefix, suffix, 0, None);
+    }
 }
 
 /// The index of `root` kept by an earlier session, when its SDK and package
@@ -2531,9 +2550,8 @@ impl SemanticAnalyzer {
                 let (sender, receiver) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
                     let bytes = run_index_child(&exe, &request);
-                    if let (Some(b), Some(c)) = (&bytes, cache) {
-                        let _ = c.parent().map(std::fs::create_dir_all);
-                        let _ = std::fs::write(c, b);
+                    if let (Some(bytes), Some(path)) = (&bytes, cache) {
+                        keep_index(&path, bytes);
                     }
                     let _ = sender.send(bytes);
                 });

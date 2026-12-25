@@ -29,6 +29,8 @@
 //! from the added files, before the remaining available libraries.
 
 use crate::fuzzy_matcher::{Matcher, Style};
+use dartforge_elements::file_mark::FileMark;
+use dartforge_elements::unit_cache::FileStamp;
 use dartforge_frontend::ast::{
     self, Annotation, Ast, DeclKind, DirectiveKind, FunctionKind, MemberKind, TypeKind,
 };
@@ -586,12 +588,12 @@ struct OpenDependencies {
     exports: Vec<Dependency>,
 }
 
-/// An unavailable file, its size and date on disk, or the open text's size
+/// An unavailable file, its mark on disk, or the open text's size
 /// and digest. Absence must be tracked for generated parts too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Fingerprint {
     Missing,
-    Disk(Option<SystemTime>, u64),
+    Disk(FileMark),
     Open(usize, u64),
 }
 
@@ -640,15 +642,17 @@ struct DiscoveryContext<'a> {
 #[derive(Debug, Clone)]
 struct DiskState {
     is_file: bool,
-    fingerprint: Option<Fingerprint>,
+    /// The date and size, and when the disk was asked for them.
+    dated: Option<(FileStamp, SystemTime)>,
 }
 
 impl DiskState {
     fn read(path: &Path) -> Self {
+        let asked = SystemTime::now();
         let metadata = std::fs::metadata(path).ok();
         Self {
             is_file: metadata.as_ref().is_some_and(std::fs::Metadata::is_file),
-            fingerprint: metadata.map(|m| Fingerprint::Disk(m.modified().ok(), m.len())),
+            dated: metadata.map(|m| (FileStamp::of(&m), asked)),
         }
     }
 }
@@ -1345,21 +1349,24 @@ impl Index {
     fn library(&mut self, path: &Path, environment: &DiscoveryContext<'_>) -> Option<Arc<Library>> {
         // With the disk trusted (the watcher reported nothing since a recent
         // comparison), a file that is not open is as it was indexed.
-        let current = |p: &Path, i: &Fingerprint| match environment
+        let same = |p: &Path, f: &mut Fingerprint| match environment
             .open
             .get(dartforge_elements::generated::key_of(p).as_ref())
         {
-            Some(o) => o.clone(),
-            None if environment.trust_disk && !matches!(i, Fingerprint::Open(..)) => i.clone(),
-            None => environment
-                .disk
-                .state(p)
-                .fingerprint
-                .unwrap_or(Fingerprint::Missing),
+            Some(open) => open == f,
+            None if environment.trust_disk => !matches!(f, Fingerprint::Open(..)),
+            None => {
+                let now = environment.disk.state(p).dated;
+                match f {
+                    Fingerprint::Missing => now.is_none(),
+                    Fingerprint::Disk(mark) => mark.settle(mark.check_dated(p, now)),
+                    Fingerprint::Open(..) => false,
+                }
+            }
         };
         if let Some(e) = self.entries.get_mut(path)
             && (e.checked_at == self.search_generation
-                || e.files.iter().all(|(p, i)| current(p, i) == *i))
+                || e.files.iter_mut().all(|(p, f)| same(p, f)))
         {
             e.checked_at = self.search_generation;
             return e.library.clone();
@@ -1486,9 +1493,10 @@ impl Index {
             if let (Some((_, t)), Some(i)) = (open_texts.get(k.as_ref()), open.get(k.as_ref())) {
                 return Some((t.clone(), i.clone()));
             }
-            let i = disk.state(p).fingerprint?;
+            let (stamp, asked) = disk.state(p).dated?;
             let t = std::fs::read_to_string(p).ok()?;
-            Some((t, i))
+            let mark = FileMark::with(stamp, asked, &t);
+            Some((t, Fingerprint::Disk(mark)))
         };
         let read: &Reader<'_> = &read;
         let open = &open;
@@ -1944,16 +1952,16 @@ mod tests {
         let file = root.join("entry.dart");
         let absent = DiskSnapshot::new(true);
         assert!(!absent.state(&file).is_file);
-        assert_eq!(absent.state(&file).fingerprint, None);
+        assert_eq!(absent.state(&file).dated, None);
         std::fs::write(&file, "a").unwrap();
         assert!(!absent.state(&file).is_file);
         let present = DiskSnapshot::new(true);
-        let previous = present.state(&file).fingerprint;
+        let previous = present.state(&file).dated.map(|d| d.0);
         assert!(present.state(&file).is_file);
         std::fs::write(&file, "a longer declaration").unwrap();
-        assert_eq!(present.state(&file).fingerprint, previous);
+        assert_eq!(present.state(&file).dated.map(|d| d.0), previous);
         let edited = DiskSnapshot::new(true);
-        assert_ne!(edited.state(&file).fingerprint, previous);
+        assert_ne!(edited.state(&file).dated.map(|d| d.0), previous);
         assert!(edited.state(&file).is_file);
         std::fs::remove_file(&file).unwrap();
         assert!(edited.state(&file).is_file);
@@ -1965,7 +1973,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let directory = DiskSnapshot::new(true);
         assert!(!directory.state(&root).is_file);
-        assert!(directory.state(&root).fingerprint.is_some());
+        assert!(directory.state(&root).dated.is_some());
         std::fs::remove_dir_all(root).unwrap();
     }
 

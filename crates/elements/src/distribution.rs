@@ -16,7 +16,7 @@
 //! In a development tree there is no marker, and each query falls back to
 //! the environment variables and the repository (see the callers).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// The name of the file that marks the root of a distribution.
 pub const MARKER: &str = "dartforge-distribution.json";
@@ -67,15 +67,25 @@ pub fn llvm_tool(name_: &str) -> Option<PathBuf> {
 /// The user's cache directory for dartforge: `%LOCALAPPDATA%` on Windows,
 /// `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` elsewhere.
 pub fn user_cache() -> Option<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| Path::new(&h).join("Library/Caches"))
-    } else {
-        std::env::var_os("XDG_CACHE_HOME")
-            .filter(|d| !d.is_empty())
+    user_cache_of(&|name| std::env::var_os(name))
+}
+
+/// [`user_cache`] with the given environment.
+pub(crate) fn user_cache_of(
+    variable: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    // A relative path is not a place of the user's (the XDG rules ignore it).
+    let folder = |name: &str| {
+        variable(name)
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache")))
+            .filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        folder("LOCALAPPDATA")
+    } else if cfg!(target_os = "macos") {
+        folder("HOME").map(|h| h.join("Library/Caches"))
+    } else {
+        folder("XDG_CACHE_HOME").or_else(|| folder("HOME").map(|h| h.join(".cache")))
     }?;
     Some(base.join("dartforge"))
 }

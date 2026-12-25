@@ -937,13 +937,10 @@ pub fn compile_with_options<R>(
     // The production profile compiles the SDK too: the patches that drop
     // dynamic dispatch from the runtime (`sdk_patches`).
     if infer_sdk && std::env::var("DARTFORGE_JSPROD_SDK_PATCHES").map_or(true, |v| v != "0") {
-        sdk_patches::apply(
-            &mut sdk,
-            &dartforge_elements::SdkCache::directory().join("js-sdk-patches"),
-        );
+        sdk_patches::apply(&mut sdk);
     }
     rel.phase("SDK layout", t);
-    // Cache of the analyzed SDK (`target/dartforge/sdk-<hash>.bin`); the first
+    // Cache of the analyzed SDK (`sdk-<hash>.bin`, in the user's cache); the first
     // compilation builds it. `DARTFORGE_SDK_CACHE=0` turns it off.
     let t = Instant::now();
     let cache = if std::env::var("DARTFORGE_SDK_CACHE").is_ok_and(|v| v == "0") {
@@ -1075,10 +1072,7 @@ pub fn compile_with_options<R>(
             let cfg = dartforge_macros_host::vm::VmConfig {
                 dart,
                 api,
-                work_dir: entry
-                    .parent()
-                    .unwrap_or(std::path::Path::new("."))
-                    .join(".dart_tool/dartforge/macros"),
+                work_dir: dartforge_macros_host::work_dir(entry, packages)?,
             };
             let package_config_path = packages
                 .map(std::path::Path::to_path_buf)
@@ -1329,9 +1323,11 @@ pub fn write_with_options(
     static PATCHED_LENGTHS: std::sync::Mutex<Vec<PatchedLength>> =
         std::sync::Mutex::new(Vec::new());
     let dest = dir.join("dart_sdk.js");
+    let asked = std::time::SystemTime::now();
     let meta =
         std::fs::metadata(dart_sdk_js).map_err(|e| format!("{}: {e}", dart_sdk_js.display()))?;
     let key = (meta.len(), meta.modified().ok());
+    let stamp = dartforge_elements::unit_cache::FileStamp::of(&meta);
     let known = PATCHED_LENGTHS.lock().ok().and_then(|v| {
         v.iter()
             .find(|(p, l, m, _)| p == dart_sdk_js && (*l, *m) == key)
@@ -1346,7 +1342,9 @@ pub fn write_with_options(
             std::fs::write(&dest, patched.as_bytes())
                 .map_err(|e| format!("{} → {}: {e}", dart_sdk_js.display(), dest.display()))?;
         }
-        if let Ok(mut v) = PATCHED_LENGTHS.lock() {
+        if dartforge_elements::file_mark::is_settled(stamp.mtime_ns, asked)
+            && let Ok(mut v) = PATCHED_LENGTHS.lock()
+        {
             v.retain(|(p, ..)| p != dart_sdk_js);
             v.push((
                 dart_sdk_js.to_path_buf(),

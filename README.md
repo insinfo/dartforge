@@ -157,6 +157,11 @@ Native backend (Clang/LLVM 22.1.8; `scripts/env.ps1` sets up the environment):
 The `jit` feature needs the full LLVM distribution (`LLVM_SYS_221_PREFIX`, in
 `.cargo/config.toml`) and `LLVM-C.dll` on `PATH`; see [docs/JIT.md](docs/JIT.md).
 
+Caches go to the user's cache folder (`~/Library/Caches/dartforge`, `~/.cache/dartforge`,
+`%LOCALAPPDATA%\dartforge`) and, for what depends on a project, to `.dart_tool/dartforge` beside its
+`package_config.json`. `DARTFORGE_CACHE_DIR` or `dartforge --cache-dir <dir> <command>` names
+another folder; a `dartforge` in a Cargo build folder keeps its cache there.
+
 ## Verify
 
     cargo test --locked --workspace

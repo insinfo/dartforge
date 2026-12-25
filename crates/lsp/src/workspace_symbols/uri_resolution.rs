@@ -173,6 +173,21 @@ fn resolve_reference(
     generated_files: &[(PathBuf, PathBuf)],
     relative: impl FnOnce(&str) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
+    let target = written_reference(uri, sdk, packages, generated, generated_files, relative)?;
+    Some(match dartforge_elements::file_name::on_disk(&target) {
+        Cow::Borrowed(_) => target,
+        Cow::Owned(listed) => listed,
+    })
+}
+
+fn written_reference(
+    uri: &str,
+    sdk: Option<&SdkFiles>,
+    packages: &[(String, PathBuf)],
+    generated: &[(String, PathBuf, PathBuf)],
+    generated_files: &[(PathBuf, PathBuf)],
+    relative: impl FnOnce(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     let (reference, fragment) = uri.split_once('#').unwrap_or((uri, ""));
     // Dart Uri.isAbsolute excludes a nonempty fragment. SourceFactory rejects
     // such references, including package URIs whose files otherwise exist.

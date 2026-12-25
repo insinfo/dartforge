@@ -47,7 +47,8 @@ dartforge macros <entrada.dart> --materialize [--shape 3.6|current] --dart <dart
   recarregado, a montagem) com o executor de materialização — a nossa API
   numa VM Dart (`macros_host::vm`, o mesmo protocolo `dfexec/1` do executor
   nativo; o *bootstrap* e o `package_config.json` com `macros` apontando para
-  a nossa API são gerados em `.dart_tool/dartforge/macros/`);
+  a nossa API são gerados em `.dart_tool/dartforge/macros/<entrada>/`, ao lado
+  do `package_config.json` usado);
 * grava, para cada biblioteca com aplicação, `x.macro.dart` ao lado de
   `x.dart`, e diz a diretiva que a biblioteca precisa;
 * sem `--materialize`, imprime o texto.

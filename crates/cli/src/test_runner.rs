@@ -313,19 +313,14 @@ fn executable_name(stem: &str) -> String {
 /// compiler and the compile options, so its binary is reused across runs.
 fn host_binary(config: &Path, sdk: Option<&Path>) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let compiler = std::env::current_exe()?;
-    let compiler_metadata = fs::metadata(&compiler)?;
+    let compiler_identity = dartforge_elements::file_mark::identity(&compiler)?;
     let arguments = compile_arguments(config, sdk);
     let mut hash = Sha256::new();
     for part in [
         HOST_SOURCE.as_bytes(),
         &fs::read(config)?,
         compiler.to_string_lossy().as_bytes(),
-        &compiler_metadata.len().to_le_bytes(),
-        &compiler_metadata
-            .modified()?
-            .duration_since(UNIX_EPOCH)?
-            .as_nanos()
-            .to_le_bytes(),
+        compiler_identity.as_bytes(),
         arguments.join(" ").as_bytes(),
     ] {
         hash.update((part.len() as u64).to_le_bytes());
@@ -442,16 +437,22 @@ fn compile_suite(args: &[OsString]) -> Result<ExitCode, Box<dyn std::error::Erro
     };
     let cached = directory.join(&key).join(executable_name("suite"));
     if cached.is_file() && fs::copy(&cached, &output).is_ok() {
+        dartforge_elements::cache_dir::used(&directory.join(&key));
         return Ok(ExitCode::SUCCESS);
     }
     let status = compile()?;
     if status.success() && output.is_file() {
         let target = directory.join(&key);
         if fs::create_dir_all(&target).is_ok() {
-            let partial = target.join(format!("suite.{}", std::process::id()));
-            if fs::copy(&output, &partial).is_ok() && fs::rename(&partial, &cached).is_err() {
+            let partial = target.join(format!("suite.{}", dartforge_elements::cache_dir::unique()));
+            if fs::copy(&output, &partial)
+                .and_then(|_| fs::rename(&partial, &cached))
+                .is_err()
+            {
                 let _ = fs::remove_file(&partial);
             }
+            // The suites of earlier versions of the sources.
+            dartforge_elements::cache_dir::tidy(&directory, "", "", SUITES_KEPT, Some(&target));
         }
     }
     Ok(ExitCode::from(
@@ -461,6 +462,9 @@ fn compile_suite(args: &[OsString]) -> Result<ExitCode, Box<dyn std::error::Erro
             .unwrap_or(1),
     ))
 }
+
+/// How many compiled suites a project keeps.
+const SUITES_KEPT: usize = 256;
 
 /// The cache key of a suite compilation and the cache directory, or `None`
 /// when some input cannot be read.
@@ -488,18 +492,9 @@ fn suite_key(bootstrap: &Path, arguments: &[OsString]) -> Option<(String, PathBu
     part(suite.to_string_lossy().as_bytes());
     part(after.as_bytes());
     let compiler = std::env::current_exe().ok()?;
-    let metadata = fs::metadata(&compiler).ok()?;
     part(compiler.to_string_lossy().as_bytes());
-    part(&metadata.len().to_le_bytes());
-    part(
-        &metadata
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos()
-            .to_le_bytes(),
-    );
+    let identity = dartforge_elements::file_mark::identity(&compiler).ok()?;
+    part(identity.as_bytes());
     part(arguments.join("\0").as_bytes());
     let configuration = fs::read(&config).ok()?;
     part(&configuration);
@@ -538,12 +533,14 @@ fn suite_key(bootstrap: &Path, arguments: &[OsString]) -> Option<(String, PathBu
         .take(16)
         .map(|b| format!("{b:02x}"))
         .collect();
-    Some((key, config.parent()?.join("dartforge/test-suites")))
+    let directory = dartforge_elements::cache_dir::project(&suite, Some(&config)).ok()?;
+    Some((key, directory.join("test-suites")))
 }
 
-/// Feeds the path, size and modification time of every file below `root`
+/// Feeds the path and identity (size, modification time) of every file below `root`
 /// (sorted), skipping `.dart_tool`, `.git` and `build` directories.
 fn stamp_tree(root: &Path, part: &mut impl FnMut(&[u8])) {
+    let now = std::time::SystemTime::now();
     let mut stack = vec![root.to_path_buf()];
     let mut files = Vec::new();
     while let Some(directory) = stack.pop() {
@@ -560,20 +557,17 @@ fn stamp_tree(root: &Path, part: &mut impl FnMut(&[u8])) {
                     stack.push(entry.path());
                 }
             } else if let Ok(metadata) = entry.metadata() {
-                let modified = metadata
-                    .modified()
-                    .ok()
-                    .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                files.push((entry.path(), metadata.len(), modified));
+                let path = entry.path();
+                let identity = dartforge_elements::file_mark::identity_of(&path, &metadata, now)
+                    .unwrap_or_default();
+                files.push((path, identity));
             }
         }
     }
     files.sort();
-    for (path, length, modified) in files {
+    for (path, identity) in files {
         part(path.to_string_lossy().as_bytes());
-        part(&length.to_le_bytes());
-        part(&modified.to_le_bytes());
+        part(identity.as_bytes());
     }
 }
 

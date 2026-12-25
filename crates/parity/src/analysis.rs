@@ -1227,8 +1227,15 @@ impl Resident {
         {
             return Some(*part);
         }
+        let seen = std::time::SystemTime::now();
         let part = is_part(&std::fs::read_to_string(c).ok()?);
-        self.context_parts.insert(c.to_path_buf(), (stamp, part));
+        // A file written this recently may change again and keep its date: it is
+        // read at the next analysis too.
+        if dartforge_elements::file_mark::is_settled(stamp.mtime_ns, seen) {
+            self.context_parts.insert(c.to_path_buf(), (stamp, part));
+        } else {
+            self.context_parts.remove(c);
+        }
         Some(part)
     }
 
@@ -1747,6 +1754,7 @@ fn generated_by_build(c: &dartforge_elements::PackageConfig, target: &Path) -> b
 impl Engine {
     pub fn new(sdk_lib: &Path) -> Result<Engine, String> {
         let mut sdk = SdkLayout::load(sdk_lib, "dartdevc")?;
+        sdk.disk_names = true;
         // `dart analyze` uses no compilation profile: it sees every public
         // library of the platform, from source and without patches. Those the
         // DDC profile lacks (`dart:ffi`, `dart:mirrors`, `dart:cli`,
@@ -4216,7 +4224,7 @@ mod tests {
                 .is_none()
         );
         let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4343,7 +4351,7 @@ mod tests {
         assert_eq!(shown(&kept), shown(&fresh));
         assert_eq!(resident.reused_worlds, before);
         let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4433,7 +4441,7 @@ mod tests {
             assert!(!shown(&kept, f).is_empty(), "{}", f.display());
         }
         let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4607,7 +4615,7 @@ mod tests {
             }
         }
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -4708,7 +4716,7 @@ mod tests {
             "{kept_in_place:?}"
         );
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -4786,7 +4794,7 @@ mod tests {
             );
         }
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
     }
 
     /// Stable IDs must not change the declaration-order traversal of classes,
@@ -4892,7 +4900,7 @@ mod tests {
             }
         }
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
     }
 
     /// Metadata collections must not hide a changed generic bound from the
@@ -4968,7 +4976,7 @@ mod tests {
             );
         }
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
     }
 
     /// Declarations inserted and reordered in a hot library keep their slots,
@@ -5233,7 +5241,7 @@ mod tests {
                 .unwrap();
         }
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
     }
 
     /// Batches of one file each, analyzed in turn as the LSP's resident does
@@ -5433,7 +5441,7 @@ mod tests {
         // The first change cut before `x.dart`; the next ones keep it.
         assert!(kept[1] > kept[0] && kept[2] > kept[0], "{kept:?}");
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -5531,7 +5539,7 @@ mod tests {
         assert!(!shown(&fresh).is_empty());
         assert_eq!(shown(&alone), shown(&fresh));
         let sdk = SdkLayout::load(&base.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
@@ -5597,7 +5605,7 @@ mod tests {
         // libraries that did not change).
         assert!(!resident.context_pays(&root));
         let sdk = SdkLayout::load(&root.join("sdk/lib"), "dartdevc").unwrap();
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -5654,7 +5662,7 @@ mod tests {
             "{:?}",
             result.files[&key(&entry)].diags
         );
-        let _ = std::fs::remove_file(dartforge_elements::SdkCache::path(&engine.sdk, "dartdevc"));
+        dartforge_elements::SdkCache::remove(&engine.sdk, "dartdevc");
         std::fs::remove_dir_all(root).unwrap();
     }
 

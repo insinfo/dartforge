@@ -368,7 +368,7 @@ impl Drop for Scratch {
         if let Ok(sdk) =
             dartforge_elements::sdk::SdkLayout::load(&self.0.join("sdk/lib"), "dartdevc")
         {
-            let _ = fs::remove_file(dartforge_elements::SdkCache::path(&sdk, "dartdevc"));
+            dartforge_elements::SdkCache::remove(&sdk, "dartdevc");
         }
         let _ = fs::remove_dir_all(&self.0);
     }

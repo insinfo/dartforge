@@ -40,9 +40,21 @@ fn encoded_relative_directories_match_dart_server_suggestions() {
             .filter(|label| label.starts_with(partial))
             .collect();
         actual.sort();
+        // "Verbatim" is the name the folder lists: HFS+ stores `é` as `e` and a
+        // combining accent, whatever the file was created with, and the Dart
+        // server suggests what it lists.
+        let folder = partial.trim_end_matches('/').replace("%20", " ");
+        let folder = folder.replace("%25", "%").replace("%23", "#");
+        let listed: Vec<String> = std::fs::read_dir(project.path("lib").join(folder))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
         let expected: Vec<_> = files
             .iter()
-            .map(|file| format!("{partial}{file}"))
+            .map(|file| {
+                let same = |l: &&String| dartforge_elements::file_name::same_name(l, file);
+                format!("{partial}{}", listed.iter().find(same).unwrap())
+            })
             .collect();
         assert_eq!(actual, expected, "{partial}: {result}");
         for label in expected {

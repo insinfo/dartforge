@@ -217,7 +217,7 @@ Regras do fluxo:
   servidor ficaria no pico do maior pacote. `DARTFORGE_LSP_TYPED_IN_PROCESS=1`
   volta à análise na thread (o padrão de testes e de quem embute o
   `Server`). O motor usa o cache do SDK em disco (`SdkCache`, o mesmo do
-  `analyze`, em `DARTFORGE_CACHE_DIR` ou `target/dartforge`).
+  `analyze`, no cache do usuário ou em `DARTFORGE_CACHE_DIR`).
 * **Sem SDK** (`AnalisadorSemantico::novo(None)`, ou SDK não descoberto) ou
   com `DARTFORGE_LSP_TYPED=0`, só a publicação imediata existe. Pânico na
   análise tipada é contido: fica a imediata.

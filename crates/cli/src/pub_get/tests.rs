@@ -812,3 +812,57 @@ fn global_activation_writes_pub_lockfile_config_and_bin_stubs() {
         exit::DATA
     );
 }
+
+/// Dates in whole seconds (HFS+, FAT, some network drives) put a pubspec
+/// edited right after `pub get` on the same date as the lockfile.
+#[test]
+fn a_pubspec_edited_in_the_same_second_as_the_lockfile_resolves_again() {
+    let fixture = Fixture::new();
+    let version = |name: &str| format!("name: {name}\nversion: 1.2.0\n{SDK}");
+    let (a, b) = (version("a"), version("b"));
+    let registry = registry(&[("a", &[("1.2.0", &a)]), ("b", &[("1.2.0", &b)])]);
+    let app = fixture.package(
+        "app",
+        &format!("name: app\n{SDK}dependencies:\n  a: ^1.0.0\n"),
+    );
+    let settings = settings(&fixture.0.join("cache"), &registry.url);
+    get(&app, &settings, SolveType::Get, &[]).unwrap();
+    let second = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let same_second = || {
+        for file in [
+            "pubspec.yaml",
+            "pubspec.lock",
+            ".dart_tool/package_config.json",
+        ] {
+            let file = std::fs::File::options()
+                .write(true)
+                .open(app.join(file))
+                .unwrap();
+            file.set_modified(second).unwrap();
+        }
+    };
+    let load = |settings: &Settings| {
+        let entry = Entrypoint::load(&app.display().to_string(), settings).unwrap();
+        inspect::Graph::load(&entry, settings, &mut settings.cache(false))
+            .map(|graph| graph.transitive("app"))
+    };
+    let config = app.join(".dart_tool/package_config.json");
+    // One date and a lockfile that answers the pubspec: nothing to resolve,
+    // so the configuration keeps its date.
+    same_second();
+    assert!(load(&settings).unwrap().contains("a"));
+    assert_eq!(
+        std::fs::metadata(&config).unwrap().modified().unwrap(),
+        second
+    );
+    // One date and a new dependency: resolved again.
+    std::fs::write(
+        app.join("pubspec.yaml"),
+        format!("name: app\n{SDK}dependencies:\n  a: ^1.0.0\n  b: ^1.0.0\n"),
+    )
+    .unwrap();
+    same_second();
+    assert!(load(&settings).unwrap().contains("b"));
+    let lock = std::fs::read_to_string(app.join("pubspec.lock")).unwrap();
+    assert!(lock.contains("\n  b:\n"), "{lock}");
+}

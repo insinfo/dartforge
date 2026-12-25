@@ -37,13 +37,28 @@ impl Graph {
         let lock_path = root.join("pubspec.lock");
         let config = root.join(".dart_tool/package_config.json");
         let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-        let stale = match (modified(&lock_path), modified(&config)) {
-            (Some(lock), Some(config_time)) => entry.workspace.iter().any(|p| {
-                ["pubspec.yaml", "pubspec_overrides.yaml"].iter().any(|f| {
-                    modified(&p.directory.join(f)).is_some_and(|m| m > lock || m > config_time)
-                })
-            }),
-            _ => true,
+        let (lock_time, config_time) = (modified(&lock_path), modified(&config));
+        let oldest = lock_time.zip(config_time).map(|(a, b)| a.min(b));
+        let pubspecs = || {
+            entry.workspace.iter().flat_map(|p| {
+                ["pubspec.yaml", "pubspec_overrides.yaml"]
+                    .iter()
+                    .filter_map(|f| modified(&p.directory.join(f)))
+            })
+        };
+        let stale = match oldest {
+            None => true,
+            Some(oldest) => {
+                pubspecs().any(|m| m > oldest)
+                    // Written in the same second on a file system with whole
+                    // seconds, or unpacked with one date for every file: the
+                    // dates cannot tell, the lockfile can.
+                    || (pubspecs().any(|m| m == oldest)
+                        && !satisfies(
+                            &LockFile::read(root, &settings.host).map_err(data)?,
+                            entry,
+                        ))
+            }
         };
         if stale {
             acquire(
@@ -118,6 +133,34 @@ impl Graph {
         }
         seen
     }
+}
+
+/// Does the lockfile answer every dependency of the workspace (the check of
+/// Pub's `isLockFileUpToDate`)?
+fn satisfies(lock: &LockFile, entry: &Entrypoint) -> bool {
+    entry.workspace.iter().all(|package| {
+        immediate(&package.manifest).iter().all(|name| {
+            if entry.workspace.iter().any(|p| p.manifest.name == *name) {
+                return true;
+            }
+            let wanted = entry
+                .workspace
+                .iter()
+                .find_map(|p| p.manifest.override_of(name))
+                .or_else(|| {
+                    let manifest = &package.manifest;
+                    let mut all = manifest.dependencies.iter().chain(&manifest.dev);
+                    all.find(|d| d.name == *name)
+                });
+            match (wanted, lock.packages.get(name)) {
+                (Some(wanted), Some(locked)) => {
+                    wanted.description == locked.description
+                        && wanted.constraint.allows(&locked.version)
+                }
+                _ => false,
+            }
+        })
+    })
 }
 
 /// `Package.immediateDependencies`: dependencies, dev dependencies and

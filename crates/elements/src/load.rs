@@ -517,6 +517,11 @@ fn load_lenient_(
         .enumerate()
         .map(|(i, l)| (l.uri.clone(), LibraryId(i as u32)))
         .collect();
+    for (i, l) in program.libraries.iter().enumerate() {
+        if let Some(listed) = uri_on_disk(&l.uri, &package_config) {
+            uri_to_library.entry(listed).or_insert(LibraryId(i as u32));
+        }
+    }
     let mut queue: VecDeque<LibraryId> = VecDeque::new();
 
     // 2. Makes sure dart:core is loaded first (a frozen prefix has it)
@@ -617,6 +622,7 @@ fn load_lenient_(
                 let uri = &program.libraries[i].uri;
                 if !uri.starts_with("dart:") {
                     if let Some(p) = library_path(uri, &package_config) {
+                        let p = recorded(sdk, p);
                         // An already analyzed unit does not need to be read or lexed here. If the
                         // file changed, `load_unit` finds out through the stamp and reads it
                         // itself — it is one file. (Checking the stamp here cost one `stat` per
@@ -751,7 +757,7 @@ fn load_lenient_(
             }
         } else {
             // A local file or package library
-            let file_path = library_path(&lib_uri, &package_config);
+            let file_path = library_path(&lib_uri, &package_config).map(|p| recorded(sdk, p));
 
             if let Some(path) = file_path {
                 let before = diagnostics.len();
@@ -936,6 +942,11 @@ fn load_lenient_(
                                 (p, u)
                             }
                         };
+                        let canonical_part = if program.libraries[lib_id.0 as usize].is_sdk {
+                            canonical_part
+                        } else {
+                            recorded(sdk, canonical_part)
+                        };
                         // A part that is already a unit of this library (a `part` of the file
                         // itself, or a cycle of nested parts) is not loaded again: the load would
                         // not end.
@@ -944,8 +955,10 @@ fn load_lenient_(
                             .iter()
                             .copied()
                             .find(|u| {
-                                program.units[u.0 as usize].path.as_deref()
-                                    == Some(canonical_part.as_path())
+                                program.units[u.0 as usize]
+                                    .path
+                                    .as_deref()
+                                    .is_some_and(|p| same_file(p, &canonical_part))
                             });
                         if already_in_library.is_some() {
                             continue;
@@ -1034,6 +1047,7 @@ fn load_lenient_(
                                     &mut program,
                                     &mut uri_to_library,
                                     &mut queue,
+                                    &package_config,
                                 );
                                 program.libraries[lib_id.0 as usize].imports.push(Import {
                                     unit: unit_id,
@@ -1075,6 +1089,7 @@ fn load_lenient_(
                                     &mut program,
                                     &mut uri_to_library,
                                     &mut queue,
+                                    &package_config,
                                 );
                                 program.libraries[lib_id.0 as usize].exports.push(Export {
                                     unit: unit_id,
@@ -1205,11 +1220,22 @@ fn place_missing(
     }
 }
 
-/// Source and tokens of a file read and lexed off the main thread.
+/// Source and tokens of a file already read and lexed.
 type ReadFile = std::io::Result<(
     String,
     Result<Vec<dartforge_frontend::token::Token>, Diagnostic>,
+    Origin,
 )>;
+
+/// Where the text of a [`ReadFile`] comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The file the unit is named by.
+    Disk,
+    /// The memory (an open document, a generated file) or an SDK substitute:
+    /// the content of the file, if there is one, is another.
+    Elsewhere,
+}
 
 /// Files of one queue wave, read and lexed in parallel.
 #[derive(Default)]
@@ -1231,7 +1257,7 @@ impl Prefetch {
         if let Some(f) = self.generated_sources.as_ref().and_then(|g| g.get(path)) {
             let source = f.content.to_string();
             let tokens = dartforge_frontend::lexer::lex(&source);
-            return Some(Ok((source, tokens)));
+            return Some(Ok((source, tokens, Origin::Elsewhere)));
         }
         self.ready.remove(path)
     }
@@ -1257,7 +1283,7 @@ impl Prefetch {
         let read = |p: &Path| -> ReadFile {
             let s = std::fs::read_to_string(p)?;
             let t = dartforge_frontend::lexer::lex(&s);
-            Ok((s, t))
+            Ok((s, t, Origin::Disk))
         };
         let threads = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1308,7 +1334,7 @@ fn read_substitute(sdk: &SdkLayout, path: &Path) -> Option<ReadFile> {
     let new_ = sdk.replacement(path)?;
     Some(std::fs::read_to_string(new_).map(|s| {
         let t = dartforge_frontend::lexer::lex(&s);
-        (s, t)
+        (s, t, Origin::Elsewhere)
     }))
 }
 
@@ -1551,10 +1577,10 @@ fn load_unit(
         Some(l) => l,
         None => std::fs::read_to_string(path).map(|s| {
             let t = dartforge_frontend::lexer::lex(&s);
-            (s, t)
+            (s, t, Origin::Disk)
         }),
     };
-    let (source, tokens) = match read_file {
+    let (source, tokens, origin) = match read_file {
         Ok(x) => x,
         Err(e) => {
             diagnostics.push(Diagnostic::new(
@@ -1562,7 +1588,7 @@ fn load_unit(
                 Span { start: 0, end: 0 },
             ));
             if let Some(cache) = units {
-                cache.annotate_marker(path);
+                cache.annotate_marker(path, None);
             }
             return None;
         }
@@ -1572,7 +1598,7 @@ fn load_unit(
     program.times.bytes_read += source.len();
     // A single `stat` per file read, so the session knows when it changes.
     if let Some(cache) = units {
-        cache.annotate_marker(path);
+        cache.annotate_marker(path, (origin == Origin::Disk).then_some(source.as_str()));
     }
 
     let before = diagnostics.len();
@@ -1610,13 +1636,55 @@ fn load_unit(
     Some(unit_id)
 }
 
+/// The path a unit records: [`SdkLayout::disk_names`].
+fn recorded(sdk: &SdkLayout, path: PathBuf) -> PathBuf {
+    if sdk.disk_names {
+        match crate::file_name::on_disk(&path) {
+            std::borrow::Cow::Borrowed(_) => path,
+            std::borrow::Cow::Owned(listed) => listed,
+        }
+    } else {
+        path
+    }
+}
+
+/// Two normalized paths of one file, whichever spelling each one has.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || (!(a.as_os_str().is_ascii() || b.as_os_str().is_ascii())
+            && crate::file_name::on_disk(a) == crate::file_name::on_disk(b))
+}
+
+/// The URI of a library outside ASCII by the name the disk lists for its
+/// file, when the directive spells it otherwise.
+fn uri_on_disk(uri: &str, package_config: &PackageConfig) -> Option<String> {
+    if !crate::file_name::SPELLINGS_ARE_ONE_FILE
+        || (uri.is_ascii() && !uri.contains('%'))
+        || uri.starts_with("dart:")
+    {
+        return None;
+    }
+    let path = normalize(&library_path(uri, package_config)?);
+    match crate::file_name::on_disk(&path) {
+        std::borrow::Cow::Borrowed(_) => None,
+        std::borrow::Cow::Owned(listed) => Some(canonical_file_uri(&listed, package_config)),
+    }
+}
+
 fn get_or_create_library(
     canonical_uri: &str,
     program: &mut Program,
     uri_to_library: &mut HashMap<String, LibraryId>,
     queue: &mut VecDeque<LibraryId>,
+    package_config: &PackageConfig,
 ) -> LibraryId {
     if let Some(&existing) = uri_to_library.get(canonical_uri) {
+        return existing;
+    }
+    // One file is one library, under the URI that asked for it first.
+    let listed = uri_on_disk(canonical_uri, package_config);
+    if let Some(&existing) = listed.as_ref().and_then(|u| uri_to_library.get(u)) {
+        uri_to_library.insert(canonical_uri.to_string(), existing);
         existing
     } else {
         let lib_id = LibraryId(program.libraries.len() as u32);
@@ -1643,6 +1711,9 @@ fn get_or_create_library(
             },
         });
         uri_to_library.insert(canonical_uri.to_string(), lib_id);
+        if let Some(listed) = listed {
+            uri_to_library.insert(listed, lib_id);
+        }
         queue.push_back(lib_id);
         lib_id
     }
@@ -1985,7 +2056,7 @@ fn verify_augment_library(
         return;
     };
     let expected = normalize(&path.parent().unwrap_or(Path::new(".")).join(&target));
-    if expected != normalize(importer) {
+    if !same_file(&expected, &normalize(importer)) {
         diagnostics.push(Diagnostic::new(
             format!(
                 "'augment library' points to '{}', but the library importing the augmentation is '{}'",
@@ -2020,7 +2091,7 @@ fn verify_part_of(
                         let canonical_expected = normalize(&expected_parent);
                         let matches_any_unit = parent_lib.units.iter().any(|&u| {
                             if let Some(p) = &program.units[u.0 as usize].path {
-                                normalize(p) == canonical_expected
+                                same_file(&normalize(p), &canonical_expected)
                             } else {
                                 false
                             }

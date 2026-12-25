@@ -139,16 +139,12 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>
             }
             let api =
                 find_api(api).ok_or("the macro API (packages/macros) was not found: use --api")?;
-            let root = input.parent().unwrap_or(Path::new("."));
+            let work_dir = dartforge_macros_host::work_dir(&input, packages.as_deref())?;
             let cfg = dartforge_macros_host::native::NativeConfig {
                 compiler: std::env::current_exe()?,
                 sdk_lib: sdk.root.clone(),
                 api,
-                work_dir: root
-                    .join(".dart_tool")
-                    .join("dartforge")
-                    .join("macros")
-                    .join("native"),
+                work_dir: work_dir.join("native"),
             };
             Box::new(dartforge_macros_host::native::start(
                 &cfg,
@@ -159,11 +155,11 @@ pub fn run(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>
         Some(d) => {
             let api =
                 find_api(api).ok_or("the macro API (packages/macros) was not found: use --api")?;
-            let root = input.parent().unwrap_or(Path::new("."));
+            let work_dir = dartforge_macros_host::work_dir(&input, packages.as_deref())?;
             let cfg = dartforge_macros_host::vm::VmConfig {
                 dart: d.clone(),
                 api,
-                work_dir: root.join(".dart_tool").join("dartforge").join("macros"),
+                work_dir,
             };
             Box::new(dartforge_macros_host::vm::start(
                 &cfg,

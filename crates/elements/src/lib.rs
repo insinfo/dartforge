@@ -8,9 +8,12 @@
 #![allow(clippy::too_many_arguments, clippy::collapsible_if)]
 
 pub mod augmentation;
+pub mod cache_dir;
 pub mod config;
 pub mod distribution;
 pub mod environment;
+pub mod file_mark;
+pub mod file_name;
 pub mod frozen;
 pub mod fs_cache;
 pub mod generated;
