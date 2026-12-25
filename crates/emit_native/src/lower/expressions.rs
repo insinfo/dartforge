@@ -1697,9 +1697,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             ExprKind::Call { target, arguments } => {
                 self.lower_call(ast, expr_id, expr, target, arguments)
             }
-            // With control elements, or large (the chunked path of `literals.rs`
-            // for constants; the others, appended one by one): neither puts a
-            // buffer of `n` words and `n` live values in the frame.
+            // With control elements, or large (`literals.rs` writes each element in
+            // the list as soon as it has its value): neither puts a buffer of `n`
+            // words and `n` live values in the frame.
             ExprKind::List { elements, .. }
                 if !elements
                     .iter()
@@ -1731,14 +1731,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             ExprKind::List { elements, .. } => {
                 let expected = self.literal_element_types(expr_id);
+                let element = expected.first().map(|t| self.ctx.to_hir_type(*t));
                 let mut elem_ops = Vec::new();
                 for el in elements.iter() {
                     if let ast::CollectionElement::Expression(e) = el {
                         let op = self.lower_literal_element(ast, *e, expected.first().copied());
-                        let tag = self.operand_tag(&op);
-                        elem_ops.push((op, tag));
+                        elem_ops.push(self.literal_element_operand(op, element));
                     }
                 }
+                self.general_literal(&mut elem_ops, element);
                 let l = self.emit(Instruction::AllocList { elements: elem_ops }, Type::Ref);
                 // RTI: `<int>[…]` is `List<int>` (the type of the literal).
                 if let Some(t) = self.ctx.get_type(self.unit_id, expr_id) {
