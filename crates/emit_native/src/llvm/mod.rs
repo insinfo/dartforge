@@ -389,6 +389,14 @@ pub struct LlvmEmitter<'a> {
     /// through their callees ([`Self::non_collecting_functions`]): a direct
     /// call to one of them is not a collection point of the caller.
     non_collecting: std::collections::HashSet<String>,
+    /// The functions of the module that cannot throw (`effects::do_not_throw`).
+    /// The callers do not check for an exception after a call to one, so its
+    /// prologue does not check the stack either: it would return without a value,
+    /// and the caller would go on with zero. Such a function is in no cycle of
+    /// calls and runs no Dart code the module does not see, so the few frames
+    /// from it down have to fit the slack under the limit (`STACK_SLACK`,
+    /// `runtime/src/gc_roots.rs`); nothing checks their size yet.
+    cannot_throw: std::collections::HashSet<String>,
     /// The `this` of the function being emitted, when its body is direct
     /// ([`Self::direct_body`]).
     this_object: Option<u32>,
@@ -592,6 +600,7 @@ impl<'a> LlvmEmitter<'a> {
             fresh_maps: std::collections::HashMap::new(),
             body_without_outside: false,
             non_collecting: std::collections::HashSet::new(),
+            cannot_throw: std::collections::HashSet::new(),
             this_object: None,
             compact_selector: false,
             tables_registered_at_startup: false,
@@ -931,6 +940,7 @@ impl<'a> LlvmEmitter<'a> {
                 "compiler bug: the module's functions changed after the table exceptions pass"
             );
         }
+        self.cannot_throw = crate::optimize::cannot_throw(module);
         self.non_collecting = self.non_collecting_functions();
         if self.context_parameter_active() {
             self.context_symbols = module
@@ -2011,7 +2021,12 @@ impl<'a> LlvmEmitter<'a> {
                 }
                 // WebAssembly checks only the functions that can call Dart code,
                 // in both exception models (`wasm_frames.rs`).
-                if (self.tab.is_some() && !wasm) || Self::deepens_stack(func) {
+                // A function whose callers expect no failure of the call has none
+                // to give ([`Self::cannot_throw`]).
+                if ((self.tab.is_some() && !wasm) || Self::deepens_stack(func))
+                    && (!self.cannot_throw.contains(&func.symbol)
+                        || self.callers_expect_overflow(func))
+                {
                     self.emit_stack_check(func);
                 }
             }
@@ -7885,6 +7900,19 @@ impl<'a> LlvmEmitter<'a> {
             } else {
                 crate::source::sdk_symbol(symbol)
             }
+    }
+
+    /// The callers of `func`, which throws nothing itself, are ready for the stack
+    /// overflow of its prologue: its tables say that it checks the stack, or the
+    /// ARC plans, which take every function of
+    /// [`Self::requires_explicit_context`] as one that may fail, were made for it.
+    /// Only with the exceptions by tables, where the overflow unwinds; without
+    /// them the function would return with no value.
+    fn callers_expect_overflow(&self, func: &Function) -> bool {
+        self.tab.as_ref().is_some_and(|t| {
+            t.checks_stack
+                || self.module.arc_memory && Self::requires_explicit_context(func, Some(t))
+        })
     }
 
     pub(crate) fn requires_explicit_context(func: &Function, tab: Option<&FunctionTables>) -> bool {
