@@ -172,6 +172,10 @@ pub struct UnitBodyTypes {
     /// (cascade target, branch of `?:`, operand of `??`) is left to the reader,
     /// through the tree.
     pub implicit_calls: std::collections::HashSet<ast::ExprId>,
+    /// The type arguments of the implicit instantiation of a generic `call`
+    /// that an expression of [`Self::implicit_calls`] refers to
+    /// (`int Function(int) f = object;`), by that expression.
+    pub implicit_call_instantiations: std::collections::HashMap<ast::ExprId, Box<[TypeId]>>,
     /// The type of the parameter that receives each argument (the
     /// `staticParameterElement.type`), by the argument expression (the value of
     /// a named argument): that of the already instantiated invoked type. Of an
@@ -238,6 +242,7 @@ impl UnitBodyTypes {
             non_constant_name_patterns: std::collections::HashSet::new(),
             pattern_names: std::collections::HashMap::new(),
             implicit_calls: std::collections::HashSet::new(),
+            implicit_call_instantiations: std::collections::HashMap::new(),
             parameter_types: std::collections::HashMap::new(),
             write_types: std::collections::HashMap::new(),
             index_write_types: std::collections::HashMap::new(),
@@ -274,6 +279,7 @@ impl UnitBodyTypes {
             && self.non_constant_name_patterns.is_empty()
             && self.pattern_names.is_empty()
             && self.implicit_calls.is_empty()
+            && self.implicit_call_instantiations.is_empty()
             && self.parameter_types.is_empty()
             && self.write_types.is_empty()
             && self.index_write_types.is_empty()

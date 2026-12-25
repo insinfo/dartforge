@@ -243,6 +243,108 @@ fn provisional_field_types_do_not_outlive_their_lookup() {
     );
 }
 
+/// The implicit instantiation of a generic function is the inference of its
+/// type against the context as it is, whatever the expression is: a variable
+/// (`apply(f, 1)`) like a tear-off (JS74). The front end of `dart2js` and of
+/// the VM closes the unknown parameter to `Never` for a variable and refuses
+/// the program, which the analyzer accepts.
+#[test]
+fn implicit_instantiation_in_a_partial_context() {
+    for for_compile in [false, true] {
+        let tmp = tempdir().unwrap();
+        let sdk = mock_sdk(tmp.path());
+        let mut interner = Interner::new();
+        let main_dart = tmp.path().join("main.dart");
+        fs::write(
+            &main_dart,
+            r#"
+            library test;
+            import 'dart:core';
+            class P<T> { P(T v); }
+            class K { P<T> call<T>(T v) => P<T>(v); }
+            T id<T>(T v) => v;
+            P<T> make<T>(T v) => P<T>(v);
+            void apply<A>(A Function(A) f, A value) {}
+            R build<A, R>(R Function(A) f, A value) => f(value);
+            void test(int i) {
+                final f = id;
+                apply(id, i);
+                apply(f, i);
+                final P<num> a = build(P.new, i);
+                final P<num> b = build(make, i);
+                final P<num> Function(int) c = make;
+                final P<num> Function(int) d = K();
+            }
+            "#,
+        )
+        .unwrap();
+        let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+        let mut table = TypeTable::new();
+        table.for_compile = for_compile;
+        let core = CoreTypes::init(&mut table, &program, &interner);
+        let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
+        let (bodies, found) =
+            infer_program_bodies(&program, &interner, &mut table, &core, &mut outline);
+        assert!(found.is_empty(), "{found:?}");
+        let unit = &bodies.units[program.library(program.entry.unwrap()).units[0].0 as usize];
+        let written = |of: &std::collections::HashMap<_, Box<[_]>>| {
+            let mut all: Vec<_> = of.iter().collect();
+            all.sort_by_key(|&(&e, _): &(&dartforge_frontend::ast::ExprId, _)| e.0);
+            all.iter()
+                .flat_map(|(_, types)| types.iter())
+                .map(|&t| table.format(t, &interner, &program))
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(
+            written(&unit.tearoff_instantiations),
+            ["dynamic", "dynamic", "num", "num", "int"]
+        );
+        assert_eq!(written(&unit.implicit_call_instantiations), ["int"]);
+    }
+}
+
+/// The analyzer instantiates a generic function through the `FutureOr` of the
+/// context; the front end of the compilers refuses the program, as the
+/// specification does (the context has to be a function type).
+#[test]
+fn implicit_instantiation_through_future_or() {
+    let Some((_, sdk)) = get_real_sdk() else {
+        return;
+    };
+    for (for_compile, expected) in [(false, 0), (true, 1)] {
+        let tmp = tempdir().unwrap();
+        let mut interner = Interner::new();
+        let main_dart = tmp.path().join("main.dart");
+        fs::write(
+            &main_dart,
+            r#"
+            import 'dart:async';
+            T id<T>(T v) => v;
+            FutureOr<int Function(int)> f() {
+                FutureOr<int Function(int)> g = id;
+                return g;
+            }
+            "#,
+        )
+        .unwrap();
+        let program = load(&main_dart, &sdk, None, &mut interner).expect("loads the test program");
+        let mut table = TypeTable::new();
+        table.for_compile = for_compile;
+        let core = CoreTypes::init(&mut table, &program, &interner);
+        let (mut outline, _) = resolve_outline(&program, &interner, &mut table, &core);
+        let entry = program.entry.unwrap();
+        let (_, found) = dartforge_types::infer_library_bodies(
+            &program,
+            &interner,
+            &mut table,
+            &core,
+            &mut outline,
+            &[entry],
+        );
+        assert_eq!(found.len(), expected, "{found:?}");
+    }
+}
+
 // ===========================================================================
 // 2. Analyzer Negative Cases (>= 40 tests translated from the official suite)
 // ===========================================================================

@@ -1962,7 +1962,14 @@ pub(crate) fn field_read(
 }
 
 /// Coercion of a generic tear-off to a non-generic function context
-/// (implicit instantiation).
+/// (implicit instantiation): inference applied to the function type with the
+/// context as it is, also where it is not known yet (the specification,
+/// "Generic Function Instantiation"; `insertGenericFunctionInstantiation` of
+/// the analyzer). In `build(P.new, 16)`, with `R build<A, R>(R Function(A)
+/// make, A value)`, the parameter of the context is `_`: closing it to `Never`
+/// would infer `P<Never> Function(Never)`, which `build` does not accept.
+/// The front end of the compilers does close it when the function is read from
+/// a variable, and refuses the program (docs/BUGS-DART-UPSTREAM.md, UP25).
 fn instantiate_in_context(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -1973,9 +1980,9 @@ fn instantiate_in_context(
     instantiate_in_context_with(inf, cx, e, t, ctx, true)
 }
 
-/// [`instantiate_in_context`]; `record_type` records the tear-off's
-/// instantiation (the implicit reference to `call` is not a tear-off of the
-/// node).
+/// [`instantiate_in_context`]; without `record_type`, the function is the
+/// `call` that `e` refers to implicitly, not the value of `e`: its
+/// instantiation is recorded apart.
 fn instantiate_in_context_with(
     inf: &mut BodyInferrer<'_>,
     cx: &Body,
@@ -1998,7 +2005,15 @@ fn instantiate_in_context_with(
     if type_params.is_empty() || inf.the_is_unknown(ctx) {
         return t;
     }
-    let k = inf.greatest_closure_of(ctx);
+    // `insertGenericFunctionInstantiation` flattens the context
+    // (`FutureOr<int Function(int)> f = id;`) from the version with the
+    // constructor tear-offs on. The front end of the compilers does not, and
+    // the specification asks for a function type: the two sides differ on
+    // purpose (docs/BUGS-DART-UPSTREAM.md, UP28).
+    let flattens = !inf.table.for_compile
+        && inf.program.library(cx.lib).features.version()
+            >= dartforge_frontend::features::LanguageVersion::new(2, 15);
+    let k = if flattens { inf.flatten(ctx) } else { ctx };
     let k = inf.non_null(k);
     let Type::Function {
         type_params: tp_ctx,
@@ -2053,11 +2068,13 @@ fn instantiate_in_context_with(
             &[&the_name, &suffix],
         );
     }
-    if record_type {
-        inf.body_types.units[cx.unit.0 as usize]
-            .tearoff_instantiations
-            .insert(e, args.into_boxed_slice());
-    }
+    let unit = &mut inf.body_types.units[cx.unit.0 as usize];
+    let instantiations = if record_type {
+        &mut unit.tearoff_instantiations
+    } else {
+        &mut unit.implicit_call_instantiations
+    };
+    instantiations.insert(e, args.into_boxed_slice());
     r
 }
 
