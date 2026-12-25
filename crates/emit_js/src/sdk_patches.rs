@@ -6,8 +6,9 @@
 //! through `dart.dload`/`dart.dsend`. Those helpers pull in the whole
 //! `noSuchMethod` path (`InvocationImpl`, `Map.fromIterable`, the map
 //! classes): in a closed world every program pays for it, `print('hi')`
-//! included. Each patch here states the static type the code already has by
-//! contract, without changing what it computes:
+//! included. Most patches state the static type the code already has by
+//! contract, without changing what it computes. The others, which say so,
+//! give the runtime of the development compiler the behavior of dart2js:
 //!
 //! * `diagnoseIndexError(indexable, index)` reads `indexable.length`. Every
 //!   caller passes a JavaScript indexable (`JSArray`, `JSString`, a typed
@@ -24,15 +25,173 @@
 //! The patched file replaces the original through the overlay of
 //! [`SdkLayout`] (the content changes, the path stays), so the SDK cache key
 //! covers it. A patch whose text is not found (another SDK) is skipped: the
-//! original is still correct, only larger.
+//! original is still correct, only larger, or it behaves as in development.
 
 use dartforge_elements::sdk::SdkLayout;
 use std::path::{Path, PathBuf};
+
+/// The members only `JSInt` has in dart2js, by the name dynamic dispatch
+/// uses. The other bitwise operators, the shifts and `toRadixString` are in
+/// `JSNumber`, so a dynamic call finds them on any number.
+const INT_MEMBERS: &[&str] = &[
+    "isEven",
+    "isOdd",
+    "bitLength",
+    "~",
+    "toSigned",
+    "toUnsigned",
+    "gcd",
+    "modPow",
+    "modInverse",
+];
+
+/// `JS_GET_FLAG('INT_MEMBERS')` of the patches: a dynamic access of the
+/// program uses one of them (`live` says so of a name).
+pub(crate) fn uses_int_members(live: impl Fn(&str) -> bool) -> bool {
+    INT_MEMBERS.iter().any(|n| live(n))
+}
+
+/// Whether the native object `obj` lacks the member `name` of its prototype,
+/// in JavaScript: `int` and `double` share one here, so without it
+/// `2.5.isEven` finds the member of `int`. The test of an integer is the one
+/// of the SDK, for which an infinity is one.
+pub(crate) fn lacks_int_member(obj: &str, name: &str) -> String {
+    let members: Vec<_> = INT_MEMBERS.iter().map(|n| format!("\"{n}\"")).collect();
+    format!(
+        "typeof {obj} === \"number\" && Math.floor({obj}) !== {obj} && [{}].includes({name})",
+        members.join(", ")
+    )
+}
+
+/// The implementation of `dart:developer`.
+const DEVELOPER: &str = "_internal/js_dev_runtime/patch/developer_patch.dart";
 
 /// (switch, file under the SDK's `lib/`, original text, replacement). The
 /// switch is an environment variable that, set to `0`, leaves the patch out
 /// (`DARTFORGE_JSPROD_SDK_PATCHES=0` leaves them all out).
 const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+    // A dynamic access to a member that only `int` has, on a number that is
+    // not an integer ([`lacks_int_member`]): no member is the answer that makes
+    // the caller go through `noSuchMethod`, as in dart2js. Only the lookup on a
+    // native object pays for it, and only in a program that uses such a name.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  if (obj != null && JS<bool>('!', '#[#] != null', obj, _extensionType)) {
+    return JS('', 'dartx.#', name);
+  }"#,
+        r##"  if (obj != null && JS<bool>('!', '#[#] != null', obj, _extensionType)) {
+    if (JS_GET_FLAG('INT_MEMBERS')) {
+      if (JS<bool>('!', 'typeof # === "number" && Math.floor(#) !== # && ["isEven", "isOdd", "bitLength", "~", "toSigned", "toUnsigned", "gcd", "modPow", "modInverse"].includes(#)', obj, obj, obj, name)) return null;
+    }
+    return JS('', 'dartx.#', name);
+  }"##,
+    ),
+    // The same in the SDK 3.14.5.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"    if (JS<bool>('!', '#[#] != null', obj, _extensionType)) {
+      return extensionSymbol(name);
+    }"#,
+        r##"    if (JS<bool>('!', '#[#] != null', obj, _extensionType)) {
+      if (JS_GET_FLAG('INT_MEMBERS')) {
+        if (JS<bool>('!', 'typeof # === "number" && Math.floor(#) !== # && ["isEven", "isOdd", "bitLength", "~", "toSigned", "toUnsigned", "gcd", "modPow", "modInverse"].includes(#)', obj, obj, obj, name)) return null;
+      }
+      return extensionSymbol(name);
+    }"##,
+    ),
+    // `Uri.base` where there is no `location`, such as in Node: `null`, as in
+    // dart2js, which makes `Uri.base` throw an `UnsupportedError`; not `''`,
+    // which it took for a URI.
+    (
+        None,
+        "_internal/js_dev_runtime/private/js_helper.dart",
+        r#"  static String currentUri() {
+    // In a browser return self.location.href.
+    if (JS<bool>('!', '!!#.location', dart.global_)) {
+      return JS<String>('!', '#.location.href', dart.global_);
+    }
+
+    // TODO(vsm): Consider supporting properly in non-browser settings.
+    return '';
+  }"#,
+        r#"  static String? currentUri() =>
+      JS<String?>('', '#.location?.href ?? null', dart.global_);"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "    String uri = Primitives.currentUri();",
+        "    String? uri = Primitives.currentUri();",
+    ),
+    // `dart:developer` in production, as in the `developer_patch.dart` of
+    // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
+    // extension is registered without a debugger attached (twice is an error),
+    // and `Timeline` does nothing where the host has no User Timing API. The
+    // hooks of `package:dwds` serve only the development profile. `debugger`
+    // and the arguments of a `Timeline` event stay as they are: there, dart2js
+    // calls a JavaScript function that does not exist and loses the arguments.
+    (
+        None,
+        DEVELOPER,
+        r#"Object? inspect(Object? object) {
+  // Note: this log level does not show up by default in Chrome.
+  // This is used for communication with the debugger service.
+  JS('', 'console.debug("dart.developer.inspect", #)', object);
+"#,
+        "Object? inspect(Object? object) {\n",
+    ),
+    (
+        None,
+        DEVELOPER,
+        LOG_3_6,
+        "  // Nothing, as in dart2js 3.6.2.\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        LOG_3_14,
+        "  // Nothing, as in dart2js 3.14.5.\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        r#"  if (!_debuggerAttached) {
+    if (!_issuedRegisterExtensionWarning) {
+      var message = 'registerExtension() $_developerSupportWarning';
+      JS('', 'console.warn(#)', message);
+      _issuedRegisterExtensionWarning = true;
+    }
+    return;
+  }
+  // TODO(46377) Update this check when we have a documented API for DDC apps.
+  if (JS<bool>('!', r'!!#.$emitRegisterEvent', dart.global_)) {
+    _extensions[method] = handler;
+    // See hooks assigned by package:dwds:
+    // https://github.com/dart-lang/webdev/blob/de05cf9fbbfe088be74bb61df4a138289a94d902/dwds/web/client.dart#L223
+    JS('', r'#.$emitRegisterEvent(#)', dart.global_, method);
+  }
+}"#,
+        "  _extensions[method] = handler;\n}",
+    ),
+    (
+        None,
+        DEVELOPER,
+        "bool get extensionStreamHasListener => _debuggerAttached;",
+        "bool get extensionStreamHasListener => false;",
+    ),
+    (
+        None,
+        DEVELOPER,
+        "bool _isDartStreamEnabled() {\n  return true;\n}",
+        r#"bool _isDartStreamEnabled() => _hasUserTiming;
+
+final bool _hasUserTiming = JS<bool>(
+    '!',
+    '((p) => p instanceof Object && p.measure != null && p.mark != null && p.clearMeasures != null && p.clearMarks != null)(#.performance)',
+    dart.global_);"#,
+    ),
     // `JSArray.addAll` of a JavaScript array: the `for`-in of the runtime
     // walks it natively, with no test of the length, so `list.addAll(list)`
     // never ended. `_addAllFromArray` of the `JSArray` of dart2js 3.14.5: the
@@ -1493,6 +1652,39 @@ final class _IdentitySetIterator<E> implements Iterator<E> {
     ),
 ];
 
+/// The body of `log` of `dart:developer` in the SDK 3.6.2.
+const LOG_3_6: &str = r##"  Object items =
+      JS('!', '{ message: #, name: #, level: # }', message, name, level);
+  if (time != null) JS('', '#.time = #', items, time);
+  if (sequenceNumber != null) {
+    JS('', '#.sequenceNumber = #', items, sequenceNumber);
+  }
+  if (zone != null) JS('', '#.zone = #', items, zone);
+  if (error != null) JS('', '#.error = #', items, error);
+  if (stackTrace != null) JS('', '#.stackTrace = #', items, stackTrace);
+
+  JS('', 'console.debug("dart.developer.log", #)', items);
+}"##;
+
+/// The same body in the SDK 3.14.5, which formats it otherwise.
+const LOG_3_14: &str = r##"  Object items = JS(
+    '!',
+    '{ message: #, name: #, level: # }',
+    message,
+    name,
+    level,
+  );
+  if (time != null) JS('', '#.time = #', items, time);
+  if (sequenceNumber != null) {
+    JS('', '#.sequenceNumber = #', items, sequenceNumber);
+  }
+  if (zone != null) JS('', '#.zone = #', items, zone);
+  if (error != null) JS('', '#.error = #', items, error);
+  if (stackTrace != null) JS('', '#.stackTrace = #', items, stackTrace);
+
+  JS('', 'console.debug("dart.developer.log", #)', items);
+}"##;
+
 /// Edits on top of [`PATCHES`] under `--legacy-browsers`: the texts of ours
 /// that have syntax newer than ES2017, rewritten without it. The SDK's own
 /// JavaScript has none.
@@ -1636,6 +1828,50 @@ fn write_by_content(dir: &Path, file: &str, text: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::PATCHES;
+
+    #[test]
+    fn the_guard_has_the_same_names_everywhere() {
+        let guard = super::lacks_int_member("#", "#");
+        let patched = PATCHES.iter().filter(|(_, _, _, new)| new.contains(&guard));
+        assert_eq!(patched.count(), 2);
+        assert!(super::uses_int_members(|n| n == "~"));
+        let others = ["&", "|", "^", "<<", ">>", ">>>", "~/", "toRadixString"];
+        assert!(!super::uses_int_members(|n| others.contains(&n)));
+    }
+
+    #[test]
+    fn the_development_runtime_gets_the_same_guard() {
+        let lookup =
+            "  if (obj != null && obj[dart._extensionType] != null) {\n    return dartx[name];";
+        let patched = crate::patch_dart_sdk(lookup);
+        assert!(
+            patched.contains(&super::lacks_int_member("obj", "name")),
+            "{patched}"
+        );
+        assert_eq!(crate::patch_dart_sdk(&patched), patched);
+    }
+
+    /// The patches of `dart:developer` and of `Uri.base` find their text in
+    /// both SDKs, one `log` body in each.
+    #[test]
+    fn the_runtime_patches_apply_to_the_installed_sdk() {
+        let Some(lib) = dartforge_elements::sdk::SdkLayout::discover() else {
+            return;
+        };
+        for (_, file, old, _) in PATCHES {
+            let runtime = *file == super::DEVELOPER || old.contains("rimitives.currentUri();");
+            if !runtime || [super::LOG_3_6, super::LOG_3_14].contains(old) {
+                continue;
+            }
+            let text = std::fs::read_to_string(lib.join(file)).unwrap();
+            let text = text.replace("\r\n", "\n");
+            assert_eq!(text.matches(old).count(), 1, "{file}: {old}");
+        }
+        let text = std::fs::read_to_string(lib.join(super::DEVELOPER)).unwrap();
+        let text = text.replace("\r\n", "\n");
+        let found = [super::LOG_3_6, super::LOG_3_14].map(|b| text.matches(b).count());
+        assert_eq!(found.iter().sum::<usize>(), 1);
+    }
 
     #[test]
     fn inverse_requires_complete_exact_roundtrip() {
