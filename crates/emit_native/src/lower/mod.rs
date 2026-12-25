@@ -1072,6 +1072,8 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                         builder.type_tuple = Some(Operand::Val(t));
                         builder.class_by_tuple = true;
                     }
+                    builder.return_context =
+                        ctx.outline.functions.get(f_idx).map(|d| d.return_type);
                     if let Some(r) = &ctor.redirect {
                         // `factory C(…) = D.name;` (P4): the parameters pass
                         // as they are (positionals in order, named ones by
@@ -1176,6 +1178,7 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
                             FunctionBody::Block(stmt_id) => builder.lower_stmt(ast, *stmt_id),
                             FunctionBody::Expression(expr_id) => {
                                 let r = builder.lower_expr(ast, *expr_id);
+                                builder.return_downcast(*expr_id, &r);
                                 builder.terminate(Terminator::Return(Some(r)));
                             }
                             _ => {}

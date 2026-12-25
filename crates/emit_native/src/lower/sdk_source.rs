@@ -1810,6 +1810,10 @@ fn found_implementation(
     sym: dartforge_intern::SymbolId,
     origin: Option<LibraryId>,
 ) -> Option<Implementation> {
+    // The class answers with a member that throws.
+    if origin.is_some_and(|o| (ctx.outline.unfit_private_members).contains_key(&(kid, sym, o))) {
+        return None;
+    }
     let lin = super::members::full_linearization(ctx, kid);
     lin.iter().enumerate().find_map(|(pos, c)| {
         let &f = ctx.program.classes[c.0 as usize]
@@ -1979,7 +1983,7 @@ pub fn method_table(ctx: &Context, cid: ClassId) -> Vec<(String, String)> {
             .collect();
         members.sort();
         for (key, fid) in members {
-            if !implemented(ctx, fid) {
+            if !implemented(ctx, fid) || unfit_private_member(ctx, cid, fid).is_some() {
                 continue;
             }
             let f = &ctx.program.functions[fid];
@@ -2104,6 +2108,8 @@ fn members_to_forward(
                 continue;
             }
             let name_str = key.strip_suffix("_=").unwrap_or(key);
+            // The forwarder has the signature of the interface's member.
+            let fid = unfit_private_member(ctx, cid, fid).unwrap_or(fid);
             let uses: &[AccessKind] = match f.kind {
                 FunctionKind::Setter => &[AccessKind::Write],
                 FunctionKind::ImplicitAccessor if key.ends_with("_=") => &[AccessKind::Write],
@@ -2125,26 +2131,73 @@ fn members_to_forward(
     exit
 }
 
-/// A private member `fid` of another library that no class of `cid`'s chain
-/// in that library brings into its interface: the class cannot declare its
-/// `noSuchMethod` forwarder (the member is not accessible there), so the VM
-/// gives it a stub that throws `NoSuchMethodError` without calling
-/// `noSuchMethod` (`inference_update_2/no_such_method_restriction`).
+/// A private member `fid` of another library that `cid` neither implements nor
+/// inherits a `noSuchMethod` forwarder for. The class cannot declare the
+/// forwarder (the member is not accessible there), so the VM gives it a stub that
+/// throws `NoSuchMethodError` without calling `noSuchMethod`
+/// (`inference_update_2/no_such_method_restriction`). The forwarder is that of a
+/// concrete superclass of the member's library with a member of the name in its
+/// interface; a mixin and an abstract class have none. So does the class whose
+/// implementation has a type that does not fit
+/// (`OutlineTypes::unfit_private_members`).
 fn private_member_inaccessible(ctx: &Context, cid: ClassId, fid: usize) -> bool {
     let f = &ctx.program.functions[fid];
-    if !ctx.symbol_name(f.name).starts_with('_') {
+    if !ctx.symbol_name(f.name).starts_with('_')
+        || ctx.program.classes[cid.0 as usize].library == f.library
+    {
         return false;
     }
-    let Some(owner) = f.class else { return false };
-    !linearization(ctx, cid).into_iter().any(|k| {
-        ctx.program.classes[k.0 as usize].library == f.library
-            && (k == owner
-                || ctx
-                    .outline
-                    .hierarchy
-                    .get(k)
-                    .is_some_and(|d| d.supertypes.contains_key(&owner)))
-    })
+    if unfit_private_member(ctx, cid, fid).is_some() {
+        return true;
+    }
+    let Some(key) = member_key(ctx, fid) else {
+        return false;
+    };
+    if found_implementation(ctx, cid, key, Some(f.library)).is_some() {
+        return false;
+    }
+    let superclass = |k: &ClassId| ctx.program.classes[k.0 as usize].supertype_class;
+    !std::iter::successors(superclass(&cid), superclass)
+        // More steps than classes: a cyclic hierarchy, already an error.
+        .take(ctx.program.classes.len())
+        .any(|k| {
+            let class = &ctx.program.classes[k.0 as usize];
+            class.library == f.library
+                && !class.modifiers.abstract_
+                && (ctx.declared_for(k, key, f.library).is_some()
+                    || ctx.outline.hierarchy.get(k).is_some_and(|d| {
+                        (d.supertypes.keys())
+                            .any(|&s| ctx.declared_for(s, key, f.library).is_some())
+                    }))
+        })
+}
+
+/// The key of the instance member `fid` in `instance_members` (`x_=` for a setter).
+fn member_key(ctx: &Context, fid: usize) -> Option<dartforge_intern::SymbolId> {
+    let f = &ctx.program.functions[fid];
+    let setter = f.kind == FunctionKind::Setter
+        || f.variable.is_some_and(|v| {
+            ctx.program.variables[v.0 as usize]
+                .setter
+                .is_some_and(|s| s.0 as usize == fid)
+        });
+    if setter {
+        (ctx.interner).lookup(&format!("{}_=", ctx.symbol_name(f.name)))
+    } else {
+        Some(f.name)
+    }
+}
+
+/// The member of `cid`'s interface that the private member `fid` stands for, when
+/// what `cid` inherits as its implementation does not have its type
+/// (`OutlineTypes::unfit_private_members`).
+pub(super) fn unfit_private_member(ctx: &Context, cid: ClassId, fid: usize) -> Option<usize> {
+    let unfit = &ctx.outline.unfit_private_members;
+    if unfit.is_empty() {
+        return None;
+    }
+    let library = ctx.program.functions[fid].library;
+    (unfit.get(&(cid, member_key(ctx, fid)?, library))).map(|r| r.0 as usize)
 }
 
 /// Whether an interface of `cid` has such a member
