@@ -2953,6 +2953,326 @@ const a = {double.nan: 1}; void main() {}
 const a = {double.infinity}; void main() {}
 === refused 1
 const a = {(1, 0.5)}; void main() {}
+=== accepted
+mixin M {}
+mixin F { int x = 0; }
+mixin S { static int x = 0; }
+class A { final int v; const A(this.v); const A.n() : v = 1; factory A.f() => A(2); A.notConst() : v = 3; }
+class B = A with M;
+class C = A with F;
+class D = B with S;
+@B(1)
+int a = 0;
+@B.n()
+int b = 0;
+@D.new(1)
+int c = 0;
+void main() {}
+=== every 8 10 12 14 16 18 21
+mixin M {}
+mixin F { int x = 0; }
+mixin S { static int x = 0; }
+class A { final int v; const A(this.v); const A.n() : v = 1; factory A.f() => A(2); A.notConst() : v = 3; }
+class B = A with M;
+class C = A with F;
+class D = B with S;
+@C(1)
+int a = 0;
+@B.f()
+int b = 0;
+@B.notConst()
+int c = 0;
+@B
+int d = 0;
+@B.n
+int e = 0;
+@B.zz()
+int f = 0;
+void main() {
+  const C(1);
+}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { final f = (@A(0) int x) => x; f(1); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { int x; C(@A(0) this.x); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+enum E { a; @A(0) void f() {} }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+enum E { @A(0) a }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension E on int { @A(0) void f() {} }
+void main() {}
+=== refused 2
+extension type const X(int v) { const X.n(int a) : v = a ~/ 0; }
+@X.n(1)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension type E(@A(0) int x) {}
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void f(void g(@A(0) int x)) {}
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void f<@A(0) X>() {}
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { for (@A(0) var i = 0; i < 1; i++) { print(i); } }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { for (@A(0) final x in [1]) { print(x); } }
+=== refused 4
+class G<T> { final T v; const G(this.v) : assert(v is! List<int>); }
+typedef L<X> = G<List<X>>;
+@L([1])
+void main() {}
+=== accepted
+class G<T> { final T v; const G(this.v) : assert(v is T); const G.not(this.v) : assert(v is! T); }
+@G(1)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+@A(0)
+int get g => 1;
+void main() {}
+=== refused 1
+@A(0)
+import 'dart:math';
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { print(max(1, 2)); }
+=== refused 1
+@A(0)
+library;
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { @A(0) void f() {} f(); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { void f(@A(0) int x) {} f(1); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { void f<@A(0) X>() {} f<int>(); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { @A(0) var x = 1; print(x); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { void f(@A(0) int x) {} }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { void f<@A(0) X>() {} }
+void main() {}
+=== refused 4
+class A { final int v; const A(this.v) : assert(v > 0); }
+mixin M {}
+class B = A with M;
+@B(0)
+void main() {}
+=== refused 3
+class W { final Object o; const W(this.o); }
+class A { final int v; const A(this.v) : assert(v > 0); }
+@W(A(0))
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { @A(0) var (a, b) = (1, 2); print(a + b); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+@A(0)
+typedef T = int;
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+typedef T = void Function(@A(0) int x);
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+typedef void T(@A(0) int x);
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+typedef T<@A(0) X> = List<X>;
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+abstract class C { void f(@A(0) int x); }
+void main() {}
+=== refused 3
+extension type const X(int v) { const X.n(int a) : v = a ~/ 0; }
+typedef L = X;
+@L.n(1)
+void main() {}
+=== refused 3
+class A { final int v; const A(this.v) : assert(v > 0); }
+typedef L = A;
+@L(0)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { try { @A(0) int x = 1; print(x); } catch (e) {} }
+=== refused 3
+class A { final int v; const A(this.v) : assert(v > 0); }
+mixin X {}
+class C<@A(0) T> = Object with X;
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { final f = <@A(0) X>(X x) => x; f<int>(1); }
+=== refused 2
+class R { final int v; const R({int x = 0}) : v = 1 ~/ x; }
+@R()
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+enum E<@A(0) X> { a }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension C<@A(0) X> on List<X> {}
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension type C(int x) { @A(0) C.n(this.x); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension type C(int x) { @A(0) int get y => x; }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+extension type C<@A(0) X>(X x) {}
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { C(); @A(0) factory C.f() => C(); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { @A(0) static int x = 1; }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void f(@A(0) void g(int x)) {}
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { for (@A(0) var (a, b) = (1, 2); a < 2; a++) { print(a + b); } }
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { for (@A(0) final (a, b) in [(1, 2)]) { print(a + b); } }
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void f(void g<@A(0) X>()) {}
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+void Function<@A(0) X>()? f;
+void main() {}
+=== refused 3
+class G<T> { final Object? v; const G(this.v) : assert(v is! T); }
+typedef L<X> = G<List<X>>;
+@L<int>(<int>[])
+void main() {}
+=== refused 4
+class G<T> { final T v; const G(this.v) : assert(v is! List<int>); }
+typedef L<X> = G<List<X>>;
+@L(<int>[1])
+void main() {}
+=== refused 4
+class G<T> { final Object? v; const G(this.v, T t) : assert(v is! T); }
+typedef L<X> = G<List<X>>;
+@L(<int>[1], <int>[1])
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { a: @A(0) int x = 1; }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { print([for (@A(0) final x in [1]) x]); }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { print([for (@A(0) var i = 0; i < 1; i++) i]); }
+=== refused 4
+class B { final int v; const B(int x) : v = 1 ~/ x; }
+mixin M {}
+class C = B with M;
+@C(0)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+mixin C<@A(0) X> {}
+void main() {}
+=== refused 2
+class R { final int v; const R(int? x) : v = x!; }
+@R(null)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { int operator +(@A(0) int x) => x; }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { C(int x); factory C.r(@A(0) int x) = C; }
+void main() {}
+=== refused 2
+class R { final int v; const R(int x) : this.b(1 ~/ x); const R.b(this.v); }
+@R(0)
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class C { set s(@A(0) int x) {} }
+void main() {}
+=== refused 3
+class S { final int v; const S(int x) : v = 1 ~/ x; }
+class R extends S { const R(super.x); }
+@R(0)
+void main() {}
+=== refused 3
+class A { final int v; const A(this.v) : assert(v > 0); }
+class B { B(int x); }
+class C extends B { C(@A(0) super.x); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+class B { B(@A(0) int x); }
+class C extends B { C(super.x); }
+void main() {}
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+void main() { switch (1) { case 1: @A(0) int x = 1; print(x); } }
+=== refused 2
+class A { final int v; const A(this.v) : assert(v > 0); }
+@A(0)
+int a = 1, b = 2;
+void main() {}
+=== refused 2
+class R { final int v; const R(dynamic x) : v = x; }
+@R('a')
+void main() {}
+=== accepted
+class A { final int v; const A(this.v) : assert(v > 0); }
+typedef T = void Function<@A(0) X>(X);
+void main() {}
+=== refused 3
+class A { final int v; const A(this.v) : assert(v > 0); }
+mixin X {}
+@A(0)
+class C = Object with X;
+void main() {}
 === refused 1
 const a = {0.0: 1, 0: 2}; void main() {}
 === refused 1

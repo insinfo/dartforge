@@ -3952,43 +3952,29 @@ pub(crate) fn validate_annotation_at(
                 dartforge_elements::model::ClassKind::Class
                     | dartforge_elements::model::ClassKind::MixinApplication
             );
-            // `C.new` is the unnamed constructor.
-            let ctor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| {
+            // Whether the constructor is `const`; `None` without one. `C.new` is
+            // the unnamed constructor.
+            let constructor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| {
                 let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
-                let key = n.map(|n| n.sym).or(inf.sym.empty);
-                key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                    .is_some()
+                annotation_constructor(inf, k, n.map(|n| n.sym).or(inf.sym.empty)?)
             };
             if kind == dartforge_elements::model::ClassKind::ExtensionType {
                 // The (primary) constructor of an extension type: the model does not put
                 // it in the table by name; no report.
                 false
             } else if is_class && args {
-                let found = ctor(inf, mem);
+                let found = constructor(inf, mem);
                 // The constructor exists and is not `const`
                 // (`constant_verifier.dart:103-115`): on the whole annotation.
-                if found {
-                    let n = mem.filter(|n| inf.interner.resolve(n.sym) != "new");
-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
-                    let is_const = key
-                        .and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_);
-                    if !is_const {
-                        inf.warning_with_code(c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR, span, &[]);
-                    }
+                if found == Some(false) {
+                    inf.warning_with_code(c::NON_CONSTANT_ANNOTATION_CONSTRUCTOR, span, &[]);
                 }
-                !found
+                found.is_none()
             } else {
                 // Without an argument list, an annotation that resolves to a `const`
                 // constructor is `NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS`
                 // (`constant_verifier.dart:103-128`), on the whole annotation; a
                 // constructor that is not `const` has its own code.
-                let const_constructor = |inf: &BodyInferrer<'_>, n: Option<ast::Name>| -> bool {
-                    let n = n.filter(|n| inf.interner.resolve(n.sym) != "new");
-                    let key = n.map(|n| n.sym).or(inf.sym.empty);
-                    key.and_then(|ch| inf.program.class(k).constructors.get(&ch).copied())
-                        .is_some_and(|f| inf.program.function(inf.program.public(f)).const_)
-                };
                 let of_member = match mem {
                     Some(n) => {
                         static_getter(inf, Some(k), None, n.sym).map(|g| g != Some(true) || args)
@@ -3998,15 +3984,15 @@ pub(crate) fn validate_annotation_at(
                 match of_member {
                     Some(invalid) => invalid,
                     None => {
-                        let found = ctor(inf, mem);
-                        if found && !args && is_class && const_constructor(inf, mem) {
+                        let found = constructor(inf, mem);
+                        if found == Some(true) && !args && is_class {
                             inf.warning_with_code(
                                 c::NO_ANNOTATION_CONSTRUCTOR_ARGUMENTS,
                                 span,
                                 &[],
                             );
                         }
-                        !found
+                        found.is_none()
                     }
                 }
             }
@@ -4030,7 +4016,9 @@ pub(crate) fn validate_annotation_at(
                 .get(td.0 as usize)
                 .map(|d| d.target_type);
             let target_class = tgt.and_then(|t| match inf.table.get(t) {
-                Type::Interface { class, .. } => Some(*class),
+                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => {
+                    Some(*class)
+                }
                 _ => None,
             });
             if args && target_class.is_some() {
@@ -4050,6 +4038,30 @@ pub(crate) fn validate_annotation_at(
     if invalid {
         inf.warning_with_code(c::INVALID_ANNOTATION, span, &[]);
     }
+}
+
+/// Whether the constructor `name` of `class`, as an annotation sees it, is
+/// `const`; `None` without one. A mixin application forwards those of its
+/// superclass, and not as `const` when a mixin has a field.
+fn annotation_constructor(
+    inf: &BodyInferrer<'_>,
+    class: ClassId,
+    name: dartforge_intern::SymbolId,
+) -> Option<bool> {
+    let program = inf.program;
+    let f = inf.constructor_of(class, name)?;
+    let mut declares = program.class(class);
+    let mut forwards_const = true;
+    while declares.kind == dartforge_elements::model::ClassKind::MixinApplication
+        && declares.constructors.is_empty()
+    {
+        forwards_const &= !declares.mixin_classes.iter().any(|&m| {
+            (program.class(m).fields.iter())
+                .any(|&v| !inf.table.for_compile || !program.variable(v).static_)
+        });
+        declares = program.class(declares.supertype_class?);
+    }
+    Some(forwards_const && program.function(program.public(f)).const_)
 }
 
 /// An annotation: `@x`, `@C(args)`, `@C.the_name(args)`, `@p.C(args)`.
@@ -4153,7 +4165,7 @@ pub(crate) fn annotation_arguments_in(
         Some(Element::Typedef(td)) => {
             let tgt = inf.outline.typedefs[td.0 as usize].target_type;
             match inf.table.get(tgt).clone() {
-                Type::Interface { class, .. } => (
+                Type::Interface { class, .. } | Type::ExtensionType { decl: class, .. } => (
                     Some(Element::Class(class)),
                     Some(inf.outline.typedefs[td.0 as usize].type_params.to_vec()),
                 ),
@@ -4230,7 +4242,14 @@ pub(crate) fn annotation_arguments_in(
                     );
                 }
             }
-            if alias_params.is_some() {
+            if let Some(params) = alias_params {
+                // The CFE infers the creation; the analyzer, only its arguments.
+                if inf.table.for_compile
+                    && let Some(Element::Typedef(td)) = c_original
+                    && super::calls::build_through_alias(inf, cx, td, &params, c, f, explicit, args)
+                {
+                    return;
+                }
                 for x in args.args.iter() {
                     infer_free(inf, cx, x.value);
                 }

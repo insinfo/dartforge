@@ -3149,6 +3149,47 @@ pub(crate) fn inferable_alias(
     })
 }
 
+/// [`build`] of the class `c` named by the alias `td` with the parameters
+/// `params`: the arguments of its target, with the written ones applied, or
+/// inferred. `false` when the number of the written ones is another.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_through_alias(
+    inf: &mut BodyInferrer<'_>,
+    cx: &mut Body,
+    td: dartforge_elements::model::TypedefId,
+    params: &[TypeParamId],
+    c: ClassId,
+    f: FunctionElementId,
+    written: Option<Vec<TypeId>>,
+    args: &ast::Arguments,
+) -> bool {
+    let target = inf.outline.typedefs[td.0 as usize].target_type;
+    let (Type::Interface {
+        args: of_target, ..
+    }
+    | Type::ExtensionType {
+        args: of_target, ..
+    }) = inf.table.get(target).clone()
+    else {
+        return false;
+    };
+    let explicit = match written {
+        None if !params.is_empty() => None,
+        written => {
+            let written = written.unwrap_or_default();
+            if written.len() != params.len() {
+                return false;
+            }
+            let map = inf.map(params, &written);
+            Some(of_target.iter().map(|&t| inf.subst(t, &map)).collect())
+        }
+    };
+    let alias = (explicit.is_none() && inferable_alias(inf, td)).then_some(td);
+    let ctx = inf.core.unknown;
+    build_with(inf, cx, None, c, Some(f), explicit, args, ctx, alias);
+    true
+}
+
 /// [`build`] with the inferable alias ([`inferable_alias`]) through which
 /// the class was named: the inferred parameters are the alias's and the
 /// signature is the constructor's with the arguments of the alias's target.
