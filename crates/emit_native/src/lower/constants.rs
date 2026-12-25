@@ -583,8 +583,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.environment_key(self.unit_id, key, 0)?;
             return match self.environment_value(self.unit_id, key, kind, has) {
                 Some(Constant::Bool(value)) => Some(format!("b:{value}")),
+                Some(Constant::Int(value)) => Some(format!("i:{value}")),
                 Some(Constant::String(value)) => Some(format!("s:{value:?}")),
-                _ => {
+                // A known value without a key here is not the default.
+                Some(_) => None,
+                None => {
                     if let Some(default) = arguments.args.iter().find(|a| {
                         a.name
                             .is_some_and(|n| self.ctx.symbol_name(n.sym) == "defaultValue")

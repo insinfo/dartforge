@@ -178,6 +178,10 @@ jobs:
           name: The programs of the change against the VM
           no_output_timeout: 30m
           command: bash scripts/short-corpus.sh
+      - run:
+          name: Memory
+          when: always
+          command: bash scripts/memory-probe.sh
       - store_artifacts:
           path: short-reports
 
