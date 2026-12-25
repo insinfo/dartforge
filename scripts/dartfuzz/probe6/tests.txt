@@ -1,0 +1,3 @@
+-p dartforge-emit-js-production --test native_object_text -- --ignored
+-p dartforge-world
+-p dartforge-emit-js-production --lib

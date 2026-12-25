@@ -159,6 +159,28 @@ pub extern "C" fn dartforge_native_Object_toString(this: i64) -> i64 {
             return dartforge_rti_string(t);
         }
     }
+    // Typed data and the core lists, by the VM's own `ToCString`: the text of a
+    // `ByteData`, and what `Error.safeToString` gives for the lists.
+    let core_text = {
+        use crate::layout::cid;
+        let name = || CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned());
+        match i32::try_from(cid) {
+            Ok(c) if cid::is_typed(c) => name(),
+            Ok(cid::GROWABLE_LIST) => {
+                let length = HEAP.with(|h| h.borrow().list_len(this));
+                Some(format!("Instance(length:{length}) of '_GrowableList'"))
+            }
+            Ok(c) if cid::is_fixed_list(c) => {
+                let length = HEAP.with(|h| h.borrow().list_len(this));
+                let name = if c == cid::LIST { "_List" } else { "_ImmutableList" };
+                Some(format!("{name} len:{length}"))
+            }
+            _ => None,
+        }
+    };
+    if let Some(text) = core_text {
+        return HEAP.with(|h| h.borrow_mut().allocate_str(&text));
+    }
     // A generic with reified arguments: the name includes the arguments
     // (`Instance of 'Caixa<int>'`), like the VM; without arguments, the class's
     // registered name.
