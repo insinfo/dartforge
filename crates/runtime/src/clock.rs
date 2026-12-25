@@ -1,10 +1,54 @@
 //! The runtime's clocks on every target: the monotonic [`Instant`] (timers,
-//! `Stopwatch`, collector statistics) and the wall clock of `DateTime.now`. The
-//! native targets use `std::time`; WebAssembly, whose `std` has no clock, asks
+//! collector statistics), the shared stopwatch and timeline clock, and the
+//! wall clock of `DateTime.now`. WebAssembly, whose `std` has no clock, asks
 //! the host (`crate::host`, docs/WASM-HOST-ABI-V1.md).
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use std::time::Instant;
+
+/// Nanoseconds from the system monotonic epoch, including on the first read.
+#[cfg(unix)]
+#[allow(unsafe_code, clippy::unnecessary_cast)] // timespec fields vary in width.
+pub(crate) fn monotonic_nanos() -> i64 {
+    // Like mach_absolute_time and Instant, exclude time asleep on macOS.
+    #[cfg(target_os = "macos")]
+    let clock = libc::CLOCK_UPTIME_RAW;
+    #[cfg(not(target_os = "macos"))]
+    let clock = libc::CLOCK_MONOTONIC;
+    let mut time = std::mem::MaybeUninit::uninit();
+    // SAFETY: clock_gettime initializes the entire timespec on success.
+    let time = unsafe {
+        assert_eq!(libc::clock_gettime(clock, time.as_mut_ptr()), 0);
+        time.assume_init()
+    };
+    time.tv_sec as i64 * 1_000_000_000 + time.tv_nsec as i64
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn monotonic_nanos() -> i64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(ticks: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+    static FREQUENCY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let frequency = *FREQUENCY.get_or_init(|| {
+        let mut hz = 0;
+        // SAFETY: hz has the layout of LARGE_INTEGER.
+        unsafe { QueryPerformanceFrequency(&mut hz) };
+        hz
+    });
+    let mut ticks = 0;
+    // SAFETY: ticks has the layout of LARGE_INTEGER.
+    unsafe { QueryPerformanceCounter(&mut ticks) };
+    ticks / frequency * 1_000_000_000 + ticks % frequency * 1_000_000_000 / frequency
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn monotonic_nanos() -> i64 {
+    (crate::host::monotonic_micros() * 1000.0) as i64
+}
 
 /// Microseconds since the Unix epoch (UTC); negative before it.
 #[cfg(not(target_arch = "wasm32"))]
