@@ -1,0 +1,16 @@
+getter
+a
+x
+3
+static getter
+a
+x
+3
+make
+a
+x
+3
+getter
+x
+a
+3
