@@ -274,6 +274,39 @@ impl Production {
     }
 }
 
+/// `language` with the names `dart2js` declares for `fromEnvironment` and
+/// `hasEnvironment` (3.6.2 `options.dart`, `deriveOptions`), after those of the
+/// user, which they replace. `package:expect` reads in them which checks the
+/// level removes, and a program may choose its code by them. dart2js declares
+/// one name more since 3.9: false at every level that this profile has.
+fn with_compiler_declarations(
+    language: &dartforge_elements::sdk::LanguageOptions,
+    sdk_lib: Option<&std::path::Path>,
+    op: Options,
+) -> dartforge_elements::sdk::LanguageOptions {
+    let mut language = language.clone();
+    language.defines.extend([
+        format!("dart.web.assertions_enabled={}", op.asserts),
+        "dart.tool.dart2js=true".into(),
+        format!("dart.tool.dart2js.minify={}", op.minify),
+        format!("dart.tool.dart2js.primitives:trust={}", op.trust_primitives),
+        format!("dart.tool.dart2js.types:trust={}", op.omit_implicit_checks),
+    ]);
+    let lib = sdk_lib
+        .map(std::path::Path::to_path_buf)
+        .or_else(dartforge_elements::sdk::SdkLayout::discover);
+    let version = lib.and_then(|lib| dartforge_elements::sdk_discovery::sdk_version(&lib));
+    let mut numbers = version
+        .iter()
+        .flat_map(|v| v.split('.'))
+        .map_while(|n| n.parse().ok());
+    if (numbers.next(), numbers.next()) >= (Some(3u32), Some(9u32)) {
+        let name = "dart.tool.dart2js.disable_rti_optimization";
+        language.defines.push(format!("{name}=false"));
+    }
+    language
+}
+
 /// Compiles `input` in the production profile with the SDK compiled through
 /// our own pipeline (`docs/JS-PRODUCAO-SDK-PROPRIO.md`): not a single byte of
 /// `dart_sdk.js`.
@@ -294,7 +327,7 @@ pub fn compile_own_sdk(
         input,
         sdk_lib,
         packages,
-        language,
+        &with_compiler_declarations(language, sdk_lib, op),
         None,
         true,
         |a| {
@@ -370,8 +403,9 @@ pub fn compile(
     let t = Instant::now();
     let (index, origin) = cache::load(&sdk_text, op.per_member);
     let index_time = t.elapsed();
+    let language = with_compiler_declarations(language, sdk_lib, op);
     let ((emitted, report), _) =
-        dartforge_emit_js::compile_with(input, sdk_lib, packages, language, |a| {
+        dartforge_emit_js::compile_with(input, sdk_lib, packages, &language, |a| {
             emit_with_world(a, &index, op)
         })?;
     let mut p = assemble_with_index(&emitted, &sdk_text, op, &index);
