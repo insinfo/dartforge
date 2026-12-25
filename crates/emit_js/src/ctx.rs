@@ -127,6 +127,8 @@ pub struct Facts {
     pub js_names: HashMap<u32, String>,
     /// The classes some class of the program mixes in, computed on first use.
     mixed_in: std::sync::OnceLock<HashSet<ClassId>>,
+    /// The mixins of [`Ctx::repeats_mixin`], computed on first use.
+    repeated_mixins: std::sync::OnceLock<HashSet<ClassId>>,
     /// Classes that are a supertype of some class outside its `extends`
     /// chain ([`Ctx::nominal_class`]).
     implemented: std::sync::OnceLock<HashSet<ClassId>>,
@@ -2488,7 +2490,6 @@ impl<'a> Ctx<'a> {
         self.program.constructor_or_forwarded(c, name).is_some()
     }
 
-    /// Whether some class of the program mixes `c` in.
     /// Whether every subtype of the program class `c` is a subclass through
     /// `extends` (no class implements it, mixes it in or has it as an `on`
     /// type), so that the JavaScript `instanceof` of its class is its `is`
@@ -2621,6 +2622,61 @@ impl<'a> Ctx<'a> {
             .contains(&c)
     }
 
+    /// The mixins that the declaration of `c` applies, in order. A mixin that
+    /// applies mixins itself (`mixin class A = Object with M`, or a class with
+    /// `with`): its mixins come first, then its own members, because
+    /// `dart.applyMixin` only copies the members declared in the class.
+    pub fn applied_mixins(&self, c: ClassId) -> Vec<ClassId> {
+        fn expand(ctx: &Ctx, mx: ClassId, depth: usize, out: &mut Vec<ClassId>) {
+            if depth < 32 {
+                for &inner in ctx.mixins_of(mx).iter() {
+                    expand(ctx, inner, depth + 1, out);
+                }
+            }
+            out.push(mx);
+        }
+        let mut out = Vec::new();
+        for &mx in self.mixins_of(c).iter() {
+            expand(self, mx, 0, &mut out);
+        }
+        out
+    }
+
+    /// Whether the mixin `i` of `applied` ([`Ctx::applied_mixins`] of `c`) is
+    /// already in the prototype chain below that application: an earlier mixin
+    /// of `c`, a superclass (`class E extends M`, `class F extends E with M`)
+    /// or a mixin of one.
+    pub fn repeats_mixin(&self, c: ClassId, applied: &[ClassId], i: usize) -> bool {
+        let mx = applied[i];
+        applied[..i].contains(&mx)
+            || std::iter::successors(self.superclass_of(c), |&k| self.superclass_of(k))
+                .any(|k| k == mx || self.applied_mixins(k).contains(&mx))
+    }
+
+    /// Whether some class has two copies of the members of `c` in its prototype
+    /// chain ([`Ctx::repeats_mixin`]). Each copy has its own fields, as in the
+    /// language (a mixin application is a class with the declarations of the
+    /// mixin), so the code of `c` reaches them through accessors.
+    pub fn is_repeated_mixin(&self, c: ClassId) -> bool {
+        self.is_mixed_in(c)
+            && self
+                .repeated_mixins
+                .get_or_init(|| {
+                    let mut out = HashSet::default();
+                    for x in (0..self.program.classes.len() as u32).map(ClassId) {
+                        let applied = self.applied_mixins(x);
+                        for i in 0..applied.len() {
+                            if !out.contains(&applied[i]) && self.repeats_mixin(x, &applied, i) {
+                                out.insert(applied[i]);
+                            }
+                        }
+                    }
+                    out
+                })
+                .contains(&c)
+    }
+
+    /// Whether some class of the program mixes `c` in.
     pub fn is_mixed_in(&self, c: ClassId) -> bool {
         self.mixed_in
             .get_or_init(|| {
@@ -2831,6 +2887,13 @@ impl<'a> Ctx<'a> {
         library: LibraryId,
     ) -> bool {
         let private = name.starts_with('_');
+        if private
+            && self
+                .unfit_private_member(c, name, setter, library)
+                .is_some()
+        {
+            return false;
+        }
         let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
@@ -2865,6 +2928,28 @@ impl<'a> Ctx<'a> {
             }
         }
         false
+    }
+
+    /// The member of `c`'s interface that `c` answers with a thrower because what
+    /// it inherits as the implementation does not have its type
+    /// (`OutlineTypes::unfit_private_members`).
+    pub(crate) fn unfit_private_member(
+        &self,
+        c: ClassId,
+        name: &str,
+        setter: bool,
+        library: LibraryId,
+    ) -> Option<FunctionElementId> {
+        let unfit = &self.outline.unfit_private_members;
+        if unfit.is_empty() {
+            return None;
+        }
+        let key = if setter {
+            self.sym(&format!("{name}_="))?
+        } else {
+            self.sym(name)?
+        };
+        unfit.get(&(c, key, library)).copied()
     }
 
     /// The instance variable `v` is declared `abstract` (`abstract int x;`):
@@ -3048,6 +3133,11 @@ impl<'a> Ctx<'a> {
                 if self.has_concrete_member(c, &name, setter, f.library) {
                     continue;
                 }
+                // The thrower has the signature of the interface's member.
+                let (fid, f) = match self.unfit_private_member(c, &name, setter, f.library) {
+                    Some(required) => (required, self.program.function(required)),
+                    None => (fid, f),
+                };
                 let mk = match f.kind {
                     FunctionKind::Getter => MemberKind::Getter(fid),
                     FunctionKind::Setter => MemberKind::Setter(fid),

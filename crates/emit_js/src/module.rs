@@ -2314,52 +2314,20 @@ fn mentions_free_name(text: &str, name: &str) -> bool {
     })
 }
 
-pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+/// The instance fields of `c` and how each one is stored. `application`: the
+/// fields of a copy of the mixin `c` with storages of their own, the name of
+/// that application ([`Ctx::repeats_mixin`]).
+fn instance_fields(
+    ctx: &Ctx,
+    m: &ModState,
+    c: ClassId,
+    application: Option<&str>,
+) -> Vec<FieldInfo> {
     let class = ctx.program.class(c);
-    let Some(decl) = class.decl else { return };
-    let unit = decl.unit;
-    let lvar = ctx.libs[class.library.0 as usize].js_var.clone();
-    let cname = ctx.class_name(c).to_string();
-    let cref = format!("{lvar}.{cname}");
-    let is_enum = class.kind == ClassKind::Enum;
-    let is_mixin = class.kind == ClassKind::Mixin;
-    if class.kind == ClassKind::ExtensionType {
-        // Support object with static functions: every member of an erased
-        // extension type, and those with a body of an interop one.
-        crate::extension_type::emit_extension_type(ctx, m, c, w);
-        return;
-    }
-    if ctx.is_js_class(c) {
-        emit_js_interop_class(ctx, m, c, w);
-        return;
-    }
-    let generic = ctx.requires_rti(c);
-    let d = ctx.program.unit(unit).ast.decl(decl.decl);
-    // The enum values, each with its unit: those of the declaration and then
-    // those of the augmentations, in application order (docs/AUGMENTATIONS.md).
-    let enum_constants: Vec<(UnitId, &ast::EnumConstant)> = match &d.kind {
-        DeclKind::Enum(ed) => {
-            let mut v: Vec<(UnitId, &ast::EnumConstant)> =
-                ed.constants.iter().map(|k| (unit, k)).collect();
-            for a in ctx.program.augmentations.get(&c).into_iter().flatten() {
-                if let DeclKind::Enum(ea) = &ctx.program.unit(a.unit).ast.decl(a.decl).kind {
-                    v.extend(ea.constants.iter().map(|k| (a.unit, k)));
-                }
-            }
-            v
-        }
-        _ => vec![],
+    let cname = match application {
+        Some(app) => format!("{app}.{}", ctx.class_name(c)),
+        None => ctx.class_name(c).to_string(),
     };
-    // The members of the declaration and of its augmentations
-    // (docs/AUGMENTATIONS.md), each with its unit.
-    let members: Vec<(UnitId, ast::MemberId)> = match &d.kind {
-        DeclKind::Class(_) | DeclKind::Mixin(_) | DeclKind::Enum(_) => {
-            crate::own_sdk::class_members(ctx, c)
-        }
-        _ => vec![],
-    };
-
-    // Instance fields.
     let mut fields: Vec<FieldInfo> = Vec::new();
     for &vid in &class.fields {
         let v = ctx.program.variable(vid);
@@ -2435,40 +2403,23 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             ty,
         });
     }
+    fields
+}
 
-    // JS superclass.
-    let super_ref = superclass_js(ctx, m, c, w);
-
-    // Class body.
-    let mut cw = Writer {
-        indent: 1,
-        ..Writer::default()
-    };
-    let mut mixin_statics = Writer {
-        indent: 1,
-        ..Writer::default()
-    };
-    let mut ext_methods: Vec<String> = Vec::new();
-    let mut ext_accessors: Vec<String> = Vec::new();
-    // SDK mode: a native class declares its members through the `dartx` symbol
-    // and has no `defineExtensionMethods` (`property_model.dart:283`).
-    let native_class = crate::own_sdk::is_native_class(ctx, c);
-    let natives = if native_class {
-        HashSet::default()
-    } else {
-        native_member_names(ctx, c)
-    };
-    if let Some(k) = crate::own_sdk::special_constructor(ctx, c) {
-        for l in k.lines() {
-            cw.line(l);
-        }
-    }
-
-    // `late` fields through the `dart.lateField` helper (production profile).
-    // (key, name, final) — the key is the JS expression of the private name.
-    let mut late_fields: Vec<(String, String, bool)> = Vec::new();
-    // Getters/setters of virtual fields.
-    for f in &fields {
+/// The `get`/`set` pairs of the virtual `fields` of `c`, and the checked setters
+/// of the plain ones ([`checked_setter_key`]).
+fn emit_field_accessors(
+    ctx: &Ctx,
+    m: &ModState,
+    c: ClassId,
+    fields: &[FieldInfo],
+    natives: &HashSet<String>,
+    cw: &mut Writer,
+    late_fields: &mut Vec<(String, String, bool)>,
+    ext_accessors: &mut Vec<String>,
+) {
+    let class = ctx.program.class(c);
+    for f in fields {
         // The checked setter of a covariant private field stored without a
         // setter of its own ([`checked_setter_key`]).
         if let Some(key) = checked_setter_key(ctx, m, c, f.vid) {
@@ -2527,16 +2478,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 && (!ctx.production()
                     || dartforge_elements::env_switch!("DARTFORGE_JSPROD_FINAL_SETTERS")
                         .is_some_and(|v| v == "0")
-                    || class
-                        .supertype_class
-                        .and_then(|sc| {
-                            ctx.lookup_member(&ctx.this_ty(sc), &f.name, true, class.library)
-                        })
-                        .is_some()
-                    || ctx.mixins_of(c).iter().any(|mx| {
-                        ctx.lookup_member(&ctx.this_ty(*mx), &f.name, true, class.library)
-                            .is_some()
-                    }));
+                    || reaches_setter_above(ctx, c, &f.name));
             let key = if f.name.starts_with('_') {
                 format!("[{}]", m.private_sym(ctx, class.library, &f.name))
             } else {
@@ -2639,6 +2581,98 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             }
         }
     }
+}
+
+pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
+    let class = ctx.program.class(c);
+    let Some(decl) = class.decl else { return };
+    let unit = decl.unit;
+    let lvar = ctx.libs[class.library.0 as usize].js_var.clone();
+    let cname = ctx.class_name(c).to_string();
+    let cref = format!("{lvar}.{cname}");
+    let is_enum = class.kind == ClassKind::Enum;
+    let is_mixin = class.kind == ClassKind::Mixin;
+    if class.kind == ClassKind::ExtensionType {
+        // Support object with static functions: every member of an erased
+        // extension type, and those with a body of an interop one.
+        crate::extension_type::emit_extension_type(ctx, m, c, w);
+        return;
+    }
+    if ctx.is_js_class(c) {
+        emit_js_interop_class(ctx, m, c, w);
+        return;
+    }
+    let generic = ctx.requires_rti(c);
+    let d = ctx.program.unit(unit).ast.decl(decl.decl);
+    // The enum values, each with its unit: those of the declaration and then
+    // those of the augmentations, in application order (docs/AUGMENTATIONS.md).
+    let enum_constants: Vec<(UnitId, &ast::EnumConstant)> = match &d.kind {
+        DeclKind::Enum(ed) => {
+            let mut v: Vec<(UnitId, &ast::EnumConstant)> =
+                ed.constants.iter().map(|k| (unit, k)).collect();
+            for a in ctx.program.augmentations.get(&c).into_iter().flatten() {
+                if let DeclKind::Enum(ea) = &ctx.program.unit(a.unit).ast.decl(a.decl).kind {
+                    v.extend(ea.constants.iter().map(|k| (a.unit, k)));
+                }
+            }
+            v
+        }
+        _ => vec![],
+    };
+    // The members of the declaration and of its augmentations
+    // (docs/AUGMENTATIONS.md), each with its unit.
+    let members: Vec<(UnitId, ast::MemberId)> = match &d.kind {
+        DeclKind::Class(_) | DeclKind::Mixin(_) | DeclKind::Enum(_) => {
+            crate::own_sdk::class_members(ctx, c)
+        }
+        _ => vec![],
+    };
+
+    // Instance fields.
+    let fields = instance_fields(ctx, m, c, None);
+
+    // JS superclass.
+    let super_ref = superclass_js(ctx, m, c, w);
+
+    // Class body.
+    let mut cw = Writer {
+        indent: 1,
+        ..Writer::default()
+    };
+    let mut mixin_statics = Writer {
+        indent: 1,
+        ..Writer::default()
+    };
+    let mut ext_methods: Vec<String> = Vec::new();
+    let mut ext_accessors: Vec<String> = Vec::new();
+    // SDK mode: a native class declares its members through the `dartx` symbol
+    // and has no `defineExtensionMethods` (`property_model.dart:283`).
+    let native_class = crate::own_sdk::is_native_class(ctx, c);
+    let natives = if native_class {
+        HashSet::default()
+    } else {
+        native_member_names(ctx, c)
+    };
+    if let Some(k) = crate::own_sdk::special_constructor(ctx, c) {
+        for l in k.lines() {
+            cw.line(l);
+        }
+    }
+
+    // `late` fields through the `dart.lateField` helper (production profile).
+    // (key, name, final) — the key is the JS expression of the private name.
+    let mut late_fields: Vec<(String, String, bool)> = Vec::new();
+    // Getters/setters of virtual fields.
+    emit_field_accessors(
+        ctx,
+        m,
+        c,
+        &fields,
+        &natives,
+        &mut cw,
+        &mut late_fields,
+        &mut ext_accessors,
+    );
 
     // Enum: `_enumToString`.
     if is_enum {
@@ -2937,6 +2971,8 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // Without a `noSuchMethod`, only the throwers of the private members of
     // another library's supertype (`class Foo implements lib.Bar {}`).
     let user_nsm = ctx.has_user_nsm(c);
+    // The signature entries of those throwers, with the library of the member.
+    let mut throwers: HashMap<String, LibraryId> = HashMap::default();
     if !class.modifiers.abstract_
         && !is_mixin
         && (user_nsm || foreign_private_supertype(ctx, c))
@@ -2961,22 +2997,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if !user_nsm && !inaccessible {
                 continue;
             }
-            // A superclass of the declaring library that has the member in its
-            // interface already forwards it.
-            let owner = match mk {
-                crate::ctx::MemberKind::Method(f)
-                | crate::ctx::MemberKind::Getter(f)
-                | crate::ctx::MemberKind::Setter(f) => ctx.program.function(f).class,
-                crate::ctx::MemberKind::Field(_) => None,
-            };
+            // A concrete superclass of the declaring library that has a member
+            // of the name in its interface already forwards it.
+            let setter = matches!(mk, crate::ctx::MemberKind::Setter(_));
             if inaccessible
-                && let Some(owner) = owner
-                && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
-                    Some(ctx.lib_of_class(k)) == declaring
-                        && !ctx.program.class(k).modifiers.abstract_
-                        && ctx.has_user_nsm(k)
-                        && ctx.as_super(&ctx.this_ty(k), owner).is_some()
-                })
+                && let Some(library) = declaring
+                && forwarded_by_superclass(ctx, c, &name, setter, library)
             {
                 continue;
             }
@@ -3006,6 +3032,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                 // Signed under the declaring library's key, so that dynamic
                 // accesses find the thrower too (`RAW_SIG_KEY`).
                 let raw = format!("{RAW_SIG_KEY}{name}{RAW_SIG_KEY}{key}");
+                throwers.insert(raw.clone(), lib);
                 match mk {
                     crate::ctx::MemberKind::Method(f) => {
                         cw.line(&format!(
@@ -3310,10 +3337,53 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     // Getter only (or setter only) overriding an inherited field/accessor: emits the missing half.
     // An enum's superclass is `_Enum` (`index`), which the model leaves out.
     {
-        let this_ty = ctx.this_ty(c);
         let superclass = class
             .supertype_class
             .or(if is_enum { ctx.underscore_enum } else { None });
+        // The other half of the accessor `entry` of a signature: written only
+        // when the prototype chain above has it.
+        let half = |entry: &str, setter: bool| {
+            // A private member of another library ([`RAW_SIG_KEY`]) is looked up
+            // as that library names it.
+            let foreign = entry
+                .strip_prefix(RAW_SIG_KEY)
+                .and_then(|rest| rest.split_once(RAW_SIG_KEY));
+            let (name, library) = match foreign {
+                Some((name, _)) => (name, throwers.get(entry).copied()?),
+                None => (entry, class.library),
+            };
+            // A setter written above, with its check.
+            if setter
+                && foreign.is_some()
+                && (ctx.setter_stubs().of(c).iter())
+                    .any(|stub| stub.library == library && ctx.name(stub.name) == name)
+            {
+                return None;
+            }
+            let declared = |k: ClassId| {
+                ctx.lookup_member(&ctx.this_ty(k), name, setter, library)
+                    .is_some()
+            };
+            if !superclass.is_some_and(declared) && !ctx.mixins_of(c).into_iter().any(declared) {
+                return None;
+            }
+            let (key, access) = match foreign {
+                Some((_, key)) => (key.to_string(), key.to_string()),
+                None if name.starts_with('_') => {
+                    let key = format!("[{}]", m.private_sym(ctx, library, name));
+                    (key.clone(), key)
+                }
+                None => {
+                    let name = crate::body::js_member_name(name);
+                    (js::prop_key(&name), js::prop_access(&name))
+                }
+            };
+            Some(if setter {
+                format!("set {key}(value) {{ super{access} = value; }}")
+            } else {
+                format!("get {key}() {{ return super{access}; }}")
+            })
+        };
         let mut extra: Vec<String> = Vec::new();
         for (n, _) in &getter_sigs {
             if setter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
@@ -3323,53 +3393,14 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             if ctx.setter_stubs().under(ctx, c, n).is_some() {
                 continue;
             }
-            let has_super_setter = superclass
-                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, true, class.library))
-                .is_some()
-                || ctx.mixins_of(c).iter().any(|mx| {
-                    ctx.lookup_member(&ctx.this_ty(*mx), n, true, class.library)
-                        .is_some()
-                });
-            if has_super_setter {
-                let key = if n.starts_with('_') {
-                    format!("[{}]", m.private_sym(ctx, class.library, n))
-                } else {
-                    js::prop_key(&crate::body::js_member_name(n))
-                };
-                let acc = if n.starts_with('_') {
-                    format!("[{}]", m.private_sym(ctx, class.library, n))
-                } else {
-                    js::prop_access(&crate::body::js_member_name(n))
-                };
-                extra.push(format!("set {key}(value) {{ super{acc} = value; }}"));
-            }
+            extra.extend(half(n, true));
         }
         for (n, _) in &setter_sigs {
             if getter_sigs.iter().any(|(m, _)| m == n) || fields.iter().any(|f| f.name == *n) {
                 continue;
             }
-            let has_super_getter = superclass
-                .and_then(|sc| ctx.lookup_member(&ctx.this_ty(sc), n, false, class.library))
-                .is_some()
-                || ctx.mixins_of(c).iter().any(|mx| {
-                    ctx.lookup_member(&ctx.this_ty(*mx), n, false, class.library)
-                        .is_some()
-                });
-            if has_super_getter {
-                let key = if n.starts_with('_') {
-                    format!("[{}]", m.private_sym(ctx, class.library, n))
-                } else {
-                    js::prop_key(&crate::body::js_member_name(n))
-                };
-                let acc = if n.starts_with('_') {
-                    format!("[{}]", m.private_sym(ctx, class.library, n))
-                } else {
-                    js::prop_access(&crate::body::js_member_name(n))
-                };
-                extra.push(format!("get {key}() {{ return super{acc}; }}"));
-            }
+            extra.extend(half(n, false));
         }
-        let _ = this_ty;
         for x in extra {
             cw.line(&x);
         }
@@ -4632,6 +4663,27 @@ fn foreign_private_supertype(ctx: &Ctx, c: ClassId) -> bool {
     false
 }
 
+/// Whether `c`, of another library, inherits a `noSuchMethod` forwarder for the
+/// private member `name` of `library`: that of a concrete superclass of `library`
+/// with a member of the name in its interface.
+fn forwarded_by_superclass(
+    ctx: &Ctx,
+    c: ClassId,
+    name: &str,
+    setter: bool,
+    library: LibraryId,
+) -> bool {
+    ctx.unfit_private_member(c, name, setter, library).is_none()
+        && std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(|k| {
+            ctx.lib_of_class(k) == library
+                && !ctx.program.class(k).modifiers.abstract_
+                && ctx.has_user_nsm(k)
+                && std::iter::once(&k).chain(ctx.class_supers(k)).any(|&s| {
+                    ctx.lib_of_class(s) == library && ctx.declared_member(s, name, setter).is_some()
+                })
+        })
+}
+
 /// A private `late` field without an initializer under
 /// `@pragma('dart2js:late:trust')` ([`crate::checks::late_trusted_in_scope`]),
 /// in the production profile: a plain property of the object, without the
@@ -4928,6 +4980,38 @@ pub(crate) fn inherited_setter(
     Some((declarer, ty.subst(&map)))
 }
 
+/// Whether a setter `name` can be above `c` in the prototype chain of an
+/// instance: what the forwarding setter of a final field of `c` reaches with
+/// `super.name = v`. Besides the concrete setters ([`inherited_setter`]), the
+/// ones that the emitter writes: the `noSuchMethod` forwarder of a superclass
+/// that leaves the setter abstract, and the checking stub of a covariant one.
+/// An abstract setter or a `final` field alone is not in that chain.
+///
+/// For a mixin, what is above depends on each application: any member of its
+/// supertypes counts.
+fn reaches_setter_above(ctx: &Ctx, c: ClassId, name: &str) -> bool {
+    let class = ctx.program.class(c);
+    let declared = |k: ClassId| {
+        ctx.lookup_member(&ctx.this_ty(k), name, true, class.library)
+            .is_some()
+    };
+    let declared =
+        class.supertype_class.is_some_and(declared) || ctx.mixins_of(c).into_iter().any(declared);
+    if !declared || class.kind == ClassKind::Mixin || ctx.is_mixed_in(c) {
+        return declared;
+    }
+    let forwarded = |k: ClassId| {
+        ctx.sym(name).is_some_and(|name| {
+            ctx.nsm_accessor_forwarders()
+                .get(&k)
+                .is_some_and(|names| names.contains(&name))
+        })
+    };
+    inherited_setter(ctx, c, None, class.library, name).is_some()
+        || ctx.setter_stubs().under(ctx, c, name).is_some()
+        || std::iter::successors(ctx.superclass_of(c), |&k| ctx.superclass_of(k)).any(forwarded)
+}
+
 /// Whether the instance field `vid` is declared with an initializer.
 fn field_has_initializer(ctx: &Ctx, vid: VariableId) -> bool {
     let VariableRef::Field {
@@ -5041,6 +5125,7 @@ pub(crate) fn private_field_is_virtual(ctx: &Ctx, c: ClassId, name: &str) -> boo
         || overridden_in_library(ctx, c, name)
         || checked_field_of_implemented_class(ctx, c, name)
         || overrides_at_mixin_application(ctx, c, name)
+        || ctx.is_repeated_mixin(c)
         || ctx.sym(name).is_some_and(|name| {
             crate::own_sdk::private_nsm_field_conflict(ctx, c, name)
                 || ctx.setter_stubs().overrides(c, name)
@@ -5306,21 +5391,7 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             }
         }
     };
-    // A mixin that applies mixins itself (`mixin class A = Object with M`, or
-    // a class with `with`): its mixins come first, then its own members —
-    // `dart.applyMixin` only copies the members declared in the class.
-    fn expand(ctx: &Ctx, mx: ClassId, depth: usize, out: &mut Vec<ClassId>) {
-        if depth < 32 {
-            for &inner in ctx.mixins_of(mx).iter() {
-                expand(ctx, inner, depth + 1, out);
-            }
-        }
-        out.push(mx);
-    }
-    let mut mixins = Vec::new();
-    for &mx in ctx.mixins_of(c).iter() {
-        expand(ctx, mx, 0, &mut mixins);
-    }
+    let mixins = ctx.applied_mixins(c);
     for (i, &mx) in mixins.iter().enumerate() {
         let tmp = FnEmitter::new(
             ctx,
@@ -5331,7 +5402,50 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
         );
         let mref = tmp.class_ref(mx);
         let app = format!("{}$mixin{}", ctx.class_name(c), i);
-        crate::emit_line!(w, "const {app} = class {app} extends {base} {{}};");
+        // A second copy of the mixin in the chain: its fields have storages of
+        // their own. The mixin's methods reach a field by its member key, so
+        // the pairs over those storages go in a class above the copied ones.
+        let own_fields = if ctx.repeats_mixin(c, &mixins, i) {
+            instance_fields(ctx, m, mx, Some(&app))
+        } else {
+            Vec::new()
+        };
+        let copy = if own_fields.is_empty() {
+            app.clone()
+        } else {
+            format!("{app}$copy")
+        };
+        crate::emit_line!(w, "const {copy} = class {copy} extends {base} {{}};");
+        let fields_init = if own_fields.is_empty() {
+            format!("if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this);")
+        } else {
+            crate::emit_line!(w, "dart.applyMixin({copy}, {mref});");
+            let mut pairs = Writer {
+                indent: 1,
+                ..Writer::default()
+            };
+            let (mut late, mut aliases) = (Vec::new(), Vec::new());
+            emit_field_accessors(
+                ctx,
+                m,
+                mx,
+                &own_fields,
+                &HashSet::default(),
+                &mut pairs,
+                &mut late,
+                &mut aliases,
+            );
+            debug_assert!(late.is_empty(), "a repeated mixin's late field is virtual");
+            crate::emit_line!(w, "const {app} = class {app} extends {copy} {{");
+            w.push_raw(&pairs.out);
+            w.line("};");
+            let mut init = Writer {
+                indent: 1,
+                ..Writer::default()
+            };
+            emit_field_inits(ctx, m, mx, &own_fields, &HashSet::default(), &mut init);
+            format!("{{\n{}}}", init.out)
+        };
         // Forwarding constructors to the superclass, which may be an
         // application too: it has the constructors that it forwards.
         let declares = base_class.map(|b| ctx.program.constructors_class(b).unwrap_or(b));
@@ -5385,17 +5499,15 @@ fn superclass_js(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) -> String 
             // [`constructor_assignment`] writes it with `dart.defineValue`,
             // and the other names as before.
             let text = if base == "core.Object" {
-                format!(
-                    "function() {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); }}"
-                )
+                format!("function() {{ {fields_init} }}")
             } else {
-                format!(
-                    "function(...args) {{ if ({mref}[dart.mixinNew]) {mref}[dart.mixinNew].call(this); {base}.{n}.apply(this, args); }}"
-                )
+                format!("function(...args) {{ {fields_init} {base}.{n}.apply(this, args); }}")
             };
             w.line(&constructor_assignment(ctx, c, &app, &n, &text));
         }
-        crate::emit_line!(w, "dart.applyMixin({app}, {mref});");
+        if own_fields.is_empty() {
+            crate::emit_line!(w, "dart.applyMixin({app}, {mref});");
+        }
         base = app;
     }
     base
