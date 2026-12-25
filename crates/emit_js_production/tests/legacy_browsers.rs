@@ -172,10 +172,14 @@ fn the_minifier_keeps_the_older_forms() {
         try { f(); } catch (e) { g(b); }\n\
         g(Object.assign({}, a, {b: 1})); g(Math.pow(a, b)); g(a, b, c);";
     let names = dartforge_emit_js_production::properties::Names::default();
-    let minify = |legacy| {
-        dartforge_emit_js_production::minify::minify_for(source, &names, legacy)
-            .unwrap()
-            .0
+    let minify = |legacy: bool| {
+        dartforge_emit_js_production::minify::minify_for(
+            source,
+            &names,
+            legacy.then_some(&mut Default::default()),
+        )
+        .unwrap()
+        .0
     };
     assert_eq!(Newer::of(&minify(true)), Vec::<String>::new());
     assert!(Newer::of(&minify(false)).len() >= 3, "{}", minify(false));
@@ -253,7 +257,120 @@ fn run(file: &Path, before: &str) -> String {
 /// As a browser: `self` is the global object. And as an old one, which has no
 /// `globalThis`.
 const BROWSER: &str = "globalThis.self=globalThis";
-const OLD_BROWSER: &str = "globalThis.self=globalThis;delete self.globalThis";
+/// Neither has it the functions of `src/polyfills.rs`.
+const OLD_BROWSER: &str = concat!(
+    include_str!("polyfills/remove.js"),
+    "globalThis.self=globalThis;delete self.globalThis"
+);
+
+/// The definitions do what the engine's own functions do, on every engine
+/// that runs `polyfills/behavior.js`.
+#[test]
+#[ignore = "requires Node on PATH"]
+fn the_polyfills_behave_like_the_functions_of_the_engine() {
+    let node = |source: &str| {
+        let run = Command::new("node").args(["-e", source]).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let behavior = include_str!("polyfills/behavior.js");
+    let remove = include_str!("polyfills/remove.js");
+    let prelude = dartforge_emit_js_production::polyfills::Cited::everything().prelude();
+    assert_eq!(Newer::of(&prelude), Vec::<String>::new());
+    let own = node(behavior);
+    assert!(own.ends_with("end\n"));
+    assert_eq!(node(&format!("{remove}{prelude}{behavior}")), own);
+    assert_ne!(
+        node(&format!(
+            "{remove}{}",
+            "console.log(Math.round(0.49999999999999994))"
+        )),
+        "0\n"
+    );
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn rounding_and_trimming() {
+    check("rounding", "corpus/js/483_rounding_and_trimming.dart", true);
+}
+
+/// The program's own interop reaches the functions, by member and by
+/// *string*; its members with the same names do not.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn the_functions_of_an_interop_program() {
+    check(
+        "interop",
+        "crates/emit_js_production/tests/programs/legacy_interop.dart",
+        false,
+    );
+}
+
+/// A file only carries what it cites. Here each name of `src/polyfills.rs` is
+/// one of the program's own: a method, a *getter*, a field, a static, a
+/// top-level function, a named parameter and a record field. (No record field
+/// is named `trim`: reading it keeps the `String.trim` of the SDK in the file,
+/// which does call the one of the browser.)
+#[test]
+#[ignore = "requires Dart 3.6.2"]
+fn a_program_without_them_has_no_polyfill() {
+    let output = Output::new("none");
+    let source = output.directory.join("none.dart");
+    std::fs::write(
+        &source,
+        r"
+class P {
+  int at(int i) => i;
+  int get flat => 1;
+  int flatMap = 2;
+  static int fromEntries(int x) => x + 3;
+  static int queueMicrotask = 4;
+  int trim({int trimEnd = 5}) => trimEnd;
+  int get asyncIterator => 6;
+}
+
+class Q extends P {
+  int at(int i) => i + 1;
+  int get flat => 7;
+  int trim({int trimEnd = 8}) => trimEnd + 1;
+}
+
+class Math {
+  static int round(int x) => x + 1;
+}
+
+int trimStart(int x) => x + 9;
+int queueMicrotask(int x) => x + 10;
+
+void main(List<String> a) {
+  final p = a.isEmpty ? P() : Q();
+  p.flatMap += a.length;
+  P.queueMicrotask += a.length;
+  final r = (at: a.length, flat: 2, trimEnd: 3);
+  print(p.at(2) + p.flat + p.flatMap + p.trim(trimEnd: a.length) + p.trim());
+  print(p.asyncIterator + P.fromEntries(a.length) + P.queueMicrotask);
+  print(Math.round(a.length) + trimStart(a.length) + queueMicrotask(1));
+  print(r.at + r.flat + r.trimEnd);
+}
+",
+    )
+    .unwrap();
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in [false, true] {
+            let (_, texts) = output.compile(&source, &[level, "--legacy-browsers"], ssa);
+            for text in &texts {
+                let start = "(function(){\"use strict\";function d(";
+                let prelude = text.lines().find(|l| l.starts_with(start));
+                assert_eq!(prelude, None, "{level} {ssa}");
+            }
+        }
+    }
+}
 
 fn check(name: &str, source: &str, compare_with_vm: bool) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))

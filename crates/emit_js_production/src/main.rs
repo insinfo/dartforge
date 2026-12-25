@@ -30,8 +30,12 @@ Optimization levels, as dart2js (the default here is -O2):
 --legacy-browsers writes a file for browsers without the syntax this compiler uses
 by default (??=, ??, ?. and the spread of an object; the default file needs
 Chrome 85, Firefox 79 or Safari 14). The file has no syntax newer than ES2017 and
-defines globalThis when the browser lacks it. The browser APIs the program uses
-are not replaced. Not available with --sdk-ddc or --verify-stub.
+defines globalThis when the browser lacks it, and the newer library functions that
+the file uses (at, flat, flatMap, trimStart, trimEnd, Object.fromEntries,
+Promise.prototype.finally, queueMicrotask, Symbol.asyncIterator). Any other browser
+API that the program calls through interop, replaceAll for one, is not provided
+(docs/JS-PRODUCAO.md, section 4.1). Not available with --sdk-ddc or
+--verify-stub.
 
 --memory=fast uses every processor (the default); --memory=low uses at most two
 threads and gives the memory of each phase back when it ends. Without the option,

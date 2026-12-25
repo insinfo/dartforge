@@ -1147,12 +1147,12 @@ pub fn minify_with_properties(
     js: &str,
     names: &crate::properties::Names,
 ) -> Result<(String, Option<Parts>), String> {
-    minify_for(js, names, false)
+    minify_for(js, names, None)
 }
 
-/// Like [`minify_with_properties`]; with `legacy_browsers`, no rewrite writes
+/// Like [`minify_with_properties`]; with `legacy`, no rewrite writes
 /// syntax newer than ES2017 (`a != null ? a : b` stays instead of becoming
-/// `a ?? b`, and so on).
+/// `a ?? b`, and so on), and the functions to define are read into it.
 ///
 /// # Errors
 ///
@@ -1160,8 +1160,9 @@ pub fn minify_with_properties(
 pub fn minify_for(
     js: &str,
     names: &crate::properties::Names,
-    legacy_browsers: bool,
+    mut legacy: Option<&mut crate::polyfills::Cited>,
 ) -> Result<(String, Option<Parts>), String> {
+    let legacy_browsers = legacy.is_some();
     use crate::timing::{give_back, give_back_when_low, phase};
     use oxc_allocator::Allocator;
     use oxc_ast_visit::Visit;
@@ -1234,6 +1235,9 @@ pub fn minify_for(
     let runtime_end = marker_start(&program);
     let mut strings = IdentifierStrings::new(runtime_end);
     strings.visit_program(&program);
+    if let Some(cited) = legacy.as_deref_mut() {
+        cited.read_strings(&program);
+    }
     if std::env::var("DARTFORGE_JSPROD_COMPRESS").map_or(true, |v| v != "0") {
         let mut c = oxc_minifier::CompressOptions::smallest();
         // Match Oxc's implicit twelve-pass release budget explicitly. Its
@@ -1298,6 +1302,10 @@ pub fn minify_for(
     if std::env::var("DARTFORGE_JSPROD_GROUP_EXTENSION_SYMBOLS").map_or(true, |v| v != "0") {
         crate::private_names::group_extension_symbols(&allocator, &mut program);
         crate::private_names::drop_bare_extension_reads(&mut program);
+    }
+    if let Some(cited) = legacy.as_deref_mut() {
+        cited.read_members(&program);
+        cited.drop_members(|n| names.is_only_of_dart(n));
     }
     // The host's names (`host_names`) stay as they are, like the *strings*.
     // `DARTFORGE_JSPROD_HOST_NAMES=1` lists those a Dart member also has

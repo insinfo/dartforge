@@ -26,6 +26,7 @@ pub mod minify;
 pub mod named_args;
 pub mod own_sdk;
 pub mod parts;
+pub mod polyfills;
 pub mod private_names;
 pub mod properties;
 pub mod reach;
