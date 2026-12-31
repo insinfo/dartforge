@@ -262,7 +262,10 @@ class _RegExp implements RegExp {
         isDotAll == other.isDotAll;
   }
 
-  String toString() => "RegExp: pattern=$pattern flags=${_flags()}";
+  String toString() {
+    if (const bool.fromEnvironment("dart.isVM")) return Object._toString(this);
+    return "RegExp: pattern=$pattern flags=${_flags()}";
+  }
 
   String _flags() {
     // The order of the VM's `RegExpFlags::ToCString`.

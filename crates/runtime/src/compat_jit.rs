@@ -24,6 +24,20 @@
 thread_local! {
     /// RTI class → (library URI, declared name).
     static CLASS_LIBRARIES: RefCell<HashMap<i64, (String, String)>> = RefCell::new(HashMap::default());
+    /// The few RTI classes with a text of their own in the VM (`output.rs`).
+    static VM_TEXTS: RefCell<Vec<(i64, VmText)>> = const { RefCell::new(Vec::new()) };
+    /// The bit `class % 64` of each class of [`VM_TEXTS`]: one test tells most
+    /// of the others, in every `Object.toString`.
+    static VM_TEXT_BITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The [`VmText`] of the class `class`.
+#[inline]
+fn vm_text_class(class: i64) -> Option<VmText> {
+    if VM_TEXT_BITS.with(|bits| bits.get()) & (1 << (class & 63)) == 0 {
+        return None;
+    }
+    VM_TEXTS.with(|m| m.borrow().iter().find(|(c, _)| *c == class).map(|(_, kind)| *kind))
 }
 
 /// Registers the library and the declared name of RTI class `class` (line `B` of
@@ -32,6 +46,14 @@ fn register_class_library(class: i64, uri: &str, name: &str) {
     CLASS_LIBRARIES.with(|m| {
         m.borrow_mut().insert(class, (uri.to_string(), name.to_string()));
     });
+    if let Some(kind) = vm_text_of_class(uri, name) {
+        VM_TEXTS.with(|m| {
+            let mut m = m.borrow_mut();
+            m.retain(|(c, _)| *c != class);
+            m.push((class, kind));
+        });
+        VM_TEXT_BITS.with(|bits| bits.set(bits.get() | 1 << (class & 63)));
+    }
 }
 
 /// The RTI class of a class `Type` object (`Type::Interface`, nullable too), or

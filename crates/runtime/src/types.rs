@@ -957,14 +957,31 @@ impl Universe {
 
     /// The text of a type, like the VM's `Type.toString()`.
     fn text(&self, t: i64) -> String {
-        self.text_in(t, &mut Vec::new(), 0)
+        self.text_in(t, &mut Vec::new(), 0, false)
+    }
+
+    /// The text of a `Type` object as the field of a record: there the VM writes
+    /// the type itself, not its `toString`.
+    fn type_object_text(&self, t: i64, in_record: bool) -> String {
+        if !in_record {
+            return self.text(t);
+        }
+        let inner = match self.ty(t) {
+            Type::Nullable(x) => *x,
+            _ => t,
+        };
+        let text = self.text_in(t, &mut Vec::new(), 0, true);
+        match self.ty(inner) {
+            Type::Function { .. } | Type::Record { .. } => text,
+            _ => format!("Type: {text}"),
+        }
     }
 
     /// [`Self::text`] under generic function binders: `names` has the name of
     /// each bound variable by level, `depth` the number of enclosing generic
     /// function types (the VM names the parameters of a nested one
-    /// `F1Y0`, `F2Y0`…).
-    fn text_in(&self, t: i64, names: &mut Vec<String>, depth: usize) -> String {
+    /// `F1Y0`, `F2Y0`…); `internal`: the text inside a record.
+    fn text_in(&self, t: i64, names: &mut Vec<String>, depth: usize, internal: bool) -> String {
         match self.ty(t) {
             Type::Dynamic => "dynamic".to_string(),
             Type::Void => "void".to_string(),
@@ -978,19 +995,19 @@ impl Universe {
                 if args.is_empty() {
                     name
                 } else {
-                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    let a: Vec<String> = args.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
                     format!("{name}<{}>", a.join(", "))
                 }
             }
             Type::Nullable(x) => {
-                let text = self.text_in(*x, names, depth);
+                let text = self.text_in(*x, names, depth, internal);
                 // `(() => int)?` is not `() => int?`.
                 match self.ty(*x) {
                     Type::Function { .. } => format!("({text})?"),
                     _ => format!("{text}?"),
                 }
             }
-            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names, depth)),
+            Type::FutureOr(x) => format!("FutureOr<{}>", self.text_in(*x, names, depth, internal)),
             Type::Function {
                 ret,
                 pos,
@@ -1006,16 +1023,20 @@ impl Universe {
                 }
                 let depth = inner;
                 let mut part_list: Vec<String> =
-                    pos[..*n_required].iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    pos[..*n_required].iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
+                if internal {
+                    // `FunctionType::ToCString` lists the implicit closure argument.
+                    part_list.insert(0, "dynamic".to_string());
+                }
                 if pos.len() > *n_required {
-                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names, depth)).collect();
+                    let o: Vec<String> = pos[*n_required..].iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
                     part_list.push(format!("[{}]", o.join(", ")));
                 }
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
                         .map(|(m, x, r)| {
-                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names, depth))
+                            format!("{}{} {m}", if *r { "required " } else { "" }, self.text_in(*x, names, depth, internal))
                         })
                         .collect();
                     part_list.push(format!("{{{}}}", n.join(", ")));
@@ -1027,7 +1048,7 @@ impl Universe {
                             let name = names[level + i].clone();
                             match bounds.get(i) {
                                 Some(&b) if !self.is_top(b) => {
-                                    format!("{name} extends {}", self.text_in(b, names, depth))
+                                    format!("{name} extends {}", self.text_in(b, names, depth, internal))
                                 }
                                 _ => name,
                             }
@@ -1037,16 +1058,16 @@ impl Universe {
                 } else {
                     String::new()
                 };
-                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names, depth));
+                let r = format!("{g}({}) => {}", part_list.join(", "), self.text_in(*ret, names, depth, internal));
                 names.truncate(level);
                 r
             }
             Type::Record { pos, named } => {
-                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                let mut part_list: Vec<String> = pos.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
                 if !named.is_empty() {
                     let n: Vec<String> = named
                         .iter()
-                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names, depth)))
+                        .map(|(m, x)| format!("{} {m}", self.text_in(*x, names, depth, internal)))
                         .collect();
                     part_list.push(format!("{{{}}}", n.join(", ")));
                 }
@@ -1056,7 +1077,7 @@ impl Universe {
             Type::ClassParam(i) => format!("P{i}"),
             Type::FunctionParam(i) => format!("M{i}"),
             Type::Tuple(a) => {
-                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names, depth)).collect();
+                let v: Vec<String> = a.iter().map(|&x| self.text_in(x, names, depth, internal)).collect();
                 format!("<{}>", v.join(", "))
             }
         }
