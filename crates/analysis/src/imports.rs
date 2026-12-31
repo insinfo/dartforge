@@ -272,17 +272,12 @@ const INTERNAL_LIBRARIES: &[&str] = &[
     "_macros",
 ];
 
-fn is_internal(uri: &str) -> bool {
-    uri.strip_prefix("dart:")
-        .is_some_and(|n| INTERNAL_LIBRARIES.contains(&n))
-}
-
 /// `_checkForImportInternalLibrary` (`error_verifier.dart:3800-3822`, on the
 /// URI), `_checkForExportInternalLibrary` (`:3263-3302`, on the whole
 /// directive) and `_checkDeferredPrefixCollision` (`:1911-1923`: two or more
 /// imports of the unit with the same prefix, each `deferred` on its token).
-/// Outside the `dart:` libraries; `dart:_wasm` is allowed in
-/// `package:js/js.dart` and `package:ui/`, `dart:_macros` re-exported in `package:macros`.
+/// Both directives use the target's access rules. The analyzer also has
+/// directive-specific exceptions for `dart:_wasm` and `dart:_macros`.
 pub fn internal_and_deferred_directives(
     program: &Program,
     lib: LibraryId,
@@ -290,14 +285,26 @@ pub fn internal_and_deferred_directives(
     let mut out = Vec::new();
     let library = program.library(lib);
     let current = library.uri.as_str();
-    let in_sdk = current.starts_with("dart:");
-    if !in_sdk {
+    let access = program.private_library_access;
+    if !access.allows(current) {
+        let analyzer = access == dartforge_elements::PrivateLibraryAccess::Analyzer;
+        let internal = |id| {
+            let target = program.library(id);
+            let uri = target.uri.as_str();
+            let name = uri.strip_prefix("dart:")?;
+            let private = if analyzer {
+                INTERNAL_LIBRARIES.contains(&name)
+            } else {
+                name.starts_with('_')
+            };
+            (private && !target.units.is_empty()).then_some(uri)
+        };
         for imp in &library.imports {
-            let target = program.library(imp.library).uri.as_str();
-            if !is_internal(target) || program.library(imp.library).units.is_empty() {
+            let Some(target) = internal(imp.library) else {
                 continue;
-            }
-            if target == "dart:_wasm"
+            };
+            if analyzer
+                && target == "dart:_wasm"
                 && (current == "package:js/js.dart" || current.starts_with("package:ui/"))
             {
                 continue;
@@ -314,11 +321,10 @@ pub fn internal_and_deferred_directives(
             ));
         }
         for exp in &library.exports {
-            let target = program.library(exp.library).uri.as_str();
-            if !is_internal(target) || program.library(exp.library).units.is_empty() {
+            let Some(target) = internal(exp.library) else {
                 continue;
-            }
-            if target == "dart:_macros" && current.starts_with("package:macros/") {
+            };
+            if analyzer && target == "dart:_macros" && current.starts_with("package:macros/") {
                 continue;
             }
             let Some(dir) = program.unit(exp.unit).unit.directives.get(exp.directive) else {
@@ -1544,4 +1550,87 @@ fn doc_comments(
         v.push((whole(x), m.span.start, extras, owner));
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTarget};
+    use dartforge_elements::{PrivateLibraryAccess, SdkLayout, load_lenient};
+    use std::fs;
+
+    #[test]
+    fn private_imports_and_exports_use_the_same_target_rules() {
+        let root = std::env::temp_dir().join(format!("dartforge-imports-{}", std::process::id()));
+        fs::create_dir_all(root.join("lib")).unwrap();
+        fs::write(
+            root.join("libraries.json"),
+            r#"{"dartdevc":{"libraries":{"core":{"uri":"core.dart"},
+                "_internal":{"uri":"internal.dart"},"_js_annotations":{"uri":"js.dart"}}}}"#,
+        )
+        .unwrap();
+        fs::write(root.join("core.dart"), "class Object {}").unwrap();
+        fs::write(root.join("internal.dart"), "class Internal {}").unwrap();
+        fs::write(root.join("js.dart"), "class JS {}").unwrap();
+        let config = root.join("package_config.json");
+        fs::write(
+            &config,
+            r#"{"configVersion":2,"packages":[{"name":"js","rootUri":"./","packageUri":"lib/"}]}"#,
+        )
+        .unwrap();
+        let source = "import 'dart:_internal';\nexport 'dart:_js_annotations' show JS;";
+        let entry = root.join("lib/js.dart");
+        fs::write(&entry, source).unwrap();
+        let mut sdk = SdkLayout::load(&root, "dartdevc").unwrap();
+        let load = |sdk: &SdkLayout| load_lenient(&entry, sdk, Some(&config), &mut Interner::new());
+        let (mut program, errors) = load(&sdk);
+        assert!(errors.is_empty(), "{errors:?}");
+        let lib = program.entry.unwrap();
+        assert_eq!(program.library(lib).uri, "package:js/js.dart");
+        for target in [
+            PrivateLibraryAccess::Dartdevc,
+            PrivateLibraryAccess::Dart2js,
+        ] {
+            program.private_library_access = target;
+            assert!(internal_and_deferred_directives(&program, lib).is_empty());
+        }
+        // `dart analyze` reports both, in `package:js` too.
+        for (uri, target) in [
+            ("package:js/js.dart", PrivateLibraryAccess::Analyzer),
+            ("package:user/js.dart", PrivateLibraryAccess::Analyzer),
+            ("package:user/js.dart", PrivateLibraryAccess::Dart2js),
+        ] {
+            program.libraries[lib.0 as usize].uri = uri.into();
+            program.private_library_access = target;
+            let errors = internal_and_deferred_directives(&program, lib);
+            let fragments: Vec<_> = errors
+                .iter()
+                .map(|(_, d)| (d.code.unwrap(), &source[d.span.start..d.span.end]))
+                .collect();
+            assert_eq!(
+                fragments,
+                [
+                    (c::IMPORT_INTERNAL_LIBRARY, "'dart:_internal'"),
+                    (
+                        c::EXPORT_INTERNAL_LIBRARY,
+                        "export 'dart:_js_annotations' show JS;"
+                    ),
+                ],
+                "{uri} {target:?}"
+            );
+        }
+
+        sdk.refuses_private_imports = true;
+        for target in [EnvironmentTarget::NativeJit, EnvironmentTarget::NativeAot] {
+            CompilationEnvironment::new(target, &sdk, false, &[])
+                .unwrap()
+                .install(&mut sdk);
+            let (_, errors) = load(&sdk);
+            assert_eq!(errors.len(), 2, "{errors:?}");
+            for error in errors {
+                assert_eq!(error.message, "Can't access platform private library.");
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 }
