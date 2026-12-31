@@ -38,6 +38,20 @@ correta e rápida. Até ela existir, fica a forma correta.
 - **Compatível com Dart, livre por dentro.** A semântica é obrigatória; a arquitetura da VM e do
   dart2js não é. Primeiro se estuda e se porta o que eles fazem; depois se vai além.
 
+## Perfis: desempenho e tamanho
+
+Decisão do proprietário em 31/12/2026. São dois perfis, e um não é sacrificado pelo outro:
+
+- **Desempenho** é o `--optimize`, com programa de qualquer tamanho. Nenhuma troca de velocidade
+  por tamanho entra sozinha porque o programa cresceu.
+- **Tamanho** é uma opção à parte, para quem pede o menor executável.
+
+O equilíbrio vale nos dois sentidos. Um executável pequeno e muito lento não serve; um
+executável bem maior por um ganho pequeno também não. Por isso, no perfil de desempenho, a troca
+que aumenta o arquivo só entra com um ganho medido na aplicação que a pague. O código
+comprovadamente frio (registro do programa, tabelas, lançamento de erros, inicialização) pode ser
+gerado para ocupar pouco nos dois perfis.
+
 ## O limite, e a única exceção
 
 Nenhum passe pode deixar o tempo de compilação, a memória da compilação ou o tamanho do

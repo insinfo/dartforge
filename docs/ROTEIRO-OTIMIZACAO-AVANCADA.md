@@ -9,6 +9,11 @@ o projeto já tinha ([PESQUISA-OTIMIZACAO.md](PESQUISA-OTIMIZACAO.md),
 código foi conferido aqui. Os números dos artigos citados **não** foram conferidos: valem
 como motivo para ler, não como previsão de ganho.
 
+Revisto em 31/12/2026, sobre `9d2e005e`, com três análises novas trazidas pelo proprietário:
+arquitetura de coletores, memória automática no nativo e os dois projetos chamados Blood. O que
+elas acrescentam está marcado com **(31/12)**. O trabalho das etapas 1 e 4 começou nessa data,
+por decisão dele, em paralelo com a correção dos defeitos.
+
 ## 1. Regras
 
 A ordem das prioridades está em [FILOSOFIA.md](FILOSOFIA.md).
@@ -21,6 +26,10 @@ A ordem das prioridades está em [FILOSOFIA.md](FILOSOFIA.md).
 4. Tempo e memória de compilação e tamanho do executável são medidos junto. Nenhum deles
    pode ficar pior que o da ferramenta oficial por causa de um passe.
    A única exceção é o futuro modo `max`, com os limites da [FILOSOFIA.md](FILOSOFIA.md).
+   **(31/12)** Desempenho e tamanho são perfis separados: `--optimize` procura velocidade em
+   programa de qualquer tamanho, e o menor executável é uma opção à parte. No perfil de
+   desempenho, o passe que aumenta o executável tem de pagar por isso com ganho medido na
+   aplicação ([FILOSOFIA.md](FILOSOFIA.md), "Perfis").
 5. Primeiro ver como a VM do Dart (`runtime/vm/compiler`, `pkg/vm/lib/transformations`) e o
    dart2js resolvem; portar; só então ir além.
 
@@ -48,6 +57,19 @@ pelas correções da segunda quinzena de outubro
   Dart 3.14.5. Por isso a etapa 1 começa medindo.
 - O File Explorer do dart_ui tinha 28,3 MB contra 11,7 MB em 18/10: o código por operação é
   muito maior que o da VM. Tamanho e velocidade aqui são o mesmo problema.
+
+### 2.1 O que já se sabe que perde (31/12)
+
+Perdas medidas nas aplicações reais e na biblioteca, cada uma com a sua issue. Vêm **antes** de
+qualquer passe novo da mesma área: são custo que nós mesmos pusemos.
+
+| Defeito | O que perde | Situação |
+|---|---|---|
+| N180 | `--optimize` troca velocidade por tamanho no programa grande. No teste de integração de um servidor real, 16,2 s de CPU contra 6,8 s | causa em medição; o suspeito é o *outliner* do LLVM |
+| N170, N159 | busca em listas e laços da biblioteca | `contains` corrigido, em prova; faltam `indexOf`, `any`, `where` |
+| N171 | SHA-256 e PBKDF2 em Dart puro: 301 ms contra 198 | aberto |
+| N172 | servidor HTTP sem `--optimize`: 986 ms contra 187 | aberto |
+| N162 a N164, N173 | tempo e memória para compilar programas e literais grandes | correções em prova |
 
 ## 3. O princípio: só o comportamento observável obriga
 
@@ -153,6 +175,12 @@ Nenhuma roda depois de cada passe do modo padrão. O verificador novo parte do
 - **tipos físicos** de operandos, `phi`, argumentos e retorno;
 - **exceção pendente:** conferida depois de cada operação que pode lançar.
 
+**Conferência por transformação (31/12).** Um grafo bem formado ainda pode calcular outra
+coisa. Cada família de passe que apaga ou troca trabalho registra o que mudou (o que saiu, o que
+entrou e o fato que autorizou), e um código separado do passe confere se a edição ficou dentro do
+permitido. Recusou, descarta a rodada e mantém a versão anterior. É a ideia do `RewriteWitness`
+do Blood de anomalyco, que lá cobre quatro casos. Não é prova geral de equivalência.
+
 Roda depois de cada passe nos testes, no corpus e por `DARTFORGE_HIR_VERIFY=1`; fica
 desligado na produção para não custar compilação. Acompanham:
 
@@ -165,6 +193,19 @@ núcleos em que o algoritmo é o mesmo (com entrada lida em execução, para o o
 resolver o laço na compilação). Contar, por ponto do programa e em execução: objetos e
 bytes alocados, caixas numéricas, chamadas por seletor e verificações de tipo. A ordem das
 etapas 2 a 6 é revista com esses números.
+
+**Onde o tempo da memória vai (31/12).** Contadores opcionais, desligados nas rodadas
+cronometradas, partindo de `DARTFORGE_GC_TRACE` e `DARTFORGE_GC_MEMORY`:
+
+- no compilador, por ponto de alocação, o motivo de `optimize/escape.rs` ter recusado o objeto:
+  chamada, retorno, `phi`, gravação em outro objeto, identidade, captura ou índice desconhecido;
+- no runtime, o tempo de cada fase da coleta (raízes, cartões e lembrados, marcação,
+  *ephemerons*, finalização, varredura), os bytes alocados, sobreviventes e promovidos e a
+  ocupação das páginas;
+- pausas das coletas menores e completas, separadas: quantidade, p50, p95, p99 e máximo.
+
+O teto do ganho sai daí antes de se escrever código. Se a marcação for 8% do tempo total,
+cortá-la pela metade economiza no máximo 4%.
 
 ### Etapa 2: chamadas (alvo, efeitos, inlining)
 
@@ -195,11 +236,30 @@ etapas 2 a 6 é revista com esses números.
   algum caminho o deixa escapar (argumento, retorno, `phi`, gravação em outro objeto). O
   objeto passa a existir só no caminho em que escapa. Ordem: objeto simples com um ramo de
   escape; depois `phi` por campo; depois referências, com raízes e barreiras conferidas sob
-  `--gc-stress`; por fim laços e `try`. O passe equivalente da VM 3.14.5
+  `--gc-stress`; por fim laços e `try`. A avaliação dos argumentos, os efeitos do construtor
+  e as exceções ficam onde estavam: só a reserva e o preenchimento descem para o ramo, e todos
+  os nomes do objeto passam a apontar para a mesma instância. O passe equivalente da VM 3.14.5
   (`AllocationSinking_Sink`) não roda em função com `try`: ali há espaço para passar dela.
+  **(31/12)** A primeira versão recusa: construtor que publica `this`, captura por closure que
+  escapa, `await` no trecho, FFI, finalizador, `Expando` e referência fraca, `identical` ou
+  `hashCode` de identidade, chamada de alvo desconhecido, laço e `try`. Mede-se com 0%, 1%, 50%
+  e 100% das chamadas publicando o objeto; com 100%, não pode ficar mais lento que hoje.
 - **Alocação do próprio runtime** (strings, listas, mapas) pelo mesmo caminho rápido dos
   objetos do programa, e política da geração jovem.
-- **`async`** com menos objetos por ativação e por `await`.
+- **`async`** com menos objetos por ativação e por `await`. **(31/12)** `async_sm.rs` guarda cada
+  variável local num campo; a que nunca atravessa uma suspensão não precisa de campo, e duas de
+  mesma representação que não vivem ao mesmo tempo podem dividir um. Conferir a retomada por
+  exceção, as capturas e o `finally`. A retenção de memória também cai: um campo que sobra
+  mantém vivo o objeto para que aponta.
+- **Marcação por página no coletor (31/12).** Continua o coletor geracional de hoje, sem mover
+  objetos, com um heap por isolate. O experimento muda só a ordem da marcação completa: em vez
+  de seguir um objeto por vez pela memória, junta os que caíram na mesma página de 64 KiB e os
+  visita em ordem de endereço, como o Green Tea do Go. A lista ligada, que não ganha com isso,
+  fica no caminho direto atual. Antes de liberar memória, um marcador de referência separado
+  tem de achar o mesmo conjunto de objetos vivos. Só entra se a medição da etapa 1 mostrar que
+  a marcação pesa. Depois, e só se o p99 pedir: marcação paralela durante a pausa, com limite
+  global de *threads*; e marcação incremental, que exige outra barreira de escrita, porque a de
+  hoje não vê as gravações entre objetos velhos.
 
 É a etapa que ataca árvores e async.
 
@@ -209,6 +269,25 @@ etapas 2 a 6 é revista com esses números.
 closure e sem caixa por elemento, mantendo a avaliação preguiçosa, a ordem dos callbacks,
 as exceções e o `ConcurrentModificationError`. Depende das etapas 2 a 4. Em seguida,
 conferências de índice provadas por intervalo e SIMD nos laços que ficarem simples.
+
+**Regras algébricas verificadas (31/12).** Depois da fusão, `pipeline` calcula
+`s += v * 3` nos positivos. Para `int` de 64 bits com volta, somar `v` e multiplicar o total por
+3 dá o mesmo resultado, e sobra uma multiplicação no lugar de uma por elemento. Numa medição
+externa, só com LLVM IR escrito à mão, o ganho foi de 17% a 22% enquanto os dados cabem no
+cache e nenhum com 64 MiB; o LLVM não achou a troca sozinho. Não é medição nossa. Condições:
+
+- cada regra é escrita uma vez, provada fora da compilação (Z3 ou Alive2) e guardada com a sua
+  prova; a compilação só confere se as hipóteses valem ali. Nada de *solver* a cada compilação;
+- vale para `int` no nativo. **Não vale** para `double` (ordem das somas, `NaN`, `-0.0`) nem no
+  JavaScript, onde `[2^53, 1]` já separa as duas contas;
+- as instruções saem com volta modular, sem prometer ao LLVM que não há estouro;
+- a lista tem de ser uma implementação conhecida: quem implementa `List` pode redefinir
+  `where` e `iterator`. Classe desconhecida segue a cadeia original.
+
+**Cópias (31/12).** Um laço de cópia só vira `memcpy` se as áreas forem comprovadamente
+separadas. Duas vistas do mesmo `ByteBuffer` podem se sobrepor sendo objetos diferentes, e
+`memmove` não serve no lugar do laço crescente que propaga o byte recém-escrito. Se houver
+`RangeError` no meio, as escritas anteriores têm de aparecer.
 
 ### Etapa 6: perfil de execução (PGO)
 
@@ -233,6 +312,11 @@ Só começam quando as anteriores estiverem medidas, e fora do caminho normal de
 |---|---|
 | Contagem de referências com reuso (Perceus) no lugar do coletor | Já medimos contagem de referências: 5 a 9 vezes o tempo do coletor nos núcleos que alocam (12/10) e 2,5 vezes os ciclos por pedido HTTP (01/11). O coletor continua o padrão. O reuso de memória pode voltar como otimização local, sem contagem. |
 | Raízes por mapas de pilha como padrão | Medido em 30/10: 25% mais instruções por pedido HTTP, árvores 43% mais lentas e executável 73% maior no macOS. Só volta com a forma em registrador funcionando nesse alvo. |
+| Coletor que move objetos em paralelo com o programa (ZGC, Shenandoah) **(31/12)** | Cobra uma barreira em cada leitura de referência e exige memória de folga. Os nossos heaps são pequenos e um por isolate. |
+| LXR sobre Immix **(31/12)** | Mover objetos exige corrigir raízes, ponteiros derivados, registros nativos e tabelas laterais, e hoje os endereços são estáveis. A contagem adiada do LXR não é a que medimos, então o assunto fica em aberto: volta se a medição mostrar fragmentação ou lixo velho retido. |
+| Heap privado por pedido HTTP (Iso) **(31/12)** | Cada isolate já tem o seu heap e coleta sem parar os outros, que é a maior parte do ganho. Por pedido, o `await` mistura as continuações e um cache ou um *timer* mantém objetos vivos depois da resposta. |
+| Tipo por valor com vários campos (`struct`) **(31/12)** | A linguagem não tem. Uma lista que guarda duas vezes a mesma instância tem de continuar mostrando isso em `identical` e nas gravações. Fica só como representação interna, quando se prova que ninguém observa a identidade. |
+| Reinventar um programa inteiro por síntese **(31/12)** | A equivalência de dois programas quaisquer é indecidível. O caminho é o desta página: trechos delimitados, operações reconhecidas e regras provadas uma a uma. |
 | Trocar a HIR por RVSDG ou MLIR | Reescrever a base sem ganho medido. As regiões do SSA do JS e a HIR tipada já guardam o que as etapas acima precisam. |
 | Modelo poliédrico | Programas Dart comuns têm poucos laços aninhados regulares. Reavaliar se a medição do dart_ui mostrar um. |
 | Heurísticas aprendidas (MLGO) | Precisa antes de heurística própria boa e de uma base grande de medições. |
@@ -245,7 +329,7 @@ Só começam quando as anteriores estiverem medidas, e fora do caminho normal de
 | 1 | Lopes et al., *Alive2* (PLDI 2021); Yang et al., *Csmith* (PLDI 2011); Le et al., *EMI* (PLDI 2014) |
 | 2 | Dean, Grove e Chambers, *CHA* (ECOOP 1995); Bacon e Sweeney, *RTA* (OOPSLA 1996); Prokopec et al., inlining incremental (CGO 2019) |
 | 3 | Leroy, *Unboxed Objects* (POPL 1992); Kennedy e Syme, genéricos do CLR (PLDI 2001); D'Souza et al., *TASTyTruffle* (OOPSLA 2023) |
-| 4 | Stadler et al., *Partial Escape Analysis* (CGO 2014); Choi et al., *Escape Analysis* (OOPSLA 1999); Blackburn e McKinley, *Immix* (PLDI 2008) |
+| 4 | Stadler et al., *Partial Escape Analysis* (CGO 2014); Choi et al., *Escape Analysis* (OOPSLA 1999); Blackburn e McKinley, *Immix* (PLDI 2008); equipe do Go, *The Green Tea Garbage Collector* (2025); Zhao et al., *LXR* (PLDI 2022); Qiu e Blackburn, *Iso* (PLDI 2025) |
 | 5 | Coutts et al., *Stream Fusion* (ICFP 2007); Møller e Veileborg, *Streamliner* (OOPSLA 2020); Bodík et al., *ABCD* (PLDI 2000) |
 | 6 | Hölzle e Ungar, *type feedback* (PLDI 1994); Pettis e Hansen, *code positioning* (PLDI 1990) |
 | 7 | Willsey et al., *egg* (POPL 2021); Fallin, *aegraphs* (EGRAPHS 2023); Liu et al., *Minotaur* (OOPSLA 2024); Kloibhofer et al., externalização de campos (ECOOP 2025) |

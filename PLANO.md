@@ -977,6 +977,11 @@ A medida são os programas-espelho (`bench/mirror/`), a mesma conta com abstraç
 6. otimização guiada por perfil (PGO);
 7. experimentos: e-graphs, Alive2, busca de sequências SIMD, layout de objetos.
 
+Revisto em 31/12/2026: o trabalho das etapas 1 e 4 começou em paralelo com a correção dos
+defeitos; desempenho e tamanho passam a ser perfis separados
+([docs/FILOSOFIA.md](docs/FILOSOFIA.md)); e o coletor geracional continua, com a marcação por
+página como primeiro experimento.
+
 ## Regra governante — compatibilidade obrigatória com o ecossistema Dart
 
 **Registrada em 2026-09-22 por instrução do proprietário.** O compilador,
