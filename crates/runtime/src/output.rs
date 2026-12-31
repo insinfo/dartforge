@@ -381,6 +381,15 @@ fn declared_class_text(heap: &Heap, h: i64, class: i32) -> Result<String, Record
     if let Some(name) = text_with_arguments(h) {
         return Ok(format!("Instance of '{name}'"));
     }
+    if let Some((positional, names)) = record_shape(class)
+        && let Some(object) = heap.readable_object(h)
+    {
+        return Err(RecordParts {
+            fields: object.iter().map(|f| f.0).collect(),
+            positional,
+            names: names.to_vec(),
+        });
+    }
     let name = registered_name(class);
     // The shape of a record with names has no declaration: its structural type
     // gives them, in the order of the fields.

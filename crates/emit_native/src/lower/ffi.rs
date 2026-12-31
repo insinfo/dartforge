@@ -2042,6 +2042,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             );
         }
         close(self);
+        if ret == CType::Ptr {
+            // The `Pointer` is made by a Dart helper, which must not run with the
+            // exception that the native call may have left.
+            self.check_pending_exception();
+        }
         let trampoline = closure.is_some();
         match (ret, closure) {
             (CType::Void, _) => Operand::Constant(Constant::Null),

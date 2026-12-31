@@ -1971,6 +1971,9 @@ pub struct Heap {
     next_frame: i64,
     allocations: usize,
     stress: bool,
+    /// Under `--gc-stress`, the reference map of the declared fields of each class
+    /// ([`Heap::declare_map`]).
+    declared_maps: crate::hash::HashMap<i32, u32>,
     /// `DARTFORGE_GC_SCHEDULE`; `None` without it.
     schedule: Option<Schedule>,
     stats: HeapStats,
@@ -2272,6 +2275,7 @@ impl Heap {
             next_frame: 1,
             allocations: 0,
             stress,
+            declared_maps: crate::hash::HashMap::default(),
             schedule: Schedule::from_env(),
             stats: HeapStats::default(),
             gc_policy: AutomaticGcPolicy::default(),
@@ -4287,6 +4291,9 @@ impl Heap {
                         let n = usize::from((*c).n);
                         work += n;
                         let fields = fields_of(c);
+                        if validate {
+                            self.check_declared_map(c);
+                        }
                         let visit = visit_ref;
                         let mut m = (*c).map;
                         while m != 0 {
@@ -5016,6 +5023,48 @@ impl Heap {
             && reached.saturating_mul(YOUNG_GROWTH_SURVIVAL) > handed_out
         {
             self.young_limit = (self.young_limit * 2).min(self.young_max);
+        }
+    }
+
+    /// The generated code allocates class `cid` with the map of its declared fields
+    /// (`layout::DECLARED_MAP`). Every allocation comes here under `--gc-stress`, the
+    /// only mode that keeps it.
+    #[inline]
+    pub(crate) fn declare_map(&mut self, cid: i32, map: u32) {
+        if self.stress {
+            self.declared_maps.insert(cid, map);
+        }
+    }
+    /// Does the reference map of the marked instance `c` agree with its declared fields?
+    /// The generated code does not clear the bit of a scalar field when it writes it: a
+    /// set one would make the collector follow a number. A reference field whose bit
+    /// is clear would lose its object.
+    ///
+    /// # Safety
+    /// `c` is the body of a live instance.
+    #[allow(unsafe_code)]
+    unsafe fn check_declared_map(&self, c: *const Header) {
+        // SAFETY: the function contract.
+        let (cid, map, n) = unsafe { ((*c).class_id, (*c).map, usize::from((*c).n)) };
+        let Some(&declared) = self.declared_maps.get(&cid) else {
+            return;
+        };
+        let wrong = map & !declared;
+        assert!(
+            wrong == 0,
+            "class {cid}: scalar fields {wrong:#b} marked as references (declared {declared:#b})"
+        );
+        let mut missing = declared & !map;
+        while missing != 0 {
+            let i = missing.trailing_zeros() as usize;
+            assert!(i < n, "class {cid}: declared field {i} of {n}");
+            // SAFETY: field `i` of the `n` of the body.
+            let word = unsafe { *fields_of(c.cast_mut()).add(i) };
+            assert!(
+                word == 0,
+                "class {cid}: the reference in field {i} is not in the map"
+            );
+            missing &= missing - 1;
         }
     }
 

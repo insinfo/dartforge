@@ -56,5 +56,12 @@ for suite in js native; do
   run "native-$suite" 1 --native --corpus "$work/$suite"
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
+  # What users ship, and the counted memory.
+  run "optimized-$suite" 1 --native --optimize --corpus "$work/$suite"
+  run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1
+  run "arc-$suite" 1 --native --exec-limit 120 --corpus "$work/$suite"
+  run "optimized-arc-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_MEMORY DARTFORGE_ARC_CHECK
 done
 exit $bad

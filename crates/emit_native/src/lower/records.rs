@@ -100,6 +100,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Type::Void,
             );
         }
+        // In production the runtime takes the type from the fields when a test or
+        // `runtimeType` asks for it, as for a positional record: the names of the
+        // shape are in the table of types (`rti.rs`). In development the type is
+        // stored here, so a reload that renumbers the shapes keeps that of a live
+        // record. So does a precompiled SDK, whose shapes the table does not have.
+        if self.ctx.production && !self.ctx.sdk_library {
+            return obj;
+        }
         let names = self.emit(
             Instruction::Const(Constant::String(names.join(","))),
             Type::Ref,
@@ -195,6 +203,51 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         exit
+    }
+
+    /// The shape that the static type `ty` gives to every value of it: how many
+    /// positional fields and the sorted names of the others. `None` for anything
+    /// but a non-nullable record type.
+    pub(super) fn static_record_shape(
+        &self,
+        ty: Option<dartforge_types::TypeId>,
+    ) -> Option<(usize, Vec<String>)> {
+        let dartforge_types::table::Type::Record {
+            positional,
+            named,
+            nullable: false,
+        } = self.ctx.table.get(ty?)
+        else {
+            return None;
+        };
+        let mut names: Vec<String> = named
+            .iter()
+            .map(|(n, _)| self.ctx.symbol_name(*n).to_string())
+            .collect();
+        names.sort();
+        Some((positional.len(), names))
+    }
+
+    /// `r.x`/`r.$k` when the static type `ty` of `r` has the field: its position is
+    /// known, without a test of the class.
+    pub(super) fn static_record_field(
+        &mut self,
+        recv: &Operand,
+        name: &str,
+        ty: Option<dartforge_types::TypeId>,
+    ) -> Option<Operand> {
+        let (npos, names) = self.static_record_shape(ty)?;
+        let i = match dartforge_frontend::ast::record_position(name) {
+            Some(k) if k <= npos => k - 1,
+            _ => npos + names.iter().position(|n| n == name)?,
+        };
+        let recv = self.coerce(recv.clone(), Type::Ref);
+        Some(if names.is_empty() {
+            // A `_Record`: the number of fields comes first.
+            self.object_word(recv, i as i64 + 1, Type::Ref)
+        } else {
+            self.shape_field(recv, i)
+        })
     }
 
     /// Reads field `i` (a reference) of a record with a shape.

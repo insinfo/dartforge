@@ -1,6 +1,6 @@
 //! Members of `int` and `double` inline, when the static type of the
 //! receiver is exactly `int` or `double` (non-nullable) — the `compareTo`
-//! of `int` with an `int` argument included —, and the unboxed `add` of
+//! with an argument of the same type included —, and the unboxed `add` of
 //! `List<int>`/`List<double>`/`List<bool>`.
 //!
 //! The two classes cannot be extended nor implemented outside the
@@ -108,7 +108,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(r) = self.fill_typed(ast, e) {
             return Some(r);
         }
-        if let Some(r) = self.compare_to_int(ast, e) {
+        if let Some(r) = self.compare_to_primitive(ast, e) {
             return Some(r);
         }
         if let Some(r) = self.num_to_int(ast, e) {
@@ -160,7 +160,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
-    /// `a.compareTo(b)` with `a` and `b` exactly `int` (non-nullable): the
+    /// `a.compareTo(b)` with `a` and `b` both exactly `int` or both exactly
+    /// `double` (non-nullable). For `int`, the
     /// VM's `_IntegerImplementation.compareTo` with an integer `other` is `-1`
     /// if `a < b`, `1` if `a > b`, otherwise `0`; here, `(a > b) - (a < b)`
     /// inline. Without this, both numbers went boxed (a new `_Mint`
@@ -168,9 +169,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// entry, which checked the argument through the RTI, and the `this < other` of the
     /// body (`num other`) went to dynamic dispatch for every `_Mint` — the
     /// comparator `(a, b) => a.compareTo(b)` of `sort` paid all of that on
-    /// every comparison. `double` (and `num`) keep the SDK member:
-    /// NaN and `-0.0` have their own rules.
-    fn compare_to_int(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
+    /// every comparison. `double` has [`Self::compare_doubles`]; `num`, and a
+    /// `double` with an `int`, keep the SDK member.
+    fn compare_to_primitive(&mut self, ast: &ast::Ast, e: ExprId) -> Option<Operand> {
         let ExprKind::Call { target, arguments } = &ast.expr(e).kind else {
             return None;
         };
@@ -192,26 +193,115 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return None;
         }
         let arg = arguments.args[0].value;
-        if self.primitive(*recv) != Some(PrimitiveKind::Int)
-            || self.primitive(arg) != Some(PrimitiveKind::Int)
-        {
+        let kind = self.primitive(*recv)?;
+        if self.primitive(arg) != Some(kind) {
             return None;
         }
+        let ty = match kind {
+            PrimitiveKind::Int => Type::I64,
+            PrimitiveKind::Double => Type::F64,
+        };
         let a = self.lower_target(ast, *recv);
         if self.is_terminated() {
             return Some(Operand::Constant(Constant::Null));
         }
-        let a = self.coerce(a, Type::I64);
+        let a = self.coerce(a, ty);
         let b = self.lower_expr(ast, arg);
         if self.is_terminated() {
             return Some(Operand::Constant(Constant::Null));
         }
-        let b = self.coerce(b, Type::I64);
+        let b = self.coerce(b, ty);
+        Some(match kind {
+            PrimitiveKind::Int => self.compare_ints(a, b),
+            PrimitiveKind::Double => self.compare_doubles(a, b),
+        })
+    }
+
+    /// `(a > b) - (a < b)` of two `i64`.
+    fn compare_ints(&mut self, a: Operand, b: Operand) -> Operand {
         let larger = self.emit(
             Instruction::ICmp(ICmpOp::Sgt, a.clone(), b.clone()),
             Type::I1,
         );
         let smaller = self.emit(Instruction::ICmp(ICmpOp::Slt, a, b), Type::I1);
+        self.difference(larger, smaller)
+    }
+
+    /// `_Double.compareTo` of two `f64`: `(a > b) - (a < b)` when it is not zero.
+    /// Otherwise they are equal, both zeros or one is NaN, and the order is that of
+    /// the SDK (`-0.0` below `0.0`, NaN above everything and equal to itself),
+    /// which is the integer order of [`Self::double_order_key`].
+    fn compare_doubles(&mut self, a: Operand, b: Operand) -> Operand {
+        let larger = self.emit(
+            Instruction::FCmp(FCmpOp::Gt, a.clone(), b.clone()),
+            Type::I1,
+        );
+        let smaller = self.emit(
+            Instruction::FCmp(FCmpOp::Lt, a.clone(), b.clone()),
+            Type::I1,
+        );
+        let ordered = self.difference(larger, smaller);
+        let decided = self.emit(
+            Instruction::ICmp(ICmpOp::Ne, ordered.clone(), c(0)),
+            Type::I1,
+        );
+        let from = self.current_block;
+        let by_key = self.new_block();
+        let join = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: decided,
+            then_block: join,
+            else_block: by_key,
+        });
+        self.set_block(by_key);
+        let x = self.double_order_key(a);
+        let y = self.double_order_key(b);
+        let keys = self.compare_ints(x, y);
+        let key_end = self.current_block;
+        self.terminate(Terminator::Branch(join));
+        self.set_block(join);
+        self.emit(
+            Instruction::Phi {
+                incoming: vec![(from, ordered), (key_end, keys)],
+                ty: Type::I64,
+            },
+            Type::I64,
+        )
+    }
+
+    /// An integer in the order of `double.compareTo`: the bits of `x`, with those
+    /// below the sign flipped in a negative number, and the largest integer for
+    /// any NaN.
+    fn double_order_key(&mut self, x: Operand) -> Operand {
+        let bits = self.emit(
+            Instruction::Bitcast {
+                op: x.clone(),
+                to: Type::I64,
+            },
+            Type::I64,
+        );
+        let sign = self.emit(Instruction::AShr(bits.clone(), c(63)), Type::I64);
+        let flip = self.emit(Instruction::And(sign, c(i64::MAX)), Type::I64);
+        let key = self.emit(Instruction::Xor(bits, flip), Type::I64);
+        let number = self.emit(Instruction::FCmp(FCmpOp::Eq, x.clone(), x), Type::I1);
+        let number = self.emit(
+            Instruction::ZExt {
+                op: number,
+                from: Type::I1,
+                to: Type::I64,
+            },
+            Type::I64,
+        );
+        // All ones for a number, zero for NaN.
+        let mask = self.emit(Instruction::Sub(c(0), number), Type::I64);
+        let key = self.emit(Instruction::And(key, mask.clone()), Type::I64);
+        let rest = self.emit(Instruction::Xor(mask, c(-1)), Type::I64);
+        let nan = self.emit(Instruction::And(rest, c(i64::MAX)), Type::I64);
+        self.emit(Instruction::Or(key, nan), Type::I64)
+    }
+
+    /// `larger - smaller` of two booleans, as an `i64`.
+    fn difference(&mut self, larger: Operand, smaller: Operand) -> Operand {
         let larger = self.emit(
             Instruction::ZExt {
                 op: larger,
@@ -228,7 +318,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::I64,
         );
-        Some(self.emit(Instruction::Sub(larger, smaller), Type::I64))
+        self.emit(Instruction::Sub(larger, smaller), Type::I64)
     }
 
     /// `n.toInt()` (and `truncate()`) with `n` statically `num`

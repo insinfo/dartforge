@@ -345,6 +345,11 @@ pub struct FnBuilder<'a, 'c> {
     pub fixed_lists: Vec<FixedList>,
     /// The fixed list of the indexed access being emitted (`typed_items.rs`).
     pub access_fixed: Option<FixedList>,
+    /// The elements of the list of the read being emitted are never `int`, `double`
+    /// nor `bool`, so its storage has the general shape (`typed_items.rs`).
+    pub access_references: bool,
+    /// The class of the runtime list being read, computed before the loop.
+    pub access_class: Option<Operand>,
     /// The typed lists of the fast round trips being emitted
     /// (`statements::Counted::TypedSet`): the loop counter is proven
     /// within their bounds, and the data and the length were read
@@ -551,6 +556,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             constructor_return: None,
             fixed_lists: Vec::new(),
             access_fixed: None,
+            access_references: false,
+            access_class: None,
             proven_typed: Vec::new(),
             access_proven: None,
             member_class: None,
@@ -1409,9 +1416,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         let res_op = self.emit(inst, ret_ty);
-        if self.is_terminated() {
-            return res_op;
+        if !self.is_terminated() {
+            self.check_pending_exception();
         }
+        res_op
+    }
+
+    /// Leaves for the handler, or the function, when an exception is pending.
+    pub(super) fn check_pending_exception(&mut self) {
         let pending = self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_exception_pending".to_string(),
@@ -1458,7 +1470,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         self.set_block(cont_b);
-        res_op
     }
 
     /// The check after every extern, also those that do not throw (the
