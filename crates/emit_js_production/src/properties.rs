@@ -459,6 +459,29 @@ pub fn compute(
             _ => {}
         }
     }
+    // The names of the call sites' named arguments: a dynamic call puts them
+    // in the arguments object (`d.m(alpha: 1)` gives `{alpha: 1}`) whether or
+    // not a function declares them, and `noSuchMethod` reads them back as the
+    // `Symbol`s of `Invocation.namedArguments`. A name that no function type
+    // has would otherwise be renamed along with a member of the same name.
+    let mut labels: HashSet<dartforge_intern::SymbolId> = HashSet::default();
+    for u in &p.units {
+        for e in &u.ast.exprs {
+            if let dartforge_frontend::ast::ExprKind::Call { arguments, .. } = &e.kind {
+                labels.extend(arguments.args.iter().filter_map(|x| x.name).map(|x| x.sym));
+            }
+        }
+    }
+    for s in labels {
+        let name = i.resolve(s);
+        match named_args.and_then(|m| m.get(name)) {
+            Some(short) => n.reserved.insert(short.clone()),
+            None => {
+                n.keys.insert(name.to_string());
+                n.reserved.insert(name.to_string())
+            }
+        };
+    }
     // The positional getters (`$1`, `$2`, ...) of every record shape, the
     // program's and the SDK's (`Iterable.indexed`): the record class names
     // them `"$" + index` at run time, so a Dart member of the same name
