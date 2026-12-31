@@ -148,10 +148,6 @@ fn input_map(map: &less::SourceMapGenerator) -> css::InputSourceMap {
     }
 }
 
-/// The stack of a compilation: the evaluation of Less recurses (up to the
-/// depth it refuses, `less::eval::MAX_DEPTH`).
-const STACK: usize = 256 << 20;
-
 /// Compiles the Less sheet `source`, the file `entry_path` (or the one that
 /// declares an inline sheet), with a source map when `map`.
 pub(super) fn compile(
@@ -191,7 +187,7 @@ pub(super) fn compile(
     };
     let (result, reads) = std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .stack_size(STACK)
+            .stack_size(crate::stack::STACK)
             .spawn_scoped(scope, run)
             .map(|handle| handle.join())
     })

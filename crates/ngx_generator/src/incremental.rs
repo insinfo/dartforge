@@ -920,7 +920,10 @@ impl Generator {
         let threads = self.options.threads.min(sources.len() / PER_THREAD);
         std::thread::scope(|s| {
             for _ in 1..threads {
-                s.spawn(work);
+                // Without this thread, the others do its part.
+                let _ = std::thread::Builder::new()
+                    .stack_size(crate::stack::STACK)
+                    .spawn_scoped(s, work);
             }
             work();
         });

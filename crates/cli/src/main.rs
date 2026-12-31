@@ -96,8 +96,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Err(format!("unknown command: {}", args[0].to_string_lossy()).into())
 }
 
-/// Turns the command's result into a message and the process exit code.
+/// Every command runs on a thread with the stack of a compilation, since the
+/// main thread has 1 MB on Windows and the parsers recurse over what is nested.
 fn main() -> ExitCode {
+    dartforge_elements::parallel::on_deep_stack(command)
+}
+
+/// Turns the command's result into a message and the process exit code.
+fn command() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.first().is_some_and(|a| a == "test") {
         return match test_runner::run(&args[1..]) {
