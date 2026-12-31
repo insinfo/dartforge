@@ -128,3 +128,75 @@ void main() {
         &[(whole, "body\n", "body\n"), (partial, "error\n", "body\n")],
     );
 }
+
+/// The class of `dart:html` for the browser's `NodeList` is a list of nodes,
+/// not `JSArray`, whose element type is that of each array.
+#[test]
+#[ignore = "requires Dart 3.6.2, dart_sdk.js and Node"]
+fn a_native_node_list_is_a_list_of_nodes() {
+    // The classes that the runtime and the program expect of a browser.
+    let host = r#"
+class EventTarget {}
+class Node extends EventTarget { constructor(text) { super(); this.textContent = text; } }
+class Element extends Node {}
+class HTMLElement extends Element {}
+class Text extends Node {}
+class Document extends Node {}
+class HTMLDocument extends Document {}
+class NodeList { constructor(...nodes) { Object.assign(this, nodes); this.length = nodes.length; } }
+Object.assign(globalThis, {EventTarget, Node, Element, HTMLElement, Text, Document, HTMLDocument, NodeList});
+for (const name of ['NamedNodeMap', 'DOMTokenList', 'HTMLCollection', 'PannerNode', 'AudioSourceNode',
+    'FontFaceSet', 'MemoryInfo', 'Geolocation', 'Animation', 'SourceBufferList', 'SpeechRecognition'])
+  globalThis[name] = class {};
+const paragraph = new HTMLElement('ab');
+paragraph.childNodes = new NodeList(new Text('a'), new Text('b'));
+globalThis.window = globalThis;
+globalThis.document = new HTMLDocument('');
+document.querySelector = () => paragraph;
+"#;
+    let output = "true\nfalse\na\nb\n2\nUnsupported operation: Cannot resize immutable List.\n";
+    check(
+        "node-list",
+        r#"import 'dart:html';
+void main() {
+  final List<Node> nodes = document.querySelector('p')!.childNodes;
+  Object? value = nodes;
+  print(value is List<Node>);
+  print(value is List<int>);
+  for (final node in nodes) {
+    print(node.text);
+  }
+  print(nodes.toList().length);
+  try {
+    nodes.length = 0;
+  } on UnsupportedError catch (e) {
+    print(e);
+  }
+}"#,
+        &[(host, output, output)],
+    );
+    // Without `dart:html` the object is one of JavaScript, as in dart2js. The
+    // development profile has every library of the SDK loaded, as DDC does.
+    check(
+        "node-list-of-javascript",
+        r#"import 'dart:js_interop';
+@JS()
+external Parent get document;
+extension type Parent(JSObject _) implements JSObject {
+  external Parent querySelector(String selector);
+  external Nodes get childNodes;
+}
+extension type Nodes(JSObject _) implements JSObject {
+  external int get length;
+}
+void main() {
+  final nodes = document.querySelector('p').childNodes;
+  Object value = nodes;
+  print(nodes.length);
+  print(value is List);
+  print(value is JSObject);
+  print('${value.runtimeType}'.isNotEmpty);
+}"#,
+        &[(host, "2\ntrue\ntrue\ntrue\n", "2\nfalse\ntrue\ntrue\n")],
+    );
+}

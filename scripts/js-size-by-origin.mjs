@@ -2,7 +2,7 @@
 // What a production JavaScript file is made of, in bytes as written and as gzip
 // charges them.
 //
-//   NODE_PATH=<node_modules with @babel/parser> node scripts/js-size-by-origin.mjs FILE.js [--map FILE.js.map] [--top 25]
+//   NODE_PATH=<node_modules with @babel/parser> node scripts/js-size-by-origin.mjs FILE.js [--map FILE.js.map] [--program TEXT] [--top 25]
 //       [--pattern NAME=REGEX ...]
 //
 // The gzip cost is not an estimate from compressing each part alone: the script
@@ -12,8 +12,9 @@
 //
 // Origins: with a source map (dart2js), the source of each byte: `sdk`, `package`
 // (ngx_next), `app`, or `none` for what the compiler wrote by itself. Without one
-// (dartforge-jsprod), `runtime+sdk` up to the bridge the bundler writes after the
-// SDK, `program` after it, and `end tables` for the metadata before `main`.
+// (dartforge-jsprod), `runtime+sdk` up to the first `--program TEXT`, `program` after
+// it, and `end tables` for the metadata before `main`. A file that is not minified has
+// the line `// The program.` there, the default.
 // `--pattern` adds what every match of a regular expression costs (a construct
 // the emitter repeats: named arguments, late checks, lazy types…).
 // Kinds: code of functions, the strings in it, the names and signatures of
@@ -25,7 +26,7 @@ import { createRequire } from 'node:module';
 const { parse } = createRequire(import.meta.url)('@babel/parser');
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args.splice(args.indexOf(name), 2)[1] : undefined);
-const mapFile = option('--map'), top = Number(option('--top') ?? 25);
+const mapFile = option('--map'), programText = option('--program') ?? '// The program.', top = Number(option('--top') ?? 25);
 const patterns = [];
 for (let p; (p = option('--pattern')) !== undefined;) patterns.push(p);
 const source = fs.readFileSync(args[0]);
@@ -112,8 +113,8 @@ function mapped(file) {
 /** The origin of every byte of a `dartforge-jsprod` file, by its order. */
 function ordered(body) {
   const names = ['runtime+sdk', 'program', 'end tables'], of = new Uint8Array(text.length);
-  const bridge = text.indexOf('typeof NodeList'); if (bridge < 0) throw new Error('no --map and no SDK bridge');
-  of.fill(1, bridge);
+  const program = text.indexOf(programText); if (program < 0) throw new Error('without --map, --program needs a text of the program');
+  of.fill(1, program);
   // After the last class or function of the program there is only metadata and `main`.
   const last = body.findLast((n) => /Class|Function/.test(n.type) || (n.type === 'VariableDeclaration' && n.declarations.some((d) => /Class|Function/.test(d.init?.type ?? ''))));
   if (last) of.fill(2, last.end);
