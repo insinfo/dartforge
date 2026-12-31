@@ -32,6 +32,8 @@ js=$(find "$work/js" -mindepth 1 -maxdepth 1 | wc -l); native=$(find "$work/nati
 echo "programs: $((js)) files of corpus/js, $((native)) of corpus/native"
 [ $((js + native)) -gt 0 ] || { echo "nothing to run"; exit 2; }
 bad=0
+cargo test --locked --release -p dartforge-runtime --lib > "$reports/runtime.txt" 2>&1 || bad=1
+grep -E 'nursery_aging|^test result|panicked|^error|FAILED' "$reports/runtime.txt" | cut -c1-300 | head -40
 # run <title> <accepts known native failures: 0|1> <arguments>...
 run() {
   local title=$1 known=$2 code=0 out; shift 2; out="$reports/$title.txt"
@@ -56,5 +58,10 @@ for suite in js native; do
   run "native-$suite" 1 --native --corpus "$work/$suite"
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
+  export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1
+  run "arc-$suite" 1 --native --corpus "$work/$suite"
+  run "arc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  DARTFORGE_GC_AGING=0 run "arc-stress-no-aging-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
+  unset DARTFORGE_MEMORY DARTFORGE_ARC_CHECK
 done
 exit $bad

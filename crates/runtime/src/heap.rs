@@ -8516,10 +8516,23 @@ impl Heap {
             }
             release.extend(snapshot);
         }
-        // Ephemerons: the current live entries against the counted ones.
+        // Ephemerons: the current live entries against the counted ones. An entry
+        // with a young survivor (aging) in any of its three places is not counted
+        // before the promotion of that one: the marking of the minor collections
+        // keeps its young objects, and this keeps its old value.
+        let survivor = |h: Ref| arc.state.meta(h).is_none() && self.young_child(h);
+        let (uncounted, counted): (Vec<_>, Vec<_>) = (self.ephemerons.iter())
+            .map(|(&p, &(k, v))| (p, k, v))
+            .filter(|&(_, k, v)| smi::e_handle(k) && smi::e_handle(v))
+            .partition(|&(p, k, v)| survivor(p) || survivor(k) || survivor(v));
+        let held_by_uncounted = uncounted
+            .into_iter()
+            .map(|(_, _, v)| v)
+            .filter(|&v| !survivor(v))
+            .collect::<Vec<Ref>>();
         let mut currents: crate::hash::HashSet<Ref> = crate::hash::HashSet::default();
-        for (&p, &(k, v)) in &self.ephemerons {
-            if !(arc.state.alive(p) && smi::e_handle(k) && smi::e_handle(v)) {
+        for (p, k, v) in counted {
+            if !arc.state.alive(p) {
                 continue;
             }
             currents.insert(p);
@@ -8568,6 +8581,7 @@ impl Heap {
         // The targets of the young survivors' uncounted references (aging) are
         // protected like the roots' until the survivor is promoted or dies.
         root_list.extend(referenced_by_young);
+        root_list.extend(held_by_uncounted);
         root_list.sort_unstable();
         root_list.dedup();
         let protected = |h: Ref| root_list.binary_search(&h).is_ok();
@@ -9837,6 +9851,50 @@ mod arc_no_heap {
         assert!(!alive(&heap, young) && !alive(&heap, old));
         heap.pop_frame(observer);
         heap.pop_frame(owning);
+    }
+
+    /// Nursery mode with aging: an entry of an expando counts its value only when
+    /// the holder, the key and the value have a count. Before, the count of a value
+    /// that stayed young was lost, and an old value whose holder or key stayed
+    /// young died while it was reachable.
+    #[test]
+    fn nursery_aging_counts_an_ephemeron_after_its_promotions() {
+        for young_place in 0..3 {
+            let mut heap = Heap::new(false);
+            heap.verify = true;
+            heap.enable_arc();
+            heap.arc.as_mut().unwrap().check = true;
+            heap.arc.as_mut().unwrap().pure = false;
+            assert!(heap.aging);
+            let owning = heap.push_owning_frame(3);
+            let mut entry = [0; 3];
+            for (i, place) in entry.iter_mut().enumerate() {
+                if i != young_place {
+                    *place = heap.allocate_str("old");
+                    heap.set_root(owning, i, *place);
+                }
+            }
+            heap.run_collection(true);
+            heap.run_collection(true);
+            entry[young_place] = heap.allocate_str("young");
+            heap.set_root(owning, young_place, entry[young_place]);
+            let [holder, key, value] = entry;
+            heap.ephemerons.insert(holder, (key, value));
+            // Only the entry holds the value.
+            heap.set_root(owning, 2, 0);
+            let rc = |heap: &Heap| heap.arc.as_ref().unwrap().state.meta(value).map(|m| m.rc);
+            heap.run_collection(true);
+            assert!(alive(&heap, value), "place {young_place}");
+            assert_eq!(rc(&heap), (young_place != 2).then_some(0));
+            heap.run_collection(true);
+            assert_eq!(rc(&heap), Some(1), "place {young_place}");
+            // The value goes with the key.
+            heap.set_root(owning, 1, 0);
+            heap.run_collection(true);
+            heap.run_collection(true);
+            assert!(!alive(&heap, key) && !alive(&heap, value));
+            heap.pop_frame(owning);
+        }
     }
 
     /// Nursery mode: a young object held for a while by an owning slot has no
