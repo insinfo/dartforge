@@ -42,16 +42,7 @@ impl FnEmitter<'_, '_> {
         for member in export.members {
             let name = member
                 .rename
-                .and_then(|(unit, expr)| {
-                    if let ast::ExprKind::String(s) =
-                        &self.ctx.program.unit(unit).ast.expr(expr).kind
-                        && let Some(value) = s.constant_value()
-                    {
-                        return Some(value.to_string_lossy());
-                    }
-                    let value = self.ctx.compilation_constant(unit, expr)?;
-                    String::from_utf16(value.as_text()?).ok()
-                })
+                .and_then(|(unit, expr)| self.ctx.constant_text(unit, expr))
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| {
                     self.ctx

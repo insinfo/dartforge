@@ -335,6 +335,17 @@ pub struct JsClass {
 }
 
 impl<'a> Ctx<'a> {
+    /// The text of a constant expression, when it is a string.
+    pub(crate) fn constant_text(&self, unit: UnitId, expression: ast::ExprId) -> Option<String> {
+        if let ast::ExprKind::String(s) = &self.program.unit(unit).ast.expr(expression).kind
+            && let Some(value) = s.constant_value()
+        {
+            return Some(value.to_string_lossy());
+        }
+        let value = self.compilation_constant(unit, expression)?;
+        String::from_utf16(value.as_text()?).ok()
+    }
+
     /// Resolves a compilation expression, including imported and local constants.
     /// The private type table keeps evaluator allocations out of emission state.
     pub(crate) fn compilation_constant(
@@ -538,13 +549,10 @@ impl<'a> Ctx<'a> {
         if self.interner.resolve(last.sym) != "JS" || a.name.len() > 2 {
             return None;
         }
-        let name = a.arguments.as_ref().and_then(|args| {
-            let first = args.args.first()?;
-            match &self.program.unit(unit).ast.expr(first.value).kind {
-                ast::ExprKind::String(lit) => lit.constant_value().map(|v| v.to_string_lossy()),
-                _ => None,
-            }
-        });
+        let name = a
+            .arguments
+            .as_ref()
+            .and_then(|args| self.constant_text(unit, args.args.first()?.value));
         Some(name.filter(|n| !n.is_empty()))
     }
 
@@ -854,11 +862,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let args = a.arguments.as_ref()?;
-        let first = args.args.first()?;
-        match &self.program.unit(unit).ast.expr(first.value).kind {
-            ast::ExprKind::String(lit) => lit.constant_value().map(|v| v.to_string_lossy()),
-            _ => None,
-        }
+        self.constant_text(unit, args.args.first()?.value)
     }
 
     /// Map `member → JS name` for the classes of the native hierarchy. It is
@@ -1898,6 +1902,68 @@ impl<'a> Ctx<'a> {
         }
         self.facts_mut().ext_set = ext_set;
         self.facts_mut().native_set = native_set;
+    }
+
+    pub(crate) fn native_tags(&self, c: ClassId) -> Option<Vec<String>> {
+        let decl = self.program.class(c).decl?;
+        let d = self.program.unit(decl.unit).ast.decl(decl.decl);
+        let names = d.metadata.iter().find_map(|a| {
+            if self.ann_is(a, "Native") || self.ann_is(a, "JsPeerInterface") {
+                crate::own_sdk::annotation_text(self, decl.unit, a)
+            } else {
+                None
+            }
+        })?;
+        Some(
+            names
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('!'))
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn js_class_static_ref(
+        &self,
+        c: ClassId,
+        mk: MemberKind,
+        name: &str,
+    ) -> Option<String> {
+        if self.is_js_class(c) && self.is_js_member_kind(&mk) {
+            return Some(self.js_static_ref(Some(c), self.lib_of_class(c), &mk, name));
+        }
+        self.native_static_ref(c, mk, name)
+    }
+
+    /// Static native members live on the peer, not the Dart class.
+    fn native_static_ref(&self, c: ClassId, mk: MemberKind, name: &str) -> Option<String> {
+        if !self.native_set.contains(&c) || !self.is_web_library(self.lib_of_class(c)) {
+            return None;
+        }
+        let fid = match mk {
+            MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => f,
+            MemberKind::Field(v) => self.program.variable(v).getter?,
+        };
+        let f = self.program.function(fid);
+        if !f.static_
+            || f.patched_by.is_some()
+            || !(self.has_native_body(fid) || crate::own_sdk::external_without_body(self, fid))
+        {
+            return None;
+        }
+        let tags = self.native_tags(c)?;
+        let peer = tags.first()?;
+        let member = self.js_names.get(&fid.0).map_or(name, String::as_str);
+        // Production renames properties; a string key keeps its spelling.
+        let access = |key: &str| {
+            if self.production() {
+                format!("[{}]", js::string_literal(key))
+            } else {
+                js::prop_access(key)
+            }
+        };
+        Some(format!("dart.global{}{}", access(peer), access(member)))
     }
 
     fn has_native_annotation(&self, c: ClassId) -> bool {
@@ -3167,8 +3233,13 @@ impl<'a> Ctx<'a> {
     /// members from interface-only ones (`classMemberMap` before
     /// `interfaceMemberMap`); here the order is that of the depth-first
     /// search — deterministic in both cases.
-    fn cfe_member_order(&self, c: ClassId) -> Vec<String> {
-        fn visit(ctx: &Ctx, k: ClassId, seen: &mut HashSet<ClassId>, out: &mut Vec<String>) {
+    fn cfe_member_order(&self, c: ClassId) -> HashMap<String, usize> {
+        fn visit(
+            ctx: &Ctx,
+            k: ClassId,
+            seen: &mut HashSet<ClassId>,
+            out: &mut HashMap<String, usize>,
+        ) {
             if Some(k) == ctx.object || !seen.insert(k) {
                 return;
             }
@@ -3180,8 +3251,8 @@ impl<'a> Ctx<'a> {
                         Some(n) => (n, true),
                         None => (key, false),
                     };
-                    if is_setter == setters && !out.iter().any(|x| x == name) {
-                        out.push(name.to_string());
+                    if is_setter == setters && !out.contains_key(name) {
+                        out.insert(name.to_string(), out.len());
                     }
                 }
             }
@@ -3200,7 +3271,7 @@ impl<'a> Ctx<'a> {
                 visit(ctx, i, seen, out);
             }
         }
-        let mut out = Vec::new();
+        let mut out = HashMap::default();
         visit(self, c, &mut HashSet::default(), &mut out);
         out
     }
@@ -3243,6 +3314,9 @@ impl<'a> Ctx<'a> {
 
     fn find_unimplemented_abstract(&self, c: ClassId) -> Vec<(String, MemberKind)> {
         let mut out: Vec<(String, MemberKind)> = Vec::new();
+        // The positions in `out` of the members of a name.
+        let mut found: HashMap<String, Vec<usize>> = HashMap::default();
+        let forwards = !self.libs[self.lib_of_class(c).0 as usize].is_sdk && self.has_user_nsm(c);
         let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
@@ -3251,13 +3325,16 @@ impl<'a> Ctx<'a> {
             }
             for (sym, fid) in self.declared_members(k) {
                 let f = self.program.function(fid);
-                // A member of an implemented program class is part of the
-                // interface even when it is concrete there; what `c` inherits
-                // as an implementation is excluded below
-                // (`has_concrete_member`). Concrete SDK members keep the SDK's
-                // own forwarding (their signatures use the SDK class's type
-                // parameters, out of scope here).
-                if !f.abstract_ && (k == c || self.libs[self.lib_of_class(k).0 as usize].is_sdk) {
+                // A member of an implemented class is part of the interface
+                // even when it is concrete there; what `c` inherits as an
+                // implementation is excluded below (`has_concrete_member`).
+                // The public ones of the SDK count only for a program class
+                // whose own `noSuchMethod` receives them.
+                if !f.abstract_
+                    && (k == c
+                        || self.libs[self.lib_of_class(k).0 as usize].is_sdk
+                            && (!forwards || self.interner.resolve(sym).starts_with('_')))
+                {
                     continue;
                 }
                 let key = self.interner.resolve(sym).to_string();
@@ -3273,8 +3350,11 @@ impl<'a> Ctx<'a> {
                     }
                     MemberKind::Field(_) => true,
                 };
-                if out.iter().any(|(n, mk)| {
-                    *n == name && matches!(mk, MemberKind::Setter(_)) == setter && same(mk)
+                if found.get(&name).is_some_and(|members| {
+                    members.iter().any(|&i| {
+                        let mk = &out[i].1;
+                        matches!(mk, MemberKind::Setter(_)) == setter && same(mk)
+                    })
                 }) {
                     continue;
                 }
@@ -3298,6 +3378,7 @@ impl<'a> Ctx<'a> {
                     }
                     _ => MemberKind::Method(fid),
                 };
+                found.entry(name.clone()).or_default().push(out.len());
                 out.push((name, mk));
             }
             for s in &self.class_supers[k.0 as usize] {
@@ -3308,7 +3389,7 @@ impl<'a> Ctx<'a> {
         }
         if out.len() > 1 {
             let order = self.cfe_member_order(c);
-            let pos = |n: &str| order.iter().position(|x| x == n).unwrap_or(usize::MAX);
+            let pos = |n: &str| order.get(n).copied().unwrap_or(usize::MAX);
             out.sort_by(|(na, ka), (nb, kb)| {
                 let (sa, sb) = (
                     matches!(ka, MemberKind::Setter(_)),
