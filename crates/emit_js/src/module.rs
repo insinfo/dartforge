@@ -3013,22 +3013,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     }
     let _ = has_equals;
 
-    // `[Symbol.iterator]` for Iterable classes whose superclass is not Iterable.
-    if !is_mixin && !native_class && ctx.class_level(c) == crate::filter::Level::Instantiated {
-        if let Some(it) = ctx.iterable_ {
-            let declares_iterator = ctx
-                .sym("iterator")
-                .is_some_and(|s| class.instance_members.contains_key(&s));
-            let super_is_iterable = ctx
-                .superclass_of(c)
-                .is_some_and(|sc| ctx.is_subclass(sc, it) && Some(sc) != ctx.object);
-            if declares_iterator && ctx.is_subclass(c, it) && !super_is_iterable {
-                cw.line(&format!(
-                    "[Symbol.iterator]() {{ return new dart.JsIterator(this[{}]); }}",
-                    m.dartx("iterator")
-                ));
-            }
-        }
+    if declares_js_iterator(ctx, c) {
+        cw.line(&format!(
+            "[Symbol.iterator]() {{ return new dart.JsIterator(this[{}]); }}",
+            m.dartx("iterator")
+        ));
     }
 
     // `noSuchMethod` forwarders in concrete classes with abstract members.
@@ -5969,6 +5958,43 @@ fn thrower_checks(e: &mut FnEmitter, c: ClassId, fid: FunctionElementId) -> Stri
     }
     e.fn_type_params.truncate(outer);
     out
+}
+
+/// Does the class itself get `[Symbol.iterator]`, which a spread and the `for`
+/// of the development profile read? It goes in the first class of the chain that
+/// has an `iterator` for an `Iterable`: written there, inherited from a class
+/// that is not an `Iterable`, brought by a mixin or forwarded to `noSuchMethod`.
+fn declares_js_iterator(ctx: &Ctx, c: ClassId) -> bool {
+    let class = ctx.program.class(c);
+    let Some(iterable) = ctx.iterable_.filter(|it| ctx.is_subclass(c, *it)) else {
+        return false;
+    };
+    // The classes that apply a `mixin` get their own.
+    if class.kind == ClassKind::Mixin
+        || crate::own_sdk::is_native_class(ctx, c)
+        || ctx.class_level(c) != crate::filter::Level::Instantiated
+    {
+        return false;
+    }
+    let declared = (ctx.sym("iterator")).is_some_and(|s| class.instance_members.contains_key(&s));
+    // An abstract class that only names the interface leaves it to its subclasses.
+    (declared || !class.modifiers.abstract_) && !inherits_js_iterator(ctx, c, iterable)
+}
+
+/// Does a superclass or a mixin of `c` bring `[Symbol.iterator]`?
+fn inherits_js_iterator(ctx: &Ctx, c: ClassId, iterable: ClassId) -> bool {
+    let brings = |x: ClassId| {
+        if ctx.sdk.is_none() && ctx.program.library(ctx.lib_of_class(x)).is_sdk {
+            // The runtime of the development profile is the one of DDC.
+            return ctx.is_subclass(x, iterable);
+        }
+        declares_js_iterator(ctx, x) || inherits_js_iterator(ctx, x, iterable)
+    };
+    ctx.superclass_of(c)
+        .filter(|s| Some(*s) != ctx.object)
+        .into_iter()
+        .chain(ctx.program.class(c).mixin_classes.iter().copied())
+        .any(brings)
 }
 
 /// Production: `Object.prototype[dartx.toString]` calls `this.toString()`
