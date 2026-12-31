@@ -8323,9 +8323,12 @@ impl<'a> BodyInferrer<'a> {
             let fe = self.program.function(f);
             match (fe.kind, fe.variable) {
                 (FunctionKind::ImplicitAccessor, Some(v)) => var_const(v),
-                (FunctionKind::Getter | FunctionKind::Setter, _) => false,
+                (FunctionKind::Getter, _) => {
+                    crate::const_eval::enum_values_owner(self.program, fe).is_some()
+                }
+                (FunctionKind::Setter, _) => false,
                 // A tear-off of a top-level or static function is constant.
-                _ => fe.static_ || fe.class.is_none(),
+                _ => fe.static_ || (fe.class.is_none() && fe.extension.is_none()),
             }
         };
         let ref_const = |r: Option<&Resolved>| match r {
@@ -8340,7 +8343,8 @@ impl<'a> BodyInferrer<'a> {
             Some(Resolved::Member {
                 member: MemberRef::Function(f),
                 ..
-            }) => fun_const(*f),
+            })
+            | Some(Resolved::ExtensionMember { member: f, .. }) => fun_const(*f),
             Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => true,
             _ => false,
         };

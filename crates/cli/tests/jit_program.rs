@@ -213,7 +213,7 @@ fn script_and_spawn_uri_in_the_jit() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/jit_script.dart");
     let dll = dartforge_emit_native::sdk_module::source_sdk_dll().expect("source-built SDK DLL");
     let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
-        .arg("run")
+        .args(["run", "--enable-asserts"])
         .arg(&fixture)
         .env("DARTFORGE_SDK_DLL", dll)
         .output()
@@ -238,6 +238,7 @@ fn explicit_main_arguments_reach_run_reload_supervisor_and_restart() {
         let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
         command
             .arg(if mode == "run" { "run" } else { "reload" })
+            .arg("--enable-asserts")
             .arg(&fixture);
         if mode != "run" {
             command.arg("--once");
@@ -295,7 +296,8 @@ fn selected_package_resources_resolve_from_project_cwd_in_all_jit_modes() {
             let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
             command
                 .current_dir(&project)
-                .arg(if mode == "run" { "run" } else { "reload" });
+                .arg(if mode == "run" { "run" } else { "reload" })
+                .arg("--enable-asserts");
             if mode != "run" {
                 command.arg("bin/main.dart").arg("--once");
             }
@@ -369,6 +371,7 @@ fn absent_package_configuration_matches_vm_despite_inherited_selection() {
         command
             .current_dir(&root)
             .arg(if mode == "run" { "run" } else { "reload" })
+            .arg("--enable-asserts")
             .arg(&fixture);
         if mode != "run" {
             command.arg("--once");
@@ -457,4 +460,149 @@ fn ir_execution_rejects_new_definitions_before_reading_the_ir() {
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("already encoded in LLVM IR"));
+}
+
+/// N30: `dartforge run` and `reload` follow `dart run`: the asserts run only with
+/// `--enable-asserts`, and `dart.vm.product` is false either way. The modes
+/// alternate, so that each one finds the cache the other left.
+#[test]
+#[ignore = "requires Dart 3.6.2, LLVM and the source-built SDK"]
+fn asserts_follow_dart_run_in_every_jit_mode_with_a_warm_cache() {
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = Scratch(std::env::temp_dir().join(format!(
+        "dartforge-jit-asserts-{}-{stamp}",
+        std::process::id()
+    )));
+    std::fs::create_dir(&directory.0).unwrap();
+    let source = directory.0.join("main.dart");
+    std::fs::write(
+        &source,
+        r#"
+bool condition(bool value) { print('condition $value'); return value; }
+String message() { print('message'); return 'boom'; }
+class C { C(bool ok) : assert(condition(ok), message()); }
+void main() {
+  print('a');
+  print(const bool.fromEnvironment('dart.vm.product'));
+  print(const bool.hasEnvironment('dart.vm.product'));
+  C(true);
+  assert(condition(false), message());
+  print('b');
+}
+"#,
+    )
+    .unwrap();
+    let sdk = std::path::PathBuf::from(
+        std::env::var_os("DARTFORGE_DART_SDK").expect("Dart 3.6.2 oracle SDK"),
+    );
+    let dart = sdk.join(if cfg!(windows) {
+        "bin/dart.exe"
+    } else {
+        "bin/dart"
+    });
+    let observe = |command: &mut Command| {
+        let output = command.env_remove("DARTFORGE_SDK_DLL").output().unwrap();
+        (
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let oracle = |asserts: bool| {
+        let mut command = Command::new(&dart);
+        command.arg("run");
+        if asserts {
+            command.arg("--enable-asserts");
+        }
+        let (stdout, code, _) = observe(command.arg(&source));
+        (stdout, code)
+    };
+    let references = [oracle(false), oracle(true)];
+    assert_eq!(references[0], ("a\nfalse\ntrue\nb\n".into(), Some(0)));
+    assert_eq!(
+        references[1],
+        (
+            "a\nfalse\ntrue\ncondition true\ncondition false\nmessage\n".into(),
+            Some(255)
+        )
+    );
+    // `None` is the default; the explicit options are those of `dart run`.
+    let options = [
+        None,
+        Some("--enable-asserts"),
+        Some("--no-enable-asserts"),
+        Some("--enable-asserts"),
+        None,
+    ];
+    for mode in ["run", "reload", "restart"] {
+        for option in options {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+            command
+                .arg(if mode == "run" { "run" } else { "reload" })
+                .arg("--sdk")
+                .arg(sdk.join("lib"));
+            command.args(option);
+            if mode != "run" {
+                command.arg("--once");
+            }
+            if mode == "restart" {
+                command.arg("--restart");
+            }
+            let (stdout, code, stderr) = observe(command.arg(&source));
+            assert_eq!(
+                (stdout, code),
+                references[usize::from(option == Some("--enable-asserts"))],
+                "{mode} {option:?}: {stderr}"
+            );
+        }
+    }
+    // After the program, the option belongs to `main`.
+    let (stdout, code, stderr) = observe(
+        Command::new(env!("CARGO_BIN_EXE_dartforge"))
+            .args(["run", "--sdk"])
+            .arg(sdk.join("lib"))
+            .arg(&source)
+            .arg("--enable-asserts"),
+    );
+    assert_eq!((stdout, code), references[0], "{stderr}");
+    // An IR keeps the asserts it was compiled with; the option cannot change them.
+    let ir = directory.0.join("program.ll");
+    for asserts in [false, true] {
+        let mut emission = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+        emission.args(["compile-native", "--emit-ir", "--optimize", "--sdk"]);
+        emission
+            .arg(sdk.join("lib"))
+            .arg("-o")
+            .arg(&ir)
+            .arg(&source);
+        if asserts {
+            emission.arg("--enable-asserts");
+        }
+        let (_, code, stderr) = observe(&mut emission);
+        assert_eq!(code, Some(0), "{stderr}");
+        for option in [None, Some("--enable-asserts"), Some("--no-enable-asserts")] {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+            command.args(["run", "--sdk"]).arg(sdk.join("lib"));
+            let (stdout, code, stderr) = observe(command.args(option).arg("--ir").arg(&ir));
+            if option.is_none() || (option == Some("--enable-asserts")) == asserts {
+                assert_eq!(code, references[usize::from(asserts)].1, "{stderr}");
+                assert_eq!(stdout.contains("condition"), asserts);
+            } else {
+                assert_ne!(code, Some(0));
+                assert!(stderr.contains("compile the source again"), "{stderr}");
+                assert_eq!(stdout, "");
+            }
+        }
+    }
 }
