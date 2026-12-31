@@ -105,7 +105,7 @@ impl FnBuilder<'_, '_> {
             Indexable::Typed(TypedList { ty: typ, .. }) | Indexable::Simd { ty: typ, .. } => {
                 Some(self.typed_data_and_length(&list, typ, write))
             }
-            Indexable::Core { .. } => None,
+            Indexable::Core { .. } | Indexable::AnyTyped { .. } => None,
         }
     }
 }
@@ -118,6 +118,12 @@ pub enum Indexable {
     /// equal to `int` or `double`), or `None` (direct read only).
     Core {
         write_op: Option<Type>,
+    },
+    /// The `this` of a member that every numeric typed list of `int` (or, with
+    /// `double`, of `double`) shares: the element type comes from the class of
+    /// the receiver. Reads only.
+    AnyTyped {
+        double: bool,
     },
     /// `Float32x4List`, `Int32x4List`, `Float64x2List`: the type in the runtime
     /// and the unboxed vector of the element (16 bytes, read and written as an
@@ -154,6 +160,25 @@ impl TypedList {
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
+    /// Is `ty` a `List<E>` whose elements are never `int`, `double` nor `bool`? Only a
+    /// list of one of the three has a compact storage, and a list of a subtype of `E`
+    /// is not one of them either (`List<Never>` has no element to read).
+    pub(super) fn only_references(&self, ty: Option<TypeId>) -> bool {
+        let Some(T::Interface { args, .. }) = ty.map(|t| self.ctx.table.get(t)) else {
+            return false;
+        };
+        let Some(T::Interface { class, .. }) = args.first().map(|&e| self.ctx.table.get(e)) else {
+            return false;
+        };
+        ["int", "double", "bool"].iter().all(|name| {
+            self.ctx.sdk_class("core", name).is_some_and(|scalar| {
+                super::sdk_source::class_closed_by_modifier(self.ctx, scalar)
+                    && (self.ctx.subtypes(scalar).iter())
+                        .all(|&c| !super::members::subclass_of(self.ctx, c, *class))
+            })
+        })
+    }
+
     /// The fast index path of static type `ty` (non-nullable), if
     /// any.
     pub(super) fn indexable(&self, ty: Option<TypeId>) -> Option<Indexable> {
@@ -188,6 +213,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             };
             return Some(Indexable::Core { write_op });
         }
+        // `this[i]` in the members that the runtime lists inherit.
+        if base_of_core_lists(self.ctx, *class) {
+            return Some(Indexable::Core { write_op: None });
+        }
         // Under ARC, each access through the address of the bytes gets
         // `@df.keep_alive(list)` in the preparation (`optimize/arc/derived_set.rs`).
         if library != "dart:typed_data" {
@@ -211,6 +240,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             _ => return None,
         };
         Some(Indexable::Typed(TypedList { ty: typ, element }))
+    }
+
+    /// [`Self::indexable`] for a read (`x[i]`, `x.length`), which also covers
+    /// `this` in the mixins of the typed lists.
+    pub(super) fn readable(&self, ty: Option<TypeId>) -> Option<Indexable> {
+        if let Some(ix) = self.indexable(ty) {
+            return Some(ix);
+        }
+        let T::Interface {
+            class,
+            nullable: false,
+            ..
+        } = self.ctx.table.get(ty?)
+        else {
+            return None;
+        };
+        mixin_of_typed_lists(self.ctx, *class)
     }
 
     /// `list.fillRange(start, end, value)` of a numeric typed list
@@ -374,6 +420,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let (data, n) = self.typed_data_and_length(list, typ, write);
                 self.typed_data = Some((list.clone(), data));
                 return n;
+            }
+            Indexable::AnyTyped { .. } => {
+                return self.typed_helper(
+                    "df.typed_len_any",
+                    vec![(list.clone(), Type::Ref)],
+                    Type::I64,
+                );
             }
             Indexable::Core { write_op } => write_op,
         };
@@ -599,7 +652,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                     return Some(self.coerce(v, repr));
                 }
-                Indexable::Core { .. } => {}
+                Indexable::Core { .. } | Indexable::AnyTyped { .. } => {}
             }
         }
         let list = self.coerce(list, Type::Ref);
@@ -617,6 +670,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 )
             }
             Indexable::Core { .. } => s.read_list_element(&list2, &index2, repr),
+            Indexable::AnyTyped { double } => {
+                let (name, ty) = if double {
+                    ("df.typed_get_double", Type::F64)
+                } else {
+                    ("df.typed_get_int", Type::I64)
+                };
+                s.typed_helper(
+                    name,
+                    vec![(list2.clone(), Type::Ref), (index2.clone(), Type::I64)],
+                    ty,
+                )
+            }
             Indexable::Simd { k, .. } => {
                 let address = s.typed_addresses(&list2);
                 s.emit(
@@ -784,6 +849,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Indexable::Typed(l) => l.direct_write(),
             Indexable::Core { write_op } => write_op.is_some(),
             Indexable::Simd { .. } => true,
+            Indexable::AnyTyped { .. } => false,
         };
         let proven = self.access_proven.take();
         if !direct || self.operand_type(&index) != Type::I64 {
@@ -819,7 +885,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                     return true;
                 }
-                Indexable::Core { .. } => {}
+                Indexable::Core { .. } | Indexable::AnyTyped { .. } => {}
             }
         }
         let list = self.coerce(list, Type::Ref);
@@ -843,7 +909,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let v = s.coerce(value2.clone(), t);
                     s.store_list_element(&list2, &index2, v, t);
                 }
-                Indexable::Core { write_op: None } => unreachable!("direct store checked above"),
+                Indexable::Core { write_op: None } | Indexable::AnyTyped { .. } => {
+                    unreachable!("direct store checked above")
+                }
                 Indexable::Simd { k, .. } => {
                     let address = s.typed_addresses(&list2);
                     let v = s.coerce(value2.clone(), k);
@@ -887,11 +955,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// after each access, which stays in the block of the read, without a call between
     /// the two (`optimize/arc/derived_set.rs`; growth replaces the storage).
     pub(super) fn list_storage(&mut self, list: &Operand) -> (Operand, Operand) {
-        let a = self.typed_helper(
-            "df.core_storage",
-            vec![(list.clone(), Type::Ref)],
-            Type::I64,
-        );
+        let mut args = vec![(list.clone(), Type::Ref)];
+        let name = match &self.access_class {
+            Some(class) => {
+                args.push((class.clone(), Type::I64));
+                "df.core_storage_of"
+            }
+            None => "df.core_storage",
+        };
+        let a = self.typed_helper(name, args, Type::I64);
         let shape = self.typed_helper("df.core_shape", vec![(a.clone(), Type::I64)], Type::I64);
         let data = self.emit(
             Instruction::Add(a, Operand::Constant(Constant::Int(STORAGE_ELEMENTS))),
@@ -1036,6 +1108,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             vec![SHAPE_GENERAL, SHAPE_INT, SHAPE_DOUBLE, SHAPE_BOOL]
         };
         let (data, shape) = self.elements_and_shape(list);
+        // Taken: the slow path of the same access may read other lists.
+        let shape = if std::mem::take(&mut self.access_references) && !scalar {
+            Ok(SHAPE_GENERAL)
+        } else {
+            shape
+        };
         let f = match shape {
             Ok(k) if shapes.contains(&k) => {
                 let v = self.load_in_shape(list, &data, index, k);
@@ -1089,6 +1167,153 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// `list[index] == other` of a `List` whose static element type leaves open
+    /// how the element is stored (`E`, `Object?`, `num`): the comparison in the
+    /// shape of the storage, without boxing the element. `None` when the two
+    /// expressions are not of that form.
+    ///
+    /// The element is read before `other` is evaluated, so `other` must be an
+    /// expression that runs nothing.
+    pub(super) fn element_equality(
+        &mut self,
+        ast: &dartforge_frontend::ast::Ast,
+        left: dartforge_frontend::ast::ExprId,
+        right: dartforge_frontend::ast::ExprId,
+    ) -> Option<Operand> {
+        use dartforge_frontend::ast::ExprKind;
+        let left = strip_parentheses(ast, left);
+        let ExprKind::Index {
+            target,
+            index,
+            null_aware: false,
+        } = &ast.expr(left).kind
+        else {
+            return None;
+        };
+        let (target, index) = (*target, *index);
+        if matches!(ast.expr(target).kind, ExprKind::Super)
+            || self.extension_operator(left).is_some()
+            || self.ctx.get_type(self.unit_id, index) != Some(self.ctx.core.int)
+            || !self.runs_nothing(ast, right)
+            || self.expression_repr(left).unwrap_or(Type::Ref) != Type::Ref
+            || !self.type_admits_smi(self.ctx.get_type(self.unit_id, left))
+        {
+            return None;
+        }
+        let ix @ Indexable::Core { .. } =
+            self.indexable(self.ctx.get_type(self.unit_id, target))?
+        else {
+            return None;
+        };
+        let list = self.lower_target(ast, target);
+        let list = self.coerce(list, Type::Ref);
+        let i = self.lower_expr(ast, index);
+        let i = self.coerce(i, Type::I64);
+        if self.is_terminated() {
+            return Some(Operand::Constant(Constant::Bool(false)));
+        }
+        self.access_fixed = self.fixed_list_of(ast, target);
+        let n = self.fast_length(&list, ix, false);
+        let inside = self.emit(Instruction::ICmp(ICmpOp::Ult, i.clone(), n), Type::I1);
+        let in_storage = self.new_block();
+        let by_member = self.new_block();
+        let boxed = self.new_block();
+        let join = self.new_block();
+        self.terminate(Terminator::CondBranch {
+            cond: inside,
+            then_block: in_storage,
+            else_block: by_member,
+        });
+
+        self.set_block(in_storage);
+        let (data, shape) = self.elements_and_shape(&list);
+        self.access_fixed = None;
+        let shape = match shape {
+            Ok(k) => Operand::Constant(Constant::Int(k)),
+            Err(f) => f,
+        };
+        let mut answers = Vec::new();
+        let mut elements = Vec::new();
+        for k in [SHAPE_GENERAL, SHAPE_INT, SHAPE_DOUBLE] {
+            let is_it = self.emit(
+                Instruction::ICmp(
+                    ICmpOp::Eq,
+                    shape.clone(),
+                    Operand::Constant(Constant::Int(k)),
+                ),
+                Type::I1,
+            );
+            let yes = self.new_block();
+            let no = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: is_it,
+                then_block: yes,
+                else_block: no,
+            });
+            self.set_block(yes);
+            let element = self.load_in_shape(&list, &data, &i, k);
+            if k == SHAPE_GENERAL {
+                elements.push((self.current_block, element));
+                self.terminate(Terminator::Branch(boxed));
+            } else {
+                let other = self.lower_expr(ast, right);
+                let r = self.equal(element, other);
+                let r = self.coerce(r, Type::I1);
+                answers.push((self.current_block, r));
+                self.terminate(Terminator::Branch(join));
+            }
+            self.set_block(no);
+        }
+        self.terminate(Terminator::Branch(by_member));
+
+        // Out of range, another list class or another shape: its `[]`.
+        self.set_block(by_member);
+        let element = self.element_by_sdk(&list, &i, Type::Ref);
+        if !self.is_terminated() {
+            elements.push((self.current_block, element));
+            self.terminate(Terminator::Branch(boxed));
+        }
+
+        self.set_block(boxed);
+        let element = self.emit(
+            Instruction::Phi {
+                incoming: elements,
+                ty: Type::Ref,
+            },
+            Type::Ref,
+        );
+        let other = self.lower_expr(ast, right);
+        let r = self.equal(element, other);
+        let r = self.coerce(r, Type::I1);
+        if !self.is_terminated() {
+            answers.push((self.current_block, r));
+            self.terminate(Terminator::Branch(join));
+        }
+        self.set_block(join);
+        Some(self.emit(
+            Instruction::Phi {
+                incoming: answers,
+                ty: Type::I1,
+            },
+            Type::I1,
+        ))
+    }
+
+    /// `e` is a literal or a local that is already initialized: evaluating it
+    /// has no effect and it can be evaluated on more than one path.
+    fn runs_nothing(
+        &self,
+        ast: &dartforge_frontend::ast::Ast,
+        e: dartforge_frontend::ast::ExprId,
+    ) -> bool {
+        use dartforge_frontend::ast::ExprKind;
+        match &ast.expr(strip_parentheses(ast, e)).kind {
+            ExprKind::Identifier(n) => self.lookup_local(n.sym).is_some_and(|l| l.late.is_none()),
+            ExprKind::Int(_) | ExprKind::Double(_) | ExprKind::Bool(_) | ExprKind::Null => true,
+            _ => false,
+        }
+    }
+
     /// Writes `value` (`int`, `double` or `bool`, unboxed) into element
     /// `index` (already checked) of a runtime list whose direct write
     /// was checked (`@df.core_len_writable`): the storage is compact
@@ -1120,6 +1345,78 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             },
             Type::Void,
         );
+    }
+}
+
+/// `e` without the parentheses around it.
+fn strip_parentheses(
+    ast: &dartforge_frontend::ast::Ast,
+    mut e: dartforge_frontend::ast::ExprId,
+) -> dartforge_frontend::ast::ExprId {
+    while let dartforge_frontend::ast::ExprKind::Parenthesized(inner) = &ast.expr(e).kind {
+        e = *inner;
+    }
+    e
+}
+
+/// An open SDK class from which the runtime lists inherit members (`ListBase`,
+/// `FixedLengthListBase`, `UnmodifiableListMixin`…): the `this` of its bodies
+/// is most often a `_GrowableList`, a `_List` or an `_ImmutableList`, so
+/// `this[i]` and `this.length` take the path of a `List`, which looks at the
+/// class of the receiver and dispatches for any other list. A class closed on
+/// the runtime lists (`_Array`, `_GrowableList`) already calls their members
+/// directly.
+pub(super) fn base_of_core_lists(
+    ctx: &crate::context::Context,
+    class: dartforge_elements::model::ClassId,
+) -> bool {
+    let c = &ctx.program.classes[class.0 as usize];
+    use dartforge_runtime::layout::cid;
+    let Some(list) = ctx.core.list_class.filter(|&l| l != class) else {
+        return false;
+    };
+    ctx.program.library(c.library).is_sdk
+        && ctx.compiled_library(c.library)
+        && ctx.subtypes(list).contains(&class)
+        && !super::sdk_source::closed_class(ctx, class)
+        && ctx.subtypes(class).iter().any(|&k| {
+            ctx.class_id_of(k).is_some_and(|id| {
+                (i64::from(cid::LIST)..=i64::from(cid::GROWABLE_LIST)).contains(&i64::from(id))
+            })
+        })
+}
+
+/// How a member of `class` reads the `length` declared in `declaring`: `this`
+/// of the shared bodies of the lists. The path looks at the class of the
+/// receiver, so it also holds for another object.
+pub(super) fn inherited_list(
+    ctx: &crate::context::Context,
+    class: dartforge_elements::model::ClassId,
+    declaring: dartforge_elements::model::ClassId,
+) -> Option<Indexable> {
+    if !ctx.subtypes(declaring).contains(&class) {
+        return None;
+    }
+    if base_of_core_lists(ctx, class) {
+        return Some(Indexable::Core { write_op: None });
+    }
+    mixin_of_typed_lists(ctx, class)
+}
+
+/// The mixins with the members of the numeric typed lists
+/// (`typed_data_patch.dart`): one body for every element type and view.
+pub(super) fn mixin_of_typed_lists(
+    ctx: &crate::context::Context,
+    class: dartforge_elements::model::ClassId,
+) -> Option<Indexable> {
+    let c = &ctx.program.classes[class.0 as usize];
+    if ctx.program.library(c.library).uri != "dart:typed_data" {
+        return None;
+    }
+    match ctx.symbol_name(c.name) {
+        "_IntListMixin" | "_TypedIntListMixin" => Some(Indexable::AnyTyped { double: false }),
+        "_DoubleListMixin" | "_TypedDoubleListMixin" => Some(Indexable::AnyTyped { double: true }),
+        _ => None,
     }
 }
 
