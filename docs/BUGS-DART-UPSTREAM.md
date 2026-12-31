@@ -114,6 +114,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
 | UP95 | dartdevc | programa válido que não roda | um parâmetro com o nome de um parâmetro de tipo da mesma função (`int f<T>(int T)`), ou um local do corpo com esse nome, sai com o mesmo nome em JavaScript, e o módulo tem erro de sintaxe | corrigido no 3.14.5 | não buscado |
 | UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
+| UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
+| UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1999,6 +2001,22 @@ void main() {
 - **Actual:** `TypeError: min.Numbers.new is not a function or its return value is not iterable`, in 3.6.2 and 3.14.5. The class gets neither `[Symbol.iterator]` nor the native name of `iterator`, so a spread and `List.of` fail too.
 - **Notes:** The same when `iterator` comes from a `mixin class` that is not an `Iterable`.
 - *Origem:* JS194, `corpus/js/766_iterables_without_an_iterator_of_their_own`, 31/12/2026.
+
+### UP113
+
+**VM and dart2js: a record is always equal to itself, against the documentation of `Record.==`.**
+
+```dart
+void main() {
+  var pair = ("a", double.nan);
+  if (pair != pair) print("Oops");
+  print(pair == pair);
+}
+```
+
+- **Expected:** `Oops` and `false`. The documentation of `Record.==` uses this very program: it "will print the "Oops", because `pair == pair` is defined to be equal to `"a" == "a" & double.nan == double.nan`, which is false".
+- **Actual:** the VM (JIT and AOT) and `dart2js -O1`, 3.6.2 and 3.14.5, print only `true`. In the VM, `_Record.==` (`record_patch.dart`) starts with `if (identical(this, other)) return true;`. With a field whose own `==` returns `false`, the VM does not call it; `dart2js` calls it and answers `false`.
+- *Origem:* revisão da igualdade de registros do nativo, 31/12/2026.
 
 ## Como repetir
 
