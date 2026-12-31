@@ -50,6 +50,33 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
         calls_dart: false,
     },
     Contract {
+        name: "df.equal_int",
+        parameters: &[ParamMode::Scalar, ParamMode::Borrow],
+        result: ResultMode::ScalarI1,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
+        name: "df.equal_double",
+        parameters: &[ParamMode::ScalarF64, ParamMode::Borrow],
+        result: ResultMode::ScalarI1,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
+        name: "df.equal_ref",
+        parameters: &[ParamMode::Borrow, ParamMode::Borrow],
+        result: ResultMode::ScalarI64,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
         name: "df.core_len",
         parameters: &[ParamMode::Borrow],
         result: ResultMode::ScalarI64,
@@ -217,6 +244,33 @@ pub const HELPER_CONTRACTS: &[Contract] = &[
         name: "df.typed_len",
         parameters: &[ParamMode::Borrow],
         result: ResultMode::ScalarI64,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
+        name: "df.typed_len_any",
+        parameters: &[ParamMode::Borrow],
+        result: ResultMode::ScalarI64,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
+        name: "df.typed_get_int",
+        parameters: &[ParamMode::Borrow, ParamMode::Scalar],
+        result: ResultMode::ScalarI64,
+        persistent_retention: false,
+        invalidates_borrows: false,
+        may_fail: false,
+        calls_dart: false,
+    },
+    Contract {
+        name: "df.typed_get_double",
+        parameters: &[ParamMode::Borrow, ParamMode::Scalar],
+        result: ResultMode::ScalarF64,
         persistent_retention: false,
         invalidates_borrows: false,
         may_fail: false,
@@ -1921,11 +1975,10 @@ mod tests {
             );
             assert!(!e.allocates || c.invalidates_borrows, "{}: {e:?}", c.name);
             assert!(!c.persistent_retention, "{}", c.name);
-            assert!(
-                c.parameters
-                    .iter()
-                    .all(|m| matches!(m, ParamMode::Borrow | ParamMode::Scalar))
-            );
+            assert!(c.parameters.iter().all(|m| matches!(
+                m,
+                ParamMode::Borrow | ParamMode::Scalar | ParamMode::ScalarF64
+            )));
         }
         // The Ref read from the storage and whatever allocates stay without a contract.
         for name_str in ["df.word_ref", "df.string_allocate"] {

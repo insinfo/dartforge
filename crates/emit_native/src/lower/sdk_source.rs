@@ -400,6 +400,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             name_str.clone()
         };
+        if f.kind == FunctionKind::Getter
+            && name_str == "length"
+            && let Some(ix) = self
+                .enclosing_class
+                .and_then(|c| super::typed_items::inherited_list(self.ctx, c, cid))
+        {
+            return Some(self.indexed_length(recv, ix));
+        }
         let is_sdk = self
             .ctx
             .program
@@ -726,43 +734,77 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `a == b` with the source SDK (§17.26 "Equality"): with a null side,
-    /// `identical(a, b)`; otherwise `a.==(b)` by the dynamic class of `a`.
+    /// `identical(a, b)`; otherwise `a.==(b)` by the dynamic class of `a`,
+    /// except what `@df.equal_ref` decides inline (a small `int` on the left:
+    /// the keys and the elements of most collections). The null tests stay in
+    /// the HIR, where the optimizer folds a side known to be null.
     pub fn source_equality(&mut self, a: Operand, b: Operand) -> Operand {
         let zero = Operand::Constant(Constant::Int(0));
         let na = self.emit(
             Instruction::ICmp(ICmpOp::Eq, a.clone(), zero.clone()),
             Type::I1,
         );
-        let nb = self.emit(Instruction::ICmp(ICmpOp::Eq, b.clone(), zero), Type::I1);
-        let any = self.emit(Instruction::Or(na, nb), Type::I1);
-        let any = self.emit(
-            Instruction::ICmp(ICmpOp::Ne, any, Operand::Constant(Constant::Int(0))),
+        let nb = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, b.clone(), zero.clone()),
             Type::I1,
         );
-        let b_id = self.new_block();
-        let b_din = self.new_block();
+        let any = self.emit(Instruction::Or(na, nb), Type::I1);
+        let any = self.emit(Instruction::ICmp(ICmpOp::Ne, any, zero.clone()), Type::I1);
+        let same = self.new_block();
+        let values = self.new_block();
+        let decided = self.new_block();
+        let dynamic = self.new_block();
         let join = self.new_block();
         self.terminate(Terminator::CondBranch {
             cond: any,
-            then_block: b_id,
-            else_block: b_din,
+            then_block: same,
+            else_block: values,
         });
-        self.set_block(b_id);
-        let r1 = self.emit(
+        self.set_block(same);
+        let r0 = self.emit(
             Instruction::ICmp(ICmpOp::Eq, a.clone(), b.clone()),
             Type::I1,
         );
+        let end0 = self.current_block;
+        self.terminate(Terminator::Branch(join));
+        self.set_block(values);
+        let known = self.emit(
+            Instruction::CallRuntime {
+                name: "df.equal_ref".to_string(),
+                args: vec![(a.clone(), Type::Ref), (b.clone(), Type::Ref)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        let undecided = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Eq,
+                known.clone(),
+                Operand::Constant(Constant::Int(2)),
+            ),
+            Type::I1,
+        );
+        self.terminate(Terminator::CondBranch {
+            cond: undecided,
+            then_block: dynamic,
+            else_block: decided,
+        });
+        self.set_block(decided);
+        let r1 = self.emit(Instruction::ICmp(ICmpOp::Ne, known, zero), Type::I1);
         let end1 = self.current_block;
         self.terminate(Terminator::Branch(join));
-        self.set_block(b_din);
+        self.set_block(dynamic);
         let r = self.call_by_selector(a, "c:==".to_string(), &[(None, b)]);
         let r2 = self.coerce(r, Type::I1);
-        let end2 = self.current_block;
-        self.terminate(Terminator::Branch(join));
+        let mut incoming = vec![(end0, r0), (end1, r1)];
+        if !self.is_terminated() {
+            incoming.push((self.current_block, r2));
+            self.terminate(Terminator::Branch(join));
+        }
         self.set_block(join);
         self.emit(
             Instruction::Phi {
-                incoming: vec![(end1, r1), (end2, r2)],
+                incoming,
                 ty: Type::I1,
             },
             Type::I1,

@@ -995,6 +995,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
                 }
+                if matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && let Some(r) = self.element_equality(ast, *left, *right)
+                {
+                    if matches!(op, BinaryOp::NotEq) {
+                        return self.emit(Instruction::LNot(r), Type::I1);
+                    }
+                    return r;
+                }
                 let lop = self.lower_expr(ast, *left);
                 let rop = self.lower_expr(ast, *right);
                 self.mark_if_typed(*left, &lop);
@@ -1577,7 +1585,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // `length` of a numeric typed list or `List<E>` (`typed_items.rs`).
                 if prop_name == "length"
                     && !self.accesses_extension(ast, expr_id)
-                    && let Some(l) = self.indexable(self.ctx.get_type(self.unit_id, *target))
+                    && let Some(l) = self.readable(self.ctx.get_type(self.unit_id, *target))
                 {
                     self.access_fixed = self.fixed_list_of(ast, *target);
                     self.access_proven = self.proven_of(ast, *target, None);
@@ -1691,7 +1699,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     return self.coerce(r, repr);
                 }
-                if let Some(l) = self.indexable(self.ctx.get_type(self.unit_id, *target)) {
+                if let Some(l) = self.readable(self.ctx.get_type(self.unit_id, *target)) {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     self.access_fixed = self.fixed_list_of(ast, *target);
                     self.access_proven = self.proven_of(ast, *target, Some(*index));
