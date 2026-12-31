@@ -189,7 +189,9 @@ fn precompile_runtime() {
         ("PRODUCTION", "dll", "dartforge_rtprod_", ABORT),
     ] {
         let mut h = blake3::Hasher::new();
-        h.update(b"dartforge-runtime-cargo\0");
+        // "release-profile": the build directories also hold runtimes from before the
+        // cargo below ignored the host build's profile overrides.
+        h.update(b"dartforge-runtime-cargo-release-profile\0");
         h.update(target.as_bytes());
         h.update(b"\0");
         h.update(feature.as_bytes());
@@ -253,12 +255,16 @@ fn precompile_runtime() {
             cmd.arg("--offline");
         }
         // `clippy-driver` (and any workspace wrapper) belongs to the outer
-        // build; the target directory is the one here.
+        // build; the target directory is the one here. A faster profile for the
+        // compiler's own build must not reach the runtime its programs link: their
+        // times would not be those of the product.
         for v in [
             "RUSTC_WORKSPACE_WRAPPER",
             "CARGO_TARGET_DIR",
             "CARGO_BUILD_TARGET_DIR",
             "CARGO_BUILD_TARGET",
+            "CARGO_PROFILE_RELEASE_LTO",
+            "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
         ] {
             cmd.env_remove(v);
         }
