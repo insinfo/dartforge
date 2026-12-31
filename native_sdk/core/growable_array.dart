@@ -60,6 +60,14 @@ class _GrowableList<T> extends ListBase<T> {
     // always go through a "toList" we can't really avoid that.
     int capacity = _capacity;
     int newLength = length + insertionLength;
+    if (newLength < 0) {
+      // A list that lies about its length: this one must not take a negative
+      // length, which every index would pass.
+      if (insertionLength < 0) {
+        throw new RangeError.range(insertionLength, 0, null, "length");
+      }
+      throw new OutOfMemoryError();
+    }
     if (newLength > capacity) {
       do {
         capacity = _nextCapacity(capacity);

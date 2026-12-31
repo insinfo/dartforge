@@ -180,3 +180,47 @@ fn jit_and_reload_select_the_policy_and_keep_the_program_arguments() {
         }
     }
 }
+
+/// The programs of `tests/fixtures/lengths_*.dart`: a length whose size in bytes
+/// overflows gives an error, never an object smaller than its length.
+#[test]
+#[ignore = "native proof with the source-built SDK and LLVM; run in CI"]
+fn lengths_that_overflow_never_give_a_smaller_object() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = root.join(format!("../../target/lengths-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["views", "padding", "insert_all"] {
+        let source = root.join(format!("tests/fixtures/lengths_{name}.dart"));
+        let expected = std::fs::read_to_string(source.with_extension("txt"))
+            .unwrap()
+            .replace("\r\n", "\n");
+        for options in [&[][..], &["--optimize"], &["--memory=arc"]] {
+            let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+            let output = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+                .arg("compile-native")
+                .arg(&source)
+                .args(options)
+                .arg("-o")
+                .arg(&exe)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {options:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            for stress in ["0", "1"] {
+                let mut program = Command::new(&exe);
+                check(
+                    program.env("DARTFORGE_GC_STRESS", stress).output().unwrap(),
+                    &expected,
+                );
+            }
+        }
+        if cfg!(feature = "jit") {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_dartforge"));
+            check(run.arg("run").arg(&source).output().unwrap(), &expected);
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
