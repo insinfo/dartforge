@@ -17,8 +17,8 @@ use crate::subtyping::{SubtypeEnv, is_subtype};
 use crate::table::{CoreTypes, Type, TypeId, TypeParamId, TypeTable};
 use dartforge_diagnostics::{Code, Span, codes::compile_time_error as c};
 use dartforge_elements::model::{
-    ClassId, ClassKind, Element, FunctionElementId, FunctionKind, FunctionRef, LibraryId, Program,
-    TypedefId, UnitId, VariableId, VariableRef,
+    ClassId, ClassKind, Element, FunctionElement, FunctionElementId, FunctionKind, FunctionRef,
+    LibraryId, Program, TypedefId, UnitId, VariableId, VariableRef,
 };
 use dartforge_frontend::ast::{self, BinaryOp, CollectionElement, ExprId, ExprKind, UnaryOp};
 use dartforge_intern::{Interner, SymbolId};
@@ -2528,6 +2528,57 @@ impl<'a> Engine<'a> {
             .filter(|k| self.extension_primary_of(*k, Some(name.sym)).is_some())
     }
 
+    /// Is `e` a constant that a declaration has without a `const` variable: the
+    /// `values` of an enum or the tear-off of a static method, with or without
+    /// an import prefix? The analyzer refuses the static method of an extension
+    /// and the one that has both a prefix and a declaration in front of its
+    /// name; the CFE has one rule for all.
+    pub fn is_constant_of_declaration(&self, u: UnitId, e: ExprId) -> bool {
+        let function = match self.resolved(u, e) {
+            Some(
+                Resolved::Element(Element::Function(f))
+                | Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                }
+                | Resolved::ExtensionMember { member: f, .. },
+            ) => self.program.function(*f),
+            _ => return false,
+        };
+        self.is_enum_values(function)
+            || self.table.for_compile && function.static_ && function.kind == FunctionKind::Function
+    }
+
+    /// The `values` of an enum: the synthetic `const` field whose initializer is
+    /// the list of the constants (`LibraryBuilder.buildEnumChildren`); in the
+    /// model, a static getter without a node.
+    fn is_enum_values(&self, function: &FunctionElement) -> bool {
+        function.node == FunctionRef::None
+            && function.static_
+            && function.kind == FunctionKind::Getter
+            && function
+                .class
+                .is_some_and(|k| self.program.class(k).kind == ClassKind::Enum)
+            && self.interner.resolve(function.name) == "values"
+    }
+
+    /// Does the path `e` (`p.a`, `p.C.a`, `p.C<int>.new`) start with a deferred
+    /// prefix? Nothing behind one is a constant.
+    pub fn behind_deferred_prefix(&self, u: UnitId, e: ExprId) -> bool {
+        let a = self.ast(u);
+        let mut root = e;
+        while let ExprKind::Property { target, .. } | ExprKind::TypeArguments { target, .. } =
+            &a.expr(root).kind
+        {
+            root = *target;
+        }
+        let is_prefix = matches!(
+            self.resolved(u, root),
+            Some(Resolved::Prefix(_) | Resolved::Element(Element::Prefix(..)))
+        );
+        is_prefix && self.deferred_prefix(u, root)
+    }
+
     /// The class that `r` names; for a compiler, also through a `typedef` of an
     /// extension type.
     fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
@@ -2945,16 +2996,7 @@ impl<'a> Engine<'a> {
             })
             | Some(Resolved::ExtensionMember { member: f, .. }) => {
                 let fe = self.program.function(f);
-                // An enum's `values`: the synthetic `const` field whose initializer
-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
-                // in the model, a static getter without a node.
-                if fe.node == FunctionRef::None
-                    && fe.static_
-                    && fe.kind == FunctionKind::Getter
-                    && let Some(k) = fe.class
-                    && self.program.class(k).kind == ClassKind::Enum
-                    && self.interner.resolve(fe.name) == "values"
-                {
+                if let Some(k) = fe.class.filter(|_| self.is_enum_values(fe)) {
                     return self.enum_values(u, error_at, k);
                 }
                 if fe.kind == FunctionKind::ImplicitAccessor

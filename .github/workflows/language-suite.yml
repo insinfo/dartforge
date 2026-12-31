@@ -52,6 +52,15 @@ jobs:
           generate-dart-sdk-js: 'true'
       - name: Tests of the runner
         run: python3 scripts/test_run_language_suite.py && python3 scripts/test-language-suite-classification.py
+      - uses: ./.github/actions/llvm-apt
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
+      # After rust-cache: with a cache of another key it empties target/, this
+      # suite included, and the parts then found no list of programs.
       # Only the folders that `setup` reads; the packages meta and collection
       # come from pub.dev, at the versions the script pins.
       - name: tests/language of the Dart SDK ${{ env.DART_TAG }}
@@ -65,13 +74,6 @@ jobs:
           cat list.txt list-language-multi.txt > part-js.txt
           cat list-language-multi.txt list-language-static.txt > part-static.txt
           wc -l part-*.txt
-      - uses: ./.github/actions/llvm-apt
-      - name: Pinned Rust (rust-toolchain.toml)
-        run: rustup toolchain install 1.98.1 --profile minimal
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: ci-unix
-          save-if: 'false'
       - run: cargo build --locked --release -p dartforge-cli -p dartforge-emit-js-production --features dartforge-cli/native
       # The runtime's static libraries are in the OUT_DIR of emit_native, at
       # the path the binary knows; tar also keeps the permission to execute.
