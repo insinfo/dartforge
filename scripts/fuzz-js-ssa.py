@@ -667,10 +667,12 @@ class Gen:
         r, k = self.r, self.fresh("k")
         args = self.pick((2, lambda: f"plain({self.obj(1)}), plain({self.obj(1)})"), (1, lambda: f"{self.small(1)}, {self.small(1)}"))
         same = self.var("Object?")
+        # Outside the text that uses it: a nested f-string with the same quotes needs Python 3.12.
+        other = lambda: self.pick((1, lambda: f"plain({same})"), (1, lambda: f"plain({self.obj(1)})"))
         fails = f"{r.choice(['broken', 'brokenIf', 'maybe'])}({self.small(0)});"
         return self.pick(
             (2, lambda: Block(["try {", [line(f"if ({self.bool(1)}) {fails}")], [line("put('k');")], "} on StateError catch (e) {", [line("put(e.message);")], "}"])),
-            (2, lambda: line(f"put('${{alike({args}, {self.small(0)})}}${{unlike({self.small(1)}, plain({same}), {self.pick((1, lambda: f"plain({same})"), (1, lambda: f"plain({self.obj(1)})"))})}}');")),
+            (2, lambda: line(f"put('${{alike({args}, {self.small(0)})}}${{unlike({self.small(1)}, plain({same}), {other()})}}');")),
             (1, lambda: line(f"put(d(trusted<int>({self.small(1)}) + 1) + show(trusted<A?>({self.an(1)})));")),
             (1, lambda: line(f"put('${{watching({self.small(1)})}}');")),
             (1, lambda: line(f"put({self.obj(1)} is {r.choice(['', '!'])}Gone ? 'gone' : 'here');".replace("is !", "is! "))),
