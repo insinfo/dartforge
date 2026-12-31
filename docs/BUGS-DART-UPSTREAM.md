@@ -112,6 +112,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP77 | CFE | programa válido recusado | uma classe que herda, para um membro privado de outra biblioteca, uma implementação sem o tipo da interface é recusada; pela especificação o membro lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 | UP78 | dart analyze | programa válido recusado | o membro de um mixin não herda o `covariant` do membro que sobrescreve: um parâmetro mais estreito dá `invalid_override`, que o CFE não dá | continua no 3.14.5 | não buscado |
 | UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
+| UP95 | dartdevc | programa válido que não roda | um parâmetro com o nome de um parâmetro de tipo da mesma função (`int f<T>(int T)`), ou um local do corpo com esse nome, sai com o mesmo nome em JavaScript, e o módulo tem erro de sintaxe | corrigido no 3.14.5 | não buscado |
+| UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
 
 ## Texto para as issues
 
@@ -1924,6 +1926,54 @@ void main() => print(C().seen);
 - **Actual:** `1`, in 3.6.2 and 3.14.5. Both fields are the property `[_f]` of the object, and the constructor of the application stores the value of the mixin first and that of `A` after it.
 - **Notes:** With `covariant num _f = 1;` in `A` and `int _f = 2;` in `M`, the application gets a setter that checks the type and then does `return this[_f] = value`, which calls itself: `RangeError: Maximum call stack size exceeded` when the object is created.
 - *Origem:* FE42, `corpus/js/705_private_members_of_a_mixin_of_another_library`, 25/12/2026.
+
+### UP95
+
+**DDC: a parameter or a local with the name of a type parameter of its function makes a module that does not load**
+
+```dart
+int next<T>(int T) => T + 1;
+
+int body<T>(T x) {
+  var T = 3;
+  return T;
+}
+
+void main() => print('${next<String>(1)} ${body<int>(1)}');
+```
+
+- **Expected:** `2 3`. The parameters of a function and the locals of its body are in scopes inside the one of its type parameters, so they may hide them.
+- **Actual:** `dartdevc` 3.6.2 writes `function next(T, T)` and `function body(T, x) { let T = 3; … }`. The engine refuses the whole module: `SyntaxError: Duplicate parameter name not allowed in this context` and `Identifier 'T' has already been declared`. A method, a local function and a named parameter fail in the same way. dartdevc 3.14.5 renames the parameter (`T$`), and the VM and dart2js of both versions print `2 3`.
+- *Origem:* JS189, `corpus/js/814`, 31/12/2026. Corrigido no dartdevc 3.14.5.
+
+### UP98
+
+**CFE: a constant constructor may read a static getter in its initializer, if nobody creates it with `const`.**
+
+```dart
+class C {
+  static int calls = 0;
+  static int get next => ++calls;
+}
+
+int get top => 7;
+
+class H {
+  const H() : value = C.next;
+  final int value;
+}
+
+class T {
+  const T() : value = top;
+  final int value;
+}
+
+void main() => print('${H().value} ${H().value} ${T().value}');
+```
+
+- **Expected:** a compile-time error at `C.next` and at `top`. The specification asks for a potentially constant expression in every initializer of a constant constructor, and the analyzer reports `invalid_constant` at both.
+- **Actual:** the VM, `dartdevc` and `dart2js` 3.6.2 compile it and print `1 2 7`: two objects of one constant constructor have different values. 3.14.5 refuses `top` ("Not a constant expression.") and still accepts `C.next`.
+- *Origem:* FE65, 31/12/2026. O dartforge recusa os dois, como o analisador.
 
 ## Como repetir
 

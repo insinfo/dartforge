@@ -158,6 +158,18 @@ pub fn collect_into(
                 collect_into(m, cx, *target, params_list, in_const, nodes);
                 return;
             }
+            // `ConstructorReference`: the analyzer does not look at its prefix.
+            let is_constructor = matches!(
+                m.resolved(u, e),
+                Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
+            );
+            if (m.table.for_compile || !is_constructor) && m.behind_deferred_prefix(u, e) {
+                nodes.push(span);
+                return;
+            }
+            if is_constructor || m.is_constant_of_declaration(u, e) {
+                return;
+            }
             if matches!(a.expr(*target).kind, ExprKind::Identifier(_)) {
                 identifier(m, cx, e, params_list, nodes);
                 return;

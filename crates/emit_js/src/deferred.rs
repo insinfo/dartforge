@@ -10,6 +10,9 @@ use crate::ty::Ty;
 use dartforge_frontend::ast::{ExprId, ExprKind, TypeKind};
 use dartforge_intern::SymbolId;
 
+/// The function of the runtime that checks a deferred prefix.
+pub(crate) const DEFERRED_CHECK: &str = "dart.checkDeferredIsLoaded";
+
 impl FnEmitter<'_, '_> {
     /// `sym` is the prefix of an `import … deferred as` of the current library.
     pub(crate) fn deferred_import(&self, sym: SymbolId) -> bool {
@@ -35,7 +38,7 @@ impl FnEmitter<'_, '_> {
     /// The deferred prefix the expression `e` goes through (`p.x`, `p.f()`,
     /// `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression the
     /// outer check covers; `p.loadLibrary()` is not an access.
-    fn deferred_access(&self, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
+    pub(crate) fn deferred_access(&self, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
         match &self.expr(e).kind {
             ExprKind::Property { target, name, .. } => {
                 if let Some(p) = self.deferred_prefix_of(*target) {
@@ -82,7 +85,7 @@ impl FnEmitter<'_, '_> {
             self.deferred_checked.insert(inner);
         }
         Some(format!(
-            "dart.checkDeferredIsLoaded({}, {})",
+            "{DEFERRED_CHECK}({}, {})",
             js::string_literal(&self.ctx.program.library(self.lib).uri),
             js::string_literal(self.name(p))
         ))
