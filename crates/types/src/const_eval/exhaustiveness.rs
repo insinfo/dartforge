@@ -2145,7 +2145,8 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
     }
 
     fn constant_value(&mut self, v: &Value, path: Path) -> Space {
-        if v.state.unknown() {
+        // A type literal is an unknown space in any case (below).
+        if v.state.unknown() && !matches!(v.state, InstanceState::Type(_)) {
             // An opaque value (from a library that was not inferred): the analyzer
             // knows it; without it, the whole check is skipped.
             self.invalid = true;

@@ -935,15 +935,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             } else {
                                 args
                             };
-                            let t = self.ctx.erase_ext(c, &args).unwrap_or(Ty::Dynamic);
+                            let t = self.ctx.denoted_type(c, args);
                             return if nullable { t.with_nullable(true) } else { t };
                         }
                         if Some(c) == self.ctx.future_or {
-                            let arg = args.into_iter().next().unwrap_or(Ty::Dynamic);
-                            return Ty::FutureOr {
-                                arg: Box::new(arg),
-                                nullable,
-                            };
+                            let t = self.ctx.denoted_type(c, args);
+                            return if nullable { t.with_nullable(true) } else { t };
                         }
                         let nparams = self.ctx.class_params[c.0 as usize].len();
                         let mut args = args;
