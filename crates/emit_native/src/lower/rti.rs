@@ -485,6 +485,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// The type variable `sym` as an expression: the `Type` object of the
+    /// current type argument.
+    pub fn read_type_variable(&mut self, sym: SymbolId) -> Option<Operand> {
+        let r = self.type_variable_recipe(sym)?;
+        let typ = self.recipe_rti(&r);
+        Some(self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_object_type".to_string(),
+                args: vec![(typ, Type::I64)],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        ))
+    }
+
     fn write_annotation(
         &self,
         a: &ast::TypeAnnotation,
