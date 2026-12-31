@@ -151,3 +151,59 @@ fn development_warm_fragments_keep_the_existing_cache_prelude() {
     )
     .expect("development cold/warm compilation");
 }
+
+/// The tables of constant tear-offs are for constants that two places create:
+/// a program whose constants have one place each has neither, and the pair
+/// `copy`/`top` brings back the one of the instantiations alone.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn constants_with_one_place_need_no_table() {
+    let directory = std::env::temp_dir().join(format!(
+        "dartforge-constant-sites-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let source = directory.join("main.dart");
+    let text = |other: &str| {
+        format!(
+            r#"
+X top<X>(X x) => x;
+const copy = top;
+class Box<T> {{ Box(T value); }}
+int Function(int) ofInt() => top;
+String Function(String) ofString() => top;
+Box<int> Function(int) box() => Box.new;
+int Function(int) other() => {other};
+void main() {{
+  print(identical(ofInt(), ofInt()));
+  print(identical(ofInt(), ofString()));
+  print(identical(box(), box()));
+  print(identical(ofInt(), other()));
+}}
+"#
+        )
+    };
+    for (other, tables) in [("top", false), ("copy", true)] {
+        std::fs::write(&source, text(other)).unwrap();
+        let options = dartforge_emit_js_production::Options {
+            minify: false,
+            ..Default::default()
+        };
+        let production = dartforge_emit_js_production::compile_own_sdk(
+            &source,
+            None,
+            None,
+            options,
+            &Default::default(),
+        )
+        .expect("production compilation");
+        assert_eq!(production.js.contains("t$constInstance"), tables, "{other}");
+        assert!(!production.js.contains("t$constTearOff"), "{other}");
+        assert_eq!(node_output(&production.js), "true\nfalse\ntrue\ntrue\n");
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}

@@ -2572,6 +2572,16 @@ fn enum_has_synthetic(inf: &BodyInferrer<'_>, c: ClassId) -> bool {
     })
 }
 
+/// The arguments of the enum value `k`, which has none.
+fn no_arguments(k: &ast::EnumConstant) -> ast::Arguments {
+    let start = k.arguments_start();
+    ast::Arguments {
+        span: dartforge_diagnostics::Span { start, end: start },
+        type_args: Box::new([]),
+        args: Box::new([]),
+    }
+}
+
 /// The implicit type of a generic enum constant without written type
 /// arguments: that of the creation `E.the_name(args)` inferred without a context
 /// (the synthetic initialization of `ElementBuilder`, typed like an untyped
@@ -2590,18 +2600,30 @@ fn enum_constant_type(
         return None;
     };
     let k = en.constants.get(index)?;
-    let args = k.arguments.as_ref()?;
+    let implicit;
+    let args = match &k.arguments {
+        Some(args) => args,
+        // A value without arguments is the creation `E()`.
+        None if !inf.outline.classes[c.0 as usize].type_params.is_empty() => {
+            implicit = no_arguments(k);
+            &implicit
+        }
+        None => return None,
+    };
     let key = match k.constructor.map(|n| n.sym) {
         Some(x) if Some(x) == inf.sym.new_ => inf.sym.empty,
         Some(x) => Some(x),
         None => inf.sym.empty,
     };
-    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied())?;
+    let f = key.and_then(|ch| program.class(c).constructors.get(&ch).copied());
+    if f.is_none() && !(key == inf.sym.empty && enum_has_synthetic(inf, c)) {
+        return None;
+    }
     let before = inf.diagnostics.len();
     let saved_target = inf.arity_target.take();
     let mut cx = Body::new(inf, unit, Some(c), None, true);
     let u = inf.core.unknown;
-    let t = super::calls::build(inf, &mut cx, None, c, Some(f), None, args, u);
+    let t = super::calls::build(inf, &mut cx, None, c, f, None, args, u);
     inf.arity_target = saved_target;
     inf.diagnostics.truncate(before);
     inf.warning_units.truncate(before);
@@ -3483,10 +3505,13 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
                         );
                     }
                 }
+                let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
+                let exists = f.is_some() || (key == inf.sym.empty && enum_has_synthetic(inf, c));
+                let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
+                let enum_name = inf.interner.resolve(en.name.sym).to_string();
                 if let Some(args) = &k.arguments {
                     let mut cx = Body::new(inf, unit, Some(c), None, true);
-                    let f = key.and_then(|ch| inf.program.class(c).constructors.get(&ch).copied());
-                    if let Some(f) = f {
+                    if exists {
                         let explicit = if k.type_args.is_empty() {
                             None
                         } else {
@@ -3498,78 +3523,49 @@ pub(crate) fn infer_unit_metadata(inf: &mut BodyInferrer<'_>, unit: UnitId) {
                             )
                         };
                         let u = inf.core.unknown;
-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
                         super::calls::define_target(inf, Some(enum_name), k.name.span);
-                        super::calls::build(inf, &mut cx, None, c, Some(f), explicit, args, u);
+                        super::calls::build(inf, &mut cx, None, c, f, explicit, args, u);
                         inf.arity_target = None;
-                        // `TypeArgumentsVerifier`'s `checkEnumConstantDeclaration`: the
-                        // constructor's type arguments (written or inferred), at the written
-                        // argument or at the name.
-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
-                        if let Some(types) = inf.body_types.units[unit.0 as usize]
-                            .instantiation(args.span.start)
-                            .map(|x| x.to_vec())
-                            && types.len() == params.len()
-                        {
-                            let nodes = k.type_args.to_vec();
-                            super::calls::check_explicit_bounds(
-                                inf,
-                                unit,
-                                &params,
-                                &types,
-                                &nodes,
-                                k.name.span,
-                                None,
-                            );
-                        }
-                    } else if key == inf.sym.empty && enum_has_synthetic(inf, c) {
-                        // Implicit unnamed constructor `const E()`: the arguments go through its
-                        // arity (no parameters).
-                        let ret = inf.class_this_type(c);
-                        let sig = inf.table.intern(Type::Function {
-                            type_params: Box::new([]),
-                            ret,
-                            positional: Box::new([]),
-                            optional: Box::new([]),
-                            named: Box::new([]),
-                            nullable: false,
-                        });
-                        let enum_name = inf.interner.resolve(en.name.sym).to_string();
-                        super::calls::define_target(inf, Some(enum_name), k.name.span);
-                        let u = inf.core.unknown;
-                        super::calls::invoke(inf, &mut cx, sig, args, u, None);
-                        inf.arity_target = None;
-                        // `checkEnumConstantDeclaration`: the written arguments of the implicit
-                        // constructor.
-                        let params = inf.outline.classes[c.0 as usize].type_params.to_vec();
-                        if !k.type_args.is_empty() && k.type_args.len() == params.len() {
-                            let nodes = k.type_args.to_vec();
-                            let types: Vec<TypeId> = nodes
-                                .iter()
-                                .map(|&t| inf.type_argument_type(&cx, t))
-                                .collect();
-                            super::calls::check_explicit_bounds(
-                                inf,
-                                unit,
-                                &params,
-                                &types,
-                                &nodes,
-                                k.name.span,
-                                None,
-                            );
-                        }
                     } else {
                         for x in args.args.iter() {
                             infer_free(inf, &mut cx, x.value);
                         }
                     }
-                } else if let Some(f) = inf
-                    .sym
-                    .empty
-                    .and_then(|v| inf.program.class(c).constructors.get(&v).copied())
+                } else if exists {
+                    if let Some(f) = f {
+                        super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
+                    }
+                    // The type arguments of the implicit creation `E()`; the arity is
+                    // already checked.
+                    if !params.is_empty() {
+                        let mut cx = Body::new(inf, unit, Some(c), None, true);
+                        let u = inf.core.unknown;
+                        let before = inf.diagnostics.len();
+                        super::calls::build(inf, &mut cx, None, c, f, None, &no_arguments(k), u);
+                        inf.diagnostics.truncate(before);
+                        inf.warning_units.truncate(before);
+                    }
+                }
+                // `TypeArgumentsVerifier.checkEnumConstantDeclaration`: the type
+                // arguments of the constructor (written or inferred), at the written
+                // argument or at the name.
+                if exists
+                    && !params.is_empty()
+                    && let Some(types) = inf.body_types.units[unit.0 as usize]
+                        .instantiation(k.arguments_start())
+                        .map(<[TypeId]>::to_vec)
+                    && types.len() == params.len()
                 {
-                    let enum_name = inf.interner.resolve(en.name.sym).to_string();
-                    super::calls::arity_without_arguments(inf, f, enum_name, k.name.span);
+                    let nodes = k.type_args.to_vec();
+                    super::calls::check_explicit_bounds(
+                        inf,
+                        unit,
+                        &params,
+                        &types,
+                        &nodes,
+                        k.name.span,
+                        None,
+                    );
                 }
             }
         }
@@ -3829,11 +3825,6 @@ fn static_getter(
             {
                 return Some(Some(true));
             }
-            if k.kind == dartforge_elements::model::ClassKind::Enum
-                && inf.interner.resolve(the_name) == "values"
-            {
-                return Some(Some(true));
-            }
             (&k.static_members, k.fields.clone())
         }
         (None, Some(x)) => {
@@ -3846,6 +3837,9 @@ fn static_getter(
         let fe = inf.program.function(f);
         return match (fe.kind, fe.variable) {
             (K::ImplicitAccessor, Some(v)) => Some(Some(inf.program.variable(v).const_)),
+            (K::Getter, _) if crate::const_eval::enum_values_owner(inf.program, fe).is_some() => {
+                Some(Some(true))
+            }
             (K::Getter, _) => Some(None),
             _ => None,
         };

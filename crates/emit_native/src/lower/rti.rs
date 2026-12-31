@@ -485,6 +485,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// The type variable `sym` as an expression: the `Type` object of the
+    /// current type argument.
+    pub fn read_type_variable(&mut self, sym: SymbolId) -> Option<Operand> {
+        let r = self.type_variable_recipe(sym)?;
+        let typ = self.recipe_rti(&r);
+        Some(self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_object_type".to_string(),
+                args: vec![(typ, Type::I64)],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        ))
+    }
+
     fn write_annotation(
         &self,
         a: &ast::TypeAnnotation,
@@ -1078,26 +1093,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         vals: &[Operand],
         only_covariants: bool,
     ) {
-        for (i, (p, v)) in self.ctx.outline.functions[fid]
-            .parameters
-            .clone()
-            .iter()
-            .zip(vals)
-            .enumerate()
-        {
-            if !super::typed_entry::checked_at_entry(self.ctx, fid, p.ty) {
-                continue;
-            }
-            if only_covariants && !super::typed_entry::covariant_parameter(self.ctx, fid, i) {
-                continue;
-            }
-            let name_str = p
-                .name
-                .map(|n| self.ctx.symbol_name(n).to_string())
-                .unwrap_or_default();
-            let ty = self.type_rti(p.ty);
-            self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name_str));
+        // With the type arguments of the call (`check_method_type_arguments`).
+        if self.generic_function(fid) && !self.ctx.outline.functions[fid].type_params.is_empty() {
+            return;
         }
+        for i in super::typed_entry::check_order(self.ctx, fid, only_covariants) {
+            let Some(v) = vals.get(i) else { continue };
+            let (ty, name) = self.parameter_check(fid, i);
+            if !super::typed_entry::checked_at_entry(self.ctx, fid, ty) {
+                continue;
+            }
+            let ty = self.type_rti(ty);
+            self.cast_rti_in(v.clone(), ty, CastContext::Parameter(name));
+        }
+    }
+
+    /// The type of the parameter `i` of `fid`, and its name in the message.
+    fn parameter_check(&self, fid: usize, i: usize) -> (TypeId, String) {
+        let p = &self.ctx.outline.functions[fid].parameters[i];
+        let name = p.name.map(|n| self.ctx.symbol_name(n).to_string());
+        (p.ty, name.unwrap_or_default())
     }
 
     /// In the entry of a tear-off of the constructor `fid`: checks each argument
@@ -1179,49 +1194,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// In the uniform entry of the generic method `fid`, with the call's type
-    /// argument tuple: checks each parameter whose type mentions the method's
-    /// own type variables (`S x` of `m<S>`), which the class-level checks
-    /// ([`Self::check_entry_arguments`]) leave out — a dynamic call is checked
-    /// against the instantiation it passes, like the VM's dynamic entry.
+    /// argument tuple: checks each parameter with the method's own
+    /// type variables (`S x` of `m<S>`) and those of the class (`R f(E x)` of
+    /// `map<R>`), in place of [`Self::check_entry_arguments`] — a dynamic call
+    /// is checked against the instantiation it passes, like the VM's dynamic
+    /// entry, after its type arguments against their bounds. At the typed entry
+    /// (`only_covariants`), only the covariant parameters.
     pub fn check_method_type_arguments(
         &mut self,
         fid: usize,
         vals: &[Operand],
         recv: Option<Operand>,
         tuple: Operand,
+        only_covariants: bool,
     ) {
-        let own: Vec<TypeParamId> = self.ctx.outline.functions[fid].type_params.to_vec();
-        // The class's type variables are the class-level checks' (seen through
-        // the receiver's type in that declaring class); a type that mixes both
-        // (`T Function(T, E)` of `fold`) stays with them.
-        let class_params: Vec<TypeParamId> = self.ctx.program.functions[fid]
-            .class
-            .and_then(|c| self.ctx.outline.classes.get(c.0 as usize))
-            .map(|d| d.type_params.to_vec())
-            .unwrap_or_default();
-        let checks: Vec<(usize, TypeId, String)> = self.ctx.outline.functions[fid]
-            .parameters
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                !super::typed_entry::is_top(self.ctx, p.ty)
-                    && self.mentions_params(p.ty, &own)
-                    && !self.mentions_params(p.ty, &class_params)
-            })
-            .map(|(i, p)| {
-                let name = p
-                    .name
-                    .map(|n| self.ctx.symbol_name(n).to_string())
-                    .unwrap_or_default();
-                (i, p.ty, name)
-            })
-            .collect();
+        let checks = super::typed_entry::check_order(self.ctx, fid, only_covariants);
         if checks.is_empty() {
             return;
         }
         self.with_member_type_context(fid, recv, Some(tuple), |b| {
-            for (i, ty, name) in checks {
+            for i in checks {
                 if let Some(v) = vals.get(i) {
+                    let (ty, name) = b.parameter_check(fid, i);
                     let rti = b.type_rti(ty);
                     b.cast_rti_in(v.clone(), rti, CastContext::Parameter(name));
                 }
@@ -1405,38 +1399,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         result
     }
 
-    /// `t` mentions one of the type parameters `params`.
-    fn mentions_params(&self, t: TypeId, params: &[TypeParamId]) -> bool {
-        match self.ctx.table.get(t) {
-            T::TypeParameter { param, .. } => params.contains(param),
-            T::Interface { args, .. } => args.iter().any(|a| self.mentions_params(*a, params)),
-            T::FutureOr { arg, .. } => self.mentions_params(*arg, params),
-            T::Function {
-                ret,
-                positional,
-                optional,
-                named,
-                ..
-            } => {
-                self.mentions_params(*ret, params)
-                    || positional
-                        .iter()
-                        .chain(optional.iter())
-                        .any(|a| self.mentions_params(*a, params))
-                    || named
-                        .iter()
-                        .any(|(_, a, _)| self.mentions_params(*a, params))
-            }
-            T::Record {
-                positional, named, ..
-            } => {
-                positional.iter().any(|a| self.mentions_params(*a, params))
-                    || named.iter().any(|(_, a)| self.mentions_params(*a, params))
-            }
-            _ => false,
-        }
-    }
-
     /// Builds the type argument tuple of the call `expr` to the function `fid`
     /// (if it is generic): the written ones (`f<int>(…)`), or the inferred ones,
     /// matching the declared return with the static type of the call and each
@@ -1535,7 +1497,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let bound = self.ctx.table.param(p).bound;
             if found.is_some_and(|t| super::typed_entry::is_top(self.ctx, t))
                 && !super::typed_entry::is_top(self.ctx, bound)
-                && !self.mentions_params(bound, &params)
+                && !super::typed_entry::mentions_params(self.ctx, bound, &params)
             {
                 *found = Some(bound);
             }
@@ -2308,7 +2270,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let ready: Vec<(TypeParamId, Recipe)> = pending
                 .iter()
                 .map(|&p| (p, self.ctx.table.param(p).bound))
-                .filter(|&(_, bound)| !self.mentions_params(bound, &pending))
+                .filter(|&(_, bound)| {
+                    !super::typed_entry::mentions_params(self.ctx, bound, &pending)
+                })
                 .map(|(p, bound)| (p, self.substituted_type_recipe(bound, &map)))
                 .collect();
             if !ready.is_empty() {
@@ -2323,7 +2287,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 while let Some(&q) = reached.get(i) {
                     let bound = self.ctx.table.param(q).bound;
                     for &x in &pending {
-                        if !reached.contains(&x) && self.mentions_params(bound, &[x]) {
+                        if !reached.contains(&x)
+                            && super::typed_entry::mentions_params(self.ctx, bound, &[x])
+                        {
                             reached.push(x);
                         }
                     }

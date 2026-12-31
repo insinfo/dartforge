@@ -345,6 +345,10 @@ impl<'s, 'i> Parser<'s, 'i> {
                 | Op::AmpAmp,
             )
             | Kind::Keyword(Keyword::Is)
+            // The `}` that closes an interpolation (`'${x is T?}'`): the lexer
+            // makes it part of the next piece of the string.
+            | Kind::StrMid(..)
+            | Kind::StrEnd(..)
             | Kind::Eof => true,
             Kind::Op(Op::LBrace) => !self.conditional_parses_at(pos),
             Kind::Ident => match self.text_of(pos) {
@@ -1907,6 +1911,15 @@ mod tests {
             let id = p.parse_type_after_is_or_as().unwrap();
             assert!(p.ast.ty(id).nullable);
         });
+        // `'${x is int?}'`: the `}` that closes the interpolation is part of the
+        // next piece of the string.
+        for src in ["'${x is int?}'", "'${x is int?} ${x as int?}.'"] {
+            with_parser(src, |p| {
+                p.parse_expression().unwrap();
+                assert!(p.diagnostics.is_empty(), "{src}: {:?}", p.diagnostics);
+                assert!(p.at_eof(), "{src}");
+            });
+        }
         // `x is T ? a : b` with `a` starting with `{` or `when`: a conditional.
         for src in ["int ? {} : b", "int ? when : b"] {
             with_parser(src, |p| {

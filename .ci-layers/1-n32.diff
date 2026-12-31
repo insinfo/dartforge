@@ -1,0 +1,1646 @@
+diff --git a/crates/differential/production_levels.tsv b/crates/differential/production_levels.tsv
+index 4f38a01f1..6864c7c69 100644
+--- a/crates/differential/production_levels.tsv
++++ b/crates/differential/production_levels.tsv
+@@ -77 +77,2 @@
+ 3	705_private_members_of_a_mixin_of_another_library	parameter check	the argument of a `covariant` parameter or field that the mixin narrows is no longer checked
++3	521_function_as_a_supertype_before_3_0	implicit downcast	the implicit conversion of a `dynamic` value to `Function` is no longer checked
+diff --git a/crates/elements/src/model.rs b/crates/elements/src/model.rs
+index 2797f9988..c8f86057a 100644
+--- a/crates/elements/src/model.rs
++++ b/crates/elements/src/model.rs
+@@ -568,2 +568,10 @@ pub struct Library {
+ 
++/// The `show` and `hide` of an import or export let `name` through.
++fn shown(combinators: &[ast::Combinator], name: SymbolId) -> bool {
++    combinators.iter().all(|c| match c {
++        ast::Combinator::Show(names) => names.iter().any(|n| n.sym == name),
++        ast::Combinator::Hide(names) => names.iter().all(|n| n.sym != name),
++    })
++}
++
+ /// Top-level name scope of a unit (see [`Library::unit_scopes`]).
+@@ -1138,2 +1146,50 @@ impl Program {
+ 
++    /// `name`, which is `dynamic` or `Never`, is visible in the unit (as `prefix.name`
++    /// with a prefix). `dart:core` exports the two like its classes, but they have no
++    /// element, so no namespace of this model holds them: an import that hides `dynamic`
++    /// or that only shows other names takes it out of the scope, and a library that
++    /// exports `dart:core` gives it.
++    pub fn core_type_visible(
++        &self,
++        unit: UnitId,
++        prefix: Option<SymbolId>,
++        name: SymbolId,
++    ) -> bool {
++        let id = self.unit(unit).library;
++        let library = self.library(id);
++        // Only an import of the library file replaces the implicit one (see
++        // `outline::build_scope`): the `import 'dart:core' as prefix0;` of an
++        // augmentation does not hide the library's `dynamic`.
++        if prefix.is_none() {
++            let main = library.units.first();
++            let explicit = |i: &Import| Some(i.library) == self.core && Some(&i.unit) == main;
++            if self.core == Some(id) || !library.imports.iter().any(explicit) {
++                return true;
++            }
++        }
++        library.imports.iter().any(|i| {
++            i.prefix == prefix
++                && shown(&i.combinators, name)
++                && self.exports_core_type(i.library, name)
++        })
++    }
++
++    /// `library` exports `dart:core`'s `dynamic` or `Never` (`name`).
++    fn exports_core_type(&self, library: LibraryId, name: SymbolId) -> bool {
++        let mut seen = vec![library];
++        let mut next = 0;
++        while let Some(&id) = seen.get(next) {
++            if self.core == Some(id) {
++                return true;
++            }
++            next += 1;
++            for export in &self.library(id).exports {
++                if shown(&export.combinators, name) && !seen.contains(&export.library) {
++                    seen.push(export.library);
++                }
++            }
++        }
++        false
++    }
++
+     /// The constructor name written in a creation of `ty`, with `constructor`
+diff --git a/crates/elements/src/outline.rs b/crates/elements/src/outline.rs
+index 3d5dbb3ec..f524771e7 100644
+--- a/crates/elements/src/outline.rs
++++ b/crates/elements/src/outline.rs
+@@ -16,2 +16,3 @@ use dartforge_diagnostics::{Diagnostic, Span};
+ use dartforge_frontend::ast::{self, DeclKind, MemberKind};
++use dartforge_frontend::features::LanguageVersion;
+ use dartforge_intern::{Interner, SymbolId};
+@@ -243,2 +244,3 @@ pub(crate) fn build_outline_from_reordered(
+ 
++    forget_function_supertypes(program, interner, from.classes);
+     for class_idx in from.classes..program.classes.len() {
+@@ -329,2 +331,40 @@ pub(crate) fn build_outline_from_reordered(
+ 
++/// `extends`, `implements`, `with` and `on Function` mean nothing in a library before
++/// 3.0: the class is not a `Function` (`d is Function` is false), and one that extends
++/// it extends `Object`. From 3.0 on they are errors, and the clause stays. The written
++/// clause remains in the AST.
++fn forget_function_supertypes(program: &mut Program, interner: &mut Interner, from: usize) {
++    let (function_sym, core) = (interner.intern("Function"), program.core);
++    for i in from..program.classes.len() {
++        let class = &program.classes[i];
++        let library = program.library(class.library);
++        if library.features.version() >= LanguageVersion::new(3, 0)
++            || Some(class.library) == core
++            || class.supertype.is_none()
++                && class.mixins.is_empty()
++                && class.interfaces.is_empty()
++                && class.on.is_empty()
++        {
++            continue;
++        }
++        let kept = |&(unit, ast_id): &(UnitId, ast::TypeId)| {
++            // A type that does not resolve gives its diagnostic in the resolution below.
++            resolve_type_to_class(program, class.library, unit, ast_id, &mut Vec::new()).is_none_or(
++                |c| {
++                    let c = program.class(c);
++                    c.name != function_sym || Some(c.library) != core
++                },
++            )
++        };
++        let supertype = class.supertype.filter(kept);
++        let [mixins, interfaces, on] = [&class.mixins, &class.interfaces, &class.on]
++            .map(|refs| refs.iter().copied().filter(kept).collect::<Vec<_>>());
++        let class = &mut program.classes[i];
++        class.supertype = supertype;
++        class.mixins = mixins;
++        class.interfaces = interfaces;
++        class.on = on;
++    }
++}
++
+ /// Phase 1 for one library: creates the elements its units declare, after those
+diff --git a/crates/emit_js/src/body.rs b/crates/emit_js/src/body.rs
+index 1fadab794..6b6efbe17 100644
+--- a/crates/emit_js/src/body.rs
++++ b/crates/emit_js/src/body.rs
+@@ -899,14 +899,2 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let n = self.name(sym);
+-                if lib.is_none() {
+-                    match n {
+-                        "dynamic" => return Ty::Dynamic,
+-                        "void" => return Ty::Void,
+-                        "Never" => return if nullable { Ty::Null } else { Ty::Never },
+-                        "Null" => return Ty::Null,
+-                        _ => {}
+-                    }
+-                    if let Some(p) = self.type_param_by_name(n) {
+-                        return p.with_nullable(nullable);
+-                    }
+-                }
+                 let binding = match lib {
+@@ -915,3 +903,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 };
+-                match binding.and_then(|b| b.getter) {
++                let element = binding.and_then(|b| b.getter);
++                if lib.is_none()
++                    && let Some(p) = self.type_param_by_name(n)
++                {
++                    return p.with_nullable(nullable);
++                }
++                // `dart:core`'s names without an element; a declaration of the program
++                // with the name comes first (`class Never {}`).
++                match (element, n) {
++                    (None, "dynamic") => return Ty::Dynamic,
++                    (None, "void") => return Ty::Void,
++                    (None, "Never") => return if nullable { Ty::Null } else { Ty::Never },
++                    (Some(Element::Class(c)), _) if Some(c) == self.ctx.core.null_class => {
++                        return Ty::Null;
++                    }
++                    _ => {}
++                }
++                match element {
+                     Some(Element::Class(c)) => {
+diff --git a/crates/emit_js/src/call.rs b/crates/emit_js/src/call.rs
+index cf9d60aeb..9f5514ed2 100644
+--- a/crates/emit_js/src/call.rs
++++ b/crates/emit_js/src/call.rs
+@@ -2240,11 +2240,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+ 
++    /// `flatten(t)`: through the bounds and the superinterfaces, with the `?`.
+     pub fn flatten_future(&self, t: &Ty) -> Ty {
+-        match t {
+-            Ty::FutureOr { arg, .. } => (**arg).clone(),
+-            Ty::Iface { class, args, .. }
+-                if Some(*class) == self.ctx.future_ && !args.is_empty() =>
+-            {
+-                args[0].clone()
+-            }
+-            _ => t.clone(),
++        let of = self.ctx.resolve_param_bound(t);
++        let arg = match &of {
++            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
++            Ty::Iface { .. } => self
++                .ctx
++                .future_
++                .and_then(|f| self.ctx.as_super(&of, f))
++                .and_then(|f| f.args().first().cloned()),
++            _ => None,
++        };
++        match arg {
++            Some(arg) if of.is_nullable() => arg.with_nullable(true),
++            Some(arg) => arg,
++            None => t.clone(),
+         }
+diff --git a/crates/emit_js/src/ctx.rs b/crates/emit_js/src/ctx.rs
+index cd6578b12..411e40c69 100644
+--- a/crates/emit_js/src/ctx.rs
++++ b/crates/emit_js/src/ctx.rs
+@@ -2220,3 +2220,3 @@ impl<'a> Ctx<'a> {
+             guard += 1;
+-            if guard > 8 {
++            if guard > 100 {
+                 break;
+@@ -3628,4 +3628,6 @@ impl<'a> Ctx<'a> {
+     fn is_subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
+-        if depth > 16 {
+-            return !proof;
++        // A cycle of bounds (`X extends FutureOr<X>`) derives nothing, as in
++        // `dartforge_types::subtyping`: the value is tested at run time.
++        if depth > 24 {
++            return false;
+         }
+diff --git a/crates/emit_js/src/expr.rs b/crates/emit_js/src/expr.rs
+index 52cffef15..fb7aaae50 100644
+--- a/crates/emit_js/src/expr.rs
++++ b/crates/emit_js/src/expr.rs
+@@ -2111,61 +2111,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 let (v, vty) = self.emit_expr(*inner, None);
+-                // A type variable promoted to a future type (`X & Future<A>`)
+-                // flattens as that type.
+-                let vty = self
+-                    .promoted_bound(*inner)
+-                    .filter(|b| {
+-                        matches!(b, Ty::FutureOr { .. })
+-                            || self
+-                                .ctx
+-                                .future_
+-                                .and_then(|f| self.ctx.as_super(b, f))
+-                                .is_some()
+-                    })
+-                    .unwrap_or(vty);
+-                let ty = match &vty {
+-                    Ty::FutureOr { arg, .. } => (**arg).clone(),
+-                    Ty::Iface { .. } => {
+-                        match self.ctx.future_.and_then(|f| self.ctx.as_super(&vty, f)) {
+-                            Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
+-                            None => vty.clone(),
+-                        }
+-                    }
+-                    // `flatten(X)` is that of its bound when the bound is a
+-                    // future type (`X extends FutureOr<A>` flattens to `A`).
+-                    Ty::Param { .. } => match self.ctx.resolve_param_bound(&vty) {
+-                        Ty::FutureOr { arg, .. } => (*arg).clone(),
+-                        bound => {
+-                            match self.ctx.future_.and_then(|f| self.ctx.as_super(&bound, f)) {
+-                                Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
+-                                None => vty.clone(),
+-                            }
+-                        }
++                // The type of the value and whether it must be tested before it is
++                // awaited (the CFE's runtime check type: `await o` with `Object o =
++                // Future<Object?>…` keeps the future).
++                let awaited = self
++                    .ctx
++                    .bodies
++                    .units
++                    .get(self.unit.0 as usize)
++                    .and_then(|u| u.awaits.get(&e).copied());
++                let (ty, needs_check) = match awaited {
++                    Some((t, tested)) => match self.common_ty_in_scope(t) {
++                        Some(t) => (t, tested),
++                        // A type of a parameter that cannot be reified here.
++                        None => (self.ctx.ty_of(t), false),
+                     },
+-                    _ => Ty::Dynamic,
+-                };
+-                // A value whose static type is not a future is awaited only if
+-                // it is a `Future<flatten(S)>` (the CFE's runtime check type):
+-                // `await o` with `Object o = Future<Object?>…` keeps the future.
+-                let needs_check = match &vty {
+-                    Ty::FutureOr { .. } => true,
+-                    Ty::Param { .. } => self
+-                        .ctx
+-                        .future_
+-                        .and_then(|f| self.ctx.as_super(&vty, f))
+-                        .is_none(),
+-                    Ty::Iface { class, .. } => {
+-                        self.ctx
+-                            .future_
+-                            .and_then(|f| self.ctx.as_super(&vty, f))
+-                            .is_none()
+-                            && ![
+-                                self.ctx.int_,
+-                                self.ctx.double_,
+-                                self.ctx.num_,
+-                                self.ctx.bool_,
+-                                self.ctx.string_,
+-                            ]
+-                            .contains(&Some(*class))
+-                    }
+-                    _ => false,
++                    None => (self.flatten_future(&vty), false),
+                 };
+@@ -3645,12 +3602,4 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                 // Special type literals.
+-                let special = match n.as_str() {
+-                    "dynamic" => Some(Ty::Dynamic),
+-                    "Never" => Some(Ty::Never),
+-                    _ => None,
+-                };
+-                if let Some(t) = special {
+-                    return (
+-                        Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t))),
+-                        self.ctx.t_type(),
+-                    );
++                if let Some(literal) = self.core_type_literal(&n) {
++                    return literal;
+                 }
+@@ -3667,2 +3616,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+ 
++    /// The type literal `dynamic` or `Never`, `dart:core`'s names without an element.
++    fn core_type_literal(&mut self, name: &str) -> Option<(Js, Ty)> {
++        let t = match name {
++            "dynamic" => Ty::Dynamic,
++            "Never" => Ty::Never,
++            _ => return None,
++        };
++        let js = Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t)));
++        Some((js, self.ctx.t_type()))
++    }
++
+     pub fn emit_element_get(&mut self, el: Element, n: &str) -> (Js, Ty) {
+@@ -5297,6 +5257,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
+                     let sym = self.ctx.sym(name)?;
+-                    let b = self
+-                        .ctx
+-                        .program
+-                        .lookup_prefixed_in_unit(self.unit, p, sym)?;
++                    let Some(b) = self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym)
++                    else {
++                        return self.core_type_literal(name);
++                    };
+                     let el = b.getter.or(b.setter)?;
+diff --git a/crates/emit_native/src/lower/async_sm.rs b/crates/emit_native/src/lower/async_sm.rs
+index a226429bb..a32e7d963 100644
+--- a/crates/emit_native/src/lower/async_sm.rs
++++ b/crates/emit_native/src/lower/async_sm.rs
+@@ -1091,4 +1091,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+-    /// `await e` (specification §17.34): suspends until the `Future` completes.
+-    pub fn lower_await(&mut self, ast: &ast::Ast, e: ast::ExprId, span: Span) -> Operand {
++    /// `await e`, the expression `whole` (specification §17.34): suspends until the `Future` completes.
++    pub fn lower_await(
++        &mut self,
++        ast: &ast::Ast,
++        whole: ast::ExprId,
++        e: ast::ExprId,
++        span: Span,
++    ) -> Operand {
+         if !self
+@@ -1101,3 +1107,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let v = self.lower_expr(ast, e);
+-        let check = self.await_check_type(e);
++        let check = self.await_check_type(whole);
+         self.await_value_checked(v, check, span)
+@@ -1105,65 +1111,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
+-    /// The CFE's runtime check type of `await e` (`AwaitExpression.runtimeCheckType`,
+-    /// the VM's `_awaitWithTypeCheck`): when the static type `S` of `e` is not a
+-    /// future type, the value is awaited only if it is a `Future<flatten(S)>`, and
+-    /// otherwise it is the result itself — `await o` with `Object o =
+-    /// Future<Object?>.value()` keeps the future, which is no `Future<Object>`.
+-    /// `None` when no check is needed: `S` is a future type, `dynamic`, or a
+-    /// class that cannot implement `Future`.
++    /// The CFE's runtime check type of the `await` expression `e`
++    /// (`AwaitExpression.runtimeCheckType`, the VM's `_awaitWithTypeCheck`): the
++    /// operand is awaited only if it is a `Future<flatten(S)>`, and otherwise it is
++    /// the result itself — `await o` with `Object o = Future<Object?>.value()` keeps
++    /// the future, which is no `Future<Object>`. `None` when inference found that no
++    /// test is needed (`BodyInferrer::await_type`).
+     fn await_check_type(&self, e: ast::ExprId) -> Option<super::rti::Recipe> {
+-        use dartforge_types::table::Type as T;
+         let future = self.ctx.core.future_class?;
+-        // An extension type awaits as its erasure (`ExtensionFuture`
+-        // implementing `Future<String?>` is a future type).
+-        let s = self.ctx.erase(self.ctx.get_type(self.unit_id, e)?);
+-        let flattened = match self.ctx.table.get(s) {
+-            T::FutureOr { arg, .. } => *arg,
+-            T::Interface { class, args, .. } => {
+-                let core = &self.ctx.core;
+-                let sealed = [
+-                    core.int_class,
+-                    core.double_class,
+-                    core.num_class,
+-                    core.bool_class,
+-                    core.string_class,
+-                    core.null_class,
+-                ];
+-                if self.future_argument(*class, args).is_some() || sealed.contains(&Some(*class)) {
+-                    return None;
+-                }
+-                s
+-            }
+-            T::TypeParameter { param, .. } | T::Intersection { param, .. } => {
+-                // A promoted variable (`X & B`) flattens as its promotion,
+-                // an unpromoted one as its bound when that is a future type.
+-                let mut bound = match self.ctx.table.get(s) {
+-                    T::Intersection { bound, .. } => *bound,
+-                    _ => self.ctx.table.param(*param).bound,
+-                };
+-                // A bound that is another variable (`X extends Y`, `Y extends
+-                // Future<int>`) flattens as that variable's bound.
+-                for _ in 0..16 {
+-                    bound = self.ctx.erase(bound);
+-                    match self.ctx.table.get(bound) {
+-                        T::TypeParameter { param, .. } => {
+-                            bound = self.ctx.table.param(*param).bound
+-                        }
+-                        T::Intersection { bound: b, .. } => bound = *b,
+-                        _ => break,
+-                    }
+-                }
+-                match self.ctx.table.get(bound) {
+-                    T::FutureOr { arg, .. } => *arg,
+-                    T::Interface { class, args, .. } => {
+-                        if self.future_argument(*class, args).is_some() {
+-                            return None;
+-                        }
+-                        s
+-                    }
+-                    _ => s,
+-                }
+-            }
+-            _ => return None,
++        let types = self.ctx.bodies.units.get(self.unit_id.0 as usize)?;
++        let &(flattened, true) = types.awaits.get(&e)? else {
++            return None;
+         };
+-        let inner = self.type_recipe(flattened);
++        let inner = self.type_recipe(self.ctx.erase(flattened));
+         Some(super::rti::Recipe {
+diff --git a/crates/emit_native/src/lower/expressions.rs b/crates/emit_native/src/lower/expressions.rs
+index f6011433d..032cf164a 100644
+--- a/crates/emit_native/src/lower/expressions.rs
++++ b/crates/emit_native/src/lower/expressions.rs
+@@ -894,21 +894,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 // element in the outline, as the JS emitter already does.
+-                let recipe = match name_str.as_str() {
+-                    "dynamic" => Some("D"),
+-                    "Never" => Some("N"),
+-                    "Null" => Some("U"),
+-                    _ => None,
+-                };
+-                if let Some(text_str) = recipe {
+-                    let typ = self.recipe_rti(&super::rti::Recipe {
+-                        text: text_str.to_string(),
+-                        variables: false,
+-                    });
+-                    return self.emit(
+-                        Instruction::CallRuntime {
+-                            name: "dartforge_rti_object_type".to_string(),
+-                            args: vec![(typ, Type::I64)],
+-                            ret_ty: Type::Ref,
+-                        },
+-                        Type::Ref,
+-                    );
++                if let Some(typ) = self.core_type_literal(&name_str) {
++                    return typ;
+                 }
+@@ -1242,2 +1225,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
++                // `p.dynamic`, `p.Never`: the literals of the types without an element.
++                if let Some(typ) = (self.ctx.bodies.units.get(self.unit_id.0 as usize))
++                    .and_then(|b| b.prefixed_core_type(ast, self.ctx.interner, expr_id))
++                    .and_then(|name| self.core_type_literal(name))
++                {
++                    return typ;
++                }
++
+                 // `E.x`: a static field or getter of an extension.
+@@ -1938,3 +1929,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             }
+-            ExprKind::Await(inner) => self.lower_await(ast, *inner, expr.span),
++            ExprKind::Await(inner) => self.lower_await(ast, expr_id, *inner, expr.span),
+             ExprKind::This => match self.this_param.clone() {
+diff --git a/crates/emit_native/src/lower/fn_builder.rs b/crates/emit_native/src/lower/fn_builder.rs
+index 61d0a7e77..3665a53b7 100644
+--- a/crates/emit_native/src/lower/fn_builder.rs
++++ b/crates/emit_native/src/lower/fn_builder.rs
+@@ -1556,3 +1556,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         };
+-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
++        // Empty for a type of the program, even if named `num`.
++        let name_str = self.core_type_name(name);
+         let repr = self.operand_type(&op);
+@@ -1560,3 +1561,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let r = matches!(
+-                (name_str.as_str(), repr),
++                (name_str, repr),
+                 ("int", Type::I64)
+@@ -1589,3 +1590,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         };
+-        let base = match name_str.as_str() {
++        let base = match name_str {
+             "dynamic" => Operand::Constant(Constant::Bool(true)),
+@@ -1594,3 +1595,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             // No value is a `Never` (`Never?` accepts `null`, below).
+-            "Never" if name.len() == 1 => Operand::Constant(Constant::Bool(false)),
++            "Never" => Operand::Constant(Constant::Bool(false)),
+             "num" => {
+@@ -1612,3 +1613,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let Some(id) = cid.and_then(|c| self.class_id_of(c)) else {
+-                    return self.unsupported(&format!("type test `{name_str}`"), ast_ty.span);
++                    return self.unsupported(
++                        &format!("type test `{}`", self.ctx.symbol_name(last_one.sym)),
++                        ast_ty.span,
++                    );
+                 };
+diff --git a/crates/emit_native/src/lower/rti.rs b/crates/emit_native/src/lower/rti.rs
+index a9e4d8afe..6fe0ff6a6 100644
+--- a/crates/emit_native/src/lower/rti.rs
++++ b/crates/emit_native/src/lower/rti.rs
+@@ -502,2 +502,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
++    /// The last part of `name` when it names a type of `dart:core` or `dart:async`
++    /// (`dynamic` and `Never`, without an element, included); empty for any other type: a
++    /// program may declare its own `num`, `Null` or `Never`. The type variables come
++    /// before, and are not looked at.
++    pub fn core_type_name(&self, name: &[ast::Name]) -> &'c str {
++        let program = self.ctx.program;
++        let library = program.unit(self.unit_id).library;
++        let (binding, last) = match name {
++            [p, t] => (program.lookup_prefixed(library, p.sym, t.sym), t.sym),
++            [t] => (program.lookup(library, t.sym), t.sym),
++            _ => return "",
++        };
++        let text = self.ctx.symbol_name(last);
++        let core = match binding.and_then(|b| b.getter) {
++            None => matches!(text, "dynamic" | "Never"),
++            Some(Element::Class(c)) => matches!(
++                program.library(program.class(c).library).uri.as_str(),
++                "dart:core" | "dart:async"
++            ),
++            Some(_) => false,
++        };
++        if core { text } else { "" }
++    }
++
+     fn write_annotation(
+@@ -513,3 +537,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 let last_one = name.last()?;
+-                let name_str = self.ctx.symbol_name(last_one.sym);
++                let core_name = self.core_type_name(name);
+                 let simple = name.len() == 1;
+@@ -536,9 +560,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     r.variables = true;
+-                } else if simple && name_str == "dynamic" {
++                } else if core_name == "dynamic" {
+                     r.text.push('D');
+-                } else if simple && name_str == "Never" {
++                } else if core_name == "Never" {
+                     r.text.push('N');
+-                } else if simple && name_str == "Null" {
++                } else if core_name == "Null" {
+                     r.text.push('U');
+-                } else if simple && name_str == "FutureOr" {
++                } else if core_name == "FutureOr" {
+                     r.text.push_str("O<");
+@@ -782,2 +806,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+ 
++    /// The `Type` object of a core type written as an expression by its name alone.
++    pub fn core_type_literal(&mut self, name: &str) -> Option<Operand> {
++        let text = match name {
++            "dynamic" => "D",
++            "Never" => "N",
++            "Null" => "U",
++            _ => return None,
++        };
++        let typ = self.recipe_rti(&Recipe {
++            text: text.to_string(),
++            variables: false,
++        });
++        Some(self.emit(
++            Instruction::CallRuntime {
++                name: "dartforge_rti_object_type".to_string(),
++                args: vec![(typ, Type::I64)],
++                ret_ty: Type::Ref,
++            },
++            Type::Ref,
++        ))
++    }
++
+     /// The type of the recipe, as `I64`, in the current environment.
+@@ -2447,3 +2493,2 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                 };
+-                let name_str = self.ctx.symbol_name(last_one.sym);
+                 if name.len() == 1
+@@ -2451,4 +2496,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                         || self.local_type_index(last_one.sym).is_some()
+-                        || self.class_params().contains(&last_one.sym)
+-                        || name_str == "FutureOr")
++                        || self.class_params().contains(&last_one.sym))
++                    || self.core_type_name(name) == "FutureOr"
+                 {
+@@ -2473,6 +2518,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+                     TypeKind::Named { name, args } if args.is_empty() => {
+-                        name.last().is_some_and(|n| {
+-                            let s = self.ctx.symbol_name(n.sym);
+-                            s == "dynamic" || (s == "Object" && t.nullable)
+-                        })
++                        let s = self.core_type_name(name);
++                        s == "dynamic" || (s == "Object" && t.nullable)
+                     }
+diff --git a/crates/emit_native/src/lower/sdk_source.rs b/crates/emit_native/src/lower/sdk_source.rs
+index 40d72c5af..e72fce999 100644
+--- a/crates/emit_native/src/lower/sdk_source.rs
++++ b/crates/emit_native/src/lower/sdk_source.rs
+@@ -976,6 +976,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
+-                name.last().is_some_and(|n| {
+-                    let s = self.ctx.symbol_name(n.sym);
+-                    s == "dynamic" || (s == "Object" && t.nullable)
+-                })
++                let s = self.core_type_name(name);
++                s == "dynamic" || (s == "Object" && t.nullable)
+             }
+@@ -1000,3 +998,4 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         let last_one = name.last()?;
+-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
++        // Empty for a type of the program, even if named `num`.
++        let name_str = self.core_type_name(name);
+         // Class parameters come from the RTI of `this` (`P<i>`). Those of a method
+@@ -1021,3 +1020,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+             let correct = matches!(
+-                (name_str.as_str(), repr),
++                (name_str, repr),
+                 ("int", Type::I64)
+@@ -1059,11 +1058,3 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
+         );
+-        if name_str == "Null"
+-            && cid.is_some_and(|c| {
+-                self.ctx
+-                    .program
+-                    .library(self.ctx.program.classes[c.0 as usize].library)
+-                    .uri
+-                    == "dart:core"
+-            })
+-        {
++        if name_str == "Null" {
+             return Some(null);
+diff --git a/crates/frontend/src/parser/declarations.rs b/crates/frontend/src/parser/declarations.rs
+index 2a6ee70c8..e45ce6caa 100644
+--- a/crates/frontend/src/parser/declarations.rs
++++ b/crates/frontend/src/parser/declarations.rs
+@@ -2699,5 +2699,5 @@ impl<'s, 'i> Parser<'s, 'i> {
+                 && !mods.const_
+-                && self.skip_type(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
++                && self.skip_type_before_name(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
+         {
+-            Some(self.parse_type()?)
++            Some(self.parse_type_before_name()?)
+         } else {
+diff --git a/crates/frontend/src/parser/expressions.rs b/crates/frontend/src/parser/expressions.rs
+index 438c3f978..aacf6b1f8 100644
+--- a/crates/frontend/src/parser/expressions.rs
++++ b/crates/frontend/src/parser/expressions.rs
+@@ -303,3 +303,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+                 let name = if self.at_identifier() && self.at_op_at(1, Op::Colon) {
+-                    let name = self.identifier();
++                    let name = self.expect_identifier()?;
+                     self.advance();
+@@ -2330,6 +2330,6 @@ impl<'s, 'i> Parser<'s, 'i> {
+             Kind::Ident => {
+-                names.push(self.identifier());
++                names.push(self.word());
+                 while self.at_op(Op::Dot) && self.at_identifier_at(1) {
+                     self.advance();
+-                    names.push(self.identifier());
++                    names.push(self.word());
+                 }
+diff --git a/crates/frontend/src/parser/mod.rs b/crates/frontend/src/parser/mod.rs
+index 571220a86..5e513f6b4 100644
+--- a/crates/frontend/src/parser/mod.rs
++++ b/crates/frontend/src/parser/mod.rs
+@@ -807,2 +807,23 @@ impl<'s, 'i> Parser<'s, 'i> {
+     pub(crate) fn identifier(&mut self) -> Name {
++        let name = self.word();
++        self.check_await_yield_as_name(name.span);
++        name
++    }
++
++    /// `checkAsyncAwaitYieldAsIdentifier` (`identifier_context_impl.dart`): in
++    /// the body of an `async` function or of a generator, `await` and `yield`
++    /// name nothing, neither what is declared nor what is read, and not a
++    /// member, a named argument or a label
++    /// (`ASYNC_KEYWORD_USED_AS_IDENTIFIER`).
++    fn check_await_yield_as_name(&mut self, name: Span) {
++        if (self.in_async || self.in_generator)
++            && matches!(&self.source[name.start..name.end], "await" | "yield")
++        {
++            self.error_at(codes::parser::ASYNC_KEYWORD_USED_AS_IDENTIFIER, name, &[]);
++        }
++    }
++
++    /// [`Parser::identifier`] where `await` and `yield` are words as any other:
++    /// a symbol (`#yield`), and the name of a type, which has its own errors.
++    pub(crate) fn word(&mut self) -> Name {
+         let token = self.advance();
+diff --git a/crates/frontend/src/parser/patterns.rs b/crates/frontend/src/parser/patterns.rs
+index 6b170787e..49cc317dd 100644
+--- a/crates/frontend/src/parser/patterns.rs
++++ b/crates/frontend/src/parser/patterns.rs
+@@ -732,3 +732,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+         }
+-        let name = self.identifier();
++        let name = self.expect_identifier()?;
+         self.check_variable_pattern(None, false, false, name);
+diff --git a/crates/frontend/src/parser/statements.rs b/crates/frontend/src/parser/statements.rs
+index f90fbfa07..11ad0de25 100644
+--- a/crates/frontend/src/parser/statements.rs
++++ b/crates/frontend/src/parser/statements.rs
+@@ -307,3 +307,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             while self.at_label() {
+-                labels.push(self.identifier());
++                labels.push(self.expect_identifier()?);
+                 self.advance();
+@@ -372,3 +372,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+                 let label = if self.at_identifier() {
+-                    Some(self.identifier())
++                    Some(self.expect_identifier()?)
+                 } else {
+@@ -382,3 +382,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+                 let label = if self.at_identifier() {
+-                    Some(self.identifier())
++                    Some(self.expect_identifier()?)
+                 } else {
+@@ -456,4 +456,11 @@ impl<'s, 'i> Parser<'s, 'i> {
+             }
+-            // `await e;` (and `await` as a plain name) is always an expression.
+-            return self.parse_expression_statement(start);
++            // In a plain synchronous body `await` is a name (`await(a) {}` is a local
++            // function, `await x;` with a type `await` a variable), except where what
++            // follows looks like an operand: an expression with the error at `await`.
++            if self.in_async
++                || self.in_generator
++                || self.looks_like_expression_after_await(self.pos, false)
++            {
++                return self.parse_expression_statement(start);
++            }
+         }
+@@ -568,3 +575,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+         let ty = if !var_ && self.declaration_type_at(self.pos, false) {
+-            Some(self.parse_type()?)
++            Some(self.parse_type_before_name()?)
+         } else {
+@@ -611,3 +618,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+     fn parse_typed_declaration(&mut self, start: Span) -> PResult<StmtId> {
+-        let ty = self.parse_type()?;
++        let ty = self.parse_type_before_name()?;
+         if self.looks_like_local_function(self.pos) {
+@@ -635,3 +642,2 @@ impl<'s, 'i> Parser<'s, 'i> {
+             let name = self.local_variable_name()?;
+-            self.check_await_yield_as_name(name.span);
+             let initializer = self.parse_initializer_opt()?;
+@@ -738,13 +744,2 @@ impl<'s, 'i> Parser<'s, 'i> {
+ 
+-    /// `checkAsyncAwaitYieldAsIdentifier` (`identifier_context_impl.dart:1387`):
+-    /// outside a plain synchronous body, `await`/`yield` as a declared name is
+-    /// `ASYNC_KEYWORD_USED_AS_IDENTIFIER`.
+-    pub(crate) fn check_await_yield_as_name(&mut self, name: Span) {
+-        if (self.in_async || self.in_generator)
+-            && matches!(&self.source[name.start..name.end], "await" | "yield")
+-        {
+-            self.error_at(codes::parser::ASYNC_KEYWORD_USED_AS_IDENTIFIER, name, &[]);
+-        }
+-    }
+-
+     /// Optional `= e` after a variable name.
+@@ -951,3 +946,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             while self.at_label() {
+-                labels.push(self.identifier());
++                labels.push(self.expect_identifier()?);
+                 self.advance();
+@@ -1254,3 +1249,6 @@ impl<'s, 'i> Parser<'s, 'i> {
+                     Kind::Ident => {
+-                        if self.is_expression_continuation(pos + 1) {
++                        // `int as() => 1;`: a local function named by a built-in.
++                        if self.is_expression_continuation(pos + 1)
++                            && !self.looks_like_local_function(pos + 1)
++                        {
+                             return false;
+diff --git a/crates/frontend/src/parser/types.rs b/crates/frontend/src/parser/types.rs
+index fac05c6c4..a3fdc1ae0 100644
+--- a/crates/frontend/src/parser/types.rs
++++ b/crates/frontend/src/parser/types.rs
+@@ -53,2 +53,6 @@ enum TrailingQuestion {
+     AfterIsOrAs,
++    /// The type of a declaration, before its name: `Always`, and a `Function(…)` tail
++    /// without a name after it is not part of the type (`int Function() => 1;`
++    /// declares a function named `Function`).
++    BeforeName,
+ }
+@@ -114,2 +118,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+ 
++    /// The type of a declaration, before its name.
++    pub(crate) fn parse_type_before_name(&mut self) -> PResult<TypeId> {
++        self.parse_type_with(TrailingQuestion::BeforeName)
++    }
++
+     fn parse_type_with(&mut self, mode: TrailingQuestion) -> PResult<TypeId> {
+@@ -125,3 +134,4 @@ impl<'s, 'i> Parser<'s, 'i> {
+         let start = self.span();
+-        let mut ty = if self.at_function_tail(self.pos) {
++        let named = mode == TrailingQuestion::BeforeName;
++        let mut ty = if self.at_type_tail(self.pos, named) {
+             self.parse_function_tail(None, start)?
+@@ -132,3 +142,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             if self.at_op(Op::Question) && !self.is_bare_void(ty) {
+-                if self.at_function_tail(self.pos + 1) {
++                if self.at_type_tail(self.pos + 1, named) {
+                     // `int? Function()` or `int Function()? Function()`.
+@@ -148,3 +158,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             }
+-            if self.at_function_tail(self.pos) {
++            if self.at_type_tail(self.pos, named) {
+                 ty = self.parse_function_tail(Some(ty), start)?;
+@@ -179,6 +189,6 @@ impl<'s, 'i> Parser<'s, 'i> {
+         if self.at_identifier() {
+-            let mut name = vec![self.identifier()];
++            let mut name = vec![self.word()];
+             if self.at_op(Op::Dot) && self.at_identifier_at(1) {
+                 self.advance();
+-                name.push(self.identifier());
++                name.push(self.word());
+             }
+@@ -269,3 +279,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             if self.at_identifier() {
+-                self.identifier();
++                self.word();
+             }
+@@ -322,2 +332,17 @@ impl<'s, 'i> Parser<'s, 'i> {
+ 
++    /// [`Parser::at_function_tail`] for a type; with `named`, the type of a declaration,
++    /// only with a name (also `this` or `super`) after the parameters and a `?`:
++    /// `computeRest` of a type that is not `required` (`type_info_impl.dart`).
++    fn at_type_tail(&self, pos: usize, named: bool) -> bool {
++        self.at_function_tail(pos)
++            && (!named
++                || self.skip_function_tail(pos, 0).is_some_and(|end| {
++                    let end = end + usize::from(self.kind_of(end) == Kind::Op(Op::Question));
++                    matches!(
++                        self.kind_of(end),
++                        Kind::Ident | Kind::Keyword(Keyword::This | Keyword::Super)
++                    )
++                }))
++    }
++
+     /// After `is`/`as`, the token at `pos` (the one after the `?`) lets the `?`
+@@ -560,3 +585,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             if !(segue && self.word_style_of(pos) == Some(WordStyle::BuiltIn)) {
+-                return (self.identifier(), false);
++                return (self.word(), false);
+             }
+@@ -588,3 +613,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             self.error(codes::parser::EXPECTED_IDENTIFIER_BUT_GOT_KEYWORD, &[&text]);
+-            return (self.identifier(), false);
++            return (self.word(), false);
+         }
+@@ -926,3 +951,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+         } else if self.at_identifier() {
+-            Some(self.identifier())
++            Some(self.expect_identifier()?)
+         } else if in_function_type && ty.is_some() && kind == ParameterKind::Named {
+@@ -1209,3 +1234,13 @@ impl<'s, 'i> Parser<'s, 'i> {
+ 
++    /// [`Parser::skip_type`] for the type of a declaration
++    /// ([`Parser::parse_type_before_name`]).
++    pub(crate) fn skip_type_before_name(&self, pos: usize) -> Option<usize> {
++        self.skip_type_with(pos, 0, true)
++    }
++
+     fn skip_type_at(&self, pos: usize, depth: u32) -> Option<usize> {
++        self.skip_type_with(pos, depth, false)
++    }
++
++    fn skip_type_with(&self, pos: usize, depth: u32, named: bool) -> Option<usize> {
+         if depth > MAX_DEPTH {
+@@ -1220,3 +1255,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+             Kind::Op(Op::LParen) => self.skip_record_type(pos, depth)?,
+-            Kind::Ident if self.at_function_tail(pos) => pos,
++            Kind::Ident if self.at_type_tail(pos, named) => pos,
+             Kind::Ident => {
+@@ -1244,3 +1279,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+         loop {
+-            if self.at_function_tail(p) {
++            if self.at_type_tail(p, named) {
+                 p = self.skip_function_tail(p, depth)?;
+@@ -1251,3 +1286,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+                 && !bare_void
+-                && self.at_function_tail(p + 1)
++                && self.at_type_tail(p + 1, named)
+             {
+@@ -1441,3 +1476,3 @@ impl<'s, 'i> Parser<'s, 'i> {
+     fn looks_like_type_then_identifier_with(&self, pos: usize, closer_counts: bool) -> bool {
+-        let Some(end) = self.skip_type(pos) else {
++        let Some(end) = self.skip_type_before_name(pos) else {
+             return false;
+diff --git a/crates/frontend/tests/recovery.rs b/crates/frontend/tests/recovery.rs
+index a8320405b..ab97cad01 100644
+--- a/crates/frontend/tests/recovery.rs
++++ b/crates/frontend/tests/recovery.rs
+@@ -352 +352,54 @@ fn await_and_yield_as_name_in_async_body() {
+ }
++
++/// Every use of `await` and `yield` as a name is refused in a body that is
++/// `async` or a generator, as by the CFE of 3.6.2 on the same programs
++/// (`tests/language/sync_star/generator2_test`, `x = yield;`).
++#[test]
++fn await_and_yield_in_expressions_of_async_bodies() {
++    let refused = pair("async_keyword_used_as_identifier", "yield");
++    for body in ["async", "async*", "sync*"] {
++        for used in [
++            "var x = yield;",
++            "f(yield);",
++            "f(1 + yield);",
++            "f((yield));",
++            "f(yield());",
++            "f(o.yield);",
++            "f(o?.yield);",
++            "o.yield();",
++            "o..yield;",
++            "o..m()..yield();",
++            "f(this.yield);",
++            "f(super.yield);",
++            "o.yield = 1;",
++            "f(yield++);",
++            "f('$yield');",
++            "f('${yield}');",
++            "g(yield: 1);",
++            "f((yield: 1));",
++            "f([yield]);",
++            "f(l[yield]);",
++            "f(b ? yield : 1);",
++            "f(C.yield());",
++            "f(new C.yield());",
++            "f(yield is int);",
++            "f(yield ?? 1);",
++            "switch (o) { case C(yield: 1): break; }",
++            "f(() async => yield);",
++        ] {
++            let source = format!("class C {{ m() {body} {{ {used} }} }}");
++            assert_eq!(errors(&source), vec![refused.clone()], "{source}");
++        }
++        for used in ["f(#yield);", "f(() => yield);", "f(() => o.await);"] {
++            let source = format!("class C {{ m() {body} {{ {used} }} }}");
++            assert!(errors(&source).is_empty(), "{source}");
++        }
++        for used in ["f(o.await);", "f(o?.await);", "g(await: 1);", "f(C.await);"] {
++            let source = format!("class C {{ m() {body} {{ {used} }} }}");
++            let refused = pair("async_keyword_used_as_identifier", "await");
++            assert_eq!(errors(&source), vec![refused.clone()], "{source}");
++        }
++    }
++    let plain = "m() { f(yield); f(await); f(o.yield); g(await: yield); yield++; }";
++    assert!(errors(plain).is_empty());
++}
+diff --git a/crates/types/src/bounds.rs b/crates/types/src/bounds.rs
+index a280f3f06..bc5ac2b52 100644
+--- a/crates/types/src/bounds.rs
++++ b/crates/types/src/bounds.rs
+@@ -385,2 +385,29 @@ pub fn up(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv) -> TypeId {
+ 
++/// The nesting of UP and DOWN: every level but that of a type variable
++/// ([`up_through_bound`]) takes a type constructor off the operands, so only a type
++/// nested deeper than this is approximated, by a type that is still a bound of it.
++const BOUND_DEPTH: u32 = 256;
++
++/// **UP** of the `pair` whose type variable `param` neither side bounds: that of the
++/// greatest closure of its bound with respect to it. Variables bounded by each other
++/// (`X extends FutureOr<Y>`, `Y extends FutureOr<X>`) may come back to the same pair,
++/// and then UP has no finite value: `Object?` stands for that occurrence.
++fn up_through_bound(
++    pair: (TypeId, TypeId),
++    param: TypeParamId,
++    env: &mut SubtypeEnv,
++    depth: u32,
++    up: impl FnOnce(TypeId, &mut SubtypeEnv, u32) -> TypeId,
++) -> TypeId {
++    if env.bounding.contains(&pair) {
++        return env.core.object_nullable;
++    }
++    env.bounding.push(pair);
++    let bound = env.table.param(param).bound;
++    let bound = greatest_closure(bound, &[param], env);
++    let r = up(bound, env, depth + 1);
++    env.bounding.pop();
++    r
++}
++
+ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId {
+@@ -389,3 +416,3 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId
+     }
+-    if depth > 32 {
++    if depth > BOUND_DEPTH {
+         return env.core.object_nullable;
+@@ -499,5 +526,5 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId
+         }
+-        let b = env.table.param(param).bound;
+-        let b = greatest_closure(b, &[param], env);
+-        return up_depth(b, t2, env, depth + 1);
++        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
++            up_depth(b, t2, env, depth)
++        });
+     }
+@@ -510,5 +537,5 @@ fn up_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeId
+         }
+-        let b = env.table.param(param).bound;
+-        let b = greatest_closure(b, &[param], env);
+-        return up_depth(t1, b, env, depth + 1);
++        return up_through_bound((t1, t2), param, env, depth, |b, env, depth| {
++            up_depth(t1, b, env, depth)
++        });
+     }
+@@ -1007,3 +1034,3 @@ fn down_depth(t1: TypeId, t2: TypeId, env: &mut SubtypeEnv, depth: u32) -> TypeI
+     }
+-    if depth > 32 {
++    if depth > BOUND_DEPTH {
+         return env.core.never;
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index dda65a790..3adb37027 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -2396,2 +2396,17 @@ impl<'a> Engine<'a> {
+ 
++    /// The type of the literal `dynamic` or `Never`, with or without a prefix, for an
++    /// expression without a resolution.
++    pub(super) fn core_type_literal(&self, u: UnitId, e: ExprId) -> Option<TypeId> {
++        let a = self.ast(u);
++        let name = match &a.expr(e).kind {
++            ExprKind::Identifier(n) => self.interner.resolve(n.sym),
++            _ => (self.body.units.get(u.0 as usize)?).prefixed_core_type(a, self.interner, e)?,
++        };
++        match name {
++            "dynamic" => Some(self.core.dynamic_),
++            "Never" => Some(self.core.never),
++            _ => None,
++        }
++    }
++
+     fn property(
+@@ -3154,18 +3169,6 @@ impl<'a> Engine<'a> {
+         // `dynamic`/`Never`/`void` as type literals.
+-        if let ExprKind::Identifier(n) = &self.ast(u).expr(e).kind {
+-            match self.interner.resolve(n.sym) {
+-                "dynamic" if res.is_none() => {
+-                    return Constant::Value(Value::new(
+-                        self.core.type_,
+-                        InstanceState::Type(Some(self.core.dynamic_)),
+-                    ));
+-                }
+-                "Never" if res.is_none() => {
+-                    return Constant::Value(Value::new(
+-                        self.core.type_,
+-                        InstanceState::Type(Some(self.core.never)),
+-                    ));
+-                }
+-                _ => {}
+-            }
++        if res.is_none()
++            && let Some(t) = self.core_type_literal(u, e)
++        {
++            return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
+         }
+diff --git a/crates/types/src/const_eval/potential.rs b/crates/types/src/const_eval/potential.rs
+index 8a72fe71f..c16231f0c 100644
+--- a/crates/types/src/const_eval/potential.rs
++++ b/crates/types/src/const_eval/potential.rs
+@@ -467,2 +467,5 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
+         Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {}
++        // `dynamic` and `Never` are constant type literals. The 3.6.2 analyzer refuses
++        // them here (`const C([this.x = dynamic])`); the CFE does not.
++        None if m.table.for_compile && m.core_type_literal(u, e).is_some() => {}
+         _ => nodes.push(span),
+diff --git a/crates/types/src/inference/expr.rs b/crates/types/src/inference/expr.rs
+index 6f20b754d..2f4af1013 100644
+--- a/crates/types/src/inference/expr.rs
++++ b/crates/types/src/inference/expr.rs
+@@ -355,3 +355,5 @@ pub(crate) fn resolve_name(
+     }
+-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
++    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
++        && inf.program.core_type_visible(cx.unit, None, the_name)
++    {
+         return NameRef::BuiltinType;
+@@ -2908,3 +2910,5 @@ pub(crate) fn infer_at(
+             }
+-            let t = inf.flatten(t1);
++            let (t, tested) = inf.await_type(t1);
++            let recorded = &mut inf.body_types.units[cx.unit.0 as usize].awaits;
++            recorded.insert(e, (t, tested));
+             instantiate_in_context(inf, cx, e, t, ctx)
+@@ -3712,2 +3716,9 @@ fn property(
+                 }
++                // The type literals `p.dynamic` and `p.Never`: without an element, like
++                // the ones without a prefix (`BodyTypes::prefixed_core_type`).
++                if matches!(inf.interner.resolve(name.sym), "dynamic" | "Never")
++                    && (inf.program).core_type_visible(cx.unit, Some(p.sym), name.sym)
++                {
++                    return (inf.core.type_, false);
++                }
+                 warn_undefined_prefixed_name(inf, cx, p.sym, name);
+diff --git a/crates/types/src/inference/functions.rs b/crates/types/src/inference/functions.rs
+index 280ec6c97..d532bb772 100644
+--- a/crates/types/src/inference/functions.rs
++++ b/crates/types/src/inference/functions.rs
+@@ -655,3 +655,5 @@ fn name_in_constructor_scope(
+     }
+-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
++    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
++        && inf.program.core_type_visible(unit, None, the_name)
++    {
+         return InScope::Builtin;
+diff --git a/crates/types/src/inference/types.rs b/crates/types/src/inference/types.rs
+index 4d7fb0471..5523bfc9f 100644
+--- a/crates/types/src/inference/types.rs
++++ b/crates/types/src/inference/types.rs
+@@ -204,18 +204,14 @@ impl<'a> BodyInferrer<'a> {
+ 
+-    /// `flatten(T)` (specification, "Function Expressions"; the analyzer's
+-    /// `TypeSystemImpl.flatten`, through the future type that `T` derives).
++    /// `flatten(T)` (specification, "Function Expressions"; the CFE's
++    /// `TypeEnvironment.flatten`): the type of `await e` with `e` of type `T`.
+     pub(crate) fn flatten(&mut self, t: TypeId) -> TypeId {
+-        let ty = self.table.get(t).clone();
+-        match ty {
+-            Type::Dynamic | Type::Void => t,
+-            // `flatten(S?) = flatten(S)?`.
+-            _ if ty.is_declared_nullable() => {
+-                let s = self.non_null(t);
+-                let f = self.flatten(s);
+-                self.nullable(f)
+-            }
+-            // `X & S`: through the future type of `S`, else `flatten(X)`.
+-            Type::Intersection { param, bound } => match self.future_type(bound) {
+-                Some(f) => self.flatten(f),
+-                None => {
++        self.flatten_and_future(t).0
++    }
++
++    /// [`Self::flatten`] and the future type it came through.
++    fn flatten_and_future(&mut self, t: TypeId) -> (TypeId, Option<TypeId>) {
++        // `X & S`: through the future type of `S`, else `flatten(X)`.
++        let f = match *self.table.get(t) {
++            Type::Intersection { param, bound } => {
++                self.derived_future_type(bound, 0).or_else(|| {
+                     let x = self.table.intern(Type::TypeParameter {
+@@ -224,60 +220,64 @@ impl<'a> BodyInferrer<'a> {
+                     });
+-                    self.flatten(x)
+-                }
+-            },
++                    self.derived_future_type(x, 0)
++                })
++            }
++            _ => self.derived_future_type(t, 0),
++        };
++        let (arg, nullable) = match f.map(|f| self.table.get(f)) {
++            Some(Type::FutureOr { arg, nullable }) => (*arg, *nullable),
++            Some(Type::Interface { args, nullable, .. }) => (args[0], *nullable),
+             _ => {
+-                let Some(f) = self.future_type(t) else {
+-                    return t;
+-                };
+-                match self.table.get(f).clone() {
+-                    Type::FutureOr { arg, nullable } => {
+-                        if nullable {
+-                            self.nullable(arg)
+-                        } else {
+-                            arg
+-                        }
+-                    }
+-                    Type::Interface {
+-                        class,
+-                        args,
+-                        nullable,
+-                    } if Some(class) == self.core.future_class && args.len() == 1 => {
+-                        if nullable {
+-                            self.nullable(args[0])
+-                        } else {
+-                            args[0]
+-                        }
+-                    }
++                let t = match *self.table.get(t) {
++                    Type::Intersection { param, .. } => self.table.intern(Type::TypeParameter {
++                        param,
++                        nullable: false,
++                    }),
+                     _ => t,
+-                }
++                };
++                return (t, None);
+             }
+-        }
++        };
++        (if nullable { self.nullable(arg) } else { arg }, f)
+     }
+ 
+-    /// The future type that `t` derives (the analyzer's
+-    /// `TypeSystemImpl.futureType`): `Future<U>` among the superinterfaces of
+-    /// a non-nullable type, else `FutureOr<U>`, `Future<U>?` or `FutureOr<U>?`
+-    /// through the bounds.
+-    fn future_type(&mut self, t: TypeId) -> Option<TypeId> {
+-        if !self.table.get(t).is_declared_nullable()
+-            && let Some(f) = self.instance_of_future(t, 0)
+-        {
+-            return Some(f);
+-        }
+-        self.future_type_of_bounded(t, 0)
++    /// The type of the value of `await e`, with `e` of type `t`, and whether the
++    /// value of `e` must be tested before it is awaited: the CFE's
++    /// `AwaitExpression.runtimeCheckType`, `Future<flatten(t)>`. `Object o =
++    /// Future<Object?>.value()` is not awaited, for it is no `Future<Object>`. No test
++    /// is needed when every future in `t` is one of that type, nor for the
++    /// classes that no future implements.
++    pub(crate) fn await_type(&mut self, t: TypeId) -> (TypeId, bool) {
++        let (flat, future) = self.flatten_and_future(t);
++        let tested = !matches!(
++            future.map(|f| self.table.get(f)),
++            Some(Type::Interface { .. })
++        ) && !bounds::is_top(flat, &self.env())
++            && !matches!(self.table.get(t), Type::Interface { class, .. } if {
++                let c = self.core;
++                [c.int_class, c.double_class, c.num_class, c.bool_class, c.string_class].contains(&Some(*class))
++            });
++        (flat, tested)
+     }
+ 
+-    /// `T.asInstanceOf(Future)` in the analyzer: `Future<U>` itself (with its
+-    /// nullability), a superinterface `Future<U>`, or that of the bound of a
+-    /// type variable.
+-    fn instance_of_future(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
+-        if depth > 64 {
++    /// The future type that `t` derives (`tests/language/async/derive_future_type_test`):
++    /// `Future<U>` for an interface or extension type with that superinterface,
++    /// `FutureOr<U>` itself, the one of the bound for a type variable, and `F?` for
++    /// `S?` when `S` derives `F` — also in the bounds: `X extends Y?` with `Y extends
++    /// Future<int>` derives `Future<int>?`. Chains of bounds are as long as the
++    /// program declares them; the limit only stops the cyclic ones, which are errors.
++    fn derived_future_type(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
++        if depth > 1000 {
+             return None;
+         }
+-        let future = self.core.future_class?;
+-        match self.table.get(t).clone() {
+-            Type::Interface { class, args, .. } if class == future && args.len() == 1 => Some(t),
++        let ty = self.table.get(t).clone();
++        if ty.is_declared_nullable() {
++            let s = self.non_null(t);
++            let f = self.derived_future_type(s, depth + 1)?;
++            return Some(self.nullable(f));
++        }
++        match ty {
++            Type::FutureOr { .. } => Some(t),
+             Type::Interface { .. } | Type::ExtensionType { .. } => {
+-                let args = self.as_instance_of(t, Some(future))?;
+-                let arg = *args.first()?;
++                let future = self.core.future_class;
++                let arg = *self.as_instance_of(t, future)?.first()?;
+                 Some(self.future(arg))
+@@ -285,33 +285,6 @@ impl<'a> BodyInferrer<'a> {
+             Type::TypeParameter { param, .. } if param != self.core.unknown_param => {
+-                let b = self.table.param(param).bound;
+-                self.instance_of_future(b, depth + 1)
+-            }
+-            Type::Intersection { bound, .. } => self.instance_of_future(bound, depth + 1),
+-            _ => None,
+-        }
+-    }
+-
+-    /// `_futureTypeOfBounded` (analyzer `type_system.dart`): `FutureOr<U>`,
+-    /// `Future<U>?` or `FutureOr<U>?`, also through the bound and then the
+-    /// promoted bound of a type variable.
+-    fn future_type_of_bounded(&mut self, t: TypeId, depth: u32) -> Option<TypeId> {
+-        if depth > 64 {
+-            return None;
+-        }
+-        match self.table.get(t).clone() {
+-            Type::FutureOr { .. } => Some(t),
+-            Type::Interface {
+-                class,
+-                nullable: true,
+-                ..
+-            } if Some(class) == self.core.future_class => Some(t),
+-            Type::TypeParameter { param, .. } if param != self.core.unknown_param => {
+-                let b = self.table.param(param).bound;
+-                self.future_type_of_bounded(b, depth + 1)
+-            }
+-            Type::Intersection { param, bound } => {
+-                let b = self.table.param(param).bound;
+-                self.future_type_of_bounded(b, depth + 1)
+-                    .or_else(|| self.future_type_of_bounded(bound, depth + 1))
++                let bound = self.table.param(param).bound;
++                self.derived_future_type(bound, depth + 1)
+             }
++            Type::Intersection { bound, .. } => self.derived_future_type(bound, depth + 1),
+             _ => None,
+@@ -670,8 +643,6 @@ impl<'a> BodyInferrer<'a> {
+                 if name.len() == 2
+-                    && crate::resolve::core_through_prefix(
+-                        self.program,
+-                        unit,
+-                        name[0].sym,
+-                        name[1].sym,
+-                    )
++                    && matches!(self.interner.resolve(name[1].sym), "dynamic" | "Never")
++                    && self
++                        .program
++                        .core_type_visible(unit, Some(name[0].sym), name[1].sym)
+                 {
+@@ -744,10 +715,8 @@ impl<'a> BodyInferrer<'a> {
+                     }
+-                    if matches!(self.interner.resolve(sym), "dynamic" | "Never")
+-                        && self
+-                            .program
+-                            .lookup_in_unit(unit, sym)
++                    let core_type = matches!(self.interner.resolve(sym), "dynamic" | "Never")
++                        && (self.program.lookup_in_unit(unit, sym))
+                             .and_then(|b| b.getter)
+                             .is_none()
+-                        && !args.is_empty()
+-                    {
++                        && self.program.core_type_visible(unit, None, sym);
++                    if core_type && !args.is_empty() {
+                         self.report_type_arguments(&text, 0, args.len(), span);
+@@ -755,13 +724,5 @@ impl<'a> BodyInferrer<'a> {
+                     match self.interner.resolve(sym) {
+-                        "dynamic" if self.program.lookup_in_unit(unit, sym).is_none() => {
+-                            return self.core.dynamic_;
+-                        }
++                        "dynamic" if core_type => return self.core.dynamic_,
+                         "void" => return self.core.void_,
+-                        "Never"
+-                            if self
+-                                .program
+-                                .lookup_in_unit(unit, sym)
+-                                .and_then(|b| b.getter)
+-                                .is_none() =>
+-                        {
++                        "Never" if core_type => {
+                             return if is_nullable {
+@@ -871,29 +832,12 @@ impl<'a> BodyInferrer<'a> {
+                     _ => {
+-                        let the_name = self.interner.resolve(name[name.len() - 1].sym);
+-                        match the_name {
+-                            "dynamic" if name.len() == 1 => return self.core.dynamic_,
+-                            "Never" if name.len() == 1 => {
+-                                return if is_nullable {
+-                                    self.table.decorate(
+-                                        self.core.null,
+-                                        crate::table::DisplayDecoration::NeverNullable,
+-                                    )
+-                                } else {
+-                                    self.core.never
+-                                };
+-                            }
+-                            "Null" if name.len() == 1 => return self.core.null,
+-                            _ => {
+-                                // A name that does not resolve to a type (`NamedTypeResolver`); a
+-                                // synthetic recovery name (without width) and an ambiguous reference
+-                                // (reported separately) are left out.
+-                                let ambiguous = binding.is_some_and(|b| b.ambiguous);
+-                                if range.start != range.end && !ambiguous {
+-                                    let found = binding.is_some_and(|b| b.getter.is_some());
+-                                    self.report_type_name(context, found, &text, range);
+-                                }
+-                                // The recovery type: `InvalidType`.
+-                                self.table.invalid(self.core.dynamic_)
+-                            }
++                        // A name that does not resolve to a type (`NamedTypeResolver`); a
++                        // synthetic recovery name (without width) and an ambiguous reference
++                        // (reported separately) are left out.
++                        let ambiguous = binding.is_some_and(|b| b.ambiguous);
++                        if range.start != range.end && !ambiguous {
++                            let found = binding.is_some_and(|b| b.getter.is_some());
++                            self.report_type_name(context, found, &text, range);
+                         }
++                        // The recovery type: `InvalidType`.
++                        self.table.invalid(self.core.dynamic_)
+                     }
+diff --git a/crates/types/src/resolve.rs b/crates/types/src/resolve.rs
+index a291e1dcd..139946216 100644
+--- a/crates/types/src/resolve.rs
++++ b/crates/types/src/resolve.rs
+@@ -369,22 +369,2 @@ pub enum TypeContext {
+ 
+-/// `prefix.sym` names `dart:core`'s `dynamic` or `Never`: the unit's library
+-/// imports `dart:core` with that prefix and its combinators let `sym` through
+-/// (`import 'dart:core' as core; core.dynamic d;`).
+-pub(crate) fn core_through_prefix(
+-    program: &Program,
+-    the_unit: UnitId,
+-    prefix: SymbolId,
+-    sym: SymbolId,
+-) -> bool {
+-    let lib = program.unit(the_unit).library;
+-    program.library(lib).imports.iter().any(|i| {
+-        Some(i.library) == program.core
+-            && i.prefix == Some(prefix)
+-            && i.combinators.iter().all(|c| match c {
+-                ast::Combinator::Show(ns) => ns.iter().any(|n| n.sym == sym),
+-                ast::Combinator::Hide(ns) => !ns.iter().any(|n| n.sym == sym),
+-            })
+-    })
+-}
+-
+ /// The analyzer's code and arguments for a type name that does not resolve
+@@ -753,33 +733,2 @@ impl<'a> OutlineResolver<'a> {
+     }
+-    /// The name `sym` from the `dart:core` namespace is in scope without a
+-    /// prefix: the library does not import core explicitly (the implicit
+-    /// import), or imports it without a prefix with combinators that let it
+-    /// through.
+-    fn visible_core(&self, the_unit: UnitId, sym: SymbolId) -> bool {
+-        let lib = self.program.unit(the_unit).library;
+-        if Some(lib) == self.program.core {
+-            return true;
+-        }
+-        // Like the outline's implicit core (`elements::outline`): only the import
+-        // of the defining unit counts (`LibraryFileKind`'s
+-        // `hasDartCoreImport`); an augmentation's
+-        // `import 'dart:core' as prefix0;` does not hide the library's `dynamic`.
+-        let principal = self.program.library(lib).units.first().copied();
+-        let imports = &self.program.library(lib).imports;
+-        let from_core: Vec<_> = imports
+-            .iter()
+-            .filter(|i| Some(i.library) == self.program.core && Some(i.unit) == principal)
+-            .collect();
+-        if from_core.is_empty() {
+-            return true;
+-        }
+-        from_core.iter().any(|i| {
+-            i.prefix.is_none()
+-                && i.combinators.iter().all(|c| match c {
+-                    ast::Combinator::Show(ns) => ns.iter().any(|n| n.sym == sym),
+-                    ast::Combinator::Hide(ns) => !ns.iter().any(|n| n.sym == sym),
+-                })
+-        })
+-    }
+-
+     fn warn(&mut self, the_unit: UnitId, d: Diagnostic) {
+@@ -2609,5 +2558,8 @@ impl<'a> OutlineResolver<'a> {
+                     // namespace: with core only through a prefix, they are undefined.
+-                    let special = self.interner.lookup("dynamic") == Some(sym)
+-                        || self.interner.lookup("Never") == Some(sym);
+-                    if special && !self.visible_core(unit_id, sym) {
++                    // A declaration of the program with the name comes first (`class Never {}`).
++                    let found = (self.program.lookup_in_unit(unit_id, sym)).and_then(|b| b.getter);
++                    let special = found.is_none()
++                        && (self.interner.lookup("dynamic") == Some(sym)
++                            || self.interner.lookup("Never") == Some(sym));
++                    if special && !self.program.core_type_visible(unit_id, None, sym) {
+                         if !crate::scope::should_ignore_undefined(
+@@ -2623,5 +2575,3 @@ impl<'a> OutlineResolver<'a> {
+                     }
+-                    let builtin = self.interner.lookup("dynamic") == Some(sym)
+-                        || self.interner.lookup("Never") == Some(sym);
+-                    if builtin && !args.is_empty() {
++                    if special && !args.is_empty() {
+                         self.warn(
+@@ -2631,3 +2581,3 @@ impl<'a> OutlineResolver<'a> {
+                     }
+-                    if self.interner.lookup("dynamic") == Some(sym) {
++                    if special && self.interner.lookup("dynamic") == Some(sym) {
+                         return self.core.dynamic_;
+@@ -2637,3 +2587,3 @@ impl<'a> OutlineResolver<'a> {
+                     }
+-                    if self.interner.lookup("Never") == Some(sym) {
++                    if special {
+                         return if is_nullable {
+@@ -2647,3 +2597,3 @@ impl<'a> OutlineResolver<'a> {
+                     }
+-                    if self.interner.lookup("Null") == Some(sym) {
++                    if matches!(found, Some(Element::Class(c)) if Some(c) == self.core.null_class) {
+                         return self.core.null;
+@@ -2896,3 +2846,5 @@ impl<'a> OutlineResolver<'a> {
+                     if self.interner.lookup("dynamic") == Some(member)
+-                        && core_through_prefix(self.program, unit_id, prefix, member)
++                        && self
++                            .program
++                            .core_type_visible(unit_id, Some(prefix), member)
+                     {
+@@ -2901,3 +2853,5 @@ impl<'a> OutlineResolver<'a> {
+                     if self.interner.lookup("Never") == Some(member)
+-                        && core_through_prefix(self.program, unit_id, prefix, member)
++                        && self
++                            .program
++                            .core_type_visible(unit_id, Some(prefix), member)
+                     {
+diff --git a/crates/types/src/resolved.rs b/crates/types/src/resolved.rs
+index 2e4777b11..1e6606b21 100644
+--- a/crates/types/src/resolved.rs
++++ b/crates/types/src/resolved.rs
+@@ -264,2 +264,6 @@ pub struct UnitBodyTypes {
+     pub redirect_types: std::collections::HashMap<ast::TypeId, TypeId>,
++    /// Of each `await e`: `flatten(S)`, with `S` the type of `e`, and whether a backend
++    /// tests that the value is a `Future` of that before awaiting it (the CFE's
++    /// `AwaitExpression.runtimeCheckType`); a value that is not is the result itself.
++    pub awaits: std::collections::HashMap<ast::ExprId, (TypeId, bool)>,
+ }
+@@ -317,2 +321,3 @@ impl UnitBodyTypes {
+             redirect_types: std::collections::HashMap::new(),
++            awaits: std::collections::HashMap::new(),
+         }
+@@ -357,2 +362,3 @@ impl UnitBodyTypes {
+             && self.redirect_types.is_empty()
++            && self.awaits.is_empty()
+     }
+@@ -469,2 +475,22 @@ impl UnitBodyTypes {
+ 
++impl UnitBodyTypes {
++    /// The name in the type literal `p.dynamic` or `p.Never`, with `p` an import prefix:
++    /// `dart:core`'s two names without an element, so `e` has no resolution.
++    pub fn prefixed_core_type<'n>(
++        &self,
++        ast: &ast::Ast,
++        interner: &'n dartforge_intern::Interner,
++        e: ast::ExprId,
++    ) -> Option<&'n str> {
++        let ast::ExprKind::Property { target, name, .. } = &ast.expr(e).kind else {
++            return None;
++        };
++        let name = interner.resolve(name.sym);
++        (matches!(name, "dynamic" | "Never")
++            && matches!(self.get_resolved(*target), Some(Resolved::Prefix(_)))
++            && self.get_resolved(e).is_none())
++        .then_some(name)
++    }
++}
++
+ /// Set of all body side tables of all units of the program.
+diff --git a/crates/types/src/subtyping.rs b/crates/types/src/subtyping.rs
+index 34cca1772..829e8edf2 100644
+--- a/crates/types/src/subtyping.rs
++++ b/crates/types/src/subtyping.rs
+@@ -18,4 +18,12 @@ pub struct SubtypeEnv<'a> {
+     visiting: HashSet<(TypeId, TypeId)>,
++    /// The type variable steps of the upper bound in progress (`bounds::up`).
++    pub(crate) bounding: Vec<(TypeId, TypeId)>,
+ }
+ 
++/// The nesting at which a query is given up: each level takes off one type constructor,
++/// one bound or one superinterface, so a type of a real program is far below it, and a
++/// query that gets there is one that grows (`class C<X> implements D<C<C<X>>>`, with a
++/// contravariant `D`), for which the rules have no answer either.
++const SUBTYPE_DEPTH: usize = 1000;
++
+ impl<'a> SubtypeEnv<'a> {
+@@ -31,2 +39,3 @@ impl<'a> SubtypeEnv<'a> {
+             visiting: HashSet::new(),
++            bounding: Vec::new(),
+         }
+@@ -57,5 +66,7 @@ pub fn is_subtype(t0: TypeId, t1: TypeId, env: &mut SubtypeEnv) -> bool {
+ 
+-    if !env.visiting.insert((t0, t1)) {
+-        // Avoids infinite recursion in cyclic F-bounds
+-        return true;
++    // `T0 <: T1` holds when the rules derive it: a derivation that needs itself is
++    // none. With `X extends FutureOr<X>`, `X <: Object` asks for `FutureOr<X> <:
++    // Object` and that for `X <: Object`; the answer is no, since `X` may be `int?`.
++    if env.visiting.len() >= SUBTYPE_DEPTH || !env.visiting.insert((t0, t1)) {
++        return false;
+     }
+diff --git a/crates/types/tests/subtyping_cases.rs b/crates/types/tests/subtyping_cases.rs
+index c93636b07..53a222cd6 100644
+--- a/crates/types/tests/subtyping_cases.rs
++++ b/crates/types/tests/subtyping_cases.rs
+@@ -6,3 +6,4 @@ use dartforge_elements::model::{ClassId, ClassKind, Element, LibraryId, Program}
+ use dartforge_intern::Interner;
+-use dartforge_types::hierarchy::build_class_hierarchy;
++use dartforge_types::bounds::up;
++use dartforge_types::hierarchy::{ClassHierarchy, build_class_hierarchy};
+ use dartforge_types::subtyping::{SubtypeEnv, is_subtype};
+@@ -587 +588,69 @@ fn test_table_60_normative_subtyping_cases() {
+ }
++
++/// Bounds that come back to their own variable: every query ends, and what the rules do
++/// not derive does not hold (`tests/language/least_upper_bound/
++/// least_upper_bound_greatest_closure_2_test.dart`, on which the 3.6.2 CFE overflows).
++#[test]
++fn bounds_that_name_their_variable() {
++    let mut h = TestHarness::new();
++    let hierarchy = ClassHierarchy::default();
++    let set_bound = |h: &mut TestHarness, x: TypeId, bound: TypeId| {
++        let Type::TypeParameter { param, .. } = *h.table.get(x) else {
++            panic!("not a type variable")
++        };
++        h.table.set_type_param_bound(param, bound);
++    };
++    let (object, any, int) = (h.core.object, h.core.object_nullable, h.core.int);
++    let or_object = h.future_or_type(object, false);
++    let or_object_null = h.future_or_type(object, true);
++    let or_any = h.future_or_type(any, false);
++    // `X extends FutureOr<X>` and `N extends FutureOr<N?>`: both may be `int?`.
++    let x = h.type_param("X", any);
++    let or_x = h.future_or_type(x, false);
++    set_bound(&mut h, x, or_x);
++    let n = h.type_param("N", any);
++    let n_null = dartforge_types::ops::nullable(n, &mut h.table);
++    let or_n = h.future_or_type(n_null, false);
++    set_bound(&mut h, n, or_n);
++    // `Y extends FutureOr<Z>`, `Z extends FutureOr<Y>`.
++    let y = h.type_param("Y", any);
++    let or_y = h.future_or_type(y, false);
++    let z = h.type_param("Z", or_y);
++    let or_z = h.future_or_type(z, false);
++    set_bound(&mut h, y, or_z);
++    // `List<List<…int…>>` and `List<List<…String…>>`, each deeper than the other limits.
++    let string = h.class_type("String", &[], false);
++    let nest = |h: &mut TestHarness, mut t: TypeId, levels: usize| {
++        for _ in 0..levels {
++            t = h.class_type("List", &[t], false);
++        }
++        t
++    };
++    let deep = [int, object, string].map(|t| nest(&mut h, t, 900));
++    let shallow = [int, string, object].map(|t| nest(&mut h, t, 60));
++
++    let mut env = SubtypeEnv::new(&mut h.table, &hierarchy, &h.core);
++    for v in [x, n, y, z] {
++        assert!(!is_subtype(v, object, &mut env));
++        assert!(!is_subtype(v, or_object, &mut env));
++        assert!(is_subtype(v, or_any, &mut env));
++        // `resources/type-system/upper-lower-bounds.md` of dart-lang/language, before the
++        // rule of the type variables: "UP(T1, T2) where OBJECT(T2) = T2 if T1 is
++        // non-nullable […], T2? otherwise". The test of the SDK writes that type as
++        // `FutureOr<Object?>`, a subtype and a supertype of it.
++        assert_eq!(up(v, or_object, &mut env), or_object_null);
++        assert_eq!(up(or_object, v, &mut env), or_object_null);
++        // An upper bound, also where the definition has no finite one.
++        let r = up(v, int, &mut env);
++        assert!(is_subtype(v, r, &mut env) && is_subtype(int, r, &mut env));
++        assert_eq!(up(v, env.core.never, &mut env), v);
++    }
++    assert!(is_subtype(or_any, or_object_null, &mut env));
++    assert!(is_subtype(or_object_null, or_any, &mut env));
++    assert!(is_subtype(x, or_x, &mut env));
++    assert_eq!(up(x, or_x, &mut env), or_x);
++    assert_eq!(up(or_n, n, &mut env), or_n);
++    assert!(is_subtype(deep[0], deep[1], &mut env));
++    assert!(!is_subtype(deep[0], deep[2], &mut env));
++    assert_eq!(up(shallow[0], shallow[1], &mut env), shallow[2]);
++}

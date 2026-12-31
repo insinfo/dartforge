@@ -7,6 +7,7 @@
 //! 4. `pub_corpus_type_checks`: packages from `references/pub` type-check.
 //! 5. `new_sali_type_checks`: the `new_sali` frontend and backend type-check.
 
+use dartforge_diagnostics::AnalyzerReference;
 use dartforge_elements::load::{load, load_lenient};
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_intern::Interner;
@@ -75,6 +76,7 @@ fn mock_sdk(dir: &Path) -> SdkLayout {
         class Record extends Object {}
         class Iterable<E> extends Object {
             int get length => 0;
+            E get first;
         }
         class List<E> extends Object implements Iterable<E> {
             int get length => 0;
@@ -87,6 +89,8 @@ fn mock_sdk(dir: &Path) -> SdkLayout {
             void operator []=(K key, V value);
         }
         class Set<E> extends Object implements Iterable<E> {}
+        external bool identical(Object? a, Object? b);
+        external void print(Object? object);
         "#,
     )
     .unwrap();
@@ -3378,7 +3382,144 @@ fn wildcard_of_representation_type_covers_extension_type() {
 /// Body and constant (`const_eval::verify`) diagnostics of a source over the
 /// SDK 3.6.2, or `None` (the test skips) when it is not available.
 fn constant_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
-    diagnostics_in_mode(source, false)
+    diagnostics_in_mode(source, false, false, AnalyzerReference::V3_6)
+}
+
+#[test]
+fn enum_values_are_constant_during_inference() {
+    let diags = diagnostics_of(
+        "enum Flag { off, on }
+         typedef State = Flag;
+         extension Ext on Flag { static Flag first() => Flag.off; }
+         void f() {
+           const first = Ext.first;
+           const all = Flag.values;
+           const nested = [State.values, [Flag.on]];
+           const map = {'flags': Flag.values};
+         }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+    let diags = diagnostics_of(
+        "enum E { a, b; static const all = values; }
+         enum G<T> { x<int>(1); const G(this.v); final T v; static const all = [values]; }
+         typedef S = E;
+         class A { final Object o; const A(this.o); const A.named({this.o = E.values}); }
+         class B extends A {
+           final List<E> l;
+           const B([List<E> l = S.values]) : l = l, super(E.values);
+           const B.redirect() : this(S.values);
+         }
+         @A(E.values)
+         extension type const X(List<E> v) { static const all = X(E.values); }
+         const spread = [...E.values], sets = {...E.values}, maps = {E.values: S.values};
+         const elements = [if (sets != maps) ...G.values else ...E.values];
+         const cond = sets != maps ? E.values : S.values, same = identical(E.values, S.values);
+         const rec = (E.values, name: G.values), typed = <List<E>>[E.values];
+         String f([List<E> l = E.values]) => '$l';
+         void g(Object o) { switch (o) { case E.values: print(f()); } }",
+    );
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+/// `E.values` and a value without arguments of a generic enum mention no
+/// parameter of the enum: bounds for the list, the inferred creation `E()` for
+/// the value.
+#[test]
+fn values_of_a_generic_enum_are_instantiated_to_bounds() {
+    let source = "enum G<T extends num> {
+          x(1), y<double>(2.5), z;
+          const G([this.v]);
+          final T? v;
+          static const all = values;
+          static final inferred = values;
+          static List<G<num>> get mine => values;
+          void look() { var l = values; l = [G.x]; }
+        }
+        enum U<T> { a, b(); const U(); }
+        enum D<T, S extends List<T>> { raw }
+        class K {
+          final G<int> one;
+          final List<G<num>> all;
+          const K(this.one, [this.all = G.values]);
+        }
+        const c = G.values;
+        const List<G<num>> typed = [G.x, G.y, G.z];
+        const Map<G<int>, int> keys = {G.x: 1};
+        const k = K(G.x);
+        void main() {
+          var l = G.values;
+          l = [G.y];
+          final num? v = l.first.v;
+          List<U<dynamic>> u = U.values;
+          D<dynamic, List<Object?>> d = D.raw;
+          print([v, u, d]);
+        }";
+    let diags = diagnostics_of(source);
+    assert!(diags.is_empty(), "{diags:?}");
+    if let Some(diags) = constant_diagnostics_of(source) {
+        assert!(diags.is_empty(), "{diags:?}");
+    }
+    let diags = diagnostics_of(
+        "enum G<T extends num> { x(1); const G(this.v); final T v; List<G<T>> get l => values; }
+         enum H<T extends num, U extends Map<T, U>?> { raw }",
+    );
+    assert_eq!(
+        code_names(&diags),
+        [
+            "return_of_invalid_type",
+            "type_argument_not_matching_bounds"
+        ],
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn enum_constants_and_sdk_constants_in_const_contexts() {
+    let source = "import 'dart:math' as math;
+        import 'dart:core';
+        import 'dart:core' as core;
+        enum Flag {
+          off(0), on(1);
+          const Flag(this.code);
+          final int code;
+          static const all = values;
+        }
+        typedef State = Flag;
+        const states = State.values;
+        class Holder {
+          static const items = Flag.values;
+          final List<Flag> flags;
+          final List<Flag> other;
+          const Holder([this.flags = State.values]) : other = Flag.values;
+        }
+        void main() {
+          const local = [State.on, Flag.all, Holder.items, states, Holder()];
+          const sdk = [core.Duration.secondsPerMinute, DateTime.january, math.pi];
+          print([local, sdk]);
+        }";
+    let Some(diags) = constant_diagnostics_of(source) else {
+        return;
+    };
+    assert!(diags.is_empty(), "{diags:?}");
+}
+
+#[test]
+fn written_getters_and_unknown_enum_members_are_not_constants() {
+    let source = "class Source { static int get values => 1; }
+        enum Flag { on, off }
+        void f() { const a = Source.values; const b = Flag.absent; }";
+    let diags = diagnostics_of(source);
+    assert!(
+        diags.iter().any(|d| {
+            d.message == CONST_INITIALIZED_WITH_NON_CONSTANT_VALUE.template
+                && &source[d.span.start..d.span.end] == "Source.values"
+        }),
+        "{diags:?}"
+    );
+    assert!(
+        code_names(&diags).contains(&"undefined_enum_constant"),
+        "{diags:?}"
+    );
 }
 
 #[test]
@@ -3501,6 +3642,72 @@ fn missing_argument_of_a_forwarded_constant_constructor() {
     }
 }
 
+/// What a declaration gives to the initializer of a constant constructor: a
+/// constructor and the `values` of an enum are constants for everyone, the
+/// static methods that the analyzer of 3.6 refuses are constants for the later
+/// ones and for the compilers, and nothing behind a deferred prefix is one, but
+/// for the constructors, and later the types, in the analyzer (FE65). A getter
+/// or a variable is not one either: the CFE only says so where a creation
+/// evaluates the initializer.
+#[test]
+fn constants_of_declarations_in_constant_initializers() {
+    for (value, for_analyzer, for_later, for_compilers) in [
+        ("C.st", true, true, true),
+        ("C.st<int>", true, true, true),
+        ("(C.st)", true, true, true),
+        ("E.st", false, true, true),
+        ("E.st<int>", false, true, true),
+        ("(E.st)<int>", false, true, true),
+        ("p.int.parse", false, true, true),
+        ("p.identical", true, true, true),
+        ("p.Object.new", true, true, true),
+        ("p.DateTime.now", true, true, true),
+        ("p.List<int>.filled", true, true, true),
+        ("N.values", true, true, true),
+        ("N.a", true, true, true),
+        ("C.getter", false, false, false),
+        ("C.variable", false, false, false),
+        ("E.inst", false, false, false),
+        ("d.pi", false, false, false),
+        ("d.max", false, false, false),
+        ("d.max<int>", false, false, false),
+        ("d.Random.new", true, true, false),
+        ("d.Random", false, true, false),
+        ("1 + d.pi", false, false, false),
+    ] {
+        let source = format!(
+            "import 'dart:core';
+            import 'dart:core' as p;
+            import 'dart:math' deferred as d;
+            class C {{
+              static T st<T>(T x) => x;
+              static int get getter => 1;
+              static int variable = 1;
+            }}
+            extension E on String {{
+              static T st<T>(T x) => x;
+              T inst<T>(T x) => x;
+            }}
+            enum N {{ a }}
+            class H {{ const H() : f = {value}; final Object f; }}
+            void main() {{ print(H().f); }}"
+        );
+        for (for_compile, reference, valid) in [
+            (false, AnalyzerReference::V3_6, for_analyzer),
+            (false, AnalyzerReference::V3_13, for_later),
+            (true, AnalyzerReference::V3_6, for_compilers),
+        ] {
+            let mode = diagnostics_in_mode(&source, !for_compile, for_compile, reference);
+            let Some(diags) = mode else { return };
+            let refused = code_names(&diags).contains(&"invalid_constant");
+            assert_eq!(
+                refused, !valid,
+                "{value}, {for_compile}, {reference:?}: {diags:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn constant_modern_explicit_shorthand_constructor_defaults() {
     let source = "// @dart=3.13\n
@@ -3523,12 +3730,14 @@ fn constant_modern_explicit_shorthand_constructor_defaults() {
 /// [`constant_diagnostics_of`] in the analyzer's mode (types keep their
 /// decoration and the pattern flow applies, as in `dartforge analyze`).
 fn analyzer_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
-    diagnostics_in_mode(source, true)
+    diagnostics_in_mode(source, true, false, AnalyzerReference::V3_6)
 }
 
 fn diagnostics_in_mode(
     source: &str,
     analyzer: bool,
+    for_compile: bool,
+    reference: AnalyzerReference,
 ) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
     let Some((_lib_dir, sdk)) = get_real_sdk() else {
         eprintln!("SDK 3.6.2 not available, skipping test.");
@@ -3538,9 +3747,13 @@ fn diagnostics_in_mode(
     let mut interner = Interner::new();
     let main_dart = tmp.path().join("main.dart");
     fs::write(&main_dart, source).unwrap();
-    let (prog, _) = load_lenient(&main_dart, &sdk, None, &mut interner);
+    let (mut prog, _) = load_lenient(&main_dart, &sdk, None, &mut interner);
+    for unit in &mut prog.units {
+        unit.reference = reference;
+    }
     let mut table = TypeTable::new();
     table.preserve_decoration = analyzer;
+    table.for_compile = for_compile;
     let core = CoreTypes::init(&mut table, &prog, &interner);
     let (mut outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
     let entry = prog.entry.expect("the entry library");

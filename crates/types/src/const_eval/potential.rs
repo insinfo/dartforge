@@ -158,6 +158,17 @@ pub fn collect_into(
                 collect_into(m, cx, *target, params_list, in_const, nodes);
                 return;
             }
+            if m.behind_deferred_prefix(u, e) && !m.analyzer_ignores_prefix(u, e) {
+                nodes.push(span);
+                return;
+            }
+            let is_constructor = matches!(
+                m.resolved(u, e),
+                Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. })
+            );
+            if is_constructor || m.is_constant_of_declaration(u, e) {
+                return;
+            }
             if matches!(a.expr(*target).kind, ExprKind::Identifier(_)) {
                 identifier(m, cx, e, params_list, nodes);
                 return;

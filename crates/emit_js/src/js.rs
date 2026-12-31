@@ -326,13 +326,88 @@ pub fn is_reserved(name: &str) -> bool {
     )
 }
 
-/// JS identifier for the Dart name of a local variable/function.
+/// The libraries of the SDK and the private names that a module declares
+/// besides those of [`is_reserved`], and the parameter that holds the named
+/// arguments of a function.
+fn is_module_name(name: &str) -> bool {
+    matches!(
+        name,
+        "_is"
+            | "_as"
+            | "_eval"
+            | "_bind"
+            | "_current"
+            | "_datum"
+            | "_yieldStar"
+            | "_array_flags"
+            | "_async_status_codes"
+            | "_dart2js_only"
+            | "_dart2js_runtime_metrics"
+            | "_invocation_mirror_constants"
+            | "_js"
+            | "_js_annotations"
+            | "_js_embedded_names"
+            | "_js_shared_embedded_names"
+            | "_late_helper"
+            | "_recipe_syntax"
+            | "_rti"
+            | "_runtime"
+            | "js_interop_unsafe"
+            | "opts"
+    )
+}
+
+/// `K<module>$…`, the names of the constant slots (`crate::const_slots`).
+fn is_slot_name(name: &str) -> bool {
+    name.strip_prefix('K')
+        .and_then(|rest| rest.split_once('$'))
+        .is_some_and(|(module, _)| !module.is_empty() && module.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// JS identifier for the Dart name of a local variable/function: never one that
+/// the prelude of the module declares, which the local would hide. The text of a
+/// constant tells its value because of this (`crate::const_slots`): a name of the
+/// prelude in it is not a local.
+///
+/// ```
+/// use dartforge_emit_js::js::ident;
+/// assert_eq!(ident("length"), "length");
+/// assert_eq!(ident("core"), "core$");
+/// assert_eq!(ident("_current"), "_current$");
+/// // `$length` is the alias of `dartx.length`; `length$` has one too.
+/// assert_eq!(ident("$length"), "l$$length");
+/// assert_eq!(ident("l$$length"), "l$l$$length");
+/// assert_eq!(ident("K1$0123456789ab"), "l$K1$0123456789ab");
+/// ```
 pub fn ident(name: &str) -> String {
     bump(&NAMES, 1);
-    if is_reserved(name) || name.starts_with("t$") || name.starts_with("L$") {
+    if name.starts_with('$') || name.starts_with("l$") || is_slot_name(name) {
+        // An alias of the prelude (`$length`, `$P_main__x`) may end in `$`, but
+        // none starts with `l`.
+        format!("l${name}")
+    } else if is_reserved(name)
+        || is_module_name(name)
+        || name.starts_with("t$")
+        || name.starts_with("L$")
+    {
         format!("{name}$")
     } else {
         name.to_string()
+    }
+}
+
+/// The name of a local whose JavaScript name `base` is taken, for the `n`th time:
+/// not `t$1` for `t`, which is a temporary (`FnEmitter::temp`).
+///
+/// ```
+/// use dartforge_emit_js::js::renamed;
+/// assert_eq!(renamed("x", 1), "x$1");
+/// assert_eq!(renamed("t", 1), "t$l1");
+/// ```
+pub fn renamed(base: &str, n: usize) -> String {
+    match base {
+        "t" => format!("t$l{n}"),
+        _ => format!("{base}${n}"),
     }
 }
 

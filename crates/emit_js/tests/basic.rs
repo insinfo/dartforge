@@ -214,3 +214,90 @@ fn extension_resolution() {
 fn extension_patterns_read_once() {
     check("extension_patterns_read_once");
 }
+
+/// Every identifier of `text`, outside its strings.
+fn identifiers(text: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut quote = None;
+    let mut word = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && (c.is_ascii_alphanumeric() || c == '_' || c == '$') {
+            word.push(c);
+            continue;
+        }
+        if !word.starts_with(|c: char| c.is_ascii_digit()) && !word.is_empty() {
+            names.insert(word.clone());
+        }
+        word.clear();
+        match quote {
+            Some(_) if c == '\\' => _ = chars.next(),
+            Some(q) if c == q => quote = None,
+            None if matches!(c, '"' | '`') => quote = Some(c),
+            _ => {}
+        }
+    }
+    names
+}
+
+/// The program of `tests/programs/names_of_the_emitter.dart` again, with locals and
+/// parameters named like everything that its own module names: temporaries,
+/// aliases, helpers, properties. It gives the same output, each function adding
+/// the locals that it declares.
+#[test]
+fn locals_named_like_the_names_of_the_emitter() {
+    const RESERVED: &str = "assert await break case catch class const continue default do else \
+        enum extends false final finally for if in is new null rethrow return super switch this \
+        throw true try var void while with yield";
+    let template = programs_dir().join("names_of_the_emitter.dart");
+    let source = std::fs::read_to_string(&template).unwrap();
+    let emitted = dartforge_emit_js::compile(&template, None, None).expect("compilation");
+    let used = identifiers(&source);
+    let mut names = std::collections::BTreeSet::new();
+    for (_, text) in &emitted.modules {
+        names.extend(identifiers(text));
+    }
+    // Those of other programs, of the production profile and of its numbering.
+    for prefix in [
+        "t$", "t$l", "t$w", "t$e", "t$ex", "t$st", "t$c", "t$m", "T$", "x$s", "L$s",
+    ] {
+        names.extend((0..12).map(|n| format!("{prefix}{n}")));
+    }
+    let others = "t$R t$M t$P t$C t$G t$O t$Q t$T0 t$constRecord t$constTearOff t$constInstance \
+        K1$0123456789ab $this $__dfp $add $_get $_set $plus args a opts self";
+    names.extend(others.split_whitespace().map(str::to_string));
+    names.retain(|n| !used.contains(n) && !RESERVED.split_whitespace().any(|r| r == n));
+    assert!(names.contains("t$0") && names.contains("opts") && names.contains("$length"));
+    let names: Vec<String> = names.into_iter().collect();
+    let out = std::env::temp_dir().join(format!("dartforge-names-{}", std::process::id()));
+    std::fs::create_dir_all(&out).unwrap();
+    // Each name is a parameter in one of the programs and a local in the other.
+    for turn in 0..2 {
+        // A named parameter cannot be private.
+        let parameter = |i: usize| i % 2 == turn && !names[i].starts_with('_');
+        let (mut parameters, mut locals, mut all) = (String::new(), String::new(), String::new());
+        for (i, n) in names.iter().enumerate() {
+            if parameter(i) {
+                parameters += &format!("int {n} = {i}, ");
+            } else {
+                locals += &format!("final {n} = {i};\n");
+            }
+            all += &format!("final {n} = {i};\n");
+        }
+        let sum: String = names.iter().map(|n| format!(" + {n}")).collect();
+        let text = source
+            .replace("/*parameters*/", &format!(", {{{parameters}}}"))
+            .replacen("/*locals*/", &locals, 1)
+            .replace("/*locals*/", &all)
+            .replace("/*sum*/", &sum);
+        let file = out.join(format!("names_{turn}.dart"));
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(
+            compile_and_run(&file),
+            dart_run(&file),
+            "{}",
+            file.display()
+        );
+    }
+    std::fs::remove_dir_all(&out).unwrap();
+}

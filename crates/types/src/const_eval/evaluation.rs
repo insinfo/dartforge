@@ -2528,6 +2528,69 @@ impl<'a> Engine<'a> {
             .filter(|k| self.extension_primary_of(*k, Some(name.sym)).is_some())
     }
 
+    /// Is `e` a constant that a declaration has without a `const` variable: the
+    /// `values` of an enum or the tear-off of a static method, with or without
+    /// an import prefix? The analyzer of 3.6 refuses the static method of an
+    /// extension and the one that has both a prefix and a declaration in front
+    /// of its name; the CFE and the later analyzers have one rule for all.
+    pub fn is_constant_of_declaration(&self, u: UnitId, e: ExprId) -> bool {
+        let function = match self.resolved(u, e) {
+            Some(
+                Resolved::Element(Element::Function(f))
+                | Resolved::Member {
+                    member: MemberRef::Function(f),
+                    ..
+                }
+                | Resolved::ExtensionMember { member: f, .. },
+            ) => self.program.function(*f),
+            _ => return false,
+        };
+        if super::enum_values_owner(self.program, function).is_some() {
+            return true;
+        }
+        (self.table.for_compile || self.later_analyzer(u))
+            && function.static_
+            && function.kind == FunctionKind::Function
+    }
+
+    /// Whether the rules of the analyzer are those of a version after 3.6.
+    fn later_analyzer(&self, u: UnitId) -> bool {
+        !self.table.for_compile
+            && self.program.library_reference(self.program.unit(u).library)
+                != dartforge_diagnostics::AnalyzerReference::V3_6
+    }
+
+    /// Does the analyzer accept `e` as a constant without looking at its
+    /// deferred prefix? A constructor, and a type for the later analyzers.
+    pub fn analyzer_ignores_prefix(&self, u: UnitId, e: ExprId) -> bool {
+        match self.resolved(u, e) {
+            Some(Resolved::Constructor(_) | Resolved::ForwardedConstructor { .. }) => {
+                !self.table.for_compile
+            }
+            Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => {
+                self.later_analyzer(u)
+            }
+            _ => false,
+        }
+    }
+
+    /// Does the path `e` (`p.a`, `p.C.a`, `p.C<int>.new`) start with a deferred
+    /// prefix? Nothing behind one is a constant.
+    pub fn behind_deferred_prefix(&self, u: UnitId, e: ExprId) -> bool {
+        let a = self.ast(u);
+        let mut root = e;
+        while let ExprKind::Property { target, .. } | ExprKind::TypeArguments { target, .. } =
+            &a.expr(root).kind
+        {
+            root = *target;
+        }
+        let is_prefix = matches!(
+            self.resolved(u, root),
+            Some(Resolved::Prefix(_) | Resolved::Element(Element::Prefix(..)))
+        );
+        is_prefix && self.deferred_prefix(u, root)
+    }
+
     /// The class that `r` names; for a compiler, also through a `typedef` of an
     /// extension type.
     fn extension_type_named(&self, r: &Resolved) -> Option<ClassId> {
@@ -2553,17 +2616,25 @@ impl<'a> Engine<'a> {
         let ExprKind::Identifier(n) = &self.ast(u).expr(p).kind else {
             return false;
         };
-        let lib = self.program.unit(u).library;
-        let mut imports = self
-            .program
-            .library(lib)
-            .imports
-            .iter()
-            .filter(|i| i.unit == u && i.prefix == Some(n.sym));
-        match (imports.next(), imports.next()) {
-            (Some(i), None) => i.deferred,
-            _ => false,
+        self.deferred_prefix_name(u, n.sym)
+    }
+
+    /// [`Self::deferred_prefix`] by the name of the prefix. A part sees the
+    /// prefixes of the file that includes it, unless it has an import with the
+    /// same one.
+    pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
+        let lib = self.program.library(self.program.unit(u).library);
+        let mut file = Some(u);
+        for _ in 0..lib.units.len() {
+            let Some(unit) = file else { break };
+            let mut imports =
+                (lib.imports.iter()).filter(|i| i.unit == unit && i.prefix == Some(prefix));
+            if let Some(i) = imports.next() {
+                return i.deferred && imports.next().is_none();
+            }
+            file = lib.unit_parents.get(&unit).copied();
         }
+        false
     }
 
     /// `_getDeferredLibraryError` (3.6.2 `evaluation.dart:1873-1933`): the code
@@ -2945,16 +3016,7 @@ impl<'a> Engine<'a> {
             })
             | Some(Resolved::ExtensionMember { member: f, .. }) => {
                 let fe = self.program.function(f);
-                // An enum's `values`: the synthetic `const` field whose initializer
-                // is the list of the constants (`LibraryBuilder.buildEnumChildren`);
-                // in the model, a static getter without a node.
-                if fe.node == FunctionRef::None
-                    && fe.static_
-                    && fe.kind == FunctionKind::Getter
-                    && let Some(k) = fe.class
-                    && self.program.class(k).kind == ClassKind::Enum
-                    && self.interner.resolve(fe.name) == "values"
-                {
+                if let Some(k) = super::enum_values_owner(self.program, fe) {
                     return self.enum_values(u, error_at, k);
                 }
                 if fe.kind == FunctionKind::ImplicitAccessor
@@ -3117,16 +3179,24 @@ impl<'a> Engine<'a> {
         self.generic(u, error_at, false)
     }
 
+    /// The enum `k` as `k.values` has it, `List<k>`: instantiated to bounds.
+    fn raw_enum(&mut self, k: ClassId) -> TypeId {
+        let list = self
+            .interner
+            .lookup("values")
+            .and_then(|s| self.program.class(k).static_members.get(&s))
+            .map(|f| self.outline.functions[f.0 as usize].return_type);
+        match list.map(|t| self.table.get(t)) {
+            Some(Type::Interface { args, .. }) if args.len() == 1 => args[0],
+            _ => self.core.dynamic_,
+        }
+    }
+
     /// The value of `E.values`: `List<E>` with the value of each constant, in
     /// order; an invalid constant invalidates the list (without its own
     /// report).
     fn enum_values(&mut self, u: UnitId, error_at: ExprId, k: ClassId) -> R {
-        let n = self.program.class(k).type_params.len();
-        let element = self.table.intern(Type::Interface {
-            class: k,
-            args: vec![self.core.dynamic_; n].into_boxed_slice(),
-            nullable: false,
-        });
+        let element = self.raw_enum(k);
         let element = self.erase(element);
         let typ = self.interface(self.core.list_class, vec![element]);
         let mut list = Vec::new();
@@ -3543,7 +3613,6 @@ impl<'a> Engine<'a> {
         decl: ast::DeclId,
         index: usize,
     ) -> Constant {
-        let _ = (unit, decl);
         let Some(k) = self.program.variable(v).class else {
             return Constant::Value(Value::new(
                 self.core.dynamic_,
@@ -3553,18 +3622,30 @@ impl<'a> Engine<'a> {
                 },
             ));
         };
-        // The constant's type (the written instantiation, `a<int>()`, or the one
-        // from the bounds), like the analyzer's `DartObject`.
+        // The constant's type (the written instantiation, `a<int>()`, the inferred
+        // one, or the bounds), like the analyzer's `DartObject`.
         let vd = &self.outline.variables[v.0 as usize];
         let typ = match vd.declared_type.or(vd.inferred) {
             Some(t) => t,
             None => {
-                let n = self.program.class(k).type_params.len();
-                self.table.intern(Type::Interface {
-                    class: k,
-                    args: vec![self.core.dynamic_; n].into_boxed_slice(),
-                    nullable: false,
-                })
+                let inferred = match &self.ast(unit).decl(decl).kind {
+                    ast::DeclKind::Enum(en) => en.constants.get(index),
+                    _ => None,
+                }
+                .and_then(|value| {
+                    self.body
+                        .units
+                        .get(unit.0 as usize)?
+                        .instantiation(value.arguments_start())
+                });
+                match inferred {
+                    Some(args) => self.table.intern(Type::Interface {
+                        class: k,
+                        args: args.into(),
+                        nullable: false,
+                    }),
+                    None => self.raw_enum(k),
+                }
             }
         };
         let the_name = self.interner.resolve(self.program.variable(v).name);
