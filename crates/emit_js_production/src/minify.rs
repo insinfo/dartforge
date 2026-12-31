@@ -1303,7 +1303,7 @@ pub fn minify_for(
         crate::private_names::group_extension_symbols(&allocator, &mut program);
         crate::private_names::drop_bare_extension_reads(&mut program);
     }
-    if let Some(cited) = legacy.as_deref_mut() {
+    if let Some(cited) = legacy {
         cited.read_members(&program);
         cited.drop_members(|n| names.is_only_of_dart(n));
     }
