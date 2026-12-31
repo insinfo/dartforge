@@ -16,8 +16,12 @@ nothing asks `is int`/`is double`.
   fuzz-js-ssa.py --bin DIR --out DIR [--seed N] [--count N] [--jobs N] [--functions N]
   fuzz-js-ssa.py --bin DIR --out DIR --reduce SEED
 
-`DIR` (--bin) has `dartforge-jsprod`; `dart` comes from $DART_SDK and `node`
-from PATH. Exit code 1 when a program fails; `vm-differs` is only reported.
+With `--native` the same programs go through the native compiler instead: the
+executable without optimization and the production one, with the verifier of the
+HIR after each pass, must print what the VM prints.
+
+`DIR` (--bin) has `dartforge-jsprod`, or `dartforge` with `--native`; `dart`
+comes from $DART_SDK and `node` from PATH. Exit code 1 when a program fails; `vm-differs` is only reported.
 """
 
 import argparse
@@ -1445,8 +1449,9 @@ def split_args(text):
 
 # ------------------------------------------------------------------ running
 class Runner:
-    def __init__(self, bin_dir, out, verify=True):
-        self.bin = os.path.join(bin_dir, "dartforge-jsprod")
+    def __init__(self, bin_dir, out, verify=True, native=False):
+        self.native = native
+        self.bin = os.path.join(bin_dir, "dartforge" if native else "dartforge-jsprod")
         self.out = os.path.abspath(out)
         self.dart = os.path.join(os.environ["DART_SDK"], "bin", "dart")
         self.verify = verify
@@ -1470,6 +1475,8 @@ class Runner:
         code, vm, err = self.sh([self.dart, "run", src])
         if code != 0:
             return "invalid", err[:1500]
+        if self.native:
+            return self.run_native(src, vm)
         report = src[:-5] + ".rep"
         if os.path.exists(report):
             os.remove(report)
@@ -1499,6 +1506,22 @@ class Runner:
             return f"{wrong}-differs", first_difference(got["off"], got["ssa"], "off", "ssa")
         if got["ssa"] != vm:
             return self.decide(src, vm, got["ssa"])
+        return "ok", ""
+
+    def run_native(self, src, vm):
+        """The native executables against the VM: nothing is of the web here."""
+        env = {"DARTFORGE_HIR_VERIFY": str(int(self.verify))}
+        for mode, options in (("development", []), ("production", ["--optimize"])):
+            program = f"{src[:-5]}.{mode}"
+            code, out, err = self.sh([self.bin, "compile-native", src, *options, "-o", program], env, limit=300)
+            if code != 0:
+                return f"{mode}-compile", (out + err)[:1500]
+            code, got, err = self.sh([program])
+            os.remove(program)
+            if code != 0:
+                return f"{mode}-crash", first_difference(vm, got, right="native") + f"\nexit {code}: {err[:600]}"
+            if got != vm:
+                return f"{mode}-differs", first_difference(vm, got, right="native")
         return "ok", ""
 
     def decide(self, src, vm, ours):
@@ -1608,10 +1631,11 @@ def main():
     p.add_argument("--functions", type=int, default=60)
     p.add_argument("--jobs", type=int, default=4)
     p.add_argument("--reduce", type=int)
+    p.add_argument("--native", action="store_true", help="the native compiler instead of the JavaScript one")
     p.add_argument("--no-verify", action="store_true", help="only the outputs decide, not the verifier of the graph")
     p.add_argument("--keep", action="store_true", help="keep the files of the programs that pass")
     a = p.parse_args()
-    runner = Runner(os.path.abspath(a.bin), a.out, not a.no_verify)
+    runner = Runner(os.path.abspath(a.bin), a.out, not a.no_verify, a.native)
     if a.reduce is not None:
         fs = program(a.reduce, a.functions)
         name = f"r{a.reduce}"
@@ -1651,6 +1675,9 @@ def main():
             bad += status != "vm-differs"
             web += status == "vm-differs"
             print(f"seed {seed}: {status}\n{info}", flush=True)
+    if a.native:
+        print(f"{a.count} programs, {bad} failed, {time.time() - start:.0f}s")
+        return 1 if bad else 0
     taken, total = why.pop("ok", 0), sum(why.values())
     total += taken
     print(f"{a.count} programs, {bad} failed, {web} where dart2js agrees and the VM does not, {time.time() - start:.0f}s; {taken} of {total} functions written by the slice")
