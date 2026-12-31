@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // An object pattern of an extension type (or of an alias) without type
 // arguments takes them from the type of the matched value, and its bounds when
 // that type says nothing.

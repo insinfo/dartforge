@@ -1,4 +1,5 @@
 // ddc-wrong: dartdevc 3.6.2 names the type parameters of a generic function type T1, T2, ... in its text, where the VM writes Y0, Y1, ...; nothing else differs.
+// prod-list-class: 1, 42: dart2js cannot be the reference, because it names type parameters as dartdevc does.
 // Redirecting factories and constructor tear-offs of classes and extension
 // types: defaults, inferred arguments, signatures, constants.
 class C<T> { final T v; final int n; C(this.v, {this.n = 4}); factory C.a(T v, {int n}) = C<T>; factory C.l(T v) = D<T>; const factory C.k(T v) = Kc<T>; static List<X> mk<X>(X x) => [x]; Type get ty => T; }

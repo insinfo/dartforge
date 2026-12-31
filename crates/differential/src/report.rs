@@ -271,7 +271,8 @@ impl ProgramResult {
     /// out of the `LateInitializationError` messages, as `dart2js -O2`
     /// (`omitLateNames`; `docs/JS-PRODUCAO-TAMANHO.md` §13.5). Off when the
     /// compiler keeps them (`DARTFORGE_JSPROD_LATE_NAMES=0`). The report names
-    /// every program where it applied.
+    /// every program where it applied. The lines of `// prod-list-class:` have
+    /// the class of the list.
     pub fn production_reference(&self) -> Cow<'_, Output> {
         let r = self
             .program
@@ -280,6 +281,15 @@ impl ProgramResult {
             .or(self.production_oracle.as_ref())
             .or(self.program.prod_follows_vm.as_ref().map(|_| &self.dart))
             .map_or_else(|| self.reference(), Cow::Borrowed);
+        let r = if self.program.prod_list_class.is_empty() {
+            r
+        } else {
+            Cow::Owned(Output {
+                stdout: with_list_class(&r.stdout, &self.program.prod_list_class),
+                stderr: r.stderr.clone(),
+                code: r.code,
+            })
+        };
         // `-O1` keeps the names, as `dart2js -O1`.
         if std::env::var("DARTFORGE_JSPROD_LATE_NAMES").is_ok_and(|v| v == "0")
             || crate::levels::level() < 2
@@ -324,6 +334,20 @@ impl ProgramResult {
                     || crate::levels::excluded(&self.program.name).is_some()
             })
     }
+}
+
+/// `text` with `JSArray<` in place of the first `List<` of each of `lines`.
+fn with_list_class(text: &str, lines: &[usize]) -> String {
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(i, line)| {
+            if lines.contains(&(i + 1)) {
+                line.replacen("List<", "JSArray<", 1)
+            } else {
+                line.to_string()
+            }
+        })
+        .collect()
 }
 
 /// The column of the expected output, with the marker that declares it.

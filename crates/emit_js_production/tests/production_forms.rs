@@ -12,9 +12,13 @@
 //! dynamic `toJson` of a class that has one. The
 //! program gives the
 //! VM's answers at each level, with the switches and without them.
+//! The reference is dart2js: the class of a list has another name in the VM.
 
 use std::path::Path;
 use std::process::Command;
+
+#[path = "support/dart2js.rs"]
+mod dart2js;
 
 const SWITCHES: &[&str] = &[
     "DARTFORGE_JSPROD_CONST_SLOTS",
@@ -37,20 +41,10 @@ const SWITCHES: &[&str] = &[
 
 #[test]
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
-fn production_forms_match_the_vm() {
+fn production_forms_match_dart2js() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../emit_js/tests/programs/production_forms.dart");
-    let vm = Command::new("dart")
-        .arg("run")
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "{}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-    let expected = String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n");
+    let expected = dart2js::printed(&source);
     let directory = std::env::temp_dir().join(format!(
         "dartforge-production_forms-{}-{}",
         std::process::id(),

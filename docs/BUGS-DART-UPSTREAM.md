@@ -116,6 +116,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
 | UP95 | dartdevc | programa válido que não roda | um parâmetro com o nome de um parâmetro de tipo da mesma função (`int f<T>(int T)`), ou um local do corpo com esse nome, sai com o mesmo nome em JavaScript, e o módulo tem erro de sintaxe | corrigido no 3.14.5 | não buscado |
 | UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
+| UP100 | dart2js | resultado errado sem aviso | `<Object?>[1].runtimeType` é `JSArray<dynamic>` e o da lista `const` é `JSArray<Object?>`: dois tipos diferentes para o mesmo | continua no 3.14.5 | não buscado |
+| UP101 | dartdevc | resultado errado sem aviso | `catch (e)` não apanha `null` nem `undefined` lançados pelo JavaScript | continua no 3.14.5 | não buscado |
 | UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
@@ -2085,6 +2087,47 @@ class G<T> { G.named(); }
 - **Actual:** `dart run` 3.6.2 and 3.14.5 refuse the program: `The static type of the explicit instantiation operand must be a generic function type but is 'Type'.`
 - **Notes:** The reverse also happens. `print(p.G.named<int>);` is accepted through the deferred prefix and prints the same closure. Without `deferred` the front end refuses it (`A constructor tear-off can't have type arguments after the constructor name.`), and `dart analyze` refuses it in both cases.
 - *Origem:* programa sobre a identidade das instanciações por prefixo `deferred` (N83), 31/12/2026.
+
+### UP100
+
+**dart2js: the runtime type of `<Object?>[]` is that of `<dynamic>[]`, unless the list is constant**
+
+```dart
+void main() {
+  print(<Object?>[1].runtimeType);
+  print(const <Object?>[1].runtimeType);
+  print(<Object?>[1].runtimeType == const <Object?>[1].runtimeType);
+}
+```
+
+- **Expected:** `Object?` as the type argument of the two lists, and `true`, as in the VM and in dartdevc 3.6.2.
+- **Actual:** in 3.6.2 and 3.14.5, `JSArray<dynamic>`, `JSArray<Object?>` and `false`, from `-O0` to `-O4` in 3.6.2 (3.14.5 checked at `-O1`).
+- **Notes:** a literal whose type argument is a top type probably gets no type at all, and an array without one is read as `JSArray<dynamic>`.
+- *Origem:* the case of JS174 (`corpus/js/797`).
+
+### UP101
+
+**dartdevc: `catch (e)` does not catch a `null` thrown by JavaScript**
+
+```dart
+import 'dart:js_interop';
+
+@JS('eval')
+external JSAny? evaluate(String source);
+
+void main() {
+  try {
+    evaluate('throw null');
+  } catch (e) {
+    print('caught $e');
+  }
+}
+```
+
+- **Expected:** `caught` and a text, as dart2js 3.6.2, which gives `Throw of null ('null' from JavaScript)`: a `catch` without `on` catches everything.
+- **Actual:** in 3.6.2 and 3.14.5 the `null` leaves the `try` and ends the program. So does `undefined`.
+- **Notes:** the clause is compiled as a test of `Object`, which `null` does not pass, and `getThrown` returns the `null` as it is.
+- *Origem:* the case of JS173. Our development profile follows dartdevc; production follows dart2js.
 
 ## Como repetir
 

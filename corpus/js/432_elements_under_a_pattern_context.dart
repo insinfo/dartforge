@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // A pattern gives part of the context of a literal: the literal is of `dynamic`,
 // but each `dynamic` element is converted to what the context says, so a wrong
 // one throws `TypeError` before the pattern is matched (JS36).

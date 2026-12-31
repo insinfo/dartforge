@@ -1,4 +1,5 @@
 // ddc-wrong: dartdevc 3.6.2 names the type parameters of a generic function type T1, T2, ... in its text, where the VM writes Y0, Y1, ...; nothing else differs.
+// prod-list-class: 38, 39: dart2js cannot be the reference, because it names type parameters as dartdevc does and then calls a method that it did not write.
 // Tear-offs of extension members in loops, generic and instantiated, with
 // optional parameters, on nullable and function receivers; two tear-offs are
 // never equal.

@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // What an unqualified name denotes inside an extension type: a local, a
 // parameter, the representation field, a member, a library declaration.
 int x = 100; String name = 'top'; int f() => 1; int get g => 7; set w(int v) => print('top w $v');

@@ -22,7 +22,13 @@
 //! * `// prod-follows-dart2js: reason` — with `// diverge-ddc:`, the three
 //!   official tools differ (the text of an object with the name of its class
 //!   in the library of each one): the development profile follows DDC and the
-//!   production one `dart2js -O1`, the level that keeps the names;
+//!   production one `dart2js -O1`, the level that keeps the names. Without
+//!   `// diverge-ddc:`, the VM and DDC agree, and stay the reference of the
+//!   development profile;
+//! * `// prod-list-class: 1, 6: reason` — in these lines of the output (from 1)
+//!   the production profile writes the class of a list, `JSArray<int>`, where
+//!   the reference has its first `List<`. For a program that cannot follow
+//!   dart2js, which differs in something else (the reason);
 //! * `// vm-wrong: reason` — the VM violates the language on this program
 //!   (the reason is the written argument); the reference of every mode is
 //!   the versioned expected output next to the entry (`<entry
@@ -71,6 +77,8 @@ pub struct Program {
     /// Reason declared in the header (`// prod-follows-dart2js: …`) when the
     /// production profile answers to dart2js, which differs from DDC and the VM.
     pub prod_follows_dart2js: Option<String>,
+    /// `// prod-list-class: 1, 6: …`: the lines of the output with the class of a list.
+    pub prod_list_class: Vec<usize>,
     /// Reason declared in the header (`// diverge-hosts: …`) when the browser
     /// and the executor print different things by definition.
     pub diverge_hosts: Option<String>,
@@ -119,6 +127,7 @@ pub struct Header {
     pub prod_follows_vm: Option<String>,
     /// Reason declared in the header (`// prod-follows-dart2js: …`).
     pub prod_follows_dart2js: Option<String>,
+    pub prod_list_class: Vec<usize>,
     pub diverge_hosts: Option<String>,
     pub ddc_wrong: Option<String>,
     pub vm_wrong: Option<String>,
@@ -187,6 +196,12 @@ pub fn read_header(source: &str) -> Header {
         } else if let Some(m) = rest.strip_prefix("prod-follows-dart2js:") {
             c.prod_follows_dart2js
                 .get_or_insert_with(|| m.trim().to_string());
+        } else if let Some(m) = rest.strip_prefix("prod-list-class:") {
+            let lines = m.split_once(':').map_or("", |(lines, _)| lines);
+            c.prod_list_class = lines
+                .split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect();
         } else if let Some(m) = rest.strip_prefix("diverge-hosts:") {
             c.diverge_hosts.get_or_insert_with(|| m.trim().to_string());
         } else if let Some(m) = rest.strip_prefix("ddc-wrong:") {
@@ -256,6 +271,7 @@ impl Program {
             diverge_ddc: c.diverge_ddc,
             prod_follows_vm: c.prod_follows_vm,
             prod_follows_dart2js: c.prod_follows_dart2js,
+            prod_list_class: c.prod_list_class,
             diverge_hosts: c.diverge_hosts,
             ddc_wrong: c.ddc_wrong,
             vm_wrong: c.vm_wrong,
@@ -281,6 +297,7 @@ impl Program {
             diverge_ddc: None,
             prod_follows_vm: None,
             prod_follows_dart2js: None,
+            prod_list_class: vec![],
             diverge_hosts: None,
             ddc_wrong: None,
             vm_wrong: None,
@@ -498,6 +515,9 @@ mod tests {
         assert_eq!(h.diverge_ddc, Some("a".into()));
         assert_eq!(h.prod_follows_dart2js, Some("b".into()));
         assert_eq!(h.prod_follows_vm, None);
+        assert_eq!(h.prod_list_class, Vec::<usize>::new());
+        let h = read_header("// prod-list-class: 1, 11: the names of dart2js\n");
+        assert_eq!(h.prod_list_class, vec![1, 11]);
     }
 
     #[test]
