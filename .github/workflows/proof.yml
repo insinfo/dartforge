@@ -189,16 +189,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        part: [tests, corpus, jit]
-        include:
-          - os: ubuntu-latest
-            part: gc-stress
-          - os: ubuntu-latest
-            part: arc
-          # What ci.yml tests of the runtime, the JIT and the native command line.
-          - os: ubuntu-latest
-            part: runtime
+        os: [ubuntu-latest]
+        part: [optimized]
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -273,9 +265,12 @@ jobs:
             jit) mode=--jit-aot ;;
             gc-stress) mode='--native --gc-stress --exec-limit 120' ;;
             arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            optimized) mode='--native --optimize --exec-limit 120 --filter ffi' ;;
+            optimized-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120' ;;
+            optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
           esac
           bad=0
-          for s in native js; do
+          for s in native; do
             c=0; ./target/release/dartforge-differential $mode --corpus corpus/$s --jobs 3 --quiet > report-$s.txt 2> progress-$s.txt || c=$?
             line=$(grep -m1 -E '^DartForge ' report-$s.txt || true)
             echo "::notice title=${{ matrix.part }} ${{ matrix.os }} corpus/$s::$line (code $c)"

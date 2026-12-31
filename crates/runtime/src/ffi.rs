@@ -519,6 +519,21 @@ mod dl {
     #[cfg(not(target_os = "linux"))]
     pub const RTLD_DEFAULT: *mut std::ffi::c_void = -2isize as *mut std::ffi::c_void;
 
+    /// The system libraries that the process of the official `dart` always has. An executable
+    /// only has those that the code kept by the link needs, so a name of `libm` could be missing.
+    /// They are loaded, for the whole process, by the first name that is not found.
+    #[cfg(target_os = "linux")]
+    pub fn load_system_libraries() {
+        const RTLD_GLOBAL: i32 = 0x100;
+        static LOADED: std::sync::Once = std::sync::Once::new();
+        LOADED.call_once(|| {
+            for name in [c"libm.so.6", c"libpthread.so.0", c"libdl.so.2"] {
+                // SAFETY: a valid C name; null when the system does not have the library.
+                unsafe { dlopen(name.as_ptr(), RTLD_LAZY | RTLD_GLOBAL) };
+            }
+        });
+    }
+
     /// The last `dl*` message.
     pub fn error() -> String {
         // SAFETY: `dlerror` returns null or a string valid until the next call.
@@ -631,7 +646,14 @@ fn search_for(handle: i64, name: &std::ffi::CStr) -> usize {
     {
         let h = if handle == PROCESS_HANDLE { dl::RTLD_DEFAULT } else { handle as *mut std::ffi::c_void };
         // SAFETY: a handle from `dlopen` (or `RTLD_DEFAULT`) and a valid C name.
-        unsafe { dl::dlsym(h, name.as_ptr()) as usize }
+        let search = || unsafe { dl::dlsym(h, name.as_ptr()) as usize };
+        let p = search();
+        #[cfg(target_os = "linux")]
+        if p == 0 {
+            dl::load_system_libraries();
+            return search();
+        }
+        p
     }
     #[cfg(windows)]
     {
