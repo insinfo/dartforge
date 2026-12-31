@@ -124,7 +124,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `a == b`.
-    fn equal(&mut self, a: Operand, b: Operand) -> Operand {
+    pub(super) fn equal(&mut self, a: Operand, b: Operand) -> Operand {
         let (ta, tb) = (self.operand_type(&a), self.operand_type(&b));
         if Self::is_numeric_scalar(ta) && Self::is_numeric_scalar(tb) {
             if ta == Type::I64 && tb == Type::I64 {
@@ -142,6 +142,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if ta != Type::Ref && tb != Type::Ref {
             // Scalars of different types (`1 == true`): never equal.
             return Operand::Constant(Constant::Bool(false));
+        }
+        // An unboxed number on the left: its `==` is known and cannot call
+        // program code, so the answer comes inline, without boxing it.
+        let scalar_left = match ta {
+            Type::I64 => Some("df.equal_int"),
+            Type::F64 => Some("df.equal_double"),
+            _ => None,
+        };
+        if let Some(name) = scalar_left {
+            return self.emit(
+                Instruction::CallRuntime {
+                    name: name.to_string(),
+                    args: vec![(a, ta), (b, Type::Ref)],
+                    ret_ty: Type::I1,
+                },
+                Type::I1,
+            );
         }
         let a = self.coerce(a, Type::Ref);
         let b = self.coerce(b, Type::Ref);

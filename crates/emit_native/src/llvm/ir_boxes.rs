@@ -53,6 +53,11 @@ const CAB_CLOSURE: u64 = layout::header_word(state::YOUNG, flags::INSTANCE, 4, c
 ///   compares with them, and the rest goes to the runtime.
 /// * `@df.identical`: `identical` (§2.10) — the same handle, or two `_Mint`/
 ///   `_Double` with the same bits.
+/// * `@df.equal_int`/`@df.equal_double`: `v == b` of an unboxed `int`/`double`
+///   with any object, as the `==` of `_IntegerImplementation` and `_Double`
+///   (a number on the other side by value, whatever else `false`).
+/// * `@df.equal_ref`: `a == b` when a small `int` on the left or a null side
+///   decides it (1 or 0); 2 when the `==` of the class of `a` has to run.
 /// * `@df.arg_index(desc, hash)`: the position, among the named arguments of the
 ///   call descriptor `[n_pos, n_named, hash…]`, of the one named `hash`, or −1
 ///   (`dartforge_arg_index`, done inline by the uniform entries of functions
@@ -218,6 +223,88 @@ sim:\n\
 nao:\n\
   ret i1 false\n\
 }\n\
+define internal i1 @df.equal_int(i64 %v, i64 %b) alwaysinline {\n\
+  %t = and i64 %b, 1\n\
+  %s = icmp ne i64 %t, 0\n\
+  br i1 %s, label %smi, label %obj\n\
+smi:\n\
+  %w = ashr i64 %b, 1\n\
+  %rs = icmp eq i64 %v, %w\n\
+  ret i1 %rs\n\
+obj:\n\
+  %m = and i64 %b, -9223372036854775801\n\
+  %o = icmp eq i64 %m, 2\n\
+  br i1 %o, label %cls, label %no\n\
+cls:\n\
+  %p = inttoptr i64 %b to ptr\n\
+  %cp = getelementptr inbounds i8, ptr %p, i64 2\n\
+  %c = load i32, ptr %cp, align 4, !invariant.load !{}\n\
+  %vp = getelementptr inbounds i8, ptr %p, i64 14\n\
+  switch i32 %c, label %no [ i32 3, label %mint i32 4, label %dbl ]\n\
+mint:\n\
+  %x = load i64, ptr %vp, align 8\n\
+  %rm = icmp eq i64 %v, %x\n\
+  ret i1 %rm\n\
+dbl:\n\
+  %y = load double, ptr %vp, align 8\n\
+  %d = sitofp i64 %v to double\n\
+  %rd = fcmp oeq double %y, %d\n\
+  ret i1 %rd\n\
+no:\n\
+  ret i1 false\n\
+}\n\
+define internal i1 @df.equal_double(double %v, i64 %b) alwaysinline {\n\
+  %t = and i64 %b, 1\n\
+  %s = icmp ne i64 %t, 0\n\
+  br i1 %s, label %smi, label %obj\n\
+smi:\n\
+  %w = ashr i64 %b, 1\n\
+  %ws = sitofp i64 %w to double\n\
+  %rs = fcmp oeq double %v, %ws\n\
+  ret i1 %rs\n\
+obj:\n\
+  %m = and i64 %b, -9223372036854775801\n\
+  %o = icmp eq i64 %m, 2\n\
+  br i1 %o, label %cls, label %no\n\
+cls:\n\
+  %p = inttoptr i64 %b to ptr\n\
+  %cp = getelementptr inbounds i8, ptr %p, i64 2\n\
+  %c = load i32, ptr %cp, align 4, !invariant.load !{}\n\
+  %vp = getelementptr inbounds i8, ptr %p, i64 14\n\
+  switch i32 %c, label %no [ i32 3, label %mint i32 4, label %dbl ]\n\
+mint:\n\
+  %x = load i64, ptr %vp, align 8\n\
+  %xd = sitofp i64 %x to double\n\
+  %rm = fcmp oeq double %v, %xd\n\
+  ret i1 %rm\n\
+dbl:\n\
+  %y = load double, ptr %vp, align 8\n\
+  %rd = fcmp oeq double %v, %y\n\
+  ret i1 %rd\n\
+no:\n\
+  ret i1 false\n\
+}\n\
+define internal i64 @df.equal_ref(i64 %a, i64 %b) alwaysinline {\n\
+  %t = and i64 %a, 1\n\
+  %s = icmp ne i64 %t, 0\n\
+  br i1 %s, label %smi, label %obj\n\
+smi:\n\
+  %w = ashr i64 %a, 1\n\
+  %rs = call i1 @df.equal_int(i64 %w, i64 %b)\n\
+  %zs = zext i1 %rs to i64\n\
+  ret i64 %zs\n\
+obj:\n\
+  %na = icmp eq i64 %a, 0\n\
+  %nb = icmp eq i64 %b, 0\n\
+  %nu = or i1 %na, %nb\n\
+  br i1 %nu, label %null, label %other\n\
+null:\n\
+  %rn = icmp eq i64 %a, %b\n\
+  %zn = zext i1 %rn to i64\n\
+  ret i64 %zn\n\
+other:\n\
+  ret i64 2\n\
+}\n\
 define internal i64 @df.arg_index(ptr %d, i64 %h) alwaysinline nounwind {\n\
 entry:\n\
   %np = getelementptr inbounds i64, ptr %d, i64 1\n\
@@ -254,6 +341,9 @@ pub(super) const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.num_to_double", true, true),
     ("df.unbox_bool", true, true),
     ("df.identical", false, false),
+    ("df.equal_int", false, false),
+    ("df.equal_double", false, false),
+    ("df.equal_ref", false, false),
     ("df.bit_smi", false, false),
     ("df.smi_value", false, false),
     ("df.arg_index", false, false),

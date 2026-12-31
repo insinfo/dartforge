@@ -145,6 +145,37 @@ pub fn fixed_subtype_cids(ctx: &Context, cid: ClassId) -> (Vec<i64>, bool) {
     (fixed, all)
 }
 
+/// The runs of class ids with every object that is a `cid`, when nothing can add
+/// another: a class of the program in production, whose subtypes the
+/// compilation knows. `None` otherwise (a class of the SDK, a reload). A run may
+/// have the ids of abstract classes of the hierarchy, which no object has.
+fn closed_program_runs(ctx: &Context, cid: ClassId) -> Option<Vec<(i64, i64)>> {
+    let library = ctx.program.classes[cid.0 as usize].library;
+    if !ctx.production || ctx.sdk_library || ctx.program.library(library).is_sdk {
+        return None;
+    }
+    let (mut ids, mut concrete) = (Vec::new(), Vec::new());
+    for &k in ctx.subtypes(cid).iter() {
+        let class = &ctx.program.classes[k.0 as usize];
+        let id = ctx.class_id_of(k).map(i64::from);
+        ids.extend(id);
+        if !(class.modifiers.abstract_
+            || class.modifiers.sealed
+            || super::members::is_mixin(ctx, k))
+        {
+            concrete.push(id?);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut runs = cid_ranges(&ids);
+    runs.retain(|(low, high)| concrete.iter().any(|id| (low..=high).contains(&id)));
+    Some(runs)
+}
+
+/// How many runs of class ids a test compares before the bitmap is as good.
+const MOST_RANGES: usize = 3;
+
 /// The maximal runs of consecutive cids of `cids` (sorted), as `(low, high)`.
 fn cid_ranges(cids: &[i64]) -> Vec<(i64, i64)> {
     let mut ranges: Vec<(i64, i64)> = Vec::new();
@@ -173,7 +204,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// the bitmap, which keeps answering for the rest (`ListBase`, the views,
     /// program classes, and whatever a later generation adds). `null`
     /// (`NULL`) never takes the fast path: the caller decides it.
+    ///
+    /// In production every subtype of a class of the program is known, and the
+    /// numbering puts a class next to its subclasses (`context.rs`,
+    /// `by_hierarchy`): the test is a comparison with one run of ids, or with a
+    /// few when interfaces and mixins scatter them. Not under ARC, whose field
+    /// analysis reads the test of the bitmap (`optimize/arc/fields`).
     pub fn subclass_test(&mut self, cls: Operand, c: ClassId, id: u32) -> Operand {
+        if !self.ctx.arc_memory
+            && let Some(runs) = closed_program_runs(self.ctx, c)
+            && runs.len() <= MOST_RANGES
+        {
+            return self.cid_in_ranges(cls, &runs);
+        }
         let (mut fixed, all) = fixed_subtype_cids(self.ctx, c);
         fixed.retain(|&x| x != i64::from(dartforge_runtime::layout::cid::NULL));
         let ranges = cid_ranges(&fixed);
@@ -400,6 +443,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             name_str.clone()
         };
+        if f.kind == FunctionKind::Getter
+            && name_str == "length"
+            && let Some(ix) = self
+                .enclosing_class
+                .and_then(|c| super::typed_items::inherited_list(self.ctx, c, cid))
+        {
+            return Some(self.indexed_length(recv, ix));
+        }
         let is_sdk = self
             .ctx
             .program
@@ -726,43 +777,77 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// `a == b` with the source SDK (§17.26 "Equality"): with a null side,
-    /// `identical(a, b)`; otherwise `a.==(b)` by the dynamic class of `a`.
+    /// `identical(a, b)`; otherwise `a.==(b)` by the dynamic class of `a`,
+    /// except what `@df.equal_ref` decides inline (a small `int` on the left:
+    /// the keys and the elements of most collections). The null tests stay in
+    /// the HIR, where the optimizer folds a side known to be null.
     pub fn source_equality(&mut self, a: Operand, b: Operand) -> Operand {
         let zero = Operand::Constant(Constant::Int(0));
         let na = self.emit(
             Instruction::ICmp(ICmpOp::Eq, a.clone(), zero.clone()),
             Type::I1,
         );
-        let nb = self.emit(Instruction::ICmp(ICmpOp::Eq, b.clone(), zero), Type::I1);
-        let any = self.emit(Instruction::Or(na, nb), Type::I1);
-        let any = self.emit(
-            Instruction::ICmp(ICmpOp::Ne, any, Operand::Constant(Constant::Int(0))),
+        let nb = self.emit(
+            Instruction::ICmp(ICmpOp::Eq, b.clone(), zero.clone()),
             Type::I1,
         );
-        let b_id = self.new_block();
-        let b_din = self.new_block();
+        let any = self.emit(Instruction::Or(na, nb), Type::I1);
+        let any = self.emit(Instruction::ICmp(ICmpOp::Ne, any, zero.clone()), Type::I1);
+        let same = self.new_block();
+        let values = self.new_block();
+        let decided = self.new_block();
+        let dynamic = self.new_block();
         let join = self.new_block();
         self.terminate(Terminator::CondBranch {
             cond: any,
-            then_block: b_id,
-            else_block: b_din,
+            then_block: same,
+            else_block: values,
         });
-        self.set_block(b_id);
-        let r1 = self.emit(
+        self.set_block(same);
+        let r0 = self.emit(
             Instruction::ICmp(ICmpOp::Eq, a.clone(), b.clone()),
             Type::I1,
         );
+        let end0 = self.current_block;
+        self.terminate(Terminator::Branch(join));
+        self.set_block(values);
+        let known = self.emit(
+            Instruction::CallRuntime {
+                name: "df.equal_ref".to_string(),
+                args: vec![(a.clone(), Type::Ref), (b.clone(), Type::Ref)],
+                ret_ty: Type::I64,
+            },
+            Type::I64,
+        );
+        let undecided = self.emit(
+            Instruction::ICmp(
+                ICmpOp::Eq,
+                known.clone(),
+                Operand::Constant(Constant::Int(2)),
+            ),
+            Type::I1,
+        );
+        self.terminate(Terminator::CondBranch {
+            cond: undecided,
+            then_block: dynamic,
+            else_block: decided,
+        });
+        self.set_block(decided);
+        let r1 = self.emit(Instruction::ICmp(ICmpOp::Ne, known, zero), Type::I1);
         let end1 = self.current_block;
         self.terminate(Terminator::Branch(join));
-        self.set_block(b_din);
+        self.set_block(dynamic);
         let r = self.call_by_selector(a, "c:==".to_string(), &[(None, b)]);
         let r2 = self.coerce(r, Type::I1);
-        let end2 = self.current_block;
-        self.terminate(Terminator::Branch(join));
+        let mut incoming = vec![(end0, r0), (end1, r1)];
+        if !self.is_terminated() {
+            incoming.push((self.current_block, r2));
+            self.terminate(Terminator::Branch(join));
+        }
         self.set_block(join);
         self.emit(
             Instruction::Phi {
-                incoming: vec![(end1, r1), (end2, r2)],
+                incoming,
                 ty: Type::I1,
             },
             Type::I1,
@@ -3924,7 +4009,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         let since = self.emit(
             Instruction::Sub(
-                cid,
+                cid.clone(),
                 Operand::Constant(Constant::Int(i64::from(
                     dartforge_runtime::layout::cid::LIST,
                 ))),
@@ -3997,7 +4082,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         self.set_block(fn_body);
         self.emit_safepoint();
+        // The class was checked before the loop and does not change. Under ARC the
+        // storage is read from the list alone (`optimize/arc/derived_set.rs`).
+        self.access_class = (!self.ctx.arc_memory).then_some(cid);
+        self.access_references = self.only_references(self.ctx.get_type(self.unit_id, iterable));
         let x = self.read_list_element(&list, &i, repr);
+        self.access_class = None;
+        self.access_references = false;
         let next = self.emit(
             Instruction::Add(i, Operand::Constant(Constant::Int(1))),
             Type::I64,

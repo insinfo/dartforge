@@ -60,23 +60,28 @@ impl FnBuilder<'_, '_> {
             let key = shortened(reader.local_value_key(c)?);
             return Some((key, self.ctx.get_type(self.unit_id, c.initializer())?));
         }
-        let vid = match self.resolve_by_name(sym)? {
-            Resolved::Element(Element::Variable(v))
-            | Resolved::Member {
-                member: MemberRef::Variable(v),
-                ..
-            } => v,
-            Resolved::Element(Element::Function(f))
-            | Resolved::Member {
-                member: MemberRef::Function(f),
-                ..
-            } => self.ctx.program.functions[f.0 as usize].variable?,
-            _ => return None,
-        };
+        let vid = self.named_variable(sym)?;
         let key = self
             .reader_by_value(self.unit_id, LocalConsts::default())
             .constant_variable_key(vid, false)?;
         Some((key, super::members::variable_type(self.ctx, vid)))
+    }
+
+    /// The variable that the name `sym`, not a local, reads.
+    pub(super) fn named_variable(&self, sym: SymbolId) -> Option<VariableId> {
+        match self.resolve_by_name(sym)? {
+            Resolved::Element(Element::Variable(v))
+            | Resolved::Member {
+                member: MemberRef::Variable(v),
+                ..
+            } => Some(v),
+            Resolved::Element(Element::Function(f))
+            | Resolved::Member {
+                member: MemberRef::Function(f),
+                ..
+            } => self.ctx.program.functions[f.0 as usize].variable,
+            _ => None,
+        }
     }
 
     /// The key by value of the local constant `c`, whose initializer sees the
