@@ -1427,7 +1427,9 @@ pub fn write_with_options(
 ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
 ///   object keeps its member `call` (JS158; the production profile patches
 ///   `operations.dart`, `sdk_patches`);
-/// * `Uri.base` throws where there is no `location`, as in the production profile.
+/// * `Uri.base` throws where there is no `location`, as in the production profile;
+/// * an object of a host interface whose constructor is not a global, or of
+///   another frame, gets its native class by its tag, as in dart2js (JS183).
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1516,6 +1518,38 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (this[_map$].delete(element)) {",
             "    if (this[_map$].delete(element ?? null)) {",
+        ),
+        (
+            "dart._extensionMap = new Map();\n",
+            concat!(
+                "dart._extensionMap = new Map();\ndart._nativeClassByTag = ",
+                sdk_patches::native_class_by_tag!(),
+                "(dart._extensionMap, dart._extensionType, dart._applyExtension);\n"
+            ),
+        ),
+        (
+            "dart.applyExtension = function applyExtension(name, nativeObject) {\n",
+            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (nativeObject[dart._extensionType] != null || dart._nativeClassByTag(nativeObject) != null) return;\n",
+        ),
+        (
+            "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
+            "          if (classRef == null) classRef = dart._nativeClassByTag(obj);\n          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
+        ),
+        (
+            "          return dart_rti.instanceType(obj);\n        }\n        return dart_rti._Universe",
+            "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return dart_rti._Universe",
+        ),
+        (
+            "    if (dart.isJsInterop(obj)) return obj[f];",
+            "    if (dart.isJsInterop(obj)) return dart._nativeClassByTag(obj) != null ? dart.dload(obj, field) : obj[f];",
+        ),
+        (
+            "    if (dart.isJsInterop(obj)) return obj[f] = value;",
+            "    if (dart.isJsInterop(obj)) return dart._nativeClassByTag(obj) != null ? dart.dput(obj, field, value) : obj[f] = value;",
+        ),
+        (
+            "  let ftype = dart.getMethodType(obj, symbol);\n",
+            "  let ftype = dart.getMethodType(obj, symbol);\n  if (ftype == null && dart.isJsInterop(obj) && dart._nativeClassByTag(obj) != null) return dart.callMethod(obj, name, typeArgs, args, named, displayName);\n",
         ),
         (
             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
