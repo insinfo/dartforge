@@ -1659,25 +1659,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return r;
             }
         }
-        if self.ctx.is_js_class(c) && self.ctx.is_js_member_kind(&mk) {
-            let js = self
-                .ctx
-                .js_static_ref(Some(c), self.ctx.lib_of_class(c), &mk, name);
+        if let Some(js) = self.ctx.js_class_static_ref(c, mk, name) {
+            let interop = self.ctx.is_js_class(c);
             return match mk {
                 MemberKind::Method(fid) => {
                     let fty = self.ctx.fn_ty(fid);
                     let saved = self.interop_args;
-                    self.interop_args = true;
+                    self.interop_args = interop;
                     let (args, ret, _) = self.emit_args_for(&fty, arguments, expected);
                     self.interop_args = saved;
-                    (
-                        self.js_null_check(
-                            Js::prim(format!("{js}({})", args.join(", "))),
-                            &mk,
-                            &ret,
-                        ),
-                        ret,
-                    )
+                    let call = Js::prim(format!("{js}({})", args.join(", ")));
+                    let call = if interop {
+                        self.js_null_check(call, &mk, &ret)
+                    } else {
+                        call
+                    };
+                    (call, ret)
                 }
                 MemberKind::Field(vid) => {
                     let ty = self.ctx.var_ty(vid);

@@ -1904,6 +1904,68 @@ impl<'a> Ctx<'a> {
         self.facts_mut().native_set = native_set;
     }
 
+    pub(crate) fn native_tags(&self, c: ClassId) -> Option<Vec<String>> {
+        let decl = self.program.class(c).decl?;
+        let d = self.program.unit(decl.unit).ast.decl(decl.decl);
+        let names = d.metadata.iter().find_map(|a| {
+            if self.ann_is(a, "Native") || self.ann_is(a, "JsPeerInterface") {
+                crate::own_sdk::annotation_text(self, decl.unit, a)
+            } else {
+                None
+            }
+        })?;
+        Some(
+            names
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('!'))
+                .map(str::to_owned)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn js_class_static_ref(
+        &self,
+        c: ClassId,
+        mk: MemberKind,
+        name: &str,
+    ) -> Option<String> {
+        if self.is_js_class(c) && self.is_js_member_kind(&mk) {
+            return Some(self.js_static_ref(Some(c), self.lib_of_class(c), &mk, name));
+        }
+        self.native_static_ref(c, mk, name)
+    }
+
+    /// Static native members live on the peer, not the Dart class.
+    fn native_static_ref(&self, c: ClassId, mk: MemberKind, name: &str) -> Option<String> {
+        if !self.native_set.contains(&c) || !self.is_web_library(self.lib_of_class(c)) {
+            return None;
+        }
+        let fid = match mk {
+            MemberKind::Method(f) | MemberKind::Getter(f) | MemberKind::Setter(f) => f,
+            MemberKind::Field(v) => self.program.variable(v).getter?,
+        };
+        let f = self.program.function(fid);
+        if !f.static_
+            || f.patched_by.is_some()
+            || !(self.has_native_body(fid) || crate::own_sdk::external_without_body(self, fid))
+        {
+            return None;
+        }
+        let tags = self.native_tags(c)?;
+        let peer = tags.first()?;
+        let member = self.js_names.get(&fid.0).map_or(name, String::as_str);
+        // Production renames properties; a string key keeps its spelling.
+        let access = |key: &str| {
+            if self.production() {
+                format!("[{}]", js::string_literal(key))
+            } else {
+                js::prop_access(key)
+            }
+        };
+        Some(format!("dart.global{}{}", access(peer), access(member)))
+    }
+
     fn has_native_annotation(&self, c: ClassId) -> bool {
         let class = self.program.class(c);
         let Some(decl) = class.decl else { return false };

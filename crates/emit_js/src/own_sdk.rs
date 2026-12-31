@@ -422,9 +422,9 @@ fn annotation_name<'a>(ctx: &'a Ctx, a: &ast::Annotation) -> &'a str {
         .unwrap_or("")
 }
 
-/// First positional argument of an annotation, when it is a string literal
+/// First positional argument of an annotation, when it is a constant string
 /// (or the named argument `name:` in `@JsPeerInterface(name: 'X')`).
-fn annotation_text(ctx: &Ctx, unit: UnitId, a: &ast::Annotation) -> Option<String> {
+pub(crate) fn annotation_text(ctx: &Ctx, unit: UnitId, a: &ast::Annotation) -> Option<String> {
     let args = a.arguments.as_ref()?;
     for arg in args.args.iter() {
         if let Some(n) = arg.name {
@@ -633,18 +633,8 @@ impl SdkMode {
                                 }
                             }
                             if let Some(&c) = class_by_decl.get(&(uid.0, did)) {
-                                for a in decl.metadata.iter() {
-                                    let n = annotation_name(ctx, a);
-                                    if n == "Native" || n == "JsPeerInterface" {
-                                        if let Some(t) = annotation_text(ctx, uid, a) {
-                                            let tags: Vec<String> = t
-                                                .split(',')
-                                                .map(|s| s.trim().to_string())
-                                                .filter(|s| !s.is_empty() && !s.starts_with('!'))
-                                                .collect();
-                                            m.peers.insert(c, tags);
-                                        }
-                                    }
+                                if let Some(tags) = ctx.native_tags(c) {
+                                    m.peers.insert(c, tags);
                                 }
                             }
                             for &mid in cd.members.iter() {
