@@ -583,7 +583,8 @@ pub fn outliner_at_link() -> bool {
 /// option is global to LLVM and invisible to the ThinLTO cache key, so each
 /// linker keeps these modules in a subdirectory of their own. It stays out of
 /// the symbolic stack trace (§13.14): a body folded into a thunk would report
-/// the frame of the function it was merged into. `DARTFORGE_NO_MERGE_FUNCTIONS=1`
+/// the frame of the function it was merged into ([`folding_allowed`], also for the
+/// linker's folding). `DARTFORGE_NO_MERGE_FUNCTIONS=1`
 /// turns it off (measurement).
 ///
 /// Nor with roots by maps, whose `rewrite-statepoints-for-gc` runs after it in
@@ -596,8 +597,13 @@ pub fn merge_functions_at_link() -> bool {
     if std::env::var("DARTFORGE_NO_MERGE_FUNCTIONS").is_ok_and(|v| v == "1") {
         return false;
     }
+    folding_allowed() && !crate::target::roots_by_maps().unwrap_or(false)
+}
+
+/// Whether identical functions may become one. The table of a symbolic stack
+/// trace finds a function by the address of its code, so there each keeps its own.
+pub(crate) fn folding_allowed() -> bool {
     !crate::target::symbolic_stack_trace().unwrap_or(true)
-        && !crate::target::roots_by_maps().unwrap_or(false)
 }
 
 /// The directory of the ThinLTO cache of the production link (next to the object
@@ -608,7 +614,11 @@ pub fn thinlto_cache() -> Option<PathBuf> {
         return None;
     }
     ObjectCache::from_env()?;
-    let d = native_cache_dir().join("thinlto");
+    let mut d = native_cache_dir().join("thinlto");
+    // What the linker folds is not in the ThinLTO key.
+    if crate::target::symbolic_stack_trace().unwrap_or(true) {
+        d.push("symbolic");
+    }
     std::fs::create_dir_all(&d).ok()?;
     Some(d)
 }

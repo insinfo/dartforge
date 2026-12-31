@@ -5,15 +5,17 @@
 //! class that some class mixes in brings the function that initializes the
 //! fields of an application; a private field that a mixin application overrides,
 //! or that overrides one, is an accessor pair, as the covariant fields of a class
-//! implemented outside its prototype chain are. The declaration that decides it
-//! (`class C extends A with M {}`) may be in a library that the one of `A` and
-//! `M` does not import.
+//! implemented outside its prototype chain are, and the field that a class
+//! inherits while its interface has the name from another class too. The
+//! declaration that decides it (`class C extends A with M {}`) may be in a
+//! library that the one of `A` and `M` does not import.
 //!
 //! The hierarchy only changes when the program is loaded again, so the cost is
 //! of a load, not of an edit.
 
 use crate::hashes::Fnv;
 use dartforge_elements::model::{ClassId, ClassKind, Program};
+use dartforge_types::dump::display_string;
 use dartforge_types::{OutlineTypes, Type, TypeTable};
 use std::collections::HashSet;
 
@@ -124,6 +126,10 @@ pub(crate) fn placements(
             !field.static_ && interner.resolve(field.name).starts_with('_')
         })
     };
+    let has_private_member = |c: ClassId| {
+        (program.class(c).instance_members.keys())
+            .any(|&name| interner.resolve(name).starts_with('_'))
+    };
     let mix = |f: &mut Fnv, c: ClassId| {
         let class = program.class(c);
         f.bytes(program.library(class.library).uri.as_bytes());
@@ -157,9 +163,9 @@ pub(crate) fn placements(
             let mut fact = Fnv::default();
             fact.bytes(b"with");
             mix(&mut fact, m);
-            // What the private fields of the application override, and what
-            // they override in the supertypes of the class.
-            if has_private_field(m) {
+            // What the private members of the application override, and what
+            // its private fields override in the supertypes of the class.
+            if has_private_member(m) {
                 for &k in &chain[i + 1..] {
                     mix(&mut fact, k);
                 }
@@ -171,6 +177,32 @@ pub(crate) fn placements(
                 }
             }
             add(m, fact);
+        }
+        // A private field that the class inherits, beside an interface with
+        // private members of the same library: with another type it asks for a
+        // check, or for a member that throws (`unfit_private_members`).
+        for &a in &chain {
+            if h.is_sdk(a) || !has_private_field(a) {
+                continue;
+            }
+            for &k in &supertypes {
+                let same_library = program.class(k).library == program.class(a).library;
+                if !same_library || chain.contains(&k) || !has_private_member(k) {
+                    continue;
+                }
+                let mut fact = Fnv::default();
+                fact.bytes(b"beside");
+                fact.bool(class.modifiers.abstract_);
+                for s in [a, k] {
+                    mix(&mut fact, s);
+                    let seen = outline.hierarchy.get(d).and_then(|x| x.supertypes.get(&s));
+                    if let Some(&t) = seen {
+                        fact.bytes(display_string(table, t, interner, program).as_bytes());
+                        fact.sep();
+                    }
+                }
+                add(a, fact);
+            }
         }
         if class.modifiers.abstract_ || class.kind == ClassKind::Mixin {
             continue;

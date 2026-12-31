@@ -204,9 +204,26 @@ fn corresponding(ctx: &Context, fid: usize, i: usize, g: usize) -> Option<usize>
     }
 }
 
+/// What makes a parameter covariant, and so, after the ones that are not, the
+/// order in which the VM checks it ([`check_order`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Covariance {
+    /// The keyword `covariant`.
+    Written,
+    /// A type parameter of the class in its type.
+    ByClass,
+}
+
 /// The `j`-th parameter of `g` is covariant in `g` itself: written
 /// `covariant`, or generic covariant of the class of `g`.
 fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
+    [Covariance::Written, Covariance::ByClass]
+        .into_iter()
+        .any(|how| covariant_as(ctx, g, j, how))
+}
+
+/// [`covariant_in`], for one of the reasons.
+fn covariant_as(ctx: &Context, g: usize, j: usize, how: Covariance) -> bool {
     let Some(q) = ctx
         .outline
         .functions
@@ -215,17 +232,20 @@ fn covariant_in(ctx: &Context, g: usize, j: usize) -> bool {
     else {
         return false;
     };
-    let name = (q.kind == ParameterKind::Named)
-        .then_some(q.external_name)
-        .flatten();
-    let written = declared_covariant(ctx, g).iter().any(|(k, n)| match name {
-        Some(x) => *n == Some(x),
-        None => n.is_none() && *k == j,
-    });
-    written
-        || ctx.program.functions[g]
+    match how {
+        Covariance::Written => {
+            let name = (q.kind == ParameterKind::Named)
+                .then_some(q.external_name)
+                .flatten();
+            declared_covariant(ctx, g).iter().any(|(k, n)| match name {
+                Some(x) => *n == Some(x),
+                None => n.is_none() && *k == j,
+            })
+        }
+        Covariance::ByClass => ctx.program.functions[g]
             .class
-            .is_some_and(|c| mentions_covariant_by_class(ctx, q.ty, c))
+            .is_some_and(|c| mentions_covariant_by_class(ctx, q.ty, c)),
+    }
 }
 
 /// The members of an extension type are static functions: the static type of the
@@ -255,6 +275,18 @@ fn inherited_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
 /// A same-named member of some supertype of class `c` makes parameter `i` of
 /// `fid` covariant.
 fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
+    overridden_with(ctx, c, fid, i, covariant_in)
+}
+
+/// `test` holds for the parameter that corresponds to the `i`-th one of `fid`
+/// in a same-named member of some supertype of class `c`.
+fn overridden_with(
+    ctx: &Context,
+    c: ClassId,
+    fid: usize,
+    i: usize,
+    test: impl Fn(&Context, usize, usize) -> bool,
+) -> bool {
     let f = &ctx.program.functions[fid];
     let Some(data) = ctx.outline.hierarchy.get(c) else {
         return false;
@@ -274,7 +306,7 @@ fn covariant_through(ctx: &Context, c: ClassId, fid: usize, i: usize) -> bool {
             let g = g.0 as usize;
             g != fid
                 && (s != c || ctx.program.functions[g].abstract_)
-                && corresponding(ctx, fid, i, g).is_some_and(|j| covariant_in(ctx, g, j))
+                && corresponding(ctx, fid, i, g).is_some_and(|j| test(ctx, g, j))
         })
     })
 }
@@ -311,8 +343,9 @@ pub fn covariance_stub(ctx: &Context, cid: ClassId, fid: usize) -> bool {
 /// ([`FnBuilder::check_entry_arguments`]): a nominal type (class),
 /// or a type that mentions a type parameter of the class in a covariant
 /// position (`T`, `FutureOr<T>`, `T Function()`), a function, record or
-/// `FutureOr` type, outside the top. The type parameters of the function
-/// keep the usual conversion.
+/// `FutureOr` type, outside the top. A type that mentions the function's own
+/// type parameters is checked with the call's type arguments
+/// ([`checked_with_type_arguments`]).
 pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
     let f = &ctx.program.functions[fid];
     let generic = f
@@ -331,6 +364,40 @@ pub fn checked_at_entry(ctx: &Context, fid: usize, ty: TypeId) -> bool {
     ) && !mentions_function_params(ctx, ty, 8);
     let nominal = matches!(ctx.table.get(ty), T::Interface { .. } | T::Null | T::Never);
     !top(ctx, ty) && (generic || nominal || structural)
+}
+
+/// The entry checks parameter `ty` of the generic function `fid` with the
+/// type arguments of the call ([`FnBuilder::check_method_type_arguments`]):
+/// a type, outside the top, that mentions the function's own type parameters,
+/// alone (`S x` of `m<S>`) or with those of the class (`R f(E x)` of `map`).
+pub fn checked_with_type_arguments(ctx: &Context, fid: usize, ty: TypeId) -> bool {
+    let own = &ctx.outline.functions[fid].type_params;
+    !own.is_empty() && !top(ctx, ty) && mentions_params(ctx, ty, own)
+}
+
+/// `t` mentions one of the type parameters `params`.
+pub fn mentions_params(ctx: &Context, t: TypeId, params: &[TypeParamId]) -> bool {
+    let m = |x: &TypeId| mentions_params(ctx, *x, params);
+    match ctx.table.get(t) {
+        T::TypeParameter { param, .. } => params.contains(param),
+        T::Interface { args, .. } | T::ExtensionType { args, .. } => args.iter().any(m),
+        T::FutureOr { arg, .. } => m(arg),
+        T::Function {
+            ret,
+            positional,
+            optional,
+            named,
+            ..
+        } => {
+            m(ret)
+                || positional.iter().chain(optional.iter()).any(m)
+                || named.iter().any(|(_, x, _)| m(x))
+        }
+        T::Record {
+            positional, named, ..
+        } => positional.iter().any(m) || named.iter().any(|(_, x)| m(x)),
+        _ => false,
+    }
 }
 
 /// `t` mentions a type parameter of a function (a generic method or
@@ -396,6 +463,7 @@ pub fn tearoff_variants(ctx: &Context, fid: usize) -> Vec<(u32, usize, Vec<usize
         if !ctx.compiled_library(class_ref.library)
             || class_ref.modifiers.abstract_
             || super::members::is_mixin(ctx, kid)
+            || super::sdk_source::unfit_private_member(ctx, kid, fid).is_some()
         {
             continue;
         }
@@ -432,16 +500,57 @@ pub fn covariant_parameter(ctx: &Context, fid: usize, i: usize) -> bool {
     inherited_covariant(ctx, fid, i)
 }
 
+/// The parameters of `fid` that its entry checks, in the order of the VM: the
+/// dynamic entry checks the ones that are not covariant and calls the method,
+/// which checks first the ones with the keyword `covariant`, written or
+/// inherited, and then the ones covariant by the class. With `only_covariants`
+/// (the typed entry), without the first ones.
+pub fn check_order(ctx: &Context, fid: usize, only_covariants: bool) -> Vec<usize> {
+    let parameters = &ctx.outline.functions[fid].parameters;
+    let mut checked: Vec<(u8, usize)> = (parameters.iter().enumerate())
+        .filter(|(_, p)| {
+            checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty)
+        })
+        .map(|(i, _)| i)
+        .filter(|&i| !only_covariants || covariant_parameter(ctx, fid, i))
+        .map(|i| (0, i))
+        .collect();
+    if checked.len() > 1 && ctx.program.functions[fid].class.is_some() {
+        for (rank, i) in &mut checked {
+            *rank = if written_covariant(ctx, fid, *i) {
+                1
+            } else if covariant_parameter(ctx, fid, *i) {
+                2
+            } else {
+                0
+            };
+        }
+        checked.sort_unstable();
+    }
+    checked.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Parameter `i` of `fid` has the keyword `covariant`, written in the member
+/// or in one that it overrides.
+fn written_covariant(ctx: &Context, fid: usize, i: usize) -> bool {
+    let written = |ctx: &Context, g, j| covariant_as(ctx, g, j, Covariance::Written);
+    !of_extension_type(ctx, fid)
+        && (written(ctx, fid, i)
+            || ctx.program.functions[fid]
+                .class
+                .is_some_and(|c| overridden_with(ctx, c, fid, i, written)))
+}
+
 /// Method `fid` gets the typed entry: its `$c` checks some
 /// parameter that the typed call waives.
 pub fn needs_typed_entry(ctx: &Context, fid: usize) -> bool {
     let Some(o) = ctx.outline.functions.get(fid) else {
         return false;
     };
-    o.parameters
-        .iter()
-        .enumerate()
-        .any(|(i, p)| checked_at_entry(ctx, fid, p.ty) && !covariant_parameter(ctx, fid, i))
+    o.parameters.iter().enumerate().any(|(i, p)| {
+        (checked_at_entry(ctx, fid, p.ty) || checked_with_type_arguments(ctx, fid, p.ty))
+            && !covariant_parameter(ctx, fid, i)
+    })
 }
 
 /// The selector of the typed call corresponding to `selector` (`c:m` → `tc:m`).
@@ -570,14 +679,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let Some(o) = self.ctx.outline.functions.get(target) else {
             return;
         };
-        if !o.type_params.is_empty() {
-            return;
-        }
+        let generic = !o.type_params.is_empty();
         let params = o.parameters.clone();
+        let mut tuple = None;
         let mut positionals = evaluated
             .iter()
             .filter(|(n, _)| n.is_none())
             .map(|(_, v)| v.clone());
+        let mut checks: Vec<(usize, Operand)> = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let v = if p.kind == ParameterKind::Named {
                 evaluated
@@ -587,19 +696,49 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             } else {
                 positionals.next()
             };
-            let Some(v) = v else { continue };
-            if top(self.ctx, p.ty)
-                || !covariant_parameter(self.ctx, target, i)
-                || self.is_terminated()
+            if let Some(v) = v
+                && !top(self.ctx, p.ty)
+                && covariant_parameter(self.ctx, target, i)
             {
-                continue;
+                checks.push((i, v));
             }
+        }
+        // The order of the VM ([`check_order`]).
+        if checks.len() > 1 {
+            checks.sort_by_key(|(i, _)| !written_covariant(self.ctx, target, *i));
+        }
+        for (i, v) in checks {
+            if self.is_terminated() {
+                break;
+            }
+            let p = &params[i];
             // An unboxed scalar in the representation of the parameter already belongs to it.
             let repr = self.repr(p.ty);
             if repr != Type::Ref && self.operand_type(&v) == repr {
                 continue;
             }
             let r = self.coerce(recv.clone(), Type::Ref);
+            // The setter of a field has no written parameter: it is `value`.
+            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
+            let context = super::rti::CastContext::Parameter(name.to_string());
+            if generic && checked_with_type_arguments(self.ctx, target, p.ty) {
+                // The type arguments of the call, the same that `call_direct`
+                // passes (the bounds without them).
+                let t = tuple
+                    .get_or_insert_with(|| {
+                        let zero = Operand::Constant(Constant::Int(0));
+                        match self.armed_tuple.clone().filter(|t| *t != zero) {
+                            Some(t) => t,
+                            None => self.tuple_or_bounds_of(target, zero, &r),
+                        }
+                    })
+                    .clone();
+                let typ =
+                    self.with_member_type_context(target, Some(r), Some(t), |b| b.type_rti(p.ty));
+                let v = self.coerce(v, Type::Ref);
+                self.cast_rti_in(v, typ, context);
+                continue;
+            }
             let saved = (
                 self.this_param.replace(r),
                 std::mem::replace(
@@ -616,9 +755,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.class_by_tuple,
                 self.type_tuple,
             ) = saved;
-            // The setter of a field has no written parameter: it is `value`.
-            let name = p.name.map_or("value", |n| self.ctx.symbol_name(n));
-            let context = super::rti::CastContext::Parameter(name.to_string());
             let v = self.coerce(v, Type::Ref);
             self.cast_rti_in(v, typ, context);
         }

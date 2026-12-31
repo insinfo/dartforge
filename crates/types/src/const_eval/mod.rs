@@ -19,13 +19,25 @@ use crate::resolve::OutlineTypes;
 use crate::resolved::BodyTypes;
 use crate::table::{CoreTypes, TypeTable};
 use dartforge_diagnostics::Diagnostic;
-use dartforge_elements::model::{LibraryId, Program, UnitId};
+use dartforge_elements::model::{
+    ClassId, ClassKind, FunctionElement, FunctionKind, FunctionRef, LibraryId, Program, UnitId,
+};
 use dartforge_intern::Interner;
 use std::collections::HashSet;
 
 pub(crate) use evaluation::forwards_const;
 pub use exhaustiveness::WitnessPart;
 pub use verifier::CODES;
+
+/// The enum's list is its only synthetic static const getter.
+pub(crate) fn enum_values_owner(program: &Program, f: &FunctionElement) -> Option<ClassId> {
+    if f.kind == FunctionKind::Getter && f.static_ && f.const_ && f.node == FunctionRef::None {
+        f.class
+            .filter(|&k| program.class(k).kind == ClassKind::Enum)
+    } else {
+        None
+    }
+}
 
 /// The witnesses with parts of the non-exhaustive `switch`es of library
 /// `lib`, by (unit, offset of the `switch`): the `diagnostic.data` that

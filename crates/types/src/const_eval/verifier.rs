@@ -451,6 +451,35 @@ impl Verifier<'_, '_> {
         !is_const
     }
 
+    /// `_checkForConstDeferredClass` (`error_verifier.dart`): a constant creation
+    /// of a class that comes through a deferred prefix, at the constructor's name.
+    fn deferred_creation(&mut self, a: &ast::Ast, ty: ast::TypeId, constructor: Option<ast::Name>) {
+        let ast::TypeKind::Named { name, .. } = &a.ty(ty).kind else {
+            return;
+        };
+        let ([p, class] | [p, class, _]) = &name[..] else {
+            return;
+        };
+        let named = (self.m.program)
+            .lookup_prefixed_in_unit(self.unit, p.sym, class.sym)
+            .and_then(|b| b.getter);
+        if named.is_some() && self.m.deferred_prefix_name(self.unit, p.sym) {
+            let written = a.ty(ty).span;
+            let span = Span {
+                start: written.start,
+                end: constructor.map_or(written.end, |n| n.span.end),
+            };
+            self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
+        }
+    }
+
+    /// From `start` to the `>` that follows `end`.
+    fn up_to_the_bracket(&self, start: usize, end: usize) -> Span {
+        let source = &self.m.program.unit(self.unit).source;
+        let end = source[end..].find('>').map_or(end, |i| end + i + 1);
+        Span { start, end }
+    }
+
     /// Whether the constructor `name` of `class` is `const`, also a forwarded one
     /// and the primary of an extension type; `None` without that constructor.
     fn const_constructor(&self, class: ClassId, name: dartforge_intern::SymbolId) -> Option<bool> {
@@ -1796,6 +1825,7 @@ impl Verifier<'_, '_> {
                 // `visitInstanceCreationExpression` (`isConst`: `const`, or
                 // without a keyword in a constant context).
                 if const_ || (keyword.is_none() && in_const) {
+                    self.deferred_creation(a, *ty, *constructor);
                     self.without_type_parameters(a, *ty, c::CONST_WITH_TYPE_PARAMETERS, &[]);
                 }
                 if const_ {
@@ -1820,6 +1850,17 @@ impl Verifier<'_, '_> {
                         && let ExprKind::TypeArguments { type_args, .. } = &a.expr(*r).kind
                     {
                         written_ones.extend(type_args.iter().copied());
+                    }
+                    // `_checkForConstDeferredClass`: at `p.C<T>` or `p.C.the_name`.
+                    if self.m.starts_with_deferred_prefix(u, *target) {
+                        let written = a.expr(*target).span;
+                        let span = match arguments.type_args.last() {
+                            Some(&last) => {
+                                self.up_to_the_bracket(written.start, a.ty(last).span.end)
+                            }
+                            None => written,
+                        };
+                        self.report(c::CONST_DEFERRED_CLASS, span, Vec::new());
                     }
                     for x in written_ones {
                         self.without_type_parameters(a, x, c::CONST_WITH_TYPE_PARAMETERS, &[]);

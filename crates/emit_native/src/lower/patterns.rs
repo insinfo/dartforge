@@ -447,7 +447,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         else_block: b_ok,
                     });
                     self.set_block(b_error);
-                    let e = self.new_runtime_error("dartforge_type_error_new", Vec::new());
+                    let e = self.new_runtime_error("dartforge_null_check_error_new", Vec::new());
                     self.emit_throw_op(e);
                     self.set_block(b_ok);
                 }

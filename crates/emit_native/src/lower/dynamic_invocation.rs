@@ -263,7 +263,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     /// A function type, also as the bound of a promoted type variable.
-    fn function_type(&self, t: TypeId) -> bool {
+    pub(super) fn function_type(&self, t: TypeId) -> bool {
         use dartforge_types::table::Type as T;
         match self.ctx.table.get(t) {
             T::Function { .. } => true,

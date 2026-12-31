@@ -42,6 +42,18 @@ void checkRuntimeMissingFrames(String leaf, String caller, void Function() invok
     if (error.stackTrace.toString() != text) throw 'NoSuchMethodError lost its original trace';
   }
 }
+// Two functions with the same code: the linker must not make them one.
+@pragma('vm:never-inline')
+void outer(void Function() body) { body(); }
+@pragma('vm:never-inline')
+void inner(void Function() body) { body(); }
+void checkEqualFunctions(String expected, void Function() run) {
+  try { run(); throw 'expected an error'; } on StateError catch (_, trace) {
+    final frames = RegExp(r'#\d+\s+(outer|inner|leaf) \(file:').allMatches(trace.toString())
+        .map((match) => match.group(1)).join(',');
+    if (frames != expected) throw 'frames of equal functions: $trace';
+  }
+}
 class TraceConstructor {
   TraceConstructor() { throw 1; }
   TraceConstructor.named() { throw 2; }
@@ -85,6 +97,10 @@ void runTraceChecks() {
   }
   checkRuntimeMissingFrames('defaultMissingLeaf', 'defaultMissingCaller', defaultMissingCaller);
   checkRuntimeMissingFrames('partMissingLeaf', 'partMissingCaller', partMissingCaller);
+  checkEqualFunctions('leaf,outer', () => outer(leaf));
+  checkEqualFunctions('leaf,inner', () => inner(leaf));
+  checkEqualFunctions('leaf,inner,outer', () => outer(() => inner(leaf)));
+  checkEqualFunctions('leaf,outer,inner', () => inner(() => outer(leaf)));
   print('symbolic trace ok');
 }
 "#;
