@@ -6,3 +6,4 @@
 569_constant_instantiations_read_from_constants N83
 624_one_constant_under_two_names N83
 625_one_constant_under_two_names_in_a_deferred_library N83
+813_identity_of_const_locals_of_one_name N83

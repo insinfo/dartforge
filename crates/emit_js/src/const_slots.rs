@@ -69,6 +69,28 @@ pub(crate) fn wrap_closed(ctx: &Ctx, m: &ModState, code: String) -> String {
     }
 }
 
+/// Whether `code`, a constant expression, means the same wherever the module has
+/// it, so that its text is the key of its value: every free name is one of the
+/// module, and [`crate::js::ident`] gives no local such a name. The tear-off of a
+/// constructor is, although [`closed`] takes the parameters of its closure for
+/// free names.
+pub(crate) fn is_closed(ctx: &Ctx, m: &ModState, code: &str) -> bool {
+    let tear_off = code
+        .strip_prefix(crate::module::TEAR_OFF_NAME)
+        .filter(|rest| rest.starts_with('('))
+        .is_some_and(|rest| matching_paren(rest.as_bytes(), 0) == Some(rest.len() - 1));
+    tear_off || closed(code, &|name| known_name(ctx, m, name))
+}
+
+/// Counts the slots of `code`, a text that goes once more into the module.
+pub(crate) fn note_copy(m: &ModState, code: &str) {
+    let mut slots = Vec::new();
+    strip_slots(code, &mut slots);
+    for s in &slots {
+        m.note_const_slot(s);
+    }
+}
+
 /// `code` without the slot wrappers `(K…$… ??= X)` and
 /// `(K…$… || (K…$… = X))` it contains (each becomes `X`); the names of the removed slots go to `removed`.
 fn strip_slots(code: &str, removed: &mut Vec<String>) -> String {

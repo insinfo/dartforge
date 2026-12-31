@@ -1409,19 +1409,46 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// development profile, which has no constant slots, keeps the constant in
     /// the cache of the library instead of looking it up through its type
     /// arguments on each evaluation.
+    ///
+    /// The key of both is the text, so a `const` local goes into it as its value:
+    /// two functions may have locals of one name and other values. A text that
+    /// still has a local has no key, and the table of the function finds the
+    /// constant.
     pub(crate) fn instantiation(&mut self, f: &Js, rtis: &[String], constant: bool) -> String {
-        let code = format!("dart.gbind({}, {})", f.code, rtis.join(", "));
         if !constant {
-            return code;
+            return format!("dart.gbind({}, {})", f.code, rtis.join(", "));
+        }
+        let function = self
+            .closed_constant(&f.code)
+            .unwrap_or_else(|| f.code.clone());
+        if function != f.code {
+            crate::const_slots::note_copy(self.m, &function);
         }
         self.m.note_instantiation(self.lib);
-        let code = format!("{}({code})", crate::module::INSTANTIATION_NAME);
+        let types = rtis.join(", ");
+        let code = format!(
+            "{}(dart.gbind({function}, {types}))",
+            crate::module::INSTANTIATION_NAME
+        );
         if crate::const_slots::enabled(self.ctx) {
             return self.const_slot(code);
+        }
+        if !crate::const_slots::is_closed(self.ctx, self.m, &function) {
+            return code;
         }
         self.m.note_const_record(self.lib);
         let lv = self.lib_var(self.lib);
         format!("{lv}.$C({}, () => {code})", js::string_literal(&code))
+    }
+
+    /// The text of the constant that `code` gives, if it means the same anywhere
+    /// in the module: that of the value, where `code` is a `const` local.
+    pub(crate) fn closed_constant(&self, code: &str) -> Option<String> {
+        let mut locals = self.scopes.iter().rev().flat_map(|s| s.values());
+        if let Some(l) = locals.find(|l| l.js == code) {
+            return l.value.clone();
+        }
+        crate::const_slots::is_closed(self.ctx, self.m, code).then(|| code.to_string())
     }
 
     /// Whether `f`, a generic function that is the value of `node` if there is

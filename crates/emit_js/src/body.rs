@@ -47,6 +47,9 @@ pub struct Local {
     pub exact: bool,
     /// A `const` local: its value is a canonical constant.
     pub constant: bool,
+    /// The text of the value of a `const` local, when it means the same
+    /// anywhere in the module (`crate::const_slots::is_closed`).
+    pub value: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,16 +398,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return self.wildcard_name();
         }
         let base = js::ident(self.name(sym));
-        let in_use = |s: &Self, n: &str| {
-            s.param_names.iter().any(|p| p == n)
-                || s.scopes.iter().any(|sc| sc.values().any(|l| l.js == n))
-        };
-        let mut js = base.clone();
-        let mut n = 0;
-        while in_use(self, &js) {
-            n += 1;
-            js = format!("{base}${n}");
-        }
+        let js = self.free_name(base);
         self.scopes.last_mut().expect("scope").insert(
             sym,
             Local {
@@ -416,9 +410,28 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 array: false,
                 exact: false,
                 constant: false,
+                value: None,
             },
         );
         js
+    }
+    /// `base`, or another name made from it when a local, a parameter or a type
+    /// parameter of the functions around has it. Dart looks the names of the
+    /// parameters up before those of the type parameters (`f<T>(int T)`), and
+    /// both are parameters of one JavaScript function.
+    fn free_name(&self, base: String) -> String {
+        let taken = |n: &str| {
+            self.param_names.iter().any(|p| p == n)
+                || self.fn_type_params.iter().any(|(_, j)| j == n)
+                || self.scopes.iter().any(|s| s.values().any(|l| l.js == n))
+        };
+        if !taken(&base) {
+            return base;
+        }
+        (1..)
+            .map(|n| js::renamed(&base, n))
+            .find(|n| !taken(n))
+            .expect("the scopes are finite")
     }
     /// JS name of a wildcard: `t$wN`. The `t$` prefix is reserved for
     /// temporaries (`js::ident` appends `$` to user names that start with it) and
@@ -439,15 +452,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         // A method's `T` that shadows the extension's `T`: both are
         // parameters of the same JS function.
-        let base = js::ident(name);
-        let taken = |n: &str| self.fn_type_params.iter().any(|(_, j)| j == n);
-        if !taken(&base) {
-            return base;
-        }
-        (1..)
-            .map(|i| format!("{base}${i}"))
-            .find(|n| !taken(n))
-            .unwrap()
+        self.free_name(js::ident(name))
     }
 
     /// JS name of the already declared parameter `n` (`this.x`, `super.x`): the
@@ -480,6 +485,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 array: false,
                 exact: false,
                 constant: false,
+                value: None,
             },
         );
     }
@@ -487,11 +493,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// array (`crate::proven_array`) if it was one.
     pub fn declare_promoted(&mut self, sym: SymbolId, loc: Local, ty: Ty) {
         let (array, exact, constant) = (loc.array, loc.exact, loc.constant);
+        let value = loc.value;
         self.declare_js(sym, loc.js, ty);
         if let Some(l) = self.scopes.last_mut().and_then(|s| s.get_mut(&sym)) {
             l.array = array;
             l.exact = exact;
             l.constant = constant;
+            l.value = value;
         }
     }
     pub fn lookup_local(&self, sym: SymbolId) -> Option<&Local> {
@@ -1605,6 +1613,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         array: false,
                         exact: false,
                         constant: false,
+                        value: None,
                     },
                 );
             }
@@ -2465,11 +2474,16 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     } else {
                         crate::emit_line!(self.w, "let {jsn} = {};", js.code);
+                        let value = list
+                            .const_
+                            .then(|| self.closed_constant(&js.code))
+                            .flatten();
                         if list.const_
                             && let Some(l) =
                                 self.scopes.last_mut().and_then(|s| s.get_mut(&v.name.sym))
                         {
                             l.constant = true;
+                            l.value = value;
                         }
                         // A fresh list literal, or (without a declared type,
                         // so the same element type) a read already proven an
