@@ -748,7 +748,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 pattern: DefaultValue::Absent,
             })
             .collect();
-        let Some(values) = self.unpack(&infos, args, desc) else {
+        let Some(values) = self.unpack_closure(&infos, args, desc, 0) else {
             return;
         };
         let target = self.emit_call_with_check(
@@ -1967,6 +1967,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 );
             }
         }
+        // After the call: the handles are released, and what the native code called
+        // may have left the isolate (`Isolate.exit` in a callback), which runs
+        // nothing more of the caller.
         let close = |b: &mut Self| {
             if let Some(e) = scope.clone() {
                 b.emit(
@@ -1978,6 +1981,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Type::Void,
                 );
             }
+            b.check_exception();
         };
         if let Some((new, dest)) = returned_struct {
             self.emit(

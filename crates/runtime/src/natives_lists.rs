@@ -295,7 +295,7 @@ pub extern "C" fn dartforge_native_DartForge_json_close_list(
 }
 
 /// The VM's `Array::kMaxElements` on 64 bits (the largest `_List` length it
-/// accepts before any memory check).
+/// accepts before any memory check), the one of the message for a negative length.
 const MAX_LIST_ELEMENTS: i64 = (1 << 59) - 1;
 
 /// `_List(length)`: `length` nulls, fixed length. The parameter has no type in
@@ -312,22 +312,30 @@ pub extern "C" fn dartforge_native_List_allocate(length: i64, tuple: i64) -> i64
     } else {
         HEAP.with(|heap| heap.borrow().int_of(length).unwrap_or(0))
     };
-    // The VM's `List_allocate`: a length outside `0..Array::kMaxElements` is a
-    // `RangeError (length)` (`List.filled(-1, 0)`, `List.generate(-1, …)`).
-    if !(0..=MAX_LIST_ELEMENTS).contains(&n) {
+    // The VM's `List_allocate`: a negative length is a `RangeError (length)`
+    // (`List.filled(-1, 0)`, `List.generate(-1, …)`), and one the heap has no
+    // room for, an `OutOfMemoryError`.
+    if n < 0 {
         throw_range(n, MAX_LIST_ELEMENTS + 1, "length");
         return 0;
     }
-    let n = n as usize;
+    let n = usize::try_from(n).unwrap_or(usize::MAX);
     let ty = tuple_list_type(tuple, Some(i64::from(crate::layout::cid::LIST)));
     let shape = ty.map_or(crate::lists::Element::General, type_list_shape_memo);
-    HEAP.with(|heap| {
+    let list = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
+        if !heap.has_room(crate::layout::list_words(n)) {
+            return None;
+        }
         let h = heap.new_list(crate::layout::cid::LIST, n, shape);
         if let Some(ty) = ty {
             heap.set_metadata(h, ty + 1);
         }
-        h
+        Some(h)
+    });
+    list.unwrap_or_else(|| {
+        throw_out_of_memory();
+        0
     })
 }
 
@@ -440,14 +448,21 @@ pub extern "C" fn dartforge_native_GrowableList_getLength(this: i64) -> i64 {
 /// capacity reserves, for robustness.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_GrowableList_setLength(this: i64, n: i64) {
-    let n = n.max(0) as usize;
-    HEAP.with(|heap| {
+    let n = usize::try_from(n).unwrap_or(usize::MAX);
+    let done = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         if n > heap.list_capacity(this) {
+            if !heap.has_room(crate::layout::list_words(n)) {
+                return false;
+            }
             heap.list_reserve(this, n);
         }
         heap.list_set_len(this, n);
+        true
     });
+    if !done {
+        throw_out_of_memory();
+    }
 }
 
 /// `_GrowableList._setData(data)`: the storage becomes `data` (with a barrier).
@@ -558,11 +573,22 @@ pub extern "C" fn dartforge_native_DartForge_List_copy(dest: i64, origin: i64, n
 /// The overlay's `_GrowableList._grow(capacity)`
 /// (`native_sdk/core/growable_array.dart`): a storage of `capacity`, of the same
 /// shape, with the elements up to the length (the VM's `_grow`, which copied through
-/// `[]=` and handed over to `_setData`, in a single copy).
+/// `[]=` and handed over to `_setData`, in a single copy). `OutOfMemoryError` when
+/// the heap has no room for it.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_DartForge_GrowableList_reserve(this: i64, capacity: i64) {
-    let cap = usize::try_from(capacity).unwrap_or(0);
-    HEAP.with(|heap| heap.borrow_mut().list_reserve(this, cap));
+    let capacity = usize::try_from(capacity).unwrap_or(usize::MAX);
+    let done = HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        let room = heap.has_room(crate::layout::list_words(capacity));
+        if room {
+            heap.list_reserve(this, capacity);
+        }
+        room
+    });
+    if !done {
+        throw_out_of_memory();
+    }
 }
 
 /// `_GrowableList._setIndexed(i, v)`.
