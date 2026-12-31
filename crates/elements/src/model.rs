@@ -921,6 +921,16 @@ impl Program {
             .max()
             .unwrap_or_default()
     }
+    /// Whether the program has a library with the native classes of the
+    /// browser (`dart:html` and the others of the DOM).
+    pub fn has_web_library(&self) -> bool {
+        self.libraries.iter().any(|library| {
+            matches!(
+                library.uri.as_str(),
+                "dart:html" | "dart:indexed_db" | "dart:svg" | "dart:web_audio" | "dart:web_gl"
+            )
+        })
+    }
     pub fn library(&self, id: LibraryId) -> &Library {
         &self.libraries[id.0 as usize]
     }

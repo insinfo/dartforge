@@ -1,0 +1,31 @@
+interpolated: "q"
+concatenated: [1]
+prefix: 2
+shown: 3
+alias: 1
+adjacent: 1
+class: "z"
+member: this(1)
+dynamic member: this(1,2)
+typed member: this(3)
+field: this()
+null check: lost(1)
+parentheses: lost(1)
+call: lost(1)
+null aware: this(1)
+apply: lost(1)
+static: lost
+typed static: lost
+extension: lost(1)
+typed extension: lost(1)
+dynamic receiver: this(1)
+top level: lost(1)
+typed top level: lost(1)
+cascade: true
+type argument: this(1)
+missing: NoSuchMethodError
+missing with an argument: NoSuchMethodError
+not a function: NoSuchMethodError
+null result: null
+order: this(2,3)
+3

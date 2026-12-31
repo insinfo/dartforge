@@ -1925,6 +1925,31 @@ void main() => print(C().seen);
 - **Notes:** With `covariant num _f = 1;` in `A` and `int _f = 2;` in `M`, the application gets a setter that checks the type and then does `return this[_f] = value`, which calls itself: `RangeError: Maximum call stack size exceeded` when the object is created.
 - *Origem:* FE42, `corpus/js/705_private_members_of_a_mixin_of_another_library`, 25/12/2026.
 
+### UP103
+
+**dartdevc: an `Iterable` whose `iterator` comes from a class that is not one cannot be iterated**
+
+```dart
+class Holder {
+  Iterator<int> get iterator => <int>[3, 4].iterator;
+  @override
+  dynamic noSuchMethod(Invocation i) => null;
+}
+
+class Numbers extends Holder implements Iterable<int> {}
+
+void main() {
+  for (final v in Numbers()) {
+    print(v);
+  }
+}
+```
+
+- **Expected:** `3` and `4`, as the VM and dart2js print.
+- **Actual:** `TypeError: min.Numbers.new is not a function or its return value is not iterable`, in 3.6.2 and 3.14.5. The class gets neither `[Symbol.iterator]` nor the native name of `iterator`, so a spread and `List.of` fail too.
+- **Notes:** The same when `iterator` comes from a `mixin class` that is not an `Iterable`.
+- *Origem:* JS194, `corpus/js/766_iterables_without_an_iterator_of_their_own`, 31/12/2026.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
