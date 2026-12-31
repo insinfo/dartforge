@@ -167,6 +167,46 @@ impl OutlineTypes {
 pub struct TypedefTypeData {
     pub type_params: Box<[TypeParamId]>,
     pub target_type: TypeId,
+    /// The alias only gives another name to a class or extension type: the same
+    /// parameters, in the same order, with bounds that are subtypes of each
+    /// other. The tear-offs of its constructors are then those of the class.
+    pub proper_rename: bool,
+}
+
+/// `isProperRenameForTypeDeclaration` of the CFE
+/// (`expression_generator_helper.dart`): whether `typedef` is a proper rename of
+/// the declaration it names.
+fn proper_rename(
+    typedef: &TypedefTypeData,
+    classes: &[ClassTypeData],
+    hierarchy: &ClassHierarchy,
+    core: &CoreTypes,
+    table: &mut TypeTable,
+) -> bool {
+    let (class, args) = match table.get(typedef.target_type) {
+        Type::Interface { class, args, .. } => (*class, args),
+        Type::ExtensionType { decl, args, .. } => (*decl, args),
+        _ => return false,
+    };
+    let own = &typedef.type_params;
+    let declared = &classes[class.0 as usize].type_params;
+    if own.len() != declared.len()
+        || own.len() != args.len()
+        || !args.iter().zip(own).all(|(a, p)| {
+            matches!(table.get(*a), Type::TypeParameter { param, nullable: false } if param == p)
+        })
+    {
+        return false;
+    }
+    let renamed: HashMap<TypeParamId, TypeId> =
+        declared.iter().copied().zip(args.iter().copied()).collect();
+    own.iter().zip(declared).all(|(p, q)| {
+        let from = table.param(*p).bound;
+        let to = substitute(table.param(*q).bound, &renamed, table);
+        let mut env = crate::subtyping::SubtypeEnv::new(table, hierarchy, core);
+        crate::subtyping::is_subtype(from, to, &mut env)
+            && crate::subtyping::is_subtype(to, from, &mut env)
+    })
 }
 
 /// Set of all outline type side tables, indexed by element IDs.
@@ -744,15 +784,20 @@ impl<'a> OutlineResolver<'a> {
             0
         };
 
-        let typedef_type_data: Vec<TypedefTypeData> = self
+        let mut typedef_type_data: Vec<TypedefTypeData> = self
             .typedef_type_params
             .iter()
             .zip(self.typedef_targets.iter())
             .map(|(params, target)| TypedefTypeData {
                 type_params: params.clone(),
                 target_type: target.unwrap_or(self.core.dynamic_),
+                proper_rename: false,
             })
             .collect();
+        for typedef in &mut typedef_type_data {
+            typedef.proper_rename =
+                proper_rename(typedef, &class_type_data, &hierarchy, self.core, self.table);
+        }
 
         let outline = OutlineTypes {
             functions: function_type_data,
