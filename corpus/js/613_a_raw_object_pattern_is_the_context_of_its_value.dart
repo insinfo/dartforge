@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // The raw type of an object pattern is instantiated to bounds as the context of
 // the initializer, for classes, extension types and aliases; then its arguments
 // come from the type of the value.

@@ -1,4 +1,5 @@
 // ddc-wrong: dartdevc 3.6.2 and dart2js 3.6.2 and 3.14.5 keep one storage for the fields of a mixin that is twice in the chain of superclasses; the VM has one for each application, as the language says (a mixin application is a class with the declarations of the mixin).
+// prod-list-class: 45: dart2js cannot be the reference, because it has the same defect as dartdevc.
 // A mixin that is twice in the chain of superclasses: `extends M` and then
 // `with M`, or `with M, M`. Each copy has its own fields, `super` reaches the
 // one below, and the methods of both copies use the one above.

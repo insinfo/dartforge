@@ -1672,6 +1672,7 @@ pub fn held_text(e: WorldInput<'_>, f: FunctionElementId) -> Option<HeldText> {
     }
     let (held, library) = match e.interner.resolve(func.name) {
         "isForeignObject"
+        | "isObjectOfPrimitive"
         | "foreignRuntimeType"
         | "foreignTypeName"
         | "foreignSafeText"

@@ -1,4 +1,5 @@
 // diverge-ddc: as mensagens dos erros de tipo e o runtimeType do mapa são os da web (dart:_rti, LinkedMap)
+// prod-list-class: 1, 6, 11: dart2js cannot be the reference, because it has other names for the classes of the map and of `null`.
 // V05: contratos além de uma soma — RTI de genéricos, `is`/`as` com
 // argumentos de tipo, subtipagem de tipos de função, as mensagens dos
 // erros de tipo, a ordem dos efeitos com exceção e `finally`, a ordenação

@@ -1,0 +1,3 @@
+-p dartforge-emit-js-production --no-fail-fast -- --include-ignored --test-threads 3
+-p dartforge-emit-js --lib
+-p dartforge-differential --lib
