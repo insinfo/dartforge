@@ -3378,7 +3378,7 @@ fn wildcard_of_representation_type_covers_extension_type() {
 /// Body and constant (`const_eval::verify`) diagnostics of a source over the
 /// SDK 3.6.2, or `None` (the test skips) when it is not available.
 fn constant_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
-    diagnostics_in_mode(source, false)
+    diagnostics_in_mode(source, false, false)
 }
 
 #[test]
@@ -3501,6 +3501,65 @@ fn missing_argument_of_a_forwarded_constant_constructor() {
     }
 }
 
+/// What a declaration gives to the initializer of a constant constructor: a
+/// constructor and the `values` of an enum are constants for everyone, the
+/// static methods that the analyzer refuses are constants for the compilers,
+/// and nothing behind a deferred prefix is one, but for the constructors in the
+/// analyzer (FE65). A getter or a variable is not one either: the CFE only says
+/// so where a creation evaluates the initializer.
+#[test]
+fn constants_of_declarations_in_constant_initializers() {
+    for (value, for_analyzer, for_compilers) in [
+        ("C.st", true, true),
+        ("C.st<int>", true, true),
+        ("(C.st)", true, true),
+        ("E.st", false, true),
+        ("E.st<int>", false, true),
+        ("(E.st)<int>", false, true),
+        ("p.int.parse", false, true),
+        ("p.identical", true, true),
+        ("p.Object.new", true, true),
+        ("p.DateTime.now", true, true),
+        ("p.List<int>.filled", true, true),
+        ("N.values", true, true),
+        ("N.a", true, true),
+        ("C.getter", false, false),
+        ("C.variable", false, false),
+        ("E.inst", false, false),
+        ("d.pi", false, false),
+        ("d.max", false, false),
+        ("d.max<int>", false, false),
+        ("d.Random.new", true, false),
+        ("d.Random", false, false),
+        ("1 + d.pi", false, false),
+    ] {
+        let source = format!(
+            "import 'dart:core';
+            import 'dart:core' as p;
+            import 'dart:math' deferred as d;
+            class C {{
+              static T st<T>(T x) => x;
+              static int get getter => 1;
+              static int variable = 1;
+            }}
+            extension E on String {{
+              static T st<T>(T x) => x;
+              T inst<T>(T x) => x;
+            }}
+            enum N {{ a }}
+            class H {{ const H() : f = {value}; final Object f; }}
+            void main() {{ print(H().f); }}"
+        );
+        for (for_compile, valid) in [(false, for_analyzer), (true, for_compilers)] {
+            let Some(diags) = diagnostics_in_mode(&source, !for_compile, for_compile) else {
+                return;
+            };
+            let refused = code_names(&diags).contains(&"invalid_constant");
+            assert_eq!(refused, !valid, "{value}, {for_compile}: {diags:?}");
+        }
+    }
+}
+
 #[test]
 fn constant_modern_explicit_shorthand_constructor_defaults() {
     let source = "// @dart=3.13\n
@@ -3523,12 +3582,13 @@ fn constant_modern_explicit_shorthand_constructor_defaults() {
 /// [`constant_diagnostics_of`] in the analyzer's mode (types keep their
 /// decoration and the pattern flow applies, as in `dartforge analyze`).
 fn analyzer_diagnostics_of(source: &str) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
-    diagnostics_in_mode(source, true)
+    diagnostics_in_mode(source, true, false)
 }
 
 fn diagnostics_in_mode(
     source: &str,
     analyzer: bool,
+    for_compile: bool,
 ) -> Option<Vec<dartforge_diagnostics::Diagnostic>> {
     let Some((_lib_dir, sdk)) = get_real_sdk() else {
         eprintln!("SDK 3.6.2 not available, skipping test.");
@@ -3541,6 +3601,7 @@ fn diagnostics_in_mode(
     let (prog, _) = load_lenient(&main_dart, &sdk, None, &mut interner);
     let mut table = TypeTable::new();
     table.preserve_decoration = analyzer;
+    table.for_compile = for_compile;
     let core = CoreTypes::init(&mut table, &prog, &interner);
     let (mut outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
     let entry = prog.entry.expect("the entry library");
