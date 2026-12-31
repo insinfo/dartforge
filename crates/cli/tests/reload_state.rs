@@ -421,6 +421,103 @@ fn cli_class_that_disappears_and_returns_keeps_its_id() {
     );
 }
 
+/// Reloads the running program through the fixtures `reload_<name>_v1.dart`,
+/// `_v2.dart`, … and compares the first line of each version with the text of
+/// the Dart VM for the same edits, with both ways to manage memory.
+#[track_caller]
+fn check_live_versions(name: &str, expected: &[&str]) {
+    check_live_versions_with("tracing", name, expected);
+    check_live_versions_with("arc", name, expected);
+}
+
+#[track_caller]
+fn check_live_versions_with(memory: &str, name: &str, expected: &[&str]) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let version = |k: usize| fixtures.join(format!("reload_{name}_v{k}.dart"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/tmp-reload-{name}-{memory}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture directory");
+    let input = dir.join("main.dart");
+    edit(&version(1), &input);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .arg("reload")
+        .arg(&input)
+        .arg("--interval")
+        .arg("50")
+        .arg(format!("--memory={memory}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI");
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let _ = tx.send(line.expect("line"));
+        }
+    });
+
+    let mut starts = 0;
+    let mut seen = Vec::new();
+    while seen.len() < expected.len() {
+        let Ok(line) = rx.recv_timeout(DEADLINE) else {
+            break;
+        };
+        starts += usize::from(line == "main");
+        let k = seen.len() + 1;
+        if line.starts_with(&format!("v{k} ")) {
+            seen.push(line);
+            if k < expected.len() {
+                edit(&version(k + 1), &input);
+            }
+        }
+    }
+    let stderr = shut_down(&mut child, None);
+    reader.join().expect("reader");
+    std::fs::remove_dir_all(&dir).expect("fixture cleanup");
+
+    assert_eq!(seen, expected, "{memory}\n{stderr}");
+    assert_eq!(starts, 1, "{memory}: main does not run again\n{stderr}");
+}
+
+/// Live records keep their shape across three reloads whose new shapes sort
+/// before the old ones: in a static, a set, a constant, a closure and another
+/// isolate, and one whose shape leaves the program and comes back.
+#[test]
+fn cli_live_records_keep_their_shape() {
+    check_live_versions(
+        "records",
+        &[
+            "v1 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) true | ((c: 5, d: [6]), sum: 11) | v1 (w: w, z: 2) true true",
+            "v2 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) false | ((c: 5, d: [6]), sum: 11) | v2 (w: w, z: 2) true true | (xy 1 two, a 1, bc 2 3, none)",
+            "v3 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) false | ((c: 5, d: [6]), sum: 11) | v3 (w: w, z: 2) true true | (xy 1 two, a 1, aa 2, none, none)",
+            "v4 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) true | ((c: 5, d: [6]), sum: 11) | v4 (w: w, z: 2) true true | (xy 1 two, a 1, mn 1 n)",
+        ],
+    );
+}
+
+/// Constants already read take the value of the new code, and live enum values
+/// follow their name: position, fields and, when the value left the program,
+/// the text the VM gives to it.
+/// A value that comes back is another object.
+#[test]
+fn cli_constants_follow_the_edit() {
+    check_live_versions(
+        "constants",
+        &[
+            "v1 [a] {a: 1} k7 1-1.5 1.5 [k7, k1] k1 [k7, Size.big] [a] k7 | [a] k7 true true true | Color.red 0 true [Color.red, Color.blue] true [Color.red, Color.blue] | Size.big 1 b 2 b 2 big b | Size.last 2 last",
+            "v2 [a, b] {a: 1, b: 2} k8 2-2.5 2.5 [k8, k1, k3] k2 [k8, Size.big] [a, b] k8 | [a] k7 false true true | Color.red 1 true [Color.alpha, Color.red, Color.blue] true [Color.red, Color.blue] | Size.big 2 B 20 b 2 big B | Size.last 3 last",
+            "v3 [] {} k7 3-1.5 1.5 [] k3 [k7, Size.big] [] k7 | [a] k7 true true true | Color.red 1 true [Color.blue, Color.red] true [Color.red, Color.blue] | Size.big 0 B 5 b 2 big B | Size.last 1 last true",
+            "v4 [c] {c: 3} K7 1-3.5 3.5 [K7] K1 [K7, Size.big] [c] K7 | [a] k7 false false true | Color.red 0 true [Color.red] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 7 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true",
+            "v5 [c] {c: 3} K8 1-3.5 3.5 [K7] K1 [K8, Size.big] [c] K8 | [a] k7 false false true | Color.red 0 true [Color.red, Color.blue] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 7 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true false Color.blue 1",
+            "v6 [c] {c: 3} K7 1-3.5 3.5 [K7, K1] K1 [K7, Size.big] [c] K7 | [a] k7 false false true | Color.red 2 true [Color.green, Color.blue, Color.red] true [Color.red, Color.Deleted enum value from Color] | Size.big 1 B 9 b 2 big B | Size.Deleted enum value from Size -1 Deleted enum value from Size true false Color.blue 1",
+        ],
+    );
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs

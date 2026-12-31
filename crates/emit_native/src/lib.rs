@@ -443,6 +443,8 @@ pub fn emit_reloadable_ir(
             Ok(PreviousGeneration {
                 area: ir_area(ir),
                 ids: context::ir_ids(ir),
+                shapes: context::ir_shapes(ir),
+                enum_values: llvm::refresh::ir_enum_values(ir),
                 environment: ir_environment(ir)?,
                 flags: ir_dart_flags(ir)?,
             })
@@ -509,6 +511,8 @@ pub fn ir_dart_flags(ir: &str) -> Result<Option<DartFlags>, String> {
 struct PreviousGeneration {
     area: Option<Vec<i64>>,
     ids: std::collections::HashMap<(String, String), u32>,
+    shapes: Vec<(usize, Vec<String>)>,
+    enum_values: Vec<hir::ConstantSlot>,
     environment: Option<dartforge_elements::environment::CompilationEnvironment>,
     flags: Option<DartFlags>,
 }
@@ -595,9 +599,13 @@ fn emit_ir_internal(
                 .into(),
         );
     }
-    let (previous_area, previous_ids) = match previous {
-        Some(previous) => (previous.area, Some(previous.ids)),
-        None => (None, None),
+    let (previous_area, previous_ids, previous_enum_values) = match previous {
+        Some(previous) => (
+            previous.area,
+            Some((previous.ids, previous.shapes)),
+            previous.enum_values,
+        ),
+        None => (None, None, Vec::new()),
     };
     if let Some(v) = options.language_version {
         sdk.current_version = v;
@@ -818,7 +826,7 @@ fn emit_ir_internal(
     let ids = sdk_module::sdk_class_ids(&sdk_dir, environment.as_deref())?;
     let ctx = ctx.with_source_sdk_and_ids(ids);
     let ctx = match previous_ids {
-        Some(ids) => ctx.with_previous_ids(ids),
+        Some((ids, shapes)) => ctx.with_previous_ids(ids, shapes),
         None => ctx,
     };
     let front_duration = t_front.elapsed();
@@ -828,6 +836,11 @@ fn emit_ir_internal(
     let t_hir = Instant::now();
     let mut hir_module = lower::lower_program(&ctx);
     hir_module.program_ids = ctx.program_ids();
+    hir_module.program_shapes = ctx.record_shapes.clone();
+    if !prune {
+        hir_module.constant_slots = lower::constants::slots(&ctx, &hir_module);
+        llvm::refresh::add_deleted_values(&mut hir_module.constant_slots, previous_enum_values);
+    }
     hir_module.program_fields = ctx.program_fields();
     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);
     hir_module.runtime_cids = sdk_module::runtime_cids(&ctx);

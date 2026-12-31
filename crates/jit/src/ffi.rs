@@ -2175,33 +2175,33 @@ impl ReloadRuntime {
         area: Option<u64>,
         register: Option<u64>,
         rti: Option<u64>,
+        constants: Option<u64>,
     ) {
         let e = |x: Option<u64>| x.map_or(0, |v| v as usize);
         // SAFETY: `free` is `dartforge_release_isolates` (`ports.rs`), and
         // `stopped_flag` came from `stop_isolates`, once.
         unsafe {
-            std::mem::transmute::<usize, extern "C" fn(usize, usize, usize, usize)>(self.free)(
-                stopped_flag,
-                e(area),
-                e(register),
-                e(rti),
-            );
+            std::mem::transmute::<usize, extern "C" fn(usize, usize, usize, usize, usize)>(
+                self.free,
+            )(stopped_flag, e(area), e(register), e(rti), e(constants));
         }
     }
 
-    /// `dartforge_publish_generation(area, register, rti)`: the globals area
-    /// and the registrations of the new generation, on the program thread.
+    /// `dartforge_publish_generation(area, register, rti, constants)`: the globals
+    /// area, the registrations and the constants of the new generation, on the
+    /// program thread.
     pub(crate) fn publish_records(
         &self,
         area: Option<u64>,
         register: Option<u64>,
         rti: Option<u64>,
+        constants: Option<u64>,
     ) {
         let as_fn = |address: Option<u64>| {
             // SAFETY: the addresses are `void ()` trampolines of the session
             // (`df.prepare_area`, `df.register.program`,
-            // `df.prepare_rti`, or the legacy `dartforge_rti_init`), alive
-            // while it exists.
+            // `df.prepare_rti`, or the legacy `dartforge_rti_init`,
+            // `df.prepare_constants`), alive while it exists.
             address.map(|e| unsafe { std::mem::transmute::<usize, extern "C" fn()>(e as usize) })
         };
         // SAFETY: `publish` is `dartforge_publish_generation` (`selectors.rs`).
@@ -2210,8 +2210,9 @@ impl ReloadRuntime {
                 Option<extern "C" fn()>,
                 Option<extern "C" fn()>,
                 Option<extern "C" fn()>,
+                Option<extern "C" fn()>,
             ) = std::mem::transmute(self.publish);
-            publish(as_fn(area), as_fn(register), as_fn(rti));
+            publish(as_fn(area), as_fn(register), as_fn(rti), as_fn(constants));
         }
     }
 }

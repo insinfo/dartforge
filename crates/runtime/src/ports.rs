@@ -1443,7 +1443,7 @@ fn remove_live_isolate() {
 /// when the main isolate releases.
 #[derive(Default)]
 struct WriteBarrier {
-    state: std::sync::Mutex<(usize, Option<[usize; 3]>)>,
+    state: std::sync::Mutex<(usize, Option<[usize; 4]>)>,
     sig_num: std::sync::Condvar,
 }
 
@@ -1461,13 +1461,13 @@ extern "C" fn stop_this_isolate(datum: usize, execute_fn: i32) {
     while state.1.is_none() {
         state = barrier.sig_num.wait(state).unwrap_or_else(|e| e.into_inner());
     }
-    let [area, register, rti] = state.1.expect("liberado");
+    let [area, register, rti, constants] = state.1.expect("liberado");
     drop(state);
     let as_fn = |p: usize| {
         // SAFETY: 0 or a `void ()` trampoline of the published generation.
         (p != 0).then(|| unsafe { std::mem::transmute::<usize, extern "C" fn()>(p) })
     };
-    dartforge_publish_generation(as_fn(area), as_fn(register), as_fn(rti));
+    dartforge_publish_generation(as_fn(area), as_fn(register), as_fn(rti), as_fn(constants));
 }
 
 /// Stops all live isolates other than this one at their safepoint and returns the
@@ -1496,13 +1496,19 @@ pub extern "C" fn dartforge_stop_isolates() -> usize {
 }
 
 /// Releases the isolates of the stop `stopped_flag`: each one redoes the registrations of the
-/// new generation (`area`, `register`, `rti`, `void ()` trampolines or 0) on
+/// new generation (`area`, `register`, `rti`, `constants`, `void ()` trampolines or 0) on
 /// its thread and continues.
 #[unsafe(no_mangle)]
-pub extern "C" fn dartforge_release_isolates(stopped_flag: usize, area: usize, register: usize, rti: usize) {
+pub extern "C" fn dartforge_release_isolates(
+    stopped_flag: usize,
+    area: usize,
+    register: usize,
+    rti: usize,
+    constants: usize,
+) {
     // SAFETY: `stopped_flag` came from `dartforge_stop_isolates`, once.
     let barrier = unsafe { std::sync::Arc::from_raw(stopped_flag as *const WriteBarrier) };
-    barrier.state.lock().unwrap_or_else(|e| e.into_inner()).1 = Some([area, register, rti]);
+    barrier.state.lock().unwrap_or_else(|e| e.into_inner()).1 = Some([area, register, rti, constants]);
     barrier.sig_num.notify_all();
 }
 

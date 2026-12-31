@@ -22,6 +22,49 @@ use dartforge_types::table::{Type as DartType, TypeId};
 #[cfg(test)]
 mod cache_failure_tests;
 
+/// The constants of the program that have a slot in the globals area of `module`: the
+/// `const` variables, the enum values and the canonical constants of the expressions.
+pub(crate) fn slots(ctx: &crate::context::Context, module: &Module) -> Vec<ConstantSlot> {
+    use dartforge_elements::model::{VariableId, VariableRef};
+    let defined: std::collections::HashSet<&str> =
+        module.functions.iter().map(|f| f.symbol.as_str()).collect();
+    let mut variables = std::collections::HashMap::new();
+    for (i, v) in ctx.program.variables.iter().enumerate() {
+        let vid = VariableId(i as u32);
+        let enum_value = matches!(v.node, VariableRef::EnumConstant { .. });
+        if (v.const_ || enum_value)
+            && ctx.library_in_module(v.library)
+            && super::is_global(ctx, vid)
+        {
+            variables.insert(super::global_value_symbol(ctx, vid), (vid, enum_value));
+        }
+    }
+    let slot = |(_, ty, value): &(u32, Type, String)| {
+        let (getter, kind) = match variables.get(value) {
+            Some(&(vid, enum_value)) => {
+                let class = (ctx.program.variables[vid.0 as usize].class).filter(|_| enum_value);
+                let kind = match class {
+                    Some(c) => ConstantKind::Enum {
+                        class: ctx.class_id_of(c)?,
+                        name: ctx.symbol_name(ctx.program.class(c).name).to_string(),
+                    },
+                    None if *ty == Type::Ref => ConstantKind::Object,
+                    None => ConstantKind::Scalar,
+                };
+                (super::global_symbol(ctx, vid), kind)
+            }
+            None if value.starts_with("dfc.") => (format!("{value}.get"), ConstantKind::Object),
+            None => return None,
+        };
+        defined.contains(getter.as_str()).then(|| ConstantSlot {
+            value: value.clone(),
+            getter,
+            kind,
+        })
+    };
+    module.globals.iter().filter_map(slot).collect()
+}
+
 impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Name of a `#x` literal ([`crate::context::Context::symbol_text`]).
     pub fn symbol_literal_name(&self, names: &[ast::Name]) -> String {

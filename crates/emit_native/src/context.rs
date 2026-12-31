@@ -542,13 +542,20 @@ impl<'a> Context<'a> {
     }
 
     /// JIT reload (J03): numbers the program classes keeping the ids
-    /// of the live generation (`ids`, from [`ir_ids`]).
+    /// of the live generation (`ids`, from [`ir_ids`]), and the record shapes
+    /// keeping its positions (`shapes`, from [`ir_shapes`]).
     pub fn with_previous_ids(
         mut self,
         ids: std::collections::HashMap<(String, String), u32>,
+        shapes: Vec<(usize, Vec<String>)>,
     ) -> Self {
         self.previous_ids = Some(ids);
         self.number_classes();
+        // The new shapes come after the live ones; one that vanished from the
+        // program stays, because a record of it may be alive.
+        let mut own = std::mem::replace(&mut self.record_shapes, shapes);
+        own.retain(|shape| !self.record_shapes.contains(shape));
+        self.record_shapes.append(&mut own);
         self
     }
 
@@ -1290,6 +1297,20 @@ pub fn ir_ids(ir: &str) -> std::collections::HashMap<(String, String), u32> {
             let mut p = l.strip_prefix("; df.class ")?.split(' ');
             let id = p.next()?.parse().ok()?;
             Some(((unescape(p.next()?)?, unescape(p.next()?)?), id))
+        })
+        .collect()
+}
+
+/// The record shapes of the program written into the IR by a generation
+/// (`; df.shape <positionals> <names>`), in the order of their ids.
+pub fn ir_shapes(ir: &str) -> Vec<(usize, Vec<String>)> {
+    ir.lines()
+        .filter_map(|l| {
+            let (positional, names) = l.strip_prefix("; df.shape ")?.split_once(' ')?;
+            Some((
+                positional.parse().ok()?,
+                names.split(',').map(str::to_string).collect(),
+            ))
         })
         .collect()
 }
