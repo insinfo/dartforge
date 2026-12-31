@@ -924,7 +924,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 op => self.emit(Instruction::IntToDouble(op), Type::F64),
             },
-            (Type::F64, Type::I64) => self.emit(Instruction::DoubleToInt(op), Type::I64),
+            // Not a conversion: a `double` is never the value of an `int`, whatever
+            // the static types said. The unboxing throws the `TypeError`; the
+            // instruction has no defined result for a value out of the range.
+            (Type::F64, Type::I64) => {
+                let op = self.coerce(op, Type::Ref);
+                self.coerce(op, Type::I64)
+            }
             (Type::I1, Type::I64 | Type::I8) => self.emit(
                 Instruction::ZExt {
                     op,
