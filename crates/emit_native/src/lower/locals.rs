@@ -56,16 +56,17 @@ pub struct LocalConsts(Option<Rc<LocalConst>>);
 #[derive(Debug)]
 pub struct LocalConst {
     name: SymbolId,
-    /// The canonical key and the initializer; `None` for a name that hides the
-    /// constant declared outside (a variable, or a constant without a key).
-    value: Option<(String, ExprId)>,
+    /// The canonical key (`None` when only the execution knows the value) and the
+    /// initializer; `None` for a variable, which hides the constant declared
+    /// outside.
+    value: Option<(Option<String>, ExprId)>,
     /// The constants visible in the initializer.
     pub outer: LocalConsts,
 }
 
 impl LocalConst {
-    pub fn key(&self) -> &str {
-        &self.value.as_ref().expect("visible constant").0
+    pub fn key(&self) -> Option<&str> {
+        self.value.as_ref().expect("visible constant").0.as_deref()
     }
 
     pub fn initializer(&self) -> ExprId {
@@ -86,7 +87,7 @@ impl LocalConsts {
         None
     }
 
-    fn push(&mut self, name: SymbolId, value: Option<(String, ExprId)>) {
+    fn push(&mut self, name: SymbolId, value: Option<(Option<String>, ExprId)>) {
         let outer = std::mem::take(self);
         self.0 = Some(Rc::new(LocalConst { name, value, outer }));
     }
@@ -272,9 +273,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         initializer: ExprId,
         key: Option<String>,
     ) {
-        if let Some(key) = key {
-            self.local_consts.push(name, Some((key, initializer)));
-        }
+        self.local_consts.push(name, Some((key, initializer)));
     }
 
     /// `run` with the local constants `consts` in place of the visible ones.

@@ -66,9 +66,11 @@
 3	428_index_of_a_compound_assignment	implicit downcast	a `dynamic` index of the wrong type reaches `[]` and `[]=` instead of throwing `TypeError` (dart2js -O3 still refuses a fractional index in the `[]=` of a list; ours does nothing there)
 3	432_elements_under_a_pattern_context	implicit downcast	the `dynamic` elements that a pattern's context converts are no longer checked: the wrong ones reach the pattern, which does not match (`StateError`), and a record field or a value of the wrong type is accepted
 3	449_order_of_a_discarded_increment	implicit downcast	a `dynamic` index of the wrong type reaches `[]=` instead of throwing `TypeError`
+3	695_constructor_tearoff_type_arguments	parameter check	the eight lines with `TypeError` are the type arguments of a dynamic call against their bounds, or an argument against a parameter of the constructor, which are no longer checked, as in dart2js; the number of type arguments still is (`NoSuchMethodError`)
 3	444_private_covariance_through_a_foreign_implementer	parameter check	the thrower of a private member of another library no longer checks a covariant parameter: `NoSuchMethodError` instead of `TypeError`
 3	438_functions_given_to_javascript	parameter check	the arguments that JavaScript passes to a function given with `.toJS` or `allowInterop` are no longer checked, as in dart2js
 3	493_forwarded_constructor_tear_offs_dynamic	dynamic-call argument check	every "wrong" line calls a constructor tear-off dynamically with an argument of another type, which no longer throws `TypeError`
+3	643_dynamic_operands_through_type_variables	dynamic-call argument check	`(a as dynamic) + b` and the operators and calls on a type variable bounded by `dynamic`, with an argument of the wrong type, no longer throw `TypeError`
 3	701_the_value_a_factory_returns	implicit downcast	the implicit conversion of the `dynamic` value that a factory returns is no longer checked
 3	702_dynamic_objects_out_of_every_body	implicit downcast	the implicit conversion of the `dynamic` value that a body gives back is no longer checked
 4	480_single_evaluation_of_null_aware_targets	index range check	`list[3] ??= 1` on a three-element list writes the element, and `list[-1]` and `list[5]` return `null`, instead of throwing `RangeError` (dart2js -O4 prints the same)

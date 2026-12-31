@@ -62,6 +62,34 @@ fn throw_range_err(value: i64, min: i64, max: i64, name: &str) {
     });
 }
 
+/// Throws `OutOfMemoryError`: a request the heap has no room for
+/// (`Heap::has_room`). In a native scope of its own, as [`throw_range_err`].
+fn throw_out_of_memory() {
+    in_native_scope_if_arc(|| {
+        let error = if let Some(f) = helper("_dartforgeOutOfMemoryError") {
+            // SAFETY: helper registered by dart:_internal as () -> Object.
+            let g = { let dart_target: usize = f; move || -> i64 { dart_r0(dart_target) } };
+            g()
+        } else {
+            let msg = error_text("Out of Memory");
+            dartforge_state_error_new(msg)
+        };
+        with_roots(&[error], || dartforge_exception_throw(error, 3));
+    });
+}
+
+/// Before `@df.string_allocate` of a long string (`len` units, two bytes each
+/// with `two` ≠ 0; `lower/strings.rs`): throws `OutOfMemoryError` when the heap
+/// has no room for it, as the VM.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_string_check_room(len: i64, two: i64) {
+    let len = usize::try_from(len).unwrap_or(usize::MAX);
+    let words = crate::layout::string_words(len, two != 0);
+    if !HEAP.with(|heap| heap.borrow_mut().has_room(words)) {
+        throw_out_of_memory();
+    }
+}
+
 /// `dart:core`'s `RangeError.checkValidRange(start, end, length)`
 /// (`errors.dart`): returns the effective end, or throws and returns `None`.
 /// `end < 0` is the by-name lowering's "absent".
@@ -406,11 +434,8 @@ fn fill(handle: i64, width: i64, pad_handle: i64, left: bool) -> i64 {
     allocate_string(out.end())
 }
 
-/// The VM's `toUpperCase`/`toLowerCase` (`String::Transform`, `object.cc`):
-/// **simple** mapping, one code point to one code point (`CaseMapping`), so
-/// `'ß'.toUpperCase()` is `'ß'` (JS gives `SS`). Rust's full mapping is only used
-/// when it gives a single character. Nothing to change returns the receiver
-/// itself.
+/// The VM's `toUpperCase`/`toLowerCase` (`String::Transform`, `object.cc`), with its
+/// table ([`crate::case_mapping`]). Nothing to change returns the receiver itself.
 fn transform(handle: i64, uppercase: bool) -> i64 {
     let new = with_string(handle, |t| {
         // Pure ASCII: the single-pass path, without the Unicode table.
@@ -427,14 +452,7 @@ fn transform(handle: i64, uppercase: bool) -> i64 {
         let mut u = Vec::with_capacity(t.len());
         let mut changed = false;
         for p in t.points() {
-            let new = char::from_u32(p).map_or(p, |c| {
-                let mut it: Box<dyn Iterator<Item = char>> =
-                    if uppercase { Box::new(c.to_uppercase()) } else { Box::new(c.to_lowercase()) };
-                match (it.next(), it.next()) {
-                    (Some(x), None) => x as u32,
-                    _ => p,
-                }
-            });
+            let new = crate::case_mapping::map(p, uppercase);
             changed |= new != p;
             crate::text::push_point(&mut u, new);
         }
@@ -450,10 +468,13 @@ fn transform(handle: i64, uppercase: bool) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_string_repeat(handle: i64, times: i64) -> i64 {
     let times = usize::try_from(times).unwrap_or(0);
-    HEAP.with(|heap| {
+    let repeated = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
         let (n, one) = heap.text(handle).map_or((0, true), |t| (t.len(), t.fits_in_one_byte()));
-        let total = n.checked_mul(times).expect("string too large");
+        let total = n.checked_mul(times)?;
+        if !heap.has_room(crate::layout::string_words(total, !one)) {
+            return None;
+        }
         let (r, units) = heap.new_string_units(total, !one);
         if n > 0 {
             // Rooted by the emitter: read again after the allocation.
@@ -464,7 +485,11 @@ pub extern "C" fn dartforge_string_repeat(handle: i64, times: i64) -> i64 {
                 unsafe { crate::text::write_units(units.add(k * n * crate::text::unit_size(!one)), !one, t) };
             }
         }
-        r
+        Some(r)
+    });
+    repeated.unwrap_or_else(|| {
+        throw_out_of_memory();
+        0
     })
 }
 

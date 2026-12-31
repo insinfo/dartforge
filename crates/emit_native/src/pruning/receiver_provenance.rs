@@ -312,6 +312,33 @@ fn value_classes(
                             },
                         ]))
                     }
+                    // The copy of a core list (`_copyOf`): the list, the range and the type.
+                    I::CallRuntime {
+                        name,
+                        args,
+                        ret_ty: Type::Ref,
+                    }
+                    | I::DeclaredFieldCall {
+                        name,
+                        args,
+                        ret_ty: Type::Ref,
+                        ..
+                    } if matches!(
+                        name.as_str(),
+                        "dartforge_native_DartForge_List_copyOf"
+                            | "dartforge_native_DartForge_GrowableList_copyOf"
+                    ) && !functions.contains_key(name)
+                        && args.len() == 4
+                        && args[0].1 == Type::Ref
+                        && args[1..].iter().all(|a| a.1 == Type::I64)
+                        && args.iter().all(|a| shape.operand_type(&a.0) == Some(a.1)) =>
+                    {
+                        Some(BTreeSet::from([if name.contains("Growable") {
+                            10
+                        } else {
+                            8
+                        }]))
+                    }
                     I::CallStatic {
                         symbol,
                         args,

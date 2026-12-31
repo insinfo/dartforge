@@ -441,7 +441,10 @@ impl StackTrace {
                     .collect();
                 writeln!(exit, "{}", group_asm(&entries, &operands, true)).unwrap();
                 // LLVM inlining would erase the frame of the called Dart function.
-                if target.is_some_and(|n| n.starts_with("df.")) && !line.contains(" noinline") {
+                // The local functions of `main` have its symbol (`dart_main$f`).
+                if target.is_some_and(|n| n.starts_with("df.") || n.starts_with("dart_main$"))
+                    && !line.contains(" noinline")
+                {
                     writeln!(exit, "{}", with_noinline(line)).unwrap();
                     continue;
                 }

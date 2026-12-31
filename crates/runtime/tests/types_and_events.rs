@@ -194,6 +194,16 @@ fn subtyping_and_evaluation() {
         assert!(sub("F<0;C201;1;C0;>", "F<0;C0;1;C201;>"));
         assert!(!sub("F<0;C0;1;C201;>", "F<0;C201;1;C0;>"));
         assert!(!sub("F<0;D;1;D;>", "F<0;D;2;C0,C0;>"), "aridade");
+        // The declared order of a tear-off's named parameters is another id, for the
+        // text; the two are the same type.
+        let (declared, sorted) = ("F<0;V;0;;=z:C201,a:C202!>", "F<0;V;0;;z:C201,a:C202!>");
+        assert_ne!(recipe(declared), recipe(sorted));
+        assert_eq!(recipe(sorted), recipe("F<0;V;0;;a:C202!,z:C201>"));
+        assert!(sub(declared, sorted) && sub(sorted, declared));
+        let [x, y, other] = [declared, sorted, "F<0;V;0;;z:C201,a:C202>"].map(|r| dartforge_rti_object_type(recipe(r)));
+        assert!(x != y && dartforge_rti_type_equal(x, y) == 1 && dartforge_rti_type_equal(y, x) == 1);
+        assert_eq!(dartforge_rti_type_hash(x), dartforge_rti_type_hash(y));
+        assert!(dartforge_rti_type_equal(x, other) == 0 && dartforge_rti_type_equal(x, 0) == 0);
 
         // `P0` evaluated in the type of `this` (List<C201>) seen as Iterable.
         let obj = dartforge_object_new(210, 0);
@@ -236,6 +246,16 @@ fn list_allocators_preserve_type_argument() {
         assert!(dartforge_rti_e(unmodifiable_from_copy, recipe("C200<C201>")) != 0);
         let fixed_from_copy = dartforge_native_Internal_makeListFixedLength(unmodifiable_from_copy);
         assert!(dartforge_rti_e(fixed_from_copy, recipe("C200<C201>")) != 0);
+
+        for copy in [
+            dartforge_native_DartForge_List_copyOf(fixed_one, 0, 2, recipe("L<C201>")),
+            dartforge_native_DartForge_List_copyOf(fixed_one, 1, 0, recipe("L<C201>")),
+            dartforge_native_DartForge_GrowableList_copyOf(fixed_one, 1, 1, recipe("L<C201>")),
+            dartforge_native_DartForge_GrowableList_copyOf(fixed_one, 2, 0, recipe("L<C201>")),
+        ] {
+            assert!(dartforge_rti_e(copy, recipe("C200<C201>")) != 0);
+            assert!(dartforge_rti_e(copy, recipe("C200<C202>")) == 0);
+        }
 
         let mutable = dartforge_native_GrowableList_allocate(fixed_one, recipe("L<C201>"));
         assert!(dartforge_rti_e(mutable, recipe("C200<C201>")) != 0);

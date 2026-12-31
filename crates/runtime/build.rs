@@ -627,6 +627,7 @@ fn effects_table(manifest: &std::path::Path, names: &[String]) -> String {
 /// object space and the per-kind views; the compressed form of the RTI table
 /// (`rti_table`) serves the compiler and the runtime.
 const MODULES: &[&str] = &[
+    "case_mapping",
     "clock",
     "console",
     "host",

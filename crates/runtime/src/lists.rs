@@ -555,11 +555,20 @@ impl Heap {
         let (fd, fp) = (self.list_shape(of), self.list_shape(to));
         let (ad, ap) = (self.list_data(of), self.list_data(to));
         if fd == fp {
-            let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
             if fp == Element::General {
+                let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
                 self.write_refs(ap, 1 + dest, &source);
             } else {
-                self.words_mut(ap)[1 + dest..1 + dest + n].copy_from_slice(&source);
+                // The pointer to the destination first: under ARC it takes a snapshot.
+                let destination = self.words_mut(ap)[1 + dest..1 + dest + n].as_mut_ptr();
+                let source = self.words(ad)[1 + start..1 + start + n].as_ptr();
+                // SAFETY: both ranges were checked and hold no reference; nothing
+                // allocates nor collects between the pointers and the copy, which
+                // takes ranges of the same storage that overlap.
+                #[allow(unsafe_code)]
+                unsafe {
+                    std::ptr::copy(source, destination, n);
+                }
             }
             return;
         }
@@ -572,6 +581,39 @@ impl Heap {
                 heap.list_write_to_storage(to, dest + k, v);
             }
         });
+    }
+
+    /// A new list of class `cid` (`_GrowableList` or a fixed one) and shape `e`, with
+    /// the elements `[from, from + n)` of `of`, which the caller keeps rooted. May
+    /// collect.
+    pub fn list_of_range(&mut self, of: Ref, from: usize, n: usize, cid: i32, e: Element) -> Ref {
+        let h = if cid == cid::GROWABLE_LIST {
+            self.new_growable(n, n, e)
+        } else {
+            self.new_list(cid, n, e)
+        };
+        if n == 0 {
+            return h;
+        }
+        let to = self.list_data(h);
+        // Straight into a young list: no write barrier, and under ARC no reference
+        // to count.
+        let direct = self.list_shape(of) == e
+            && (e != Element::General || self.arc.as_ref().is_none())
+            && !matches!(self.header(to).state, layout::state::OLD | layout::state::REMEMBERED);
+        if direct {
+            let destination = self.words_mut(to)[1..1 + n].as_mut_ptr();
+            let source = self.words(self.list_data(of))[1 + from..1 + from + n].as_ptr();
+            // SAFETY: both ranges were checked, in two storages (one was just made);
+            // nothing allocates nor collects between the pointers and the copy.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::ptr::copy_nonoverlapping(source, destination, n);
+            }
+        } else {
+            self.list_with_roots(&[of, h], |heap| heap.list_copy(of, from, h, 0, n));
+        }
+        h
     }
 
     /// A new `_List` with the elements of `h` (in the same shape). May collect.
@@ -600,17 +642,26 @@ impl Heap {
     /// the compact one does not hold `v`), and the same words into the others — the
     /// same object in every position, as in the VM. May collect.
     pub fn list_fill(&mut self, h: Ref, v: Value) {
-        let n = self.list_len(h);
+        self.list_fill_range(h, 0..self.list_len(h), v);
+    }
+
+    /// [`Self::list_fill`] of the positions `range`, which are inside the list.
+    pub fn list_fill_range(&mut self, h: Ref, range: std::ops::Range<usize>, v: Value) {
+        assert!(
+            range.end <= self.list_len(h),
+            "runtime bug: fill outside the list"
+        );
+        let n = range.len();
         if n == 0 {
             return;
         }
-        self.list_set(h, 0, v);
+        self.list_set(h, range.start, v);
         let a = self.list_data(h);
-        let w = self.words(a)[1];
+        let w = self.words(a)[1 + range.start];
         if self.list_shape(h) == Element::General {
-            self.write_refs(a, 1, &vec![w; n]);
+            self.write_refs(a, 1 + range.start, &vec![w; n]);
         } else {
-            self.words_mut(a)[1..1 + n].fill(w);
+            self.words_mut(a)[1 + range.start..1 + range.end].fill(w);
         }
     }
 
@@ -763,6 +814,54 @@ impl Heap {
 #[cfg(test)]
 mod tests_lists {
     use super::*;
+
+    #[test]
+    fn a_copy_of_a_range_has_its_elements_in_the_shape_asked_and_outlives_the_source() {
+        for arc in [false, true] {
+            for n in [0, 1, 3, 15, 16, 40, 5000] {
+                for (of, to) in [
+                    (Element::Int, Element::Int),
+                    (Element::Int, Element::General),
+                    (Element::General, Element::General),
+                ] {
+                    for class in [cid::GROWABLE_LIST, cid::LIST] {
+                        let mut heap = Heap::new(true);
+                        if arc {
+                            heap.enable_arc();
+                        }
+                        let roots = heap.push_owning_frame(2);
+                        let source = heap.new_growable(n + 3, n + 7, of);
+                        heap.set_root(roots, 0, source);
+                        for i in 0..n + 3 {
+                            let v = if of == Element::Int {
+                                Value::Int(i64::MAX - i as i64)
+                            } else {
+                                Value::Ref(heap.allocate_str(&format!("text {i}")))
+                            };
+                            heap.list_set(source, i, v);
+                        }
+                        let copy = heap.list_of_range(source, 2, n, class, to);
+                        heap.set_root(roots, 1, copy);
+                        heap.set_root(roots, 0, 0);
+                        heap.collect();
+                        heap.collect();
+                        assert_eq!((heap.class(copy), heap.list_len(copy)), (class, n));
+                        assert_eq!(heap.list_shape(copy), to);
+                        for i in 0..n {
+                            let v = heap.list_get_ref(copy, i);
+                            if of == Element::Int {
+                                assert_eq!(heap.int_of(v), Some(i64::MAX - 2 - i as i64));
+                            } else {
+                                let text = heap.text(v).unwrap().to_dart_string();
+                                assert_eq!(text, format!("text {}", i + 2));
+                            }
+                        }
+                        heap.pop_frame(roots);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn reserve_preserves_shared_reference_edges_and_old_storage() {

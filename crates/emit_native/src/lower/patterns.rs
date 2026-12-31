@@ -347,6 +347,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let negated = *op == BinaryOp::NotEq;
                 let op = if negated { BinaryOp::Eq } else { *op };
                 let of = self.matched_type(p);
+                let typed = of.is_some_and(|t| !self.dynamic_type(t));
                 let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
                 // The operator of an extension or an extension type: another
                 // read for each list of type arguments of its owner.
@@ -382,7 +383,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     b.note_dynamic_invocation("relational pattern");
                     let v = b.coerce(val_ref, Type::Ref);
                     let c = b.coerce(c, Type::Ref);
-                    let ok = b.operate_dynamic(op, v, c, span);
+                    let ok = b.operate_dynamic(op, v, c, typed, span);
                     b.to_bool(ok)
                 });
                 if negated {

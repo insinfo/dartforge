@@ -217,15 +217,17 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DartApiDLInitializeData"),
     runtime("DartApiDLMajorVersion"),
     runtime("DartApiDLMinorVersion"),
+    runtime("DartForge_GrowableList_copyOf"),
     runtime("DartForge_GrowableList_reserve"),
-    runtime("DartForge_List_copy"),
+    runtime("DartForge_List_copyOf"),
+    runtime("DartForge_List_copyRange"),
     runtime("DartForge_List_fill"),
+    runtime("DartForge_List_fillRange"),
     runtime("DartForge_Timer_cancel"),
     runtime("DartForge_Timer_new"),
     runtime("DartForge_Timer_tick"),
     runtime("DartForge_capability_new"),
     runtime("DartForge_check_future_value"),
-    runtime("DartForge_class_not_sendable"),
     runtime("DartForge_class_transferable"),
     runtime("DartForge_current_message"),
     runtime("DartForge_double_bits"),
@@ -311,6 +313,7 @@ pub const NATIVES: &[NativeEntry] = &[
     runtime("DartForge_regexp_name"),
     runtime("DartForge_regexp_name_index"),
     runtime("DartForge_scheduleImmediate"),
+    runtime("DartForge_set_continuation_type"),
     runtime("DartForge_string_copy_units"),
     runtime("DartForge_string_equals"),
     runtime("DartForge_string_equals_object"),
@@ -844,7 +847,10 @@ pub fn in_unified_space(name: &str) -> Option<(Package, bool)> {
         | "ImmutableList_from"
         | "GrowableList_allocate"
         | "DartForge_List_fill"
-        | "DartForge_List_copy"
+        | "DartForge_List_copyOf"
+        | "DartForge_GrowableList_copyOf"
+        | "DartForge_List_copyRange"
+        | "DartForge_List_fillRange"
         | "DartForge_GrowableList_reserve"
         | "Internal_makeListFixedLength"
         | "Internal_makeFixedListUnmodifiable"

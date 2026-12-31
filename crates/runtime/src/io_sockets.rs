@@ -1274,7 +1274,8 @@ mod tests_socket_write_slices {
                 internal,
                 2,
                 4,
-            );
+            )
+            .unwrap();
             let native = h.external_typed(TYPE_UINT8, external.as_mut_ptr(), external.len());
             (object, internal, view, native)
         });
