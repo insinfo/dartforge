@@ -169,7 +169,7 @@ fn skip_string(b: &[u8], mut i: usize) -> usize {
 }
 
 /// The `)` that closes the `(` at `open`, skipping string literals.
-fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
+pub(crate) fn matching_paren(b: &[u8], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = open;
     while i < b.len() {

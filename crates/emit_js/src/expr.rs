@@ -2,6 +2,7 @@
 
 use crate::body::{AsyncKind, FnEmitter, js_member_name, static_member_name};
 use crate::ctx::{Member, MemberKind};
+use crate::deferred::DEFERRED_CHECK;
 use crate::js::{
     self, Js, P_ADD, P_AND, P_ASSIGN, P_BITAND, P_BITOR, P_BITXOR, P_COMMA, P_COND, P_EQ, P_MUL,
     P_OR, P_PRIMARY, P_REL, P_SHIFT, P_UNARY, P_YIELD,
@@ -1245,20 +1246,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     subst.insert(p.id, t.clone());
                     rtis.push(self.rti(&t));
                 }
+                let js = self.without_parentheses(js);
+                let (check, js) = match self.deferred_tear_off(&js) {
+                    Some((check, function)) => (Some(check), function),
+                    None => (None, js),
+                };
+                let behind = |check: Option<String>, js: Js| match check {
+                    Some(check) => Js::prim(format!("({check}, {})", js.at(P_ASSIGN))),
+                    None => js,
+                };
                 if let Some((td, name)) = self.alias_tearoffs.get(&js.code).cloned() {
                     let targs: Vec<Ty> = type_params
                         .iter()
                         .map(|p| subst.get(&p.id).cloned().unwrap_or(Ty::Dynamic))
                         .collect();
-                    if let Some(r) = self.alias_ctor_tearoff(td, &name, targs) {
-                        return r;
+                    if let Some((js, ty)) = self.alias_ctor_tearoff(td, &name, targs) {
+                        return (behind(check, js), ty);
                     }
                 }
                 let constant = constant && self.constant_function(&js, node);
-                (
-                    self.instantiated(js, ty.is_nullable(), &rtis, constant),
-                    inner.subst(&subst),
-                )
+                let js = self.instantiated(js, ty.is_nullable(), &rtis, constant);
+                (behind(check, js), inner.subst(&subst))
             }
             _ => (js, ty),
         }
@@ -1456,23 +1464,87 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// what the CFE makes one before it instantiates it: the tear-off of a
     /// static or top-level function or of a constructor, and the read of a
     /// constant variable. A `final` variable is not, whatever it holds: two
-    /// instantiations of it are equal and not identical.
+    /// instantiations of it are equal and not identical. Nothing behind a
+    /// deferred prefix is, but see [`Self::deferred_tear_off`].
     fn constant_function(&self, f: &Js, node: Option<ExprId>) -> bool {
-        if self.in_const
-            || f.code.contains(crate::module::TEAR_OFF_NAME)
-                && (f.code.starts_with(crate::module::TEAR_OFF_NAME) || f.code.starts_with("(K"))
-        {
-            return true;
-        }
-        if let Some(function) = f.code.strip_prefix("dart.gFn(") {
-            let owner = function.split('.').next().unwrap_or_default();
-            return self.ctx.libs.iter().any(|l| l.js_var == owner);
-        }
-        node.is_some_and(|e| self.reads_constant(e))
+        self.in_const
+            || self.is_constant_tear_off(&f.code)
+            || node.is_some_and(|e| self.reads_constant(e))
     }
 
-    /// Whether `e` is the read of a `const` variable.
+    /// Whether `code` is the tear-off of a constructor or of a function that a
+    /// library, a class or an extension declares.
+    fn is_constant_tear_off(&self, code: &str) -> bool {
+        use crate::module::TEAR_OFF_NAME;
+        code.starts_with(TEAR_OFF_NAME)
+            || code.starts_with("(K") && code.contains(TEAR_OFF_NAME)
+            || (code.strip_prefix("dart.gFn("))
+                .is_some_and(|arguments| self.is_declaration_path(arguments))
+    }
+
+    /// Whether the first argument in `arguments` only names a declaration of a
+    /// library: `L$a.f`, `L$a.C.f` and, of an extension, `L$a["E|f"]`.
+    fn is_declaration_path(&self, arguments: &str) -> bool {
+        let owner = arguments.find(['.', '[']).unwrap_or(arguments.len());
+        if !(self.ctx.libs.iter()).any(|l| l.js_var == arguments[..owner]) {
+            return false;
+        }
+        let mut quote = None;
+        let mut chars = arguments[owner..].chars();
+        while let Some(c) = chars.next() {
+            match (quote, c) {
+                (Some(_), '\\') => _ = chars.next(),
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {}
+                (None, '"' | '\'') => quote = Some(c),
+                (None, ',') => return true,
+                (None, '.' | '[' | ']' | '_' | '$') => {}
+                (None, _) if c.is_alphanumeric() => {}
+                (None, _) => return false,
+            }
+        }
+        false
+    }
+
+    /// `f` without the parentheses that the source has around a tear-off, which
+    /// mean nothing: `(f)<int>` is the constant `f<int>`. Those of `(check,
+    /// tear-off)` stay.
+    fn without_parentheses(&self, f: Js) -> Js {
+        let mut code = f.code.as_str();
+        while code.starts_with('(')
+            && crate::const_slots::matching_paren(code.as_bytes(), 0) == Some(code.len() - 1)
+        {
+            code = &code[1..code.len() - 1];
+            if self.is_constant_tear_off(code)
+                || self.alias_tearoffs.contains_key(code)
+                || self.deferred_tear_off(&Js::prim(code)).is_some()
+            {
+                return Js::prim(code);
+            }
+        }
+        f
+    }
+
+    /// The two parts of `(check, tear-off)`, the text of a generic function read
+    /// through a deferred prefix. The CFE puts the instantiation that a context
+    /// asks for inside the check, so it is a constant; the explicit one
+    /// (`p.f<int>`) and that of a constant variable stay outside, and each of
+    /// them makes a new object.
+    fn deferred_tear_off(&self, f: &Js) -> Option<(String, Js)> {
+        let inner = f.code.strip_prefix('(')?.strip_suffix(')')?;
+        let arguments = inner.strip_prefix(DEFERRED_CHECK)?;
+        let close = crate::const_slots::matching_paren(arguments.as_bytes(), 0)?;
+        let (check, rest) = inner.split_at(DEFERRED_CHECK.len() + close + 1);
+        let function = rest.strip_prefix(", ")?;
+        self.is_constant_tear_off(function)
+            .then(|| (check.to_string(), Js::prim(function)))
+    }
+
+    /// Whether `e` is the read of a `const` variable, not behind a deferred prefix.
     fn reads_constant(&self, e: ExprId) -> bool {
+        if self.deferred_access(e).is_some() {
+            return false;
+        }
         let variable = |member: &MemberRef| match member {
             MemberRef::Variable(v) => Some(*v),
             MemberRef::Function(f) => self.ctx.program.function(*f).variable,
@@ -1803,6 +1875,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
                 let (fjs, fty) = self.emit_expr(*target, None);
+                let fjs = self.without_parentheses(fjs);
                 let rtis: Vec<String> = tys.iter().map(|t| self.rti(t)).collect();
                 let constant = tys.iter().all(|t| !t.mentions_params())
                     && self.constant_function(&fjs, Some(*target));
