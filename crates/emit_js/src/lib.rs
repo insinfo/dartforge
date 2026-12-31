@@ -1423,7 +1423,8 @@ pub fn write_with_options(
 /// * `o.call(x)` with a dynamic `o` that is a JavaScript object is `o(x)`,
 ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
 ///   object keeps its member `call` (JS158; the production profile patches
-///   `operations.dart`, `sdk_patches`).
+///   `operations.dart`, `sdk_patches`);
+/// * `Uri.base` throws where there is no `location`, as in the production profile.
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1512,6 +1513,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (this[_map$].delete(element)) {",
             "    if (this[_map$].delete(element ?? null)) {",
+        ),
+        (
+            "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
+            "    return dart.global.location?.href ?? null;",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);
