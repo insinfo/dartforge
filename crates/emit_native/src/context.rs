@@ -108,6 +108,10 @@ pub struct Context<'a> {
     pub uses_dart_async: bool,
     /// P6: the symbols of the source functions with a body (`lower::with_source_body`).
     pub with_source_body: std::sync::OnceLock<std::collections::HashSet<String>>,
+    /// The declared local functions, by the unit and the offset of the name
+    /// (`FnBuilder::names_local_function`). Only the symbolic stack trace and the
+    /// line tables ask for them.
+    pub local_functions: std::sync::OnceLock<std::collections::HashSet<(u32, usize)>>,
     /// `dart:ffi`: the layout of the structs and unions of the program (`lower::ffi::composites`).
     pub ffi_composites: std::sync::OnceLock<Option<crate::lower::ffi::Composites>>,
     /// The mixins that some concrete class applies more than once, with the
@@ -425,6 +429,7 @@ impl<'a> Context<'a> {
             sdk_rti_ids: std::collections::HashMap::new(),
             uses_dart_async: false,
             with_source_body: std::sync::OnceLock::new(),
+            local_functions: std::sync::OnceLock::new(),
             ffi_composites: std::sync::OnceLock::new(),
             repeated_mixins: std::sync::OnceLock::new(),
             implementations_memo: Default::default(),

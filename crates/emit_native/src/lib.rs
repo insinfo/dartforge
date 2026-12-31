@@ -974,6 +974,14 @@ fn emit_ir_internal(
             eprintln!("  Shared exits: {removed} return blocks joined");
         }
     }
+    // LLVM's time grows faster than a function: the long ones are cut. ARC and the
+    // exception tables describe the blocks and the values of each function.
+    if options.optimize && prune && !table_exceptions && !roots_by_maps && !arc_memory {
+        let parts = optimize::split::split(&mut hir_module);
+        if options.timings && parts > 0 {
+            eprintln!("  Long functions: {parts} parts");
+        }
+    }
     let emitter = llvm::LlvmEmitter::new(&hir_module)
         .with_previous_area(previous_area)
         .with_lean_area(lean)
