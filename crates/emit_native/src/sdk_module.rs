@@ -1928,6 +1928,77 @@ mod tests {
         }
     }
 
+    #[test]
+    fn developer_lowers_post_event_and_selects_service_metadata_by_profile() {
+        use crate::hir::Instruction;
+        use dartforge_elements::model::LibraryId;
+        use dartforge_types::table::{CoreTypes, TypeTable};
+
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(|| {
+                let (program, interner) = load_source_libraries(crate::sdk_tests(), None).unwrap();
+                let index = program
+                    .libraries
+                    .iter()
+                    .position(|l| l.uri == "dart:developer")
+                    .unwrap();
+                let lib = LibraryId(index as u32);
+                let mut table = TypeTable::new();
+                let core = CoreTypes::init(&mut table, &program, &interner);
+                let (mut outline, _) =
+                    dartforge_types::resolve_outline(&program, &interner, &mut table, &core);
+                let (bodies, _) = dartforge_types::infer_library_bodies(
+                    &program,
+                    &interner,
+                    &mut table,
+                    &core,
+                    &mut outline,
+                    &[lib],
+                );
+                let te = crate::erasure::compute(&program, &outline, &mut table);
+                let mut ctx = crate::context::Context::new(
+                    &program, &interner, &table, &core, &outline, &bodies,
+                )
+                .with_source_sdk()
+                .only_the_library(lib);
+                ctx.te = te;
+                for product in [false, true] {
+                    ctx.product = product;
+                    let module = crate::lower::lower_program(&ctx);
+                    assert!(module.errors.is_empty(), "{:?}", module.errors);
+                    for (member, native) in [
+                        ("postEvent", None),
+                        ("registerExtension", Some("Developer_lookupExtension")),
+                        ("registerExtension", Some("Developer_registerExtension")),
+                        ("getIsolateId", Some("Developer_getIsolateIdFromSendPort")),
+                        ("getIsolateID", Some("Developer_getIsolateIdFromSendPort")),
+                    ] {
+                        let function = module.functions.iter().find(|f| f.name == member).unwrap();
+                        assert!(
+                            !module.rejected.iter().any(|(s, _)| s == &function.symbol),
+                            "{:?}",
+                            module.rejected
+                        );
+                        if let Some(native) = native {
+                            let symbol = crate::natives::symbol(native);
+                            let calls_native =
+                                function.blocks.iter().flat_map(|b| &b.instructions).any(
+                                    |(_, inst, _)| {
+                                        matches!(inst, Instruction::CallRuntime { name, .. }
+                                    if name == &symbol)
+                                    },
+                                );
+                            assert_eq!(calls_native, !product, "{member}: {native}");
+                        }
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// The 5a measurement (docs/NATIVO-PLANO.md §7.4): prints, per library,
     /// the functions and the inference diagnostics of the bodies. Slow (infers the
     /// whole SDK); runs separately:

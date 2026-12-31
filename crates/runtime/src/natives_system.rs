@@ -2,12 +2,6 @@
 // time zone and entropy (the VM's `runtime/lib/date.cc`, `stopwatch.cc`,
 // `math.cc`). Table in `crates/emit_native/src/nativos.rs`.
 
-/// The starting instant of the process's monotonic clock.
-fn monotonic_start() -> crate::clock::Instant {
-    static START: std::sync::OnceLock<crate::clock::Instant> = std::sync::OnceLock::new();
-    *START.get_or_init(crate::clock::Instant::now)
-}
-
 /// `Stopwatch_frequency`: ticks per second of the `Stopwatch_now` clock
 /// (nanoseconds, like the VM on Linux and macOS).
 #[unsafe(no_mangle)]
@@ -18,7 +12,7 @@ pub extern "C" fn dartforge_native_Stopwatch_frequency() -> i64 {
 /// `Stopwatch_now`: the monotonic clock, in nanoseconds.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stopwatch_now() -> i64 {
-    monotonic_start().elapsed().as_nanos() as i64
+    crate::clock::monotonic_nanos()
 }
 
 /// `DateTime_currentTimeMicros`: microseconds since the Unix epoch (UTC).
