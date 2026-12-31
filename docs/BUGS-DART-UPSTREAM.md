@@ -2015,8 +2015,8 @@ void main() {
 ```
 
 - **Expected:** `Oops` and `false`. The documentation of `Record.==` uses this very program: it "will print the "Oops", because `pair == pair` is defined to be equal to `"a" == "a" & double.nan == double.nan`, which is false".
-- **Actual:** the VM (JIT and AOT) and `dart2js -O1`, 3.6.2 and 3.14.5, print only `true`. In the VM, `_Record.==` (`record_patch.dart`) starts with `if (identical(this, other)) return true;`. With a field whose own `==` returns `false`, the VM does not call it; `dart2js` calls it and answers `false`.
-- *Origem:* revisão da igualdade de registros do nativo, 31/12/2026.
+- **Actual:** the VM (JIT and AOT) and `dart2js` (`-O1` and `-O2`), 3.6.2 and 3.14.5, print only `true`. `dart2js` answers `false` when the compiler does not know that the field is a `double`. In the VM, `_Record.==` (`record_patch.dart`) starts with `if (identical(this, other)) return true;`. With a field whose own `==` returns `false`, the VM does not call it; `dart2js` calls it and answers `false`.
+- *Origem:* N218, revisão da igualdade de registros do nativo, 31/12/2026.
 
 ## Como repetir
 
