@@ -2726,7 +2726,9 @@ impl Verifier<'_, '_> {
     }
 
     fn record_unique(&mut self, lv: &mut Literal, v: Value, span: Span) {
-        if v.actually_unknown() || matches!(v.state, InstanceState::Null { invalid: true }) {
+        if (v.actually_unknown() && v.variable.is_none())
+            || matches!(v.state, InstanceState::Null { invalid: true })
+        {
             return;
         }
         let unique = &lv.the_unique;

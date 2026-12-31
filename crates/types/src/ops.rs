@@ -175,6 +175,62 @@ pub fn non_nullable(ty: TypeId, table: &mut TypeTable) -> TypeId {
     }
 }
 
+/// `t` mentions a type parameter that is not in `allowed` and is not a
+/// formal of a function type inside `t`.
+pub(crate) fn mentions_free(
+    table: &TypeTable,
+    t: TypeId,
+    allowed: &std::collections::HashSet<TypeParamId>,
+    prof: u32,
+) -> bool {
+    if prof > 32 {
+        return false;
+    }
+    match table.get(t) {
+        Type::TypeParameter { param, .. } => !allowed.contains(param),
+        Type::Intersection { param, bound } => {
+            !allowed.contains(param) || mentions_free(table, *bound, allowed, prof + 1)
+        }
+        Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args
+            .iter()
+            .any(|&a| mentions_free(table, a, allowed, prof + 1)),
+        Type::FutureOr { arg, .. } => mentions_free(table, *arg, allowed, prof + 1),
+        Type::Record {
+            positional, named, ..
+        } => {
+            positional
+                .iter()
+                .any(|&a| mentions_free(table, a, allowed, prof + 1))
+                || named
+                    .iter()
+                    .any(|(_, a)| mentions_free(table, *a, allowed, prof + 1))
+        }
+        Type::Function {
+            type_params,
+            ret,
+            positional,
+            optional,
+            named,
+            ..
+        } => {
+            let mut inside = allowed.clone();
+            inside.extend(type_params.iter().copied());
+            type_params
+                .iter()
+                .any(|&p| mentions_free(table, table.param(p).bound, &inside, prof + 1))
+                || mentions_free(table, *ret, &inside, prof + 1)
+                || positional
+                    .iter()
+                    .chain(optional.iter())
+                    .any(|&a| mentions_free(table, a, &inside, prof + 1))
+                || named
+                    .iter()
+                    .any(|(_, a, _)| mentions_free(table, *a, &inside, prof + 1))
+        }
+        _ => false,
+    }
+}
+
 /// Whether `t` mentions any of the parameters `params`.
 pub fn mentions_parameters(t: TypeId, params: &[TypeParamId], table: &TypeTable) -> bool {
     match table.get(t) {
@@ -877,7 +933,13 @@ pub fn runtime_types_equal(a: TypeId, b: TypeId, table: &mut TypeTable, core: &C
     same_structure(a, b, table, &mut Vec::new())
 }
 
-/// Whether two normalized types are written the same; `formals` pairs the type
+/// Whether `a` and `b` are written the same (the analyzer's `==` of types),
+/// whatever the names of the type parameters of a generic function type.
+pub fn written_types_equal(a: TypeId, b: TypeId, table: &TypeTable) -> bool {
+    same_structure(a, b, table, &mut Vec::new())
+}
+
+/// Whether two types are written the same; `formals` pairs the type
 /// parameters of the generic function types around them.
 fn same_structure(
     a: TypeId,

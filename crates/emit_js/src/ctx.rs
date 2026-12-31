@@ -950,6 +950,30 @@ impl<'a> Ctx<'a> {
         Some(self.ty_of(t).subst_prop(&map))
     }
 
+    /// The type that `class<args>` written in the program denotes, in an
+    /// annotation and in a type literal alike: an extension type is its
+    /// representation, and `FutureOr` is a union, which the rti normalizes, not
+    /// a class of its own. An interop type keeps its class, which the recipe
+    /// erases (`interop_erasure`).
+    pub fn denoted_type(&self, class: ClassId, args: Vec<Ty>) -> Ty {
+        if self.program.class(class).kind == dartforge_elements::model::ClassKind::ExtensionType
+            && !self.interop_ext_types.contains(&class)
+        {
+            return self.erase_ext(class, &args).unwrap_or(Ty::Dynamic);
+        }
+        if Some(class) == self.future_or {
+            return Ty::FutureOr {
+                arg: Box::new(args.into_iter().next().unwrap_or(Ty::Dynamic)),
+                nullable: false,
+            };
+        }
+        Ty::Iface {
+            class,
+            args,
+            nullable: false,
+        }
+    }
+
     /// What the interop type `class<args>` is in the rti: an extension type is
     /// its representation, and a `@staticInterop` class is any JavaScript object
     /// (`StaticInteropClassEraser` of the SDK), so that `is` and `as` accept every

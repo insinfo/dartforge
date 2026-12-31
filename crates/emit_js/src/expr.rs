@@ -1809,70 +1809,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::TypeArguments { target, type_args } => {
                 let tys: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
-                // `prefix.C<int>`: a type literal of the prefixed class.
-                if let ExprKind::Property {
-                    target: pt,
-                    name: pn,
-                    ..
-                } = &self.expr(*target).kind
-                    && let ExprKind::Identifier(pid) = &self.expr(*pt).kind
-                    && let IdentTarget::Prefix(p) = self.ident_target(pid.sym, *pt)
-                    && let Some(Element::Class(c)) = self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit, p, pn.sym)
-                        .and_then(|b| b.getter)
-                {
-                    let t = Ty::Iface {
-                        class: c,
-                        args: tys,
-                        nullable: false,
-                    };
+                // `C<int>`, `prefix.C<int>` and the same of an alias: the type.
+                let written = match self.type_name(*target) {
+                    Some(Element::Class(c)) => Some(self.ctx.denoted_type(c, tys.clone())),
+                    // `G<int>` of `typedef G<T> = List<T>`: the aliased type.
+                    Some(Element::Typedef(td)) => {
+                        let data = &self.ctx.outline.typedefs[td.0 as usize];
+                        let params = data.type_params.iter().map(|p| p.0);
+                        let map: HashMap<u32, Ty> = params.zip(tys.iter().cloned()).collect();
+                        Some(self.ctx.ty_of(data.target_type).subst_prop(&map))
+                    }
+                    _ => None,
+                };
+                if let Some(t) = written {
                     let rti = self.rti(&t);
+                    if self.in_foreign_js {
+                        return (Js::prim(rti), self.ctx.t_type());
+                    }
                     return (
                         Js::prim(format!("dart_rti.createRuntimeType({rti})")),
                         self.ctx.t_type(),
                     );
-                }
-                if let ExprKind::Identifier(id) = &self.expr(*target).kind {
-                    if let IdentTarget::Element(Element::Class(c)) =
-                        self.ident_target(id.sym, *target)
-                    {
-                        let t = Ty::Iface {
-                            class: c,
-                            args: tys,
-                            nullable: false,
-                        };
-                        let rti = self.rti(&t);
-                        if self.in_foreign_js {
-                            return (Js::prim(rti), self.ctx.t_type());
-                        }
-                        return (
-                            Js::prim(format!("dart_rti.createRuntimeType({rti})")),
-                            self.ctx.t_type(),
-                        );
-                    }
-                    // `G<int>` of `typedef G<T> = List<T>`: the aliased type.
-                    if let IdentTarget::Element(Element::Typedef(td)) =
-                        self.ident_target(id.sym, *target)
-                    {
-                        let data = &self.ctx.outline.typedefs[td.0 as usize];
-                        let map: HashMap<u32, Ty> = data
-                            .type_params
-                            .iter()
-                            .map(|p| p.0)
-                            .zip(tys.iter().cloned())
-                            .collect();
-                        let t = self.ctx.ty_of(data.target_type).subst_prop(&map);
-                        let rti = self.rti(&t);
-                        if self.in_foreign_js {
-                            return (Js::prim(rti), self.ctx.t_type());
-                        }
-                        return (
-                            Js::prim(format!("dart_rti.createRuntimeType({rti})")),
-                            self.ctx.t_type(),
-                        );
-                    }
                 }
                 let (fjs, fty) = self.emit_expr(*target, None);
                 let fjs = self.without_parentheses(fjs);
@@ -3725,11 +3682,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     .iter()
                     .map(|p| (p.id, (*p.bound).clone()))
                     .collect();
-                let ty = Ty::Iface {
-                    class: c,
-                    args: self.ctx.bounds_instantiation(&params),
-                    nullable: false,
-                };
+                let args = self.ctx.bounds_instantiation(&params);
+                let ty = self.ctx.denoted_type(c, args);
                 let rti = self.rti(&ty);
                 // SDK mode: a type literal inside `JS()` is the raw rti.
                 if self.in_foreign_js {
