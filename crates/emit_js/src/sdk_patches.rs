@@ -1758,6 +1758,188 @@ class NativeWebObject extends JavaScriptObject {
 /// specific native type.
 "#,
     ),
+    // An object of JavaScript without a class in Dart (a `Map`, `{}`, a
+    // function): in dart2js its `runtimeType` is `JSObject` and the texts of
+    // the errors have the name of its constructor; in DDC both are
+    // `LegacyJavaScriptObject`. Every use has the form
+    // `isForeignObject(x) ? foreign…(…) : …`: without code that can bring such
+    // an object the world holds these functions and the use leaves the text
+    // (`dartforge_world::held_text`, `strip_held_texts` in
+    // `emit_js_production/src/own_sdk.rs`).
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        "        JSNumNotInt,\n",
+        "        JSNumNotInt,\n        JSObject,\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  return rti.createRuntimeType(JS<rti.Rti>('!', '#', getReifiedType(obj)));\n}\n",
+        r#"  return isForeignObject(obj)
+      ? foreignRuntimeType()
+      : rti.createRuntimeType(JS<rti.Rti>('!', '#', getReifiedType(obj)));
+}
+
+/// Whether [obj] is an object or a function of JavaScript without a class in
+/// Dart.
+bool isForeignObject(obj) => JS<bool>('!', 'typeof # == "function"', obj)
+    ? JS<bool>('!', '#[#] == null', obj, JS_GET_NAME(JsGetName.SIGNATURE_NAME))
+    : JS<bool>('!', '# != null && typeof # == "object" && !(# instanceof #)',
+              obj, obj, obj, JS_CLASS_REF(Object)) &&
+          identical(getReifiedType(obj), TYPE_REF<LegacyJavaScriptObject>());
+
+Type foreignRuntimeType() => JSObject;
+
+/// The class that dart2js gives [obj], for which [isForeignObject] holds.
+String foreignTypeName(obj) => JS<String>(
+    '!',
+    '((o, p) => typeof o == "function" ? "JavaScriptFunction" : (p == null || p === Object.prototype ? "Plain" : "Unknown") + "JavaScriptObject")(#, Object.getPrototypeOf(#))',
+    obj,
+    obj);
+
+/// The text of [obj] in an error: an `UnknownJavaScriptObject` has the name of
+/// its tag or of its constructor, if they are not empty nor `Object`
+/// (`Primitives.objectTypeName` of dart2js).
+String foreignSafeText(obj) => JS<String>(
+    '!',
+    r"""((o, n, t, c) => "Instance of '" + (n[0] != "U" ? n :
+  (t = Object.prototype.toString.call(o).slice(8, -1)) != "Object" && t ||
+  typeof (c = o.constructor) == "function" && typeof c.name == "string" && c.name != "Object" && c.name ||
+  n) + "'")(#, #)""",
+    obj,
+    foreignTypeName(obj));
+
+/// The text of the function [f] of JavaScript, which may be the one of a Dart
+/// function (`toJS`): `js_allow_interop_patch.dart` keeps it in [f].
+String foreignFunctionText(f) {
+  final closure = JS(
+      '',
+      r'#[Object.getOwnPropertySymbols(#).find((s) => String(s) == "Symbol(_$dart_dartClosure)")]',
+      f,
+      f);
+  return closure == null
+      ? JS<String>('!', 'String(#)', f)
+      : 'JavaScript function for $closure';
+}
+"#,
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        "  Type get runtimeType =>\n      rti.createRuntimeType(JS<rti.Rti>('!', '#', dart.getReifiedType(this)));\n",
+        "  Type get runtimeType => dart.isForeignObject(this)\n      ? dart.foreignRuntimeType()\n      : rti.createRuntimeType(JS<rti.Rti>('!', '#', dart.getReifiedType(this)));\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/js_helper.dart",
+        "    return \"Instance of '${dart.typeName(dart.getReifiedType(obj))}'\";\n",
+        "    return dart.isForeignObject(obj)\n        ? dart.foreignSafeText(obj)\n        : isReadOnlyView(obj)\n        ? readOnlyViewSafeText(obj)\n        : \"Instance of '${dart.typeName(dart.getReifiedType(obj))}'\";\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        "      return 'Dart class: ${JS<String>('!', '#.name', this)}';\n    }\n    return JS<String>(",
+        "      return 'Dart class: ${JS<String>('!', '#.name', this)}';\n    }\n    return dart.isForeignObject(this) ? dart.foreignFunctionText(this) : JS<String>(",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_shared/lib/rti.dart",
+        "import 'dart:_recipe_syntax';\n",
+        "import 'dart:_recipe_syntax';\nimport 'dart:_native_typed_data' show isNativeData;\nimport 'dart:_runtime' as foreign show foreignTypeName, isForeignObject;\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_shared/lib/rti.dart",
+        "        \" type '${objectTypeDescription}'\"\n",
+        "        \" type '${foreign.isForeignObject(object) ? foreign.foreignTypeName(object) : objectTypeDescription}'\"\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        "  Type get runtimeType =>\n      rti.createRuntimeType(JS<rti.Rti>('!', '#', dart.getReifiedType(this)));\n",
+        "  Type get runtimeType => dart.isForeignObject(this)\n      ? dart.foreignRuntimeType()\n      : rti.createRuntimeType(JS<rti.Rti>('!', '#', dart.getReifiedType(this)));\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "import 'dart:_foreign_helper' show JS;\n",
+        "import 'dart:_foreign_helper' show JS, JS_CLASS_REF;\n",
+    ),
+    // The type of typed data in the message of a failed cast and in the type of
+    // a record is its `runtimeType`: in dart2js the classes have the interface
+    // `TrustedGetRuntimeType`, in DDC they do not. The native ones do not get it
+    // here: the test of an interface brings to the file every native class that
+    // has it.
+    (
+        FOREIGN_TEXT,
+        "_internal/js_shared/lib/rti.dart",
+        "  if (object is helper.TrustedGetRuntimeType) {\n",
+        "  if (isNativeData(object) || object is helper.TrustedGetRuntimeType) {\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "        Returns,\n        diagnoseIndexError,\n",
+        "        Returns,\n        TrustedGetRuntimeType,\n        diagnoseIndexError,\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "FixedLengthListMixin<Float32x4>\n    implements Float32x4List {\n",
+        "FixedLengthListMixin<Float32x4>\n    implements Float32x4List, TrustedGetRuntimeType {\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "FixedLengthListMixin<Int32x4>\n    implements Int32x4List {\n",
+        "FixedLengthListMixin<Int32x4>\n    implements Int32x4List, TrustedGetRuntimeType {\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "FixedLengthListMixin<Float64x2>\n    implements Float64x2List {\n",
+        "FixedLengthListMixin<Float64x2>\n    implements Float64x2List, TrustedGetRuntimeType {\n",
+    ),
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "final class _UnmodifiableByteDataView implements ByteData {\n",
+        "final class _UnmodifiableByteDataView implements ByteData, TrustedGetRuntimeType {\n",
+    ),
+    // `Error.safeToString` of a read-only view: in dart2js it is the native
+    // object itself, marked; DDC wraps it in a class of its own. The SIMD
+    // lists have such classes in dart2js too.
+    (
+        FOREIGN_TEXT,
+        "_internal/js_dev_runtime/private/native_typed_data.dart",
+        "mixin _UnmodifiableTypedListMixin<N, L extends List<N>, TD extends TypedData> {\n",
+        r#"/// Whether [obj] is a read-only view that dart2js has no class for.
+bool isReadOnlyView(obj) =>
+    obj is _UnmodifiableByteDataView ||
+    obj is _UnmodifiableTypedListMixin &&
+        obj is! Float32x4List &&
+        obj is! Int32x4List &&
+        obj is! Float64x2List;
+
+/// Its text, with the name of its class in dart2js.
+String readOnlyViewSafeText(obj) => "Instance of 'Native${obj.runtimeType}'";
+
+/// Whether [obj] is a list, a view or a buffer of JavaScript (all have a
+/// `byteLength`, which an object of a Dart class may have too): its class has
+/// the interface `TrustedGetRuntimeType` in dart2js.
+bool isNativeData(obj) => JS<bool>(
+    '!',
+    '# != null && #.byteLength != null && !(# instanceof #)',
+    obj,
+    obj,
+    obj,
+    JS_CLASS_REF(Object));
+
+mixin _UnmodifiableTypedListMixin<N, L extends List<N>, TD extends TypedData>
+    implements TrustedGetRuntimeType {
+"#,
+    ),
 ];
 
 /// The body of `log` of `dart:developer` in the SDK 3.6.2.
@@ -1830,6 +2012,9 @@ const WEB_SUPERCLASS: (&str, &str) = ("JavaScriptObject", "NativeWebObject");
 
 /// The switch of the texts of native objects.
 const NATIVE_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_NATIVE_TEXT");
+
+/// The switch of the type and the texts of JavaScript objects.
+const FOREIGN_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_FOREIGN_TEXT");
 
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list

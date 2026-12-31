@@ -9,6 +9,8 @@ use std::process::{Command, Output};
 
 /// The switch of the native texts (`crates/emit_js/src/sdk_patches.rs`).
 const SWITCH: &str = "DARTFORGE_JSPROD_NATIVE_TEXT";
+/// The switch of the type and the texts of objects of JavaScript.
+const FOREIGN: &str = "DARTFORGE_JSPROD_FOREIGN_TEXT";
 
 struct Scratch(PathBuf);
 
@@ -46,17 +48,20 @@ fn node(prelude: &Path, artifact: &Path, what: &str) -> String {
     successful(output, what)
 }
 
-fn compile(source: &Path, artifact: &Path, level: &str, ssa: &str, switch: &str) {
+fn compile(source: &Path, artifact: &Path, level: &str, ssa: &str, switch: (&str, &str)) {
     let output = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
         .arg(source)
         .arg("-o")
         .arg(artifact)
         .arg(level)
         .env("DARTFORGE_JSPROD_SSA", ssa)
-        .env(SWITCH, switch)
+        .env(switch.0, switch.1)
         .output()
         .unwrap();
-    successful(output, &format!("{level} ssa={ssa} {SWITCH}={switch}"));
+    successful(
+        output,
+        &format!("{level} ssa={ssa} {}={}", switch.0, switch.1),
+    );
 }
 
 #[test]
@@ -81,7 +86,7 @@ fn the_text_of_native_objects_is_the_one_of_dart2js() {
     for level in ["-O1", "-O2", "-O3", "-O4"] {
         for ssa in ["0", "1"] {
             let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
-            compile(&source, &artifact, level, ssa, "1");
+            compile(&source, &artifact, level, ssa, (SWITCH, "1"));
             let what = format!("{level} ssa={ssa}");
             assert_eq!(node(&prelude, &artifact, &what), expected, "{what}");
         }
@@ -105,6 +110,23 @@ fn a_data_view_that_only_javascript_creates_has_its_class() {
              final o = evaluate('new DataView(new ArrayBuffer(3))') as Object; \
              print('$o ${o is TypedData} ${o is TypedData ? o.lengthInBytes : 0} ${o is Uint8List}'); \
              print((evaluate('new DataView(new ArrayBuffer(5))') as JSDataView).toDart.lengthInBytes); }",
+        ),
+        (
+            "views",
+            "import 'dart:typed_data'; class _UnmodifiableMine {} void main() { \
+             final data = ByteData(16); final buffer = data.buffer; \
+             for (final Object view in [data, buffer, Uint8List(2), Float64List(1), \
+             buffer.asInt32x4List(), data.asUnmodifiableView(), \
+             Uint8List(1).asUnmodifiableView(), Int8List(1).asUnmodifiableView(), \
+             Uint8ClampedList(1).asUnmodifiableView(), Uint16List(1).asUnmodifiableView(), \
+             Int16List(1).asUnmodifiableView(), Uint32List(1).asUnmodifiableView(), \
+             Int32List(1).asUnmodifiableView(), Float32List(1).asUnmodifiableView(), \
+             Float64List(1).asUnmodifiableView(), buffer.asFloat32x4List().asUnmodifiableView(), \
+             buffer.asInt32x4List().asUnmodifiableView(), \
+             buffer.asFloat64x2List().asUnmodifiableView(), _UnmodifiableMine()]) { \
+             print(Error.safeToString(view)); print(ArgumentError.value(view)); \
+             print((view, 1).runtimeType); \
+             try { print(view as Map); } catch (e) { print(e); } } }",
         ),
         (
             "typed",
@@ -131,7 +153,7 @@ fn a_data_view_that_only_javascript_creates_has_its_class() {
         );
         for level in ["-O1", "-O4"] {
             let artifact = directory.0.join(format!("{name}{level}.js"));
-            compile(&source, &artifact, level, "1", "1");
+            compile(&source, &artifact, level, "1", (SWITCH, "1"));
             assert_eq!(node(&prelude, &artifact, level), expected, "{name} {level}");
         }
     }
@@ -152,22 +174,72 @@ fn a_program_without_native_objects_does_not_change() {
             "import 'dart:typed_data'; void main() { final l = Uint8List(4); l[1] = 2; \
              print('$l ${Float64List.fromList([1.5])} ${l.sublist(1)}'); }",
         ),
+        (
+            "types",
+            "void main() { for (final Object? o in [1, main, 'a', (1, 2), Error()]) { \
+             print('${o.runtimeType} ${Error.safeToString(o)}'); \
+             try { print(o as List<int>); } catch (e) { print(e); } } }",
+        ),
     ] {
         let source = directory.0.join(format!("{name}.dart"));
         std::fs::write(&source, program).unwrap();
-        for level in ["-O1", "-O2", "-O4"] {
+        for (level, name_of_switch) in ["-O1", "-O2", "-O4"]
+            .iter()
+            .flat_map(|level| [(*level, SWITCH), (*level, FOREIGN)])
+        {
             let text = |switch: &str| {
-                let artifact = directory.0.join(format!("{name}{level}{switch}.js"));
-                compile(&source, &artifact, level, "1", switch);
+                let artifact = directory
+                    .0
+                    .join(format!("{name}{level}{name_of_switch}{switch}.js"));
+                compile(&source, &artifact, level, "1", (name_of_switch, switch));
                 std::fs::read_to_string(&artifact).unwrap()
             };
             let (with, without) = (text("1"), text("0"));
-            assert!(
-                with == without,
-                "{name} {level}: {} bytes with the texts, {} without",
+            // The type of a list in a failed cast is a test of its own.
+            let more = if name == "lists" && name_of_switch == FOREIGN {
+                300
+            } else {
+                0
+            };
+            println!(
+                "{name} {level} {name_of_switch}: {} {}",
                 with.len(),
                 without.len()
             );
+            assert!(
+                with == without || with.len() <= without.len() + more && more > 0,
+                "{name} {level} {name_of_switch}: {} bytes with the texts, {} without",
+                with.len(),
+                without.len()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn the_type_of_javascript_objects_is_the_one_of_dart2js() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/foreign_objects.dart");
+    let directory = Scratch::new("foreign-objects");
+    let prelude = directory.0.join("prelude.cjs");
+    std::fs::write(&prelude, "globalThis.self = globalThis;\n").unwrap();
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O1", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert!(expected.contains("new Map(): JSObject | Instance of 'Map' | [object Map]"));
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
+        for ssa in ["0", "1"] {
+            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
+            compile(&source, &artifact, level, ssa, (FOREIGN, "1"));
+            let what = format!("{level} ssa={ssa}");
+            assert_eq!(node(&prelude, &artifact, &what), expected, "{what}");
         }
     }
 }

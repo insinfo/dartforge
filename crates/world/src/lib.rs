@@ -1305,6 +1305,18 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
             && (m.natives_by_interface.iter())
                 .any(|(interface, ns)| ns.contains(&b) && live(*interface))
     });
+    for (i, level) in world.classes.iter().enumerate() {
+        if *level == ClassLevel::Instantiated {
+            m.open_native_data(ClassId(i as u32));
+        }
+    }
+    m.held_texts = (0..e.program.functions.len())
+        .map(|i| FunctionElementId(i as u32))
+        .filter(|f| {
+            let live = world.functions.get(f.0 as usize).is_some_and(|live| *live);
+            !live && held_text(e, *f).is_some_and(|held| !m.text_open(held))
+        })
+        .collect();
     m.var_live = world.variables.clone();
     m.tearoff = world.tearoffs.clone();
     m.sel = world.selectors.clone();
@@ -1541,6 +1553,13 @@ pub(crate) struct Engine<'a> {
     /// objects are born in its own constructors, which make it live by name, or
     /// in foreign code: until [`Engine::interop_open`], it is held.
     held_byte_data: bool,
+    /// A read-only view of typed data was instantiated.
+    read_only_view_open: bool,
+    /// An object of a class of `dart:_native_typed_data` was instantiated.
+    native_data_open: bool,
+    /// The functions of [`held_text`] asked for while what they wait for is
+    /// not open.
+    held_texts: Vec<FunctionElementId>,
     /// Names written in `JS()` *templates* that are not (yet) ordinary
     /// selectors ([`Engine::new_template_selector`]).
     template_sel: HashSet<String>,
@@ -1627,6 +1646,43 @@ pub fn is_dom_polyfill(e: WorldInput<'_>, f: FunctionElementId) -> bool {
     func.class.is_none()
         && e.program.library(func.library).uri == "dart:_runtime"
         && e.interner.resolve(func.name) == "polyfill"
+}
+
+/// What the program must have for a function of [`held_text`] to be called.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeldText {
+    /// Interop: only it brings an object of JavaScript without a class in Dart
+    /// ([`Engine::interop_open`]).
+    ForeignObject,
+    /// An instance of a read-only view of `dart:_native_typed_data`
+    /// ([`Engine::read_only_view_open`]).
+    ReadOnlyView,
+    /// An instance of any class of `dart:_native_typed_data`
+    /// ([`Engine::native_data_open`]).
+    NativeData,
+}
+
+/// What `f` waits for, if it is one of the functions that the production
+/// patches of `emit_js/src/sdk_patches.rs` add for the type and the texts of
+/// objects that few programs have.
+pub fn held_text(e: WorldInput<'_>, f: FunctionElementId) -> Option<HeldText> {
+    let func = e.program.function(f);
+    if func.class.is_some() {
+        return None;
+    }
+    let (held, library) = match e.interner.resolve(func.name) {
+        "isForeignObject"
+        | "foreignRuntimeType"
+        | "foreignTypeName"
+        | "foreignSafeText"
+        | "foreignFunctionText" => (HeldText::ForeignObject, "dart:_runtime"),
+        "isReadOnlyView" | "readOnlyViewSafeText" => {
+            (HeldText::ReadOnlyView, "dart:_native_typed_data")
+        }
+        "isNativeData" => (HeldText::NativeData, "dart:_native_typed_data"),
+        _ => return None,
+    };
+    (e.program.library(func.library).uri == library).then_some(held)
 }
 
 /// Whether the native class `c` is a JS built-in (its library is
@@ -1795,6 +1851,9 @@ impl<'a> Engine<'a> {
             held_natives: Vec::new(),
             byte_data: None,
             held_byte_data: false,
+            read_only_view_open: false,
+            native_data_open: false,
+            held_texts: Vec::new(),
             template_sel: HashSet::default(),
             template_calls: HashSet::default(),
             dartx_classes: HashSet::default(),
@@ -1924,6 +1983,12 @@ impl<'a> Engine<'a> {
             self.held_polyfill = Some(f);
             return;
         }
+        if self.include_sdk && held_text(self.e, f).is_some_and(|held| !self.text_open(held)) {
+            if !self.held_texts.contains(&f) {
+                self.held_texts.push(f);
+            }
+            return;
+        }
         self.fn_live[i] = true;
         if self.weak_constructor_targets.contains(&f) {
             self.tearoff[i] = true;
@@ -1954,6 +2019,7 @@ impl<'a> Engine<'a> {
             {
                 self.mark_type(c);
             }
+            self.release_texts();
             self.cause = saved;
         }
         if !self.dom_open
@@ -1982,6 +2048,40 @@ impl<'a> Engine<'a> {
         // Foreign code may hand Dart a JavaScript error (a rejected
         // promise, a callback argument).
         self.open_js_errors();
+    }
+
+    /// Whether the program can have the objects that `held` waits for.
+    fn text_open(&self, held: HeldText) -> bool {
+        match held {
+            HeldText::ForeignObject => self.interop_open || !self.object_selectors,
+            HeldText::ReadOnlyView => self.read_only_view_open,
+            HeldText::NativeData => self.native_data_open,
+        }
+    }
+
+    /// The class `c` has an instance: whether it opens a text of
+    /// `dart:_native_typed_data` that was not open.
+    fn open_native_data(&mut self, c: ClassId) -> bool {
+        if self.native_data_open && self.read_only_view_open {
+            return false;
+        }
+        let class = self.e.program.class(c);
+        if self.e.program.library(class.library).uri != "dart:_native_typed_data" {
+            return false;
+        }
+        let view = !self.read_only_view_open
+            && (self.e.interner.resolve(class.name)).starts_with("_Unmodifiable");
+        let opened = view || !self.native_data_open;
+        self.read_only_view_open |= view;
+        self.native_data_open = true;
+        opened
+    }
+
+    /// Something opened: the functions that waited for it become live.
+    fn release_texts(&mut self) {
+        for f in std::mem::take(&mut self.held_texts) {
+            self.mark_fn_live(f);
+        }
     }
 
     /// Whether a `DataView` can come from code that does not name
@@ -2819,6 +2919,9 @@ impl<'a> Engine<'a> {
         self.classes[i] = ClassLevel::Instantiated;
         if self.cause_class[i].is_none() {
             self.cause_class[i] = Some(self.cause);
+        }
+        if self.open_native_data(k) {
+            self.release_texts();
         }
         self.register_instantiated(k);
         self.queue.push_back(Item::Fields(k));
