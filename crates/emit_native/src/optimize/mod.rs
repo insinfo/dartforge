@@ -128,7 +128,9 @@ fn clear(func: &mut Function, do_not_throw: &std::collections::HashSet<String>) 
     // In a function that does not throw, the exception is never pending: the
     // `dartforge_exception_clear` of the `return` (which discards the pending one when
     // leaving a `finally`) has nothing to clear.
-    if do_not_throw.contains(&func.symbol) {
+    if do_not_throw.contains(&func.symbol)
+        || effects::unwinds_only_from_safepoints(func, do_not_throw)
+    {
         for b in &mut func.blocks {
             b.instructions.retain(|(_, i, _)| !matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_exception_clear"));
         }

@@ -984,7 +984,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     // Numeric typed list or `List<E>`: direct read and
                     // write (`typed_items.rs`).
                     let repr = self.expression_repr(target).unwrap_or(Type::Ref);
-                    let fixed = self.fixed_list_of(ast, *t);
+                    let fixed = self.fixed_list_of(ast, *t, Some(*index));
                     self.access_fixed = fixed.clone();
                     let proven = self.proven_of(ast, *t, Some(*index));
                     self.access_proven = proven.clone();

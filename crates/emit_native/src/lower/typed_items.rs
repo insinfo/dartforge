@@ -34,26 +34,35 @@ use dartforge_types::TypeId;
 use dartforge_types::table::Type as T;
 
 impl FnBuilder<'_, '_> {
-    /// The fixed list of the iterations being emitted that `target` (a local) names (N13).
+    /// The fixed list of the iterations being emitted that `target` (a local) names (N13),
+    /// and whether `index` is their counter.
     pub(super) fn fixed_list_of(
         &self,
         ast: &dartforge_frontend::ast::Ast,
         target: dartforge_frontend::ast::ExprId,
+        index: Option<dartforge_frontend::ast::ExprId>,
     ) -> Option<super::fn_builder::FixedList> {
         if self.fixed_lists.is_empty() {
             return None;
         }
-        let dartforge_frontend::ast::ExprKind::Identifier(n) = &ast.expr(target).kind else {
-            return None;
+        let address = |e: dartforge_frontend::ast::ExprId| {
+            let dartforge_frontend::ast::ExprKind::Identifier(n) = &ast.expr(e).kind else {
+                return None;
+            };
+            match self.lookup_local(n.sym)?.mode {
+                super::locals::Mode::Memory(p) => Some(p),
+                _ => None,
+            }
         };
-        let super::locals::Mode::Memory(key) = self.lookup_local(n.sym)?.mode else {
-            return None;
-        };
-        self.fixed_lists
+        let key = address(target)?;
+        let mut list = self
+            .fixed_lists
             .iter()
             .rev()
             .find(|f| f.key == key)
-            .cloned()
+            .cloned()?;
+        list.inside = index.and_then(address).as_ref() == Some(&list.counter);
+        Some(list)
     }
 
     /// The proven typed list of the fast iterations being emitted
@@ -478,8 +487,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         slow: &mut dyn FnMut(&mut Self) -> Operand,
     ) -> Operand {
         self.typed_data = None;
+        // `list[i]` with the counter of the iterations of a fixed list: the condition
+        // of the loop is the bounds test. A store only asks whether the list is
+        // modifiable, which does not change in the iterations.
+        let inside = matches!(ix, Indexable::Core { .. })
+            && self.access_fixed.as_ref().is_some_and(|f| f.inside);
+        if inside && !write {
+            let r = fast(self);
+            return self.coerce(r, repr);
+        }
         let n = self.fast_length(list, ix, write);
-        let ok = self.emit(Instruction::ICmp(ICmpOp::Ult, index.clone(), n), Type::I1);
+        let ok = self.emit(
+            if inside {
+                Instruction::ICmp(ICmpOp::Ne, n, Operand::Constant(Constant::Int(0)))
+            } else {
+                Instruction::ICmp(ICmpOp::Ult, index.clone(), n)
+            },
+            Type::I1,
+        );
         let fast_block = self.new_block();
         let slow_block = self.new_block();
         let join = self.new_block();

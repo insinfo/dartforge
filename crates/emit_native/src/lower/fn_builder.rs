@@ -1898,6 +1898,12 @@ pub struct FixedList {
     /// length if the list is modifiable, otherwise 0 — and every store goes
     /// to the SDK's `[]=`).
     pub writable_length: Option<Operand>,
+    /// The address of the local of the loop counter, which was proven to start
+    /// at 0 or more: inside the round trips it is below the length.
+    pub counter: Operand,
+    /// Whether the index of the access being emitted is that counter
+    /// (`fixed_list_of`).
+    pub inside: bool,
 }
 
 /// A typed list (`dart:typed_data`) of the fast round trips of a

@@ -171,6 +171,63 @@ pub fn checks_all(func: &Function, do_not_throw: &HashSet<String>) -> bool {
     })
 }
 
+/// The only exceptions of the function are those that a safepoint leaves (an immediate
+/// `kill`), and from its check no path reaches a `dartforge_exception_clear`: where the
+/// function clears, nothing is pending.
+pub fn unwinds_only_from_safepoints(func: &Function, do_not_throw: &HashSet<String>) -> bool {
+    let is = |inst: &Instruction, wanted: &str| matches!(inst, Instruction::CallRuntime { name, .. } if name == wanted);
+    let mut failed = Vec::new();
+    for b in &func.blocks {
+        if matches!(b.terminator, Terminator::Throw(_)) {
+            return false;
+        }
+        for (k, (_, inst, _)) in b.instructions.iter().enumerate() {
+            if !instruction_throws(inst, do_not_throw) {
+                continue;
+            }
+            let (
+                true,
+                [
+                    (p, pending, _),
+                    (
+                        c,
+                        Instruction::ICmp(ICmpOp::Ne, tested, Operand::Constant(Constant::Int(0))),
+                        _,
+                    ),
+                ],
+                Terminator::CondBranch {
+                    cond, then_block, ..
+                },
+            ) = (
+                is(inst, "dartforge_safepoint"),
+                &b.instructions[k + 1..],
+                &b.terminator,
+            )
+            else {
+                return false;
+            };
+            if !is_check(pending) || *tested != Operand::Val(*p) || *cond != Operand::Val(*c) {
+                return false;
+            }
+            failed.push(*then_block);
+        }
+    }
+    let mut seen: HashSet<BlockId> = HashSet::new();
+    while let Some(id) = failed.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(b) = func.blocks.iter().find(|b| b.id == id) else {
+            return false;
+        };
+        if (b.instructions.iter()).any(|(_, inst, _)| is(inst, "dartforge_exception_clear")) {
+            return false;
+        }
+        failed.extend(successors(&b.terminator));
+    }
+    !seen.is_empty()
+}
+
 pub fn is_check(inst: &Instruction) -> bool {
     matches!(inst, Instruction::CallRuntime { name, .. } | Instruction::DeclaredFieldCall { name, .. } if name == "dartforge_exception_pending")
 }

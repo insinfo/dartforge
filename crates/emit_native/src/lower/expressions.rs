@@ -1579,7 +1579,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     && !self.accesses_extension(ast, expr_id)
                     && let Some(l) = self.indexable(self.ctx.get_type(self.unit_id, *target))
                 {
-                    self.access_fixed = self.fixed_list_of(ast, *target);
+                    self.access_fixed = self.fixed_list_of(ast, *target, None);
                     self.access_proven = self.proven_of(ast, *target, None);
                     let n = self.indexed_length(target_op, l);
                     self.access_fixed = None;
@@ -1693,7 +1693,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 if let Some(l) = self.indexable(self.ctx.get_type(self.unit_id, *target)) {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
-                    self.access_fixed = self.fixed_list_of(ast, *target);
+                    self.access_fixed = self.fixed_list_of(ast, *target, Some(*index));
                     self.access_proven = self.proven_of(ast, *target, Some(*index));
                     let read_done = self.read_indexed(target_op.clone(), idx_op.clone(), l, repr);
                     self.access_proven = None;

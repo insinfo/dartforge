@@ -1338,6 +1338,9 @@ impl<'a> LlvmEmitter<'a> {
             let helpers = self.out.split_off(helpers_start);
             self.out.push_str(&leaf_helpers(&helpers));
         }
+        if self.polls_apart() && self.module.functions.iter().any(Self::polls) {
+            self.out.push_str(SAFEPOINT);
+        }
         if self.out_of_line_allocation {
             // Without the closed set of active program tables (experimental), every
             // table of the module is registered at startup, and the helper
@@ -2023,7 +2026,8 @@ impl<'a> LlvmEmitter<'a> {
                 // in both exception models (`wasm_frames.rs`).
                 // A function whose callers expect no failure of the call has none
                 // to give ([`Self::cannot_throw`]).
-                if ((self.tab.is_some() && !wasm) || Self::deepens_stack(func))
+                if ((self.tab.is_some() && !wasm && !Self::only_polls(func))
+                    || Self::deepens_stack(func))
                     && (!self.cannot_throw.contains(&func.symbol)
                         || self.callers_expect_overflow(func))
                 {
@@ -3272,6 +3276,14 @@ impl<'a> LlvmEmitter<'a> {
                             "  %v{v} = call i8 @llvm.expect.i8(i8 %iv{v}, i8 0)"
                         )
                         .unwrap();
+                    }
+                    // The safepoint is rare: `@df.safepoint` saves the registers that
+                    // it uses, and the function that has the loop none for it. Under
+                    // the maps the call is a statepoint, with the roots in registers.
+                    Instruction::CallRuntime { name, .. }
+                        if name == "dartforge_safepoint" && self.polls_apart() =>
+                    {
+                        writeln!(self.out, "  call preserve_mostcc void @df.safepoint()").unwrap();
                     }
                     // The cache miss helper has more conservative effects than
                     // the source operation. In maps mode retain the direct
@@ -7850,7 +7862,8 @@ impl<'a> LlvmEmitter<'a> {
     /// and no cycle of calls can come back to it. A function that stores a
     /// global (an initializer, a constant cache) keeps it too: it runs a
     /// handful of times, and its failure exit is the one that keeps a partial
-    /// publication out (`lower/constants`).
+    /// publication out (`lower/constants`). The safepoint only serves the control
+    /// messages of the isolate, in the runtime.
     fn deepens_stack(func: &Function) -> bool {
         func.blocks
             .iter()
@@ -7858,7 +7871,7 @@ impl<'a> LlvmEmitter<'a> {
             .any(|(_, i, _)| match i {
                 Instruction::CallRuntime { name, .. }
                 | Instruction::DeclaredFieldCall { name, .. } => {
-                    externs::effects_of(name).calls_dart
+                    name != "dartforge_safepoint" && externs::effects_of(name).calls_dart
                 }
                 Instruction::StoreGlobal { .. }
                 | Instruction::CallStatic { .. }
@@ -7873,6 +7886,22 @@ impl<'a> LlvmEmitter<'a> {
                 | Instruction::CompositeNativeCall { .. } => true,
                 _ => false,
             })
+    }
+
+    /// The safepoints of the module go through [`SAFEPOINT`].
+    fn polls_apart(&self) -> bool {
+        !self.maps && !crate::target::is_wasm()
+    }
+
+    /// The function has a safepoint and no call that can come back to it.
+    fn only_polls(func: &Function) -> bool {
+        Self::polls(func) && !Self::deepens_stack(func)
+    }
+
+    fn polls(func: &Function) -> bool {
+        (func.blocks.iter().flat_map(|b| &b.instructions)).any(|(_, i, _)| {
+            matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_safepoint")
+        })
     }
 
     /// Context required by the body or by the tables, before deciding the
@@ -8576,6 +8605,13 @@ fn empty_deopt(text: &str) -> String {
     }
     exit
 }
+
+/// The safepoint of a loop, for a caller that keeps its registers.
+const SAFEPOINT: &str = "define internal preserve_mostcc void @df.safepoint() noinline cold {
+  call void @dartforge_safepoint()
+  ret void
+}
+";
 
 /// Roots by maps: the `@df.*` helpers that provably do not collect
 /// get `"gc-leaf-function"` — out of line (the large program), the
