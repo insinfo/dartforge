@@ -190,15 +190,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        part: [tests, corpus, jit]
+        part: [optimized]
         include:
+          # `aot --optimize`, what users ship: some passes and object layouts exist only there.
           - os: ubuntu-latest
-            part: gc-stress
+            part: optimized-gc-stress
           - os: ubuntu-latest
-            part: arc
-          # What ci.yml tests of the runtime, the JIT and the native command line.
-          - os: ubuntu-latest
-            part: runtime
+            part: optimized-arc
     env:
       CARGO_BUILD_JOBS: 2
       MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -273,6 +271,9 @@ jobs:
             jit) mode=--jit-aot ;;
             gc-stress) mode='--native --gc-stress --exec-limit 120' ;;
             arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            optimized) mode='--native --optimize --exec-limit 120' ;;
+            optimized-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120' ;;
+            optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
           esac
           bad=0
           for s in native js; do
