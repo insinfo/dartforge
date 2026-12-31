@@ -65,8 +65,10 @@ fn uncaught_exceptions_keep_the_host_protocol() {
                 "[1, 2, 3, 4]\n",
                 "{name} {level}"
             );
+            // The error that carries the Dart object has an empty name, as
+            // in dart2js (JS195): the text is the Dart one, as in the VM.
             assert_eq!(
-                stderr, "Unhandled exception:\nError: production failure\n",
+                stderr, "Unhandled exception:\nproduction failure\n",
                 "{name} {level}"
             );
         }
