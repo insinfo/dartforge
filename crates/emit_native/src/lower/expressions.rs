@@ -821,6 +821,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         self.extension_access = Some(ExtensionSite::Expression(expr_id));
                         return self.read_extension(this, member.0 as usize, receiver, span);
                     }
+                    // `T` as an expression: the parameter hides the variables
+                    // and the declarations of the same name around it (N193).
+                    Some(Resolved::TypeParameter(_)) => {
+                        if let Some(op) = self.read_type_variable(sym) {
+                            return op;
+                        }
+                    }
                     _ => {}
                 }
                 if let Some(op) = self.read_local_by_name(sym) {
@@ -872,23 +879,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 // No resolution (closure body, which inference does not
-                // visit yet): the name through the lexical scope — member of the enclosing
-                // class, then the library scope.
-                if let Some(op) = self.read_unresolved_name(sym, span) {
+                // visit yet): the name through the lexical scope — type variable,
+                // member of the enclosing class, then the library scope.
+                if let Some(op) = self.read_type_variable(sym) {
                     return op;
                 }
-                // A type variable as an expression (`T`): the `Type` object
-                // of the current type argument.
-                if let Some(r) = self.type_variable_recipe(sym) {
-                    let typ = self.recipe_rti(&r);
-                    return self.emit(
-                        Instruction::CallRuntime {
-                            name: "dartforge_rti_object_type".to_string(),
-                            args: vec![(typ, Type::I64)],
-                            ret_ty: Type::Ref,
-                        },
-                        Type::Ref,
-                    );
+                if let Some(op) = self.read_unresolved_name(sym, span) {
+                    return op;
                 }
                 let name_str = self.ctx.symbol_name(sym).to_string();
                 // `dynamic`, `Never` and `Null` are also expressions that

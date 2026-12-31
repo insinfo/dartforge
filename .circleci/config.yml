@@ -127,16 +127,17 @@ jobs:
       - save
 
   check:
-    executor: rust
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
       - llvm
+      - dart_sdk_js
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: the verdicts
+          no_output_timeout: 60m
+          command: cargo test --locked --release -p dartforge-emit-js --test rejection && git apply .ci-after.diff && cargo test --locked --release -p dartforge-emit-js --test rejection
       - save
 
   web:

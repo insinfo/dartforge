@@ -152,8 +152,10 @@ exatamente o que o texto cita. A leitura do IR:
   do `define`) é referência;
 * `@g = …`: global; toda `@x` depois do `=` é referência;
 * `call ptr @df.selector(ptr …, i64 …, i64 <H>, ptr @df.seln.<k>, i64 …)`: a função chama o seletor
-  `H`. Se o texto de `@df.seln.<k>` começa com `t` (`tc:m`, `ts:x`), ela também chama o seletor sem
-  o `t`: é a volta que `dartforge_selector` faz quando a classe não tem a entrada tipada;
+  `H`. Se o texto de `@df.seln.<k>` começa com `t` (`tc:m`, `ts:x`), a tabela de uma classe
+  sem a entrada tipada responde a ele com o par sem o `t`: é a volta que `dartforge_selector` faz.
+  Na classe que tem a entrada tipada, essa chamada não mantém o par sem o `t`
+  (`Graph::add_fallbacks`);
 * símbolo `private`/`internal` é **local**: no resumo recebe o prefixo `<biblioteca>#`, porque
   `@df.seln.0`, `@.str.3` e `@df.class` se repetem em todo módulo;
 * `declare`, metadados, atributos e comdats não entram.
@@ -188,7 +190,7 @@ linear no grafo.
 | Chamadas do runtime por símbolo | nenhuma: o runtime estático de produção não cita símbolo Dart (conferido com `llvm-nm --undefined-only` no `dartforge_rtprod_*`); por segurança, todo `dartforge_*` definido num módulo Dart | `dartforge_*` |
 | Ajudantes (`_dartforge*` do SDK: erros, `noSuchMethod`, E/S, `Uri.base`) | ponteiros entregues por `dartforge_register_helper` no `df.register.<lib>` | alcançados pelo registro, que a entrada chama |
 | `Function.apply`, classe chamável | `dartforge_closure_entry` procura `c:call` pelo hash do texto (`RT/closures.rs`) | seletor `c:call` |
-| Seletor tipado sem entrada tipada | `dartforge_selector` repete a busca com o texto sem o `t` | `tc:m` chamado ⇒ `c:m` chamado (§3.3) |
+| Seletor tipado sem entrada tipada | `dartforge_selector` repete a busca com o texto sem o `t` | `tc:m` chamado ⇒ `c:m` vivo só nas tabelas sem `tc:m` (§3.3) |
 | `noSuchMethod` | `dartforge_nsm_selector` → ajudante `_dartforgeNoSuchMethod`, que chama `noSuchMethod` por seletor; os encaminhadores gerados são pares comuns da tabela | pelo ajudante; `c:noSuchMethod` também é raiz |
 | Protocolo de `Object` que o runtime usa indiretamente (`toString` do erro não tratado, igualdade e hash das coleções) | `dartforge_dispatch_toString`, código do SDK | `c:toString`, `c:==`, `g:hashCode`, `c:noSuchMethod`, `g:runtimeType` (baratos: quase toda classe viva já os tem vivos) |
 | Tear-off de método | `obj.m` sem chamada é o seletor `g:m`, que chama a entrada `$g` (que cria o `$tearm`) | pelo seletor, sem raiz extra |
@@ -233,8 +235,8 @@ Ficam de fora, sem mudança:
 ### 3.9 Formas de entrada sob demanda
 
 Como cada forma é um par próprio com o seu seletor, o ponto fixo já as poda uma a uma: `$tearm`
-(e o `$g` de um método) só com `g:m` chamado; `$c` só com `c:m`; `$tc`/`$ts` só com o seletor
-tipado; `$s` só com `s:x`. O corpo do método continua vivo se alguma chamada direta o cita. Os
+(e o `$g` de um método) só com `g:m` chamado; `$c` só com `c:m`, ou com `tc:m` na
+classe sem `$tc`; `$tc`/`$ts` só com o seletor tipado; `$s` só com `s:x`. O corpo do método continua vivo se alguma chamada direta o cita. Os
 adaptadores continuam compilados no bitcode do SDK (o custo é da compilação a frio, uma vez); o
 LTO os tira do executável.
 
@@ -296,7 +298,7 @@ Essas funções deixam de passar pela otimização da HIR, pela emissão e pela 
   * `Constant::Funcao`;
   * o nome do `CallRuntime`;
   * a tabela citada por uma alocação;
-  * os seletores dos `CallSeletor`, com a volta do tipado.
+  * os seletores dos `CallSeletor`.
 * **Raízes:** a entrada sintética `dartforge_entry`, que cita o que o emissor acrescenta sem
   instrução — o `main`, os registros, as tabelas do programa, o `toString` e as vtables, a FFI,
   os ajudantes e as raízes da fonte.

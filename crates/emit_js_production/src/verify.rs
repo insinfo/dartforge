@@ -11,9 +11,9 @@
 //!
 //! What is missing comes back as [`Missing`], already translated into
 //! elements. The caller adds it to the roots and recomputes the world: the
-//! final world is a fixed point of the world **and** of the text. Something
-//! missing here is a gap in the analysis (recorded in the report), not in
-//! the program — and it never silently turns into broken code.
+//! final world is a fixed point of the world **and** of the text. This also
+//! discovers dependencies introduced by emission, such as native peer
+//! registration and the runtime helpers for signatures.
 
 use crate::scan;
 use dartforge_elements::model::{
@@ -816,7 +816,11 @@ pub fn missing(
     pending.dedup();
     let mut missing = Missing::default();
     for r in pending {
-        if !resolve_reference(r, libs, program, interner, &mut missing) {
+        if !resolve_reference(r, libs, program, interner, &mut missing)
+            && !inherited_property(r, &classes)
+        {
+            // TODO: Verify embedded globals against the bootstrap, including the
+            // types table for numeric closure signatures.
             missing.no_element.push(r.to_string());
         }
     }
@@ -830,6 +834,8 @@ pub fn missing(
     // live everywhere (a gap: it should be live and is not) or what nobody
     // registered (a use the analysis did not see) comes back as an
     // unrestricted root.
+    // TODO: Distinguish native JS receivers in SDK templates from Dart
+    // receivers before narrowing the selector roots.
     let sel_r = union(|s| &s.selectors.reads);
     let sel_w = union(|s| &s.selectors.writes);
     let sym_r = union(|s| &s.selectors.sym_reads);
@@ -922,11 +928,19 @@ pub fn missing(
     new.sort();
     for n in &new {
         missing.description.push(format!(
-            "selector `{n}` used in the text and pruned in an instantiated class"
+            "selector `{n}` matched a pruned member of an instantiated class"
         ));
     }
     missing.selectors = new;
     missing
+}
+
+/// Signature tables read the parent constructor through JavaScript's
+/// prototype chain. A real static member takes precedence in resolution.
+fn inherited_property(reference: &str, classes: &HashSet<&str>) -> bool {
+    reference
+        .strip_suffix(".__proto__")
+        .is_some_and(|c| classes.contains(c))
 }
 
 /// `L$x.Name` / `L$x.C.m` → element.
@@ -979,7 +993,7 @@ fn resolve_reference(
                 {
                     f.functions.push(*x);
                     f.description
-                        .push(format!("extension member {r} cited in the text and pruned"));
+                        .push(format!("extension member {r} required by emitted code"));
                     ok = true;
                 }
             }
@@ -1017,7 +1031,7 @@ fn resolve_reference(
             (Element::Class(c), None) => {
                 f.classes.push(c);
                 f.description
-                    .push(format!("class {r} cited in the text and pruned"));
+                    .push(format!("class {r} required by emitted code"));
                 ok = true;
             }
             (Element::Class(c), Some(m)) => {
@@ -1052,7 +1066,7 @@ fn resolve_reference(
                 if found.is_none() && ctor_name.is_empty() && class.constructors.is_empty() {
                     f.instantiated_classes.push(c);
                     f.description.push(format!(
-                        "{r} (class without a declared constructor) cited in the text and pruned"
+                        "{r} (class without a declared constructor) required by emitted code"
                     ));
                     ok = true;
                 }
@@ -1062,21 +1076,20 @@ fn resolve_reference(
                     } else {
                         f.functions.push(x);
                     }
-                    f.description
-                        .push(format!("{r} cited in the text and pruned"));
+                    f.description.push(format!("{r} required by emitted code"));
                     ok = true;
                 }
             }
             (Element::Function(x), _) => {
                 f.functions.push(x);
                 f.description
-                    .push(format!("function {r} cited in the text and pruned"));
+                    .push(format!("function {r} required by emitted code"));
                 ok = true;
             }
             (Element::Variable(v), _) => {
                 f.variables.push(v);
                 f.description
-                    .push(format!("variable {r} cited in the text and pruned"));
+                    .push(format!("variable {r} required by emitted code"));
                 ok = true;
             }
             _ => {}
@@ -1130,6 +1143,15 @@ mod tests {
             .filter(|x| !d.names.contains(*x))
             .collect();
         assert_eq!(pend, vec!["L$a.z"]);
+    }
+
+    #[test]
+    fn signature_prototypes_are_inherited_only_on_classes() {
+        let classes = ["core.C"].into_iter().collect();
+        assert!(inherited_property("core.C.__proto__", &classes));
+        assert!(!inherited_property("core.__proto__", &classes));
+        assert!(!inherited_property("core.C.unknown", &classes));
+        assert!(!inherited_property("core.value.__proto__", &classes));
     }
 
     #[test]

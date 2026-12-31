@@ -1450,7 +1450,12 @@ fn const_collections(inf: &mut BodyInferrer<'_>, cx: &Body, init: ExprId) {
 /// Initialization of a classic `for`.
 pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init: &ast::ForInit) {
     match init {
-        ast::ForInit::Variables(vl) => variable_declaration(inf, cx, vl),
+        ast::ForInit::Variables(vl) => {
+            if let Some(v) = vl.variables.first() {
+                validate_loop_annotations(inf, cx, v.name.span.start);
+            }
+            variable_declaration(inf, cx, vl);
+        }
         ast::ForInit::Expression(e) => {
             infer_free(inf, cx, *e);
         }
@@ -1458,7 +1463,11 @@ pub(crate) fn for_initialization(inf: &mut BodyInferrer<'_>, cx: &mut Body, init
             final_,
             pattern,
             value,
-        } => patterns::declaration(inf, cx, *final_, *pattern, *value),
+        } => {
+            let at = inf.program.unit(cx.unit).ast.pattern(*pattern).span.start;
+            validate_loop_annotations(inf, cx, at);
+            patterns::declaration(inf, cx, *final_, *pattern, *value);
+        }
     }
 }
 
@@ -1503,6 +1512,14 @@ pub(crate) fn for_in_header(
     } else {
         inf.core.iterable_class
     };
+    match target {
+        ast::ForInTarget::Declared { metadata, .. } => validate_annotations_here(inf, cx, metadata),
+        ast::ForInTarget::Pattern { pattern, .. } => {
+            let at = inf.program.unit(cx.unit).ast.pattern(*pattern).span.start;
+            validate_loop_annotations(inf, cx, at);
+        }
+        ast::ForInTarget::Expression(_) => {}
+    }
     let written = match target {
         ast::ForInTarget::Declared { ty: Some(t), .. } => Some(inf.type_from_annotation(cx, *t)),
         _ => None,
@@ -1705,7 +1722,20 @@ fn validate_local_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, s: Stmt
     let Some((_, ms)) = a.local_metadata.iter().find(|(x, _)| *x == s) else {
         return;
     };
-    for m in ms.iter() {
+    validate_annotations_here(inf, cx, ms);
+}
+
+/// The annotations of the loop variables that start at `at`
+/// (`Ast::loop_metadata`).
+fn validate_loop_annotations(inf: &mut BodyInferrer<'_>, cx: &mut Body, at: usize) {
+    let a = &inf.program.unit(cx.unit).ast;
+    if let Some((_, ms)) = a.loop_metadata.iter().find(|(x, _)| *x == at) {
+        validate_annotations_here(inf, cx, ms);
+    }
+}
+
+fn validate_annotations_here(inf: &mut BodyInferrer<'_>, cx: &mut Body, ms: &[ast::Annotation]) {
+    for m in ms {
         validate_local_annotation(inf, cx, m);
         // The arguments of `@C(C(42)) var x;` are resolved in the local scope
         // (`C(42)` is an implicit constant creation, not a method call); a

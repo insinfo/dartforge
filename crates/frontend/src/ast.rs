@@ -55,6 +55,11 @@ pub struct Ast {
     /// `FunctionDeclaration.metadata`).
     #[serde(default)]
     pub local_metadata: Vec<(StmtId, Box<[Annotation]>)>,
+    /// The metadata of the variables of a classic `for` and of the pattern of a
+    /// `for`, by the start of the first name or of the pattern; that of a
+    /// `for`-`in` variable is in [`ForInTarget::Declared`].
+    #[serde(default)]
+    pub loop_metadata: Vec<(usize, Box<[Annotation]>)>,
     /// The `assert(…)` calls read as an expression
     /// (`parseAssert(Assert.Expression)`): `AstBuilder.endAssert` builds them as
     /// a `FunctionExpressionInvocation` of a `SimpleIdentifier` `assert`, not as
@@ -368,6 +373,17 @@ pub struct EnumConstant {
     pub type_args: Box<[TypeId]>,
     pub constructor: Option<Name>,
     pub arguments: Option<Arguments>,
+}
+
+impl EnumConstant {
+    /// Where the inference records the type arguments of the value's creation:
+    /// the start of its arguments, or the end of its name without them (`E()`
+    /// is implicit), where no written list starts.
+    pub fn arguments_start(&self) -> usize {
+        self.arguments
+            .as_ref()
+            .map_or(self.name.span.end, |a| a.span.start)
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
