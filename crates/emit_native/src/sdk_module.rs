@@ -940,7 +940,7 @@ fn sdk_key_with_overlay(
     // The measurement switches of the emitter (`DARTFORGE_NO_…`, which turn off an
     // optimization to compare before and after) change the code.
     let mut keys: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_"))
+        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_") || k == "DARTFORGE_COUNT_SITES")
         .chain(std::iter::once((
             "DARTFORGE_PRIMITIVE_MULTIPLY".into(),
             std::env::var("DARTFORGE_PRIMITIVE_MULTIPLY").unwrap_or_else(|_| "1".into()),

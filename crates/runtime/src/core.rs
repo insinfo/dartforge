@@ -188,6 +188,13 @@ pub fn finalize_program() -> i32 {
         eprintln!("dartforge: DARTFORGE_GC_STATS=require and the run did not exercise the collector (no collection, or no root read from a map)");
         return 70;
     }
+    report_sites();
+    if crate::console::env_var("DARTFORGE_GC_CLASSES").as_deref() == Ok("1") {
+        for (class, objects, bytes) in HEAP.with(|heap| heap.borrow_mut().census_report()) {
+            let name = class_name(i64::from(class));
+            eprintln!("[classes] {objects} objects {bytes} bytes class {class} {name}");
+        }
+    }
     if crate::console::env_var("DARTFORGE_GC_MEMORY").is_ok_and(|v| !v.is_empty() && v != "0") {
         HEAP.with(|heap| eprint!("[memory] end of program\n{}", heap.borrow().memory_report()));
     }
@@ -705,9 +712,13 @@ pub extern "C" fn dartforge_object_new(class_id: i64, field_count: i64) -> i64 {
 pub extern "C" fn dartforge_object_new_m(class_id: i64, field_count: i64, map: i64) -> i64 {
     let n = usize::try_from(field_count).expect("invalid fields");
     let cid = i32::try_from(class_id).expect("invalid class");
-    let map = u32::try_from(map).expect("reference map beyond 32 bits");
+    let declared = map & crate::layout::DECLARED_MAP != 0;
+    let map = u32::try_from(map & !crate::layout::DECLARED_MAP).expect("reference map beyond 32 bits");
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
+        if declared {
+            heap.declare_map(cid, map);
+        }
         let h = heap.allocate_instance(cid, n);
         // SAFETY: `h` is the handle (`block + HANDLE_OFFSET`) of the block this
         // thread has just allocated and nobody else references yet; its header
@@ -725,6 +736,42 @@ pub extern "C" fn dartforge_object_new_m(class_id: i64, field_count: i64, map: i
 // The fields of a user object are read and written inline by generated code
 // (`llvm/mod.rs`, `GetField`/`SetField`): 8-byte words after the block's header
 // (`heap::Header`), with the reference map in the header.
+
+/// How often each site of the generated code ran: the address of its function and
+/// `value id << 8 | kind` (`optimize/profile.rs`).
+static SITES: std::sync::Mutex<std::collections::BTreeMap<(i64, i64), u64>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Counts one execution of a site (`DARTFORGE_COUNT_SITES=1` at compile time).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_count_site(function: i64, site: i64) {
+    let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
+    *sites.entry((function, site)).or_default() += 1;
+}
+
+/// The retains, the releases and the children released by drop functions that the
+/// generated code ran inline (`llvm/arc_tag_guards.rs`, the same switch).
+#[unsafe(no_mangle)]
+#[allow(unsafe_code, non_upper_case_globals)]
+pub static dartforge_arc_counts: [std::sync::atomic::AtomicI64; 3] =
+    [const { std::sync::atomic::AtomicI64::new(0) }; 3];
+
+/// Writes the counted sites, the most executed first: the count, the kind, the value
+/// id and the address of the function, relative to that of the entry.
+fn report_sites() {
+    let sites = std::mem::take(&mut *SITES.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut all: Vec<_> = sites.into_iter().collect();
+    all.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+    if !all.is_empty() {
+        let [retains, releases, children] =
+            [0, 1, 2].map(|k| dartforge_arc_counts[k].load(std::sync::atomic::Ordering::Relaxed));
+        let runtime = HEAP.with(|heap| heap.borrow().arc_statistics());
+        eprintln!("[arc] code: retains {retains} releases {releases} children {children}; runtime: {runtime:?}");
+    }
+    let origin = dartforge_count_site as *const () as i64;
+    for ((function, site), n) in all {
+        eprintln!("[site] {n} kind {} v{} at {}", site & 0xff, site >> 8, function - origin);
+    }
+}
 
 /// The address of the fields (8-byte words) of object `h`; for something that is
 /// not an object, the zeroed fields of [`EMPTY_OBJECT`]. Generated code no longer

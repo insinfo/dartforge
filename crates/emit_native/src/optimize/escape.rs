@@ -22,17 +22,64 @@ enum Access {
     Writes(Type, bool),
 }
 
-fn const_index(o: &Operand) -> Option<usize> {
+pub(super) fn const_index(o: &Operand) -> Option<usize> {
     match o {
         Operand::Constant(Constant::Int(i)) if *i >= 0 => Some(*i as usize),
         _ => None,
     }
 }
 
-fn flag(o: &Operand) -> Option<bool> {
+pub(super) fn flag(o: &Operand) -> Option<bool> {
     match o {
         Operand::Constant(Constant::Int(n)) => Some(*n != 0),
         Operand::Constant(Constant::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// The class of the program object that `inst` allocates: a runtime class has a layout
+/// and an identity the runtime knows (§2.4).
+pub(super) fn allocated_class(inst: &Instruction) -> Option<i64> {
+    match inst {
+        Instruction::CallRuntime { name, args, .. }
+        | Instruction::DeclaredFieldCall { name, args, .. }
+            if name == "dartforge_object_new" =>
+        {
+            match args.first() {
+                Some((Operand::Constant(Constant::Int(c)), _))
+                    if *c >= dartforge_runtime::layout::FIRST_FREE_CID =>
+                {
+                    Some(*c)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The object whose field, at a constant index, `inst` reads or writes.
+pub(super) fn access(inst: &Instruction) -> Option<ValueId> {
+    match inst {
+        Instruction::CallRuntime { name, args, .. }
+        | Instruction::DeclaredFieldCall { name, args, .. }
+            if name == "dartforge_object_get" && args.len() == 2
+                || name == "dartforge_object_set" && args.len() == 4 =>
+        {
+            const_index(&args[1].0)?;
+            match &args[0].0 {
+                Operand::Val(o) => Some(*o),
+                _ => None,
+            }
+        }
+        Instruction::GetField {
+            object: Operand::Val(o),
+            ..
+        }
+        | Instruction::SetField {
+            object: Operand::Val(o),
+            ..
+        } => Some(*o),
         _ => None,
     }
 }
@@ -43,14 +90,7 @@ pub fn replace_objects(func: &mut Function) -> bool {
     let mut candidates: HashMap<ValueId, Vec<(usize, Access)>> = HashMap::new();
     for b in &func.blocks {
         for (v, inst, _) in &b.instructions {
-            // Only program objects (cid ≥ 128): runtime classes have a
-            // layout and identity known to the runtime (§2.4).
-            if let Instruction::CallRuntime { name, args, .. }
-            | Instruction::DeclaredFieldCall { name, args, .. } = inst
-                && name == "dartforge_object_new"
-                && matches!(args.first(), Some((Operand::Constant(Constant::Int(c)), _))
-                    if *c >= dartforge_runtime::layout::FIRST_FREE_CID)
-            {
+            if allocated_class(inst).is_some() {
                 candidates.insert(*v, Vec::new());
             }
         }
@@ -181,12 +221,7 @@ pub fn replace_objects(func: &mut Function) -> bool {
         // Every field starts zeroed at the allocation point, not at the entry: an
         // allocation in a loop is a new object in each iteration, and a field that
         // it does not write must not read the value of the iteration before.
-        let val = match locals[&k] {
-            Type::Ref => Operand::Constant(Constant::Null),
-            Type::F64 => Operand::Constant(Constant::Double(0.0)),
-            Type::I1 => Operand::Constant(Constant::Bool(false)),
-            _ => Operand::Constant(Constant::Int(0)),
-        };
+        let val = default_constant(locals[&k]);
         next += 1;
         initializations.entry(k.0).or_default().push((
             ValueId(next),

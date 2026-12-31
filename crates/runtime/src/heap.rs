@@ -27,6 +27,19 @@ pub struct HeapStats {
     pub boxes_avoided: u64,
 }
 
+/// The phases whose time `DARTFORGE_GC_TRACE=1` shows, in microseconds: the roots,
+/// the remembered old objects, the marking, the ephemerons, the weak and identity
+/// tables, the sweep, and the finalizers with the triggers.
+const GC_PHASES: [&str; 7] = [
+    "roots",
+    "remembered",
+    "mark",
+    "ephemerons",
+    "tables",
+    "sweep",
+    "end",
+];
+
 /// A bounded policy for automatic collection, independent of RC/destruction.
 #[derive(Debug)]
 struct AutomaticGcPolicy {
@@ -1971,6 +1984,9 @@ pub struct Heap {
     next_frame: i64,
     allocations: usize,
     stress: bool,
+    /// Under `--gc-stress`, the reference map of the declared fields of each class
+    /// ([`Heap::declare_map`]).
+    declared_maps: crate::hash::HashMap<i32, u32>,
     /// `DARTFORGE_GC_SCHEDULE`; `None` without it.
     schedule: Option<Schedule>,
     stats: HeapStats,
@@ -2167,8 +2183,13 @@ pub struct Heap {
     /// collected) is checked, in the header read that happens anyway.
     pub(crate) validate_handles: bool,
     /// `DARTFORGE_GC_TRACE=1`: one line per collection on stderr (the kind, the
-    /// marked ones, the estimate and the trigger).
+    /// marked ones, the estimate, the trigger and the time of each phase,
+    /// [`GC_PHASES`]).
     trace: bool,
+    /// `DARTFORGE_GC_CLASSES=1`: the objects and bytes allocated by class id, counted
+    /// at each collection among the blocks handed out since the one before.
+    /// [`Heap::census_report`] gives them at the end of the program.
+    census: Option<std::collections::BTreeMap<i32, (u64, u64)>>,
     /// `DARTFORGE_GC_MEMORY=1`: after each full collection (and at the end of the
     /// program), the memory breakdown of the space per size class, of the
     /// runtime tables and of the process ([`Heap::memory_report`]).
@@ -2272,6 +2293,7 @@ impl Heap {
             next_frame: 1,
             allocations: 0,
             stress,
+            declared_maps: crate::hash::HashMap::default(),
             schedule: Schedule::from_env(),
             stats: HeapStats::default(),
             gc_policy: AutomaticGcPolicy::default(),
@@ -2347,6 +2369,8 @@ impl Heap {
                 || crate::console::env_var("DARTFORGE_GC_VERIFY").as_deref() == Ok("1")
                 || crate::console::env_var("DARTFORGE_VALIDATE_HANDLES").as_deref() == Ok("1"),
             trace: crate::console::env_var("DARTFORGE_GC_TRACE").as_deref() == Ok("1"),
+            census: (crate::console::env_var("DARTFORGE_GC_CLASSES").as_deref() == Ok("1"))
+                .then(Default::default),
             memory: crate::console::env_var("DARTFORGE_GC_MEMORY")
                 .ok()
                 .and_then(|v| v.parse::<u8>().ok())
@@ -4287,6 +4311,9 @@ impl Heap {
                         let n = usize::from((*c).n);
                         work += n;
                         let fields = fields_of(c);
+                        if validate {
+                            self.check_declared_map(c);
+                        }
                         let visit = visit_ref;
                         let mut m = (*c).map;
                         while m != 0 {
@@ -4668,8 +4695,17 @@ impl Heap {
         if let Some(a) = &self.schedule {
             a.pending.set(false);
         }
+        let start = self.trace.then(crate::clock::Instant::now);
+        let mut laps = [0u128; GC_PHASES.len()];
+        // The end of phase `k`: the time since the start of the collection.
+        let lap = |laps: &mut [u128], k: usize| {
+            if let Some(start) = start {
+                laps[k] = start.elapsed().as_micros();
+            }
+        };
         // What the TLAB did not use becomes free again.
         self.return_tlabs();
+        self.count_classes();
         self.minor_collection = minor;
         // The ARC nursery ages too (a young survivor stays uncounted), except in
         // the full synchronization, whose reclamation keeps only counted objects.
@@ -4697,6 +4733,7 @@ impl Heap {
         let mut pending_list = std::mem::take(&mut self.pending);
         pending_list.clear();
         self.root_list(&mut pending_list);
+        lap(&mut laps, 0);
         if aging {
             // The remembered old objects: their references may be young. One
             // that points to a young object (which stays young after this collection)
@@ -4773,6 +4810,7 @@ impl Heap {
             }
         }
         self.pending = pending_list;
+        lap(&mut laps, 1);
         // The survivor state the marking gives the young objects it keeps (with
         // aging; without it nothing stays young, and `OLD` repeats the old test).
         let kept = if aging {
@@ -4781,6 +4819,7 @@ impl Heap {
             OLD
         };
         let mut live = self.mark_pending();
+        lap(&mut laps, 2);
         // Ephemerons: the value of a live holder is reached when the
         // key is — which may make other keys live, up to the fixed point.
         if !self.ephemerons.is_empty() {
@@ -4803,6 +4842,7 @@ impl Heap {
                 live += self.mark_pending();
             }
         }
+        lap(&mut laps, 3);
         // Side tables: only the handles that survived stay (G6).
         // Verification walks the whole live heap: under `--gc-stress` (one
         // minor collection per allocation), spaced like the full ones, so the cost per
@@ -4919,6 +4959,7 @@ impl Heap {
                 self.arc_raw_write(owner, action, 0);
             }
         }
+        lap(&mut laps, 4);
         // The estimate: the minor one subtracts what it freed (blocks, large regions,
         // out-of-line bodies and attachments of the dead); the full one rebuilds it from the live ones, with
         // the external bytes.
@@ -4941,6 +4982,7 @@ impl Heap {
             self.stats.reclaimed += dead_set as u64;
             self.set_estimated_bytes((object_bytes as u128).saturating_add(self.external));
         }
+        lap(&mut laps, 5);
         for (finalizer, pair) in finalize {
             finalizer(pair);
         }
@@ -4975,9 +5017,14 @@ impl Heap {
             );
             eprint!("{}", self.memory_report());
         }
+        lap(&mut laps, 6);
         if self.trace {
+            let mut before = 0;
+            let times: Vec<String> = (GC_PHASES.iter().zip(laps))
+                .map(|(name, end)| format!("{name}={}", end - std::mem::replace(&mut before, end)))
+                .collect();
             eprintln!(
-                "[gc] {} marked={live} work={} estimated={} trigger={} pages={} live={} survivor_runs={} remembered={}",
+                "[gc] {} marked={live} work={} estimated={} trigger={} pages={} live={} survivor_runs={} remembered={} us {}",
                 if minor { "minor" } else { "full" },
                 self.marking_work,
                 self.stats.estimated_bytes,
@@ -4985,7 +5032,8 @@ impl Heap {
                 self.objects.n_pages(),
                 self.objects.live_set,
                 self.objects.survivors.len(),
-                self.objects.remembered.len()
+                self.objects.remembered.len(),
+                times.join(" ")
             );
         }
         // Clear debt only after the collector has actually completed.
@@ -5017,6 +5065,76 @@ impl Heap {
         {
             self.young_limit = (self.young_limit * 2).min(self.young_max);
         }
+    }
+
+    /// The generated code allocates class `cid` with the map of its declared fields
+    /// (`layout::DECLARED_MAP`). Every allocation comes here under `--gc-stress`, the
+    /// only mode that keeps it.
+    #[inline]
+    pub(crate) fn declare_map(&mut self, cid: i32, map: u32) {
+        if self.stress {
+            self.declared_maps.insert(cid, map);
+        }
+    }
+    /// Does the reference map of the marked instance `c` agree with its declared fields?
+    /// The generated code does not clear the bit of a scalar field when it writes it: a
+    /// set one would make the collector follow a number. A reference field whose bit
+    /// is clear would lose its object.
+    ///
+    /// # Safety
+    /// `c` is the body of a live instance.
+    #[allow(unsafe_code)]
+    unsafe fn check_declared_map(&self, c: *const Header) {
+        // SAFETY: the function contract.
+        let (cid, map, n) = unsafe { ((*c).class_id, (*c).map, usize::from((*c).n)) };
+        let Some(&declared) = self.declared_maps.get(&cid) else {
+            return;
+        };
+        let wrong = map & !declared;
+        assert!(
+            wrong == 0,
+            "class {cid}: scalar fields {wrong:#b} marked as references (declared {declared:#b})"
+        );
+        let mut missing = declared & !map;
+        while missing != 0 {
+            let i = missing.trailing_zeros() as usize;
+            assert!(i < n, "class {cid}: declared field {i} of {n}");
+            // SAFETY: field `i` of the `n` of the body.
+            let word = unsafe { *fields_of(c.cast_mut()).add(i) };
+            assert!(
+                word == 0,
+                "class {cid}: the reference in field {i} is not in the map"
+            );
+            missing &= missing - 1;
+        }
+    }
+
+    /// Adds to the census the blocks handed out since the last collection.
+    fn count_classes(&mut self) {
+        let Some(mut census) = self.census.take() else {
+            return;
+        };
+        self.objects.young_handed_out(&mut |b| {
+            // SAFETY: an occupied block of a live page.
+            #[allow(unsafe_code)]
+            let class = unsafe { (*b).class_id };
+            let bytes = (self.objects.geometry(b as i64 + HANDLE_OFFSET)).map_or(0, |g| g.1);
+            let entry = census.entry(class).or_default();
+            *entry = (entry.0 + 1, entry.1 + bytes);
+        });
+        self.census = Some(census);
+    }
+
+    /// The objects and bytes allocated by class id, the most bytes first
+    /// (`DARTFORGE_GC_CLASSES=1`); empty without it. Ends the count.
+    pub fn census_report(&mut self) -> Vec<(i32, u64, u64)> {
+        self.return_tlabs();
+        self.count_classes();
+        let mut all: Vec<_> = (self.census.take().unwrap_or_default().into_iter())
+            .map(|(class, (objects, bytes))| (class, objects, bytes))
+            .collect();
+        all.sort_by_key(|&(_, _, bytes)| std::cmp::Reverse(bytes));
+        all
     }
 
     /// The memory breakdown (`DARTFORGE_GC_MEMORY=1`): the object space, the

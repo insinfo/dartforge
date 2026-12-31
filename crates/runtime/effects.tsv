@@ -121,6 +121,7 @@ dartforge_closure_header	1	1	0
 dartforge_closure_typed	0	0	0
 dartforge_collection_mark_unmodifiable	1	0	0
 dartforge_context	0	0	0
+dartforge_count_site	0	0	0
 dartforge_delay_us	0	0	0
 dartforge_dyn_op	1	1	1
 dartforge_dynamic_invocation	0	0	0

@@ -345,6 +345,11 @@ pub struct FnBuilder<'a, 'c> {
     pub fixed_lists: Vec<FixedList>,
     /// The fixed list of the indexed access being emitted (`typed_items.rs`).
     pub access_fixed: Option<FixedList>,
+    /// The elements of the list of the read being emitted are never `int`, `double`
+    /// nor `bool`, so its storage has the general shape (`typed_items.rs`).
+    pub access_references: bool,
+    /// The class of the runtime list being read, computed before the loop.
+    pub access_class: Option<Operand>,
     /// The typed lists of the fast round trips being emitted
     /// (`statements::Counted::TypedSet`): the loop counter is proven
     /// within their bounds, and the data and the length were read
@@ -551,6 +556,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             constructor_return: None,
             fixed_lists: Vec::new(),
             access_fixed: None,
+            access_references: false,
+            access_class: None,
             proven_typed: Vec::new(),
             access_proven: None,
             member_class: None,

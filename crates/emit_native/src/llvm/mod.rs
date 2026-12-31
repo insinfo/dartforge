@@ -1307,9 +1307,14 @@ impl<'a> LlvmEmitter<'a> {
         self.out.push_str(ir_boxes::HELPERS);
         if self.arc_tag_guards && self.module.arc_prompt_death {
             // The real ARC counts inline (`arc_tag_guards::prompt_helpers`).
-            self.out.push_str(&arc_tag_guards::prompt_helpers());
+            self.out.push_str(arc_tag_guards::counts_declaration());
+            self.out.push_str(&arc_tag_guards::with_counts(
+                arc_tag_guards::prompt_helpers(),
+            ));
         } else if self.arc_tag_guards {
-            self.out.push_str(arc_tag_guards::HELPERS);
+            self.out.push_str(arc_tag_guards::counts_declaration());
+            self.out
+                .push_str(&arc_tag_guards::with_counts(arc_tag_guards::HELPERS.into()));
         }
         self.out.push_str(&ir_lists::helpers(
             self.module.arc_memory,
@@ -2654,7 +2659,16 @@ impl<'a> LlvmEmitter<'a> {
                             }
                         };
                         let fresh = self.fresh(&args[0].0);
-                        let known = self.fresh_map(&args[0].0);
+                        // The bit of a field declared as a scalar is always clear: the
+                        // blocks are born with an empty map, the static map follows
+                        // the same representation, and so does every other write to
+                        // the field ([`Self::static_map`]). Nothing to clear.
+                        let scalar = matches!(inst, Instruction::DeclaredFieldCall { declaration, .. }
+                            if is_ref == "0"
+                                && self.static_maps()
+                                && declaration.layout_index == *i as usize
+                                && declaration.storage_type != Type::Ref);
+                        let known = (self.fresh_map(&args[0].0)).or(scalar.then_some(0));
                         let direct = self.direct_body(&args[0].0);
                         if self.module.arc_memory && !fresh {
                             self.emit_nursery_split(v, &only, *i as usize, &sv, &is_ref);
@@ -3099,14 +3113,24 @@ impl<'a> LlvmEmitter<'a> {
                         let f = self.module.table_functions[&(*c as u32)].clone();
                         self.annotate_external(&f, Type::Ptr, &[]);
                         let n = self.coerce(&args[1].0, Type::I64);
-                        let factory = if name == "dartforge_arc_object_owned_v1" {
-                            "dartforge_arc_object_owned_t_v1"
+                        // More fields than the inline allocation takes: the runtime
+                        // writes the static map ([`Self::static_map`]).
+                        let map = match &args[1].0 {
+                            Operand::Constant(Constant::Int(n)) => self.static_map(*c, *n),
+                            _ => None,
+                        };
+                        let (factory, map) = if name == "dartforge_arc_object_owned_v1" {
+                            ("dartforge_arc_object_owned_t_v1", String::new())
+                        } else if let Some(m) = map {
+                            self.fresh_maps.insert(v, m);
+                            let m = i64::from(m) | layout::DECLARED_MAP;
+                            ("dartforge_object_new_mt", format!(" i64 {m},"))
                         } else {
-                            "dartforge_object_new_t"
+                            ("dartforge_object_new_t", String::new())
                         };
                         writeln!(
                             self.out,
-                            "  %v{v} = call i64 @{factory}(i64 {c}, i64 {n}, ptr @{f})"
+                            "  %v{v} = call i64 @{factory}(i64 {c}, i64 {n},{map} ptr @{f})"
                         )
                         .unwrap();
                         let _ = ret_ty;
@@ -5324,7 +5348,9 @@ impl<'a> LlvmEmitter<'a> {
             drops.dedup_by_key(|(c, _)| *c);
             for &(c, n) in &drops {
                 self.out
-                    .push_str(&arc_tag_guards::drop_function(c, n as usize));
+                    .push_str(&arc_tag_guards::with_counts(arc_tag_guards::drop_function(
+                        c, n as usize,
+                    )));
             }
             if !drops.is_empty() {
                 let entries: Vec<String> = drops
@@ -7053,6 +7079,9 @@ impl<'a> LlvmEmitter<'a> {
             .unwrap();
             return;
         }
+        // The body of what is no object (`ctx + 40`) is set before any generated code
+        // of the thread and never changes: the load is invariant, so a loop over
+        // objects reads it once, whatever it writes.
         // The sign bit enters the mask: a negative is never an object.
         writeln!(o, "  %fxk{v} = and i64 {only}, {OBJECT_MASK}").unwrap();
         writeln!(o, "  %fxo{v} = icmp eq i64 %fxk{v}, 2").unwrap();
@@ -7063,7 +7092,11 @@ impl<'a> LlvmEmitter<'a> {
             "  %fxvp{v} = getelementptr inbounds i8, ptr %ctx, i64 40"
         )
         .unwrap();
-        writeln!(o, "  %fxv{v} = load ptr, ptr %fxvp{v}, align 8").unwrap();
+        writeln!(
+            o,
+            "  %fxv{v} = load ptr, ptr %fxvp{v}, align 8, !invariant.load !{{}}"
+        )
+        .unwrap();
         if self.body_without_outside {
             writeln!(o, "  %fcb{v} = select i1 %fxo{v}, ptr %fxq{v}, ptr %fxv{v}").unwrap();
             writeln!(
@@ -7631,6 +7664,12 @@ impl<'a> LlvmEmitter<'a> {
         }
         // A map 0 is what the zeroed block already has.
         let written_map = map.filter(|m| *m != 0);
+        // What the runtime receives on the slow path: the map of the class says so
+        // (`layout::DECLARED_MAP`), that of a frame is the one of its site.
+        let given_map = match map {
+            Some(m) if explicit.is_none() => Some(i64::from(m) | layout::DECLARED_MAP),
+            _ => written_map.map(i64::from),
+        };
         // The TLAB is by words of the body: `n ≤ TLAB_N` fields take
         // `max(n, 1)` words (no map extension).
         let w = layout::instance_words(n as usize);
@@ -7653,7 +7692,7 @@ impl<'a> LlvmEmitter<'a> {
                 "  %v{v} = call i64 @df.new_instance(ptr %ctx, i64 {}, i64 {size}, i64 {}, i64 {c}, i64 {n}, ptr {t}, i64 {})",
                 layout::context::tlab_cursor(w),
                 header as i64,
-                written_map.unwrap_or(0)
+                given_map.unwrap_or(0)
             )
             .unwrap();
             return;
@@ -7726,7 +7765,7 @@ impl<'a> LlvmEmitter<'a> {
         writeln!(o, "  %th{v} = add i64 %thb{v}, 2").unwrap();
         writeln!(o, "  br label %ao{v}.fim").unwrap();
         writeln!(o, "ao{v}.lento:").unwrap();
-        match (&table, written_map) {
+        match (&table, given_map) {
             (Some(f), Some(m)) => writeln!(
                 o,
                 "  %tl{v} = call i64 @dartforge_object_new_mt(i64 {c}, i64 {n}, i64 {m}, ptr @{f})"
@@ -9194,7 +9233,7 @@ fn body_helper(per_call: bool, production: bool, without_outside: bool) -> Strin
   %a = add i64 %o, -2
   %q = inttoptr i64 %a to ptr
   %vp = getelementptr inbounds i8, ptr %ctx, i64 40
-  %v = load ptr, ptr %vp, align 8
+  %v = load ptr, ptr %vp, align 8, !invariant.load !{{}}
   %h = select i1 %e, ptr %q, ptr %v
   ret ptr %h
 }}
@@ -9208,7 +9247,7 @@ fn body_helper(per_call: bool, production: bool, without_outside: bool) -> Strin
   %a = add i64 %o, -2
   %q = inttoptr i64 %a to ptr
   %vp = getelementptr inbounds i8, ptr %ctx, i64 40
-  %v = load ptr, ptr %vp, align 8
+  %v = load ptr, ptr %vp, align 8, !invariant.load !{{}}
   %h = select i1 %e, ptr %q, ptr %v
   %fp = getelementptr inbounds i8, ptr %h, i64 1
   %f = load i8, ptr %fp, align 1

@@ -34,6 +34,43 @@ done:
 }
 "#;
 
+/// `text` with a counter at the operation of each helper on a handle
+/// (`DARTFORGE_COUNT_SITES=1`): 0 retains, 1 releases, 2 the children a drop function
+/// releases. Without the switch, `text`.
+pub(super) fn with_counts(text: String) -> String {
+    if std::env::var("DARTFORGE_COUNT_SITES").as_deref() != Ok("1") {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len() + 1024);
+    let mut which = None;
+    for line in text.lines() {
+        if line.starts_with("define ") {
+            which = [RETAIN, RELEASE, "df.arc_drop_child"]
+                .iter()
+                .position(|name| line.contains(&format!("@{name}")));
+        }
+        out.push_str(line);
+        out.push('\n');
+        if let Some(k) = which.filter(|_| line == "object:") {
+            writeln!(
+                out,
+                "  %cntp = getelementptr inbounds i64, ptr @dartforge_arc_counts, i64 {k}\n  %cnt = load i64, ptr %cntp, align 8\n  %cnt1 = add i64 %cnt, 1\n  store i64 %cnt1, ptr %cntp, align 8"
+            )
+            .unwrap();
+        }
+    }
+    out
+}
+
+/// The declaration of the counters of [`with_counts`], once per module.
+pub(super) fn counts_declaration() -> &'static str {
+    if std::env::var("DARTFORGE_COUNT_SITES").as_deref() == Ok("1") {
+        "@dartforge_arc_counts = external global [3 x i64]\n"
+    } else {
+        ""
+    }
+}
+
 /// The block of a live object of the space in `%value` and its in-object word `%w`
 /// at `%wp`; to `%none` for a scalar or a static, to `%slow` without the published
 /// size.
