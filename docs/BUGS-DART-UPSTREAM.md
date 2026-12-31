@@ -112,6 +112,8 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP77 | CFE | programa válido recusado | uma classe que herda, para um membro privado de outra biblioteca, uma implementação sem o tipo da interface é recusada; pela especificação o membro lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
 | UP78 | dart analyze | programa válido recusado | o membro de um mixin não herda o `covariant` do membro que sobrescreve: um parâmetro mais estreito dá `invalid_override`, que o CFE não dá | continua no 3.14.5 | não buscado |
 | UP94 | dartdevc | resultado errado sem aviso | um *mixin* aplicado em outra biblioteca perde o valor inicial do seu campo privado quando a superclasse tem um campo de mesmo nome; se o da superclasse é `covariant` e o do *mixin* mais estreito, a escrita se chama sem fim | continua no 3.14.5 | não buscado |
+| UP100 | dart2js | resultado errado sem aviso | `<Object?>[1].runtimeType` é `JSArray<dynamic>` e o da lista `const` é `JSArray<Object?>`: dois tipos diferentes para o mesmo | continua no 3.14.5 | não buscado |
+| UP101 | dartdevc | resultado errado sem aviso | `catch (e)` não apanha `null` nem `undefined` lançados pelo JavaScript | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1924,6 +1926,47 @@ void main() => print(C().seen);
 - **Actual:** `1`, in 3.6.2 and 3.14.5. Both fields are the property `[_f]` of the object, and the constructor of the application stores the value of the mixin first and that of `A` after it.
 - **Notes:** With `covariant num _f = 1;` in `A` and `int _f = 2;` in `M`, the application gets a setter that checks the type and then does `return this[_f] = value`, which calls itself: `RangeError: Maximum call stack size exceeded` when the object is created.
 - *Origem:* FE42, `corpus/js/705_private_members_of_a_mixin_of_another_library`, 25/12/2026.
+
+### UP100
+
+**dart2js: the runtime type of `<Object?>[]` is that of `<dynamic>[]`, unless the list is constant**
+
+```dart
+void main() {
+  print(<Object?>[1].runtimeType);
+  print(const <Object?>[1].runtimeType);
+  print(<Object?>[1].runtimeType == const <Object?>[1].runtimeType);
+}
+```
+
+- **Expected:** `Object?` as the type argument of the two lists, and `true`, as in the VM and in dartdevc 3.6.2.
+- **Actual:** in 3.6.2 and 3.14.5, `JSArray<dynamic>`, `JSArray<Object?>` and `false`, from `-O0` to `-O4` in 3.6.2 (3.14.5 checked at `-O1`).
+- **Notes:** a literal whose type argument is a top type probably gets no type at all, and an array without one is read as `JSArray<dynamic>`.
+- *Origem:* the case of JS174 (`corpus/js/797`).
+
+### UP101
+
+**dartdevc: `catch (e)` does not catch a `null` thrown by JavaScript**
+
+```dart
+import 'dart:js_interop';
+
+@JS('eval')
+external JSAny? evaluate(String source);
+
+void main() {
+  try {
+    evaluate('throw null');
+  } catch (e) {
+    print('caught $e');
+  }
+}
+```
+
+- **Expected:** `caught` and a text, as dart2js 3.6.2, which gives `Throw of null ('null' from JavaScript)`: a `catch` without `on` catches everything.
+- **Actual:** in 3.6.2 and 3.14.5 the `null` leaves the `try` and ends the program. So does `undefined`.
+- **Notes:** the clause is compiled as a test of `Object`, which `null` does not pass, and `getThrown` returns the `null` as it is.
+- *Origem:* the case of JS173. Our development profile follows dartdevc; production follows dart2js.
 
 ## Como repetir
 

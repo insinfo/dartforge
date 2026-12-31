@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Escrita composta (`+=`, `++`, `[]` e `[]=`) em membros de tipos de
 // extensão, estáticos inclusive, genéricos e cascata.
 class Caixa {

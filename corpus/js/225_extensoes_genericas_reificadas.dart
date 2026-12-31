@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Extensões genéricas: T da extensão reificado (como expressão, em is, em closures), inferido pelo
 // tipo estático do receptor; membros da extensão chamados sem receptor; setters e operadores.
 extension E<T> on List<T> {

@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // The iterable of a `for`-`in` is inferred in the context of what receives each
 // element: an existing local (with its promoted type), a field, a setter — also
 // one without a getter — or a pattern.
