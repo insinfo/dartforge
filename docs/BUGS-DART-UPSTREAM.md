@@ -1975,6 +1975,31 @@ void main() => print('${H().value} ${H().value} ${T().value}');
 - **Actual:** the VM, `dartdevc` and `dart2js` 3.6.2 compile it and print `1 2 7`: two objects of one constant constructor have different values. 3.14.5 refuses `top` ("Not a constant expression.") and still accepts `C.next`.
 - *Origem:* FE65, 31/12/2026. O dartforge recusa os dois, como o analisador.
 
+### UP103
+
+**dartdevc: an `Iterable` whose `iterator` comes from a class that is not one cannot be iterated**
+
+```dart
+class Holder {
+  Iterator<int> get iterator => <int>[3, 4].iterator;
+  @override
+  dynamic noSuchMethod(Invocation i) => null;
+}
+
+class Numbers extends Holder implements Iterable<int> {}
+
+void main() {
+  for (final v in Numbers()) {
+    print(v);
+  }
+}
+```
+
+- **Expected:** `3` and `4`, as the VM and dart2js print.
+- **Actual:** `TypeError: min.Numbers.new is not a function or its return value is not iterable`, in 3.6.2 and 3.14.5. The class gets neither `[Symbol.iterator]` nor the native name of `iterator`, so a spread and `List.of` fail too.
+- **Notes:** The same when `iterator` comes from a `mixin class` that is not an `Iterable`.
+- *Origem:* JS194, `corpus/js/766_iterables_without_an_iterator_of_their_own`, 31/12/2026.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
