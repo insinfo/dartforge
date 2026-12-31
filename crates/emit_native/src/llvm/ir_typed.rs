@@ -66,6 +66,82 @@ define internal i64 @df.typed_bytes(i64 %t) alwaysinline {
   %r = shl i64 %n, %lg
   ret i64 %r
 }
+define internal i64 @df.typed_len_any(i64 %t) alwaysinline {
+entry:
+  %c = call i64 @df.typed_cid(i64 %t)
+  %d = sub i64 %c, 22
+  %e = icmp ult i64 %d, 42
+  br i1 %e, label %typed, label %end
+typed:
+  %n = call i64 @df.typed_len(i64 %t)
+  br label %end
+end:
+  %r = phi i64 [ %n, %typed ], [ 0, %entry ]
+  ret i64 %r
+}
+define internal i64 @df.typed_get_int(i64 %t, i64 %i) alwaysinline {
+  %c = call i64 @df.typed_cid(i64 %t)
+  %d = sub i64 %c, 22
+  %k = urem i64 %d, 14
+  %a = call i64 @df.typed_data(i64 %t)
+  %p = inttoptr i64 %a to ptr
+  switch i64 %k, label %w8 [ i64 0, label %s1 i64 1, label %u1 i64 2, label %u1 i64 3, label %s2 i64 4, label %u2 i64 5, label %s4 i64 6, label %u4 ]
+s1:
+  %p0 = getelementptr i8, ptr %p, i64 %i
+  %x0 = load i8, ptr %p0, align 1
+  %r0 = sext i8 %x0 to i64
+  br label %end
+u1:
+  %p1 = getelementptr i8, ptr %p, i64 %i
+  %x1 = load i8, ptr %p1, align 1
+  %r1 = zext i8 %x1 to i64
+  br label %end
+s2:
+  %p2 = getelementptr i16, ptr %p, i64 %i
+  %x2 = load i16, ptr %p2, align 1
+  %r2 = sext i16 %x2 to i64
+  br label %end
+u2:
+  %p3 = getelementptr i16, ptr %p, i64 %i
+  %x3 = load i16, ptr %p3, align 1
+  %r3 = zext i16 %x3 to i64
+  br label %end
+s4:
+  %p4 = getelementptr i32, ptr %p, i64 %i
+  %x4 = load i32, ptr %p4, align 1
+  %r4 = sext i32 %x4 to i64
+  br label %end
+u4:
+  %p5 = getelementptr i32, ptr %p, i64 %i
+  %x5 = load i32, ptr %p5, align 1
+  %r5 = zext i32 %x5 to i64
+  br label %end
+w8:
+  %p6 = getelementptr i64, ptr %p, i64 %i
+  %r6 = load i64, ptr %p6, align 1
+  br label %end
+end:
+  %r = phi i64 [ %r0, %s1 ], [ %r1, %u1 ], [ %r2, %s2 ], [ %r3, %u2 ], [ %r4, %s4 ], [ %r5, %u4 ], [ %r6, %w8 ]
+  ret i64 %r
+}
+define internal double @df.typed_get_double(i64 %t, i64 %i) alwaysinline {
+  %c = call i64 @df.typed_cid(i64 %t)
+  %d = sub i64 %c, 22
+  %k = urem i64 %d, 14
+  %a = call i64 @df.typed_data(i64 %t)
+  %p = inttoptr i64 %a to ptr
+  %f = icmp eq i64 %k, 9
+  br i1 %f, label %f4, label %f8
+f4:
+  %p4 = getelementptr float, ptr %p, i64 %i
+  %x4 = load float, ptr %p4, align 1
+  %r4 = fpext float %x4 to double
+  ret double %r4
+f8:
+  %p8 = getelementptr double, ptr %p, i64 %i
+  %r8 = load double, ptr %p8, align 1
+  ret double %r8
+}
 define internal i64 @df.typed_base(i64 %t) alwaysinline {
   %a = add i64 %t, 30
   %p = inttoptr i64 %a to ptr
@@ -219,6 +295,9 @@ pub const HELPER_EFFECTS: &[(&str, bool, bool)] = &[
     ("df.typed_cid", false, false),
     ("df.typed_len_writable", false, false),
     ("df.typed_bytes", false, false),
+    ("df.typed_len_any", false, false),
+    ("df.typed_get_int", false, false),
+    ("df.typed_get_double", false, false),
     ("df.typed_base", false, false),
     ("df.typed_offset", false, false),
     ("df.core_len", false, false),

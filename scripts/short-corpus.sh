@@ -56,5 +56,8 @@ for suite in js native; do
   run "native-$suite" 1 --native --corpus "$work/$suite"
   run "gc-stress-$suite" 1 --native --gc-stress --exec-limit 120 --corpus "$work/$suite"
   run "jit-$suite" 1 --jit-aot --corpus "$work/$suite"
+  # What users ship: some passes and object layouts exist only there.
+  run "optimized-$suite" 1 --native --optimize --exec-limit 120 --corpus "$work/$suite"
+  run "optimized-gc-stress-$suite" 1 --native --optimize --gc-stress --exec-limit 120 --corpus "$work/$suite"
 done
 exit $bad
