@@ -127,17 +127,15 @@ jobs:
       - save
 
   check:
-    executor: rust
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
-      - save
+          name: one file through two addresses
+          no_output_timeout: 20m
+          command: bash .ci-two/run.sh
 
   web:
     # Node.js runs the generated programs.
