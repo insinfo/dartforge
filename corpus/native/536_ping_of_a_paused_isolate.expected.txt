@@ -1,0 +1,4 @@
+paused: immediate
+paused: before the next event
+event: first
+event: last
