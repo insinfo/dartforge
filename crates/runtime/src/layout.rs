@@ -84,6 +84,10 @@ pub const ELEMENTS_PER_CARD: usize = 32;
 pub const ELEMENTS_PER_CARD_WORD: usize = 2048;
 /// The first cid of the classes that are not in [`cid::SDK_CLASSES`].
 pub const FIRST_FREE_CID: i64 = 128;
+/// In the map argument of `dartforge_object_new_m`: the map is that of the declared
+/// fields of the class, the same for all its objects. The generated code never
+/// touches the bits of its scalar fields, and `--gc-stress` checks them.
+pub const DECLARED_MAP: i64 = 1 << 32;
 
 const _: () = {
     assert!(N_CLASSES == 89);
