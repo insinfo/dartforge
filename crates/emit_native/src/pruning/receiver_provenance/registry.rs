@@ -17,21 +17,16 @@ pub(crate) fn closed(modules: &[&Module]) -> bool {
         if mutates_registry(&function.symbol) {
             return false;
         }
-        let arrays: HashMap<_, _> = function
-            .blocks
-            .iter()
-            .flat_map(|b| &b.instructions)
-            .filter_map(|(value, instruction, _)| match instruction {
-                I::ConstArray(words) => Some((
-                    *value,
-                    words
-                        .iter()
-                        .flat_map(|word| word.to_le_bytes())
-                        .collect::<Vec<_>>(),
-                )),
+        // Only a lookup of a native symbol reads its name from an array.
+        let array = |pointer: &ValueId| -> Option<Vec<u8>> {
+            let all = function.blocks.iter().flat_map(|b| &b.instructions);
+            all.filter_map(|(value, instruction, _)| match instruction {
+                I::ConstArray(words) if value == pointer => Some(words),
                 _ => None,
             })
-            .collect();
+            .last()
+            .map(|words| words.iter().flat_map(|word| word.to_le_bytes()).collect())
+        };
         for (_, instruction, _) in function.blocks.iter().flat_map(|b| &b.instructions) {
             match instruction {
                 I::CallRuntime { name, .. } | I::CallStatic { symbol: name, .. }
@@ -48,7 +43,7 @@ pub(crate) fn closed(modules: &[&Module]) -> bool {
                     else {
                         return false;
                     };
-                    let Some(bytes) = arrays.get(pointer) else {
+                    let Some(bytes) = array(pointer) else {
                         return false;
                     };
                     let Some(length) = usize::try_from(*length).ok().filter(|n| *n <= bytes.len())

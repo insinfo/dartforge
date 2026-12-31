@@ -43,7 +43,6 @@ pub use dartforge_elements::environment::{CompilationEnvironment, EnvironmentTar
 
 use context::Context;
 use dartforge_analysis::rejection;
-use dartforge_elements::Program;
 use dartforge_elements::load::load_lenient;
 use dartforge_elements::sdk::SdkLayout;
 use dartforge_intern::Interner;
@@ -167,6 +166,8 @@ pub struct EmittedIr {
     /// SDK library directory selected for this emission and its linked SDK objects.
     pub sdk_lib: PathBuf,
     pub times: EmissionTimes,
+    /// The length of `text`, which [`compile`] hands over to the linker.
+    pub text_byte_count: usize,
     /// Bytes of `text` that are function bodies of the SDK (`dart:`); see
     /// `sdk_bytes`.
     pub sdk_byte_count: usize,
@@ -184,15 +185,14 @@ impl EmittedIr {
         );
         eprintln!("  HIR:       {:?} (CPU {cpu_hir:?})", self.times.hir);
         eprintln!("  LLVM IR:   {:?} (CPU {cpu_llvm:?})", self.times.llvm_ir);
-        let pct = if self.text.is_empty() {
+        let pct = if self.text_byte_count == 0 {
             0.0
         } else {
-            100.0 * self.sdk_byte_count as f64 / self.text.len() as f64
+            100.0 * self.sdk_byte_count as f64 / self.text_byte_count as f64
         };
         eprintln!(
             "  IR:        {} bytes, {} from the SDK ({pct:.1}%)",
-            self.text.len(),
-            self.sdk_byte_count
+            self.text_byte_count, self.sdk_byte_count
         );
     }
 }
@@ -825,8 +825,10 @@ fn emit_ir_internal(
     let cpu_hir = dartforge_instrument::cpu_time();
 
     // 2. Lowering to HIR
+    report_memory(options.timings, "the front end");
     let t_hir = Instant::now();
     let mut hir_module = lower::lower_program(&ctx);
+    report_memory(options.timings, "lowering");
     hir_module.program_ids = ctx.program_ids();
     hir_module.program_fields = ctx.program_fields();
     hir_module.sdk_records = sdk_module::sdk_records_of(ctx.program);
@@ -886,6 +888,7 @@ fn emit_ir_internal(
             )?;
         }
     }
+    report_memory(options.timings, "pruning the HIR");
     // 2b. HIR optimization (inlining, scalar replacement: `optimize/`).
     let t_optimize = Instant::now();
     // The same pipeline prepares the SDK libraries and materializes tables
@@ -917,6 +920,9 @@ fn emit_ir_internal(
         // inline, as in the unprepared code (`llvm::LlvmEmitter::prepared_inline_field`).
         hir_module.arc_nursery_writes = hir_module.arc_virtual_tokens && target::arc_nursery();
     }
+    // From here on only the HIR counts.
+    drop(ctx);
+    drop((program, interner, table, outline, bodies, sdk));
     if options.timings {
         eprintln!(
             "  HIR:       baixar {:?}, otimizar {:?}",
@@ -924,6 +930,7 @@ fn emit_ir_internal(
             t_optimize.elapsed()
         );
     }
+    report_memory(options.timings, "optimizing the HIR");
     let hir_duration = t_hir.elapsed();
     let cpu_llvm = dartforge_instrument::cpu_time();
 
@@ -1012,7 +1019,10 @@ fn emit_ir_internal(
         .with_stack_trace_in_jit(stack_trace_in_jit)
         // Production AOT: direct Dart calls pass the thread context.
         .with_context_parameter(options.optimize && prune);
-    let llvm_ir = emitter.emit_all();
+    let mut llvm_ir = emitter.emit_all();
+    // Each text pass writes a new text: the HIR and the previous text go first.
+    drop(hir_module);
+    report_memory(options.timings, "emitting the LLVM IR");
     // The verifier of maps mode (§7.4), before the maps pass.
     if roots_by_maps {
         llvm::verify_maps::verify(&llvm_ir)?;
@@ -1025,27 +1035,21 @@ fn emit_ir_internal(
     // collector's walk through `_Unwind_Backtrace`, which stops at a frame without a
     // table — macOS libunwind ends it there, and the roots of the outer frames
     // went unvisited).
-    let llvm_ir = if (table_exceptions || roots_by_maps || symbolic_stack_trace)
-        && crate::target::is_unix()
-    {
-        sdk_module::with_uwtable(&llvm_ir)
-    } else {
-        llvm_ir
-    };
+    if (table_exceptions || roots_by_maps || symbolic_stack_trace) && crate::target::is_unix() {
+        llvm_ir = sdk_module::with_uwtable(&llvm_ir);
+    }
     // With exceptions by check, shadow roots and no symbolic trace, no stack
     // walker crosses Dart code: omit its CFI (`sdk_module::with_nounwind`).
     // Only on Itanium targets and WebAssembly (where nothing unwinds without
     // Wasm exceptions): on x64 COFF every function has an unwind table anyway,
     // and Windows was not measured.
-    let llvm_ir = if (crate::target::is_unix() || crate::target::is_wasm())
+    if (crate::target::is_unix() || crate::target::is_wasm())
         && !table_exceptions
         && !roots_by_maps
         && !symbolic_stack_trace
     {
-        sdk_module::with_nounwind(&llvm_ir)
-    } else {
-        llvm_ir
-    };
+        llvm_ir = sdk_module::with_nounwind(&llvm_ir);
+    }
     // The thread context read inline (`sdk_module::with_context_in_tls`) in
     // every Unix AOT profile — exceptions by check or by tables, tracing or ARC
     // memory —: inline in a small program, a call in a large one. Only roots by
@@ -1056,25 +1060,24 @@ fn emit_ir_internal(
     // image): the slot of the context is then `dso_local`.
     // WebAssembly reads the address of its single context from a global
     // (`sdk_module::context_in_wasm_global`).
-    let llvm_ir =
-        if (crate::target::is_unix() || crate::target::is_wasm()) && prune && !roots_by_maps {
-            let mode = if large {
-                sdk_module::ContextInTls::PerCall
-            } else {
-                sdk_module::ContextInTls::Inline
-            };
-            sdk_module::with_context_in_tls(&llvm_ir, mode, "df.ctx.tls.program", options.optimize)
+    if (crate::target::is_unix() || crate::target::is_wasm()) && prune && !roots_by_maps {
+        let mode = if large {
+            sdk_module::ContextInTls::PerCall
         } else {
-            llvm_ir
+            sdk_module::ContextInTls::Inline
         };
+        llvm_ir =
+            sdk_module::with_context_in_tls(&llvm_ir, mode, "df.ctx.tls.program", options.optimize);
+    }
+    report_memory(options.timings, "the text passes");
     let llvm_duration = t_llvm.elapsed();
     let cpu_end = dartforge_instrument::cpu_time();
 
-    let sdk_byte_count = sdk_bytes(&llvm_ir, &program);
-    Ok(EmittedIr {
-        compilation_environment: environment.clone(),
-        text: format!(
-            "; DartForge contract provenance {}\n{}{llvm_ir}",
+    let sdk_byte_count = sdk_bytes(&llvm_ir);
+    llvm_ir.insert_str(
+        0,
+        &format!(
+            "; DartForge contract provenance {}\n{}",
             contract_report.cache_tag(),
             environment
                 .as_ref()
@@ -1083,6 +1086,11 @@ fn emit_ir_internal(
                     native_context::identity(environment, flags)
                 ))
         ),
+    );
+    Ok(EmittedIr {
+        compilation_environment: environment.clone(),
+        text_byte_count: llvm_ir.len(),
+        text: llvm_ir,
         contracts: contract_report,
         sdk_lib: sdk_dir,
         times: EmissionTimes {
@@ -1108,14 +1116,13 @@ fn emit_ir_internal(
 /// by the library name in the stable symbol (`df.<library>.…`, which the
 /// local closures inherit from the function that contains them); the rest — entry, dispatch, runtime
 /// declarations, strings — counts as the program's.
-fn sdk_bytes(text: &str, program: &Program) -> usize {
+fn sdk_bytes(text: &str) -> usize {
     let mut total = 0usize;
     let mut in_sdk = false;
     for line in text.split_inclusive('\n') {
         if let Some(rest) = line.strip_prefix("define ") {
             // The stable symbol starts with the library name (P2):
             // `@df.dart$3a…` is a function of a `dart:` library.
-            let _ = program;
             in_sdk = rest.contains("@df.dart$3a");
         }
         if in_sdk {
@@ -1126,6 +1133,13 @@ fn sdk_bytes(text: &str, program: &Program) -> usize {
         }
     }
     total
+}
+
+/// The `--timings` line with the physical memory of the process when `phase` ends.
+pub(crate) fn report_memory(timings: bool, phase: &str) {
+    if timings && let Some(bytes) = dartforge_instrument::current_memory() {
+        eprintln!("  Memory:    {} MB after {phase}", bytes >> 20);
+    }
 }
 
 /// Compiles a Dart program into a native executable.
@@ -1153,7 +1167,8 @@ pub fn compile_with_flags(
     let t_total = Instant::now();
     let cpu_start = dartforge_instrument::cpu_time();
 
-    let ir = emit_ir_with_flags(entry, options, flags)?;
+    let mut ir = emit_ir_with_flags(entry, options, flags)?;
+    report_memory(options.timings, "releasing the front end");
 
     // 4. Clang and linking
     let driver_opts = driver::NativeDriverOptions {
@@ -1167,7 +1182,10 @@ pub fn compile_with_flags(
         compilation_environment: ir.compilation_environment.clone(),
     };
 
-    let linkage = driver::compile_and_link(&ir.text, exit, &driver_opts)?;
+    let ir_hash = blake3::hash(ir.text.as_bytes()).to_hex().to_string();
+    let text = std::mem::take(&mut ir.text);
+    let linkage = driver::compile_and_link_owned(text, exit, &driver_opts)?;
+    report_memory(options.timings, "the linker");
 
     // A successful build records explicit ignore mode and package dependencies;
     // this report never certifies a request merely because code was emitted.
@@ -1182,7 +1200,7 @@ pub fn compile_with_flags(
     manifest["artifact"] = serde_json::json!({
         "path": exit.display().to_string(),
         "blake3": blake3::hash(&image).to_hex().to_string(),
-        "ir_blake3": blake3::hash(ir.text.as_bytes()).to_hex().to_string(),
+        "ir_blake3": ir_hash,
         "optimized": options.optimize, "debug": options.debug,
         "cpu": format!("{:?}", options.cpu),
     });

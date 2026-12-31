@@ -16,7 +16,13 @@ use crate::hir::{
     BlockId, Constant, Function, Instruction as I, Module, Operand, Terminator, Type, ValueId,
 };
 use crate::optimize::operands::{operands, terminator_operands};
+use rustc_hash::FxHashMap;
 use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// The functions of the audited modules, by symbol.
+type Functions<'a> = FxHashMap<String, &'a Function>;
+/// The class facts of the values of one function.
+pub(crate) type ValueClasses = FxHashMap<ValueId, Classes>;
 
 /// Physical class IDs, including Null when a normal path returns null.
 pub(crate) type Classes = BTreeSet<u32>;
@@ -35,14 +41,14 @@ pub(crate) fn enabled() -> bool {
 #[derive(Default, Debug)]
 pub(crate) struct Provenance<'a> {
     returns: HashMap<String, Classes>,
-    values: HashMap<String, HashMap<ValueId, Classes>>,
+    values: HashMap<String, ValueClasses>,
     bodies: HashMap<String, &'a Function>,
 }
 
 impl<'a> Provenance<'a> {
     /// Only facts for the very same immutable body are usable. A same-name
     /// replacement, including a clone with different instructions, is unknown.
-    pub(crate) fn values_for(&self, function: &Function) -> Option<&HashMap<ValueId, Classes>> {
+    pub(crate) fn values_for(&self, function: &Function) -> Option<&ValueClasses> {
         self.bodies
             .get(&function.symbol)
             .filter(|body| std::ptr::eq(**body, function))
@@ -67,7 +73,7 @@ impl<'a> Provenance<'a> {
 /// Audits bodies jointly. Duplicate symbols and recursive return summaries stay unknown.
 /// No external summary or nominal return declaration is trusted by this entry.
 pub(crate) fn analyze<'a>(modules: &[&'a Module]) -> Provenance<'a> {
-    let mut functions = HashMap::new();
+    let mut functions = Functions::default();
     let mut duplicates = HashSet::new();
     for module in modules {
         for f in &module.functions {
@@ -76,10 +82,7 @@ pub(crate) fn analyze<'a>(modules: &[&'a Module]) -> Provenance<'a> {
             }
         }
     }
-    let shapes: HashMap<_, _> = functions
-        .iter()
-        .filter_map(|(symbol, f)| Shape::new(f).ok().map(|shape| (symbol.clone(), shape)))
-        .collect();
+    let shapes = shapes(&functions);
     let imported = if modules.len() == 1 {
         modules[0]
             .imported_allocation_returns
@@ -91,53 +94,43 @@ pub(crate) fn analyze<'a>(modules: &[&'a Module]) -> Provenance<'a> {
     };
     let getters =
         selector_returns::Inventory::new(modules, &functions, &duplicates, &shapes, &imported);
-    let dependencies: HashMap<_, Vec<String>> = functions
-        .iter()
-        .map(|(symbol, f)| {
-            let calls = shapes
-                .get(symbol)
-                .map(|shape| {
-                    shape
-                        .reachable
-                        .iter()
-                        .flat_map(|&b| {
-                            f.blocks[b]
-                                .instructions
-                                .iter()
-                                .flat_map(|(_, instruction, _)| {
-                                    if let I::CallStatic { symbol, .. } = instruction {
-                                        vec![symbol.clone()]
-                                    } else if let Some((selector, _)) =
-                                        selector_returns::getter(instruction)
-                                    {
-                                        getters.dependencies(selector).cloned().collect::<Vec<_>>()
-                                    } else {
-                                        Vec::new()
-                                    }
-                                })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            (symbol.clone(), calls)
-        })
-        .collect();
-    let mut symbols: Vec<_> = functions.keys().cloned().collect();
-    symbols.sort();
-    let positions: HashMap<_, _> = symbols
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.as_str(), i))
-        .collect();
-    let edges: Vec<Vec<usize>> = symbols
-        .iter()
-        .map(|s| {
-            dependencies[s]
-                .iter()
-                .filter_map(|callee| positions.get(callee.as_str()).copied())
-                .collect()
-        })
-        .collect();
+    let mut symbols: Vec<_> = functions.keys().map(String::as_str).collect();
+    symbols.sort_unstable();
+    let positions: FxHashMap<_, _> = symbols.iter().enumerate().map(|(i, s)| (*s, i)).collect();
+    // The graph of dependencies: the functions, then one node per selector of a
+    // getter, whose edges are its possible targets. A program reads the same
+    // getter in thousands of places, each with hundreds of targets: the node
+    // holds the targets once, and a cycle through it is still a cycle.
+    let mut edges: Vec<Vec<usize>> = Vec::with_capacity(symbols.len());
+    let mut selectors: Vec<&str> = Vec::new();
+    let mut selector_nodes: FxHashMap<&str, usize> = FxHashMap::default();
+    for symbol in &symbols {
+        let mut calls = Vec::new();
+        if let Some(shape) = shapes.get(*symbol) {
+            let f = functions[*symbol];
+            for &b in &shape.reachable {
+                for (_, instruction, _) in &f.blocks[b].instructions {
+                    if let I::CallStatic { symbol, .. } = instruction {
+                        calls.extend(positions.get(symbol.as_str()));
+                    } else if let Some((selector, _)) = selector_returns::getter(instruction) {
+                        calls.push(*selector_nodes.entry(selector).or_insert_with(|| {
+                            selectors.push(selector);
+                            symbols.len() + selectors.len() - 1
+                        }));
+                    }
+                }
+            }
+        }
+        edges.push(calls);
+    }
+    for selector in &selectors {
+        let targets = getters.dependencies(selector);
+        edges.push(
+            targets
+                .filter_map(|t| positions.get(t.as_str()).copied())
+                .collect(),
+        );
+    }
     let mut result = Provenance::default();
     result.returns.extend(
         imported
@@ -163,7 +156,10 @@ pub(crate) fn analyze<'a>(modules: &[&'a Module]) -> Provenance<'a> {
     for component in crate::optimize::scc::components(&edges) {
         let recursive = component.len() != 1 || edges[component[0]].contains(&component[0]);
         for index in component {
-            let symbol = &symbols[index];
+            // A selector has no body.
+            let Some(&symbol) = symbols.get(index) else {
+                continue;
+            };
             if duplicates.contains(symbol) {
                 continue;
             }
@@ -190,17 +186,52 @@ pub(crate) fn analyze<'a>(modules: &[&'a Module]) -> Provenance<'a> {
                 }
                 // Throw-only bodies are not allocation factories.
                 if known && normal_returns > 0 && !classes.is_empty() {
-                    result.returns.insert(symbol.clone(), classes);
+                    result.returns.insert(symbol.to_string(), classes);
                 }
             }
-            result.values.insert(symbol.clone(), values);
-            result.bodies.insert(symbol.clone(), f);
+            result.values.insert(symbol.to_string(), values);
+            result.bodies.insert(symbol.to_string(), f);
         }
     }
     result
 }
 
-fn operand_classes(op: &Operand, values: &HashMap<ValueId, Classes>) -> Option<Classes> {
+/// The structural witness of every function that has one, in parallel: each only
+/// reads its own body.
+fn shapes(functions: &Functions<'_>) -> FxHashMap<String, Shape> {
+    const CHUNK: usize = 256;
+    let all: Vec<_> = functions.iter().map(|(s, f)| (s.as_str(), *f)).collect();
+    let audit = |part: &[(&str, &Function)]| -> Vec<(String, Shape)> {
+        part.iter()
+            .filter_map(|(s, f)| Some((s.to_string(), Shape::new(f).ok()?)))
+            .collect()
+    };
+    let threads = crate::optimize::threads();
+    if threads == 1 || all.len() < 8 * CHUNK {
+        return audit(&all).into_iter().collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut found = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(part) = all.chunks(CHUNK).nth(i) else {
+                return found;
+            };
+            found.extend(audit(part));
+        }
+    };
+    let mut shapes = FxHashMap::with_capacity_and_hasher(all.len(), Default::default());
+    std::thread::scope(|s| {
+        let tasks: Vec<_> = (0..threads).map(|_| s.spawn(&work)).collect();
+        for task in tasks {
+            shapes.extend(task.join().expect("the structural audit panicked"));
+        }
+    });
+    shapes
+}
+
+fn operand_classes(op: &Operand, values: &ValueClasses) -> Option<Classes> {
     match op {
         Operand::Constant(Constant::Null) => Some(BTreeSet::from([1])),
         Operand::Val(v) => values.get(v).cloned(),
@@ -211,12 +242,12 @@ fn operand_classes(op: &Operand, values: &HashMap<ValueId, Classes>) -> Option<C
 fn value_classes(
     f: &Function,
     shape: &Shape,
-    functions: &HashMap<String, &Function>,
+    functions: &Functions<'_>,
     returns: &HashMap<String, Classes>,
     getters: &selector_returns::Inventory,
     imported: &allocation_certificates::Imports,
-) -> HashMap<ValueId, Classes> {
-    let mut values = HashMap::new();
+) -> ValueClasses {
+    let mut values = ValueClasses::default();
     loop {
         let mut changed = false;
         for &b in &shape.reachable {
@@ -364,9 +395,9 @@ fn value_classes(
 
 /// Structural SSA witness for identity/allocation facts, not a general HIR typer.
 pub(super) struct Shape {
-    positions: HashMap<BlockId, usize>,
+    positions: FxHashMap<BlockId, usize>,
     reachable: BTreeSet<usize>,
-    definitions: HashMap<ValueId, (Type, Option<(usize, usize)>)>,
+    definitions: FxHashMap<ValueId, (Type, Option<(usize, usize)>)>,
 }
 impl Shape {
     pub(super) fn operand_type(&self, op: &Operand) -> Option<Type> {
@@ -389,9 +420,9 @@ impl Shape {
             return Err("empty body or structural proof budget exceeded".into());
         }
         let mut shape = Self {
-            positions: HashMap::new(),
+            positions: FxHashMap::default(),
             reachable: BTreeSet::new(),
-            definitions: HashMap::new(),
+            definitions: FxHashMap::default(),
         };
         for (b, block) in f.blocks.iter().enumerate() {
             if shape.positions.insert(block.id, b).is_some() {
@@ -571,7 +602,7 @@ mod tests {
     }
     struct TestFacts {
         returns: HashMap<String, Classes>,
-        values: HashMap<String, HashMap<ValueId, Classes>>,
+        values: HashMap<String, ValueClasses>,
     }
 
     fn getter_module() -> Module {

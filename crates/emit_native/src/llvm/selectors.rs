@@ -24,6 +24,10 @@ use std::fmt::Write;
 #[path = "table_batch_tests.rs"]
 mod table_batch_tests;
 
+/// How many registrations each part of a large `df.register.program` makes
+/// ([`LlvmEmitter::registration_in_parts`]).
+const REGISTRATIONS_PER_PART: usize = 512;
+
 /// The hash of a selector (the same as `lower::sdk_source::selector_hash`).
 pub fn selector_hash(text: &str) -> i64 {
     crate::lower::closures::hash_name(text)
@@ -588,9 +592,44 @@ impl LlvmEmitter<'_> {
         } else {
             ""
         };
+        let body = self.registration_in_parts(record, body, attributes);
         writeln!(self.out, "define void @{record}(){attributes} {{\nb0:").unwrap();
         self.out.push_str(&body);
         self.out.push_str("  ret void\n}\n\n");
+    }
+
+    /// `body`, the registrations of `record`, with each run of
+    /// [`REGISTRATIONS_PER_PART`] lines in a function of its own, called in the
+    /// same order. One straight line of calls grows with the classes of the
+    /// program, and passes of the code generator look at the whole block for
+    /// each constant of it: LLVM's `Localizer` took 80 of the 94 s of a
+    /// development build with 80 thousand registrations.
+    fn registration_in_parts(&mut self, record: &str, body: String, attributes: &str) -> String {
+        if self.module.sdk_library || body.lines().count() <= REGISTRATIONS_PER_PART {
+            return body;
+        }
+        let lines: Vec<&str> = body.split_inclusive('\n').collect();
+        let mut calls = String::new();
+        for (k, part) in lines.chunks(REGISTRATIONS_PER_PART).enumerate() {
+            // A guarded registration (`; df.ref-when`) belongs to the record:
+            // the link reads the guard there.
+            if part
+                .iter()
+                .any(|l| !l.starts_with("  call void @") || l.contains('%'))
+            {
+                calls.extend(part.iter().copied());
+                continue;
+            }
+            writeln!(
+                self.out,
+                "define void @{record}.{k}() noinline{attributes} {{\nb0:"
+            )
+            .unwrap();
+            self.out.extend(part.iter().copied());
+            self.out.push_str("  ret void\n}\n\n");
+            writeln!(calls, "  call void @{record}.{k}()").unwrap();
+        }
+        calls
     }
 
     /// `dartforge_dispatch_toString` (the runtime asks for the text of a value) through the

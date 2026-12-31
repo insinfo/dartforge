@@ -114,6 +114,25 @@ pub fn compile_and_link(
     output: &Path,
     options: &NativeDriverOptions,
 ) -> Result<LinkTimes, String> {
+    compile_and_link_text(llvm_ir.into(), output, options)
+}
+
+/// [`compile_and_link`] of a text nobody needs afterwards: in production it is
+/// released as soon as the assembled one exists, before the generators start.
+pub(crate) fn compile_and_link_owned(
+    llvm_ir: String,
+    output: &Path,
+    options: &NativeDriverOptions,
+) -> Result<LinkTimes, String> {
+    compile_and_link_text(llvm_ir.into(), output, options)
+}
+
+fn compile_and_link_text(
+    mut text: std::borrow::Cow<'_, str>,
+    output: &Path,
+    options: &NativeDriverOptions,
+) -> Result<LinkTimes, String> {
+    let llvm_ir: &str = &text;
     if crate::ir_dart_flags(llvm_ir)?.is_some_and(|flags| flags != options.flags) {
         return Err("link options do not match the SDK execution flags recorded in LLVM IR".into());
     }
@@ -174,15 +193,15 @@ pub fn compile_and_link(
     // Production: the method tables assembled in the program module, with only
     // the live pairs (docs/NATIVO-PODA-DE-TABELAS.md). The cached object is
     // that of this already assembled IR.
-    let assembled;
-    let llvm_ir = match &sdk {
-        Some(s) if production => {
-            assembled =
-                crate::pruning::assemble_production(llvm_ir, &s.summaries, options.timings)?;
-            assembled.as_str()
-        }
-        _ => llvm_ir,
-    };
+    if let Some(s) = &sdk
+        && production
+    {
+        let assembled =
+            crate::pruning::assemble_production(llvm_ir, &s.summaries, options.timings)?;
+        text = assembled.into();
+    }
+    let llvm_ir: &str = &text;
+    crate::report_memory(options.timings, "assembling the tables");
     // A WebAssembly module always links its own runtime statically
     // (`RuntimeCache::for_wasm`), the SDK objects included.
     let (link_with, sdk_objects): (Linkage, Vec<PathBuf>) = match &sdk {
@@ -269,6 +288,8 @@ pub fn compile_and_link(
         };
         let objects = generate_parts(&plan, &parts_generator, generation, cache, &staging, &stem)?;
         drop(plan);
+        crate::report_memory(options.timings, "generating the objects");
+        drop(text);
         let clang_duration = t_clang.elapsed();
         let t_link = Instant::now();
         let cpu_link = dartforge_instrument::cpu_time();

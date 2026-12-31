@@ -162,7 +162,7 @@ fn static_call_sites(module: &Module) -> HashMap<String, usize> {
 
 /// How many threads the per-function passes use: the machine's, at most 4
 /// (`DARTFORGE_THREADS_HIR` chooses; 1 = sequential).
-fn threads() -> usize {
+pub(crate) fn threads() -> usize {
     std::env::var("DARTFORGE_THREADS_HIR")
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())

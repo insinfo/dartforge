@@ -9,9 +9,9 @@ pub(super) struct Inventory {
 impl Inventory {
     pub(super) fn new(
         modules: &[&Module],
-        functions: &HashMap<String, &Function>,
+        functions: &Functions<'_>,
         duplicates: &HashSet<String>,
-        shapes: &HashMap<String, Shape>,
+        shapes: &FxHashMap<String, Shape>,
         imported: &allocation_certificates::Imports,
     ) -> Self {
         let mut result = Self {

@@ -275,8 +275,7 @@ pub struct LlvmEmitter<'a> {
     registry_closed: bool,
     /// Allocation facts retain witnesses to the exact immutable HIR bodies.
     receiver_provenance: Option<crate::pruning::receiver_provenance::Provenance<'a>>,
-    current_exact_receivers:
-        std::collections::HashMap<ValueId, crate::pruning::receiver_provenance::Classes>,
+    current_exact_receivers: crate::pruning::receiver_provenance::ValueClasses,
     cache_in_function: usize,
     /// The index of each slot name of the layout of the live generation (reload).
     slot_index: std::collections::HashMap<i64, usize>,
@@ -552,7 +551,7 @@ impl<'a> LlvmEmitter<'a> {
             current_receiver_cone: None,
             registry_closed: crate::pruning::receiver_provenance::registry::closed(&[module]),
             receiver_provenance: None,
-            current_exact_receivers: std::collections::HashMap::new(),
+            current_exact_receivers: Default::default(),
             cache_in_function: 0,
             slot_index: std::collections::HashMap::new(),
             selector_names: Vec::new(),

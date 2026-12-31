@@ -126,7 +126,7 @@ fn exposes_area(symbol: &str) -> bool {
 pub(super) fn classes(
     function: &Function,
     inventory: &Inventory<'_>,
-    functions: &HashMap<String, &Function>,
+    functions: &Functions<'_>,
 ) -> Option<Classes> {
     if !inventory.fixed
         || inventory.area_exposed

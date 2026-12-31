@@ -37,6 +37,7 @@ pub mod locals;
 mod match_cache;
 pub mod members;
 mod native_pump;
+pub(crate) mod on_demand;
 pub mod operators;
 pub mod patterns;
 mod platform;
@@ -515,14 +516,28 @@ fn lower_classes_and_functions(ctx: &Context, mut module: Module) -> Module {
     let functions: Vec<usize> = (0..ctx.program.functions.len())
         .filter(|&f| ctx.library_in_module(ctx.program.functions[f].library))
         .collect();
-    lower_functions(ctx, &mut module, &functions);
+    let mut waiting = on_demand::Waiting::default();
+    let (later, now): (Vec<usize>, Vec<usize>) = functions
+        .into_iter()
+        .partition(|&f| on_demand::function_waits(ctx, f));
+    for f in later {
+        waiting.function(ctx, f);
+    }
+    lower_functions(ctx, &mut module, &now);
     sdk_source::lower_adapters_and_tables(ctx, &mut module);
-    let mut module = lower_globals_and_rest(ctx, module);
+    let mut module = lower_globals_and_rest(ctx, module, &mut waiting);
     sdk_source::record_shape_tables(ctx, &mut module);
     if !ctx.sdk_library {
         ffi::lower_ffi(ctx, &mut module);
     }
     stack_trace_tearoffs(ctx, &mut module);
+    // What the generated functions and the FFI tables of the end cite.
+    let first = module.functions.len();
+    waiting.lower_cited(ctx, &mut module);
+    if module.errors.is_empty() && module.functions.len() > first {
+        let problems = verifier::verify(&module);
+        module.errors.extend(problems);
+    }
     crate::optimize::arc::analysis::origins::register(&mut module, 0, ctx.arc_memory);
     module
 }
@@ -1240,134 +1255,169 @@ fn lower_one_function(ctx: &Context, module: &mut Module, f_idx: usize, applicat
     }
 }
 
-fn lower_globals_and_rest(ctx: &Context, mut module: Module) -> Module {
+/// The getter of the `late` instance field `vid` with an initializer (and one
+/// per copy, when its mixin is applied more than once), when it has one.
+fn lower_late_field_getters(ctx: &Context, module: &mut Module, vid: VariableId) {
+    let Some((unit, member, copies)) = late_field(ctx, vid) else {
+        return;
+    };
+    let v = &ctx.program.variables[vid.0 as usize];
+    let build = |m: &mut Module, application: Option<usize>| {
+        let mut b = fn_builder::FnBuilder::new(
+            ctx,
+            unit,
+            late_field_getter_symbol(ctx, vid, application),
+            ctx.symbol_name(v.name).to_string(),
+            Type::Ref,
+        );
+        let obj = Operand::Val(b.add_param("this".to_string(), Type::Ref));
+        b.this_param = Some(obj.clone());
+        b.finalizable_this = v.class.and_then(|c| ctx.classify_finalizable_class(c));
+        b.enclosing_class = v.class;
+        // A field outside the closed world (C7): nobody reads it.
+        if ctx.pruned_field(vid) {
+            b.pruned_body();
+            b.finish(m);
+            return;
+        }
+        if application.is_none() && copies > 0 {
+            b.lower_late_getter_of_outermost(obj, vid);
+            b.finish(m);
+            return;
+        }
+        if let (Some(mixin), Some(application)) = (v.class, application) {
+            b.field_application = Some((mixin, application));
+            b.mixin_application = application;
+        }
+        b.lower_late_field_getter(obj, vid, ctx.program.unit(unit).ast.member(member).span);
+        b.finish(m);
+    };
+    // A getter that does not lower becomes a rejection, like the other members
+    // (`sdk_source::lower_function_or_reject`).
+    for application in std::iter::once(None).chain((1..=copies).map(Some)) {
+        sdk_source::lower_late_getter_or_reject(ctx, module, vid, unit, application, |m| {
+            build(m, application)
+        });
+    }
+}
+
+/// Where the `late` instance field `vid` of the module with an initializer is
+/// declared, and how many copies its getter has.
+fn late_field(
+    ctx: &Context,
+    vid: VariableId,
+) -> Option<(
+    dartforge_elements::model::UnitId,
+    dartforge_frontend::ast::MemberId,
+    usize,
+)> {
+    let v = &ctx.program.variables[vid.0 as usize];
+    let VariableRef::Field {
+        unit,
+        member,
+        index,
+    } = v.node
+    else {
+        return None;
+    };
+    if !ctx.library_in_module(v.library) || !v.late || v.static_ {
+        return None;
+    }
+    let class = v.class?;
+    let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
+        return None;
+    };
+    list.variables.get(index)?.initializer?;
+    let copies = members::repeated_mixins(ctx).get(&class).copied();
+    Some((unit, member, copies.unwrap_or(0)))
+}
+
+/// A top-level variable or static field of the module: its storage, its lazy
+/// getter (N6) and its setter.
+fn lower_one_global(ctx: &Context, module: &mut Module, vid: VariableId) {
+    let v = &ctx.program.variables[vid.0 as usize];
+    if !ctx.library_in_module(v.library) || !is_global(ctx, vid) {
+        return;
+    }
+    let unit = match v.node {
+        VariableRef::TopLevel { unit, .. }
+        | VariableRef::Field { unit, .. }
+        | VariableRef::EnumConstant { unit, .. } => unit,
+        _ => return,
+    };
+    if matches!(v.node, VariableRef::EnumConstant { .. }) {
+        // Enum value (P3): a canonical object created on the first read.
+        module
+            .globals
+            .push((vid.0, Type::Ref, global_value_symbol(ctx, vid)));
+        let mut builder = fn_builder::FnBuilder::new(
+            ctx,
+            unit,
+            global_symbol(ctx, vid),
+            ctx.symbol_name(v.name).to_string(),
+            Type::Ref,
+        );
+        builder.lower_enum_value(vid);
+        builder.finish(module);
+        if let Some(premise) = enums::simple_enum_constant(ctx, vid) {
+            module
+                .simple_enum_constants
+                .insert(premise.getter.clone(), premise);
+        }
+        return;
+    }
+    let ty = members::variable_type(ctx, vid);
+    let repr = ctx.to_hir_type(ty);
+    let repr = if repr == Type::Void { Type::Ref } else { repr };
+    module
+        .globals
+        .push((vid.0, repr, global_value_symbol(ctx, vid)));
+    if ctx.arc_memory && matches!(repr, Type::I64 | Type::F64 | Type::I1 | Type::I8) {
+        module
+            .dart_scalar_globals
+            .insert(global_value_symbol(ctx, vid));
+    }
+    // The getter (or its rejection) and the setter that another module calls to
+    // write (P5c). Outside the closed world (C7), the getter throws.
+    if ctx.pruned_global(vid) {
+        sdk_source::lower_pruned_global(ctx, module, vid, unit, repr);
+        return;
+    }
+    sdk_source::lower_global_or_reject(ctx, module, vid, unit, repr);
+}
+
+fn lower_globals_and_rest(
+    ctx: &Context,
+    mut module: Module,
+    waiting: &mut on_demand::Waiting,
+) -> Module {
     // The initializer cannot be expanded at each read point: a
     // self-reference must call the getter at run time and observe reentrancy.
-    for (v_idx, v) in ctx.program.variables.iter().enumerate() {
-        let vid = VariableId(v_idx as u32);
-        let VariableRef::Field {
-            unit,
-            member,
-            index,
-        } = v.node
-        else {
+    for v in 0..ctx.program.variables.len() {
+        let vid = VariableId(v as u32);
+        let Some((_, _, copies)) = late_field(ctx, vid) else {
             continue;
         };
-        if !ctx.library_in_module(v.library) || !v.late || v.static_ || v.class.is_none() {
-            continue;
-        }
-        let MemberKind::Field(list) = &ctx.program.unit(unit).ast.member(member).kind else {
-            continue;
-        };
-        if list
-            .variables
-            .get(index)
-            .and_then(|x| x.initializer)
-            .is_none()
-        {
-            continue;
-        }
-        let copies = v
-            .class
-            .and_then(|c| members::repeated_mixins(ctx).get(&c).copied())
-            .unwrap_or(0);
-        let build = |m: &mut Module, application: Option<usize>| {
-            let mut b = fn_builder::FnBuilder::new(
-                ctx,
-                unit,
-                late_field_getter_symbol(ctx, vid, application),
-                ctx.symbol_name(v.name).to_string(),
-                Type::Ref,
-            );
-            let obj = Operand::Val(b.add_param("this".to_string(), Type::Ref));
-            b.this_param = Some(obj.clone());
-            b.finalizable_this = v.class.and_then(|c| ctx.classify_finalizable_class(c));
-            b.enclosing_class = v.class;
-            // A field outside the closed world (C7): nobody reads it.
-            if ctx.pruned_field(vid) {
-                b.pruned_body();
-                b.finish(m);
-                return;
+        if ctx.pruned_field(vid) {
+            for application in std::iter::once(None).chain((1..=copies).map(Some)) {
+                waiting.late_getter(ctx, vid, application);
             }
-            if application.is_none() && copies > 0 {
-                b.lower_late_getter_of_outermost(obj, vid);
-                b.finish(m);
-                return;
-            }
-            if let (Some(mixin), Some(application)) = (v.class, application) {
-                b.field_application = Some((mixin, application));
-                b.mixin_application = application;
-            }
-            b.lower_late_field_getter(obj, vid, ctx.program.unit(unit).ast.member(member).span);
-            b.finish(m);
-        };
-        // A getter that does not lower becomes a rejection, like the other members
-        // (`sdk_source::lower_function_or_reject`).
-        for application in std::iter::once(None).chain((1..=copies).map(Some)) {
-            sdk_source::lower_late_getter_or_reject(
-                ctx,
-                &mut module,
-                vid,
-                unit,
-                application,
-                |m| build(m, application),
-            );
+        } else {
+            lower_late_field_getters(ctx, &mut module, vid);
         }
     }
 
     // 3. User top-level variables and static fields: one lazy
     // getter per global (N6).
-    for (v_idx, v) in ctx.program.variables.iter().enumerate() {
-        let vid = VariableId(v_idx as u32);
-        if !ctx.library_in_module(v.library) || !is_global(ctx, vid) {
-            continue;
+    for v in 0..ctx.program.variables.len() {
+        let vid = VariableId(v as u32);
+        if on_demand::global_waits(ctx, vid) {
+            waiting.global(ctx, vid);
+        } else {
+            lower_one_global(ctx, &mut module, vid);
         }
-        let unit = match v.node {
-            VariableRef::TopLevel { unit, .. }
-            | VariableRef::Field { unit, .. }
-            | VariableRef::EnumConstant { unit, .. } => unit,
-            _ => continue,
-        };
-        if matches!(v.node, VariableRef::EnumConstant { .. }) {
-            // Enum value (P3): a canonical object created on the first read.
-            module
-                .globals
-                .push((vid.0, Type::Ref, global_value_symbol(ctx, vid)));
-            let mut builder = fn_builder::FnBuilder::new(
-                ctx,
-                unit,
-                global_symbol(ctx, vid),
-                ctx.symbol_name(v.name).to_string(),
-                Type::Ref,
-            );
-            builder.lower_enum_value(vid);
-            builder.finish(&mut module);
-            if let Some(premise) = enums::simple_enum_constant(ctx, vid) {
-                module
-                    .simple_enum_constants
-                    .insert(premise.getter.clone(), premise);
-            }
-            continue;
-        }
-        let ty = members::variable_type(ctx, vid);
-        let repr = ctx.to_hir_type(ty);
-        let repr = if repr == Type::Void { Type::Ref } else { repr };
-        module
-            .globals
-            .push((vid.0, repr, global_value_symbol(ctx, vid)));
-        if ctx.arc_memory && matches!(repr, Type::I64 | Type::F64 | Type::I1 | Type::I8) {
-            module
-                .dart_scalar_globals
-                .insert(global_value_symbol(ctx, vid));
-        }
-        // The getter (or its rejection) and the setter that another module calls to
-        // write (P5c). Outside the closed world (C7), the getter throws.
-        if ctx.pruned_global(vid) {
-            sdk_source::lower_pruned_global(ctx, &mut module, vid, unit, repr);
-            continue;
-        }
-        sdk_source::lower_global_or_reject(ctx, &mut module, vid, unit, repr);
     }
+    waiting.lower_cited(ctx, &mut module);
 
     // The tear-off entries are generated by whoever uses them; two functions that
     // take the same tear-off generate the same entry. The first one stays.

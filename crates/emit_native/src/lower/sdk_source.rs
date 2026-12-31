@@ -4398,6 +4398,13 @@ mod arc_tests {
                     let variable = VariableId(variable as u32);
                     assert_eq!(context.pruned_global(variable), pruned, "{name}");
                     let symbol = super::super::global_symbol(&context, variable);
+                    // Nobody cites an unused global: only its declaration remains.
+                    assert_eq!(module.functions.iter().any(|f| f.symbol == symbol), !pruned, "{name}");
+                    assert_eq!(module.globals.iter().any(|g| g.0 == variable.0), !pruned, "{name}");
+                    let mut module = module.clone();
+                    if pruned {
+                        super::super::lower_one_global(&context, &mut module, variable);
+                    }
                     let getter = module.functions.iter().find(|f| f.symbol == symbol).unwrap();
                     assert_eq!(getter.return_ty, expected_type, "{name}");
                     assert_eq!(module.dart_ref_returns.contains(&symbol), arc && expected_type == Type::Ref,

@@ -8,7 +8,7 @@ use crate::hir::{FieldDeclaration, ICmpOp};
 
 /// Immutable body witnesses and complete allocation/writer census for this audit.
 pub(crate) struct Inventory<'a> {
-    bodies: HashMap<String, &'a Function>,
+    bodies: Functions<'a>,
     layouts: HashMap<u32, Vec<Option<FieldDeclaration>>>,
     initialized: HashMap<u32, HashMap<usize, Classes>>,
 }
@@ -25,7 +25,7 @@ impl<'a> Inventory<'a> {
         complete_bodies: bool,
     ) -> Self {
         let mut result = Self {
-            bodies: HashMap::new(),
+            bodies: Functions::default(),
             layouts: HashMap::new(),
             initialized: HashMap::new(),
         };
@@ -363,8 +363,8 @@ fn eligible(d: &FieldDeclaration) -> bool {
 fn initialization(
     f: &Function,
     layouts: &HashMap<u32, Vec<Option<FieldDeclaration>>>,
-    values: &HashMap<ValueId, Classes>,
-    functions: &HashMap<String, &Function>,
+    values: &ValueClasses,
+    functions: &Functions<'_>,
     roots: &HashMap<String, Vec<(u32, Type)>>,
     stores: &HashMap<String, Vec<(&Function, u32, Type)>>,
     exposed: &HashSet<String>,
