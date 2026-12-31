@@ -247,13 +247,16 @@ fn statement_with_relr(
         }
         Product::Shared { soname, .. } => {
             cmd.args(["-shared", "-soname", soname]);
-            // Roots by maps: the index of the compact map (`dfgcm`) points to
-            // each function through a 32-bit relative relocation, which
+            // Roots by maps and symbolic traces: the index of the compact map
+            // (`dfgcm`) and the table of the functions (`dfpcl`) point to each
+            // function through a 32-bit relative relocation, which
             // `ld.lld` only resolves against a symbol that cannot be replaced at
             // load time — in a shared library, the exported functions
             // now bind to themselves (docs/NATIVO-MAPAS-DE-PILHA-E-EXCECOES.md,
             // Step 4).
-            if crate::target::roots_by_maps().unwrap_or(false) {
+            if crate::target::roots_by_maps().unwrap_or(false)
+                || crate::target::symbolic_stack_trace().unwrap_or(false)
+            {
                 cmd.arg("-Bsymbolic-functions");
             }
         }
@@ -308,7 +311,9 @@ fn statement_with_relr(
         // Safe ICF: merges only identical functions whose address nobody
         // takes (`.llvm_addrsig`), so the `==` of tear-offs stays correct
         // (`linker_windows.rs`, corpus/native 80).
-        cmd.arg("--icf=safe");
+        if crate::driver::folding_allowed() {
+            cmd.arg("--icf=safe");
+        }
         // `DARTFORGE_KEEP_SYMBOLS=1`: the symbol table stays (profiling).
         if !keep_symbols() && !l.keep_debug_info {
             cmd.arg("--strip-all");
@@ -386,5 +391,7 @@ fn parse_relr(value: Option<&std::ffi::OsStr>) -> Result<bool, String> {
     }
 }
 
+#[cfg(test)]
+mod icf_tests;
 #[cfg(test)]
 mod relr_tests;

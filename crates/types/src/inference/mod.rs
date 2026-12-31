@@ -29,6 +29,7 @@ mod calls;
 mod collections;
 mod expr;
 mod flow;
+mod formals;
 mod functions;
 mod integers;
 mod members;
@@ -271,8 +272,10 @@ pub fn infer_bodies(
     inf.record_locals = record_locals;
     inf.scope_probe = probe;
     inf.use_retained_sketch();
+    inf.note_formals();
     inf.complete_field_overrides();
     inf.infer_overrides();
+    inf.complete_formals();
     for &c in bodies {
         match c {
             BodyRef::Variable(v) => inf.reinfer_variable(v),
@@ -404,6 +407,9 @@ pub struct BodyInferrer<'a> {
     /// metadata is not visited.
     pub only_bodies: Option<HashSet<BodyRef>>,
     vars_state: Vec<VarState>,
+    /// The constructors whose signature waits for the type of a field, with the
+    /// index of the parameters (`formals`).
+    pending_formals: HashMap<FunctionElementId, Vec<usize>>,
     /// Initializers already visited for the side tables.
     visited_initializer: Vec<bool>,
     extensions: HashMap<u32, Rc<[ExtensionId]>>,
@@ -714,6 +720,7 @@ impl<'a> BodyInferrer<'a> {
             only_mask: Vec::new(),
             only_bodies: None,
             vars_state: vec![VarState::Pending; nvars],
+            pending_formals: HashMap::new(),
             visited_initializer: vec![false; nvars],
             extensions: HashMap::new(),
             sym: Symbols::new(interner),
@@ -815,7 +822,35 @@ impl<'a> BodyInferrer<'a> {
     pub fn infer_all_with_units(mut self) -> (BodyTypes, Vec<Diagnostic>, Vec<Option<UnitId>>) {
         self.infer_everything();
         self.offer_ready_variables();
+        self.note_unfit_private_members();
         (self.body_types, self.diagnostics, self.warning_units)
+    }
+
+    /// [`crate::resolve::OutlineTypes::unfit_private_members`], for the
+    /// compilers. Of every class, not only of those of the libraries inferred:
+    /// a development session writes the library of the member again without
+    /// inferring that of the class.
+    fn note_unfit_private_members(&mut self) {
+        if !self.table.for_compile {
+            return;
+        }
+        let repeated = self.outline.repeated_private_names.take();
+        let repeated = repeated.unwrap_or_else(|| {
+            crate::override_checks::repeated_private_names(
+                self.program,
+                self.interner,
+                self.outline,
+            )
+        });
+        self.outline.unfit_private_members = crate::override_checks::unfit_private_members(
+            self.program,
+            self.interner,
+            self.table,
+            self.core,
+            self.outline,
+            &repeated,
+        );
+        self.outline.repeated_private_names = Some(repeated);
     }
 
     /// With [`Self::shared`]: the variables of libraries outside this pass
@@ -886,6 +921,7 @@ impl<'a> BodyInferrer<'a> {
                 }
             }
         }
+        self.note_formals();
         self.complete_field_overrides();
         // `_performOverrideInference`: the combined signature of the overridden
         // members in the omitted types of instance members.
@@ -893,6 +929,7 @@ impl<'a> BodyInferrer<'a> {
         self.share_interfaces = true;
         self.take_ready_variables();
         if let Some(bodies) = self.only_bodies.clone() {
+            self.complete_formals();
             for c in bodies {
                 match c {
                     BodyRef::Variable(vid) => {
@@ -930,6 +967,7 @@ impl<'a> BodyInferrer<'a> {
                 self.variable_type(vid);
                 self.visit_initializer(vid);
             }
+            self.complete_formals();
             for f in funcs {
                 functions::infer_declared_function(self, f);
             }
@@ -954,6 +992,7 @@ impl<'a> BodyInferrer<'a> {
             self.variable_type(vid);
             self.visit_initializer(vid);
         }
+        self.complete_formals();
         for f in 0..self.program.functions.len() {
             let lib = self.program.functions[f].library;
             if !self.infer_bodies_of(lib) {

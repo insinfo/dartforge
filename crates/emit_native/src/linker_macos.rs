@@ -1273,6 +1273,9 @@ pub fn link(ld: &Path, sysroot: &SysrootMacos, l: &Linkage<'_>) -> Result<(), St
 /// 10): with ThinLTO between parts the address-significance tables do not keep
 /// them apart. A single module (the small program) keeps them apart.
 pub fn icf_mode() -> Option<&'static str> {
+    if !crate::driver::folding_allowed() {
+        return None;
+    }
     match std::env::var("DARTFORGE_ICF") {
         Err(_) => None,
         Ok(v) => match v.trim() {

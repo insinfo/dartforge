@@ -1017,7 +1017,7 @@ pub fn arguments(sysroot: &SysrootWindows, l: &Linkage<'_>) -> Vec<std::ffi::OsS
     // without it, like the Rust ones, counts as entirely taken); in
     // development, none (the fast link).
     a.push(
-        if l.prune {
+        if l.prune && crate::driver::folding_allowed() {
             "/opt:safeicf"
         } else {
             "/opt:noicf"
