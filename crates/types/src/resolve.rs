@@ -1549,10 +1549,7 @@ impl<'a> OutlineResolver<'a> {
                 }
                 VariableRef::EnumConstant { unit, decl, index } => {
                     if let Some(cls) = var.class {
-                        // Generic enum: `a<int>()` gives `E<int>`; without written
-                        // arguments, the bounds (inference from the constructor's
-                        // arguments is left out). Without this the type came out as `E`
-                        // without arguments and the UP of two constants leaked `E<T>`.
+                        // Generic enum: `a<int>()` gives `E<int>`.
                         let n = self.class_type_params[cls.0 as usize].len();
                         let written_ones: Vec<ast::TypeId> =
                             match &self.program.unit(unit).ast.decl(decl).kind {
@@ -1563,20 +1560,13 @@ impl<'a> OutlineResolver<'a> {
                                     .unwrap_or_default(),
                                 _ => Vec::new(),
                             };
-                        let with_arguments = match &self.program.unit(unit).ast.decl(decl).kind {
-                            DeclKind::Enum(en) => en
-                                .constants
-                                .get(index)
-                                .is_some_and(|k| k.arguments.is_some()),
-                            _ => false,
-                        };
                         // An enum constant is implicitly typed: the type is
                         // that of the inferred creation `E(args)` (the type
                         // arguments from the arguments, `enum E<T> { v('') }`
-                        // gives `E<String>`). A generic one, without written
-                        // type arguments and with arguments, is left to
-                        // inference (`functions.rs::infer_untyped_variable_type`).
-                        if n > 0 && written_ones.is_empty() && with_arguments {
+                        // gives `E<String>`). A generic one without written
+                        // type arguments is left to inference
+                        // (`functions.rs::infer_untyped_variable_type`).
+                        if n > 0 && written_ones.is_empty() {
                             (None, None)
                         } else {
                             let args: Vec<TypeId> = if n == 0 {
@@ -2069,7 +2059,20 @@ impl<'a> OutlineResolver<'a> {
                     // Synthetic enum getters: `values`, `index`, `name`.
                     let name = self.interner.resolve(func.name);
                     let ret = if name == "values" {
-                        let elem = self.instantiate_self_class(func.class);
+                        // `List<E>` with `E` raw, so instantiated to bounds: the list is
+                        // static, and the enum's own parameters mean nothing in it
+                        // (`SourceEnumBuilder.listType`).
+                        let elem = match func.class {
+                            Some(class) => {
+                                let args = self.args_or_bounds(class, Vec::new());
+                                self.table.intern(Type::Interface {
+                                    class,
+                                    args: args.into_boxed_slice(),
+                                    nullable: false,
+                                })
+                            }
+                            None => self.core.dynamic_,
+                        };
                         match self.core.list_class {
                             Some(l) => self.table.intern(Type::Interface {
                                 class: l,

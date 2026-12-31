@@ -2583,6 +2583,15 @@ fn emit_field_accessors(
     }
 }
 
+/// The enum `c` as `E.values` has it, `List<E>`: a generic one instantiated to bounds.
+fn raw_enum_type(ctx: &Ctx, c: ClassId) -> Ty {
+    ctx.sym("values")
+        .and_then(|s| ctx.program.class(c).static_members.get(&s).copied())
+        .map(|f| ctx.ty_of(ctx.outline.functions[f.0 as usize].return_type))
+        .and_then(|list| list.args().first().cloned())
+        .unwrap_or_else(|| Ty::iface(c))
+}
+
 pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
     let class = ctx.program.class(c);
     let Some(decl) = class.decl else { return };
@@ -4208,18 +4217,12 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     tys = args;
                 }
                 // Otherwise the instantiation the common inference chose for
-                // the value's arguments, or the bounds when it has none.
+                // the value.
                 let params = ctx.class_params[c.0 as usize].clone();
                 if tys.is_empty() {
-                    tys = match &ec.arguments {
-                        Some(a) if !a.args.is_empty() => {
-                            e.common_instantiation(a, params.len()).unwrap_or_default()
-                        }
-                        _ => params
-                            .iter()
-                            .map(|p| e.default_type_arg(&p.bound))
-                            .collect(),
-                    };
+                    tys = e
+                        .common_instantiation_at(ec.arguments_start(), params.len())
+                        .unwrap_or_else(|| raw_enum_type(ctx, c).args().to_vec());
                 }
                 while tys.len() < params.len() {
                     tys.push(Ty::Dynamic);
@@ -4277,7 +4280,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
             ));
         }
         if enum_values_live {
-            let rti = e.rti(&Ty::iface(c));
+            let rti = e.rti(&raw_enum_type(ctx, c));
             lazy.insert(
                 0,
                 format!(
