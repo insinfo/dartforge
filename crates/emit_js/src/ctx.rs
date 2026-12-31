@@ -3233,8 +3233,13 @@ impl<'a> Ctx<'a> {
     /// members from interface-only ones (`classMemberMap` before
     /// `interfaceMemberMap`); here the order is that of the depth-first
     /// search — deterministic in both cases.
-    fn cfe_member_order(&self, c: ClassId) -> Vec<String> {
-        fn visit(ctx: &Ctx, k: ClassId, seen: &mut HashSet<ClassId>, out: &mut Vec<String>) {
+    fn cfe_member_order(&self, c: ClassId) -> HashMap<String, usize> {
+        fn visit(
+            ctx: &Ctx,
+            k: ClassId,
+            seen: &mut HashSet<ClassId>,
+            out: &mut HashMap<String, usize>,
+        ) {
             if Some(k) == ctx.object || !seen.insert(k) {
                 return;
             }
@@ -3246,8 +3251,8 @@ impl<'a> Ctx<'a> {
                         Some(n) => (n, true),
                         None => (key, false),
                     };
-                    if is_setter == setters && !out.iter().any(|x| x == name) {
-                        out.push(name.to_string());
+                    if is_setter == setters && !out.contains_key(name) {
+                        out.insert(name.to_string(), out.len());
                     }
                 }
             }
@@ -3266,7 +3271,7 @@ impl<'a> Ctx<'a> {
                 visit(ctx, i, seen, out);
             }
         }
-        let mut out = Vec::new();
+        let mut out = HashMap::default();
         visit(self, c, &mut HashSet::default(), &mut out);
         out
     }
@@ -3309,6 +3314,9 @@ impl<'a> Ctx<'a> {
 
     fn find_unimplemented_abstract(&self, c: ClassId) -> Vec<(String, MemberKind)> {
         let mut out: Vec<(String, MemberKind)> = Vec::new();
+        // The positions in `out` of the members of a name.
+        let mut found: HashMap<String, Vec<usize>> = HashMap::default();
+        let forwards = !self.libs[self.lib_of_class(c).0 as usize].is_sdk && self.has_user_nsm(c);
         let mut seen = HashSet::default();
         let mut queue = vec![c];
         while let Some(k) = queue.pop() {
@@ -3317,13 +3325,16 @@ impl<'a> Ctx<'a> {
             }
             for (sym, fid) in self.declared_members(k) {
                 let f = self.program.function(fid);
-                // A member of an implemented program class is part of the
-                // interface even when it is concrete there; what `c` inherits
-                // as an implementation is excluded below
-                // (`has_concrete_member`). Concrete SDK members keep the SDK's
-                // own forwarding (their signatures use the SDK class's type
-                // parameters, out of scope here).
-                if !f.abstract_ && (k == c || self.libs[self.lib_of_class(k).0 as usize].is_sdk) {
+                // A member of an implemented class is part of the interface
+                // even when it is concrete there; what `c` inherits as an
+                // implementation is excluded below (`has_concrete_member`).
+                // The public ones of the SDK count only for a program class
+                // whose own `noSuchMethod` receives them.
+                if !f.abstract_
+                    && (k == c
+                        || self.libs[self.lib_of_class(k).0 as usize].is_sdk
+                            && (!forwards || self.interner.resolve(sym).starts_with('_')))
+                {
                     continue;
                 }
                 let key = self.interner.resolve(sym).to_string();
@@ -3339,8 +3350,11 @@ impl<'a> Ctx<'a> {
                     }
                     MemberKind::Field(_) => true,
                 };
-                if out.iter().any(|(n, mk)| {
-                    *n == name && matches!(mk, MemberKind::Setter(_)) == setter && same(mk)
+                if found.get(&name).is_some_and(|members| {
+                    members.iter().any(|&i| {
+                        let mk = &out[i].1;
+                        matches!(mk, MemberKind::Setter(_)) == setter && same(mk)
+                    })
                 }) {
                     continue;
                 }
@@ -3364,6 +3378,7 @@ impl<'a> Ctx<'a> {
                     }
                     _ => MemberKind::Method(fid),
                 };
+                found.entry(name.clone()).or_default().push(out.len());
                 out.push((name, mk));
             }
             for s in &self.class_supers[k.0 as usize] {
@@ -3374,7 +3389,7 @@ impl<'a> Ctx<'a> {
         }
         if out.len() > 1 {
             let order = self.cfe_member_order(c);
-            let pos = |n: &str| order.iter().position(|x| x == n).unwrap_or(usize::MAX);
+            let pos = |n: &str| order.get(n).copied().unwrap_or(usize::MAX);
             out.sort_by(|(na, ka), (nb, kb)| {
                 let (sa, sb) = (
                     matches!(ka, MemberKind::Setter(_)),

@@ -3186,6 +3186,11 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
                     // the signature emitter evaluates them with this class's
                     // runtime type arguments.
                     setter_sigs.push((name.clone(), value));
+                    // The getter of the name may have no forwarder: nobody
+                    // reads it, or the interface has only the setter.
+                    if natives.contains(&name) && !ext_accessors.contains(&name) {
+                        ext_accessors.push(name.clone());
+                    }
                 }
                 crate::ctx::MemberKind::Field(_) => {}
             }
