@@ -2226,6 +2226,14 @@ pub enum FinalizerAction {
     Native(usize, usize, usize),
 }
 
+/// From this many body words (64 KiB) a request that does not fit throws
+/// ([`Heap::has_room`]).
+pub const LARGE_REQUEST_WORDS: usize = 1 << 13;
+
+/// More body words than any address space of the supported targets has room for
+/// (at most `layout::TOO_MANY_WORDS`, the size of a length that overflows).
+const MAX_REQUEST_WORDS: usize = (isize::MAX as usize >> 3) >> if usize::BITS == 64 { 17 } else { 0 };
+
 #[allow(unsafe_code)]
 impl Heap {
     /// Runs the native actions of all still live attachments (the isolate
@@ -2654,6 +2662,36 @@ impl Heap {
     /// outside bytes, attachments and external ones), plus `extra`.
     fn total_bytes(&self, extra: usize) -> usize {
         self.stats.estimated_bytes.saturating_add(extra)
+    }
+
+    /// Whether an object with a body of `words` words fits below the ceiling,
+    /// after the last collection if only that makes room. The caller throws
+    /// `OutOfMemoryError` when it does not, as the VM. Only a large request is
+    /// answered: a smaller one that does not fit ends the process
+    /// ([`Heap::verify_ceiling`]).
+    ///
+    /// ```
+    /// use dartforge_runtime::{heap::Heap, layout};
+    /// let mut heap = Heap::new(false);
+    /// assert!(heap.has_room(1 << 10));
+    /// assert!(!heap.has_room(1 << 50));
+    /// assert!(!heap.has_room(layout::TOO_MANY_WORDS));
+    /// ```
+    pub fn has_room(&mut self, words: usize) -> bool {
+        if words < LARGE_REQUEST_WORDS {
+            return true;
+        }
+        if words >= MAX_REQUEST_WORDS {
+            return false;
+        }
+        let bytes = self.objects.allocation_bytes(words);
+        if self.byte_limit == usize::MAX || self.total_bytes(bytes) <= self.byte_limit {
+            return true;
+        }
+        if !self.gc_disabled && self.collection_deferred == 0 {
+            self.run_collection(false);
+        }
+        self.total_bytes(bytes) <= self.byte_limit
     }
 
     /// Stops the process when the heap exceeds the ceiling.
@@ -10547,9 +10585,9 @@ mod arc_no_heap {
             let base = heap.new_typed(crate::typed_lists::ty::UINT8, 8);
             heap.set_root(frame, 0, base);
             let c = crate::typed_lists::view_cid(crate::typed_lists::ty::UINT8, false);
-            let first_one = heap.new_view(c, base, 2, 6);
+            let first_one = heap.new_view(c, base, 2, 6).unwrap();
             heap.set_root(frame, 0, first_one);
-            let second_one = heap.new_view(c, first_one, 1, 3);
+            let second_one = heap.new_view(c, first_one, 1, 3).unwrap();
             heap.set_root(frame, 0, second_one);
             heap.collect();
             let view = heap.typed(second_one).unwrap();

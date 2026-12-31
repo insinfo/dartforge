@@ -130,7 +130,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if by_value {
                     return self.local_value_key(c);
                 }
-                Some(c.key().to_string())
+                c.key().map(str::to_string)
             }
             ExprKind::Binary { op, left, right } => {
                 let a = self.constant_key(ast, *left, true)?;
