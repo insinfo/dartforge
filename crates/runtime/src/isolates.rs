@@ -486,8 +486,12 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
     if dartforge_exception_pending() != 0 {
         // The error's `toString()` failed: the runtime's description.
         dartforge_exception_clear();
-        if listeners.is_empty() && fatal {
-            eprintln!("Unhandled exception:\n{}", HEAP.with(|h| describe_handle(&h.borrow(), error)));
+        let text = HEAP.with(|h| describe_handle(&h.borrow(), error));
+        if !listeners.is_empty() {
+            let trace = trace_text(trace).unwrap_or_default();
+            notify_error_listeners(&listeners, Portable::List(vec![Portable::Str(text), Portable::Str(trace)]).to_graph());
+        } else if fatal {
+            eprintln!("Unhandled exception:\n{text}");
         }
         return fatal;
     }
@@ -510,15 +514,17 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
             eprintln!("Unhandled exception:\n{}\n{}", text.first().map(String::as_str).unwrap_or(""), trace.trim_end());
         }
     } else if let Ok(g) = copy_to_graph(description, false) {
-        for (k, port) in listeners.iter().enumerate() {
-            if k + 1 == listeners.len() {
-                post(*port, g);
-                break;
-            }
-            post(*port, g.clone());
-        }
+        notify_error_listeners(&listeners, g);
     }
     fatal
+}
+
+fn notify_error_listeners(listeners: &[i64], report: Graph) {
+    let Some((last, others)) = listeners.split_last() else { return };
+    for port in others {
+        post(*port, report.clone());
+    }
+    post(*last, report);
 }
 
 /// The end of an isolate: the exit listeners receive their response and the ports
@@ -537,21 +543,20 @@ fn shut_down_isolate() {
     }
 }
 
-/// The event loop of an isolate with the handling of unhandled errors: a non-fatal
-/// error does not end it.
-fn run_isolate_loop(call: extern "C" fn(i64) -> i64) {
-    loop {
-        dartforge_event_loop(call);
-        if unwinding_now() || ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down)) {
-            return;
-        }
-        if dartforge_exception_pending() == 0 {
-            return;
-        }
-        if report_unhandled_error() {
-            return;
-        }
+/// Whether the event loop goes on after an event that threw: the error is
+/// reported here when it is not fatal or has a listener. A fatal one without a
+/// listener stays pending for whoever started the loop, and so does the unwinding.
+#[cold]
+fn goes_on_after_error() -> bool {
+    // A WebAssembly module has a single isolate, whose errors nobody listens to.
+    if cfg!(target_arch = "wasm32") {
+        return false;
     }
+    let reports = !unwinding_now()
+        && ISOLATE.with(|i| {
+            i.borrow().as_ref().is_some_and(|e| !e.errors_fatal || !e.error_listeners.is_empty())
+        });
+    reports && !in_native_scope_if_arc(report_unhandled_error)
 }
 
 /// The safepoint of a loop iteration (J01), which generated code calls when the
@@ -653,8 +658,9 @@ fn run_entry_and_loop(p: &IsolateRequest, call: extern "C" fn(i64) -> i64, contr
         }
         start(input, message);
     });
-    if dartforge_exception_pending() == 0 || !report_unhandled_error() {
-        run_isolate_loop(call);
+    dartforge_event_loop(call);
+    if dartforge_exception_pending() != 0 && !unwinding_now() {
+        report_unhandled_error();
     }
 }
 

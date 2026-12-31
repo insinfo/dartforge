@@ -17,8 +17,10 @@
 // closure without arguments through the uniform convention and returns with the
 // pending exception, if any). An exception that leaves a microtask or a timer was
 // not handled by the `Zone` (the source's `_rootHandleError` rethrows it in an
-// `Error.throwWithStackTrace`): the loop stops and `finalize_program` reports
-// it, as the VM does with "Unhandled exception".
+// `Error.throwWithStackTrace`): the isolate's policy (`setErrorsFatal`, the
+// error listeners) says whether the loop goes on; when it stops with the error
+// still pending, `finalize_program` or `run_isolate` reports it, as the VM does
+// with "Unhandled exception".
 //
 // The stored closures are collector roots while they wait: each one takes a heap
 // root global (`set_global_root`) with a NEGATIVE id — the program's globals use
@@ -388,7 +390,7 @@ pub extern "C" fn dartforge_native_DartForge_Timer_cancel(id: i64) {
 }
 
 /// The event loop: runs the pending microtasks and the timers until there is
-/// nothing left (or an exception leaves one of them). `call` is the
+/// nothing left (or a fatal error leaves one of them). `call` is the
 /// generated-code function that calls a closure without arguments.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
@@ -405,9 +407,16 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
     // In the loop, the isolate serves requests at the safepoint (`ports.rs`).
     register_live_isolate();
     let mut native_poll_budget = 0u8;
+    // The last event threw: `_RawReceivePort._handleMessage` and
+    // `_Timer._runTimers` did not reach `_runPendingImmediateCallback`, so the
+    // microtasks wait for the next event that ends well.
+    let mut threw = false;
     loop {
         if dartforge_exception_pending() != 0 {
-            return;
+            if !goes_on_after_error() {
+                return;
+            }
+            threw = true;
         }
         // Bound ready Dart work between nonblocking native pump passages.
         // This cannot preempt a long callback or the SDK's own microtask drain.
@@ -417,13 +426,14 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
             if !paused_isolate() {
                 native_pump_poll();
                 if dartforge_exception_pending() != 0 {
-                    return;
+                    continue;
                 }
             }
         }
         // 1. Microtasks, all of them, before any timer.
-        let immediate_one = EVENTS.with(|e| e.borrow_mut().immediates.pop_front());
-        if let Some((root, closure)) = immediate_one {
+        if !threw
+            && let Some((root, closure)) = EVENTS.with(|e| e.borrow_mut().immediates.pop_front())
+        {
             // Each event in its own native scope: the owners that the Dart ports
             // return die at the end of the event, not of the loop.
             let _drain = MicrotaskDrainGuard::enter();
@@ -433,6 +443,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         // 1b. The ready finalizations (`Finalizer`, `finalizers.rs`): in the
         //     VM they arrive as a message to the isolate; here, between events.
         if let Some((frame, action)) = start_finalization() {
+            threw = false;
             in_native_scope_if_arc(|| dart_r1(call as usize, action));
             finish_finalization(frame);
             continue;
@@ -451,6 +462,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         // Native event work runs only after CF has returned, after microtasks
         // and controls. Never dispatch it inside a CF/foreign callback frame.
         if dispatch_native_events(call) {
+            threw = false;
             continue;
         }
         // 3. The next event: the timer with the smallest (deadline, id) or the
@@ -463,6 +475,7 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         if let Some(arrival) = next_arrival()
             && due.is_none_or(|v| arrival < v)
         {
+            threw = false;
             in_native_scope_if_arc(|| dispatch_next(call));
             continue;
         }
@@ -533,8 +546,11 @@ pub extern "C" fn dartforge_event_loop(call: extern "C" fn(i64) -> i64) {
         let Some((closure, periodic, root, adjusted_deadline)) = firing else {
             continue;
         };
+        threw = false;
         in_native_scope_if_arc(|| call_event(call, closure, root));
-        if periodic {
+        // A periodic timer whose callback threw is not scheduled again and
+        // stays active, as in the VM.
+        if periodic && dartforge_exception_pending() == 0 {
             // Like the VM (`_runTimers`): rescheduled AFTER the callback, with a
             // new sequence, if the callback did not cancel it.
             EVENTS.with(|e| {
@@ -783,6 +799,106 @@ mod tests_event_owners {
         HEAP.with(|h| {
             h.replace(previous_heap);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests_event_errors {
+    use super::*;
+
+    thread_local! {
+        static LOG: RefCell<Vec<i64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn describe(error: i64, trace: i64) -> i64 {
+        HEAP.with(|h| {
+            let mut h = h.borrow_mut();
+            h.collect();
+            assert!(h.is_live_object(trace));
+            assert!(h.is_live_object(error));
+        });
+        materialize(&Portable::List(vec![Portable::Str("error".into()), Portable::Str("trace".into())]).to_graph())
+    }
+
+    fn closure(code: i64) -> i64 {
+        HEAP.with(|h| h.borrow_mut().new_closure(code, (0, false), 0, 0))
+    }
+
+    extern "C" fn run(event: i64) -> i64 {
+        let code = dartforge_closure_code(event);
+        LOG.with(|log| log.borrow_mut().push(code));
+        match code {
+            1 => {
+                dartforge_native_DartForge_scheduleImmediate(closure(4));
+                dartforge_exception_throw(1.5_f64.to_bits() as i64, 4);
+            }
+            2 | 4 => dartforge_exception_throw(event, 3),
+            3 => dartforge_native_DartForge_scheduleImmediate(closure(5)),
+            7 => {
+                with_state(|e| e.errors_fatal = true);
+                dartforge_exception_throw(event, 3);
+            }
+            _ => {}
+        }
+        0
+    }
+
+    fn expire_timers() {
+        EVENTS.with(|e| {
+            e.borrow_mut().start = crate::clock::Instant::now().checked_sub(std::time::Duration::from_secs(1));
+        });
+    }
+
+    #[test]
+    fn microtasks_of_an_event_that_threw_wait_for_the_next_one() {
+        for (arc, ms) in [(false, 0), (true, 1)] {
+            std::thread::spawn(move || {
+                HEAP.with(|h| {
+                    h.replace(Heap::new(true));
+                    if arc { h.borrow_mut().enable_arc(); }
+                });
+                HELPERS.with(|h| h.borrow_mut().insert("_dartforgeDescribeError".into(), describe as usize));
+                let (send, receive) = std::sync::mpsc::channel();
+                let listener = open_native_port(std::sync::Arc::new(move |_, g| {
+                    send.send(g.to_portable()).unwrap();
+                }));
+                with_state(|e| {
+                    e.errors_fatal = false;
+                    e.error_listeners.push(listener);
+                });
+                for code in [1, 2, 3, 6, 7, 8] {
+                    dartforge_native_DartForge_Timer_new(ms, closure(code), u8::from(code == 1));
+                }
+                expire_timers();
+                dartforge_event_loop(run);
+                LOG.with(|log| assert_eq!(*log.borrow(), [1, 2, 3, 4, 6, 5, 7]));
+                assert_eq!(dartforge_exception_pending(), 0);
+                // The periodic one stays active without being scheduled.
+                EVENTS.with(|e| assert_eq!((e.borrow().active.len(), e.borrow().queue.len()), (2, 1)));
+                let reports: Vec<_> = receive.try_iter().collect();
+                assert_eq!(reports.len(), 4);
+                for report in reports {
+                    let items = report.list().unwrap();
+                    assert_eq!((items[0].str(), items[1].str()), (Some("error"), Some("trace")));
+                }
+                close_native_port(listener);
+                shut_down_isolate();
+            }).join().unwrap();
+        }
+    }
+
+    #[test]
+    fn fatal_error_without_listener_stays_pending() {
+        std::thread::spawn(|| {
+            let error = closure(7);
+            dartforge_native_DartForge_Timer_new(0, error, 0);
+            dartforge_native_DartForge_Timer_new(0, closure(8), 0);
+            dartforge_event_loop(run);
+            assert_eq!(dartforge_exception_peek_ref(), error);
+            LOG.with(|log| assert_eq!(*log.borrow(), [7]));
+            dartforge_exception_clear();
+            shut_down_isolate();
+        }).join().unwrap();
     }
 }
 
