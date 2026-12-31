@@ -980,7 +980,8 @@ A medida são os programas-espelho (`bench/mirror/`), a mesma conta com abstraç
 Revisto em 31/12/2026: o trabalho das etapas 1 e 4 começou em paralelo com a correção dos
 defeitos; desempenho e tamanho passam a ser perfis separados
 ([docs/FILOSOFIA.md](docs/FILOSOFIA.md)); e o coletor geracional continua, com a marcação por
-página como primeiro experimento.
+página como primeiro experimento. O modo ARC é mantido e otimizado, com a meta de igualar ou
+superar o Swift (§4.1 do roteiro).
 
 ## Regra governante — compatibilidade obrigatória com o ecossistema Dart
 

@@ -306,11 +306,47 @@ Só começam quando as anteriores estiverem medidas, e fora do caminho normal de
   gravado como regra depois de verificado;
 - **layout de objetos guiado por perfil**.
 
+## 4.1 O modo ARC: mantido, com o Swift como meta (31/12)
+
+Decisão do proprietário em 31/12/2026: o modo `--memory arc` é parte do produto. Ele é mantido
+correto e otimizado até ter desempenho **igual ou superior ao do Swift**. O coletor geracional
+continua o padrão enquanto for o mais rápido; a escolha é revista com medidas.
+
+**Onde está** (01/11, ciclos por pedido no servidor HTTP; [ARC-IMPLEMENTACAO.md](ARC-IMPLEMENTACAO.md) §9.4):
+
+| Servidor | Coletor | ARC | Razão |
+|---|---:|---:|---:|
+| `dart:io` | 123 mil | 306 mil | 2,5 |
+| cru | 56 mil | 98 mil | 1,7 |
+
+Ainda **não há** medida nossa contra o Swift: é o primeiro passo.
+
+**O que o Dart exige e o Swift não.** Um ciclo de objetos no Swift vaza, e quem programa o evita
+com `weak`. Em Dart ele tem de ser liberado, e um pedido do `dart:io` já é um ciclo. A rodada de
+ciclos faz parte do custo e da comparação.
+
+**Onde dá para passar o Swift.** O Swift conta com operações atômicas por padrão, porque o objeto
+pode ser visto por outra *thread*; aqui cada isolate tem o seu heap e a contagem é comum. E o
+mundo fechado deixa ver o programa inteiro, enquanto o Swift para na fronteira do módulo.
+
+| # | Trabalho | Fecha quando |
+|---|---|---|
+| A1 | Correção: N179 (valor em uso liberado num `Expando`), N25, e o corpus com ARC em toda prova do nativo | corpus inteiro em ARC normal, com coleta forçada e com auditoria |
+| A2 | Medir contra o Swift 6 com `-O`, no mesmo Mac: árvores, lista ligada, mapas, textos, closures, async e servidor. Mesma estrutura de dados e de classes nos dois | tabela com tempo, instruções, retenções por operação e memória |
+| A3 | O custo que existe **sem** contar: quadros donos, ABI de listas e campos, escopos nativos. Era 2,7 vezes o coletor antes da última rodada | o modo sem contagem empata com o coletor |
+| A4 | Menos contagens: parâmetros emprestados por padrão, posse transferida no último uso, pares que se anulam também entre blocos e entre funções, com os resumos da etapa 2 | retenções por operação iguais ou menores que as do Swift |
+| A5 | Classe que comprovadamente não participa de ciclo não entra na lista de candidatos | a rodada de ciclos some dos programas sem ciclo |
+| A6 | Reuso no lugar (Perceus): o objeto que morre com um só dono dá a memória ao próximo de mesmo tamanho | menos alocações nas árvores e nas transformações de coleção |
+| A7 | Rodada de ciclos em pedaços, com orçamento por pausa | p99 da pausa menor que o do coletor |
+
+O escape parcial, a remoção de objetos temporários e a fusão de laços (etapas 4 e 5) valem para
+os dois modos, e cada passe é provado nos dois.
+
 ## 5. O que foi avaliado e fica de fora
 
 | Ideia | Por quê |
 |---|---|
-| Contagem de referências com reuso (Perceus) no lugar do coletor | Já medimos contagem de referências: 5 a 9 vezes o tempo do coletor nos núcleos que alocam (12/10) e 2,5 vezes os ciclos por pedido HTTP (01/11). O coletor continua o padrão. O reuso de memória pode voltar como otimização local, sem contagem. |
+| Trocar o coletor pelo ARC **como padrão, hoje** | O ARC atual gasta de 1,7 a 2,5 vezes os ciclos do coletor por pedido HTTP (01/11). O modo ARC **não** sai: ele é mantido e otimizado, com meta e plano próprios (§4.1). |
 | Raízes por mapas de pilha como padrão | Medido em 30/10: 25% mais instruções por pedido HTTP, árvores 43% mais lentas e executável 73% maior no macOS. Só volta com a forma em registrador funcionando nesse alvo. |
 | Coletor que move objetos em paralelo com o programa (ZGC, Shenandoah) **(31/12)** | Cobra uma barreira em cada leitura de referência e exige memória de folga. Os nossos heaps são pequenos e um por isolate. |
 | LXR sobre Immix **(31/12)** | Mover objetos exige corrigir raízes, ponteiros derivados, registros nativos e tabelas laterais, e hoje os endereços são estáveis. A contagem adiada do LXR não é a que medimos, então o assunto fica em aberto: volta se a medição mostrar fragmentação ou lixo velho retido. |
