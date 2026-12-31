@@ -203,6 +203,35 @@ fn with_control_message<R>(graph: &Graph, handle_it: impl FnOnce(i64) -> R) -> R
 mod tests_control_owner {
     use super::*;
 
+    fn send_kill(cap: Option<i64>, priority: i64) {
+        let cap = cap.map_or(Portable::Null, |id| Portable::FromRuntime { cid: crate::layout::cid::CAPABILITY, id });
+        let kill = Portable::List(vec![Portable::Int(0), Portable::Int(OOB_KILL), cap, Portable::Int(priority)]);
+        let id = with_state(|e| e.control);
+        let port = materialize(&Portable::FromRuntime { cid: crate::layout::cid::SEND_PORT, id }.to_graph());
+        with_roots(&[port], || {
+            with_control_message(&kill.to_graph(), |msg| dartforge_native_Isolate_sendOOB(port, msg));
+        });
+    }
+
+    #[test]
+    fn self_kill_checks_capability_and_priority_before_returning() {
+        std::thread::spawn(|| {
+            let cap = with_state(|e| e.termination);
+            send_kill(None, IMMEDIATE_PRIORITY);
+            send_kill(Some(cap + 1), IMMEDIATE_PRIORITY);
+            assert!(serve_control());
+            assert_eq!(dartforge_exception_pending(), 0);
+            // Before the next event: the code after the call still runs.
+            send_kill(Some(cap), 1);
+            assert!(!serve_control());
+            assert_eq!(dartforge_exception_pending(), 0);
+            send_kill(Some(cap), IMMEDIATE_PRIORITY);
+            assert_eq!(dartforge_exception_pending(), 1);
+            assert_eq!(dartforge_exception_catchable(), 0);
+            shut_down_isolate();
+        }).join().unwrap();
+    }
+
     #[test]
     fn unhandled_number_and_its_trace_are_rooted_before_any_allocation() {
         for arc in [false, true] {
@@ -484,6 +513,9 @@ fn report_error_guarded(error: i64, trace: i64, frame: i64) -> bool {
     let describe = { let dart_target: usize = isolate_helper("_dartforgeDescribeError"); move |a0: i64, a1: i64| -> i64 { dart_r2(dart_target, a0, a1) } };
     let description = describe(error, trace);
     if dartforge_exception_pending() != 0 {
+        if unwinding_now() {
+            return true;
+        }
         // The error's `toString()` failed: the runtime's description.
         dartforge_exception_clear();
         let text = HEAP.with(|h| describe_handle(&h.borrow(), error));
@@ -562,8 +594,8 @@ fn goes_on_after_error() -> bool {
 /// The safepoint of a loop iteration (J01), which generated code calls when the
 /// control port has a message (`Context::interrupt`): serves control (ping, pause,
 /// listeners, `kill`) and, with an immediate `kill`, unwinds the isolate — the
-/// uncatchable pending exception goes up to the event loop, and the `finally`
-/// blocks on the way run. The publication of a JIT reload is not served here: it
+/// uncatchable pending exception goes up to the event loop, and no `catch` or
+/// `finally` on the way runs. The publication of a JIT reload is not served here: it
 /// needs a stack without Dart frames.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_safepoint() {
@@ -805,6 +837,11 @@ pub extern "C" fn dartforge_native_Isolate_sendOOB(port: i64, message: i64) {
     };
     let Some(g) = copy_to_other_isolate(message) else { return };
     post_control(id, g);
+    // As the VM's native, which handles the interrupts before it returns: a
+    // message to this isolate is served now, and an immediate `kill` unwinds here.
+    if dartforge_pending_interrupt() != 0 {
+        dartforge_safepoint();
+    }
 }
 
 /// `Isolate_exit_(finalMessagePort, message)`: sends the final message and unwinds
