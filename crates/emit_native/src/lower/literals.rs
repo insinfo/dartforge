@@ -1164,11 +1164,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(fn_body);
                 self.emit_safepoint();
                 self.collection_element(ast, target, typ, body, span, expected);
-                if let Some(ForInit::Variables(list)) = init {
-                    for var in list.variables.iter() {
-                        self.renew_cell(var.name.sym);
-                    }
-                }
+                self.renew_loop_variables(ast, init.as_ref());
                 for &u in updates.iter() {
                     self.lower_expr(ast, u);
                 }

@@ -1256,6 +1256,32 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
     }
 
+    /// A new variable per iteration for each one that `init` declares, also
+    /// through a pattern (the `for` specification): it only changes something
+    /// for one that lives in a cell (P1). Goes after the body, before the
+    /// updates.
+    pub(super) fn renew_loop_variables(&mut self, ast: &ast::Ast, init: Option<&ast::ForInit>) {
+        match init {
+            Some(ast::ForInit::Variables(list)) => {
+                for var in list.variables.iter() {
+                    self.renew_cell(var.name.sym);
+                }
+            }
+            Some(ast::ForInit::Pattern { pattern, .. }) => {
+                let whole = ast.pattern(*pattern).span;
+                for p in &ast.patterns {
+                    if let ast::PatternKind::Variable { name, .. } = &p.kind
+                        && whole.start <= p.span.start
+                        && p.span.end <= whole.end
+                    {
+                        self.renew_cell(name.sym);
+                    }
+                }
+            }
+            Some(ast::ForInit::Expression(_)) | None => {}
+        }
+    }
+
     /// The iterations of a `for` (the condition, the body and the updates), after
     /// the initialization; ends at the exit block. `counted`: the loop ends
     /// by itself and the iterations carry no safepoint (J01).
@@ -1306,13 +1332,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.terminate(Terminator::Branch(loop_update));
 
         self.set_block(loop_update);
-        // A new variable per iteration (the `for` specification):
-        // it only changes something for one that lives in a cell (P1).
-        if let Some(ast::ForInit::Variables(var_list)) = init {
-            for var in var_list.variables.iter() {
-                self.renew_cell(var.name.sym);
-            }
-        }
+        self.renew_loop_variables(ast, init);
         for &u in updates.iter() {
             self.lower_expr_discarded(ast, u);
         }
