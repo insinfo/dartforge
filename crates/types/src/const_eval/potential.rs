@@ -396,10 +396,14 @@ fn identifier(m: &Engine<'_>, cx: &Ctx, e: ExprId, params_list: bool, nodes: &mu
         {
             let fe = m.program.function(*f);
             if fe.static_ && matches!(fe.kind, FunctionKind::Function | FunctionKind::Operator) {
-                if !matches!(
-                    m.resolved(u, *target),
-                    Some(Resolved::Element(Element::Class(_) | Element::Typedef(_)))
-                ) {
+                let constant = match m.resolved(u, *target) {
+                    Some(Resolved::Element(Element::Class(_) | Element::Typedef(_))) => true,
+                    // The analyzer refuses the tear-off of an extension's static
+                    // method; the CFE has one rule for every static method.
+                    Some(Resolved::Element(Element::Extension(_))) => m.table.for_compile,
+                    _ => false,
+                };
+                if !constant {
                     nodes.push(span);
                 }
                 return;

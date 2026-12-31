@@ -301,7 +301,8 @@ fn references(
             }
             _ => continue,
         };
-        if name == "$constCache" || name == "$C" {
+        // The caches of the constants: the emitter's own, not elements.
+        if matches!(name, "$constCache" | "$C" | "$constTearOffs") {
             continue;
         }
         let q = &text[s..i];
