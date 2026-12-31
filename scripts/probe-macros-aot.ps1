@@ -12,6 +12,7 @@ $log = Join-Path $trabalho 'compile-native.txt'
 New-Item -ItemType Directory -Force -Path $trabalho | Out-Null
 $env:TEMP = $trabalho
 $env:TMP = $trabalho
+if (-not $env:DARTFORGE_HEAP_MAX_MB) { $env:DARTFORGE_HEAP_MAX_MB = '256' }
 $env:PUB_CACHE = Join-Path $trabalho 'pub-cache'
 Push-Location $caso
 try {

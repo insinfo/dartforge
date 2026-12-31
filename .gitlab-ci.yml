@@ -25,6 +25,8 @@ variables:
   CARGO_PROFILE_RELEASE_LTO: 'false'
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
   CARGO_TERM_COLOR: always
+  # The programs that the tests compile stop at a small heap.
+  DARTFORGE_HEAP_MAX_MB: '256'
   DART_VERSION: '3.6.2'
   SCCACHE_VERSION: 'v0.18.0'
   SCCACHE_DIR: $CI_PROJECT_DIR/.sccache

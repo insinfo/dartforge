@@ -25,6 +25,9 @@ Uso: scripts/compare-languages.py <dir de saída> [ferramenta...]
 """
 import os, re, shutil, subprocess, sys, time
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTES = os.path.join(RAIZ, "bench", "comparison")
 LINHA = re.compile(r"^(\w+): ([\d ]+) ms \| (.*)$")

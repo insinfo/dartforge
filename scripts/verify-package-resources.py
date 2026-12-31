@@ -14,6 +14,9 @@ from pathlib import Path
 import platform
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / 'packages/dartforge'
 

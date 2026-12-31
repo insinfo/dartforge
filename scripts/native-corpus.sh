@@ -10,6 +10,8 @@
 # Uses target/release/dartforge (or DARTFORGE_BIN) and the current environment
 # (DARTFORGE_CLANG, LLVM on PATH etc.).
 set -u
+# A program that allocates without end stops here, not at the memory of the machine.
+export DARTFORGE_HEAP_MAX_MB=${DARTFORGE_HEAP_MAX_MB:-256}
 mode=${1:-prepared}
 jobs=${2:-6}
 filter=${3:-}

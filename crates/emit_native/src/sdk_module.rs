@@ -476,7 +476,12 @@ pub fn emit_sdk_libraries_with(
     production: bool,
     flags: crate::DartFlags,
 ) -> Result<Vec<SdkLibrary>, String> {
-    emit_sdk_modules(lib_dir, production, flags, false, None)
+    let classes = if production {
+        ProgramClasses::FollowModifiers
+    } else {
+        ProgramClasses::Any
+    };
+    emit_sdk_modules(lib_dir, production, flags, classes, false, None)
 }
 
 /// Only the compiler-owned complete bundle may delegate image registration.
@@ -485,6 +490,7 @@ fn emit_sdk_modules(
     lib_dir: &Path,
     production: bool,
     flags: crate::DartFlags,
+    classes: ProgramClasses,
     bundle: bool,
     environment: Option<&CompilationEnvironment>,
 ) -> Result<Vec<SdkLibrary>, String> {
@@ -551,6 +557,7 @@ fn emit_sdk_modules(
         ctx.product = flags.product;
         ctx.library_support = support.clone();
         ctx.production = production;
+        ctx.program_classes = classes;
         if symbolic_stack_trace {
             ctx.link_debug();
             ctx.stack_trace = true;
@@ -1088,6 +1095,45 @@ pub enum SdkProfile {
     Production,
 }
 
+/// What the SDK, compiled apart, assumes of the classes of a program.
+///
+/// A library since Dart 3.0 follows the modifiers of the SDK's classes: `final`
+/// has no subtype outside the SDK, and `base` is not implemented without being
+/// extended. The language lets an older library ignore them. The production SDK
+/// takes the members of those classes as closed, and a program that ignores the
+/// modifiers ([`crate::lower::sdk_source::program_classes`]) links with another
+/// one. The development SDK (shared by the JIT, where a reload may bring such a
+/// class) never assumes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramClasses {
+    FollowModifiers,
+    Any,
+}
+
+/// The line of a program's IR that asks for the SDK of [`ProgramClasses::Any`].
+const ANY_CLASSES_IR_LINE: &str = "; DartForge classes that ignore the modifiers of the SDK\n";
+
+impl ProgramClasses {
+    /// The line for the header of the program's IR: empty, but for `Any`.
+    pub(crate) fn ir_line(self) -> &'static str {
+        match self {
+            ProgramClasses::FollowModifiers => "",
+            ProgramClasses::Any => ANY_CLASSES_IR_LINE,
+        }
+    }
+
+    /// What [`Self::ir_line`] wrote in the header (the comments before the first
+    /// line of the module) of `ir`.
+    pub(crate) fn of_ir(ir: &str) -> Self {
+        let header = (ir.split_inclusive('\n')).take_while(|l| l.starts_with(';'));
+        if header.into_iter().any(|l| l == ANY_CLASSES_IR_LINE) {
+            ProgramClasses::Any
+        } else {
+            ProgramClasses::FollowModifiers
+        }
+    }
+}
+
 /// The source SDK DLL (development profile) for the installed SDK and
 /// the usual Clang: it is what the JIT loads (`crates/jit`, `DARTFORGE_SDK_DLL`).
 pub fn source_sdk_dll() -> Result<PathBuf, String> {
@@ -1130,20 +1176,35 @@ pub fn compiled_sdk_in_profile(
     clang: &Path,
     profile: SdkProfile,
 ) -> Result<CompiledSdk, String> {
-    compiled_sdk_for(lib_dir, clang, profile, crate::DartFlags::DEVELOPMENT, None)
+    let flags = crate::DartFlags::DEVELOPMENT;
+    compiled_sdk_for(
+        lib_dir,
+        clang,
+        profile,
+        flags,
+        ProgramClasses::FollowModifiers,
+        None,
+    )
 }
 
 /// [`compiled_sdk_in_profile`] with explicit [`crate::DartFlags`]: the flags
 /// enter the key, so the production SDK without asserts and the one of the
-/// harness (asserts on) are two entries of the cache.
+/// harness (asserts on) are two entries of the cache. So does `classes`, in the
+/// production profile.
 pub fn compiled_sdk_for(
     lib_dir: &Path,
     clang: &Path,
     profile: SdkProfile,
     flags: crate::DartFlags,
+    classes: ProgramClasses,
     environment: Option<&CompilationEnvironment>,
 ) -> Result<CompiledSdk, String> {
     let environment = resolve_environment(lib_dir, profile, flags, environment)?;
+    let classes = if profile == SdkProfile::Production {
+        classes
+    } else {
+        ProgramClasses::Any
+    };
     // A WebAssembly module links everything statically: no shared library.
     if crate::target::is_wasm() && profile == SdkProfile::Development {
         return Err(
@@ -1181,8 +1242,11 @@ pub fn compiled_sdk_for(
     // inventory it must refuse.
     if profile == SdkProfile::Production {
         let digest = production_runtime_digest()?;
-        key = blake3::hash(format!("{key}\nproduction_runtime={digest}").as_bytes()).to_hex()[..32]
-            .to_string();
+        let mut identity = format!("{key}\nproduction_runtime={digest}");
+        if classes == ProgramClasses::Any {
+            identity.push_str("\nprogram_classes=any_v1");
+        }
+        key = blake3::hash(identity.as_bytes()).to_hex()[..32].to_string();
     }
     let root = crate::cache::native_cache_dir().join("sdk");
     let dir = root.join(&key);
@@ -1245,6 +1309,7 @@ pub fn compiled_sdk_for(
                     &lib_dir,
                     profile == SdkProfile::Production,
                     flags,
+                    classes,
                     true,
                     environment.as_ref(),
                 )

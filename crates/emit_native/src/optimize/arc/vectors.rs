@@ -46,7 +46,10 @@ pub(super) fn tuple_read(
 /// `FnBuilder::unpack` and the type-argument check of a generic entry): the
 /// runtime only reads the declared vector and descriptor, borrowing the `Ref`
 /// arguments for the duration of the call, like a forwarding adapter. The
-/// name may carry the scope or Owned-thunk prefix of a later preparation.
+/// name may carry the scope or Owned-thunk prefix of a later preparation. The
+/// check of a torn-off method's call and the error of a closure's call that does not
+/// match (`dartforge_tearoff_check_shape` and `dartforge_nsm_closure`, both of
+/// `(closure, text, args, desc)`) read them the same way.
 pub(super) fn mismatch_forward(
     inst: &Instruction,
     roles: &HashMap<ValueId, DartEntryVector>,
@@ -62,8 +65,17 @@ pub(super) fn mismatch_forward(
         Operand::Val(v) => roles.get(v).copied(),
         _ => None,
     };
-    base == "dartforge_nsm_mismatch"
-        && matches!(args.as_slice(),
+    let closure_call = matches!(
+        base,
+        "dartforge_tearoff_check_shape" | "dartforge_nsm_closure"
+    ) && matches!(args.as_slice(),
+            [(closure, Type::Ref), (text, Type::Ref), (a, Type::Ptr), (d, Type::Ptr)]
+                if role(closure).is_none() && role(text).is_none()
+                    && role(a) == Some(DartEntryVector::Arguments)
+                    && role(d) == Some(DartEntryVector::Descriptor));
+    closure_call
+        || base == "dartforge_nsm_mismatch"
+            && matches!(args.as_slice(),
             [(recv, Type::Ref), (text, Type::Ref), (code, Type::I64), (a, Type::Ptr), (d, Type::Ptr)]
                 if role(recv).is_none() && role(text).is_none() && role(code).is_none()
                     && role(a) == Some(DartEntryVector::Arguments)
@@ -677,6 +689,23 @@ mod tests {
             &call("dartforge_forward_nsm", 1, 2, 0),
             &roles
         ));
+        for name in ["dartforge_nsm_closure", "dartforge_tearoff_check_shape"] {
+            let call = |closure: u32, text: u32, args: u32, desc: u32| Instruction::CallRuntime {
+                name: name.into(),
+                args: vec![
+                    (Operand::Val(ValueId(closure)), Type::Ref),
+                    (Operand::Val(ValueId(text)), Type::Ref),
+                    (Operand::Val(ValueId(args)), Type::Ptr),
+                    (Operand::Val(ValueId(desc)), Type::Ptr),
+                ],
+                ret_ty: Type::Void,
+            };
+            assert!(mismatch_forward(&call(0, 3, 1, 2), &roles));
+            // Swapped roles, or a vector as the closure or as the text.
+            assert!(!mismatch_forward(&call(0, 3, 2, 1), &roles));
+            assert!(!mismatch_forward(&call(1, 3, 1, 2), &roles));
+            assert!(!mismatch_forward(&call(0, 2, 1, 2), &roles));
+        }
         let store = |args: u32, desc: u32, tuple: u32| Instruction::CallRuntime {
             name: "dartforge_args_set_tuple".into(),
             args: vec![

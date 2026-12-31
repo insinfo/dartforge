@@ -16,6 +16,9 @@ import signal
 import subprocess
 import tempfile
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 
 PROOFS = {
     "arc_list_literal": ("proof-list-literal", False, [

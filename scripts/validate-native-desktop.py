@@ -13,6 +13,9 @@ import platform
 import subprocess
 import time
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

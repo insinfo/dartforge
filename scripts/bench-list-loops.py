@@ -9,10 +9,14 @@ and with `dart compile exe`, and runs the executables interleaved. The column
 the minimum of the runs. Run it with nothing else on the machine.
 """
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
 import tempfile
+
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 

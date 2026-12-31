@@ -10,6 +10,9 @@ import shutil
 import statistics
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'bench/comparison/gc_frame.dart'
 PACKAGE = ROOT / 'packages/dartforge/.dart_tool/package_config.json'

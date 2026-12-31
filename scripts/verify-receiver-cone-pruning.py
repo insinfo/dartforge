@@ -8,6 +8,9 @@ import os
 from pathlib import Path
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()

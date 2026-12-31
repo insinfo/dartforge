@@ -555,11 +555,20 @@ impl Heap {
         let (fd, fp) = (self.list_shape(of), self.list_shape(to));
         let (ad, ap) = (self.list_data(of), self.list_data(to));
         if fd == fp {
-            let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
             if fp == Element::General {
+                let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
                 self.write_refs(ap, 1 + dest, &source);
             } else {
-                self.words_mut(ap)[1 + dest..1 + dest + n].copy_from_slice(&source);
+                // The pointer to the destination first: under ARC it takes a snapshot.
+                let destination = self.words_mut(ap)[1 + dest..1 + dest + n].as_mut_ptr();
+                let source = self.words(ad)[1 + start..1 + start + n].as_ptr();
+                // SAFETY: both ranges were checked and hold no reference; nothing
+                // allocates nor collects between the pointers and the copy, which
+                // takes ranges of the same storage that overlap.
+                #[allow(unsafe_code)]
+                unsafe {
+                    std::ptr::copy(source, destination, n);
+                }
             }
             return;
         }
@@ -600,17 +609,26 @@ impl Heap {
     /// the compact one does not hold `v`), and the same words into the others — the
     /// same object in every position, as in the VM. May collect.
     pub fn list_fill(&mut self, h: Ref, v: Value) {
-        let n = self.list_len(h);
+        self.list_fill_range(h, 0..self.list_len(h), v);
+    }
+
+    /// [`Self::list_fill`] of the positions `range`, which are inside the list.
+    pub fn list_fill_range(&mut self, h: Ref, range: std::ops::Range<usize>, v: Value) {
+        assert!(
+            range.end <= self.list_len(h),
+            "runtime bug: fill outside the list"
+        );
+        let n = range.len();
         if n == 0 {
             return;
         }
-        self.list_set(h, 0, v);
+        self.list_set(h, range.start, v);
         let a = self.list_data(h);
-        let w = self.words(a)[1];
+        let w = self.words(a)[1 + range.start];
         if self.list_shape(h) == Element::General {
-            self.write_refs(a, 1, &vec![w; n]);
+            self.write_refs(a, 1 + range.start, &vec![w; n]);
         } else {
-            self.words_mut(a)[1..1 + n].fill(w);
+            self.words_mut(a)[1 + range.start..1 + range.end].fill(w);
         }
     }
 

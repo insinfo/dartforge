@@ -24,6 +24,9 @@ O `wrk` vem do gerenciador de pacotes (`apt-get install wrk`).
 """
 import argparse, os, platform, re, shutil, statistics, subprocess, sys, tempfile, time, urllib.request
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTE = os.path.join(RAIZ, "bench", "http", "server.dart")
 DF = os.environ.get("DARTFORGE", os.path.join(RAIZ, "target", "release", "dartforge"))

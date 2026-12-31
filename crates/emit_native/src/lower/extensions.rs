@@ -199,6 +199,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .symbol_name(self.ctx.program.functions[fid].name)
                 .to_string();
             let mut e = FnBuilder::new(self.ctx, self.unit_id, symbol_ent.clone(), name, Type::Ref);
+            e.entry_text = Some(self.tearoff_text(fid, None, false, false));
             let clo = Operand::Val(e.add_param("closure".to_string(), Type::Ref));
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
@@ -215,7 +216,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 .as_ref()
                 .map(|_| e.emit(Instruction::EnvGet { env, index: 1 }, Type::I64));
             let method_params = &self.ctx.outline.functions[fid].type_params;
-            if let Some(vals) = e.unpack(&infos, args.clone(), desc.clone()) {
+            let count = method_params.len();
+            if let Some(vals) = e.unpack_closure(&infos, args.clone(), desc.clone(), count) {
                 let passed = (!method_params.is_empty()).then(|| e.slot_tuple(&args, &desc));
                 let joined = match (owner, &passed) {
                     (Some(owner), Some(own)) => {
@@ -247,10 +249,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         ))
                     }
                     (None, Some(own)) => Some(e.tuple_or_bounds(fid, own.clone())),
-                    (owner, None) => {
-                        e.reject_type_arguments(&args, &desc);
-                        owner
-                    }
+                    (owner, None) => owner,
                 };
                 e.with_member_type_context(fid, None, joined.clone(), |e| {
                     if let Some(own) = passed {
@@ -277,7 +276,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         )
                     })
                     .collect();
-                let r = e.call_armed_extension(receiver_op, fid, &evaluated, false, span);
+                // The members the interop lowering replaces take no tuple.
+                let r = if super::js_members::function_to_js(self.ctx, fid).is_some()
+                    || super::js_members::is_a(self.ctx, fid)
+                {
+                    e.call_extension(receiver_op, fid, &evaluated, receiver, None, span)
+                } else {
+                    e.call_armed_extension(receiver_op, fid, &evaluated, false, span)
+                };
                 let r = if matches!(e.operand_type(&r), Type::Void) {
                     Operand::Constant(Constant::Null)
                 } else {

@@ -185,7 +185,7 @@ mod context_tests {
                 let mut errors = 0;
                 for b in m.functions.iter().flat_map(|f| &f.blocks) {
                     for (v, i, _) in &b.instructions {
-                        if matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_nsm_call") {
+                        if matches!(i, Instruction::CallRuntime { name, .. } if name == "dartforge_nsm_closure") {
                             errors += 1;
                             if arc {
                                 let Terminator::CondBranch { cond, then_block, else_block } = &b.terminator else {

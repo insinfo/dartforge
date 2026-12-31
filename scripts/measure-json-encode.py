@@ -8,6 +8,9 @@ from pathlib import Path
 import shutil
 import subprocess
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'bench/comparison/json_encode.dart'
 DEFAULT_DART = Path('/Volumes/ssd_dock/tools/dart/3.6.2/dart-sdk/bin/dart')

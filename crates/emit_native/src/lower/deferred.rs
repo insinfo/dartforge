@@ -44,7 +44,7 @@ impl FnBuilder<'_, '_> {
     }
 
     /// The deferred prefix the expression `e` goes through (`p.x`, `p.f()`,
-    /// `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression that
+    /// `p.f<T>`, `p.x = v`, `p.x++`, `p.C.x`, `new p.C()`), with the inner expression that
     /// is lowered on its own and so must not check again; `p.loadLibrary()` is
     /// not an access.
     fn deferred_access(&self, ast: &ast::Ast, e: ExprId) -> Option<(SymbolId, Option<ExprId>)> {
@@ -56,7 +56,7 @@ impl FnBuilder<'_, '_> {
                 self.deferred_access(ast, *target)
                     .map(|(p, _)| (p, Some(*target)))
             }
-            ExprKind::Call { target, .. } => self
+            ExprKind::Call { target, .. } | ExprKind::TypeArguments { target, .. } => self
                 .deferred_access(ast, *target)
                 .map(|(p, _)| (p, Some(*target))),
             ExprKind::Assign { target, .. } => self
@@ -182,13 +182,16 @@ impl FnBuilder<'_, '_> {
                 "loadLibrary".to_string(),
                 Type::Ref,
             );
+            // The function that the compiler of the VM makes for the prefix.
+            let text = format!("_#loadLibrary_{}", self.ctx.symbol_name(p));
+            e.entry_text = Some(text);
             e.add_param("closure".to_string(), Type::Ref);
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
             // The flag and the `.mark` entry are already this function's.
             e.done_entries = self.done_entries.clone();
-            if e.unpack(&[], args, desc).is_some() {
+            if e.unpack_closure(&[], args, desc, 0).is_some() {
                 let future = e.load_library_of(p, span);
                 if !e.is_terminated() {
                     e.terminate(Terminator::Return(Some(future)));
@@ -226,7 +229,7 @@ impl FnBuilder<'_, '_> {
             let args = Operand::Val(e.add_param_vector(DartEntryVector::Arguments));
             let desc = Operand::Val(e.add_param_vector(DartEntryVector::Descriptor));
             e.declare_arc_uniform_return();
-            if e.unpack(&[], args, desc).is_some() {
+            if e.unpack_closure(&[], args, desc, 0).is_some() {
                 e.emit(
                     Instruction::StoreGlobal {
                         symbol: flag,

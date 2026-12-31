@@ -78,6 +78,7 @@ fn sdk_dll(ir: &str, sdk: &Path) -> PathBuf {
         &dartforge_emit_native::driver::NativeDriverOptions::default().clang,
         dartforge_emit_native::sdk_module::SdkProfile::Development,
         DartFlags::DEVELOPMENT,
+        dartforge_emit_native::sdk_module::ProgramClasses::Any,
         environment.as_ref(),
     )
     .unwrap()

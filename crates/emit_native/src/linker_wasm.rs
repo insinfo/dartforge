@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The linear-memory stack of the generated code and the runtime (LLVM's
-/// `__stack_pointer`): the 8 MiB the native code uses per thread.
+/// `__stack_pointer`): 8 MiB, memory that every module takes from its start.
 pub const STACK_BYTES: u64 = 8 << 20;
 
 /// The memory ceiling: the whole 32-bit address space (65 536 pages).

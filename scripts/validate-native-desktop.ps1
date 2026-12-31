@@ -21,6 +21,7 @@ if($ExportTarget){$ExportTarget=[IO.Path]::GetFullPath($ExportTarget)}
 New-Item -ItemType Directory -Force $Out | Out-Null
 $env:DARTFORGE_NATIVE_CACHE=Join-Path $Out 'native-cache'
 $env:DARTFORGE_SDK_LIB=$Sdk
+if(-not $env:DARTFORGE_HEAP_MAX_MB){$env:DARTFORGE_HEAP_MAX_MB='256'}
 $env:DART_UI_FONTS=Join-Path $UiRoot 'assets\fonts'
 if($LlvmDirectory){
     $env:DARTFORGE_LLVM_DIR=$LlvmDirectory

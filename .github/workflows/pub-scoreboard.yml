@@ -26,6 +26,8 @@ env:
   CARGO_INCREMENTAL: '0'
   CARGO_PROFILE_RELEASE_LTO: 'false'
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  # The programs that the tests compile stop at a small heap.
+  DARTFORGE_HEAP_MAX_MB: '256'
 jobs:
   build:
     name: build and pack dartforge

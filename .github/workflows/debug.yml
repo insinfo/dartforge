@@ -43,6 +43,8 @@ jobs:
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       MACOSX_DEPLOYMENT_TARGET: '11.0'
       DARTFORGE_SDK_FROM_SOURCE: '1'
+      # The ceiling of the corpora, which the run repeats (the `environment` input wins).
+      DARTFORGE_HEAP_MAX_MB: '256'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: ./.github/actions/dart

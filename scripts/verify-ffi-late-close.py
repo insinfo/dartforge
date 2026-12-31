@@ -15,6 +15,9 @@ import shutil
 import subprocess
 import sys
 
+# A program that allocates without end stops here, not at the memory of the machine.
+os.environ.setdefault("DARTFORGE_HEAP_MAX_MB", "256")
+
 ROOT = Path(__file__).resolve().parents[1]
 PROBE = ROOT / "crates/runtime/tests/ffi_late_close_probe.dart"
 FINALIZE = ROOT / "crates/runtime/tests/ffi_callback_finalize_probe.dart"

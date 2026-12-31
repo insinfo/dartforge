@@ -143,6 +143,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         op: BinaryOp,
         left: Operand,
         right: Operand,
+        typed: bool,
         span: dartforge_diagnostics::Span,
     ) -> Option<Operand> {
         if !matches!(op, BinaryOp::Mul) || !certified(self.ctx) {
@@ -200,28 +201,30 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             else_block: slow,
         });
         self.set_block(fast);
+        // With a `double` on a side the product is a `double`, with no integer path.
         let floating = match (left_type, right_type) {
-            (Type::F64, _) | (_, Type::F64) => Operand::Constant(Constant::Bool(true)),
-            (Type::I64, _) => right_double,
-            (_, Type::I64) => left_double,
-            _ => self.emit(Instruction::Or(left_double, right_double), Type::I1),
+            (Type::F64, _) | (_, Type::F64) => None,
+            (Type::I64, _) => Some(right_double),
+            (_, Type::I64) => Some(left_double),
+            _ => Some(self.emit(Instruction::Or(left_double, right_double), Type::I1)),
         };
-        let int_block = self.new_block();
-        let double_block = self.new_block();
-        let arithmetic_join = self.new_block();
-        self.terminate(Terminator::CondBranch {
-            cond: floating,
-            then_block: double_block,
-            else_block: int_block,
+        let integer = floating.map(|floating| {
+            let int_block = self.new_block();
+            let double_block = self.new_block();
+            self.terminate(Terminator::CondBranch {
+                cond: floating,
+                then_block: double_block,
+                else_block: int_block,
+            });
+            self.set_block(int_block);
+            let int_left = self.coerce(left.clone(), Type::I64);
+            let int_right = self.coerce(right.clone(), Type::I64);
+            let product = self.emit(Instruction::Mul(int_left, int_right), Type::I64);
+            let result = self.coerce(product, Type::Ref);
+            let end = self.current_block;
+            self.set_block(double_block);
+            (end, result)
         });
-        self.set_block(int_block);
-        let int_left = self.coerce(left.clone(), Type::I64);
-        let int_right = self.coerce(right.clone(), Type::I64);
-        let product = self.emit(Instruction::Mul(int_left, int_right), Type::I64);
-        let int_result = self.coerce(product, Type::Ref);
-        let int_end = self.current_block;
-        self.terminate(Terminator::Branch(arithmetic_join));
-        self.set_block(double_block);
         let as_double = |builder: &mut Self, value: Operand, ty| {
             if ty == Type::Ref {
                 builder.emit_call_with_check(
@@ -240,20 +243,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let double_right = as_double(self, right.clone(), right_type);
         let product = self.emit(Instruction::FMul(double_left, double_right), Type::F64);
         let double_result = self.coerce(product, Type::Ref);
-        let double_end = self.current_block;
-        self.terminate(Terminator::Branch(arithmetic_join));
-        self.set_block(arithmetic_join);
-        let value = self.emit(
-            Instruction::Phi {
-                incoming: vec![(int_end, int_result), (double_end, double_result)],
-                ty: Type::Ref,
-            },
-            Type::Ref,
-        );
+        let value = match integer {
+            None => double_result,
+            Some((int_end, int_result)) => {
+                let double_end = self.current_block;
+                let arithmetic_join = self.new_block();
+                self.terminate(Terminator::Branch(arithmetic_join));
+                self.set_block(int_end);
+                self.terminate(Terminator::Branch(arithmetic_join));
+                self.set_block(arithmetic_join);
+                self.emit(
+                    Instruction::Phi {
+                        incoming: vec![(int_end, int_result), (double_end, double_result)],
+                        ty: Type::Ref,
+                    },
+                    Type::Ref,
+                )
+            }
+        };
         let fast_end = self.current_block;
         self.terminate(Terminator::Branch(join));
         self.set_block(slow);
-        let fallback = self.operate_dynamic(op, left, right, span);
+        let fallback = self.operate_dynamic(op, left, right, typed, span);
         let slow_end = self.current_block;
         if self.is_terminated() {
             self.set_block(join);

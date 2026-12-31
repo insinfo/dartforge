@@ -3,7 +3,9 @@
 // builds the larger storage in the runtime in a single copy (in the compact
 // shape of `E`, if that is the case), `filled`, which fills in the runtime,
 // and the copies `_ofArray`/`_ofGrowableList`/`toList`, which copy in the
-// runtime (`_copyElements`, `array.dart`). The representation is the VM's: the
+// runtime (`_copyElements`, `array.dart`), as do `sublist`, `+`, `addAll`,
+// `setRange`, `insert` and `removeRange` (`_copyRange`), and `fillRange`, which
+// fills there. The representation is the VM's: the
 // length and the data `_List` (docs/NATIVO-ESPACO-UNIFICADO.md §2.5).
 // Copyright (c) 2012, the Dart project authors.  Please see the AUTHORS file
 // for details. All rights reserved. Use of this source code is governed by a
@@ -22,7 +24,7 @@ class _GrowableList<T> extends ListBase<T> {
     if (index == oldLength) {
       return;
     }
-    Lists.copy(this, index, this, index + 1, oldLength - index);
+    _copyList(this, index, this, index + 1, oldLength - index);
     this[index] = element;
   }
 
@@ -30,7 +32,7 @@ class _GrowableList<T> extends ListBase<T> {
     var result = this[index];
     int newLength = this.length - 1;
     if (index < newLength) {
-      Lists.copy(this, index + 1, this, index, newLength - index);
+      _copyList(this, index + 1, this, index, newLength - index);
     }
     this.length = newLength;
     return result;
@@ -60,6 +62,14 @@ class _GrowableList<T> extends ListBase<T> {
     // always go through a "toList" we can't really avoid that.
     int capacity = _capacity;
     int newLength = length + insertionLength;
+    if (newLength < 0) {
+      // A list that lies about its length: this one must not take a negative
+      // length, which every index would pass.
+      if (insertionLength < 0) {
+        throw new RangeError.range(insertionLength, 0, null, "length");
+      }
+      throw new OutOfMemoryError();
+    }
     if (newLength > capacity) {
       do {
         capacity = _nextCapacity(capacity);
@@ -83,7 +93,7 @@ class _GrowableList<T> extends ListBase<T> {
 
   void removeRange(int start, int end) {
     RangeError.checkValidRange(start, end, this.length);
-    Lists.copy(this, end, this, start, this.length - end);
+    _copyList(this, end, this, start, this.length - end);
     this.length = this.length - (end - start);
   }
 
@@ -91,12 +101,45 @@ class _GrowableList<T> extends ListBase<T> {
     final int actualEnd = RangeError.checkValidRange(start, end, this.length);
     int length = actualEnd - start;
     if (length == 0) return <T>[];
-    final list = new _List(length);
-    for (int i = 0; i < length; i++) {
-      list[i] = this[start + i];
+    // DartForge: the list already with its `T`, and the elements at once.
+    final result = new _GrowableList<T>(length);
+    _copyRange(result, 0, this, start, length);
+    return result;
+  }
+
+  // DartForge: `ListBase.setRange`, at once from another core list. A range that is
+  // not valid goes to the common one, which has the errors.
+  void setRange(int start, int end, Iterable<T> iterable, [int skipCount = 0]) {
+    if (_isCoreList(iterable) &&
+        0 <= start &&
+        start < end &&
+        end <= this.length &&
+        skipCount >= 0 &&
+        end - start <= iterable.length - skipCount) {
+      _copyRange(this, start, iterable, skipCount, end - start);
+    } else {
+      super.setRange(start, end, iterable, skipCount);
     }
-    final result = new _GrowableList<T>._withData(list);
-    result._setLength(length);
+  }
+
+  // DartForge: `ListBase.fillRange`, at once.
+  void fillRange(int start, int end, [T? fill]) {
+    if (0 <= start && start < end && end <= this.length && fill is T) {
+      _fillRange(this, start, end, fill);
+    } else {
+      super.fillRange(start, end, fill);
+    }
+  }
+
+  // DartForge: `ListBase.operator +`, with both copies at once.
+  List<T> operator +(List<T> other) {
+    if (!_isCoreList(other)) return super + other;
+    final int n = this.length;
+    final int m = other.length;
+    if (n + m == 0) return <T>[];
+    final result = new _GrowableList<T>(n + m);
+    if (n > 0) _copyRange(result, 0, this, 0, n);
+    if (m > 0) _copyRange(result, n, other, 0, m);
     return result;
   }
 
@@ -250,6 +293,8 @@ class _GrowableList<T> extends ListBase<T> {
     if (shouldShrinkToFit) {
       _shrink(new_capacity, new_length);
     } else {
+      // Only a negative length whose double overflows gets here.
+      if (new_length < 0) throw new ArgumentError(new_length);
       for (int i = new_length; i < length; i++) {
         _setIndexed(i, null);
       }
@@ -315,10 +360,8 @@ class _GrowableList<T> extends ListBase<T> {
           throw new ConcurrentModificationError(this);
         }
         this._setLength(newLen);
-        final ListBase<T> iterableAsList = iterable as ListBase<T>;
-        for (int i = 0; i < iterLen; i++) {
-          this[len++] = iterableAsList[i];
-        }
+        // DartForge: the elements at once (`array.dart`).
+        _copyRange(this, len, iterable, 0, iterLen);
         return;
       }
     }
