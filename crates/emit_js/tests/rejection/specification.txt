@@ -1,0 +1,33 @@
+# invalid override by the specification and by dart analyze
+=== refused 3
+class A { num m = 0; }
+mixin M { late final int m; }
+class F extends A with M {}
+void main() {}
+=== refused 2
+class A { num m = 0; }
+class F extends A { late final int m; }
+void main() {}
+=== refused 2
+class A { num m = 0; }
+class F implements A { late final int m; }
+void main() {}
+=== refused 2
+import 'lib.dart';
+class F extends A with M {}
+void main() {}
+// lib.dart
+class A { num _m = 0; }
+mixin M { late final int _m; }
+=== refused 2
+import 'lib.dart';
+class F extends B with M {}
+void main() {}
+// lib.dart
+class A { num _m = 0; }
+class B extends A {}
+mixin M { late final int _m; }
+=== refused 2
+class A { num _m = 0; }
+class F extends A { late final int _m; }
+void main() {}
