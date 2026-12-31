@@ -94,7 +94,10 @@ entrada:
   %b7 = add i64 %bytes, 7
   %pw = lshr i64 %b7, 3
   %w = add i64 %pw, 1
-  %grande = icmp ugt i64 %w, 16
+  ; 16 words hold the length and 120 bytes. The length is what is compared: the
+  ; bytes of one near 2^63 wrap around to a few.
+  %cabe = lshr i64 120, %d
+  %grande = icmp ugt i64 %len, %cabe
   br i1 %grande, label %lento, label %rapido
 rapido:
   %c = add i64 %d, 6

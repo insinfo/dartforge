@@ -1024,6 +1024,15 @@ int _clampedPositiveProduct(int a, int b) {
   return product;
 }
 
+/// The length of `count` (positive) copies of a padding of `padLength` units and
+/// a string of `length`, clamped as [_clampedPositiveProduct].
+int _paddedLength(int padLength, int count, int length) {
+  if (padLength == 0) return length;
+  final int padded = _clampedPositiveProduct(padLength, count);
+  final int total = padded + length;
+  return total < 0 ? padded : total;
+}
+
 @pragma('vm:deeply-immutable')
 @pragma("vm:entry-point")
 final class _OneByteString extends _StringBase {
@@ -1162,7 +1171,7 @@ final class _OneByteString extends _StringBase {
     int delta = width - length;
     if (delta <= 0) return this;
     int padLength = padding.length;
-    int resultLength = padLength * delta + length;
+    int resultLength = _paddedLength(padLength, delta, length);
     _OneByteString result = _OneByteString._allocate(resultLength);
     int index = 0;
     if (padLength == 1) {
@@ -1192,7 +1201,7 @@ final class _OneByteString extends _StringBase {
     int delta = width - length;
     if (delta <= 0) return this;
     int padLength = padding.length;
-    int resultLength = length + padLength * delta;
+    int resultLength = _paddedLength(padLength, delta, length);
     _OneByteString result = _OneByteString._allocate(resultLength);
     int index = 0;
     for (int i = 0; i < length; i++) {

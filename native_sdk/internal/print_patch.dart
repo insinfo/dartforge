@@ -35,6 +35,10 @@ Object _dartforgeLateError(String nameArg, int code) {
 @pragma("vm:entry-point")
 Object _dartforgeStackOverflowError() => const StackOverflowError();
 
+// Not the constant one, as in the VM.
+@pragma("vm:entry-point")
+Object _dartforgeOutOfMemoryError() => new OutOfMemoryError();
+
 // ─── Text buffers ───────────────────────────────────────────────────────────
 //
 // The text written so far is the first `units` code units of a string that is
