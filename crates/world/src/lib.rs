@@ -807,6 +807,154 @@ fn native_classes(e: &WorldInput<'_>) -> HashSet<ClassId> {
     out
 }
 
+/// The native classes that the type string of a `JS()` call creates, as
+/// `dart2js` reads it (`native/behavior.dart`, `processSpecString`). Without
+/// `:` and `;` the whole string is the list of types (`'Blob|Null'`); with
+/// them it is a list of `tag:value` pairs (`'returns:bool;effects:none'`),
+/// and the types are those of `creates:`, or of `returns:` when there is no
+/// `creates:`. The other tags (`depends`, `effects`, `gvn`, `new`, `throws`)
+/// create nothing.
+pub(crate) fn native_spec_classes(
+    e: &WorldInput<'_>,
+    natives: &HashSet<ClassId>,
+    library: LibraryId,
+    spec: &str,
+) -> Vec<ClassId> {
+    if !spec.contains(';') && !spec.contains(':') {
+        return native_type_list(e, natives, library, spec);
+    }
+    let (mut creates, mut returns) = (None, None);
+    for part in spec.split(';') {
+        match part.split_once(':') {
+            Some((k, v)) if k.trim() == "creates" => creates = Some(v),
+            Some((k, v)) if k.trim() == "returns" => returns = Some(v),
+            _ => {}
+        }
+    }
+    match creates.or(returns) {
+        Some(v) => native_type_list(e, natives, library, v),
+        None => Vec::new(),
+    }
+}
+
+/// The native classes of a list of types of `dart2js` (`T1|…|Tn`), each name
+/// looked up in `library`. `void`, `var` and the empty list are "any type that
+/// already exists" and create nothing; neither do `=Object` (a plain
+/// JavaScript object), `Null` and the classes that are not native.
+fn native_type_list(
+    e: &WorldInput<'_>,
+    natives: &HashSet<ClassId>,
+    library: LibraryId,
+    list: &str,
+) -> Vec<ClassId> {
+    let list = list.trim();
+    if matches!(list, "" | "var" | "void") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in list.split('|') {
+        let name = t.split('<').next().unwrap_or("").trim();
+        if name.is_empty() || name.starts_with('=') {
+            continue;
+        }
+        if let Some(sym) = e.interner.lookup(name)
+            && let Some(Element::Class(c)) = e.program.lookup(library, sym).and_then(|b| b.getter)
+            && natives.contains(&c)
+            && !out.contains(&c)
+        {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The native classes of the `@Creates('…')` of the members of native
+/// classes, by method and by field: the browser hands back objects of those
+/// classes when the member runs (`NativeBehavior._overrideWithAnnotations` of
+/// dart2js). `CanvasElement.getContext` is `Object?` and creates
+/// `CanvasRenderingContext2D`. `@Returns` only narrows what the member
+/// returns, and dart2js instantiates nothing for it.
+fn native_member_types(
+    e: &WorldInput<'_>,
+    natives: &HashSet<ClassId>,
+) -> (
+    HashMap<FunctionElementId, Vec<ClassId>>,
+    HashMap<VariableId, Vec<ClassId>>,
+) {
+    let p = e.program;
+    let (mut by_function, mut by_variable) = (HashMap::default(), HashMap::default());
+    for &c in natives {
+        let class = p.class(c);
+        let Some(d) = class.decl else { continue };
+        let unit = p.unit(d.unit);
+        let members: &[ast::MemberId] = match &unit.ast.decl(d.decl).kind {
+            ast::DeclKind::Class(cd) => &cd.members,
+            ast::DeclKind::Mixin(md) => &md.members,
+            _ => continue,
+        };
+        let mut by_ast_function: HashMap<u32, Vec<ClassId>> = HashMap::default();
+        let mut by_field: HashMap<u32, Vec<ClassId>> = HashMap::default();
+        for &mid in members {
+            let member = unit.ast.member(mid);
+            let mut types = Vec::new();
+            for a in member.metadata.iter() {
+                if !a
+                    .name
+                    .last()
+                    .is_some_and(|n| e.interner.resolve(n.sym) == "Creates")
+                {
+                    continue;
+                }
+                if let Some(args) = &a.arguments
+                    && let Some(arg) = args.args.first()
+                    && let ast::ExprKind::String(lit) = &unit.ast.expr(arg.value).kind
+                    && let Some(spec) = lit.constant_value()
+                {
+                    for t in native_type_list(e, natives, class.library, &spec.to_string_lossy()) {
+                        if !types.contains(&t) {
+                            types.push(t);
+                        }
+                    }
+                }
+            }
+            if types.is_empty() {
+                continue;
+            }
+            match &member.kind {
+                ast::MemberKind::Method(fid) => {
+                    by_ast_function.insert(fid.0, types);
+                }
+                ast::MemberKind::Field(_) => {
+                    by_field.insert(mid.0, types);
+                }
+                ast::MemberKind::Constructor(_) => {}
+            }
+        }
+        if by_ast_function.is_empty() && by_field.is_empty() {
+            continue;
+        }
+        for &f in class
+            .instance_members
+            .values()
+            .chain(class.static_members.values())
+        {
+            let func = p.function(f);
+            if let FunctionRef::Function { function, .. } = func.node
+                && let Some(t) = by_ast_function.get(&function.0)
+            {
+                by_function.insert(f, t.clone());
+            }
+            if let Some(v) = func.variable
+                && let VariableRef::Field { member, .. } = p.variable(v).node
+                && let Some(t) = by_field.get(&member.0)
+            {
+                by_variable.insert(v, t.clone());
+            }
+        }
+    }
+    (by_function, by_variable)
+}
+
 /// The native classes whose members the emitter keys by symbols: those of
 /// the libraries `dartforge_emit_js` treats as native (`Ctx::native_set`:
 /// the interceptors, typed data and the web libraries). The JS built-ins'
@@ -1066,6 +1214,7 @@ impl<'a> Computation<'a> {
         if op.include_sdk {
             m.include_sdk = true;
             m.natives = native_classes(&e);
+            (m.native_member_fns, m.native_member_vars) = native_member_types(&e, &m.natives);
             m.int_num = int_num(&e);
             m.str_num = has_str_num(&e);
             m.natives_by_interface = natives_by_interface(&e, &m.natives);
@@ -1259,6 +1408,7 @@ pub fn check_consistency(e: WorldInput<'_>, r: &Roots, world: &World) -> Vec<Inc
     if world.include_sdk {
         m.include_sdk = true;
         m.natives = native_classes(&e);
+        (m.native_member_fns, m.native_member_vars) = native_member_types(&e, &m.natives);
         m.int_num = int_num(&e);
         m.str_num = has_str_num(&e);
         m.natives_by_interface = natives_by_interface(&e, &m.natives);
@@ -1497,6 +1647,10 @@ pub(crate) struct Engine<'a> {
     /// Native classes (`@Native`/`@JsPeerInterface`): live as a type means
     /// instantiated, because the object is born in the browser.
     natives: HashSet<ClassId>,
+    /// The native classes that a live native member creates
+    /// ([`native_member_types`]), by method and by field.
+    native_member_fns: HashMap<FunctionElementId, Vec<ClassId>>,
+    native_member_vars: HashMap<VariableId, Vec<ClassId>>,
     /// `(int, num)` from `dart:core`, with the SDK in the world.
     pub(crate) int_num: Option<(ClassId, ClassId)>,
     /// `dart:_runtime` has the production patch's `strNum`: the emitter
@@ -1760,6 +1914,8 @@ impl<'a> Engine<'a> {
             compared_class_refs: HashSet::default(),
             include_sdk: false,
             natives: HashSet::default(),
+            native_member_fns: HashMap::default(),
+            native_member_vars: HashMap::default(),
             int_num: None,
             str_num: false,
             natives_by_interface: HashMap::default(),
