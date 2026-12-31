@@ -815,14 +815,18 @@ fn package_filter() -> Option<std::collections::HashSet<String>> {
         .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
 }
 
-/// Like [`compile`], also returning the per-phase timing [`Report`].
+/// Like [`compile`], also returning the per-phase timing [`Report`]. The
+/// compilation recurses over the expressions, so it has a stack of its own,
+/// whatever the caller's.
 pub fn compile_with_report(
     entry: &std::path::Path,
     sdk_lib: Option<&std::path::Path>,
     packages: Option<&std::path::Path>,
     language: &dartforge_elements::sdk::LanguageOptions,
 ) -> Result<(Emitted, Report), String> {
-    compile_with_report_and_generator(entry, sdk_lib, packages, language, None)
+    dartforge_elements::parallel::on_deep_stack(|| {
+        compile_with_report_and_generator(entry, sdk_lib, packages, language, None)
+    })
 }
 
 /// Whoever produces the generated sources (the build engine, `crates/build`) from

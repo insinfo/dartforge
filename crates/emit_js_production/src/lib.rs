@@ -320,12 +320,24 @@ fn with_compiler_declarations(
 
 /// Compiles `input` in the production profile with the SDK compiled through
 /// our own pipeline (`docs/JS-PRODUCAO-SDK-PROPRIO.md`): not a single byte of
-/// `dart_sdk.js`.
+/// `dart_sdk.js`. It has a stack of its own, whatever the caller's.
 ///
 /// # Errors
 ///
 /// Those of loading, analyzing and emitting the program or the SDK.
 pub fn compile_own_sdk(
+    input: &std::path::Path,
+    sdk_lib: Option<&std::path::Path>,
+    packages: Option<&std::path::Path>,
+    op: Options,
+    language: &dartforge_elements::sdk::LanguageOptions,
+) -> Result<Production, String> {
+    dartforge_elements::parallel::on_deep_stack(|| {
+        compile_own_sdk_here(input, sdk_lib, packages, op, language)
+    })
+}
+
+fn compile_own_sdk_here(
     input: &std::path::Path,
     sdk_lib: Option<&std::path::Path>,
     packages: Option<&std::path::Path>,
@@ -395,13 +407,27 @@ pub fn compile_own_sdk(
 /// Compiles `input` in the production profile.
 ///
 /// `dart_sdk_js` is the DDC runtime (`runtime/ddc/dart_sdk.js`); it is read,
-/// pruned and **embedded** in the result.
+/// pruned and **embedded** in the result. It has a stack of its own, whatever
+/// the caller's.
 ///
 /// # Errors
 ///
 /// Failure to read `dart_sdk_js`, and those of loading, analyzing and
 /// emitting the program.
 pub fn compile(
+    input: &std::path::Path,
+    sdk_lib: Option<&std::path::Path>,
+    packages: Option<&std::path::Path>,
+    dart_sdk_js: &std::path::Path,
+    op: Options,
+    language: &dartforge_elements::sdk::LanguageOptions,
+) -> Result<Production, String> {
+    dartforge_elements::parallel::on_deep_stack(|| {
+        compile_here(input, sdk_lib, packages, dart_sdk_js, op, language)
+    })
+}
+
+fn compile_here(
     input: &std::path::Path,
     sdk_lib: Option<&std::path::Path>,
     packages: Option<&std::path::Path>,

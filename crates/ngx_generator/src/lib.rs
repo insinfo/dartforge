@@ -44,5 +44,6 @@ mod project;
 pub mod scanner;
 pub mod selector;
 mod source_names;
+pub mod stack;
 pub mod template;
 pub mod template_maps;

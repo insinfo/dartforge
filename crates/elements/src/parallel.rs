@@ -16,6 +16,24 @@ const STACK: usize = 1 << 30;
 #[cfg(not(target_pointer_width = "64"))]
 const STACK: usize = 64 << 20;
 
+/// Runs `f` on a thread with the stack of a compilation, and waits for it. The
+/// caller's stack may be small: 1 MB in the main thread on Windows, 2 MB in a
+/// thread of the tests.
+///
+/// # Panics
+///
+/// When `f` panics, with its payload, or when the thread cannot be created.
+pub fn on_deep_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(s, f)
+            .expect("the thread of the compilation")
+            .join()
+            .unwrap_or_else(|p| std::panic::resume_unwind(p))
+    })
+}
+
 /// The limit set by [`set_jobs`]; 0 while there is none.
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
 

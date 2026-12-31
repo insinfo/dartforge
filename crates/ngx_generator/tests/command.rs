@@ -512,3 +512,34 @@ fn template_maps_follow_their_libraries() {
     assert_eq!(changed, json!(["lib/app.ngx.dart"]));
     r.end();
 }
+
+/// The main thread of Windows has 1 MB; the other systems get as little here.
+#[test]
+fn deep_sources_do_not_use_the_stack_of_the_main_thread() {
+    let (_dir, root) = app();
+    let deep = |i: usize| {
+        let text: String = (0..1500).map(|i| format!("\n + 'line {i}'")).collect();
+        let nested = "(".repeat(300) + "n" + &")".repeat(300);
+        format!(
+            "import 'package:ngx_next/core.dart';\n\
+             @Component(selector: 'x-deep{i}', template: '{{{{ {nested} }}}}')\n\
+             class Deep{i} {{ int n = 0; final text = ''{text}; }}\n"
+        )
+    };
+    // Enough files for the workers to have some, too.
+    for i in 0..16 {
+        fs::write(root.join("lib").join(format!("deep{i}.dart")), deep(i)).unwrap();
+    }
+    let mut c = if cfg!(windows) {
+        program(&root, &[])
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", "ulimit -s 1024 && exec \"$0\" \"$1\""]);
+        c.arg(env!("CARGO_BIN_EXE_dartforge-ngx")).arg(&root);
+        c
+    };
+    let done = c.output().unwrap();
+    let text = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{done:?}");
+    assert!(text.starts_with("ngx: 18 written,"), "{text}");
+}
