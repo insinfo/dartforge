@@ -2,7 +2,7 @@
 # W3 proof (docs/PLANO-WASM-MVP.md): Dart programs compiled by
 # `dartforge compile-wasm` — tests/wasm/w3 and programs of corpus/native — run
 # with the same SHA-256 and the output of `dart run` in Wasmtime
-# (dartforge-wasm-run), Node and headless Chrome. The timers program waits in
+# (dartforge-wasm-run), Node and headless Chrome. The timers programs wait in
 # the browser through the host's `setTimeout` (dartforge_resume). Evidence in
 # $OUT (default bench/results/2026-10-21-wasm-w3).
 #
@@ -22,6 +22,7 @@ mkdir -p $WORK $OUT
 PROGRAMS=(
   $ROOT/tests/wasm/w3/hello.dart
   $ROOT/tests/wasm/w3/timers.dart
+  $ROOT/tests/wasm/w3/timer_order.dart
   $ROOT/corpus/native/26_for_in_de_lista.dart
   $ROOT/corpus/native/28_closures_tipadas.dart
   $ROOT/corpus/native/101_json_pilha_e_mapas.dart

@@ -170,18 +170,25 @@ fn copy_to_other_isolate(value: i64) -> Option<Graph> {
 // ---------------------------------------------------------------------------
 // The control port.
 
-/// Serves the pending control messages. Returns `false` if the isolate must end
-/// (`kill`).
-fn serve_control() -> bool {
+/// Serves the pending control messages.
+fn serve_control() {
     // A WebAssembly module has a single isolate and no ports (`dart:isolate`
     // throws `UnsupportedError`, as in dart2wasm): nothing to serve.
     if cfg!(target_arch = "wasm32") {
-        return true;
+        return;
     }
     while let Some(g) = next_control() {
         with_control_message(&g, handle_control_message);
     }
-    !ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down))
+}
+
+/// Whether the isolate must end (`kill`).
+fn isolate_ended() -> bool {
+    // A WebAssembly module has a single isolate, which nobody kills.
+    if cfg!(target_arch = "wasm32") {
+        return false;
+    }
+    ISOLATE.with(|i| i.borrow().as_ref().is_some_and(|e| e.shut_down))
 }
 
 /// Keeps the owner of the materialized message until handling ends. Publication in
@@ -219,11 +226,13 @@ mod tests_control_owner {
             let cap = with_state(|e| e.termination);
             send_kill(None, IMMEDIATE_PRIORITY);
             send_kill(Some(cap + 1), IMMEDIATE_PRIORITY);
-            assert!(serve_control());
+            serve_control();
+            assert!(!isolate_ended());
             assert_eq!(dartforge_exception_pending(), 0);
             // Before the next event: the code after the call still runs.
             send_kill(Some(cap), 1);
-            assert!(!serve_control());
+            serve_control();
+            assert!(isolate_ended());
             assert_eq!(dartforge_exception_pending(), 0);
             send_kill(Some(cap), IMMEDIATE_PRIORITY);
             assert_eq!(dartforge_exception_pending(), 1);
