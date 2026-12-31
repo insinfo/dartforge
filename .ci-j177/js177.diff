@@ -1,0 +1,392 @@
+--- a/crates/world/src/lib.rs
++++ b/crates/world/src/lib.rs
+@@ -802,9 +802,157 @@
+                 .is_some_and(|n| matches!(e.interner.resolve(n.sym), "Native" | "JsPeerInterface"))
+         }) {
+             out.insert(ClassId(i as u32));
++        }
++    }
++    out
++}
++
++/// The native classes that the type string of a `JS()` call creates, as
++/// `dart2js` reads it (`native/behavior.dart`, `processSpecString`). Without
++/// `:` and `;` the whole string is the list of types (`'Blob|Null'`); with
++/// them it is a list of `tag:value` pairs (`'returns:bool;effects:none'`),
++/// and the types are those of `creates:`, or of `returns:` when there is no
++/// `creates:`. The other tags (`depends`, `effects`, `gvn`, `new`, `throws`)
++/// create nothing.
++pub(crate) fn native_spec_classes(
++    e: &WorldInput<'_>,
++    natives: &HashSet<ClassId>,
++    library: LibraryId,
++    spec: &str,
++) -> Vec<ClassId> {
++    if !spec.contains(';') && !spec.contains(':') {
++        return native_type_list(e, natives, library, spec);
++    }
++    let (mut creates, mut returns) = (None, None);
++    for part in spec.split(';') {
++        match part.split_once(':') {
++            Some((k, v)) if k.trim() == "creates" => creates = Some(v),
++            Some((k, v)) if k.trim() == "returns" => returns = Some(v),
++            _ => {}
++        }
++    }
++    match creates.or(returns) {
++        Some(v) => native_type_list(e, natives, library, v),
++        None => Vec::new(),
++    }
++}
++
++/// The native classes of a list of types of `dart2js` (`T1|…|Tn`), each name
++/// looked up in `library`. `void`, `var` and the empty list are "any type that
++/// already exists" and create nothing; neither do `=Object` (a plain
++/// JavaScript object), `Null` and the classes that are not native.
++fn native_type_list(
++    e: &WorldInput<'_>,
++    natives: &HashSet<ClassId>,
++    library: LibraryId,
++    list: &str,
++) -> Vec<ClassId> {
++    let list = list.trim();
++    if matches!(list, "" | "var" | "void") {
++        return Vec::new();
++    }
++    let mut out = Vec::new();
++    for t in list.split('|') {
++        let name = t.split('<').next().unwrap_or("").trim();
++        if name.is_empty() || name.starts_with('=') {
++            continue;
+         }
++        if let Some(sym) = e.interner.lookup(name)
++            && let Some(Element::Class(c)) = e.program.lookup(library, sym).and_then(|b| b.getter)
++            && natives.contains(&c)
++            && !out.contains(&c)
++        {
++            out.push(c);
++        }
+     }
+     out
++}
++
++/// The native classes of the `@Creates('…')` of the members of native
++/// classes, by method and by field: the browser hands back objects of those
++/// classes when the member runs (`NativeBehavior._overrideWithAnnotations` of
++/// dart2js). `CanvasElement.getContext` is `Object?` and creates
++/// `CanvasRenderingContext2D`. `@Returns` only narrows what the member
++/// returns, and dart2js instantiates nothing for it.
++fn native_member_types(
++    e: &WorldInput<'_>,
++    natives: &HashSet<ClassId>,
++) -> (
++    HashMap<FunctionElementId, Vec<ClassId>>,
++    HashMap<VariableId, Vec<ClassId>>,
++) {
++    let p = e.program;
++    let (mut by_function, mut by_variable) = (HashMap::default(), HashMap::default());
++    for &c in natives {
++        let class = p.class(c);
++        let Some(d) = class.decl else { continue };
++        let unit = p.unit(d.unit);
++        let members: &[ast::MemberId] = match &unit.ast.decl(d.decl).kind {
++            ast::DeclKind::Class(cd) => &cd.members,
++            ast::DeclKind::Mixin(md) => &md.members,
++            _ => continue,
++        };
++        let mut by_ast_function: HashMap<u32, Vec<ClassId>> = HashMap::default();
++        let mut by_field: HashMap<u32, Vec<ClassId>> = HashMap::default();
++        for &mid in members {
++            let member = unit.ast.member(mid);
++            let mut types = Vec::new();
++            for a in member.metadata.iter() {
++                if !a
++                    .name
++                    .last()
++                    .is_some_and(|n| e.interner.resolve(n.sym) == "Creates")
++                {
++                    continue;
++                }
++                if let Some(args) = &a.arguments
++                    && let Some(arg) = args.args.first()
++                    && let ast::ExprKind::String(lit) = &unit.ast.expr(arg.value).kind
++                    && let Some(spec) = lit.constant_value()
++                {
++                    for t in native_type_list(e, natives, class.library, &spec.to_string_lossy()) {
++                        if !types.contains(&t) {
++                            types.push(t);
++                        }
++                    }
++                }
++            }
++            if types.is_empty() {
++                continue;
++            }
++            match &member.kind {
++                ast::MemberKind::Method(fid) => {
++                    by_ast_function.insert(fid.0, types);
++                }
++                ast::MemberKind::Field(_) => {
++                    by_field.insert(mid.0, types);
++                }
++                ast::MemberKind::Constructor(_) => {}
++            }
++        }
++        if by_ast_function.is_empty() && by_field.is_empty() {
++            continue;
++        }
++        for &f in class
++            .instance_members
++            .values()
++            .chain(class.static_members.values())
++        {
++            let func = p.function(f);
++            if let FunctionRef::Function { function, .. } = func.node
++                && let Some(t) = by_ast_function.get(&function.0)
++            {
++                by_function.insert(f, t.clone());
++            }
++            if let Some(v) = func.variable
++                && let VariableRef::Field { member, .. } = p.variable(v).node
++                && let Some(t) = by_field.get(&member.0)
++            {
++                by_variable.insert(v, t.clone());
++            }
++        }
++    }
++    (by_function, by_variable)
+ }
+ 
+ /// The native classes whose members the emitter keys by symbols: those of
+@@ -1066,6 +1214,7 @@
+         if op.include_sdk {
+             m.include_sdk = true;
+             m.natives = native_classes(&e);
++            (m.native_member_fns, m.native_member_vars) = native_member_types(&e, &m.natives);
+             m.int_num = int_num(&e);
+             m.str_num = has_str_num(&e);
+             m.natives_by_interface = natives_by_interface(&e, &m.natives);
+@@ -1259,6 +1408,7 @@
+     if world.include_sdk {
+         m.include_sdk = true;
+         m.natives = native_classes(&e);
++        (m.native_member_fns, m.native_member_vars) = native_member_types(&e, &m.natives);
+         m.int_num = int_num(&e);
+         m.str_num = has_str_num(&e);
+         m.natives_by_interface = natives_by_interface(&e, &m.natives);
+@@ -1497,6 +1647,10 @@
+     /// Native classes (`@Native`/`@JsPeerInterface`): live as a type means
+     /// instantiated, because the object is born in the browser.
+     natives: HashSet<ClassId>,
++    /// The native classes that a live native member creates
++    /// ([`native_member_types`]), by method and by field.
++    native_member_fns: HashMap<FunctionElementId, Vec<ClassId>>,
++    native_member_vars: HashMap<VariableId, Vec<ClassId>>,
+     /// `(int, num)` from `dart:core`, with the SDK in the world.
+     pub(crate) int_num: Option<(ClassId, ClassId)>,
+     /// `dart:_runtime` has the production patch's `strNum`: the emitter
+@@ -1760,6 +1914,8 @@
+             compared_class_refs: HashSet::default(),
+             include_sdk: false,
+             natives: HashSet::default(),
++            native_member_fns: HashMap::default(),
++            native_member_vars: HashMap::default(),
+             int_num: None,
+             str_num: false,
+             natives_by_interface: HashMap::default(),
+--- a/crates/world/src/impact.rs
++++ b/crates/world/src/impact.rs
+@@ -65,6 +65,7 @@
+         let s = ft.signature;
+         m.visit_type(s);
+     }
++    native_member_creates(m, Some(f), func.variable);
+     match m.function_node(f) {
+         FunctionRef::Function { unit, function } => {
+             let ctx = Context {
+@@ -394,6 +395,7 @@
+     {
+         m.visit_type(t);
+     }
++    native_member_creates(m, None, Some(v));
+     if let Some((unit, Some(init))) = m.variable_node(v) {
+         let ctx = Context {
+             unit,
+@@ -406,6 +408,21 @@
+     }
+ }
+ 
++/// The `@Creates` of a live member of a native class
++/// ([`crate::native_member_types`]): the classes the browser hands back.
++fn native_member_creates(m: &mut Engine<'_>, f: Option<FunctionElementId>, v: Option<VariableId>) {
++    let mut created = Vec::new();
++    if let Some(cs) = f.and_then(|f| m.native_member_fns.get(&f)) {
++        created.extend(cs.iter().copied());
++    }
++    if let Some(cs) = v.and_then(|v| m.native_member_vars.get(&v)) {
++        created.extend(cs.iter().copied());
++    }
++    for c in created {
++        m.mark_type(c);
++    }
++}
++
+ /// Initializers of the instance fields (and the constants of an enum) of a
+ /// class that has just been instantiated — `fieldInit`,
+ /// `kernel_impact.dart:969`.
+@@ -2613,6 +2630,22 @@
+                 // unrestricted selector, of both kinds.
+                 if m.include_sdk && callee.is_some_and(|s| m.e.interner.resolve(s) == "JS") {
+                     compared_class_refs(m, ctx, arguments);
++                    // `JS('creates:_Response;', '#.fetch(#, #)', …)`: the
++                    // native classes of the type string come from the
++                    // browser, without a `new` in Dart.
++                    if let Some(a) = arguments.args.first()
++                        && let ExprKind::String(lit) = &ast.expr(a.value).kind
++                        && let Some(spec) = lit.constant_value()
++                    {
++                        for c in crate::native_spec_classes(
++                            &m.e,
++                            &m.natives,
++                            ctx.library,
++                            &spec.to_string_lossy(),
++                        ) {
++                            m.mark_type(c);
++                        }
++                    }
+                     if let Some(a) = arguments.args.get(1)
+                         && let ExprKind::String(lit) = &ast.expr(a.value).kind
+                     {
+--- /dev/null
++++ b/crates/emit_js_production/tests/native_behavior.rs
+@@ -0,0 +1,120 @@
++//! The native classes that only the type strings of the SDK name (JS177):
++//! `JS('creates:_Response;', '#.fetch(#, #)', …)` in `Window.fetch` and the
++//! `@Creates('…')`/`@Returns('…')` of the native members. The browser hands
++//! back objects of those classes without a `new` in Dart, as dart2js's
++//! `NativeBehavior` reads them. Before the fix the class stayed out of the
++//! program: `response.blob()` by `dynamic` called the JavaScript method and
++//! gave a `Promise` where a `Blob` was expected.
++use std::path::{Path, PathBuf};
++use std::process::Command;
++
++fn scratch(label: &str) -> PathBuf {
++    let directory = std::env::temp_dir().join(format!(
++        "dartforge-{label}-{}-{}",
++        std::process::id(),
++        std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .unwrap()
++            .as_nanos()
++    ));
++    std::fs::create_dir_all(&directory).unwrap();
++    directory
++}
++
++fn compile(source: &Path, artifact: &Path, level: &str) {
++    let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(source)
++        .arg("-o")
++        .arg(artifact)
++        .arg(level)
++        .output()
++        .unwrap();
++    assert!(
++        result.status.success(),
++        "{level}: {}{}",
++        String::from_utf8_lossy(&result.stdout),
++        String::from_utf8_lossy(&result.stderr)
++    );
++}
++
++/// `window.fetch` in Node, whose `Response` and `Blob` are those of the
++/// browser: `globalThis` is the `Window` and `fetch` answers `hello`.
++#[test]
++#[ignore = "requires the Dart SDK and Node on PATH"]
++fn the_response_of_fetch_is_a_dart_object_by_dynamic() {
++    let directory = scratch("native-behavior-fetch");
++    let source = directory.join("main.dart");
++    std::fs::write(
++        &source,
++        "import 'dart:html';\n\n\
++         Future<void> main() async {\n\
++         \x20 final Blob blob = await window.fetch('/x').then((response) => response.blob());\n\
++         \x20 final dynamic other = await window.fetch('/y');\n\
++         \x20 final String text = await other.text();\n\
++         \x20 print('${blob.size} ${blob.type} $text');\n}\n",
++    )
++    .unwrap();
++    let dom = directory.join("dom.js");
++    std::fs::write(
++        &dom,
++        "globalThis.self = globalThis;\n\
++         class Window {}\n\
++         Object.setPrototypeOf(Window.prototype, Object.getPrototypeOf(globalThis));\n\
++         Object.setPrototypeOf(globalThis, Window.prototype);\n\
++         globalThis.Window = Window;\n\
++         globalThis.window = globalThis;\n\
++         globalThis.fetch = () => Promise.resolve(new Response('hello', \
++         { headers: { 'content-type': 'text/plain' } }));\n",
++    )
++    .unwrap();
++    for level in ["-O1", "-O2", "-O4"] {
++        let artifact = directory.join(format!("main{level}.js"));
++        compile(&source, &artifact, level);
++        let run = Command::new("node")
++            .args(["-e", "require(process.argv[1]);require(process.argv[2])"])
++            .arg(&dom)
++            .arg(&artifact)
++            .output()
++            .unwrap();
++        assert!(
++            run.status.success() && run.stderr.is_empty(),
++            "{level}: {}",
++            String::from_utf8_lossy(&run.stderr)
++        );
++        assert_eq!(
++            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
++            "5 text/plain hello\n",
++            "{level}"
++        );
++    }
++    std::fs::remove_dir_all(directory).unwrap();
++}
++
++/// `CanvasElement.getContext` is `Object?` with
++/// `@Creates('CanvasRenderingContext2D|RenderingContext|RenderingContext2')`:
++/// the program never names those classes, and their native tags are still
++/// registered.
++#[test]
++#[ignore = "requires the Dart SDK"]
++fn the_classes_of_creates_are_registered() {
++    let directory = scratch("native-behavior-creates");
++    let source = directory.join("main.dart");
++    std::fs::write(
++        &source,
++        "import 'dart:html';\n\n\
++         void main(List<String> args) {\n\
++         \x20 if (args.isEmpty) return;\n\
++         \x20 final dynamic g = CanvasElement().getContext('2d');\n\
++         \x20 g.fillRect(0, 0, 1, 1);\n}\n",
++    )
++    .unwrap();
++    for level in ["-O2", "-O4"] {
++        let artifact = directory.join(format!("main{level}.js"));
++        compile(&source, &artifact, level);
++        let text = std::fs::read_to_string(&artifact).unwrap();
++        for tag in ["CanvasRenderingContext2D", "WebGLRenderingContext"] {
++            assert!(text.contains(tag), "{level}: no {tag}");
++        }
++    }
++    std::fs::remove_dir_all(directory).unwrap();
++}
+--- a/docs/PENDENCIAS.md
++++ b/docs/PENDENCIAS.md
+@@ -191,6 +191,7 @@
+ | JS151 prefixo `JS$` de `package:js` | feito | O prefixo sai do nome da classe, do membro de instância, do membro de topo e da chave do objeto literal, nos acessos estáticos e nos dinâmicos; num membro estático de classe ele fica, como no dart2js. O dart2js esquece de tirá-lo em alguns acessos (UP82), e o dartdevc não o tira. `@JS('a.b')` num membro de classe é o caminho `a.b` a partir do objeto. Teste: `legacy_interop_names` do emissor de produção. |
+ | JS152 `constructor`, `prototype` e `__proto__` em classe `@JS` | feito | O nome da propriedade é o do JavaScript, também no acesso dinâmico quando o objeto é do JavaScript; vale também para um membro privado. Como no dart2js, basta uma classe `@JS` de qualquer biblioteca declarar o nome. Um objeto do Dart continua com os seus membros. Caso: `corpus/js/733`; os acessos dinâmicos estão no teste `legacy_interop_names`. |
+ | JS153 `Uri.base` fora do navegador | aberto | Resultado errado sem aviso: devolve uma `Uri` vazia; o dart2js lança `UnsupportedError`. Teste: `corelib/uri_base_test`. |
++| JS177 classe nativa que só o texto de tipo do SDK cita | feito | Resultado errado sem aviso, só em produção, de -O1 a -O4. Em `Blob b = await window.fetch(url).then((r) => r.blob());`, a chamada por `dynamic` ia direto ao `blob` do JavaScript e devolvia a `Promise`, não o `Future<Blob>` do `dart:html`. Em -O1 a conversão lançava `TypeError`; em -O4 a `Promise` chegava ao `readAsDataURL`, que a recusava. A classe `_Response`, dona do `blob` do Dart, só aparece no texto de tipo do `JS()` de `Window.fetch` (`creates:_Response;`), e o mundo fechado não lia esses textos: a classe ficava fora do programa. Agora o mundo lê esses textos como o `NativeBehavior` do dart2js, em dois lugares: o texto de tipo de cada `JS()` vivo do SDK (`creates:`, ou `returns:` quando não há `creates:`, ou o texto inteiro quando não tem rótulos; `void`, `var` e `=Object` não criam nada) e o `@Creates` de cada membro nativo vivo (`getContext` cria `CanvasRenderingContext2D`; o `@Returns` só estreita o tipo e não cria nada). As classes nativas citadas entram no programa, como no dart2js. Achado num aplicativo real. Testes: `crates/emit_js_production/tests/native_behavior.rs`. |
+ | JS154 `developer.log` e `inspect` escrevem no console | aberto | A VM e o dart2js não escrevem nada na saída do programa. Testes: `lib/developer/inspect_test` e `regress_56007_test`. |
+ | JS155 `isA<T>` com `typedef` ou `extension type` sem `@JS` | feito | A chamada era reconhecida pelo nome escrito no argumento de tipo, e um `typedef` ou um tipo inferido ficava sem transformar (`UnimplementedError`). Agora vale o tipo resolvido antes de apagar os tipos de extensão: o `typedef` dá a declaração e a nulidade, e um tipo de extensão sem `@JS` testa `instanceof` com o próprio nome, como o dart2js. As recusas (variável de tipo, primitivo, literal de objeto, *tear-off*) são da FE45. Caso `corpus/js/784`. |
+ | JS156 `toDart` de `JSExportedDartFunction` | feito | A chamada ia para o corpo do SDK, que só lança. Agora é `_jsFunctionToDart` de `dart:js_util`, como faz o transformador do CFE: lê a função Dart que `toJS` e `toJSCaptureThis` guardam no *wrapper*; no SDK em que a extensão é genérica (3.7 em diante) o auxiliar recebe o argumento de tipo dela. Caso `corpus/js/783`. |
