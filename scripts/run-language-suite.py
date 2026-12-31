@@ -112,7 +112,9 @@ language flags of `compile-js`, `compile-wasm` and `aot`: an experiment only
 applies to a library at the tool's current version, and the suite's package
 is at 3.6, the 3.6.2 VM's current version). An experiment DartForge does not
 know is refused at the command line with a diagnostic that names it, so it
-shows as a compile failure (a real, visible gap). The `-Dname=value` of
+shows as a compile failure (a real, visible gap). No tool gets
+`const-functions`, which Dart never released (UNRELEASED): its programs count
+by what the CFE and DartForge say without it. The `-Dname=value` of
 `// SharedOptions=` also go to every tool. Other VM options (optimization
 thresholds) are not passed.
 
@@ -237,9 +239,14 @@ m.main();
 """
 
 
+# Experiments that Dart gave up before a release. No tool gets their option: the front end of
+# 3.6.2 knows the name, but no release has the feature, so what counts is the language without it.
+UNRELEASED = {"const-functions"}
+
+
 def experiments(test):
     """The `--enable-experiment=` names the test asks for in its
-    `// SharedOptions=` and `// VMOptions=` lines, in order."""
+    `// SharedOptions=` and `// VMOptions=` lines, in order, without UNRELEASED."""
     names = []
     try:
         text = open(os.path.join(SDK, test), encoding="utf-8", errors="replace").read()
@@ -252,7 +259,7 @@ def experiments(test):
                 for opt in line[len(key):].split():
                     if opt.startswith("--enable-experiment="):
                         for n in opt[len("--enable-experiment="):].split(","):
-                            if n and n not in names:
+                            if n and n not in names and n not in UNRELEASED:
                                 names.append(n)
     return names
 
@@ -963,7 +970,7 @@ def outcome(r):
 
 
 KNOWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "language-suite-known.txt")
-KNOWN_RULES = ("dart2js", "text", "stack", "crash", "refused", "accepted", "apart")
+KNOWN_RULES = ("dart2js", "text", "numbers", "passes", "stack", "crash", "refused", "thrown", "accepted", "apart")
 
 
 def known_differences(path=KNOWN):
@@ -975,7 +982,7 @@ def known_differences(path=KNOWN):
                 continue
             fields = [x.strip() for x in line.split("|")]
             rule, _, words = fields[2].partition(":") if len(fields) == 4 else ("", "", "")
-            if len(fields) != 4 or not all(fields) or rule not in KNOWN_RULES or (rule in ("refused", "apart")) != bool(words.strip()) or (rule == "apart" and " // " not in words):
+            if len(fields) != 4 or not all(fields) or rule not in KNOWN_RULES or (rule in ("refused", "thrown", "apart")) != bool(words.strip()) or (rule == "apart" and " // " not in words):
                 raise ValueError("%s:%d: expected `targets | program | rule | reason`" % (path, number))
             found.append(tuple(fields))
     return found
@@ -1019,6 +1026,8 @@ def known_reason(tool, test, r, vm_r, web_r, known, level=None):
             words = rule.partition(":")[2].strip()
             said = [e[3] for e in r.get("errors", [])] or [line for line in r["err"].splitlines() if line.startswith("error: ")]
             holds = vm_r["code"] == 0 and r["code"] in (1, -1000) and said and all(words in m for m in said)
+        elif rule.startswith("thrown:"):
+            holds = vm_r["code"] == 0 and r["code"] > 0 and rule.partition(":")[2].strip() in r["err"]
         elif rule == "accepted":
             holds = tool == "static" and vm_r["code"] == 254 and r["code"] == 0
         elif rule == "dart2js":
@@ -1033,6 +1042,10 @@ def known_reason(tool, test, r, vm_r, web_r, known, level=None):
             holds = differs and r["code"] > 0 and web_r["code"] > 0 and words(r) & words(web_r)
         elif rule == "text":
             holds = r["code"] == vm_r["code"] and (web_r is None or differs)
+        elif rule == "numbers":
+            holds = r["code"] == vm_r["code"] and re.sub(r"\d+", "0", r["out"]) == re.sub(r"\d+", "0", vm_r["out"])
+        elif rule == "passes":
+            holds = r["code"] == 0 and vm_r["code"] == 255
         else:
             holds = vm_r["code"] in (252, 253)
         if holds:
