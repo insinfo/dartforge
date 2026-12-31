@@ -429,6 +429,7 @@ pub fn compute(
     }
     // Named parameters and named record fields: the key of the arguments
     // object and the record's *getter* are built by name at run time.
+    let mut positionals = 0;
     for t in 0..table.len() {
         match table.get(dartforge_types::table::TypeId(t as u32)) {
             Type::Function { named, .. } => {
@@ -446,14 +447,26 @@ pub fn compute(
                     };
                 }
             }
-            Type::Record { named, .. } => {
+            Type::Record {
+                positional, named, ..
+            } => {
                 for (s, _) in named.iter() {
                     n.keys.insert(i.resolve(*s).to_string());
                     n.reserved.insert(i.resolve(*s).to_string());
                 }
+                positionals = positionals.max(positional.len());
             }
             _ => {}
         }
+    }
+    // The positional getters (`$1`, `$2`, ...) of every record shape, the
+    // program's and the SDK's (`Iterable.indexed`): the record class names
+    // them `"$" + index` at run time, so a Dart member of the same name
+    // (`const int $1 = 0x31;` of the `charcode` package, a static, an
+    // extension or extension type member) must not make them renamable.
+    for k in 1..=positionals {
+        n.keys.insert(format!("${k}"));
+        n.reserved.insert(format!("${k}"));
     }
     // The helpers that the *bootstrap* and the emitter hang on `dart`, on
     // each library, on the record shapes (`$constRecords`) and on the generic
