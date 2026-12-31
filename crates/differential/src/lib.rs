@@ -78,8 +78,15 @@ pub fn run_program(env: &Environment, program: &Program, op: Options) -> Program
     } else {
         dart_oracle(env, program)
     };
-    // A combined native/JS run still needs the web oracle's stdio state.
-    let production_vm = (direct_vm && op.with_production).then(|| dart_oracle(env, program));
+    let production_oracle = if !op.with_production {
+        None
+    } else if program.prod_follows_dart2js.is_some() {
+        let dir = env.output_dir("dart2js-names", program);
+        Some(oracles::dart2js_names_oracle(env, program, &dir))
+    } else {
+        // A combined native/JS run still needs the web oracle's stdio state.
+        direct_vm.then(|| dart_oracle(env, program))
+    };
     // The WebAssembly target also answers to dart2wasm (`ProgramResult::alternative`).
     let alternative = op
         .wasm
@@ -113,7 +120,7 @@ pub fn run_program(env: &Environment, program: &Program, op: Options) -> Program
                 forge,
                 native: true,
                 production,
-                production_vm,
+                production_oracle,
                 jit,
                 alternative: None,
             };
@@ -128,7 +135,7 @@ pub fn run_program(env: &Environment, program: &Program, op: Options) -> Program
             forge,
             native: true,
             production,
-            production_vm,
+            production_oracle,
             jit: None,
             alternative,
         }
@@ -144,7 +151,7 @@ pub fn run_program(env: &Environment, program: &Program, op: Options) -> Program
             forge,
             native: false,
             production,
-            production_vm,
+            production_oracle,
             jit: None,
             alternative: None,
         }
