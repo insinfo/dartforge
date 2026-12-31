@@ -1065,8 +1065,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     );
                     self.refutable_pattern = saved;
                     if let Some(g) = guard {
-                        let ok = self.lower_expr(ast, *g);
-                        let ok = self.to_bool(ok);
+                        let ok = self.lower_condition(ast, *g);
                         let follows = self.new_block();
                         self.terminate(Terminator::CondBranch {
                             cond: ok,
@@ -1151,8 +1150,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(head);
                 match condition {
                     Some(c) => {
-                        let c = self.lower_expr(ast, *c);
-                        let c = self.to_bool(c);
+                        let c = self.lower_condition(ast, *c);
                         self.terminate(Terminator::CondBranch {
                             cond: c,
                             then_block: fn_body,

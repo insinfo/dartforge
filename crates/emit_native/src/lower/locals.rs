@@ -56,16 +56,17 @@ pub struct LocalConsts(Option<Rc<LocalConst>>);
 #[derive(Debug)]
 pub struct LocalConst {
     name: SymbolId,
-    /// The canonical key and the initializer; `None` for a name that hides the
-    /// constant declared outside (a variable, or a constant without a key).
-    value: Option<(String, ExprId)>,
+    /// The canonical key (`None` when only the execution knows the value) and the
+    /// initializer; `None` for a variable, which hides the constant declared
+    /// outside.
+    value: Option<(Option<String>, ExprId)>,
     /// The constants visible in the initializer.
     pub outer: LocalConsts,
 }
 
 impl LocalConst {
-    pub fn key(&self) -> &str {
-        &self.value.as_ref().expect("visible constant").0
+    pub fn key(&self) -> Option<&str> {
+        self.value.as_ref().expect("visible constant").0.as_deref()
     }
 
     pub fn initializer(&self) -> ExprId {
@@ -86,7 +87,7 @@ impl LocalConsts {
         None
     }
 
-    fn push(&mut self, name: SymbolId, value: Option<(String, ExprId)>) {
+    fn push(&mut self, name: SymbolId, value: Option<(Option<String>, ExprId)>) {
         let outer = std::mem::take(self);
         self.0 = Some(Rc::new(LocalConst { name, value, outer }));
     }
@@ -158,6 +159,9 @@ pub struct Local {
     /// Offset of the name in the declaration (the key of `capture.rs`); `None` for
     /// those bound by value.
     pub offset: Option<usize>,
+    /// A declared local function, not a variable: a call has the position of the
+    /// name (`positions.rs`).
+    pub function: bool,
     /// A mark separate from the value, since zero/null are legitimate assignments.
     pub late: Option<LateLocal>,
 }
@@ -272,9 +276,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         initializer: ExprId,
         key: Option<String>,
     ) {
-        if let Some(key) = key {
-            self.local_consts.push(name, Some((key, initializer)));
-        }
+        self.local_consts.push(name, Some((key, initializer)));
     }
 
     /// `run` with the local constants `consts` in place of the visible ones.
@@ -353,6 +355,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                function: false,
                 late: None,
             },
         );
@@ -426,6 +429,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     finalizable,
                     scope: 0,
                     offset: Some(offset),
+                    function: false,
                     late: None,
                 },
             );
@@ -454,9 +458,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable,
                 scope: 0,
                 offset: Some(offset),
+                function: false,
                 late: None,
             },
         );
+    }
+
+    /// The local `sym`, just declared, is a local function.
+    pub(super) fn mark_local_function(&mut self, sym: SymbolId) {
+        if let Some(local) = self.scopes.last_mut().and_then(|e| e.get_mut(&sym)) {
+            local.function = true;
+        }
     }
 
     /// Enables the `late` semantics. The state of a captured local follows the
@@ -690,6 +702,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             finalizable: origin.finalizable,
             scope: 0,
             offset: None,
+            function: origin.function,
             late,
         }
     }
@@ -713,6 +726,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                function: false,
                 late: None,
             },
         );

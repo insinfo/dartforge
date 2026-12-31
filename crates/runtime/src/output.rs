@@ -922,7 +922,7 @@ mod tests_vm_object_text {
             (cid::view(ty::UINT8, false), "_Uint8ArrayView"),
             (cid::view(ty::FLOAT32X4, true), "_UnmodifiableFloat32x4ArrayView"),
         ] {
-            let view = HEAP.with(|h| h.borrow_mut().new_view(class, bytes, 0, 1));
+            let view = HEAP.with(|h| h.borrow_mut().new_view(class, bytes, 0, 1)).unwrap();
             check(view, name);
         }
         dartforge_arc_frame_close_v1(frame);

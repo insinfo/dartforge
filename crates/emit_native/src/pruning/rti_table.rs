@@ -22,7 +22,8 @@
 //! either is then in the table, which is all the runtime asks of it
 //! (`runtime/src/types.rs`, `dartforge_rti_init_table`). The `B` lines (the
 //! library of each class) stay only when the `dart:mirrors` natives that read
-//! them are live, and a table below `lower::rti::WASM_COMPRESSION_THRESHOLD`
+//! them are live, the `U` lines (the classes no message carries) only when the
+//! program sends messages, and a table below `lower::rti::WASM_COMPRESSION_THRESHOLD`
 //! goes uncompressed, without the decompressor.
 
 use super::{Reach, Summary};
@@ -226,12 +227,23 @@ pub fn rewrite(ir: &str, summaries: &[&Summary], reach: &Reach) -> Option<Rewrit
     let table = read(ir)?;
     let keep = kept(&table, summaries, reach);
     // The `B` lines (library and declared name of each class) only feed the
-    // `dart:mirrors` subset (`runtime/src/compat_jit.rs`).
-    let libraries =
-        reach.names.iter().enumerate().any(|(i, n)| {
-            n.starts_with("dartforge_native_DartForge_mirrors_") && reach.live(i as u32)
-        });
-    let (bytes, compressed) = crate::lower::rti::table_bytes(&table, Some(&keep), libraries);
+    // `dart:mirrors` subset (`runtime/src/compat_jit.rs`), and the `U` lines
+    // (the classes no message carries) the sending of a message.
+    let live = |prefix: &str| {
+        reach
+            .names
+            .iter()
+            .enumerate()
+            .any(|(i, n)| n.starts_with(prefix) && reach.live(i as u32))
+    };
+    let mut optional = Vec::new();
+    if live("dartforge_native_DartForge_mirrors_") {
+        optional.push('B');
+    }
+    if live("dartforge_native_DartForge_port_send") {
+        optional.push('U');
+    }
+    let (bytes, compressed) = crate::lower::rti::table_bytes(&table, Some(&keep), &optional);
     let words = crate::lower::rti::table_words(&bytes);
     let entry = crate::lower::rti::table_entry(compressed);
     let mut global = format!(

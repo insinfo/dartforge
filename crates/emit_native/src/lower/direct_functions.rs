@@ -119,6 +119,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
             Operand::Constant(Constant::Null),
         );
+        self.mark_local_function(name.sym);
 
         // The captures: the free variables visible here, and those of the direct
         // functions the body calls (forwarded).
@@ -185,7 +186,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let base = format!(
             "{}${}",
             self.func.symbol,
-            super::sanitize_symbol(self.ctx.symbol_name(name.sym))
+            crate::hir::local_name_part(self.ctx.symbol_name(name.sym))
         );
         let mut symbol = base.clone();
         let mut k = 1;
@@ -241,6 +242,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         finalizable: c.local.finalizable,
                         scope: 0,
                         offset: c.local.offset,
+                        function: c.local.function,
                         late: None,
                     }
                 }
@@ -256,6 +258,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         finalizable: c.local.finalizable,
                         scope: 0,
                         offset: c.local.offset,
+                        function: c.local.function,
                         late: None,
                     }
                 }
@@ -276,6 +279,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         finalizable: c.local.finalizable,
                         scope: 0,
                         offset: c.local.offset,
+                        function: c.local.function,
                         late: None,
                     }
                 }
