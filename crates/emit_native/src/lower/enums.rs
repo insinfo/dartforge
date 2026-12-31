@@ -665,10 +665,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if super::members::has_body(self.ctx, fid) {
                 let saved = self.unit_id;
                 self.unit_id = unit;
+                // The arguments of an enum value are in a constant context.
+                let saved_context = std::mem::replace(&mut self.in_const_context, true);
                 let evaluated = match &constant.arguments {
                     Some(a) => self.evaluate_args(ast, &a.args),
                     None => Vec::new(),
                 };
+                self.in_const_context = saved_context;
                 let args = self.match_args(fid, &evaluated);
                 self.unit_id = saved;
                 self.call_direct(fid, Some(obj.clone()), args);
