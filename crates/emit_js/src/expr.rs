@@ -662,17 +662,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `n` is the number of type parameters the emitter expects; another
     /// arity is not used.
     pub fn common_instantiation(&self, arguments: &ast::Arguments, n: usize) -> Option<Vec<Ty>> {
+        self.common_instantiation_at(arguments.span.start, n)
+    }
+
+    /// [`Self::common_instantiation`] of the arguments that start at `offset`.
+    pub fn common_instantiation_at(&self, offset: usize, n: usize) -> Option<Vec<Ty>> {
         let inst = (|| {
             let ids = self
                 .ctx
                 .bodies
                 .units
                 .get(self.unit.0 as usize)?
-                .instantiation(arguments.span.start)?;
+                .instantiation(offset)?;
             let tys: Option<Vec<Ty>> = ids.iter().map(|&t| self.common_ty_in_scope(t)).collect();
             tys.filter(|t| t.len() == n)
         })();
-        self.count_instantiation_origin(arguments.span.start, inst.is_some());
+        self.count_instantiation_origin(offset, inst.is_some());
         inst
     }
 
