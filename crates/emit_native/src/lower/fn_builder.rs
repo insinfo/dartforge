@@ -189,6 +189,9 @@ pub struct FnBuilder<'a, 'c> {
     /// canonical getter builds (`constants.rs`): its plain elements go into the
     /// data without hashing (`literals.rs`, `_dfConstAdd`).
     pub const_source_span: Option<dartforge_diagnostics::Span>,
+    /// How the list literal being built stores its elements (`literals.rs`): `I64`,
+    /// `F64` or `I1` in the compact storage of its type, or `Ref`.
+    pub literal_element: Type,
     /// The application (counted from the base of the chain) whose copy of a
     /// mixin member this function is (`members::applications_of`): `super`
     /// resolves after that application of the mixin. 1 outside a copy.
@@ -504,6 +507,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             extra_globals: Vec::new(),
             constant_in_progress: None,
             const_source_span: None,
+            literal_element: Type::Ref,
             mixin_application: 1,
             wildcard_formals: HashMap::new(),
             application_of: None,
@@ -1409,8 +1413,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
         }
         let res_op = self.emit(inst, ret_ty);
+        self.check_exception();
+        res_op
+    }
+
+    /// The check of the pending exception: leaves for the handler, the `finally` or
+    /// the caller if there is one, and goes on in a new block if not.
+    pub fn check_exception(&mut self) {
         if self.is_terminated() {
-            return res_op;
+            return;
         }
         let pending = self.emit(
             Instruction::CallRuntime {
@@ -1458,7 +1469,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
 
         self.set_block(cont_b);
-        res_op
     }
 
     /// The check after every extern, also those that do not throw (the
