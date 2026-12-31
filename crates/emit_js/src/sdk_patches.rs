@@ -410,6 +410,16 @@ final bool _hasUserTiming = JS<bool>(
     return stack;
   }"##,
     ),
+    // The JavaScript error that carries a thrown Dart object has an empty
+    // `name`, as the wrapper of dart2js (`initializeExceptionWrapper`): the
+    // browser then writes no `Error` line at the top of `stack`, the text of
+    // a `StackTrace`, and `String(error)` is the text of the Dart object.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        "      constructor(error) {\n        super();\n        if (error == null) error = #;",
+        "      constructor(error) {\n        super();\n        this.name = \"\";\n        if (error == null) error = #;",
+    ),
     // `getThrown` (live in every program with a `catch`) recognizes a stack
     // overflow by `message.contains('call stack')`: `String.contains` takes a
     // `Pattern`, and its generic path kept `allMatches` with the match
