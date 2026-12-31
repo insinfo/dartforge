@@ -335,6 +335,17 @@ pub struct JsClass {
 }
 
 impl<'a> Ctx<'a> {
+    /// The text of a constant expression, when it is a string.
+    pub(crate) fn constant_text(&self, unit: UnitId, expression: ast::ExprId) -> Option<String> {
+        if let ast::ExprKind::String(s) = &self.program.unit(unit).ast.expr(expression).kind
+            && let Some(value) = s.constant_value()
+        {
+            return Some(value.to_string_lossy());
+        }
+        let value = self.compilation_constant(unit, expression)?;
+        String::from_utf16(value.as_text()?).ok()
+    }
+
     /// Resolves a compilation expression, including imported and local constants.
     /// The private type table keeps evaluator allocations out of emission state.
     pub(crate) fn compilation_constant(
@@ -538,13 +549,10 @@ impl<'a> Ctx<'a> {
         if self.interner.resolve(last.sym) != "JS" || a.name.len() > 2 {
             return None;
         }
-        let name = a.arguments.as_ref().and_then(|args| {
-            let first = args.args.first()?;
-            match &self.program.unit(unit).ast.expr(first.value).kind {
-                ast::ExprKind::String(lit) => lit.constant_value().map(|v| v.to_string_lossy()),
-                _ => None,
-            }
-        });
+        let name = a
+            .arguments
+            .as_ref()
+            .and_then(|args| self.constant_text(unit, args.args.first()?.value));
         Some(name.filter(|n| !n.is_empty()))
     }
 
@@ -854,11 +862,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let args = a.arguments.as_ref()?;
-        let first = args.args.first()?;
-        match &self.program.unit(unit).ast.expr(first.value).kind {
-            ast::ExprKind::String(lit) => lit.constant_value().map(|v| v.to_string_lossy()),
-            _ => None,
-        }
+        self.constant_text(unit, args.args.first()?.value)
     }
 
     /// Map `member → JS name` for the classes of the native hierarchy. It is
