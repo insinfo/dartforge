@@ -5,6 +5,7 @@ pub mod compact_stack_trace;
 pub mod context;
 pub mod contracts;
 pub mod cross;
+mod deeply_immutable;
 mod derived;
 pub use derived::verify_addresses;
 #[cfg(feature = "embedded-llvm")]
@@ -721,6 +722,17 @@ fn emit_ir_internal(
             })
             .collect::<Vec<_>>()
             .join("\n"));
+    }
+
+    let errors = deeply_immutable::errors(
+        &program,
+        &interner,
+        &table,
+        &outline,
+        &weak_references.deeply_immutable,
+    );
+    if !errors.is_empty() {
+        return Err(refusal(&errors, &rejection::summary(&errors)));
     }
 
     let normalized_annotations = dartforge_types::optimization_annotations::normalize(

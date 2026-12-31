@@ -678,6 +678,34 @@ pub fn run_node(env: &Environment, dir: &Path) -> Output {
 /// that must not print the one of a `// sdk-wrong:` program. Not cached: only those few programs run it, and only in `verify` and in
 /// the oracle test.
 pub fn dart2js_oracle(env: &Environment, program: &Program, dir: &Path) -> Output {
+    dart2js_at(env, program, dir, "-O2")
+}
+
+/// `dart compile js -O1` + Node: the reference of the production profile on a
+/// `// prod-follows-dart2js:` program. `-O1` keeps the names of the classes,
+/// as this profile does at every level; from `-O2` on dart2js writes
+/// `minified:xx` in their place. Cached by content hash.
+pub fn dart2js_names_oracle(env: &Environment, program: &Program, dir: &Path) -> Output {
+    let label = match env.oracle(program) {
+        Ok(sdk) => sdk.label("dart2js-O1"),
+        Err(e) => return Output::error(e),
+    };
+    let key = cache_key(program);
+    if let Some(s) = cache_read(env, &label, &key).filter(|s| s.code == 0) {
+        return s;
+    }
+    let _output_lock = match lock_output(dir) {
+        Ok(lock) => lock,
+        Err(error) => return error,
+    };
+    let s = dart2js_at(env, program, dir, "-O1");
+    if s.code == 0 {
+        cache_write(env, &label, &key, &s);
+    }
+    s
+}
+
+fn dart2js_at(env: &Environment, program: &Program, dir: &Path, level: &str) -> Output {
     let sdk = match env.oracle(program) {
         Ok(sdk) => sdk,
         Err(e) => return Output::error(e),
@@ -687,7 +715,7 @@ pub fn dart2js_oracle(env: &Environment, program: &Program, dir: &Path) -> Outpu
     let mut args: Vec<String> = vec![
         "compile".into(),
         "js".into(),
-        "-O2".into(),
+        level.into(),
         "-o".into(),
         compiled.to_string_lossy().into_owned(),
     ];

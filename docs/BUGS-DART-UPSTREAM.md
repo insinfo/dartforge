@@ -98,13 +98,17 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP73 | todas as ferramentas | erro sem captura em programa válido | `stream.cast<int>().first` com um valor de outro tipo completa o mesmo `Future` duas vezes: o `cast` de um `Stream` ignora o `cancelOnError` | continua no 3.14.5 | não buscado |
 | UP74 | dartdevc | resultado errado sem aviso | numa função `async`, um local `late` declarado no corpo de um laço é uma só variável para todas as voltas: um *closure* de uma volta lê o valor de outra | corrigido no 3.14.5 | não buscado |
 | UP76 | CFE | programa inválido aceito; o dart2js quebra | `this()` com o número errado de argumentos, para o construtor primário de um extension type, é aceito, e a chamada lança `NoSuchMethodError` | corrigido no 3.14.5 | não buscado |
+| UP79 | dart2js | parada de programa válido | `debugger()` de `dart:developer` lança `NoSuchMethodError`: o compilador chama uma função global `debugger`, que não existe; `debugger` é uma instrução do JavaScript | continua no 3.14.5 | não buscado |
+| UP80 | dart2js | resultado errado sem aviso | os `arguments` de um evento de `Timeline` se perdem, porque viram as opções de `performance.mark`; `{'startTime': -1}` faz a chamada lançar | continua no 3.14.5 | não buscado |
 | UP82 | dart2js | resultado errado sem aviso | `JS$class` numa classe `@JS` de `package:js` lê `class` quando o objeto vem de um *getter* e `JS$class` quando a classe é construída ali mesmo; o mesmo objeto dá 5 e depois `undefined` | continua no 3.14.5 | não buscado |
 | UP83 | dart2js e dartdevc | parada de programa válido | com um valor em `@JSExport('x')` na classe, que só deveria dar aviso, `createJSInteropWrapper` e `createDartExport` não são transformados: o dart2js recusa o programa e o dartdevc diz que a função não existe | corrigido no 3.14.5 | não buscado |
 | UP84 | dartdevc | parada de programa válido | uma variável local chamada `dart` ou `core` esconde o módulo do *runtime* de mesmo nome, e o código gerado que usa o módulo quebra | corrigido no 3.14.5 | não buscado |
 | UP85 | dart2js | resultado errado sem aviso | o texto de um número sai diferente conforme a forma: `'$x'` constante de `-0.0` dá `0`, e o de 2^63 dá os algarismos do inteiro; de `-O1` em diante, `'$x'` na execução também perde o sinal de `-0.0` quando o compilador sabe que `x` é inteiro | continua no 3.14.5 | não buscado |
 | UP86 | `dart analyze` e CFE | os dois discordam sobre um programa válido | `d() ?? 9007199254740993`, com `d()` do tipo `double?`: o CFE compila (o literal fica `int`), o analisador recusa | continua no 3.14.5 | não buscado |
+| UP87 | VM | texto diferente por sistema | `Float32x4.toString` e `Float64x2.toString` usam o `%f` da biblioteca C do sistema: um NaN negativo sai `-nan` no Linux, `-nan(ind)` no Windows e `nan` no macOS | sem efeito no 3.14.5, que escreve `V128` para todo valor | não buscado |
 | UP89 | dart2js | comportamento incoerente | `bool.fromEnvironment` e `bool.hasEnvironment` sem `const` respondem na condição de `if` e de `?:`, e lançam `UnsupportedError` em qualquer outro lugar | continua no 3.14.5 | não buscado |
 | UP90 | dart2js | resultado errado sem aviso | `-0.0 + 0.0` dá `-0.0`; a VM dá `0.0` | continua no 3.14.5 | não buscado |
+| UP93 | VM | perda de informação numa mensagem | o texto de um erro não capturado, o de `RegExp` e o de um registro terminam no primeiro `\0` | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -1613,6 +1617,48 @@ void main() {
 - **Notes:** Fixed in 3.14.5.
 - *Origem:* N117, `crates/emit_js/tests/rejection/cfe_3_6_2.txt`, 25/12/2026.
 
+### UP79
+
+**dart2js: `debugger()` of `dart:developer` throws**
+
+```dart
+import 'dart:developer';
+
+void main() {
+  print(debugger());
+}
+```
+
+- **Expected:** `true`; the program pauses first if a debugger is attached.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5, `-O1` and `-O4`: `TypeError: init.G.debugger is not a function`; a `catch` in the program sees a `NoSuchMethodError`. `dart run` prints `true`.
+- **Notes:** `developer_patch.dart` declares `@JS('debugger') external void _jsDebugger();`, so the generated code reads a property `debugger` of the global object. In JavaScript `debugger` is a statement and no such property exists. `debugger(when: false)` works.
+- *Origem:* `lib/developer` da suíte oficial; o programa acima.
+
+### UP80
+
+**dart2js: the arguments of a Timeline event are taken as the options of `performance.mark`**
+
+```dart
+import 'dart:developer';
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
+
+@JS('performance.getEntriesByName')
+external JSArray<JSObject> entries(String name);
+
+void main() {
+  Timeline.instantSync('tick', arguments: {'x': 7});
+  print(entries('tick').toDart.first['detail'].dartify());
+  Timeline.instantSync('tock', arguments: {'startTime': -1});
+  print('end');
+}
+```
+
+- **Expected:** `{x: 7}` and `end`: the arguments are data of the event.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5, `-O1` and `-O4`, print `null`, and the second event stops the program with `TypeError: -1 is not a valid timestamp`.
+- **Notes:** the arguments are passed as the second parameter of `performance.mark`, whose members are `detail` and `startTime`. dartdevc passes `{detail: arguments}`.
+- *Origem:* `developer_patch.dart` do dart2js, comparado com o do dartdevc.
+
 ### UP82
 
 **dart2js: the `JS$` prefix of a `package:js` member is only removed in some accesses**
@@ -1730,6 +1776,26 @@ void main() {
 - **Notes:** The CFE falls back to `int` (`visitIntLiteral`); the analyzer makes every integer literal of a `double` context a `double`. With `double v = 9007199254740993;` both refuse, with different messages.
 - *Origem:* `corpus/native/751_integer_literals_that_no_double_holds.dart`.
 
+### UP87
+
+**VM: the text of a NaN in `Float32x4` and `Float64x2` depends on the operating system**
+
+```dart
+import 'dart:typed_data';
+
+void main() {
+  final bits = ByteData(8)..setUint32(0, 0xfff80000);
+  final nan = bits.getFloat64(0);
+  print(nan);
+  print(Float64x2(nan, 1));
+}
+```
+
+- **Expected:** the same text on every system. `double.toString` gives `NaN`, and so does dart2js for `Float64x2`.
+- **Actual:** `dart run` 3.6.2 prints `NaN` for the number. For the pair it prints `[nan, 1.000000]` on macOS, `[-nan(ind), 1.000000]` on Windows and `[-nan, 1.000000]` on Linux x86-64.
+- **Notes:** `Float32x4::ToCString` and `Float64x2::ToCString` (`runtime/vm/object.cc`) format with `%f`, so the text is that of the C library. The documentation gives no format for these two `toString`. On x86-64 the NaN of an invalid operation, such as the square root of a negative number, has the sign set. The code is the same in the sources of 3.13.5; 3.14.5 returns `V128` for every value.
+- *Origem:* `lib/typed_data/regress_55879` da suíte oficial.
+
 ### UP89
 
 **dart2js: `bool.fromEnvironment` without `const` throws, except in the condition of `if` and `?:`**
@@ -1764,6 +1830,23 @@ void main() {
 - **Actual:** `dart compile js`, `-O1` to `-O4`, 3.6.2 and 3.14.5, prints `true`. With `1.5` in place of `1` it prints `false`.
 - **Notes:** `visitAdd` of `ssa/optimize.dart` replaces `x + 0` by `x` when both are integers, "as it is not valid for -0.0", but `-0.0` is an integer for the type analysis.
 - *Origem:* found next to DartFuzz seed 90.
+
+### UP93
+
+**VM: the text of an uncaught error, of a `RegExp` and of a record ends at the first NUL**
+
+```dart
+void main() {
+  print('${RegExp('a\x00b', multiLine: true)}'.codeUnits);
+  print(Error.safeToString((1, 'a\x00b')).codeUnits);
+  throw StateError('a\x00b');
+}
+```
+
+- **Expected:** `RegExp: pattern=a\x00b flags=m`, `Record (1, a\x00b)` and `Bad state: a\x00b`: a NUL is a character like any other in a Dart string.
+- **Actual:** in 3.6.2 and 3.14.5, with `dart run` and with an executable of `dart compile exe`, the texts are `RegExp: pattern=a flags=m`, `Record (1, a)` and `Bad state: a`. The rest of the message is lost.
+- **Notes:** the texts are formatted with `%s` (`RegExp::ToCString` and `UnhandledException::ToErrorCString` in `runtime/vm/object.cc`), which stops at the first NUL.
+- *Origem:* a comparação do texto dos objetos da VM (N151). Caso: `corpus/native/807`.
 
 ## Como repetir
 
@@ -1804,3 +1887,10 @@ antes disso.
 - **SIMD na VM mais lento que o código escalar:**
   [#62618](https://github.com/dart-lang/sdk/issues/62618) e
   [#61087](https://github.com/dart-lang/sdk/issues/61087).
+- **VM 3.6.2 e 3.14.5 (UP92):** um isolado pausado não responde a um `ping` com
+  `Isolate.beforeNextEvent` enquanto ninguém o retoma. Pela documentação de
+  `Isolate.pause`, a pausa só para os eventos da fila, e o `ping` é uma mensagem
+  de controle. O teste oficial `tests/lib/isolate/ping_pause_test.dart` espera a
+  resposta e está em `Skip` por causa da
+  [#37787](https://github.com/dart-lang/sdk/issues/37787). Caso:
+  `corpus/native/536`.

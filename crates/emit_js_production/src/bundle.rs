@@ -240,6 +240,10 @@ pub const STUB_PREAMBLE: &str = "function dart_podado(nome) {\n  const m = 'DART
 /// worker; Node has had `globalThis` since version 12.
 pub const DEFINE_GLOBAL_THIS: &str = "typeof globalThis==\"undefined\"&&Object.defineProperty(self,\"globalThis\",{value:self,writable:true,configurable:true});\n";
 
+/// The line between the SDK and the program, for the passes that treat them
+/// apart. The minifier removes it.
+pub const PROGRAM_START: &str = "// The program.\n";
+
 /// Assembles the single file; `entry` is the call that starts the program
 /// ([`entry_from_mjs`]). `preamble` goes right after the header (empty in
 /// normal mode).
@@ -255,12 +259,7 @@ pub fn assemble(sdk: &str, modules: &[Module], entry: &str, preamble: &str) -> S
     if !sdk.ends_with('\n') {
         out.push('\n');
     }
-    // `dart:html` declares the native result of querySelectorAll as
-    // `List<Node>`. In the browser it is a NodeList, which lacks List's
-    // symbolized methods (`every`, `firstWhere` etc.). DDC's bridge to
-    // JSArray makes those methods available on the native prototype before
-    // running user code; Node/servers have no NodeList.
-    out.push_str("if (typeof NodeList !== 'undefined' && !NodeList.prototype[dartx.every]) dart.registerExtension('NodeList', _interceptors.JSArray);\n");
+    out.push_str(PROGRAM_START);
     // Namespaces of every library, at the top: this is what replaces the
     // `import`/`export` between modules.
     let mut seen = HashSet::default();
@@ -324,17 +323,15 @@ mod tests {
     }
 
     #[test]
-    fn node_list_gets_list_methods_before_user_code() {
+    fn the_program_starts_after_the_sdk() {
         let m = split(
             "main.js",
             "var L$main = Object.create(dart.library);\nL$main.main = function () {};\n",
         );
         let js = assemble("var dart = {};\n", &[m], "L$main.main()", "");
-        let bridge = js
-            .find("dart.registerExtension('NodeList', _interceptors.JSArray)")
-            .unwrap();
-        let main = js.find("L$main.main = function").unwrap();
-        assert!(bridge < main);
+        let (sdk, program) = js.split_once(PROGRAM_START).unwrap();
+        assert!(sdk.contains("var dart = {};"));
+        assert!(program.contains("L$main.main = function"));
     }
 
     #[test]

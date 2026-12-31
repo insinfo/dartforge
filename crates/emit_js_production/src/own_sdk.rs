@@ -165,6 +165,125 @@ fn strip_polyfill(
     }
 }
 
+/// The world holds the functions for the texts of objects that the program
+/// cannot have (`dartforge_world::held_text`): each use, `dart.isForeignObject(x)
+/// ? dart.foreign…(…) : …` or `_native_typed_data.isNativeData(x) || …`, leaves
+/// the text too. A use of another form stays and the verifier brings its
+/// functions back.
+fn strip_held_texts(
+    a: &dartforge_emit_js::Analysis<'_>,
+    world: &dartforge_world::World,
+    e: &mut EmittedWithSdk,
+) {
+    use dartforge_world::HeldText;
+    let input = dartforge_world::WorldInput {
+        program: a.program,
+        interner: a.interner,
+        table: a.table,
+        outline: a.outline,
+        bodies: a.bodies,
+    };
+    let held: Vec<HeldText> = (0..a.program.functions.len())
+        .map(|i| dartforge_elements::model::FunctionElementId(i as u32))
+        .filter(|f| !world.is_live_function(*f))
+        .filter_map(|f| dartforge_world::held_text(input, f))
+        .collect();
+    for (kind, test, value) in [
+        (HeldText::ForeignObject, FOREIGN_TEST, "dart.foreign"),
+        (
+            HeldText::ReadOnlyView,
+            "_native_typed_data.isReadOnlyView(",
+            "_native_typed_data.readOnlyView",
+        ),
+        (HeldText::NativeData, "_native_typed_data.isNativeData(", ""),
+    ] {
+        if held.contains(&kind) {
+            for t in [&mut e.sdk, &mut e.bootstrap] {
+                *t = without_held_text(t, test, value);
+            }
+        }
+    }
+}
+
+const FOREIGN_TEST: &str = "dart.isForeignObject(";
+
+/// `text` without each `<test>x) ? <value>…(…) : `, and without the parentheses
+/// of the whole when only a name remains in them; without each `<test>x) || ` if
+/// `value` is empty.
+fn without_held_text(text: &str, test: &str, value: &str) -> String {
+    let name = |s: &str| {
+        s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_$".contains(c))
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(test) {
+        let (before, from) = rest.split_at(i);
+        out.push_str(before);
+        if value.is_empty()
+            && let Some((argument, after)) = from[test.len()..].split_once(") || ")
+            && name(argument)
+        {
+            rest = after;
+            continue;
+        }
+        let end = (from[test.len()..].split_once(") ? "))
+            .filter(|_| !value.is_empty())
+            .filter(|(argument, _)| name(argument))
+            .and_then(|(_, call)| call.strip_prefix(value)?.split_once('('))
+            .filter(|(function, _)| name(function))
+            .and_then(|(_, call)| call.split_once(") : "))
+            .filter(|(argument, _)| name(argument));
+        if let Some((_, after)) = end {
+            rest = after;
+            if out.ends_with(" (")
+                && let Some((alone, after)) = after.split_once(')')
+                && name(alone)
+            {
+                out.pop();
+                out.push_str(alone);
+                rest = after;
+            }
+        } else {
+            out.push_str(test);
+            rest = &from[test.len()..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod held_text_tests {
+    #[test]
+    fn only_the_form_of_the_patches_leaves_the_text() {
+        let strip = |t| super::without_held_text(t, super::FOREIGN_TEST, "dart.foreign");
+        assert_eq!(
+            strip("return dart.isForeignObject(o) ? dart.foreignSafeText(o) : x(o);"),
+            "return x(o);"
+        );
+        assert_eq!(
+            strip("a = dart.isForeignObject(this) ? dart.foreignRuntimeType() : b;"),
+            "a = b;"
+        );
+        assert_eq!(
+            strip("a + (dart.isForeignObject(o) ? dart.foreignTypeName(o) : b) + c"),
+            "a + b + c"
+        );
+        assert_eq!(
+            super::without_held_text("if (d.is(o) || h.T.is(o)) {}", "d.is(", ""),
+            "if (h.T.is(o)) {}"
+        );
+        for kept in [
+            "if (dart.isForeignObject(o)) f();",
+            "dart.isForeignObject(f(o)) ? dart.foreignSafeText(o) : b",
+            "dart.isForeignObject = function isForeignObject(obj) {",
+        ] {
+            assert_eq!(strip(kept), kept);
+        }
+    }
+}
+
 /// The names whose signature entries the runtime may read.
 #[derive(Default)]
 struct SignatureNames {
@@ -888,6 +1007,7 @@ fn fixed_point(
         }
         strip_unused(&mut e);
         strip_polyfill(a, &world, &mut e);
+        strip_held_texts(a, &world, &mut e);
         let time = t.elapsed();
         report.emit_time += time;
         crate::timing::add("fixed point: emission", time);
@@ -2202,15 +2322,13 @@ pub fn assemble(
         js = crate::rti_rules::prune(&js);
     }
     // The program's rules in one call (`rti_rules::merge_program_rules`):
-    // the program starts at the `NodeList` bridge that `bundle::assemble`
-    // writes right after the SDK.
+    // the program starts at the line that `bundle::assemble` writes right
+    // after the SDK.
     if std::env::var("DARTFORGE_JSPROD_MERGE_RULES").map_or(true, |v| v != "0") {
-        js = crate::parts::per_region(&js, |js, initial| {
-            match js.find("if (typeof NodeList !== 'undefined'") {
-                Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
-                _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
-                _ => js.to_string(),
-            }
+        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
+            Some(start) if initial => crate::rti_rules::merge_program_rules(js, start),
+            _ if !initial => crate::rti_rules::merge_program_rules(js, 0),
+            _ => js.to_string(),
         });
     }
     // After pruning the rules: the table is not a citation.
@@ -2225,12 +2343,10 @@ pub fn assemble(
     // Each part apart (`parts::per_region`): a part's classes do not exist
     // when the initial file loads.
     if std::env::var("DARTFORGE_JSPROD_BATCH_RESOURCES").map_or(true, |v| v != "0") {
-        js = crate::parts::per_region(&js, |js, initial| {
-            match js.find("if (typeof NodeList !== 'undefined'") {
-                Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
-                _ if !initial => crate::rti_rules::batch_part_resources(js),
-                _ => js.to_string(),
-            }
+        js = crate::parts::per_region(&js, |js, initial| match js.find(bundle::PROGRAM_START) {
+            Some(start) if initial => crate::rti_rules::batch_program_resources(js, start),
+            _ if !initial => crate::rti_rules::batch_part_resources(js),
+            _ => js.to_string(),
         });
     }
     crate::timing::add("assembly", t.elapsed());

@@ -2,12 +2,6 @@
 // time zone and entropy (the VM's `runtime/lib/date.cc`, `stopwatch.cc`,
 // `math.cc`). Table in `crates/emit_native/src/nativos.rs`.
 
-/// The starting instant of the process's monotonic clock.
-fn monotonic_start() -> crate::clock::Instant {
-    static START: std::sync::OnceLock<crate::clock::Instant> = std::sync::OnceLock::new();
-    *START.get_or_init(crate::clock::Instant::now)
-}
-
 /// `Stopwatch_frequency`: ticks per second of the `Stopwatch_now` clock
 /// (nanoseconds, like the VM on Linux and macOS).
 #[unsafe(no_mangle)]
@@ -18,7 +12,7 @@ pub extern "C" fn dartforge_native_Stopwatch_frequency() -> i64 {
 /// `Stopwatch_now`: the monotonic clock, in nanoseconds.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Stopwatch_now() -> i64 {
-    monotonic_start().elapsed().as_nanos() as i64
+    crate::clock::monotonic_nanos()
 }
 
 /// `DateTime_currentTimeMicros`: microseconds since the Unix epoch (UTC).
@@ -105,66 +99,31 @@ pub extern "C" fn dartforge_native_Object_equals(this: i64, other_one: i64) -> u
     dartforge_identical(this, other_one)
 }
 
-/// `Object.toString()` (`Object_toString`): `Instance of 'Class'`.
+/// The shared native of `Object.toString` and `Object._toString`.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_native_Object_toString(this: i64) -> i64 {
     // The VM's `Object_toString` also writes numbers (`_Mint` and `_Double` have
     // no `toString` of their own in the source): by cid, without unboxing what is
     // not a number.
-    let (integer, real) = HEAP.with(|h| {
+    use crate::layout::cid;
+    enum Value {
+        Int(i64),
+        Double(f64),
+        Text(String),
+    }
+    let value = HEAP.with(|h| {
         let h = h.borrow();
-        (h.int_of(this), h.double_of(this))
-    });
-    if let Some(i) = integer {
-        return dartforge_to_string_i64(i);
-    }
-    if let Some(d) = real {
-        return dartforge_native_Double_toString(d);
-    }
-    if let Some(t) = simd_string(this) {
-        return HEAP.with(|h| h.borrow_mut().allocate_str(&t));
-    }
-    let cid = dartforge_value_class(this);
-    // A closure: the VM's `Closure::ToCString` — its signature and, for a
-    // tear-off, the function (`from Function 'name':[ static].`).
-    if cid == i64::from(crate::layout::cid::CLOSURE) {
-        // An instantiation (`f<int>`) is described by the function it
-        // instantiates.
-        let code = HEAP.with(|h| {
-            let h = h.borrow();
-            let c = h.closure(this)?;
-            let mut code = c.code;
-            let mut inner = instantiation_parts(&h, &c).map(|(i, _)| i);
-            while let Some(i) = inner {
-                let ci = h.closure(i)?;
-                code = ci.code;
-                inner = instantiation_parts(&h, &ci).map(|(i, _)| i);
-            }
-            Some(code)
-        });
-        let signature = type_text_of_value(this);
-        let from = code
-            .and_then(|code| TEAROFF_NAMES.with(|m| m.borrow().get(&code).cloned()))
-            .map(|(name, is_static)| {
-                format!(" from Function '{name}':{}.", if is_static { " static" } else { "" })
-            })
-            .unwrap_or_default();
-        return HEAP.with(|h| h.borrow_mut().allocate_str(&format!("Closure: {signature}{from}")));
-    }
-    // A `Type` object: the text of its type, like the VM's `Type::ToCString`
-    // (`Error.safeToString(int)` is `int`).
-    if cid == TYPE_CLASS {
-        let t = HEAP.with(|h| h.borrow().object(this).and_then(|o| o.first()).map(|f| f.0));
-        if let Some(t) = t {
-            return dartforge_rti_string(t);
+        match h.class(this) {
+            cid::SMI | cid::MINT => Value::Int(h.int_of(this).unwrap()),
+            cid::DOUBLE => Value::Double(h.double_of(this).unwrap()),
+            _ => Value::Text(vm_object_text(&h, this)),
         }
+    });
+    match value {
+        Value::Int(i) => dartforge_to_string_i64(i),
+        Value::Double(d) => dartforge_native_Double_toString(d),
+        Value::Text(text) => allocate_str(&text),
     }
-    // A generic with reified arguments: the name includes the arguments
-    // (`Instance of 'Caixa<int>'`), like the VM; without arguments, the class's
-    // registered name.
-    let name_str = text_with_arguments(this)
-        .unwrap_or_else(|| CLASS_NAMES.with(|m| m.borrow().get(&cid).cloned()).unwrap_or_default());
-    HEAP.with(|h| h.borrow_mut().allocate_str(&format!("Instance of '{name_str}'")))
 }
 
 /// `Object._haveSameRuntimeType(a, b)`: the same class (the type arguments are

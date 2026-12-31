@@ -30,8 +30,10 @@ pub struct ProgramResult {
     pub native: bool,
     /// The JS production profile (`dartforge-jsprod`, single pruned file).
     pub production: Option<Output>,
-    /// Web VM reference when a combined native/JS run uses a direct native VM.
-    pub production_vm: Option<Output>,
+    /// The production profile's own reference, when it is not the one of the
+    /// development profile: `dart2js -O1` with `// prod-follows-dart2js:`, or
+    /// the web VM when a combined native/JS run uses a direct native VM.
+    pub production_oracle: Option<Output>,
     /// With `--jit`/`--jit-aot`: `forge` came from the ORCv2 JIT, and this
     /// holds its time and, with `--jit-aot`, the AOT of the same IR.
     pub jit: Option<JitRun>,
@@ -275,7 +277,7 @@ impl ProgramResult {
             .program
             .expected
             .as_ref()
-            .or(self.production_vm.as_ref())
+            .or(self.production_oracle.as_ref())
             .or(self.program.prod_follows_vm.as_ref().map(|_| &self.dart))
             .map_or_else(|| self.reference(), Cow::Borrowed);
         // `-O1` keeps the names, as `dart2js -O1`.
@@ -1214,7 +1216,7 @@ mod tests {
             forge: Some(s("TypeError\n", 0)),
             native: false,
             production: Some(s("TypeError\n", 0)),
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         };
@@ -1242,7 +1244,7 @@ mod tests {
             forge: Some(s("ok\n", 0)),
             native: true,
             production: None,
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         };
@@ -1269,7 +1271,7 @@ mod tests {
             forge: Some(s("right\n", 0)),
             native: false,
             production: Some(s("wrong\n", 0)),
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         };
@@ -1301,7 +1303,7 @@ mod tests {
                 forge: Some(s("1\n", 0)),
                 native: false,
                 production: None,
-                production_vm: None,
+                production_oracle: None,
                 jit: None,
                 alternative: None,
             },
@@ -1316,7 +1318,7 @@ mod tests {
                 }),
                 native: false,
                 production: None,
-                production_vm: None,
+                production_oracle: None,
                 jit: None,
                 alternative: None,
             },
@@ -1331,7 +1333,7 @@ mod tests {
                 }),
                 native: false,
                 production: None,
-                production_vm: None,
+                production_oracle: None,
                 jit: None,
                 alternative: None,
             },
@@ -1353,7 +1355,7 @@ mod tests {
             forge: Some(s("value\r\n", 0)),
             native: true,
             production: Some(s("value\n", 0)),
-            production_vm: Some(s("value\n", 0)),
+            production_oracle: Some(s("value\n", 0)),
             jit: None,
             alternative: None,
         };
@@ -1382,7 +1384,7 @@ mod tests {
             forge: Some(s("TypeError\r\nok\r\n", 0)),
             native: true,
             production: Some(s("TypeError\nok\n", 0)),
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         };
@@ -1478,7 +1480,7 @@ mod tests {
             }),
             native: true,
             production: None,
-            production_vm: None,
+            production_oracle: None,
             jit: None,
             alternative: None,
         }];

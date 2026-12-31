@@ -51,7 +51,8 @@ const USAGE: &str = "usage:
       only the oracles: each program must run under dart run and match ddc+node;
       a `// vm-wrong:` program's expected output must differ from the VM's and
       be exactly what dart2js -O2 prints; that of a `// sdk-wrong:` program
-      must differ from what the VM, dart2js -O2 and ddc+node print
+      must differ from what the VM, dart2js -O2 and ddc+node print; on a
+      `// prod-follows-dart2js:` program the VM, ddc and dart2js -O1 differ
   dartforge-differential determinism [--native [--run]] [--production] [--filter TEXT] [--workers 1,4,8]
       runs the same corpus with each number of workers and requires an
       identical report. With --native it compares the LLVM IR emitted for each

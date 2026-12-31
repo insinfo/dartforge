@@ -1189,6 +1189,20 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             })
             .unwrap_or_default();
         let member = format!("{owner}{}", self.ctx.symbol_name(f.name));
+        // The shared runtime serves both profiles. PRODUCT omits the VM service.
+        if self.ctx.product && self.ctx.program.library(f.library).uri == "dart:developer" {
+            match native.as_deref() {
+                Some("Developer_getServiceMajorVersion" | "Developer_getServiceMinorVersion") => {
+                    return Some(Operand::Constant(Constant::Int(0)));
+                }
+                Some(
+                    "Developer_getIsolateIdFromSendPort"
+                    | "Developer_lookupExtension"
+                    | "Developer_registerExtension",
+                ) => return Some(Operand::Constant(Constant::Null)),
+                _ => {}
+            }
+        }
         if let Some(r) = self.inline_string(&member, native.as_deref(), this.as_ref(), args) {
             return Some(r);
         }
@@ -1223,6 +1237,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                 }
                 n
+            }
+            // Keep postEvent's stream checks in the SDK, before it reads this getter.
+            None if recognized
+                && member == "extensionStreamHasListener"
+                && self.ctx.program.library(f.library).uri == "dart:developer" =>
+            {
+                return Some(Operand::Constant(Constant::Bool(false)));
             }
             None if recognized && let Some(op) = self.typed_factory(&member, args) => {
                 return Some(op);

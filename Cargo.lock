@@ -819,6 +819,7 @@ dependencies = [
  "dartforge-local-time",
  "des",
  "flate2",
+ "libc",
  "libz-sys",
  "md-5",
  "rc2",

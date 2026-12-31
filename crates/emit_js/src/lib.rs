@@ -1082,7 +1082,7 @@ pub fn compile_with_options<R>(
     // By default the Dart VM runs our API; with `DARTFORGE_MACROS_NATIVE` (a
     // `dartforge` built with the `native` feature) the executor is the native one
     // (D4). The host reloads the augmentation straight from memory.
-    let program = if dartforge_macros_host::has_macros(&program) {
+    let mut program = if dartforge_macros_host::has_macros(&program) {
         let t = Instant::now();
         let pending = dartforge_macros_host::pending_applications(&program, &interner);
         let mut vm = if pending.is_empty() {
@@ -1179,6 +1179,9 @@ pub fn compile_with_options<R>(
     } else {
         program
     };
+    if let Some(access) = language.private_library_access {
+        program.private_library_access = access;
+    }
     let t = Instant::now();
     let mut table = TypeTable::new();
     table.for_compile = true;
@@ -1423,7 +1426,8 @@ pub fn write_with_options(
 /// * `o.call(x)` with a dynamic `o` that is a JavaScript object is `o(x)`,
 ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
 ///   object keeps its member `call` (JS158; the production profile patches
-///   `operations.dart`, `sdk_patches`).
+///   `operations.dart`, `sdk_patches`);
+/// * `Uri.base` throws where there is no `location`, as in the production profile.
 ///
 /// ```
 /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
@@ -1512,6 +1516,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "    if (this[_map$].delete(element)) {",
             "    if (this[_map$].delete(element ?? null)) {",
+        ),
+        (
+            "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
+            "    return dart.global.location?.href ?? null;",
         ),
     ];
     let mut out = std::borrow::Cow::Borrowed(text);
