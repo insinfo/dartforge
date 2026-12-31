@@ -1,0 +1,606 @@
+diff --git a/crates/elements/src/model.rs b/crates/elements/src/model.rs
+index 2797f998..90ae9b50 100644
+--- a/crates/elements/src/model.rs
++++ b/crates/elements/src/model.rs
+@@ -921,6 +921,16 @@ impl Program {
+             .max()
+             .unwrap_or_default()
+     }
++    /// Whether the program has a library with the native classes of the
++    /// browser (`dart:html` and the others of the DOM).
++    pub fn has_web_library(&self) -> bool {
++        self.libraries.iter().any(|library| {
++            matches!(
++                library.uri.as_str(),
++                "dart:html" | "dart:indexed_db" | "dart:svg" | "dart:web_audio" | "dart:web_gl"
++            )
++        })
++    }
+     pub fn library(&self, id: LibraryId) -> &Library {
+         &self.libraries[id.0 as usize]
+     }
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index 010f545e..dcd12f30 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1427,7 +1427,9 @@ pub fn write_with_options(
+ ///   a `NoSuchMethodError`, as in dart2js and DDC, which lower it so; a Dart
+ ///   object keeps its member `call` (JS158; the production profile patches
+ ///   `operations.dart`, `sdk_patches`);
+-/// * `Uri.base` throws where there is no `location`, as in the production profile.
++/// * `Uri.base` throws where there is no `location`, as in the production profile;
++/// * an object of a host interface whose constructor is not a global, or of
++///   another frame, gets its native class by its tag, as in dart2js (JS183).
+ ///
+ /// ```
+ /// let line = r#"      genericContext[$add]("T" + dart.strSafe(offset + i));"#;
+@@ -1517,6 +1519,38 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
+             "    if (this[_map$].delete(element)) {",
+             "    if (this[_map$].delete(element ?? null)) {",
+         ),
++        (
++            "dart._extensionMap = new Map();\n",
++            concat!(
++                "dart._extensionMap = new Map();\ndart._nativeClassByTag = ",
++                sdk_patches::native_class_by_tag!(),
++                "(dart._extensionMap, dart._extensionType, dart._applyExtension);\n"
++            ),
++        ),
++        (
++            "dart.applyExtension = function applyExtension(name, nativeObject) {\n",
++            "dart.applyExtension = function applyExtension(name, nativeObject) {\n  if (nativeObject[dart._extensionType] != null || dart._nativeClassByTag(nativeObject) != null) return;\n",
++        ),
++        (
++            "          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
++            "          if (classRef == null) classRef = dart._nativeClassByTag(obj);\n          if (classRef == null) classRef = _interceptors.LegacyJavaScriptObject;",
++        ),
++        (
++            "          return dart_rti.instanceType(obj);\n        }\n        return dart_rti._Universe",
++            "          return dart_rti.instanceType(obj);\n        }\n        if (dart._nativeClassByTag(obj) != null) return dart_rti.instanceType(obj);\n        return dart_rti._Universe",
++        ),
++        (
++            "    if (dart.isJsInterop(obj)) return obj[f];",
++            "    if (dart.isJsInterop(obj)) return dart._nativeClassByTag(obj) != null ? dart.dload(obj, field) : obj[f];",
++        ),
++        (
++            "    if (dart.isJsInterop(obj)) return obj[f] = value;",
++            "    if (dart.isJsInterop(obj)) return dart._nativeClassByTag(obj) != null ? dart.dput(obj, field, value) : obj[f] = value;",
++        ),
++        (
++            "  let ftype = dart.getMethodType(obj, symbol);\n",
++            "  let ftype = dart.getMethodType(obj, symbol);\n  if (ftype == null && dart.isJsInterop(obj) && dart._nativeClassByTag(obj) != null) return dart.callMethod(obj, name, typeArgs, args, named, displayName);\n",
++        ),
+         (
+             "    if (!!dart.global.location) {\n      return dart.global.location.href;\n    }\n    return \"\";",
+             "    return dart.global.location?.href ?? null;",
+diff --git a/crates/emit_js/src/own_sdk.rs b/crates/emit_js/src/own_sdk.rs
+index bc9b2da4..48d8b4ea 100644
+--- a/crates/emit_js/src/own_sdk.rs
++++ b/crates/emit_js/src/own_sdk.rs
+@@ -2374,6 +2374,8 @@ pub fn emit_intrinsic(
+                     && e.ctx
+                         .filter
+                         .is_some_and(|f| f.named_source_table().is_some())
++            } else if name == "WEB_PEERS" {
++                e.ctx.production() && e.ctx.program.has_web_library()
+             } else {
+                 SdkMode::flag(&name)?
+             };
+diff --git a/crates/emit_js/src/sdk_patches.rs b/crates/emit_js/src/sdk_patches.rs
+index 0fd9087d..0738096b 100644
+--- a/crates/emit_js/src/sdk_patches.rs
++++ b/crates/emit_js/src/sdk_patches.rs
+@@ -30,6 +30,68 @@
+ use dartforge_elements::sdk::SdkLayout;
+ use std::path::{Path, PathBuf};
+ 
++/// The JavaScript function that finds the native class of an object by its
++/// tag, as dart2js does (`getNativeInterceptor`). The runtime installs each
++/// `@Native` class on the constructor that is a global of this page, which
++/// misses a host interface without one (`DOMFileSystem`) and every object of
++/// another frame. It runs only after the usual lookup finds nothing.
++///
++/// The class goes onto the prototype that has the tag, so the usual lookup
++/// answers from then on; a prototype without a class is remembered. An object
++/// of a subinterface may arrive after one of its superinterface: the marker is
++/// a getter, which looks for the more specific class first. The peers of the
++/// language's own types do not count, as in dart2js, whose table has only the
++/// `@Native` classes.
++macro_rules! native_class_by_tag {
++    () => {
++        r##"((classes, key, install) => {
++  const unknown = new WeakSet(), tagKey = Symbol.toStringTag;
++  const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
++  const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
++  const find = (object, limit, known) => {
++    if (typeof object != "object" || object === null) return known;
++    let first = null;
++    try {
++      first = Object.getPrototypeOf(object);
++      if (first === null || first === Object.prototype || unknown.has(first) || own(object, key)) return known;
++      let tag = own(object, tagKey) ? null : object[tagKey];
++      for (let proto = first; proto !== null && proto !== limit;) {
++        const found = typeof tag == "string" && Object.isExtensible(proto) && !/^(Array|BigInt|Boolean|Error|Function|Number|RangeError|String|Symbol|TypeError)$/.test(tag) && classes.get(tag);
++        if (found) {
++          mark(proto, found);
++          return found;
++        }
++        proto = Object.getPrototypeOf(proto);
++        tag = proto !== null && own(proto, tagKey) ? proto[tagKey] : null;
++      }
++    } catch (_) {}
++    if (first !== null) unknown.add(first);
++    return known;
++  };
++  const mark = (proto, found) => {
++    let peer = proto.constructor;
++    if (typeof peer != "function" || peer.prototype !== proto) {
++      peer = function() {};
++      peer.prototype = proto;
++      define(proto, "constructor", peer);
++    }
++    install(peer, found);
++    Object.defineProperty(proto, key, {
++      get() {
++        return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
++      },
++      set(value) {
++        define(this, key, value);
++      },
++      configurable: true
++    });
++  };
++  return (object) => find(object);
++})"##
++    };
++}
++pub(crate) use native_class_by_tag;
++
+ /// The implementation of `dart:developer`.
+ const DEVELOPER: &str = "_internal/js_dev_runtime/patch/developer_patch.dart";
+ 
+@@ -61,6 +123,94 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
+         "    String uri = Primitives.currentUri();",
+         "    String? uri = Primitives.currentUri();",
+     ),
++    // The native class of an object whose constructor the runtime did not find
++    // among the globals (`native_class_by_tag`). `WEB_PEERS` is `true` in a
++    // program with a web library, the only ones with such classes; the others
++    // keep the code of the SDK.
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
++        "final _extensionMap = JS('', 'new Map()');\n",
++        concat!(
++            "final _extensionMap = JS('', 'new Map()');\n\n",
++            "/// The native class of an object by its JavaScript tag, or null.\n",
++            "final _nativeClassByTag = JS('', r'''",
++            native_class_by_tag!(),
++            "(#, #, #)''', _extensionMap, _extensionType, _applyExtension);\n"
++        ),
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
++        r##"applyExtension(name, nativeObject) {
++"##,
++        "applyExtension(name, nativeObject) {\n  if (JS_GET_FLAG('WEB_PEERS') &&\n      (JS<bool>('!', '#[#] != null', nativeObject, _extensionType) ||\n          JS<bool>('!', '#(#) != null', _nativeClassByTag, nativeObject))) {\n    return;\n  }\n",
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
++        r##"        if (classRef == null) classRef = JS_CLASS_REF(LegacyJavaScriptObject);
++"##,
++        r##"        if (JS_GET_FLAG('WEB_PEERS') && classRef == null) {
++          classRef = JS('', '#(#)', _nativeClassByTag, obj);
++        }
++        if (classRef == null) classRef = JS_CLASS_REF(LegacyJavaScriptObject);
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
++        r##"      // Otherwise assume this is a JS interop object.
++      return TYPE_REF<LegacyJavaScriptObject>();
++"##,
++        r##"      if (JS_GET_FLAG('WEB_PEERS') &&
++          JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
++        return rti.instanceType(obj);
++      }
++      // Otherwise assume this is a JS interop object.
++      return TYPE_REF<LegacyJavaScriptObject>();
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"    if (isJsInterop(obj)) return JS('', '#[#]', obj, f);
++"##,
++        r##"    if (JS_GET_FLAG('WEB_PEERS') &&
++        isJsInterop(obj) &&
++        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
++      return dload(obj, field);
++    }
++    if (isJsInterop(obj)) return JS('', '#[#]', obj, f);
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"    if (isJsInterop(obj)) return JS('', '#[#] = #', obj, f, value);
++"##,
++        r##"    if (JS_GET_FLAG('WEB_PEERS') &&
++        isJsInterop(obj) &&
++        JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
++      return dput(obj, field, value);
++    }
++    if (isJsInterop(obj)) return JS('', '#[#] = #', obj, f, value);
++"##,
++    ),
++    (
++        None,
++        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
++        r##"  var ftype = getMethodType(obj, symbol);
++"##,
++        r##"  var ftype = getMethodType(obj, symbol);
++  if (JS_GET_FLAG('WEB_PEERS') &&
++      ftype == null &&
++      isJsInterop(obj) &&
++      JS<bool>('!', '#(#) != null', _nativeClassByTag, obj)) {
++    return callMethod(obj, name, typeArgs, args, named, displayName);
++  }
++"##,
++    ),
+     // `dart:developer` in production, as in the `developer_patch.dart` of
+     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
+     // extension is registered without a debugger attached (twice is an error),
+diff --git a/crates/emit_js_production/tests/native_classes.rs b/crates/emit_js_production/tests/native_classes.rs
+new file mode 100644
+index 00000000..b773972c
+--- /dev/null
++++ b/crates/emit_js_production/tests/native_classes.rs
+@@ -0,0 +1,134 @@
++//! Native classes of the browser, against dart2js: the class of an object whose
++//! constructor is not a global (a host interface without one, another frame),
++//! the static native members and the mocks of native interfaces.
++
++use std::path::{Path, PathBuf};
++use std::process::{Command, Output};
++
++struct Scratch(PathBuf);
++
++impl Scratch {
++    fn new(name: &str) -> Self {
++        let id = std::process::id();
++        let path = std::env::temp_dir().join(format!("dartforge-{name}-{id}"));
++        let _ = std::fs::remove_dir_all(&path);
++        std::fs::create_dir_all(&path).unwrap();
++        Self(path)
++    }
++}
++
++impl Drop for Scratch {
++    fn drop(&mut self) {
++        let _ = std::fs::remove_dir_all(&self.0);
++    }
++}
++
++fn successful(output: Output, what: &str) -> String {
++    let stderr = String::from_utf8_lossy(&output.stderr);
++    let stdout = String::from_utf8_lossy(&output.stdout);
++    assert!(output.status.success(), "{what}: {stdout}{stderr}");
++    stdout.replace("\r\n", "\n")
++}
++
++fn node(prelude: &Path, artifact: &Path, what: &str) -> String {
++    let mut run = Command::new("node");
++    let output = run.arg("-r").arg(prelude).arg(artifact).output().unwrap();
++    successful(output, what)
++}
++
++fn compile(source: &Path, artifact: &Path, level: &str, ssa: &str) {
++    let output = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
++        .arg(source)
++        .arg("-o")
++        .arg(artifact)
++        .arg(level)
++        .env("DARTFORGE_JSPROD_SSA", ssa)
++        .output()
++        .unwrap();
++    successful(output, &format!("{level} ssa={ssa}"));
++}
++
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn native_classes_are_the_ones_of_dart2js() {
++    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
++    let source = programs.join("native_classes.dart");
++    let prelude = programs.join("native_classes.cjs");
++    let directory = Scratch::new("native-classes");
++    let reference = directory.0.join("reference.js");
++    let output = Command::new("dart")
++        .args(["compile", "js", "-O2", "--no-source-maps"])
++        .arg(&source)
++        .arg("-o")
++        .arg(&reference)
++        .output()
++        .unwrap();
++    successful(output, "dart2js");
++    let expected = node(&prelude, &reference, "dart2js");
++    assert!(expected.contains("frame HTMLDivElement: Node Element HtmlElement DivElement"));
++    assert!(expected.contains("tear-off: A,B,C"));
++    for level in ["-O1", "-O2", "-O3", "-O4"] {
++        for ssa in ["0", "1"] {
++            let artifact = directory.0.join(format!("ours{level}{ssa}.js"));
++            compile(&source, &artifact, level, ssa);
++            let what = format!("{level} ssa={ssa}");
++            assert_eq!(node(&prelude, &artifact, &what), expected, "{what}");
++        }
++    }
++}
++
++/// An object whose tag throws has no native class. (dart2js lets the error out
++/// of the type test.)
++#[test]
++#[ignore = "requires Dart 3.6.2 and Node on PATH"]
++fn a_tag_that_throws_is_no_native_class() {
++    let directory = Scratch::new("hostile-tag");
++    let prelude = directory.0.join("prelude.cjs");
++    let host = "globalThis.self = globalThis; let reads = 0;
++class Hostile { get [Symbol.toStringTag]() { reads++; throw new Error('tag'); } }
++globalThis.make = () => new Hostile();
++globalThis.count = () => reads;\n";
++    std::fs::write(&prelude, host).unwrap();
++    let source = directory.0.join("main.dart");
++    let program = "import 'dart:html'; import 'dart:js_interop';
++@JS() external JSAny make(); @JS() external int count();
++void main() { for (var i = 0; i < 3; i++) { print((make() as Object) is Node); } print(count()); }\n";
++    std::fs::write(&source, program).unwrap();
++    for level in ["-O1", "-O4"] {
++        let artifact = directory.0.join(format!("ours{level}.js"));
++        compile(&source, &artifact, level, "1");
++        let text = node(&prelude, &artifact, level);
++        assert_eq!(text, "false\nfalse\nfalse\n1\n", "{level}");
++    }
++}
++
++/// The lookup exists only in a program with a web library.
++#[test]
++#[ignore = "requires Dart 3.6.2"]
++fn a_program_without_a_web_library_has_no_lookup_by_tag() {
++    let directory = Scratch::new("no-tag-lookup");
++    for (name, program, with) in [
++        (
++            "interop",
++            "import 'dart:js_interop'; @JS() external JSAny make(); \
++             void main() { final dynamic o = make(); print(o is List); print(o.name); o.name = 1; o.run(); }",
++            false,
++        ),
++        (
++            "web",
++            "import 'dart:html'; import 'dart:js_interop'; @JS() external JSAny make(); \
++             void main() { print((make() as Object) is Node); }",
++            true,
++        ),
++    ] {
++        let source = directory.0.join(format!("{name}.dart"));
++        std::fs::write(&source, program).unwrap();
++        for level in ["-O1", "-O4"] {
++            let artifact = directory.0.join(format!("{name}{level}.js"));
++            compile(&source, &artifact, level, "1");
++            let text = std::fs::read_to_string(&artifact).unwrap();
++            assert_eq!(text.contains("HTML"), with, "{name} {level}");
++            assert_eq!(text.contains("isExtensible"), with, "{name} {level}");
++        }
++    }
++}
+diff --git a/crates/emit_js_production/tests/programs/native_classes.cjs b/crates/emit_js_production/tests/programs/native_classes.cjs
+new file mode 100644
+index 00000000..4723e81c
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/native_classes.cjs
+@@ -0,0 +1,44 @@
++// The host of `native_classes.dart`: interfaces without a global constructor,
++// those of another frame, and the static members of three native classes.
++'use strict';
++const vm = require('vm');
++globalThis.window = globalThis;
++globalThis.self = Object.create(globalThis);
++self.scheduleImmediate = (f) => { Promise.resolve(null).then(f); };
++
++const host = (tag, parent, members) => {
++  const prototype = Object.create(parent, Object.getOwnPropertyDescriptors(members));
++  Object.defineProperty(prototype, Symbol.toStringTag, {value: tag, configurable: true});
++  return prototype;
++};
++const entry = host('FileSystemEntry', Object.prototype, {get name() { return 'entry.txt'; }});
++const prototypes = {
++  DOMFileSystem: host('DOMFileSystem', Object.prototype, {get name() { return 'temporary'; }}),
++  WebKitFileSystem: host('WebKitFileSystem', Object.prototype, {get name() { return 'old'; }}),
++  FileSystemFileEntry: host('FileSystemFileEntry', entry, {get isFile() { return true; }}),
++  unknown: host('SomethingElse', Object.prototype, {}),
++};
++const frame = vm.runInContext(`
++  const define = (type, tag) => { Object.defineProperty(type.prototype, Symbol.toStringTag, {value: tag, configurable: true}); return type; };
++  class Node {} define(Node, 'Node');
++  class Element extends Node { get id() { return this.value ?? 'div-id'; } set id(v) { this.value = v; } getAttribute(n) { return n + '!'; } } define(Element, 'Element');
++  class HTMLElement extends Element {} define(HTMLElement, 'HTMLElement');
++  class HTMLDivElement extends HTMLElement {} define(HTMLDivElement, 'HTMLDivElement');
++  class HTMLFutureElement extends HTMLElement {} define(HTMLFutureElement, 'HTMLFutureElement');
++  class Blob {} define(Blob, 'Blob');
++  ({Element, HTMLElement, HTMLDivElement, HTMLFutureElement, Blob, error: Error, string: String})`, vm.createContext({}));
++globalThis.make = (kind) => {
++  if (kind.startsWith('frame:')) return new frame[kind.split(':')[1]]('text');
++  switch (kind) {
++    case 'plain': return {name: 'plain'};
++    case 'bare': return Object.create(null);
++    case 'proxy': return new Proxy({}, {});
++    default: return Object.create(prototypes[kind]);
++  }
++};
++globalThis.MediaSource = class MediaSource { static isTypeSupported(type) { return type === 'text/html'; } };
++globalThis.CSS = class CSS {
++  static escape(name) { return name.toUpperCase(); }
++  static supports(...args) { return args.length === 1 ? args[0] === 'grid' : args[1] === 'grid'; }
++};
++globalThis.Notification = class Notification { static get permission() { return 'granted'; } };
+diff --git a/crates/emit_js_production/tests/programs/native_classes.dart b/crates/emit_js_production/tests/programs/native_classes.dart
+new file mode 100644
+index 00000000..b072002f
+--- /dev/null
++++ b/crates/emit_js_production/tests/programs/native_classes.dart
+@@ -0,0 +1,142 @@
++// Native classes of objects without a global constructor, static native members
++// and mocks of native interfaces: `native_classes.cjs` gives the host objects.
++// ignore_for_file: deprecated_member_use, non_constant_identifier_names
++import 'dart:html';
++import 'dart:js_interop';
++import 'dart:svg' show SvgElement;
++
++@JS()
++external JSAny? make(String kind);
++
++/// The most specific of a few classes that [value] has.
++String kinds(Object? value) => [
++      if (value is Node) 'Node',
++      if (value is Element) 'Element',
++      if (value is HtmlElement) 'HtmlElement',
++      if (value is DivElement) 'DivElement',
++      if (value is SvgElement) 'SvgElement',
++      if (value is FileSystem) 'FileSystem',
++      if (value is Entry) 'Entry',
++      if (value is FileEntry) 'FileEntry',
++      if (value is Blob) 'Blob',
++    ].join(' ');
++
++/// The names of the host, as members of a Dart class.
++class SameNames {
++  int MediaSource = 1, CSS = 2, Notification = 3;
++  int isTypeSupported = 4, supports = 5, permission = 6, escape = 7;
++}
++
++class Mock {
++  @override
++  dynamic noSuchMethod(Invocation i) {
++    final arguments = i.positionalArguments.join(',');
++    print('  ${i.isSetter ? 'set' : i.isGetter ? 'get' : 'call'} $arguments');
++    if (i.memberName == #name) return 'mock';
++    if (i.memberName == #confirm) return i.positionalArguments.first == 'yes';
++    return null;
++  }
++}
++
++class FakeWindow extends Mock implements Window {
++  @override
++  String? get status => 'real';
++}
++
++void check(String label, Object? Function() body) {
++  try {
++    print('$label: ${body()}');
++  } catch (error) {
++    print(
++        '$label: throws ${error is TypeError ? 'TypeError' : error is NoSuchMethodError ? 'NoSuchMethodError' : 'other'}');
++  }
++}
++
++void main() {
++  // No global constructor: the tag alone names the class.
++  check('file system', () => kinds(make('DOMFileSystem')));
++  check('cast', () => (make('DOMFileSystem') as FileSystem).name);
++  check('alias', () => (make('WebKitFileSystem') as FileSystem).name);
++  // The dynamic call is the first use of the object.
++  check('dynamic read', () {
++    final dynamic entry = make('FileSystemFileEntry');
++    return '${entry.name} ${entry.isFile}';
++  });
++  check('subinterface', () => kinds(make('FileSystemFileEntry')));
++  // Another frame: its own prototypes, a superinterface first.
++  for (final kind in [
++    'HTMLElement',
++    'HTMLDivElement',
++    'HTMLElement',
++    'HTMLFutureElement',
++    'Element',
++    'HTMLDivElement',
++    'HTMLFutureElement',
++    'Blob',
++  ]) {
++    check('frame $kind', () => kinds(make('frame:$kind')));
++  }
++  check('member', () => (make('frame:HTMLDivElement') as DivElement).id);
++  check('dynamic call', () {
++    final dynamic div = make('frame:HTMLDivElement');
++    return div.getAttribute('title');
++  });
++  check('dynamic write', () {
++    final dynamic div = make('frame:HTMLDivElement:write');
++    div.id = 'written';
++    return div.id;
++  });
++  // Not native: a plain object, one without a prototype, an unknown tag, a
++  // proxy, and the types of the language in another frame.
++  for (final kind in [
++    'plain',
++    'bare',
++    'unknown',
++    'proxy',
++    'frame:error',
++    'frame:string'
++  ]) {
++    check(kind, () => '[${kinds(make(kind))}]');
++  }
++  check('unknown cast', () => make('unknown') as Node);
++
++  // JS184: static members of a native class live on the host's object.
++  check('static method', () => MediaSource.isTypeSupported('text/html'));
++  check('renamed', () => Css.supportsCondition('grid'));
++  check('two names', () => Css.supports('display', 'grid'));
++  check('tear-off', () {
++    final escape = Css.escape;
++    return [
++      escape('a'),
++      ...['b', 'c'].map(Css.escape)
++    ].join(',');
++  });
++  check('getter', () => Notification.permission);
++  final names = SameNames()..supports += int.parse('1');
++  check(
++      'same names',
++      () => [
++            names.MediaSource,
++            names.CSS,
++            names.Notification,
++            names.isTypeSupported,
++            names.supports,
++            names.permission,
++            names.escape
++          ]);
++  check('null getter', () => Notification.maxActions);
++
++  // A mock of a native interface forwards what it does not declare.
++  final fake = FakeWindow();
++  final Window window_ = fake;
++  final dynamic untyped = fake;
++  check('mock getter', () => '${fake.name} ${window_.name} ${untyped.name}');
++  check('mock setter', () => window_.name = 'typed');
++  check('mock dynamic setter', () => untyped.name = 'dynamic');
++  // Nobody reads this one.
++  check('mock setter alone', () => window_.defaultStatus = 'alone');
++  check('mock method',
++      () => '${window_.confirm('yes')} ${untyped.confirm('no')}');
++  check('mock null', () => window_.closed);
++  check('mock own member', () => '${window_.status} ${untyped.status}');
++}
+diff --git a/crates/world/src/constants.rs b/crates/world/src/constants.rs
+index 36fcd095..68c0c45b 100644
+--- a/crates/world/src/constants.rs
++++ b/crates/world/src/constants.rs
+@@ -333,6 +333,7 @@ impl<'a> Constants<'a> {
+             "DEV_COMPILER" | "SOUND_NULL_SAFETY" => Some(Value::Bool(true)),
+             "OMIT_IMPLICIT_CHECKS" => Some(Value::Bool(self.omit_implicit_checks.get())),
+             "NAMED_SOURCE_NAMES" => Some(Value::Bool(self.named_source_names.get())),
++            "WEB_PEERS" => Some(Value::Bool(p.has_web_library())),
+             "MINIFIED" | "LEGACY" | "EXTRA_NULL_SAFETY_CHECKS" | "PRINT_LEGACY_STARS" => {
+                 Some(Value::Bool(false))
+             }

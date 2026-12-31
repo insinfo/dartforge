@@ -7,12 +7,24 @@ use std::process::Command;
 #[test]
 #[ignore = "requires the Dart SDK and Node on PATH"]
 fn legacy_names_match_dart2js() {
-    let program = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs/legacy_interop_names");
+    matches_dart2js("legacy_interop_names");
+}
+
+/// A name given by any constant, and the receiver of a call through an
+/// external getter.
+#[test]
+#[ignore = "requires the Dart SDK and Node on PATH"]
+fn legacy_getters_match_dart2js() {
+    matches_dart2js("legacy_interop_getters");
+}
+
+fn matches_dart2js(name: &str) {
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
+    let program = programs.join(name);
     let expected = std::fs::read_to_string(program.join("expected.txt"))
         .unwrap()
         .replace("\r\n", "\n");
-    let directory =
-        std::env::temp_dir().join(format!("dartforge-legacy-names-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("dartforge-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let artifact = directory.join("main.js");
     for level in ["-O1", "-O2", "-O4"] {

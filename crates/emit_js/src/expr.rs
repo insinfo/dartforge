@@ -3668,11 +3668,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     }
 
     pub fn emit_static_get(&mut self, c: ClassId, n: &str, mk: MemberKind) -> (Js, Ty) {
-        if self.ctx.is_js_class(c) && self.ctx.is_js_member_kind(&mk) {
-            let js = self
-                .ctx
-                .js_static_ref(Some(c), self.ctx.lib_of_class(c), &mk, n);
+        if let Some(js) = self.ctx.js_class_static_ref(c, mk, n) {
             return match mk {
+                MemberKind::Method(fid) if !self.ctx.production() && !self.ctx.is_js_class(c) => {
+                    let ty = self.ctx.fn_ty(fid);
+                    (self.tearoff_static(&js, &ty), ty)
+                }
                 MemberKind::Method(fid) => (self.js_static_tearoff(fid, &js), self.ctx.fn_ty(fid)),
                 MemberKind::Getter(fid) => {
                     let ret = self
@@ -7036,21 +7037,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         )
                     }
                     IdentTarget::Static(c, mk) => {
-                        if self.ctx.is_js_class(c) {
-                            let smk = self.ctx.declared_static(c, &name, true).unwrap_or(mk);
-                            if self.ctx.is_js_member_kind(&smk) {
-                                let target_js = self.ctx.js_static_ref(
-                                    Some(c),
-                                    self.ctx.lib_of_class(c),
-                                    &smk,
-                                    &name,
-                                );
-                                let v = self.assert_interop(v.clone(), vty);
-                                return (
-                                    Js::new(format!("{target_js} = {}", v.at(P_ASSIGN)), P_ASSIGN),
-                                    Ty::Dynamic,
-                                );
-                            }
+                        let smk = self.ctx.declared_static(c, &name, true).unwrap_or(mk);
+                        if let Some(target_js) = self.ctx.js_class_static_ref(c, smk, &name) {
+                            let v = self.assert_interop(v.clone(), vty);
+                            return (
+                                Js::new(format!("{target_js} = {}", v.at(P_ASSIGN)), P_ASSIGN),
+                                Ty::Dynamic,
+                            );
                         }
                         let cls = self.class_ref(c);
                         (
@@ -7438,12 +7431,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .declared_static(k, name, true)
                 .or_else(|| self.ctx.declared_static(k, name, false))
             {
-                if self.ctx.is_js_class(k) && self.ctx.is_js_member_kind(&mk) {
-                    return Some((
-                        self.ctx
-                            .js_static_ref(Some(k), self.ctx.lib_of_class(k), &mk, name),
-                        true,
-                    ));
+                if let Some(js) = self.ctx.js_class_static_ref(k, mk, name) {
+                    return Some((js, true));
                 }
                 return Some((
                     format!(

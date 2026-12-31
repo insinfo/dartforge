@@ -286,6 +286,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Production: the function that a member of JavaScript holds, to be called
+    /// without the object it was read from, as in dart2js. The checks of the
+    /// value, where the level has them, already separate the two.
+    pub(crate) fn without_receiver(&self, read: Js) -> Js {
+        if self.ctx.production() && !read.code.ends_with(')') {
+            Js::prim(format!("(0, {})", read.code))
+        } else {
+            read
+        }
+    }
+
     /// Call of a function value.
     pub fn emit_fn_value_call(
         &mut self,
@@ -301,6 +312,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let (args, ret, targs) = self.emit_args_for(fty, arguments, expected);
                 let mut all = targs;
                 all.extend(args);
+                // A static or a top level of JavaScript.
+                let f = if f.code.starts_with("dart.global.") {
+                    self.without_receiver(f.clone())
+                } else {
+                    f.clone()
+                };
                 (
                     Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
                     ret,
@@ -1103,9 +1120,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 ..
                             }
                         );
+                        // A getter that a JavaScript object has is called on it
+                        // (`o.m(x)`), so the function sees `o` as `this`, as in
+                        // dart2js and the DDC. Type arguments do not exist there.
+                        let on_receiver = explicit
+                            && dynamic_call
+                            && self.ctx.is_js_member_kind(&m.kind)
+                            && arguments.args.iter().all(|a| a.name.is_none());
+                        if on_receiver && arguments.args.is_empty() {
+                            let call = format!("{}{access}()", recv.at(P_PRIMARY));
+                            return (Js::prim(call), Ty::Dynamic);
+                        }
                         if explicit
                             && !arguments.args.is_empty()
-                            && (typed_call || dynamic_call && arguments.type_args.is_empty())
+                            && (typed_call
+                                || on_receiver
+                                || dynamic_call && arguments.type_args.is_empty())
                         {
                             let (targs, args, named, ret) = if typed_call {
                                 let (args, ret, targs) =
@@ -1149,7 +1179,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                         getter, *r, recv_ty, name, &mty, false,
                                     );
                                 }
-                                let call = if typed_call {
+                                let call = if typed_call || on_receiver {
                                     let mut all = targs;
                                     all.extend(args);
                                     format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
@@ -1360,7 +1390,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             FunctionKind::Getter | FunctionKind::ImplicitAccessor => {
                 // The getter of the same extension, which may be a written one.
                 self.forced_ext = access;
-                let (g, gty) = self.try_extension_get(recv, recv_ty, name)?;
+                let (mut g, gty) = self.try_extension_get(recv, recv_ty, name)?;
+                if self.ctx.interop_extension_member(fid).is_some() {
+                    g = self.without_receiver(g);
+                }
                 Some(self.emit_fn_value_call(&g, &gty, arguments, expected))
             }
             _ => None,
@@ -1626,25 +1659,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return r;
             }
         }
-        if self.ctx.is_js_class(c) && self.ctx.is_js_member_kind(&mk) {
-            let js = self
-                .ctx
-                .js_static_ref(Some(c), self.ctx.lib_of_class(c), &mk, name);
+        if let Some(js) = self.ctx.js_class_static_ref(c, mk, name) {
+            let interop = self.ctx.is_js_class(c);
             return match mk {
                 MemberKind::Method(fid) => {
                     let fty = self.ctx.fn_ty(fid);
                     let saved = self.interop_args;
-                    self.interop_args = true;
+                    self.interop_args = interop;
                     let (args, ret, _) = self.emit_args_for(&fty, arguments, expected);
                     self.interop_args = saved;
-                    (
-                        self.js_null_check(
-                            Js::prim(format!("{js}({})", args.join(", "))),
-                            &mk,
-                            &ret,
-                        ),
-                        ret,
-                    )
+                    let call = Js::prim(format!("{js}({})", args.join(", ")));
+                    let call = if interop {
+                        self.js_null_check(call, &mk, &ret)
+                    } else {
+                        call
+                    };
+                    (call, ret)
                 }
                 MemberKind::Field(vid) => {
                     let ty = self.ctx.var_ty(vid);
