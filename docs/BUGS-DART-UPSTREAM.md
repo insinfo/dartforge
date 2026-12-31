@@ -118,6 +118,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP98 | CFE | programa inválido aceito | o inicializador de um construtor constante pode ler um getter ou uma variável estática, desde que ninguém crie o objeto com `const` | corrigido no 3.14.5 só para o getter de nível superior; o de classe continua | não buscado |
 | UP103 | dartdevc | programa válido que não roda | um `Iterable` cujo `iterator` vem de uma classe ou de um *mixin* que não é `Iterable` não pode ser percorrido por `for`, *spread* nem `List.of` | continua no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
+| UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2059,6 +2060,31 @@ void main() {
 - **Expected:** `Oops` and `false`. The documentation of `Record.==` uses this very program: it "will print the "Oops", because `pair == pair` is defined to be equal to `"a" == "a" & double.nan == double.nan`, which is false".
 - **Actual:** the VM (JIT and AOT) and `dart2js` (`-O1` and `-O2`), 3.6.2 and 3.14.5, print only `true`. `dart2js` answers `false` when the compiler does not know that the field is a `double`. In the VM, `_Record.==` (`record_patch.dart`) starts with `if (identical(this, other)) return true;`. With a field whose own `==` returns `false`, the VM does not call it; `dart2js` calls it and answers `false`.
 - *Origem:* N218, revisão da igualdade de registros do nativo, 31/12/2026.
+
+### UP114
+
+**CFE: a constructor tear-off through a deferred prefix is refused with the type arguments of the class, and accepted with type arguments after the name**
+
+`main.dart`:
+
+```dart
+import 'lib.dart' deferred as p;
+void main() async {
+  await p.loadLibrary();
+  print(p.G<int>.named);
+}
+```
+
+`lib.dart`:
+
+```dart
+class G<T> { G.named(); }
+```
+
+- **Expected:** Prints `Closure: () => G<int> from Function 'G.named': static.`, as it does without `deferred`. `dart analyze` finds no error.
+- **Actual:** `dart run` 3.6.2 and 3.14.5 refuse the program: `The static type of the explicit instantiation operand must be a generic function type but is 'Type'.`
+- **Notes:** The reverse also happens. `print(p.G.named<int>);` is accepted through the deferred prefix and prints the same closure. Without `deferred` the front end refuses it (`A constructor tear-off can't have type arguments after the constructor name.`), and `dart analyze` refuses it in both cases.
+- *Origem:* programa sobre a identidade das instanciações por prefixo `deferred` (N83), 31/12/2026.
 
 ## Como repetir
 
