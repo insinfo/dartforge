@@ -1309,8 +1309,8 @@ pub(crate) fn emit_rules_with(ctx: &Ctx, m: &ModState, sdk: bool) -> String {
         if ctx.program.class(c).decl.is_none() {
             continue;
         }
-        if ctx.interop_ext_types.contains(&c) {
-            continue; // erased to `_interceptors|JSObject` in the recipes
+        if ctx.interop_ext_types.contains(&c) || ctx.is_static_interop_class(c) {
+            continue; // erased in the recipes (`Ctx::interop_erasure`)
         }
         if ctx.is_js_class(c) {
             entries.push(format!(
@@ -1478,11 +1478,9 @@ fn rule_recipe(ctx: &Ctx, t: &Ty, class: ClassId) -> String {
         nullable,
     } = t
     {
-        if ctx.interop_ext_types.contains(c) {
-            if let Some(e) = ctx.erase_ext(*c, args) {
-                let e = if *nullable { e.with_nullable(true) } else { e };
-                return rule_recipe(ctx, &e, class);
-            }
+        if let Some(e) = ctx.interop_erasure(*c, args) {
+            let e = if *nullable { e.with_nullable(true) } else { e };
+            return rule_recipe(ctx, &e, class);
         }
     }
     match t {

@@ -1135,15 +1135,14 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 args,
                 nullable,
             } => {
-                // Interop extension type: the recipe is that of the
+                // A `@staticInterop` class is any JavaScript object, and in an
+                // interop extension type the recipe is that of the
                 // representation type (`JSArray<JSString>` →
                 // `_interceptors|JSArray<core|Object?>`, `JSString` →
                 // `core|String`), as DDC emits.
-                if self.ctx.interop_ext_types.contains(class) {
-                    if let Some(t) = self.ctx.erase_ext(*class, args) {
-                        let t = if *nullable { t.with_nullable(true) } else { t };
-                        return self.recipe(&t, unbound, used_fn, used_class);
-                    }
+                if let Some(t) = self.ctx.interop_erasure(*class, args) {
+                    let t = if *nullable { t.with_nullable(true) } else { t };
+                    return self.recipe(&t, unbound, used_fn, used_class);
                 }
                 let mut s = self.ctx.class_recipe(*class);
                 // Declared arity, always: `raw|Caixa<@>`, never `raw|Caixa`
