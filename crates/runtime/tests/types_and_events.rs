@@ -200,8 +200,11 @@ fn subtyping_and_evaluation() {
         assert_ne!(recipe(declared), recipe(sorted));
         assert_eq!(recipe(sorted), recipe("F<0;V;0;;a:C202!,z:C201>"));
         assert!(sub(declared, sorted) && sub(sorted, declared));
-        let [x, y, other] = [declared, sorted, "F<0;V;0;;z:C201,a:C202>"].map(|r| dartforge_rti_object_type(recipe(r)));
-        assert!(x != y && dartforge_rti_type_equal(x, y) == 1 && dartforge_rti_type_equal(y, x) == 1);
+        let [x, y, other] = [declared, sorted, "F<0;V;0;;z:C201,a:C202>"]
+            .map(|r| dartforge_rti_object_type(recipe(r)));
+        assert!(
+            x != y && dartforge_rti_type_equal(x, y) == 1 && dartforge_rti_type_equal(y, x) == 1
+        );
         assert_eq!(dartforge_rti_type_hash(x), dartforge_rti_type_hash(y));
         assert!(dartforge_rti_type_equal(x, other) == 0 && dartforge_rti_type_equal(x, 0) == 0);
 

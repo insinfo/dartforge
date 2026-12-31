@@ -2232,7 +2232,8 @@ pub const LARGE_REQUEST_WORDS: usize = 1 << 13;
 
 /// More body words than any address space of the supported targets has room for
 /// (at most `layout::TOO_MANY_WORDS`, the size of a length that overflows).
-const MAX_REQUEST_WORDS: usize = (isize::MAX as usize >> 3) >> if usize::BITS == 64 { 17 } else { 0 };
+const MAX_REQUEST_WORDS: usize =
+    (isize::MAX as usize >> 3) >> if usize::BITS == 64 { 17 } else { 0 };
 
 #[allow(unsafe_code)]
 impl Heap {

@@ -185,7 +185,9 @@ impl Heap {
             panic!("compiler bug: view over something that is not a typed list");
         };
         let ty = type_of_cid(cid).expect("runtime bug: view with the cid of another class");
-        let end = len.checked_mul(element_size(ty)).and_then(|bytes| bytes.checked_add(offset))?;
+        let end = len
+            .checked_mul(element_size(ty))
+            .and_then(|bytes| bytes.checked_add(offset))?;
         if end > b.bytes {
             return None;
         }
