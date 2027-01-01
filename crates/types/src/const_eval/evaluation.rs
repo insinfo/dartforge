@@ -2060,15 +2060,15 @@ impl<'a> Engine<'a> {
                     (self.core.bool_, InstanceState::Bool(b))
                 })
             }
-            BinaryOp::Gt => l.state.greater(&r.state).map(|s| (self.core.bool_, s)),
+            BinaryOp::Gt => l.state.greater(&r.state, self.table.web_target).map(|s| (self.core.bool_, s)),
             BinaryOp::GtEq => l
                 .state
-                .greater_or_equal(&r.state)
+                .greater_or_equal(&r.state, self.table.web_target)
                 .map(|s| (self.core.bool_, s)),
-            BinaryOp::Lt => l.state.less(&r.state).map(|s| (self.core.bool_, s)),
+            BinaryOp::Lt => l.state.less(&r.state, self.table.web_target).map(|s| (self.core.bool_, s)),
             BinaryOp::LtEq => l
                 .state
-                .less_or_equal(&r.state)
+                .less_or_equal(&r.state, self.table.web_target)
                 .map(|s| (self.core.bool_, s)),
             BinaryOp::Shl => l.state.shift_left(&r.state).map(|s| (self.core.int, s)),
             BinaryOp::Shr => l.state.shift_right(&r.state).map(|s| (self.core.int, s)),
@@ -2132,6 +2132,10 @@ impl<'a> Engine<'a> {
             let same = self.compare_unknown(l, r);
             let double = matches!(l.state, InstanceState::Double(_));
             return Ok(same.filter(|same| !(*same && double)));
+        }
+        // `0.0 == -0.0`, whose bits differ.
+        if let (InstanceState::Double(Some(a)), InstanceState::Double(Some(b))) = (&l.state, &r.state) {
+            return Ok(Some(a == b));
         }
         Ok(self.identical_state(&l.state, &r.state))
     }
@@ -2208,7 +2212,13 @@ impl<'a> Engine<'a> {
         }
     }
 
-    /// `InstanceState.isIdentical` (and `equalEqual`, which is the same here).
+    /// Whether `i` and `d` have the same numerical value; on the web an `int` is
+    /// the `double` it rounds to.
+    fn int_equals_double(&self, i: i64, d: f64) -> bool {
+        super::value::order_int_double(i, d, self.table.web_target) == Some(std::cmp::Ordering::Equal)
+    }
+
+    /// `InstanceState.isIdentical` (and `equalEqual`, except for two doubles).
     fn identical_state(&mut self, l: &InstanceState, r: &InstanceState) -> Option<bool> {
         match (l, r) {
             (InstanceState::Bool(a), b) => {
@@ -2222,7 +2232,7 @@ impl<'a> Engine<'a> {
                 let a = (*a)?;
                 match b {
                     InstanceState::Int(b) => Some(a == (*b)?),
-                    InstanceState::Double(b) => Some((*b)? == a as f64),
+                    InstanceState::Double(b) => Some(self.int_equals_double(a, (*b)?)),
                     _ => Some(false),
                 }
             }
@@ -2239,7 +2249,7 @@ impl<'a> Engine<'a> {
                         }
                         Some(a.to_bits() == b.to_bits())
                     }
-                    InstanceState::Int(b) => Some(a == (*b)? as f64),
+                    InstanceState::Int(b) => Some(self.int_equals_double((*b)?, a)),
                     _ => Some(false),
                 }
             }

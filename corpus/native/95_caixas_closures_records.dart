@@ -1,3 +1,4 @@
+// vm-wrong: a record compared with itself answers `true` without comparing its fields; with a field `double.nan` the documentation of `Record.==` asks for `false` (UP113)
 // Caixas, closures e records no espaço unificado (docs/NATIVO-ESPACO-UNIFICADO.md
 // §2.10, §5.3): `identical` de `double` (1.0, -0.0, NaN) pelos bits, inteiros
 // nos limites do Smi (±2^62, 2^63-1, -2^63) com aritmética e `identical` por

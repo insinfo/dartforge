@@ -273,6 +273,7 @@ dartforge_native_Double_getIsNaN	f64:scalar	u8:scalar	0	1	pending
 dartforge_native_Double_getIsNegative	f64:scalar	u8:scalar	0	1	pending
 dartforge_native_Double_greaterThan	f64:scalar,f64:scalar	u8:scalar	0	1	pending
 dartforge_native_Double_greaterThanFromInteger	f64:scalar,i64:scalar	u8:scalar	0	1	pending
+dartforge_native_Double_greaterThanInteger	f64:scalar,i64:scalar	u8:scalar	0	1	pending
 dartforge_native_Double_mul	f64:scalar,f64:scalar	f64:scalar	0	1	pending
 dartforge_native_Double_sub	f64:scalar,f64:scalar	f64:scalar	0	1	pending
 dartforge_native_EventHandler_TimerMillisecondClock	-	i64:scalar	0	1	pending
