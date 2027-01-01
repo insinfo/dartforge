@@ -120,6 +120,14 @@ impl FnEmitter<'_, '_> {
             })
     }
 
+    /// The member that `e` reads or writes, or its operator, is that of an
+    /// extension or of an extension type: a call, whatever the type that the
+    /// receiver erases to has under that name.
+    fn calls_extension(&self, e: ExprId) -> bool {
+        self.common_resolution(e)
+            .is_some_and(|r| r.is_extension_member(self.ctx.program))
+    }
+
     fn numeric_loop_value(
         &self,
         e: ExprId,
@@ -127,8 +135,7 @@ impl FnEmitter<'_, '_> {
         arrays: &mut Vec<SymbolId>,
         raw: &mut HashMap<ExprId, Ty>,
     ) -> bool {
-        // An operator declared in an extension type is a call.
-        if self.ext_type_member(e).is_some() {
+        if self.calls_extension(e) {
             return false;
         }
         match &self.expr(e).kind {
@@ -222,7 +229,7 @@ impl FnEmitter<'_, '_> {
                         return false;
                     };
                     s != index
-                        && self.ext_type_member(*e).is_none()
+                        && !self.calls_extension(*e)
                         && self.lookup_local(s).is_some_and(|l| {
                             self.ctx.is_num_like(&l.ty)
                                 && !l.ty.is_nullable()
@@ -292,7 +299,7 @@ impl FnEmitter<'_, '_> {
         else {
             return None;
         };
-        if self.name(name.sym) != "length" {
+        if self.name(name.sym) != "length" || self.calls_extension(right) {
             return None;
         }
         let bound = self.loop_identifier(target)?;

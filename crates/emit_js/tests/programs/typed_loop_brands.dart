@@ -86,6 +86,57 @@ String offset(Int32List a) {
   }
 }
 
+extension type Limited(Int32List list) implements List<int> {
+  int get length => 2;
+}
+
+int limited(Limited a) {
+  var sum = 0;
+  for (var i = 0; i < a.length; i++) {
+    sum += a[i];
+  }
+  return sum;
+}
+
+extension type Boxed(Int32List list) {}
+
+extension on Boxed {
+  int operator [](int i) => 7 + i;
+}
+
+int boxed(Int32List a, Boxed b) {
+  var sum = 0;
+  for (var i = 0; i < a.length; i++) {
+    sum += b[i];
+  }
+  return sum;
+}
+
+extension type Trigger(int value) {}
+
+late void Function() onAdd;
+
+extension on Trigger {
+  int operator +(int n) {
+    onAdd();
+    return n;
+  }
+}
+
+String replaced(Int32List a, Int32List b, Trigger t) {
+  onAdd = () => b = Int32List(0);
+  var sum = 0;
+  try {
+    for (var i = 0; i < a.length; i++) {
+      sum += t + 1;
+      sum += b[i];
+    }
+    return '$sum';
+  } on RangeError catch (error) {
+    return '$sum:range=${error.invalidValue}';
+  }
+}
+
 void main() {
   final a = Float32List.fromList([0.1, 0.2, 0.3]);
   final b = Int16List.fromList([-7, 8, 9]);
@@ -110,4 +161,7 @@ void main() {
   print('Int32List=${sum4(t4)}:readonly=${sum4(t4.asUnmodifiableView())}:view=${sum4(Int32List.view(t4.buffer, t4.elementSizeInBytes, t4.length - 1))}:empty=${sum4(Int32List(0))}');
   final t5 = Uint32List.fromList([0, 2147483648, 4294967295]);
   print('Uint32List=${sum5(t5)}:readonly=${sum5(t5.asUnmodifiableView())}:view=${sum5(Uint32List.view(t5.buffer, t5.elementSizeInBytes, t5.length - 1))}:empty=${sum5(Uint32List(0))}');
+  final own = Int32List.fromList([1, 2, 3, 4]);
+  print('limited=${limited(Limited(own))} boxed=${boxed(own, Boxed(own))}');
+  print('replaced=${replaced(own, own, Trigger(0))}');
 }

@@ -93,7 +93,7 @@ fn mixed_width_reads_preserve_precision_signedness_and_checked_fallbacks() {
             assert_eq!(production.js.matches(" <= 4294967296").count(), 7);
             assert_eq!(production.js.matches(" = t$typedReadGuard").count(), 8);
             let helper = helper_expression(&production.js);
-            for name in ["mutate", "offset"] {
+            for name in ["mutate", "offset", "limited", "boxed", "replaced"] {
                 let start = production
                     .js
                     .find(&format!("function {name}("))
@@ -102,7 +102,7 @@ fn mixed_width_reads_preserve_precision_signedness_and_checked_fallbacks() {
                 let body = &body[..body.find("\n};").expect("function end")];
                 assert!(
                     !body.contains(" = t$typedReadGuard"),
-                    "effectful/offset loop versioned: {name}"
+                    "effectful, offset or extension loop versioned: {name}"
                 );
             }
             for guard in production
