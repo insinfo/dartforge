@@ -79,3 +79,4 @@
 3	705_private_members_of_a_mixin_of_another_library	parameter check	the argument of a `covariant` parameter or field that the mixin narrows is no longer checked
 3	841_default_type_of_a_bound	parameter check	the default type arguments of dynamic calls of generic functions are no longer checked against their bounds (`void Function(Never)` for `T extends void Function(T)`), as in dart2js
 3	964_default_types_of_torn_off_extension_members	parameter check	the default type arguments of dynamic calls of generic functions are no longer checked against their bounds (`List<dynamic>` for `Y extends List<int>`), as in dart2js
+3	521_function_as_a_supertype_before_3_0	implicit downcast	the implicit conversion of a `dynamic` value to `Function` is no longer checked

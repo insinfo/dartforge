@@ -2064,12 +2064,18 @@ impl<'a> Engine<'a> {
                     (self.core.bool_, InstanceState::Bool(b))
                 })
             }
-            BinaryOp::Gt => l.state.greater(&r.state, self.table.web_target).map(|s| (self.core.bool_, s)),
+            BinaryOp::Gt => l
+                .state
+                .greater(&r.state, self.table.web_target)
+                .map(|s| (self.core.bool_, s)),
             BinaryOp::GtEq => l
                 .state
                 .greater_or_equal(&r.state, self.table.web_target)
                 .map(|s| (self.core.bool_, s)),
-            BinaryOp::Lt => l.state.less(&r.state, self.table.web_target).map(|s| (self.core.bool_, s)),
+            BinaryOp::Lt => l
+                .state
+                .less(&r.state, self.table.web_target)
+                .map(|s| (self.core.bool_, s)),
             BinaryOp::LtEq => l
                 .state
                 .less_or_equal(&r.state, self.table.web_target)
@@ -2138,7 +2144,9 @@ impl<'a> Engine<'a> {
             return Ok(same.filter(|same| !(*same && double)));
         }
         // `0.0 == -0.0`, whose bits differ.
-        if let (InstanceState::Double(Some(a)), InstanceState::Double(Some(b))) = (&l.state, &r.state) {
+        if let (InstanceState::Double(Some(a)), InstanceState::Double(Some(b))) =
+            (&l.state, &r.state)
+        {
             return Ok(Some(a == b));
         }
         Ok(self.identical_state(&l.state, &r.state))
@@ -2219,7 +2227,8 @@ impl<'a> Engine<'a> {
     /// Whether `i` and `d` have the same numerical value; on the web an `int` is
     /// the `double` it rounds to.
     fn int_equals_double(&self, i: i64, d: f64) -> bool {
-        super::value::order_int_double(i, d, self.table.web_target) == Some(std::cmp::Ordering::Equal)
+        super::value::order_int_double(i, d, self.table.web_target)
+            == Some(std::cmp::Ordering::Equal)
     }
 
     /// `InstanceState.isIdentical` (and `equalEqual`, except for two doubles).
@@ -2566,6 +2575,21 @@ impl<'a> Engine<'a> {
     }
 
     // -- Names -----------------------------------------------------------------
+
+    /// The type of the literal `dynamic` or `Never`, with or without a prefix, for an
+    /// expression without a resolution.
+    pub(super) fn core_type_literal(&self, u: UnitId, e: ExprId) -> Option<TypeId> {
+        let a = self.ast(u);
+        let name = match &a.expr(e).kind {
+            ExprKind::Identifier(n) => self.interner.resolve(n.sym),
+            _ => (self.body.units.get(u.0 as usize)?).prefixed_core_type(a, self.interner, e)?,
+        };
+        match name {
+            "dynamic" => Some(self.core.dynamic_),
+            "Never" => Some(self.core.never),
+            _ => None,
+        }
+    }
 
     fn property(
         &mut self,
@@ -3383,22 +3407,10 @@ impl<'a> Engine<'a> {
             _ => {}
         }
         // `dynamic`/`Never`/`void` as type literals.
-        if let ExprKind::Identifier(n) = &self.ast(u).expr(e).kind {
-            match self.interner.resolve(n.sym) {
-                "dynamic" if res.is_none() => {
-                    return Constant::Value(Value::new(
-                        self.core.type_,
-                        InstanceState::Type(Some(self.core.dynamic_)),
-                    ));
-                }
-                "Never" if res.is_none() => {
-                    return Constant::Value(Value::new(
-                        self.core.type_,
-                        InstanceState::Type(Some(self.core.never)),
-                    ));
-                }
-                _ => {}
-            }
+        if res.is_none()
+            && let Some(t) = self.core_type_literal(u, e)
+        {
+            return Constant::Value(Value::new(self.core.type_, InstanceState::Type(Some(t))));
         }
         if !self.inferred_(u) {
             let t = self.the_static(u, e);

@@ -301,7 +301,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         let result = (|| {
             while !self.at_op(Op::RParen) {
                 let name = if self.at_identifier() && self.at_op_at(1, Op::Colon) {
-                    let name = self.identifier();
+                    let name = self.expect_identifier()?;
                     self.advance();
                     Some(name)
                 } else {
@@ -2328,10 +2328,10 @@ impl<'s, 'i> Parser<'s, 'i> {
         let mut names = Vec::new();
         match self.kind() {
             Kind::Ident => {
-                names.push(self.identifier());
+                names.push(self.word());
                 while self.at_op(Op::Dot) && self.at_identifier_at(1) {
                     self.advance();
-                    names.push(self.identifier());
+                    names.push(self.word());
                 }
             }
             Kind::Keyword(kw) => {

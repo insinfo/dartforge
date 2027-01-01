@@ -653,7 +653,9 @@ fn name_in_constructor_scope(
     if inf.program.prefixes_in_unit(unit).contains_key(&the_name) {
         return InScope::Prefix;
     }
-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
+    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
+        && inf.program.core_type_visible(unit, None, the_name)
+    {
         return InScope::Builtin;
     }
     InScope::None_

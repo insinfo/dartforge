@@ -407,26 +407,6 @@ pub enum TypeContext {
     Hierarchy,
 }
 
-/// `prefix.sym` names `dart:core`'s `dynamic` or `Never`: the unit's library
-/// imports `dart:core` with that prefix and its combinators let `sym` through
-/// (`import 'dart:core' as core; core.dynamic d;`).
-pub(crate) fn core_through_prefix(
-    program: &Program,
-    the_unit: UnitId,
-    prefix: SymbolId,
-    sym: SymbolId,
-) -> bool {
-    let lib = program.unit(the_unit).library;
-    program.library(lib).imports.iter().any(|i| {
-        Some(i.library) == program.core
-            && i.prefix == Some(prefix)
-            && i.combinators.iter().all(|c| match c {
-                ast::Combinator::Show(ns) => ns.iter().any(|n| n.sym == sym),
-                ast::Combinator::Hide(ns) => !ns.iter().any(|n| n.sym == sym),
-            })
-    })
-}
-
 /// The analyzer's code and arguments for a type name that does not resolve
 /// to a type (`_ErrorHelper.reportNullOrNonTypeElement`,
 /// `an611:src/dart/resolver/named_type_resolver.dart:515-643`): `found` means
@@ -791,37 +771,6 @@ impl<'a> OutlineResolver<'a> {
         }
         self.warn(unit_id, type_name_diagnostic(context, found, text, range));
     }
-    /// The name `sym` from the `dart:core` namespace is in scope without a
-    /// prefix: the library does not import core explicitly (the implicit
-    /// import), or imports it without a prefix with combinators that let it
-    /// through.
-    fn visible_core(&self, the_unit: UnitId, sym: SymbolId) -> bool {
-        let lib = self.program.unit(the_unit).library;
-        if Some(lib) == self.program.core {
-            return true;
-        }
-        // Like the outline's implicit core (`elements::outline`): only the import
-        // of the defining unit counts (`LibraryFileKind`'s
-        // `hasDartCoreImport`); an augmentation's
-        // `import 'dart:core' as prefix0;` does not hide the library's `dynamic`.
-        let principal = self.program.library(lib).units.first().copied();
-        let imports = &self.program.library(lib).imports;
-        let from_core: Vec<_> = imports
-            .iter()
-            .filter(|i| Some(i.library) == self.program.core && Some(i.unit) == principal)
-            .collect();
-        if from_core.is_empty() {
-            return true;
-        }
-        from_core.iter().any(|i| {
-            i.prefix.is_none()
-                && i.combinators.iter().all(|c| match c {
-                    ast::Combinator::Show(ns) => ns.iter().any(|n| n.sym == sym),
-                    ast::Combinator::Hide(ns) => !ns.iter().any(|n| n.sym == sym),
-                })
-        })
-    }
-
     fn warn(&mut self, the_unit: UnitId, d: Diagnostic) {
         self.diagnostics.push(d);
         self.warning_units.push(the_unit);
@@ -2648,9 +2597,12 @@ impl<'a> OutlineResolver<'a> {
                     // `Never<int>`: `_buildTypeArguments`'s wrong count, on the
                     // whole type). `dynamic` and `Never` come from the `dart:core`
                     // namespace: with core only through a prefix, they are undefined.
-                    let special = self.interner.lookup("dynamic") == Some(sym)
-                        || self.interner.lookup("Never") == Some(sym);
-                    if special && !self.visible_core(unit_id, sym) {
+                    // A declaration of the program with the name comes first (`class Never {}`).
+                    let found = (self.program.lookup_in_unit(unit_id, sym)).and_then(|b| b.getter);
+                    let special = found.is_none()
+                        && (self.interner.lookup("dynamic") == Some(sym)
+                            || self.interner.lookup("Never") == Some(sym));
+                    if special && !self.program.core_type_visible(unit_id, None, sym) {
                         if !crate::scope::should_ignore_undefined(
                             self.program,
                             self.interner,
@@ -2662,21 +2614,19 @@ impl<'a> OutlineResolver<'a> {
                         }
                         return self.table.invalid(self.core.dynamic_);
                     }
-                    let builtin = self.interner.lookup("dynamic") == Some(sym)
-                        || self.interner.lookup("Never") == Some(sym);
-                    if builtin && !args.is_empty() {
+                    if special && !args.is_empty() {
                         self.warn(
                             unit_id,
                             type_arguments_diagnostic(&text, 0, args.len(), span),
                         );
                     }
-                    if self.interner.lookup("dynamic") == Some(sym) {
+                    if special && self.interner.lookup("dynamic") == Some(sym) {
                         return self.core.dynamic_;
                     }
                     if self.interner.lookup("void") == Some(sym) {
                         return self.core.void_;
                     }
-                    if self.interner.lookup("Never") == Some(sym) {
+                    if special {
                         return if is_nullable {
                             self.table.decorate(
                                 self.core.null,
@@ -2686,7 +2636,7 @@ impl<'a> OutlineResolver<'a> {
                             self.core.never
                         };
                     }
-                    if self.interner.lookup("Null") == Some(sym) {
+                    if matches!(found, Some(Element::Class(c)) if Some(c) == self.core.null_class) {
                         return self.core.null;
                     }
                     // `FutureOr` is only `dart:async`'s when it is in scope
@@ -2935,12 +2885,16 @@ impl<'a> OutlineResolver<'a> {
                         }
                     }
                     if self.interner.lookup("dynamic") == Some(member)
-                        && core_through_prefix(self.program, unit_id, prefix, member)
+                        && self
+                            .program
+                            .core_type_visible(unit_id, Some(prefix), member)
                     {
                         return self.core.dynamic_;
                     }
                     if self.interner.lookup("Never") == Some(member)
-                        && core_through_prefix(self.program, unit_id, prefix, member)
+                        && self
+                            .program
+                            .core_type_visible(unit_id, Some(prefix), member)
                     {
                         return if is_nullable {
                             self.table.decorate(

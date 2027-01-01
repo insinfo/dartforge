@@ -2320,15 +2320,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// `flatten(t)`: through the bounds and the superinterfaces, with the `?`.
     pub fn flatten_future(&self, t: &Ty) -> Ty {
-        match t {
-            Ty::FutureOr { arg, .. } => (**arg).clone(),
-            Ty::Iface { class, args, .. }
-                if Some(*class) == self.ctx.future_ && !args.is_empty() =>
-            {
-                args[0].clone()
-            }
-            _ => t.clone(),
+        let of = self.ctx.resolve_param_bound(t);
+        let arg = match &of {
+            Ty::FutureOr { arg, .. } => Some((**arg).clone()),
+            Ty::Iface { .. } => self
+                .ctx
+                .future_
+                .and_then(|f| self.ctx.as_super(&of, f))
+                .and_then(|f| f.args().first().cloned()),
+            _ => None,
+        };
+        match arg {
+            Some(arg) if of.is_nullable() => arg.with_nullable(true),
+            Some(arg) => arg,
+            None => t.clone(),
         }
     }
 

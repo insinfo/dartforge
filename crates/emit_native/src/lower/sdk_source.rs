@@ -1016,10 +1016,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let unit_ast = &self.ctx.program.unit(self.unit_id).ast;
         let trivial = |t: &dartforge_frontend::ast::TypeAnnotation| match &t.kind {
             dartforge_frontend::ast::TypeKind::Named { name, args } if args.is_empty() => {
-                name.last().is_some_and(|n| {
-                    let s = self.ctx.symbol_name(n.sym);
-                    s == "dynamic" || (s == "Object" && t.nullable)
-                })
+                let s = self.core_type_name(name);
+                s == "dynamic" || (s == "Object" && t.nullable)
             }
             _ => false,
         };
@@ -1040,7 +1038,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return Some(self.test_rti(op, ty));
         }
         let last_one = name.last()?;
-        let name_str = self.ctx.symbol_name(last_one.sym).to_string();
+        // Empty for a type of the program, even if named `num`.
+        let name_str = self.core_type_name(name);
         // Class parameters come from the RTI of `this` (`P<i>`). Those of a method
         // come from the hidden tuple passed on by the selector adapter (`M<i>`).
         if in_sdk
@@ -1065,7 +1064,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             // the rest (`_Smi`, `_IntegerImplementation`, `Pattern`…) by the
             // class of the box — an `int` is a `_Smi` or a `_Mint` depending on the value.
             let correct = matches!(
-                (name_str.as_str(), repr),
+                (name_str, repr),
                 ("int", Type::I64)
                     | ("double", Type::F64)
                     | ("bool", Type::I1 | Type::I8)
@@ -1103,15 +1102,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Instruction::ICmp(ICmpOp::Eq, op.clone(), zero.clone()),
             Type::I1,
         );
-        if name_str == "Null"
-            && cid.is_some_and(|c| {
-                self.ctx
-                    .program
-                    .library(self.ctx.program.classes[c.0 as usize].library)
-                    .uri
-                    == "dart:core"
-            })
-        {
+        if name_str == "Null" {
             return Some(null);
         }
         let cls = self.emit(

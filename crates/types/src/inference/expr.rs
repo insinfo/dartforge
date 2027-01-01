@@ -353,7 +353,9 @@ pub(crate) fn resolve_name(
     {
         return NameRef::Prefix;
     }
-    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never") {
+    if matches!(inf.interner.resolve(the_name), "dynamic" | "Never")
+        && inf.program.core_type_visible(cx.unit, None, the_name)
+    {
         return NameRef::BuiltinType;
     }
     if cx.this_type.is_some() && !cx.the_static {
@@ -2900,7 +2902,9 @@ pub(crate) fn infer_at(
                     &[],
                 );
             }
-            let t = inf.flatten(t1);
+            let (t, tested) = inf.await_type(t1);
+            let recorded = &mut inf.body_types.units[cx.unit.0 as usize].awaits;
+            recorded.insert(e, (t, tested));
             instantiate_in_context(inf, cx, e, t, ctx)
         }
         ExprKind::Throw(i) => {
@@ -3703,6 +3707,13 @@ fn property(
             None => {
                 if let Some(t) = load_library(inf, cx, p.sym, name.sym) {
                     return (t, false);
+                }
+                // The type literals `p.dynamic` and `p.Never`: without an element, like
+                // the ones without a prefix (`BodyTypes::prefixed_core_type`).
+                if matches!(inf.interner.resolve(name.sym), "dynamic" | "Never")
+                    && (inf.program).core_type_visible(cx.unit, Some(p.sym), name.sym)
+                {
+                    return (inf.core.type_, false);
                 }
                 warn_undefined_prefixed_name(inf, cx, p.sym, name);
                 return (inf.core.dynamic_, false);

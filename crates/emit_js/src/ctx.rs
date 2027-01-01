@@ -2333,7 +2333,7 @@ impl<'a> Ctx<'a> {
             let n = *nullable;
             t = if n { b.with_nullable(true) } else { b };
             guard += 1;
-            if guard > 8 {
+            if guard > 100 {
                 break;
             }
         }
@@ -3802,8 +3802,10 @@ impl<'a> Ctx<'a> {
     }
 
     fn is_subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
-        if depth > 16 {
-            return !proof;
+        // A cycle of bounds (`X extends FutureOr<X>`) derives nothing, as in
+        // `dartforge_types::subtyping`: the value is tested at run time.
+        if depth > 24 {
+            return false;
         }
         if a == b {
             return true;

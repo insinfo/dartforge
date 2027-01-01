@@ -2697,9 +2697,9 @@ impl<'s, 'i> Parser<'s, 'i> {
             // reserved word is the name (`int new() => 1;`).
             || (!mods.final_
                 && !mods.const_
-                && self.skip_type(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
+                && self.skip_type_before_name(self.pos).is_some_and(|end_offset| matches!(self.kind_of(end_offset), Kind::Keyword(_)) && self.indicates_method_or_field(end_offset + 1)))
         {
-            Some(self.parse_type()?)
+            Some(self.parse_type_before_name()?)
         } else {
             None
         };

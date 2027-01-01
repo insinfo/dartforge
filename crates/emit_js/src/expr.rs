@@ -2075,65 +2075,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::Await(inner) => {
                 let (v, vty) = self.emit_expr(*inner, None);
-                // A type variable promoted to a future type (`X & Future<A>`)
-                // flattens as that type.
-                let vty = self
-                    .promoted_bound(*inner)
-                    .filter(|b| {
-                        matches!(b, Ty::FutureOr { .. })
-                            || self
-                                .ctx
-                                .future_
-                                .and_then(|f| self.ctx.as_super(b, f))
-                                .is_some()
-                    })
-                    .unwrap_or(vty);
-                let ty = match &vty {
-                    Ty::FutureOr { arg, .. } => (**arg).clone(),
-                    Ty::Iface { .. } => {
-                        match self.ctx.future_.and_then(|f| self.ctx.as_super(&vty, f)) {
-                            Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
-                            None => vty.clone(),
-                        }
+                // The type of the value and whether it must be tested before it is
+                // awaited (the CFE's runtime check type: `await o` with `Object o =
+                // Future<Object?>…` keeps the future).
+                let awaited = self
+                    .ctx
+                    .bodies
+                    .units
+                    .get(self.unit.0 as usize)
+                    .and_then(|u| u.awaits.get(&e).copied());
+                let (ty, needs_check) = match awaited {
+                    Some((t, tested)) => {
+                        let in_scope = self.common_ty_in_scope(t);
+                        // The type comes from the static type of the value, which only
+                        // names the variables of the declarations around it.
+                        debug_assert!(
+                            in_scope.is_some() || !tested,
+                            "the type of an `await` names a type variable out of scope"
+                        );
+                        (in_scope.unwrap_or_else(|| self.ctx.ty_of(t)), tested)
                     }
-                    // `flatten(X)` is that of its bound when the bound is a
-                    // future type (`X extends FutureOr<A>` flattens to `A`).
-                    Ty::Param { .. } => match self.ctx.resolve_param_bound(&vty) {
-                        Ty::FutureOr { arg, .. } => (*arg).clone(),
-                        bound => {
-                            match self.ctx.future_.and_then(|f| self.ctx.as_super(&bound, f)) {
-                                Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
-                                None => vty.clone(),
-                            }
-                        }
-                    },
-                    _ => Ty::Dynamic,
-                };
-                // A value whose static type is not a future is awaited only if
-                // it is a `Future<flatten(S)>` (the CFE's runtime check type):
-                // `await o` with `Object o = Future<Object?>…` keeps the future.
-                let needs_check = match &vty {
-                    Ty::FutureOr { .. } => true,
-                    Ty::Param { .. } => self
-                        .ctx
-                        .future_
-                        .and_then(|f| self.ctx.as_super(&vty, f))
-                        .is_none(),
-                    Ty::Iface { class, .. } => {
-                        self.ctx
-                            .future_
-                            .and_then(|f| self.ctx.as_super(&vty, f))
-                            .is_none()
-                            && ![
-                                self.ctx.int_,
-                                self.ctx.double_,
-                                self.ctx.num_,
-                                self.ctx.bool_,
-                                self.ctx.string_,
-                            ]
-                            .contains(&Some(*class))
-                    }
-                    _ => false,
+                    None => (self.flatten_future(&vty), false),
                 };
                 let v = match self.ctx.future_ {
                     Some(future) if needs_check => {
@@ -3631,16 +3593,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
                 // Special type literals.
-                let special = match n.as_str() {
-                    "dynamic" => Some(Ty::Dynamic),
-                    "Never" => Some(Ty::Never),
-                    _ => None,
-                };
-                if let Some(t) = special {
-                    return (
-                        Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t))),
-                        self.ctx.t_type(),
-                    );
+                if let Some(literal) = self.core_type_literal(&n) {
+                    return literal;
                 }
                 // Nothing in the lexical scope, the imports or the outline has
                 // the name: the program is invalid (the VM's `Undefined name`).
@@ -3651,6 +3605,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (Js::prim(js::ident(&n)), Ty::Dynamic)
             }
         }
+    }
+
+    /// The type literal `dynamic` or `Never`, `dart:core`'s names without an element.
+    fn core_type_literal(&mut self, name: &str) -> Option<(Js, Ty)> {
+        let t = match name {
+            "dynamic" => Ty::Dynamic,
+            "Never" => Ty::Never,
+            _ => return None,
+        };
+        let js = Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t)));
+        Some((js, self.ctx.t_type()))
     }
 
     pub fn emit_element_get(&mut self, el: Element, n: &str) -> (Js, Ty) {
@@ -5258,10 +5223,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ));
                     }
                     let sym = self.ctx.sym(name)?;
-                    let b = self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit, p, sym)?;
+                    let Some(b) = self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym)
+                    else {
+                        return self.core_type_literal(name);
+                    };
                     let el = b.getter.or(b.setter)?;
                     Some(self.emit_element_get(el, name))
                 }
