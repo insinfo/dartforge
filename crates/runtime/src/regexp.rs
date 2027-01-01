@@ -1550,6 +1550,8 @@ fn search<U: Copy + Into<u32>>(m: &mut ReMachine<'_, U>, start: usize, sticky: b
             return Some((start - 1, end));
         }
     }
+    // A search from the middle of a pair begins at the pair, as in the VM.
+    let start = start - usize::from(!sticky && m.inside_pair(start));
     for i in start..=m.s.len() {
         let possible = p.first.is_none_or(|t| m.read(i).is_some_and(|(c, _)| p.accepts(t, c)));
         if possible && let Some(end) = m.run(i) {
