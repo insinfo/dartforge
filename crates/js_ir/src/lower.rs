@@ -202,7 +202,7 @@ impl<'a> Lower<'a> {
         let rec = |t: TypeId, c: bool| self.occurs_non_covariantly(t, of, c);
         match self.get(t) {
             Type::TypeParameter { param, .. } => !covariant && of.contains(param),
-            Type::Intersection { param, bound } => {
+            Type::Intersection { param, bound, .. } => {
                 !covariant && of.contains(param) || rec(*bound, covariant)
             }
             Type::Interface { args, .. } | Type::ExtensionType { args, .. } => {

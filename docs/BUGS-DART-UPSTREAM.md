@@ -144,6 +144,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
+| UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -835,7 +836,26 @@ void main() {
 - **Expected:** Prints `N<double>` twice: `Alias` is `N<double>`.
 - **Actual:** `dart run`, dart2js and dartdevc 3.6.2 and 3.14.5 print `N<num>` and then `N<double>`.
 - **Notes:** The class is instantiated to its bound, as if the alias were the class itself. `dart analyze` finds no error. In the second program (`cfe6.dart`), the arguments written on the alias go to the class in the order they were written: it prints `W<int, String>` and then `W<String, int>`, and should print the latter twice.
-- *Origem:* suíte oficial de linguagem, 24/12/2026.
+- **Raw generic alias:** in the program below the arguments of the alias are not written. 3.6.2 and 3.14.5 give the same results.
+
+```dart
+typedef Alias<X> = Target<X, List<X>>;
+class Source<T> {
+  Source();
+  factory Source.redirect() = Alias.make;
+  factory Source.call() {
+    return Alias.make();
+  }
+}
+class Target<A, B> implements Source<A> { Target.make(); }
+void main() {
+  print(Source<double>.redirect().runtimeType);
+  print(Source<double>.call().runtimeType);
+}
+```
+
+  `dart run`, dart2js and dartdevc print `Target<double, dynamic>` and then `Target<double, List<double>>`. The call infers `X` and expands the alias; the redirection infers the parameters of the class, so nothing gives a value to `B`. The expected output is the second line twice. `dart analyze` infers nothing in the redirection: it reads `Alias` as `Alias<dynamic>` and reports `redirect_to_invalid_return_type` ("The return type 'Target<dynamic, List<dynamic>>' of the redirected constructor isn't a subtype of 'Source<T>'"). So the analyzer and the front end also disagree on whether the program is valid. The specification puts both uses in one list ("Type Aliases", an alias used as a class: an instance creation and the redirectee of a redirecting factory), but neither it nor `inference.md` says how the missing arguments of a redirection are inferred; the expected output follows the one of the call.
+- *Origem:* suíte oficial de linguagem, 24/12/2026; o alias sem argumentos, prova longa de 01/01/2027.
 
 ### UP31
 
@@ -2640,6 +2660,34 @@ void main() {
 - **Actual:** in 3.6.2 and 3.14.5 the `null` leaves the `try` and ends the program. So does `undefined`.
 - **Notes:** the clause is compiled as a test of `Object`, which `null` does not pass, and `getThrown` returns the `null` as it is.
 - *Origem:* the case of JS173. Our development profile follows dartdevc; production follows dart2js.
+
+### UP136
+
+**CFE: a factory cannot redirect to a type alias behind an import prefix**
+
+`main.dart`:
+
+```dart
+import 'lib.dart' as p;
+class Source {
+  Source();
+  factory Source.named() = p.Alias.named;
+}
+void main() { print(Source.named().runtimeType); }
+```
+
+`lib.dart`:
+
+```dart
+import 'main.dart';
+typedef Alias = Target;
+class Target implements Source { Target(); Target.named(); }
+```
+
+- **Expected:** Prints `Target`. `dart analyze` 3.6.2 and 3.14.5 finds no error, and the front end accepts both `= p.Target.named` and, with the import without prefix, `= Alias.named`.
+- **Actual:** `dart run` and dart2js 3.6.2 and 3.14.5: `Couldn't find constructor 'p.Alias.named'.` The unnamed constructor (`= p.Alias`), a generic alias and the alias of an extension type fail in the same way.
+- **Notes:** UP30 and UP31 are other defects of the redirection to an alias. We did not look for the cause in the source.
+- *Origem:* investigação do JS237, 01/01/2027.
 
 ## Como repetir
 

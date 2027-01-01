@@ -6383,8 +6383,10 @@ fn emit_factory(
             return;
         }
         // Redirection: direct calls already resolve the target; the body forwards
-        // to serve the tear-offs (`C.new` as a value).
-        let body = match fid.and_then(|f| e.factory_redirect_target_type(f)) {
+        // to serve the tear-offs (`C.new` as a value) and the calls of a factory
+        // that redirects to a deferred library.
+        let check = e.redirect_check(redirect);
+        let body = match fid.and_then(|f| e.factory_body_target(f)) {
             Some((tclass, tname, is_target_factory, target_ty)) => {
                 let tref = e.class_ref(tclass);
                 let tjs = if tname.is_empty() {
@@ -6408,7 +6410,7 @@ fn emit_factory(
         let mut ps = params.clone();
         ps.push("...args".into());
         cw.line(&format!(
-            "static {}({}) {{ {body} }}",
+            "static {}({}) {{ {check}{body} }}",
             js::prop_key(&name),
             ps.join(", ")
         ));

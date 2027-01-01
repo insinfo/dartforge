@@ -504,6 +504,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         })
     }
 
+    /// The last part of `name` when it names a type of `dart:core` or `dart:async`
+    /// (`dynamic` and `Never`, without an element, included); empty for any other type: a
+    /// program may declare its own `num`, `Null` or `Never`. The type variables come
+    /// before, and are not looked at.
+    pub fn core_type_name(&self, name: &[ast::Name]) -> &'c str {
+        let (program, unit) = (self.ctx.program, self.unit_id);
+        let (binding, last) = match name {
+            [p, t] => (program.lookup_prefixed_in_unit(unit, p.sym, t.sym), t.sym),
+            [t] => (program.lookup_in_unit(unit, t.sym), t.sym),
+            _ => return "",
+        };
+        let text = self.ctx.symbol_name(last);
+        let core = match binding.and_then(|b| b.getter) {
+            None => matches!(text, "dynamic" | "Never"),
+            Some(Element::Class(c)) => matches!(
+                program.library(program.class(c).library).uri.as_str(),
+                "dart:core" | "dart:async"
+            ),
+            Some(_) => false,
+        };
+        if core { text } else { "" }
+    }
+
     fn write_annotation(
         &self,
         a: &ast::TypeAnnotation,
@@ -515,7 +538,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             TypeKind::Void => r.text.push('V'),
             TypeKind::Named { name, args } => {
                 let last_one = name.last()?;
-                let name_str = self.ctx.symbol_name(last_one.sym);
+                let core_name = self.core_type_name(name);
                 let simple = name.len() == 1;
                 if simple && let Some(i) = linked_set.iter().rposition(|s| *s == last_one.sym) {
                     r.text.push_str(&format!("B{i}"));
@@ -538,13 +561,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         if self.class_by_tuple { 'M' } else { 'P' }
                     ));
                     r.variables = true;
-                } else if simple && name_str == "dynamic" {
+                } else if core_name == "dynamic" {
                     r.text.push('D');
-                } else if simple && name_str == "Never" {
+                } else if core_name == "Never" {
                     r.text.push('N');
-                } else if simple && name_str == "Null" {
+                } else if core_name == "Null" {
                     r.text.push('U');
-                } else if simple && name_str == "FutureOr" {
+                } else if core_name == "FutureOr" {
                     r.text.push_str("O<");
                     match args.first() {
                         Some(x) => self.write_annotation(unit_ast.ty(*x), linked_set, r)?,
@@ -820,6 +843,28 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         self.write_type(t, &mut Vec::new(), &subst, &mut r);
         r
+    }
+
+    /// The `Type` object of a core type written as an expression by its name alone.
+    pub fn core_type_literal(&mut self, name: &str) -> Option<Operand> {
+        let text = match name {
+            "dynamic" => "D",
+            "Never" => "N",
+            "Null" => "U",
+            _ => return None,
+        };
+        let typ = self.recipe_rti(&Recipe {
+            text: text.to_string(),
+            variables: false,
+        });
+        Some(self.emit(
+            Instruction::CallRuntime {
+                name: "dartforge_rti_object_type".to_string(),
+                args: vec![(typ, Type::I64)],
+                ret_ty: Type::Ref,
+            },
+            Type::Ref,
+        ))
     }
 
     /// The type of the recipe, as `I64`, in the current environment.
@@ -2572,12 +2617,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let Some(last_one) = name.last() else {
                     return false;
                 };
-                let name_str = self.ctx.symbol_name(last_one.sym);
                 if name.len() == 1
                     && (self.function_type_params.contains(&last_one.sym)
                         || self.local_type_index(last_one.sym).is_some()
-                        || self.class_params().contains(&last_one.sym)
-                        || name_str == "FutureOr")
+                        || self.class_params().contains(&last_one.sym))
+                    || self.core_type_name(name) == "FutureOr"
                 {
                     return true;
                 }
@@ -2598,10 +2642,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 let trivial = |t: &ast::TypeAnnotation| match &t.kind {
                     TypeKind::Named { name, args } if args.is_empty() => {
-                        name.last().is_some_and(|n| {
-                            let s = self.ctx.symbol_name(n.sym);
-                            s == "dynamic" || (s == "Object" && t.nullable)
-                        })
+                        let s = self.core_type_name(name);
+                        s == "dynamic" || (s == "Object" && t.nullable)
                     }
                     _ => false,
                 };

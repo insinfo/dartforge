@@ -731,7 +731,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 return self.parse_constant_pattern(start);
             }
         }
-        let name = self.identifier();
+        let name = self.expect_identifier()?;
         self.check_variable_pattern(None, false, false, name);
         Ok(self.finish_variable(start, false, false, None, name))
     }
