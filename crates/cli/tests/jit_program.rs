@@ -139,11 +139,14 @@ Future<void> main(List<String> args) async {
                 .arg(&ir)
                 .args(["--", "-Dapplication", "value"]),
         );
-        assert!(
-            std::fs::read(case.join("candidate-run.stderr"))
-                .unwrap()
-                .is_empty()
-        );
+        // Another test may be preparing the SDK of the cache, and the command says that it
+        // waits (N239). Nothing else may appear.
+        let errors = std::fs::read_to_string(case.join("candidate-run.stderr")).unwrap();
+        let unexpected: Vec<_> = errors
+            .lines()
+            .filter(|line| !line.starts_with("Waiting for another dartforge process to prepare "))
+            .collect();
+        assert!(unexpected.is_empty(), "{errors}");
         assert_eq!(
             String::from_utf8(actual).unwrap().replace("\r\n", "\n"),
             expected_text
