@@ -2551,14 +2551,20 @@ mod publication_tests {
 
     /// A native whose result gets an owner but that never runs Dart (`effects.tsv`)
     /// goes through the generic Owned thunk without a native scope: no Dart port can
-    /// return an owner into it. One that may run Dart keeps the scope.
+    /// return an owner into it. So does one that runs Dart only to build its error,
+    /// in a scope of its own. One that may run any other Dart keeps the scope.
     #[test]
     fn owned_thunk_of_a_native_that_never_runs_dart_opens_no_scope() {
-        for (native, scoped) in [
-            ("dartforge_native_List_allocate", false),
-            ("dartforge_native_String_charAt", true),
+        for (native, runs_dart, scoped) in [
+            ("dartforge_native_String_toUpperCase", false, false),
+            ("dartforge_native_List_allocate", true, false),
+            ("dartforge_native_String_charAt", true, false),
+            ("dartforge_native_DartForge_ffi_callback_args", true, true),
         ] {
-            assert_eq!(crate::llvm::externs::effects_of(native).calls_dart, scoped);
+            assert_eq!(
+                crate::llvm::externs::effects_of(native).calls_dart,
+                runs_dart
+            );
             let mut m = Module::new();
             m.arc_memory = true;
             m.functions.push(saved(

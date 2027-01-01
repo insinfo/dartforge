@@ -1856,6 +1856,45 @@ fn no_stack_check_without_calls_that_run_dart() {
     );
 }
 
+/// A native that runs Dart only to build the error it throws does not bring the
+/// stack check either: the SDK's error constructors never come back to the caller.
+#[test]
+fn no_stack_check_for_a_native_that_only_builds_its_error() {
+    for (native, checks) in [
+        ("dartforge_native_GrowableList_setLength", false),
+        ("dartforge_native_Directory_Exists", true),
+    ] {
+        let v0 = ValueId(0);
+        let f = function(
+            "folha",
+            vec![(v0, "l".to_string(), Type::Ref)],
+            Type::Ref,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: vec![
+                    (ValueId(1), concat(v0, v0), Type::Ref),
+                    (
+                        ValueId(2),
+                        Instruction::CallRuntime {
+                            name: native.into(),
+                            args: vec![
+                                (Operand::Val(v0), Type::Ref),
+                                (Operand::Constant(Constant::Int(0)), Type::I64),
+                            ],
+                            ret_ty: Type::Void,
+                        },
+                        Type::Void,
+                    ),
+                ],
+                terminator: Terminator::Return(Some(Operand::Val(ValueId(1)))),
+            }],
+        );
+        assert!(crate::llvm::externs::effects_of(native).calls_dart);
+        let ir = emit(f);
+        assert_eq!(body_of(&ir, "folha").contains("pilha.estouro:"), checks);
+    }
+}
+
 /// The stack check compares the stack pointer of the entry
 /// (`llvm.read_register`) with `Context::stack_limit`: no marker `alloca` in
 /// the frame.
