@@ -1027,10 +1027,18 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // members.
                 if let Some(set) = self.program_operator(*t, "[]=") {
                     let cur = if composite {
-                        let Some(get) = self.program_operator(*t, "[]") else {
-                            return self.unsupported("missing operator []", span);
-                        };
-                        Some(self.call_member(t_op.clone(), get, &[(None, i_op.clone())], span))
+                        let args = [(None, i_op.clone())];
+                        // `[]` may come from another interface than `[]=`.
+                        Some(match self.program_operator(*t, "[]") {
+                            Some(get) => self.call_member(t_op.clone(), get, &args, span),
+                            None => self.call_by_name_typed(
+                                t_op.clone(),
+                                *t,
+                                super::sdk_source::AccessKind::Call,
+                                "[]",
+                                &args,
+                            ),
+                        })
                     } else {
                         None
                     };

@@ -18,6 +18,14 @@ fn legacy_getters_match_dart2js() {
     matches_dart2js("legacy_interop_getters");
 }
 
+/// The same calls with arguments that are not simple, and with an `await` among
+/// them: who is `this`, and when the getter is read.
+#[test]
+#[ignore = "requires the Dart SDK and Node on PATH"]
+fn legacy_getters_and_later_arguments_match_dart2js() {
+    matches_dart2js("legacy_interop_getters_later");
+}
+
 fn matches_dart2js(name: &str) {
     let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let program = programs.join(name);
@@ -27,7 +35,7 @@ fn matches_dart2js(name: &str) {
     let directory = std::env::temp_dir().join(format!("dartforge-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let artifact = directory.join("main.js");
-    for level in ["-O1", "-O2", "-O4"] {
+    for level in ["-O1", "-O2", "-O3", "-O4"] {
         for ssa in ["0", "1"] {
             let result = Command::new(env!("CARGO_BIN_EXE_dartforge-jsprod"))
                 .env("DARTFORGE_JSPROD_SSA", ssa)
