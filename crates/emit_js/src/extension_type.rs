@@ -23,11 +23,12 @@
 //!
 //! A call to the primary constructor is the argument itself (no call), as in DDC.
 //!
-//! In an interop extension type (`Ctx::js_classes`: it has `external` members)
-//! only the `external` members are JavaScript — properties, calls and `new` on
-//! the JS object, emitted by the access paths of `@JS` classes. Every other
-//! member is plain Dart and takes the route above. The emitter keeps the type of
-//! such a value (`Ty::Iface` of the extension type), which those paths need.
+//! In an interop extension type (`Ctx::js_classes`: it has `external` members,
+//! or implements an extension type of the program that has) only the `external`
+//! members are JavaScript — properties, calls and `new` on the JS object,
+//! emitted by the access paths of `@JS` classes. Every other member is plain Dart
+//! and takes the route above. The emitter keeps the type of such a value
+//! (`Ty::Iface` of the extension type), which those paths need.
 
 use crate::body::{AsyncKind, FnEmitter, static_member_name};
 use crate::ctx::Ctx;

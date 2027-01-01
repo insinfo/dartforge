@@ -782,6 +782,44 @@ impl<'a> Ctx<'a> {
                 js_classes.insert(ClassId(i as u32), info);
             }
         }
+        // An extension type that implements one with `external` instance members has
+        // them too, whatever its representation is: its values keep their type as
+        // well (JS292). A type of `dart:js_interop` is not such a reason: a
+        // representation that is one of them, or an extension type of one, already
+        // has the members.
+        let mut with_members: Vec<ClassId> = Vec::new();
+        let mut implemented_by: HashMap<ClassId, Vec<ClassId>> = HashMap::default();
+        for (i, class) in self.program.classes.iter().enumerate() {
+            if class.kind != ClassKind::ExtensionType
+                || !self.follows_interop_rules(class.library)
+                || self.sdk_interop_lib == Some(class.library)
+            {
+                continue;
+            }
+            let c = ClassId(i as u32);
+            for &t in self.outline.classes[i].interfaces.iter() {
+                if let Type::ExtensionType { decl, .. } = self.table.get(t) {
+                    implemented_by.entry(*decl).or_default().push(c);
+                }
+            }
+            let external = class.instance_members.values().any(|&f| {
+                let f = self.program.function(f);
+                f.external || (f.variable).is_some_and(|v| self.program.variable(v).external)
+            });
+            if external {
+                with_members.push(c);
+            }
+        }
+        // Each type leaves the map the first time one above it is found.
+        while let Some(c) = with_members.pop() {
+            for child in implemented_by.remove(&c).unwrap_or_default() {
+                js_classes.entry(child).or_insert_with(|| JsClass {
+                    static_interop: true,
+                    ..JsClass::default()
+                });
+                with_members.push(child);
+            }
+        }
         // Extension types of `dart:js_interop` (JSPromise, JSString, JSAny…):
         // we do not emit them, but the type has to survive for the SDK's
         // extension members (`toDart`, `toJS`) to be the right ones.
