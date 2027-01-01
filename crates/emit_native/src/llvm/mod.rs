@@ -1176,6 +1176,9 @@ impl<'a> LlvmEmitter<'a> {
             )
             .unwrap();
         }
+        for (positional, names) in &self.module.program_shapes {
+            writeln!(self.out, "; df.shape {positional} {}", names.join(",")).unwrap();
+        }
         let mut frames: Vec<_> = self.module.async_frame_layouts.iter().filter(|(owner, site, _, count)| {
             self.module.functions.iter().find(|f| &f.symbol == owner).is_some_and(|f| {
                 f.blocks.iter().flat_map(|b| &b.instructions).any(|(id, instruction, _)| {

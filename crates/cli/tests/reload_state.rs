@@ -421,6 +421,87 @@ fn cli_class_that_disappears_and_returns_keeps_its_id() {
     );
 }
 
+/// Reloads the running program through the fixtures `reload_<name>_v1.dart`,
+/// `_v2.dart`, … and compares the first line of each version with the text of
+/// the Dart VM for the same edits, with both ways to manage memory.
+#[track_caller]
+fn check_live_versions(name: &str, expected: &[&str]) {
+    check_live_versions_with("tracing", name, expected);
+    check_live_versions_with("arc", name, expected);
+}
+
+#[track_caller]
+fn check_live_versions_with(memory: &str, name: &str, expected: &[&str]) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let version = |k: usize| fixtures.join(format!("reload_{name}_v{k}.dart"));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+        "../../target/tmp-reload-{name}-{memory}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("fixture directory");
+    let input = dir.join("main.dart");
+    edit(&version(1), &input);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dartforge"))
+        .arg("reload")
+        .arg(&input)
+        .arg("--interval")
+        .arg("50")
+        .arg(format!("--memory={memory}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("CLI");
+    let (tx, rx) = mpsc::channel();
+    let stdout = child.stdout.take().expect("stdout");
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines() {
+            let _ = tx.send(line.expect("line"));
+        }
+    });
+
+    let mut starts = 0;
+    let mut seen = Vec::new();
+    // The program prints all the time: the deadline is of each version.
+    let mut deadline = Instant::now() + DEADLINE;
+    while seen.len() < expected.len() && Instant::now() < deadline {
+        let Ok(line) = rx.recv_timeout(DEADLINE) else {
+            break;
+        };
+        starts += usize::from(line == "main");
+        let k = seen.len() + 1;
+        if line.starts_with(&format!("v{k} ")) {
+            seen.push(line);
+            deadline = Instant::now() + DEADLINE;
+            if k < expected.len() {
+                edit(&version(k + 1), &input);
+            }
+        }
+    }
+    let stderr = shut_down(&mut child, None);
+    reader.join().expect("reader");
+    std::fs::remove_dir_all(&dir).expect("fixture cleanup");
+
+    assert_eq!(seen, expected, "{memory}\n{stderr}");
+    assert_eq!(starts, 1, "{memory}: main does not run again\n{stderr}");
+}
+
+/// Live records keep their shape across three reloads whose new shapes sort
+/// before the old ones: in a static, a set, a constant, a closure and another
+/// isolate, and one whose shape leaves the program and comes back.
+#[test]
+fn cli_live_records_keep_their_shape() {
+    check_live_versions(
+        "records",
+        &[
+            "v1 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) true | ((c: 5, d: [6]), sum: 11) | v1 (w: w, z: 2) true true",
+            "v2 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) false | ((c: 5, d: [6]), sum: 11) | v2 (w: w, z: 2) true true | (xy 1 two, a 1, bc 2 3, none)",
+            "v3 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) false | ((c: 5, d: [6]), sum: 11) | v3 (w: w, z: 2) true true | (xy 1 two, a 1, aa 2, none, none)",
+            "v4 (x: 1, y: two) two true {(x: 1, y: two), (0, name: zero)} | (label: l, size: 3) true true | (m: 1, n: n) true | ((c: 5, d: [6]), sum: 11) | v4 (w: w, z: 2) true true | (xy 1 two, a 1, mn 1 n)",
+        ],
+    );
+}
+
 /// Structural reload (J03): a removed field, a new nullable field (before an
 /// existing one) and a new `late` field with an initializer. The live object
 /// migrates by name: `valor` carries on, `rotulo` is `null` and `dobro` runs
