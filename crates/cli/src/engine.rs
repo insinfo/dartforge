@@ -66,22 +66,38 @@ pub fn detect(input: &Path, packages: Option<&Path>) -> Option<(PathBuf, Package
 }
 
 /// One pass of the engine (`compile-js`): the program loaded without the
-/// generated files plays the role of `BuildStep.resolver`.
+/// generated files plays the role of `BuildStep.resolver`. With the generated
+/// sources comes the engine's report, if it ran.
+///
+/// Without a complete package list there is no engine, and the Dart compiler
+/// does not need one: the generation is empty, the loader reads the generated
+/// files that are on the disk, and a warning says so when the program reads
+/// one of them (DF-BUILD-005). Any other error is an error.
 pub fn generate_once(
     root: &Path,
     cfg: &PackageConfig,
     cfg_path: &Path,
     program: &dartforge_elements::model::Program,
     names: &dartforge_intern::Interner,
-) -> Result<(Arc<Generation>, String), String> {
-    let mut m = Engine::new(
-        root,
-        cfg,
-        EngineOptions {
-            persist: dartforge_build::persistence::requested_in_env(),
-            ..EngineOptions::default()
-        },
-    )?;
+) -> Result<(Arc<Generation>, Option<String>), String> {
+    let options = EngineOptions {
+        persist: dartforge_build::persistence::requested_in_env(),
+        ..EngineOptions::default()
+    };
+    let mut m = match Engine::new(root, cfg, options.clone()) {
+        Ok(m) => m,
+        Err(error) => {
+            let Some(reason) = dartforge_build::on_disk::incomplete_package_list(root, cfg) else {
+                return Err(error);
+            };
+            let files =
+                dartforge_build::on_disk::generated_files_read(root, cfg, &options, program)?;
+            if !files.is_empty() {
+                eprintln!("{}", not_generated(&reason, root, cfg_path, &files));
+            }
+            return Ok((Arc::default(), None));
+        }
+    };
     // Dart builders: through the VM when asked (DARTFORGE_BUILD_DART),
     // otherwise through the native executor.
     attach_executor(
@@ -115,7 +131,57 @@ pub fn generate_once(
             up.rel.failures.len()
         ));
     }
-    Ok((up.generation, text))
+    Ok((up.generation, Some(text)))
+}
+
+/// The warning of a compilation without the engine: why, which generated files
+/// the program reads as they are, and what to do.
+fn not_generated(
+    reason: &str,
+    root: &Path,
+    cfg_path: &Path,
+    files: &[dartforge_build::on_disk::GeneratedFile],
+) -> String {
+    use dartforge_build::on_disk::Standing;
+    let shown = |p: &Path| {
+        let base = dartforge_elements::config::canonicalize(root);
+        let base = base.as_deref().unwrap_or(root);
+        p.strip_prefix(base).unwrap_or(p).display().to_string()
+    };
+    let mut text = format!(
+        "warning: the builders did not run and nothing was generated: {reason}\n  \
+         the program reads {} generated file(s) as they are on the disk:",
+        files.len()
+    );
+    // The ones with something wrong first: they are the ones to look at.
+    let (good, bad): (Vec<_>, Vec<_>) = files.iter().partition(|f| f.standing == Standing::Present);
+    for f in bad.iter().chain(&good).take(10) {
+        text.push_str(&format!("\n    {}", shown(&f.path)));
+        match (f.standing, &f.source) {
+            (Standing::OlderThanSource, Some(s)) => {
+                text.push_str(&format!(" (older than its source, {})", shown(s)));
+            }
+            (Standing::Missing, _) => text.push_str(" (missing)"),
+            _ => {}
+        }
+    }
+    if files.len() > 10 {
+        text.push_str(&format!("\n    and {} more", files.len() - 10));
+    }
+    let own_list = cfg_path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(|d| dartforge_elements::config::canonicalize(d).ok())
+        .zip(dartforge_elements::config::canonicalize(root).ok())
+        .is_some_and(|(list, root)| root.starts_with(list));
+    text.push_str(&format!(
+        "\n  to generate them, run `dart pub get` in {} and compile again",
+        root.display()
+    ));
+    if !own_list {
+        text.push_str(" without the package list of another project");
+    }
+    text
 }
 
 /// The compilation of `input` with the project's build engine, if it uses
@@ -136,7 +202,7 @@ pub fn with_generator<R>(
                     names: &dartforge_intern::Interner| {
         let (g, t) = generate_once(&root, &cfg, &cfg_path, program, names)?;
         if let Ok(mut x) = text.lock() {
-            *x = Some(t);
+            *x = t;
         }
         Ok(g)
     };
