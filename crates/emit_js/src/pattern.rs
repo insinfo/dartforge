@@ -95,18 +95,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         value_js: &str,
         vty: &Ty,
         binds: &mut Vec<(SymbolId, Ty, String)>,
-        irrefutable: bool,
     ) -> String {
-        let (mut scope, reset) = self.pattern_scope(&[p], vty, irrefutable, false);
-        let c = self.pattern_js(
-            &mut scope,
-            ROOT,
-            p,
-            &Js::prim(value_js),
-            vty,
-            binds,
-            irrefutable,
-        );
+        let (mut scope, reset) = self.pattern_scope(&[p], vty, false);
+        let c = self.pattern_js(&mut scope, ROOT, p, &Js::prim(value_js), vty, binds);
         let c = if scope.writes.is_empty() {
             c
         } else {
@@ -128,9 +119,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         value_js: &str,
         vty: &Ty,
         binds: &mut Vec<(SymbolId, Ty, String)>,
-        irrefutable: bool,
     ) -> String {
-        self.pattern_js(scope, ROOT, p, &Js::prim(value_js), vty, binds, irrefutable)
+        self.pattern_js(scope, ROOT, p, &Js::prim(value_js), vty, binds)
             .code
     }
 
@@ -149,12 +139,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         &mut self,
         patterns: &[ast::PatternId],
         vty: &Ty,
-        irrefutable: bool,
         guarded: bool,
     ) -> (PatternScope, Option<String>) {
         let mut counts = ReadCounts::default();
         for &p in patterns {
-            self.count_pattern_reads(p, ROOT, Some(vty.clone()), irrefutable, &mut counts);
+            self.count_pattern_reads(p, ROOT, Some(vty.clone()), &mut counts);
         }
         let effects = guarded || counts.effects;
         let mut shared: Vec<String> = counts
@@ -191,19 +180,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         p: ast::PatternId,
         path: &str,
         known: Option<Ty>,
-        irrefutable: bool,
         counts: &mut ReadCounts,
     ) {
         match &self.ast().pattern(p).kind {
-            PatternKind::Wildcard { .. } => {}
-            PatternKind::Variable { name, .. } => {
-                if self.is_constant_identifier(p, irrefutable) {
-                    counts.add(
-                        constant_key(path, &self.identifier_text(name.sym)),
-                        Read::Effect,
-                    );
-                }
-            }
+            PatternKind::Wildcard { .. } | PatternKind::Variable { .. } => {}
             PatternKind::Constant(e) => {
                 // `c == v` with a literal `c` is a primitive comparison.
                 let read = if self.literal(*e) {
@@ -228,24 +208,24 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             PatternKind::Or(a, b) | PatternKind::And(a, b) => {
                 let (a, b) = (*a, *b);
-                self.count_pattern_reads(a, path, known.clone(), irrefutable, counts);
-                self.count_pattern_reads(b, path, known, irrefutable, counts);
+                self.count_pattern_reads(a, path, known.clone(), counts);
+                self.count_pattern_reads(b, path, known, counts);
             }
             PatternKind::Parenthesized(inner) => {
-                self.count_pattern_reads(*inner, path, known, irrefutable, counts)
+                self.count_pattern_reads(*inner, path, known, counts)
             }
             PatternKind::NullCheck(inner) => {
                 let known = known.map(|t| t.non_null());
-                self.count_pattern_reads(*inner, path, known, irrefutable, counts)
+                self.count_pattern_reads(*inner, path, known, counts)
             }
             PatternKind::NullAssert(inner) => {
                 let known = known.map(|t| t.non_null());
-                self.count_pattern_reads(*inner, &format!("{path}!"), known, irrefutable, counts)
+                self.count_pattern_reads(*inner, &format!("{path}!"), known, counts)
             }
             PatternKind::Cast { pattern, ty } => {
                 let t = self.resolve_type(*ty);
                 let path = cast_path(path, &t);
-                self.count_pattern_reads(*pattern, &path, Some(t), irrefutable, counts)
+                self.count_pattern_reads(*pattern, &path, Some(t), counts)
             }
             PatternKind::List { elements, .. } => {
                 let key = self.list_length_key(path);
@@ -263,7 +243,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ast::ListPatternElement::Rest(None) => continue,
                     };
                     counts.add(key.clone(), Read::Effect);
-                    self.count_pattern_reads(q, &key, None, irrefutable, counts);
+                    self.count_pattern_reads(q, &key, None, counts);
                 }
             }
             PatternKind::Map { entries, .. } => {
@@ -272,7 +252,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     counts.add(map_contains_key(path, &k), Read::Effect);
                     let key = map_get_key(path, &k);
                     counts.add(key.clone(), Read::Effect);
-                    self.count_pattern_reads(e.value, &key, None, irrefutable, counts);
+                    self.count_pattern_reads(e.value, &key, None, counts);
                 }
             }
             PatternKind::Record { fields } => {
@@ -292,7 +272,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             (format!("{path}.${pi}"), pos.get(pi - 1).cloned())
                         }
                     };
-                    self.count_pattern_reads(f.pattern, &sub, fty, irrefutable, counts);
+                    self.count_pattern_reads(f.pattern, &sub, fty, counts);
                 }
             }
             PatternKind::Object { ty, fields } => {
@@ -317,7 +297,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         },
                     };
                     counts.add(key.clone(), read);
-                    self.count_pattern_reads(f.pattern, &key, known, irrefutable, counts);
+                    self.count_pattern_reads(f.pattern, &key, known, counts);
                 }
             }
         }
@@ -470,36 +450,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// A bare identifier in a matching context: a constant pattern.
-    fn is_constant_identifier(&self, p: ast::PatternId, irrefutable: bool) -> bool {
-        match &self.ast().pattern(p).kind {
-            PatternKind::Variable {
-                ty,
-                name,
-                final_,
-                var_,
-            } => {
-                !irrefutable
-                    && ty.is_none()
-                    && !*final_
-                    && !*var_
-                    && !matches!(
-                        self.resolve_ident(name.sym),
-                        crate::expr::IdentTarget::Unknown
-                    )
-            }
-            _ => false,
-        }
-    }
-
     /// The text that identifies a constant of a pattern in a key: equal texts
     /// are the same constant (the CFE keys it by its value, `ConstantKey`).
     /// Numbers, strings, `true`, `false` and `null` are their values; a name
-    /// of a constant variable is its initializer's text; a constant creation
+    /// of a constant variable is its initializer's text, and any other name its
+    /// source and what it is resolved to; a constant creation
     /// or literal is its static type (inferred type arguments included) and
-    /// the texts of its parts. Anything else is its own source, which only
-    /// the same source in the same unit and type shares. User text is always
-    /// quoted, so no two keys run together.
+    /// the texts of its parts. Anything else is its value when that is a number, a
+    /// text, a `bool` or `null`, and itself otherwise: the same source can be
+    /// another constant in another scope. User text is always quoted, so no two
+    /// keys run together.
     fn constant_text(&self, e: ast::ExprId) -> String {
         self.constant_text_at(e, 0)
     }
@@ -514,8 +474,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 &s.source()[span.start..span.end]
             )
         };
+        let own = |s: &Self| match s.primitive_constant(e) {
+            Some(value) => format!("v{value}"),
+            None => format!("at{:?}:{}", s.unit, s.expr(e).span.start),
+        };
         if depth > 8 {
-            return src(self);
+            return own(self);
         }
         let parts = |s: &Self, xs: &mut dyn Iterator<Item = ast::ExprId>| {
             xs.map(|x| s.constant_text_at(x, depth + 1))
@@ -544,7 +508,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ast::ExprKind::Null => "null".to_string(),
             ast::ExprKind::String(lit) => match lit.constant_value() {
                 Some(v) => format!("s{v:?}"),
-                None => src(self),
+                None => own(self),
             },
             ast::ExprKind::Unary {
                 op: ast::UnaryOp::Neg,
@@ -558,22 +522,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ast::ExprKind::Parenthesized(x) => self.constant_text_at(*x, depth + 1),
             ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. } => {
-                let var = match self.common_resolution(e) {
-                    Some(dartforge_types::resolved::Resolved::Element(
-                        dartforge_elements::model::Element::Variable(v),
-                    )) => Some(*v),
-                    Some(dartforge_types::resolved::Resolved::Element(
-                        dartforge_elements::model::Element::Function(f),
-                    )) => self.ctx.program.function(*f).variable,
-                    Some(dartforge_types::resolved::Resolved::Member {
-                        member: dartforge_types::resolved::MemberRef::Variable(v),
-                        ..
-                    }) => Some(*v),
-                    _ => None,
-                };
-                match var {
-                    Some(v) => self.constant_variable_text(v, depth),
-                    None => src(self),
+                let body = self.ctx.bodies.units.get(self.unit.0 as usize);
+                match self.constant_variable(e) {
+                    Some(v) => {
+                        let text = self.constant_variable_text(v, depth);
+                        // A generic function that the context instantiates.
+                        match body.and_then(|body| body.tearoff_instantiation(e)) {
+                            Some(types) => format!("inst{types:?}({text})"),
+                            None => text,
+                        }
+                    }
+                    // The same name can be another local, function or type elsewhere.
+                    None => {
+                        let local = body.and_then(|body| body.local_declaration(e));
+                        let of = self.common_resolution(e);
+                        format!("name{local:?}{of:?}{}", src(self))
+                    }
                 }
             }
             ast::ExprKind::InstanceCreation { arguments, .. }
@@ -583,7 +547,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     _ => None,
                 };
                 let Some(ctor) = ctor else {
-                    return src(self);
+                    return own(self);
                 };
                 let mut named: Vec<(String, ast::ExprId)> = Vec::new();
                 let mut positional = Vec::new();
@@ -619,7 +583,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             items.push(*key);
                             items.push(*value);
                         }
-                        _ => return src(self),
+                        _ => return own(self),
                     }
                 }
                 format!(
@@ -628,7 +592,50 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     parts(self, &mut items.into_iter())
                 )
             }
-            _ => src(self),
+            ast::ExprKind::Record {
+                positional, named, ..
+            } => {
+                let mut fields: Vec<String> = (named.iter())
+                    .map(|(n, x)| {
+                        let text = self.constant_text_at(*x, depth + 1);
+                        format!("{}:{text}", self.name(n.sym))
+                    })
+                    .collect();
+                fields.sort();
+                format!(
+                    "rec({};{})",
+                    parts(self, &mut positional.iter().copied()),
+                    fields.join(",")
+                )
+            }
+            ast::ExprKind::As { value, .. } => self.constant_text_at(*value, depth + 1),
+            ast::ExprKind::TypeArguments { target, .. } => {
+                format!(
+                    "of{}{}",
+                    src(self),
+                    self.constant_text_at(*target, depth + 1)
+                )
+            }
+            ast::ExprKind::Symbol(_) => src(self),
+            _ => own(self),
+        }
+    }
+
+    /// The variable that the name `e` of a constant pattern reads, unless it is a
+    /// local one.
+    pub(crate) fn constant_variable(
+        &self,
+        e: ast::ExprId,
+    ) -> Option<dartforge_elements::model::VariableId> {
+        use dartforge_elements::model::Element;
+        match self.common_resolution(e)? {
+            Resolved::Element(Element::Variable(v))
+            | Resolved::Member {
+                member: MemberRef::Variable(v),
+                ..
+            } => Some(*v),
+            Resolved::Element(Element::Function(f)) => self.ctx.program.function(*f).variable,
+            _ => None,
         }
     }
 
@@ -649,25 +656,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 FnEmitter::new(self.ctx, self.m, unit, None, true).constant_text_at(init, depth + 1)
             }
             None => format!("var{v:?}"),
-        }
-    }
-
-    /// The key text of a bare identifier that a pattern compares with
-    /// (`case limit:`): that of the constant it names.
-    fn identifier_text(&self, sym: SymbolId) -> String {
-        let var = match self.resolve_ident(sym) {
-            crate::expr::IdentTarget::Element(dartforge_elements::model::Element::Variable(v)) => {
-                Some(v)
-            }
-            crate::expr::IdentTarget::Element(dartforge_elements::model::Element::Function(f)) => {
-                self.ctx.program.function(f).variable
-            }
-            crate::expr::IdentTarget::Static(_, crate::ctx::MemberKind::Field(v)) => Some(v),
-            _ => None,
-        };
-        match var {
-            Some(v) => self.constant_variable_text(v, 0),
-            None => format!("id{:?}", self.name(sym)),
         }
     }
 
@@ -740,6 +728,15 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// The constant `e` of a pattern, or a key of a map pattern, which is compared with a
+    /// value of type `matched`.
+    fn emit_pattern_constant(&mut self, e: ast::ExprId, matched: &Ty) -> (Js, Ty) {
+        let saved = std::mem::replace(&mut self.in_pattern_constant, true);
+        let constant = self.emit_expr(e, Some(matched));
+        self.in_pattern_constant = saved;
+        constant
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pattern_js(
         &mut self,
@@ -749,7 +746,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         v: &Js,
         vty: &Ty,
         binds: &mut Vec<(SymbolId, Ty, String)>,
-        irrefutable: bool,
     ) -> Js {
         let pat = self.ast().pattern(p);
         let value_js = v.code.as_str();
@@ -765,12 +761,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
                 None => Js::prim("true"),
             },
-            PatternKind::Variable { name, .. } if self.is_constant_identifier(p, irrefutable) => {
-                let (c, cty) = self.emit_identifier_value(name.sym);
-                let test = self.emit_equals(&c, &cty, v, vty);
-                let key = constant_key(path, &self.identifier_text(name.sym));
-                self.shared_test(scope, &key, test)
-            }
             PatternKind::Variable { ty, name, .. } => {
                 let (test, bty) = match ty {
                     Some(t) => {
@@ -855,7 +845,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // The expression of a constant pattern is a constant (`const
                 // (<int>[42])` is canonical).
                 let saved = std::mem::replace(&mut self.in_const, true);
-                let (c, cty) = self.emit_expr(*e, Some(vty));
+                let (c, cty) = self.emit_pattern_constant(*e, vty);
                 self.in_const = saved;
                 let test = self.emit_equals(&c, &cty, v, vty);
                 let key = constant_key(path, &self.constant_text(*e));
@@ -916,24 +906,22 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 }
             }
             PatternKind::Or(a, b) => {
-                let ca = self.pattern_js(scope, path, *a, v, vty, binds, irrefutable);
-                let cb = self.pattern_js(scope, path, *b, v, vty, binds, irrefutable);
+                let ca = self.pattern_js(scope, path, *a, v, vty, binds);
+                let cb = self.pattern_js(scope, path, *b, v, vty, binds);
                 or(ca, cb)
             }
             PatternKind::And(a, b) => {
-                let ca = self.pattern_js(scope, path, *a, v, vty, binds, irrefutable);
-                let cb = self.pattern_js(scope, path, *b, v, vty, binds, irrefutable);
+                let ca = self.pattern_js(scope, path, *a, v, vty, binds);
+                let cb = self.pattern_js(scope, path, *b, v, vty, binds);
                 and(ca, cb)
             }
             PatternKind::NullCheck(inner) => {
-                let c =
-                    self.pattern_js(scope, path, *inner, v, &vty.non_null(), binds, irrefutable);
+                let c = self.pattern_js(scope, path, *inner, v, &vty.non_null(), binds);
                 and(Js::new(format!("{} != null", v.at(P_EQ)), P_EQ), c)
             }
             PatternKind::NullAssert(inner) => {
                 let path = format!("{path}!");
-                let c =
-                    self.pattern_js(scope, &path, *inner, v, &vty.non_null(), binds, irrefutable);
+                let c = self.pattern_js(scope, &path, *inner, v, &vty.non_null(), binds);
                 and(
                     Js::prim(format!(
                         "({} != null || dart.nullCheck({value_js}))",
@@ -951,27 +939,20 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     v.clone()
                 };
                 if cast.code == v.code {
-                    return self.pattern_js(scope, &path, *pattern, &cast, &t, binds, irrefutable);
+                    return self.pattern_js(scope, &path, *pattern, &cast, &t, binds);
                 }
                 // The cast runs even when the subpattern is statically true
                 // (`(A() || B()) as A` throws for a `B`), and only once.
                 let temp = self.temp();
-                let inner = self.pattern_js(
-                    scope,
-                    &path,
-                    *pattern,
-                    &Js::prim(temp.clone()),
-                    &t,
-                    binds,
-                    irrefutable,
-                );
+                let inner =
+                    self.pattern_js(scope, &path, *pattern, &Js::prim(temp.clone()), &t, binds);
                 and(
                     Js::prim(format!("({temp} = {}, true)", cast.at(P_ASSIGN))),
                     inner,
                 )
             }
             PatternKind::Parenthesized(inner) => {
-                self.pattern_js(scope, path, *inner, v, vty, binds, irrefutable)
+                self.pattern_js(scope, path, *inner, v, vty, binds)
             }
             PatternKind::List {
                 type_args,
@@ -1038,7 +1019,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 let q = *q;
                                 let elem_ty = elem_ty.clone();
                                 let c = s.read_value(scope, &key, read, false, |s, scope, e| {
-                                    s.pattern_js(scope, &key, q, e, &elem_ty, binds, irrefutable)
+                                    s.pattern_js(scope, &key, q, e, &elem_ty, binds)
                                 });
                                 conds.push(c);
                             }
@@ -1056,7 +1037,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 let q = *q;
                                 let list_ty = list_ty.clone();
                                 let c = s.read_value(scope, &key, read, false, |s, scope, r| {
-                                    s.pattern_js(scope, &key, q, r, &list_ty, binds, irrefutable)
+                                    s.pattern_js(scope, &key, q, r, &list_ty, binds)
                                 });
                                 conds.push(c);
                             }
@@ -1113,7 +1094,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     None
                 };
                 for e in entries.iter() {
-                    let (k, _) = self.emit_expr(e.key, Some(&kt));
+                    let (k, _) = self.emit_pattern_constant(e.key, &kt);
                     let ktext = self.constant_text(e.key);
                     let key = map_get_key(path, &ktext);
                     let contains_key = map_contains_key(path, &ktext);
@@ -1132,8 +1113,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             }
                             None => not_null,
                         };
-                        let sub =
-                            s.pattern_js(scope, &key, value_pattern, x, &vt, binds, irrefutable);
+                        let sub = s.pattern_js(scope, &key, value_pattern, x, &vt, binds);
                         and(present, sub)
                     });
                     conds.push(c);
@@ -1208,15 +1188,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     };
                     // A field of a record is a plain property: read where used.
                     let sub_path = format!("{path}{}", &sub[recv.len()..]);
-                    let c = self.pattern_js(
-                        scope,
-                        &sub_path,
-                        f.pattern,
-                        &Js::prim(sub),
-                        &fty,
-                        binds,
-                        irrefutable,
-                    );
+                    let c =
+                        self.pattern_js(scope, &sub_path, f.pattern, &Js::prim(sub), &fty, binds);
                     conds.push(c);
                 }
                 join_and(conds)
@@ -1251,7 +1224,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     let field_pattern = f.pattern;
                     // The getter runs even when its pattern tests nothing.
                     let c = self.read_value(scope, &key, g, true, |s, scope, x| {
-                        s.pattern_js(scope, &key, field_pattern, x, &gty, binds, irrefutable)
+                        s.pattern_js(scope, &key, field_pattern, x, &gty, binds)
                     });
                     conds.push(c);
                 }

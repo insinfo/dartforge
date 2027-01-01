@@ -211,8 +211,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         self.count_target_origin(e, common.is_some());
         match common {
             Some(target) => target,
+            None if self.names_a_core_type(sym, e) => IdentTarget::Unknown,
             None => self.resolve_ident(sym),
         }
+    }
+
+    /// Whether `e` is the type literal `dynamic` or `Never`, which inference leaves
+    /// without a resolution: no member with that name is in its scope.
+    fn names_a_core_type(&self, sym: dartforge_intern::SymbolId, e: ExprId) -> bool {
+        matches!(self.name(sym), "dynamic" | "Never")
+            && self.common_resolution(e).is_none()
+            && (self.common_type(e).and_then(|t| t.class()))
+                .is_some_and(|c| Some(c) == self.ctx.type_)
     }
 
     /// Instance member of the access `e` with an explicit receiver (`a.b`,
@@ -879,6 +889,13 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
         }
         match expected {
+            Some(_)
+                if self.in_pattern_constant
+                    && !crate::checks::converted(self.ctx, self.unit, e) =>
+            {
+                self.uncoerced.remove(&e);
+                (js, ty)
+            }
             Some(exp) => {
                 let (js, ty) = self.implicit_call_of_bound(e, js, ty, exp);
                 let whole = !self.uncoerced.remove(&e);
@@ -2111,7 +2128,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let t = self.temp();
                 let mut binds = Vec::new();
                 self.pattern_assign = true;
-                let cond = self.pattern_cond(*pattern, &t, &vty, &mut binds, true);
+                let cond = self.pattern_cond(*pattern, &t, &vty, &mut binds);
                 self.pattern_assign = false;
                 let code = if cond == "true" {
                     format!("{t} = {}, {t}", vjs.code)
@@ -2741,7 +2758,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     self.w.open("{");
                     self.push_scope();
                     let mut binds = Vec::new();
-                    let cond = self.pattern_cond(*pat, &t, &vty, &mut binds, false);
+                    let cond = self.pattern_cond(*pat, &t, &vty, &mut binds);
                     for (_, _, jsn) in &binds {
                         crate::emit_line!(self.w, "let {jsn} = null;");
                     }
@@ -3490,11 +3507,6 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     // -----------------------------------------------------------------------
     // Identifiers and member access
     // -----------------------------------------------------------------------
-
-    /// Value of an identifier (without an expression node).
-    pub fn emit_identifier_value(&mut self, sym: dartforge_intern::SymbolId) -> (Js, Ty) {
-        self.emit_identifier(sym, ExprId(u32::MAX))
-    }
 
     /// `this` (the extension's receiver, `$this`, inside one).
     fn emit_this(&mut self) -> (Js, Ty) {
@@ -4699,7 +4711,11 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         } = &expr.kind
         {
             let operand = *operand;
-            let (v, vty, guards) = if self.is_selector(operand) {
+            let (v, vty, guards) = if self.in_pattern_constant {
+                // The matched type instantiates the operand, and a constant has no guard.
+                let (v, vty) = self.emit_expr(operand, expected);
+                (v, vty, vec![])
+            } else if self.is_selector(operand) {
                 self.emit_selector(operand, None)
             } else {
                 let (v, vty) = self.emit_expr(operand, None);
@@ -6324,7 +6340,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 .trim_start_matches(['(', '-', ' '])
                 .trim_end_matches(')')
                 .parse::<f64>()
-                .is_ok()
+                // A local named `inf` or `nan` is none.
+                .is_ok_and(f64::is_finite)
             && dartforge_elements::env_switch!("DARTFORGE_JSPROD_NONNEGATIVE_REMAINDER").is_none_or(|v| v != "0")
             && crate::own_sdk::certified_number_modulo(ctx)
             && node
@@ -8545,7 +8562,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             c.guard
                 .is_some_and(|g| !self.effect_free_guard(g, Some(c.pattern)))
         });
-        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
+        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, guarded);
         head.extend(reset);
         let mut result_ty: Option<Ty> = None;
         // Each case: its condition, its body, the variables its pattern
@@ -8557,7 +8574,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             self.push_scope();
             let mut binds = Vec::new();
             self.hoist_pattern_vars = !shared;
-            let mut full = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds, false);
+            let mut full = self.pattern_cond_in(&mut scope, c.pattern, &t, &vty, &mut binds);
             self.hoist_pattern_vars = false;
             let outer_copies = self.closure_copies.len();
             if !shared {
@@ -9725,14 +9742,6 @@ pub(crate) fn is_pure_operand(code: &str) -> bool {
         }
     }
     true
-}
-
-/// A JavaScript string literal without escapes.
-pub(crate) fn is_plain_string(code: &str) -> bool {
-    code.len() > 1
-        && code.starts_with('"')
-        && code.ends_with('"')
-        && !code[1..code.len() - 1].contains(['"', '\\'])
 }
 
 pub fn is_simple(code: &str) -> bool {

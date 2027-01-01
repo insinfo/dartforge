@@ -912,62 +912,6 @@ pub fn unused_elements(
             }
         }
 
-        // The bare name of a refutable pattern (`case _limite:`): the
-        // `SimpleIdentifier` of the `ConstantPattern`, read.
-        for (p, r) in the_body.pattern_names.iter() {
-            let where_ = a.pattern(*p).span;
-            match r {
-                Resolved::Element(e) => {
-                    let Some(el) = cx.of_element(*e) else {
-                        continue;
-                    };
-                    match el {
-                        El::Variable(v) | El::Getter(v) | El::Setter(v)
-                            if program.variable(v).class.is_none()
-                                && program.variable(v).extension.is_some() =>
-                        {
-                            used.members.insert(El::Getter(v));
-                            read_member(&mut used, El::Getter(v));
-                        }
-                        El::Variable(v) | El::Getter(v) | El::Setter(v)
-                            if program.variable(v).class.is_none() =>
-                        {
-                            used.elements.insert(El::Variable(v));
-                        }
-                        El::Function(f)
-                            if matches!(
-                                program.function(f).kind,
-                                FunctionKind::Getter | FunctionKind::Setter
-                            ) =>
-                        {
-                            used.members.insert(el);
-                            read_member(&mut used, el);
-                        }
-                        _ => use_it(&mut used, el, where_),
-                    }
-                }
-                Resolved::Member { member, .. } => {
-                    let el = match member {
-                        MemberRef::Variable(v) => El::Getter(*v),
-                        MemberRef::Function(f) => match cx.of_function(*f) {
-                            El::Getter(v) | El::Setter(v) => El::Getter(v),
-                            other => other,
-                        },
-                    };
-                    use_it(&mut used, el, where_);
-                    used.members.insert(el);
-                    read_member(&mut used, el);
-                }
-                Resolved::ExtensionMember { member, .. } => {
-                    let el = cx.of_function(*member);
-                    use_it(&mut used, el, where_);
-                    used.members.insert(el);
-                    read_member(&mut used, el);
-                }
-                _ => {}
-            }
-        }
-
         // `visitPatternField`: `addMember` and `addReadMember` of the field's
         // element.
         for p in a.patterns.iter() {

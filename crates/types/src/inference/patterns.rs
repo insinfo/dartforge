@@ -186,6 +186,39 @@ fn implicit_named_field(
     })
 }
 
+/// Reports each `:x` of `fields` whose pattern is not a variable, as `buildSharedPatternFields`
+/// (an611 `resolver.dart:498-523`): the constant `x` of a matching pattern names no field.
+fn constant_shorthands(inf: &mut BodyInferrer<'_>, cx: &Body, fields: &[ast::PatternField]) {
+    let a = &inf.program.unit(cx.unit).ast;
+    let nameless: Vec<dartforge_diagnostics::Span> = fields
+        .iter()
+        .filter(|f| f.name.is_some_and(|n| constant_named(a, f.pattern, n)))
+        .map(|f| f.span)
+        .collect();
+    for span in nameless {
+        inf.warning_with_code(
+            dartforge_diagnostics::codes::compile_time_error::MISSING_NAMED_PATTERN_FIELD_NAME,
+            span,
+            &[],
+        );
+    }
+}
+
+/// `p` is the constant that the very name `name` reads, also inside `x?`, `x!`, `x as T`
+/// and `(x)`.
+fn constant_named(a: &ast::Ast, p: PatternId, name: ast::Name) -> bool {
+    match &a.pattern(p).kind {
+        PatternKind::Constant(e) => {
+            matches!(&a.expr(*e).kind, ast::ExprKind::Identifier(n) if n.span == name.span)
+        }
+        PatternKind::NullCheck(x)
+        | PatternKind::NullAssert(x)
+        | PatternKind::Cast { pattern: x, .. }
+        | PatternKind::Parenthesized(x) => constant_named(a, *x, name),
+        _ => false,
+    }
+}
+
 /// Types pattern `p` against the matched type `t`, declaring variables.
 /// `decl`: declaration context (untyped variables are declared with the
 /// matched type); in an assignment, the identifiers are existing variables.
@@ -221,11 +254,6 @@ fn type_check(
             name,
         } => {
             let (f2, ty, name) = (*f2, *ty, *name);
-            if cx.refutable_pattern && !*var_ && !f2 && ty.is_none() {
-                // `case limite:`: a constant (the name of a const), not a variable that
-                // hides the constant and has no value.
-                return;
-            }
             // With `var`, `final` or a type, it is a declaration even in an
             // assignment (`DeclaredVariablePattern`).
             if assignment && !*var_ && !f2 && ty.is_none() {
@@ -391,6 +419,7 @@ fn type_check(
             }
         }
         PatternKind::Record { fields } => {
+            constant_shorthands(inf, cx, fields);
             let fields: Vec<(Option<ast::Name>, PatternId, dartforge_diagnostics::Span)> =
                 fields.iter().map(|f| (f.name, f.pattern, f.span)).collect();
             let tnn = inf.non_null(t);
@@ -429,6 +458,7 @@ fn type_check(
             }
         }
         PatternKind::Object { ty, fields } => {
+            constant_shorthands(inf, cx, fields);
             let ty = *ty;
             let fields: Vec<(Option<ast::Name>, PatternId)> =
                 fields.iter().map(|f| (f.name, f.pattern)).collect();
@@ -920,18 +950,11 @@ pub(crate) fn case(
 
 /// Does the pattern (in a `case`) match every value of type `t`? Only the
 /// simple forms: wildcard and variable (with a type that `t` satisfies),
-/// `as`, `!`, parentheses, `&&` and `||`. A bare identifier in a `case` is a
-/// constant, not a variable.
+/// `as`, `!`, parentheses, `&&` and `||`.
 fn irrefutable(inf: &mut BodyInferrer<'_>, cx: &Body, p: PatternId, t: TypeId) -> bool {
     let kind = &inf.program.unit(cx.unit).ast.pattern(p).kind;
     match kind {
-        PatternKind::Wildcard { ty: None } => true,
-        PatternKind::Variable {
-            ty: None,
-            var_,
-            final_,
-            ..
-        } => *var_ || *final_,
+        PatternKind::Wildcard { ty: None } | PatternKind::Variable { ty: None, .. } => true,
         PatternKind::Wildcard { ty: Some(a) } | PatternKind::Variable { ty: Some(a), .. } => {
             let a = *a;
             let tt = inf.type_from_annotation(cx, a);

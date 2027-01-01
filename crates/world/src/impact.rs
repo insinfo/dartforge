@@ -1794,19 +1794,9 @@ fn walk_pattern(m: &mut Engine<'_>, ctx: &Context, id: PatternId) {
                 ast_type(m, ctx, *t);
             }
         }
-        PatternKind::Variable {
-            ty,
-            name,
-            var_,
-            final_,
-        } => {
+        PatternKind::Variable { ty, .. } => {
             if let Some(t) = ty {
                 ast_type(m, ctx, *t);
-            }
-            // `case NAME:` — a bare identifier in a `case` is a constant (the
-            // parser hands it over as a variable pattern and resolution decides).
-            if ty.is_none() && !*var_ && !*final_ {
-                m.use_name(ctx, name.sym);
             }
         }
         PatternKind::Constant(x) => {

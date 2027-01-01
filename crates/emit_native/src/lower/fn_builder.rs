@@ -219,9 +219,6 @@ pub struct FnBuilder<'a, 'c> {
     pub local_consts: super::locals::LocalConsts,
     /// Set in a builder that reads the keys of constants by value.
     pub keys_by_value: Option<super::value_keys::ValueKeys>,
-    /// The current pattern is a matching one (`case`, `if-case`): a bare name
-    /// in it is a constant pattern, not a new variable.
-    pub refutable_pattern: bool,
     /// Inside a `try` statement or a local function: the program can see the
     /// variables that an assignment by pattern had written when it fails.
     pub in_try_or_local_function: bool,
@@ -517,7 +514,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             in_const_context: false,
             local_consts: super::locals::LocalConsts::default(),
             keys_by_value: None,
-            refutable_pattern: false,
             in_try_or_local_function: false,
             match_cache: None,
             cast_by_class_only: false,

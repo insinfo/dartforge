@@ -1623,17 +1623,9 @@ impl<'m, 'a> Exhaustiveness<'m, 'a> {
             self.invalid = true;
         }
         match &e.ast.pattern(p).kind {
-            PatternKind::Variable {
-                final_, var_, ty, ..
-            } => {
+            PatternKind::Variable { .. } => {
                 let Some(&t) = e.pattern_types.get(&p) else {
-                    // `case the_name:` is a constant pattern: the value of the top-level
-                    // constant, if the verifier found it; otherwise the check is
-                    // skipped, as with an invalid type.
-                    let _ = (final_, var_, ty);
-                    if let Some(v) = e.the_default_values.get(&p).cloned() {
-                        return self.constant_value(&v, path);
-                    }
+                    // The check is skipped, as with an invalid type.
                     self.invalid = true;
                     let d = self.unknown();
                     return Space::new(path, d);

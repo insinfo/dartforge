@@ -128,6 +128,9 @@ pub struct FnEmitter<'m, 'a> {
     /// (implicit `call` tear-off, downcast) apply to the enclosing expression
     /// (`_shouldSkipImplicitCallReferenceDueToForm`).
     pub uncoerced: rustc_hash::FxHashSet<ExprId>,
+    /// Inside the constant of a pattern, which is not converted to the type of the value
+    /// that it is compared with: only what the common inference converted is.
+    pub in_pattern_constant: bool,
     /// The next [`Self::emit_method_call`] calls a member through an implicit
     /// `this` (`m(arg)`): the identifier.
     pub implicit_this_call: Option<ExprId>,
@@ -294,7 +297,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let t = self.temp();
         crate::emit_line!(self.w, "{t} = {};", vjs.code);
         let mut binds = Vec::new();
-        let cond = self.pattern_cond(pattern, &t, &vty, &mut binds, true);
+        let cond = self.pattern_cond(pattern, &t, &vty, &mut binds);
         for (_, _, jsn) in &binds {
             crate::emit_line!(self.w, "let {jsn} = null;");
         }
@@ -367,6 +370,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             ret_ty: Ty::Dynamic,
             deferred_checked: rustc_hash::FxHashSet::default(),
             uncoerced: rustc_hash::FxHashSet::default(),
+            in_pattern_constant: false,
             implicit_this_call: None,
             expanding_bounds: std::cell::RefCell::new(Vec::new()),
             constructor: None,
@@ -2216,7 +2220,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 let t = self.temp();
                 crate::emit_line!(self.w, "{t} = {};", vjs.code);
                 let mut binds = Vec::new();
-                let cond = self.pattern_cond(*pattern, &t, &vty, &mut binds, true);
+                let cond = self.pattern_cond(*pattern, &t, &vty, &mut binds);
                 for (_, _, jsn) in &binds {
                     crate::emit_line!(self.w, "let {jsn} = null;");
                 }
@@ -2260,7 +2264,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                     self.w.open("{");
                     self.push_scope();
                     let mut binds = Vec::new();
-                    let cond = self.pattern_cond(*pat, &t, &vty, &mut binds, false);
+                    let cond = self.pattern_cond(*pat, &t, &vty, &mut binds);
                     for (_, _, jsn) in &binds {
                         crate::emit_line!(self.w, "let {jsn} = null;");
                     }
@@ -3273,7 +3277,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
     /// Destructures `value_js` with the pattern, declaring the variables (irrefutable pattern).
     pub fn emit_pattern_bind_stmt(&mut self, p: ast::PatternId, value_js: &str, vty: &Ty) {
         let mut binds = Vec::new();
-        let cond = self.pattern_cond(p, value_js, vty, &mut binds, true);
+        let cond = self.pattern_cond(p, value_js, vty, &mut binds);
         for (_, _, jsn) in &binds {
             crate::emit_line!(self.w, "let {jsn} = null;");
         }
@@ -3300,39 +3304,19 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
     }
 
-    /// For each case of a `switch` with case labels, what else selects it
-    /// besides its constants: a value that the `switch` cannot have. `None`
-    /// when the first constant selects it, which takes constants that are seen
-    /// to differ: a case can repeat an earlier one, by the same or by another
-    /// name, and `NaN` selects nothing.
-    fn case_keys(&mut self, cases: &[ast::SwitchCase], value: &Ty) -> Vec<Option<String>> {
-        let mut seen = HashSet::default();
-        let mut different = true;
+    /// Whether the constants of `cases` are seen to differ for `===`: then the first
+    /// one of a case selects that case. A case can repeat an earlier one, by the same
+    /// or by another name, and `NaN` selects nothing.
+    fn constants_differ(&self, cases: &[ast::SwitchCase]) -> bool {
+        let mut constants = Vec::new();
         for p in cases.iter().filter_map(|c| c.pattern) {
-            for code in self.const_pattern_values(p) {
-                let value = match code.parse::<f64>() {
-                    Ok(n) if !n.is_nan() => Some(format!("{}", n + 0.0)),
-                    _ if matches!(code.as_str(), "true" | "false" | "null") => Some(code),
-                    _ => crate::expr::is_plain_string(&code).then_some(code),
-                };
-                different &= value.is_some_and(|v| seen.insert(v));
-            }
+            self.pattern_constants(p, &mut constants);
         }
-        let text = self.ctx.is_string(&value.non_null());
-        cases
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let keyed = !different && !c.labels.is_empty() && c.pattern.is_some();
-                keyed.then(|| {
-                    if text {
-                        i.to_string()
-                    } else {
-                        format!("\"#{i}\"")
-                    }
-                })
-            })
-            .collect()
+        let mut seen = HashSet::default();
+        (constants.into_iter()).all(|e| {
+            (self.primitive_constant(e).or_else(|| self.enum_constant(e)))
+                .is_some_and(|v| seen.insert(v))
+        })
     }
 
     fn emit_switch(&mut self, value: ExprId, cases: &[ast::SwitchCase]) {
@@ -3342,13 +3326,12 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             None => true,
             Some(p) => self.is_simple_const_pattern(p),
         });
-        let prim = self.ctx.is_js_primitive(&vty)
-            || vty.class().is_some_and(|c| self.ctx.is_enum_class(c))
+        let prim = self.equal_by_identity(&vty)
             || matches!(vty, Ty::Iface { class, .. } if Some(class) == self.ctx.type_);
         let no_guards = cases.iter().all(|c| c.guard.is_none());
-        if all_const && prim && no_guards {
+        let has_case_labels = cases.iter().any(|c| !c.labels.is_empty());
+        if all_const && prim && no_guards && (!has_case_labels || self.constants_differ(cases)) {
             let label = self.fresh_label();
-            let has_case_labels = cases.iter().any(|c| !c.labels.is_empty());
             // `switch` compares with `===`, and a `null` from JavaScript may
             // be `undefined`.
             if self.ctx.is_potentially_nullable(&vty)
@@ -3381,13 +3364,10 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 self.switch_labels
                     .push((Some(label.clone()), self.continue_scopes.len()));
                 let mut n_pushed = 0;
-                let keys = self.case_keys(cases, &vty);
-                for (c, key) in cases.iter().zip(&keys) {
-                    // The value that selects the case: its key, its first
-                    // constant, or for `default:` a new object, equal to no
-                    // constant.
+                for c in cases {
+                    // The value that selects the case: its first constant, or for
+                    // `default:` a new object, equal to no constant.
                     let selector = match c.pattern {
-                        Some(_) if key.is_some() => key.clone(),
                         Some(p) => self.const_pattern_values(p).first().cloned(),
                         None => Some("{}".to_string()),
                     };
@@ -3402,13 +3382,10 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                         }
                     }
                 }
-                for (c, key) in cases.iter().zip(&keys) {
+                for c in cases {
                     match c.pattern {
                         None => self.w.line("default:"),
                         Some(p) => {
-                            if let Some(key) = key {
-                                crate::emit_line!(self.w, "case {key}:");
-                            }
                             for cv in self.const_pattern_values(p) {
                                 crate::emit_line!(self.w, "case {}:", cv);
                             }
@@ -3495,7 +3472,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
             c.guard
                 .is_some_and(|g| !self.effect_free_guard(g, c.pattern))
         });
-        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, false, guarded);
+        let (mut scope, reset) = self.pattern_scope(&patterns, &vty, guarded);
         if let Some(reset) = reset {
             crate::emit_line!(self.w, "{reset};");
         }
@@ -3559,7 +3536,7 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
                 }
                 let cond = match c.pattern {
                     None => "true".to_string(),
-                    Some(p) => self.pattern_cond_in(&mut scope, p, &t, &vty, &mut hb, false),
+                    Some(p) => self.pattern_cond_in(&mut scope, p, &t, &vty, &mut hb),
                 };
                 let mut full = cond;
                 if let Some(g) = c.guard {
@@ -3731,17 +3708,111 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
         }
     }
 
+    /// Whether two values of type `t` are equal only when they are `===`.
+    fn equal_by_identity(&self, t: &Ty) -> bool {
+        self.ctx.is_js_primitive(t) || t.class().is_some_and(|c| self.ctx.is_enum_class(c))
+    }
+
     fn is_switchable_const(&self, e: ExprId) -> bool {
+        self.is_switchable_const_at(e, 0)
+    }
+
+    /// Whether a value is equal to the constant `e` only when they are `===`: `case c:`
+    /// is `c == value`, which the class of `c` can define, also behind a variable of a
+    /// wider type.
+    fn is_switchable_const_at(&self, e: ExprId, depth: usize) -> bool {
         match &self.expr(e).kind {
-            ast::ExprKind::Int(_) | ast::ExprKind::Bool(_) | ast::ExprKind::Null => true,
+            ast::ExprKind::Int(_)
+            | ast::ExprKind::Double(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::Null => true,
             ast::ExprKind::String(lit) => lit.constant_value().is_some(),
-            ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. } => true,
+            ast::ExprKind::Identifier(_) | ast::ExprKind::Property { .. } => {
+                let ty = self.common_type(e);
+                if (ty.as_ref()).is_some_and(|t| self.equal_by_identity(t)) {
+                    return true;
+                }
+                if let Some(v) = self.constant_variable(e) {
+                    return depth <= 8
+                        && crate::own_sdk::any_const_initializer(self.ctx.program, v).is_some_and(
+                            |(unit, init)| {
+                                if unit == self.unit {
+                                    return self.is_switchable_const_at(init, depth + 1);
+                                }
+                                FnEmitter::new(self.ctx, self.m, unit, None, true)
+                                    .is_switchable_const_at(init, depth + 1)
+                            },
+                        );
+                }
+                // The name of a type; `dynamic` and `Never` have no element.
+                match self.common_resolution(e) {
+                    Some(dartforge_types::resolved::Resolved::Local(_)) => {
+                        self.primitive_constant(e).is_some()
+                    }
+                    Some(r) => matches!(
+                        r,
+                        dartforge_types::resolved::Resolved::Element(
+                            Element::Class(_) | Element::Typedef(_)
+                        )
+                    ),
+                    None => ty
+                        .and_then(|t| t.class())
+                        .is_some_and(|c| Some(c) == self.ctx.type_),
+                }
+            }
             ast::ExprKind::Unary {
                 op: ast::UnaryOp::Neg,
                 operand,
-            } => self.is_switchable_const(*operand),
-            ast::ExprKind::Parenthesized(i) => self.is_switchable_const(*i),
+            } => self.is_switchable_const_at(*operand, depth),
+            // `List<int>`, and not a function with its type arguments.
+            ast::ExprKind::TypeArguments { .. } => (self.common_type(e))
+                .and_then(|t| t.class())
+                .is_some_and(|c| Some(c) == self.ctx.type_),
+            ast::ExprKind::Parenthesized(i) => self.is_switchable_const_at(*i, depth),
             _ => false,
+        }
+    }
+
+    /// What tells the enum value `e` from the others of its enum. Another enum has the
+    /// same.
+    fn enum_constant(&self, e: ExprId) -> Option<String> {
+        use dartforge_types::const_eval::value::{Field, InstanceState};
+        let InstanceState::Generic { fields, .. } =
+            self.ctx.compilation_constant(self.unit, e)?.state
+        else {
+            return None;
+        };
+        (fields.iter()).find_map(|(field, v)| match (field, &v.state) {
+            (Field::Index, InstanceState::Int(Some(i))) => Some(format!("enum{i}")),
+            _ => None,
+        })
+    }
+
+    /// What tells the constant `e` from the others that `===` compares by value: a
+    /// number, a text, a `bool` or `null`. `None` for another one, for `NaN`, which
+    /// equals nothing, and for a value that is not known.
+    pub(crate) fn primitive_constant(&self, e: ExprId) -> Option<String> {
+        use dartforge_types::const_eval::value::InstanceState;
+        match self.ctx.compilation_constant(self.unit, e)?.state {
+            InstanceState::Bool(Some(v)) => Some(v.to_string()),
+            InstanceState::Int(Some(v)) => Some((v as f64 + 0.0).to_string()),
+            InstanceState::Double(Some(v)) if !v.is_nan() => Some((v + 0.0).to_string()),
+            InstanceState::Str(Some(v)) => Some(format!("{v:?}")),
+            InstanceState::Null { .. } => Some("null".to_string()),
+            _ => None,
+        }
+    }
+
+    /// The constants of a pattern that [`Self::is_simple_const_pattern`] accepts.
+    fn pattern_constants(&self, p: ast::PatternId, out: &mut Vec<ExprId>) {
+        match &self.ast().pattern(p).kind {
+            ast::PatternKind::Constant(e) => out.push(*e),
+            ast::PatternKind::Or(a, b) => {
+                self.pattern_constants(*a, out);
+                self.pattern_constants(*b, out);
+            }
+            ast::PatternKind::Parenthesized(p) => self.pattern_constants(*p, out),
+            _ => {}
         }
     }
 

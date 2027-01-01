@@ -34,7 +34,6 @@ use dartforge_frontend::ast::{
     self, CollectionElement, DeclKind, ExprId, ExprKind, MemberKind, PatternId, PatternKind,
     StmtId, StmtKind,
 };
-use dartforge_frontend::features::LanguageVersion;
 use dartforge_intern::SymbolId;
 use std::collections::{HashMap, HashSet};
 
@@ -591,15 +590,10 @@ struct Walk<'p, 'a> {
     /// `treatFinalInstanceVarAsConst`: inside a class with some `const`
     /// constructor.
     finals_as_const: bool,
-    patterns_enabled: bool,
 }
 
 impl<'p, 'a> Walk<'p, 'a> {
     fn new(m: &'p Engine<'a>, st: &'p mut State, u: UnitId, references: bool) -> Self {
-        let program = m.program;
-        let lib = program.unit(u).library;
-        let patterns_enabled =
-            program.library(lib).features.version() >= LanguageVersion::new(3, 0);
         Walk {
             m,
             est: st,
@@ -612,7 +606,6 @@ impl<'p, 'a> Walk<'p, 'a> {
             the_seen: HashSet::new(),
             class: None,
             finals_as_const: false,
-            patterns_enabled,
         }
     }
 
@@ -1067,27 +1060,6 @@ impl<'p, 'a> Walk<'p, 'a> {
                     self.expr(e, true);
                 } else {
                     self.release(|s| s.expr(e, true));
-                }
-            }
-            // `case the_name:` (the parser stores it as a variable): the top-level
-            // constant with that name, as the verifier reads it.
-            PatternKind::Variable {
-                final_: false,
-                var_: false,
-                ty: None,
-                name,
-            } if self.patterns_enabled => {
-                let program = self.m.program;
-                if let Some(Element::Variable(v)) = program
-                    .lookup_in_unit(self.u, name.sym)
-                    .and_then(|b| b.getter)
-                    && program.variable(v).const_
-                {
-                    if self.references {
-                        self.output.push(Target::Var(v));
-                    } else if self.the_seen.insert(Target::Var(v)) {
-                        self.loose.push(Target::Var(v));
-                    }
                 }
             }
             PatternKind::Relational { value, .. } => {

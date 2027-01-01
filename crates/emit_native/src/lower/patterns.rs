@@ -162,23 +162,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let c = &self.ctx.core;
             self.scalar(t) || t.is_some_and(|t| t == c.string || t == c.null)
         };
-        let constant = |e: ExprId| {
+        // A name that the body declares has no value to read yet.
+        let constant = |e: ExprId, inner: &[SymbolId]| {
+            let named = match &ast.expr(e).kind {
+                ExprKind::Property { .. } => true,
+                ExprKind::Identifier(n) => !inner.contains(&n.sym),
+                _ => false,
+            };
+            // A local constant is as plain as its value, whatever type it declares.
+            let value = match &ast.expr(e).kind {
+                ExprKind::Identifier(n) => self.local_consts.get(n.sym),
+                _ => None,
+            };
+            let read = value.map_or(e, |c| c.initializer());
             super::members::literal_pattern(ast, e)
-                || matches!(ast.expr(e).kind, ExprKind::Property { .. })
-                    && plain(self.ctx.get_type(self.unit_id, e))
+                || named && plain(self.ctx.get_type(self.unit_id, read))
         };
         match &ast.pattern(p).kind {
             PatternKind::Wildcard { ty: _ } => true,
-            // A bare name is a constant. One that the body declares is not
-            // known yet.
-            PatternKind::Variable {
-                ty: None,
-                name,
-                var_: false,
-                final_: false,
-            } if self.ctx.symbol_name(name.sym) != "_" => {
-                !inner.contains(&name.sym) && plain(self.named_constant(name.sym).map(|(_, t)| t))
-            }
             PatternKind::Variable {
                 ty: _,
                 name,
@@ -188,15 +189,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 inner.push(name.sym);
                 self.scalar(self.ctx.local_type(self.unit_id, name.span.start))
             }
-            PatternKind::Constant(e) => constant(*e),
+            PatternKind::Constant(e) => constant(*e, inner),
             PatternKind::Relational { op: _, value } => {
                 let unit = &self.ctx.bodies.units[self.unit_id.0 as usize];
                 self.pattern_static_member(unit.relational_operators.get(&p))
                     .is_none()
-                    && (constant(*value)
-                        || matches!(&ast.expr(*value).kind, ExprKind::Identifier(n)
-                            if !inner.contains(&n.sym)
-                                && plain(self.named_constant(n.sym).map(|(_, t)| t))))
+                    && constant(*value, inner)
             }
             PatternKind::Or(a, b) | PatternKind::And(a, b) => {
                 self.pattern_without_calls(ast, *a, inner)
@@ -354,34 +352,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let ok = self.test_type(ast.ty(*t), val_ref);
                     self.require(ok, failure);
                 }
-            }
-            PatternKind::Variable {
-                ty: None,
-                name,
-                var_: false,
-                final_: false,
-            } if self.refutable_pattern
-                && linkage == Linkage::Declare
-                && self.ctx.symbol_name(name.sym) != "_" =>
-            {
-                // In a matching pattern, a bare name is a constant
-                // pattern (patterns specification, "Constant patterns"):
-                // it matches if `constant == value`.
-                let c = match self.read_local_by_name(name.sym) {
-                    Some(v) => v,
-                    None => match self.read_unresolved_name(name.sym, span) {
-                        Some(v) => v,
-                        None => {
-                            let n = self.ctx.symbol_name(name.sym).to_string();
-                            self.unsupported(&format!("constant pattern `{n}`"), span)
-                        }
-                    },
-                };
-                let (constant, of) = self.named_constant(name.sym).unzip();
-                let step = self.comparison_step(BinaryOp::Eq, |_| constant, of, true);
-                let key = self.match_path(key, step);
-                let ok = self.read_once(key, |b| b.operate(BinaryOp::Eq, c, val_ref, false, span));
-                self.require(ok, failure);
             }
             PatternKind::Variable { ty, name, .. } => {
                 if let Some(t) = ty {
@@ -595,11 +565,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         Some(s) => {
                             let n = self.ctx.symbol_name(s).to_string();
                             names.push(n.clone());
-                            field_list.push((Some(n), f.pattern, f.name.is_none()));
+                            field_list.push((Some(n), f.pattern));
                         }
                         None => {
                             npos += 1;
-                            field_list.push((None, f.pattern, false));
+                            field_list.push((None, f.pattern));
                         }
                     }
                 }
@@ -628,7 +598,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 );
                 self.require(ok, failure);
                 let mut k_pos = 0usize;
-                for (name_str, sp, implicit) in field_list {
+                for (name_str, sp) in field_list {
                     let idx = match name_str {
                         None => {
                             k_pos += 1;
@@ -648,13 +618,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         origin,
                         key,
                     };
-                    // `:x` declares `x` even in a matching pattern.
-                    let saved = self.refutable_pattern;
-                    if implicit {
-                        self.refutable_pattern = false;
-                    }
                     self.match_pattern(ast, sp, x, failure, linkage, linked);
-                    self.refutable_pattern = saved;
                 }
             }
             PatternKind::Record { fields } => {
@@ -776,13 +740,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         origin,
                         key,
                     };
-                    // `:x` declares `x` even in a matching pattern.
-                    let saved = self.refutable_pattern;
-                    if f.name.is_none() {
-                        self.refutable_pattern = false;
-                    }
                     self.match_pattern(ast, f.pattern, x, failure, linkage, linked);
-                    self.refutable_pattern = saved;
                 }
             }
         }
@@ -937,9 +895,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.open_scope();
                 let mut linked = HashSet::new();
                 if let Some(p) = c.pattern {
-                    let saved = std::mem::replace(&mut self.refutable_pattern, true);
                     self.match_pattern(ast, p, v.clone(), next_item, Linkage::Declare, &mut linked);
-                    self.refutable_pattern = saved;
                 }
                 if let Some(g) = c.guard {
                     let ok = self.lower_expr(ast, g);
@@ -1163,7 +1119,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let next_item = self.new_block();
             self.open_scope();
             let mut linked = HashSet::new();
-            let saved = std::mem::replace(&mut self.refutable_pattern, true);
             self.match_pattern(
                 ast,
                 c.pattern,
@@ -1172,7 +1127,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 Linkage::Declare,
                 &mut linked,
             );
-            self.refutable_pattern = saved;
             if let Some(g) = c.guard {
                 let ok = self.lower_expr(ast, g);
                 self.require(ok, next_item);
@@ -1232,9 +1186,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.open_scope();
         let mut linked = HashSet::new();
         let (v, outer) = self.open_match(v, condition);
-        let saved = std::mem::replace(&mut self.refutable_pattern, true);
         self.match_pattern(ast, pattern, v, b_else, Linkage::Declare, &mut linked);
-        self.refutable_pattern = saved;
         if let Some(g) = guard {
             let ok = self.lower_expr(ast, g);
             self.require(ok, b_else);
@@ -1290,9 +1242,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let failure = self.new_block();
         let mut linked = HashSet::new();
         let (value, outer) = self.open_match(val_ref, origin);
-        let saved = std::mem::replace(&mut self.refutable_pattern, false);
         self.match_pattern(ast, p, value, failure, linkage, &mut linked);
-        self.refutable_pattern = saved;
         let writes = self
             .match_cache
             .as_mut()

@@ -80,7 +80,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// The structural key of the constant expression `e` (`in_const`: inside
     /// a constant context, where `C(…)` and `[…]` are implicitly const).
     pub fn constant_key(&self, ast: &ast::Ast, e: ExprId, in_const: bool) -> Option<String> {
-        let key = self.structural_key(ast, e, in_const)?;
+        let mut key = self.structural_key(ast, e, in_const)?;
+        // A generic function that the context instantiates, also by the name of a
+        // constant that holds it, is another constant for each instantiation.
+        let units = &self.ctx.bodies.units;
+        if let Some(types) = units[self.unit_id.0 as usize].tearoff_instantiation(e) {
+            let types: Option<Vec<String>> = types.iter().map(|&t| self.stable_type(t)).collect();
+            key = format!("inst<{}>({key})", types?.join(","));
+        }
         Some(if self.keys_by_value.is_some() {
             super::value_keys::shortened(key)
         } else {

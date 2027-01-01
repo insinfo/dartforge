@@ -113,16 +113,13 @@ enum Use {
     Stored,
 }
 
-/// What the bare names of a pattern are.
+/// What the variables of a pattern are.
 #[derive(Clone, Copy, PartialEq)]
 enum Names {
-    /// New variables: `var (a, b) = …`.
+    /// New variables: `var (a, b) = …`, `case (var a, int b)`.
     Declared,
     /// Existing variables that it writes: `(a, b) = …`.
     Assigned,
-    /// Constants that it reads, in a pattern that may not match: `case (a, b)`.
-    /// Its variables have a type, `var` or `final`.
-    Matched,
 }
 
 impl<'x, 'a> Walk<'x, 'a> {
@@ -382,7 +379,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*condition);
                 self.open();
                 if let Some(p) = case_pattern {
-                    self.pattern(*p, Names::Matched);
+                    self.pattern(*p, Names::Declared);
                 }
                 if let Some(g) = guard {
                     self.expr(*g);
@@ -444,7 +441,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 for c in cases.iter() {
                     self.open();
                     if let Some(p) = c.pattern {
-                        self.pattern(p, Names::Matched);
+                        self.pattern(p, Names::Declared);
                     }
                     if let Some(g) = c.guard {
                         self.expr(g);
@@ -522,14 +519,6 @@ impl<'x, 'a> Walk<'x, 'a> {
             PatternKind::Variable { name, .. } if names == Names::Assigned => {
                 self.name(name.sym, Use::Stored)
             }
-            PatternKind::Variable {
-                ty: None,
-                name,
-                var_: false,
-                final_: false,
-            } if names == Names::Matched && self.ctx.symbol_name(name.sym) != "_" => {
-                self.name(name.sym, Use::Read)
-            }
             PatternKind::Variable { name, .. } => {
                 let other = self.second_side
                     && (self.scopes.last()).is_some_and(|s| s.contains_key(&name.sym));
@@ -597,7 +586,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*condition);
                 self.open();
                 if let Some(p) = case_pattern {
-                    self.pattern(*p, Names::Matched);
+                    self.pattern(*p, Names::Declared);
                 }
                 if let Some(g) = guard {
                     self.expr(*g);
@@ -747,7 +736,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.expr(*value);
                 for c in cases.iter() {
                     self.open();
-                    self.pattern(c.pattern, Names::Matched);
+                    self.pattern(c.pattern, Names::Declared);
                     if let Some(g) = c.guard {
                         self.expr(g);
                     }

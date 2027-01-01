@@ -54,51 +54,6 @@ fn pattern_variables(a: &ast::Ast, p: PatternId, output: &mut Vec<ast::Name>) {
     }
 }
 
-/// The names of the variables a pattern declares. In a refutable pattern
-/// (`case`, `if-case`), a bare name (without `var`, `final` or a type) is a
-/// constant, not a variable.
-fn declared_in_pattern(a: &ast::Ast, p: PatternId, refutable: bool, output: &mut Vec<ast::Name>) {
-    let mut all: Vec<ast::Name> = Vec::new();
-    pattern_variables(a, p, &mut all);
-    if !refutable {
-        output.extend(all);
-        return;
-    }
-    // The variables with a keyword or a type.
-    let mut stack = vec![p];
-    while let Some(q) = stack.pop() {
-        match &a.pattern(q).kind {
-            PatternKind::Variable {
-                name,
-                final_,
-                var_,
-                ty,
-            } => {
-                if *final_ || *var_ || ty.is_some() {
-                    output.push(*name);
-                }
-            }
-            PatternKind::Or(l, r) | PatternKind::And(l, r) => stack.extend([*l, *r]),
-            PatternKind::NullCheck(x)
-            | PatternKind::NullAssert(x)
-            | PatternKind::Parenthesized(x)
-            | PatternKind::Cast { pattern: x, .. } => stack.push(*x),
-            PatternKind::List { elements, .. } => {
-                stack.extend(elements.iter().filter_map(|e| match e {
-                    ast::ListPatternElement::Pattern(x)
-                    | ast::ListPatternElement::Rest(Some(x)) => Some(*x),
-                    ast::ListPatternElement::Rest(None) => None,
-                }))
-            }
-            PatternKind::Map { entries, .. } => stack.extend(entries.iter().map(|e| e.value)),
-            PatternKind::Record { fields } | PatternKind::Object { fields, .. } => {
-                stack.extend(fields.iter().map(|f| f.pattern))
-            }
-            _ => {}
-        }
-    }
-}
-
 /// The span of a collection element (of its expressions).
 fn element_snippet(a: &ast::Ast, el: &ast::CollectionElement) -> Option<Span> {
     use ast::CollectionElement as E;
@@ -150,7 +105,7 @@ fn collection_scopes(
                 && let Some(t) = element_snippet(a, then)
             {
                 let mut names = Vec::new();
-                declared_in_pattern(a, *p, true, &mut names);
+                pattern_variables(a, *p, &mut names);
                 output.push((
                     Span {
                         start: a.pattern(*p).span.start,
@@ -179,7 +134,7 @@ fn collection_scopes(
                     start = l.variables.first().map(|v| v.name.span.start);
                 }
                 Some(ForInit::Pattern { pattern, .. }) => {
-                    declared_in_pattern(a, *pattern, false, &mut names);
+                    pattern_variables(a, *pattern, &mut names);
                     start = Some(a.pattern(*pattern).span.start);
                 }
                 _ => {}
@@ -197,9 +152,7 @@ fn collection_scopes(
             let mut names = Vec::new();
             match target {
                 ForInTarget::Declared { name, .. } => names.push(*name),
-                ForInTarget::Pattern { pattern, .. } => {
-                    declared_in_pattern(a, *pattern, false, &mut names)
-                }
+                ForInTarget::Pattern { pattern, .. } => pattern_variables(a, *pattern, &mut names),
                 ForInTarget::Expression(_) => {}
             }
             if let Some(t) = element_snippet(a, body) {
@@ -295,7 +248,7 @@ impl ShadowIndex {
                     }
                 }
                 StmtKind::PatternVariables { pattern, .. } => {
-                    declared_in_pattern(a, *pattern, false, &mut names);
+                    pattern_variables(a, *pattern, &mut names);
                     whole_block.push((s.span, names));
                 }
                 StmtKind::For {
@@ -310,7 +263,7 @@ impl ShadowIndex {
                     init: Some(ForInit::Pattern { pattern, .. }),
                     ..
                 } => {
-                    declared_in_pattern(a, *pattern, false, &mut names);
+                    pattern_variables(a, *pattern, &mut names);
                     for v in names {
                         x.add(v.sym, s.span, Some(v.span.start));
                     }
@@ -323,7 +276,7 @@ impl ShadowIndex {
                     target: ForInTarget::Pattern { pattern, .. },
                     ..
                 } => {
-                    declared_in_pattern(a, *pattern, false, &mut names);
+                    pattern_variables(a, *pattern, &mut names);
                     for v in names {
                         x.add(v.sym, s.span, Some(v.span.start));
                     }
@@ -333,7 +286,7 @@ impl ShadowIndex {
                     then,
                     ..
                 } => {
-                    declared_in_pattern(a, *p, true, &mut names);
+                    pattern_variables(a, *p, &mut names);
                     let scope = Span {
                         start: a.pattern(*p).span.start,
                         end: a.stmt(*then).span.end,
@@ -346,7 +299,7 @@ impl ShadowIndex {
                     for c in cases.iter() {
                         let Some(p) = c.pattern else { continue };
                         let mut vs = Vec::new();
-                        declared_in_pattern(a, p, true, &mut vs);
+                        pattern_variables(a, p, &mut vs);
                         for v in vs {
                             x.add(v.sym, c.span, Some(v.span.start));
                         }
@@ -375,7 +328,7 @@ impl ShadowIndex {
                 ExprKind::Switch { cases, .. } => {
                     for c in cases.iter() {
                         let mut vs = Vec::new();
-                        declared_in_pattern(a, c.pattern, true, &mut vs);
+                        pattern_variables(a, c.pattern, &mut vs);
                         for v in vs {
                             x.add(v.sym, c.span, Some(v.span.start));
                         }
@@ -643,7 +596,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
                 block_of(s.span)
             }
             StmtKind::PatternVariables { pattern, .. } => {
-                declared_in_pattern(a, *pattern, false, &mut names);
+                pattern_variables(a, *pattern, &mut names);
                 if !names.iter().any(|x| x.sym == n) {
                     continue;
                 }
@@ -662,7 +615,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
                 init: Some(ForInit::Pattern { pattern, .. }),
                 ..
             } => {
-                declared_in_pattern(a, *pattern, false, &mut names);
+                pattern_variables(a, *pattern, &mut names);
                 s.span
             }
             StmtKind::ForIn {
@@ -676,7 +629,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
                 target: ForInTarget::Pattern { pattern, .. },
                 ..
             } => {
-                declared_in_pattern(a, *pattern, false, &mut names);
+                pattern_variables(a, *pattern, &mut names);
                 s.span
             }
             // The `if-case` variables are in scope in the guard and in the `then`.
@@ -685,7 +638,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
                 then,
                 ..
             } => {
-                declared_in_pattern(a, *p, true, &mut names);
+                pattern_variables(a, *p, &mut names);
                 Span {
                     start: a.pattern(*p).span.start,
                     end: a.stmt(*then).span.end,
@@ -696,7 +649,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
                 for c in cases.iter() {
                     let Some(p) = c.pattern else { continue };
                     let mut vs = Vec::new();
-                    declared_in_pattern(a, p, true, &mut vs);
+                    pattern_variables(a, p, &mut vs);
                     if in_(c.span) && declares(&vs) {
                         return true;
                     }
@@ -735,7 +688,7 @@ pub fn is_shadowed_walk(a: &ast::Ast, interner: &Interner, pos: usize, n: Symbol
             ExprKind::Switch { cases, .. } => {
                 for c in cases.iter() {
                     let mut vs = Vec::new();
-                    declared_in_pattern(a, c.pattern, true, &mut vs);
+                    pattern_variables(a, c.pattern, &mut vs);
                     if in_(c.span) && declares(&vs) {
                         return true;
                     }

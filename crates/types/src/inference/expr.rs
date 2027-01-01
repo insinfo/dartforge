@@ -2050,7 +2050,39 @@ pub(crate) fn instantiate_in_context(
     t: TypeId,
     ctx: TypeId,
 ) -> TypeId {
+    if cx.unconverted.contains(&e) && !names_a_function(inf, cx, e) {
+        return t;
+    }
     instantiate_in_context_with(inf, cx, e, t, ctx, true)
+}
+
+/// Whether `e`, a constant already inferred, is the name of a function or of a
+/// constructor: not of a variable, nor an operation (`a ?? b`, `a!`, `a as T`).
+fn names_a_function(inf: &BodyInferrer<'_>, cx: &Body, e: ExprId) -> bool {
+    if matches!(
+        ast(inf, cx).expr(e).kind,
+        ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::As { .. }
+    ) {
+        return false;
+    }
+    match inf.body_types.units[cx.unit.0 as usize].get_resolved(e) {
+        Some(
+            Resolved::Local(_)
+            | Resolved::Element(Element::Variable(_))
+            | Resolved::Member {
+                member: MemberRef::Variable(_),
+                ..
+            },
+        ) => false,
+        Some(
+            Resolved::Element(Element::Function(f))
+            | Resolved::Member {
+                member: MemberRef::Function(f),
+                ..
+            },
+        ) => inf.program.function(*f).variable.is_none(),
+        _ => true,
+    }
 }
 
 /// [`instantiate_in_context`] of the `call`, of type `t`, that `e` refers to

@@ -699,19 +699,7 @@ impl<'a> Visitor<'a> {
     ) {
         let a = self.a;
         match &a.pattern(p).kind {
-            PatternKind::Variable {
-                final_,
-                var_,
-                ty,
-                name,
-            } => {
-                let declares = match ctx {
-                    PatternContext::Declaration | PatternContext::Assignment => true,
-                    PatternContext::Refutable => *final_ || *var_ || ty.is_some(),
-                };
-                if !declares {
-                    return;
-                }
+            PatternKind::Variable { name, .. } => {
                 if let Some(&(_, first)) = seen.iter().find(|(s, _)| *s == name.sym) {
                     let text = self.names.resolve(name.sym).to_string();
                     // `DiagnosticFactory`: the assignment points at the first

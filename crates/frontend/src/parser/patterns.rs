@@ -7,12 +7,10 @@
 //!
 //! Decisions resolution needs to know about:
 //!
-//! * A bare identifier (not followed by `(`, `<` or `.`) **always** becomes
-//!   a [`PatternKind::Variable`] without `var`/`final`/type. In a declaration
-//!   or assignment context that is a variable; in a matching context
-//!   (`case x:`) the language reads it as a reference to a constant. The
-//!   parser does not know which context it is in (the same `case` serves
-//!   `switch` and `if case`), so the next phase decides by context.
+//! * A bare identifier (not followed by `(`, `<` or `.`) is a
+//!   [`PatternKind::Variable`] without `var`/`final`/type in a declaration or
+//!   an assignment, and a [`PatternKind::Constant`] that reads the name in a
+//!   matching context (`case x:`), as in fasta ([`PatternContext`]).
 //! * `type identifier` (`int x`, `List<int> xs`, `a.B c`, `(int, int) p`) is
 //!   a typed variable; `int _` is a typed [`PatternKind::Wildcard`]. As in
 //!   the SDK, `TYPE as`/`TYPE when` is **not** a variable named `as`/`when`:
@@ -733,6 +731,10 @@ impl<'s, 'i> Parser<'s, 'i> {
         }
         let name = self.expect_identifier()?;
         self.check_variable_pattern(None, false, false, name);
+        if self.default_context == PatternContext::Matching {
+            let read = self.push(start, ExprKind::Identifier(name));
+            return Ok(self.push_pattern(start, PatternKind::Constant(read)));
+        }
         Ok(self.finish_variable(start, false, false, None, name))
     }
 
@@ -866,13 +868,19 @@ impl<'s, 'i> Parser<'s, 'i> {
         })
     }
 
-    /// Name of the `:x` field: that of the variable inside `x`, `x?`, `x!`,
+    /// Name of the `:x` field: that of the variable (or constant) inside `x`, `x?`, `x!`,
     /// `x as T`, `(x)`, `var x`, `final int x`.
     fn inferred_field_name(&mut self, pattern: PatternId) -> PResult<Name> {
         let mut current = pattern;
         loop {
             match &self.ast.pattern(current).kind {
                 PatternKind::Variable { name, .. } => return Ok(*name),
+                // `case C(:x)`: a constant names no field, which inference reports.
+                PatternKind::Constant(e)
+                    if let ExprKind::Identifier(name) = &self.ast.expr(*e).kind =>
+                {
+                    return Ok(*name);
+                }
                 PatternKind::NullCheck(inner)
                 | PatternKind::NullAssert(inner)
                 | PatternKind::Cast { pattern: inner, .. }
@@ -1207,11 +1215,15 @@ mod tests {
     }
 
     fn pattern(src: &str) -> Out {
+        pattern_in(src, PatternContext::Matching)
+    }
+
+    fn pattern_in(src: &str, context: PatternContext) -> Out {
         let mut names = Interner::new();
         let tokens = crate::lexer::lex(src).unwrap();
         let (ast, result, diagnostics, rest) = {
             let mut p = Parser::new(src, tokens, &mut names);
-            let result = p.parse_pattern();
+            let result = p.parse_pattern_in(context);
             assert_eq!(p.depth, 0, "depth not restored");
             let rest = src[p.span().start..].to_string();
             (p.ast, result, p.diagnostics, rest)
@@ -1254,7 +1266,11 @@ mod tests {
         fn var_name(&self, id: PatternId) -> &str {
             match self.kind_of(id) {
                 PatternKind::Variable { name, .. } => self.name(name),
-                other => panic!("not a variable: {other:?}"),
+                PatternKind::Constant(e) => match &self.ast.expr(*e).kind {
+                    ExprKind::Identifier(name) => self.name(name),
+                    other => panic!("not a name: {other:?}"),
+                },
+                other => panic!("neither a variable nor a name: {other:?}"),
             }
         }
     }
@@ -1281,7 +1297,7 @@ mod tests {
 
     #[test]
     fn postfix_increment_and_constant_pattern() {
-        // `if (x case a--)`: a (non-constant) constant, not the variable `a`.
+        // `if (x case a--)`: a (non-constant) constant, not the name `a`.
         let out = ok("a--");
         assert!(
             matches!(out.kind(), PatternKind::Constant(_)),
@@ -1294,17 +1310,22 @@ mod tests {
     fn wildcard_and_variables() {
         let out = ok("_");
         assert!(matches!(out.kind(), PatternKind::Wildcard { ty: None }));
+        // A constant where the pattern can fail, and a variable elsewhere.
         let out = ok("x");
-        let PatternKind::Variable {
-            final_: false,
-            var_: false,
-            ty: None,
-            name,
-        } = out.kind()
-        else {
-            panic!()
-        };
-        assert_eq!(out.name(name), "x");
+        assert!(matches!(out.kind(), PatternKind::Constant(_)));
+        assert_eq!(out.var_name(out.result.unwrap()), "x");
+        for context in [PatternContext::Declaration, PatternContext::Assignment] {
+            let out = pattern_in("x", context);
+            assert!(matches!(
+                out.kind(),
+                PatternKind::Variable {
+                    final_: false,
+                    var_: false,
+                    ty: None,
+                    ..
+                }
+            ));
+        }
         let out = ok("var x");
         assert!(matches!(
             out.kind(),

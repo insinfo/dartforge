@@ -11,11 +11,8 @@
 
 use super::fn_builder::FnBuilder;
 use super::locals::{LocalConst, LocalConsts};
-use dartforge_elements::model::{Element, UnitId, VariableId, VariableRef};
+use dartforge_elements::model::{UnitId, VariableId, VariableRef};
 use dartforge_frontend::ast::{self, ExprId};
-use dartforge_intern::SymbolId;
-use dartforge_types::TypeId;
-use dartforge_types::resolved::{MemberRef, Resolved};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,34 +46,6 @@ impl FnBuilder<'_, '_> {
     pub(crate) fn value_key(&self, ast: &ast::Ast, e: ExprId) -> Option<String> {
         self.reader_by_value(self.unit_id, self.local_consts.clone())
             .constant_key(ast, e, true)
-    }
-
-    /// The key by value and the type of the constant that the bare name `sym`
-    /// of a matching pattern denotes.
-    pub(crate) fn named_constant(&self, sym: SymbolId) -> Option<(String, TypeId)> {
-        if self.lookup_local(sym).is_some() {
-            let c = self.local_consts.get(sym)?;
-            let reader = self.reader_by_value(self.unit_id, LocalConsts::default());
-            let key = shortened(reader.local_value_key(c)?);
-            return Some((key, self.ctx.get_type(self.unit_id, c.initializer())?));
-        }
-        let vid = match self.resolve_by_name(sym)? {
-            Resolved::Element(Element::Variable(v))
-            | Resolved::Member {
-                member: MemberRef::Variable(v),
-                ..
-            } => v,
-            Resolved::Element(Element::Function(f))
-            | Resolved::Member {
-                member: MemberRef::Function(f),
-                ..
-            } => self.ctx.program.functions[f.0 as usize].variable?,
-            _ => return None,
-        };
-        let key = self
-            .reader_by_value(self.unit_id, LocalConsts::default())
-            .constant_variable_key(vid, false)?;
-        Some((key, super::members::variable_type(self.ctx, vid)))
     }
 
     /// The key by value of the local constant `c`, whose initializer sees the

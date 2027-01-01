@@ -1023,13 +1023,25 @@ fn const_int_expr(
     (0..LIMIT).contains(&value).then_some(value)
 }
 
-/// The unit and initializer of the `const` variable `v`.
+/// The unit and initializer of the `const` variable `v`, which is not of an
+/// extension.
 pub(crate) fn const_initializer(
     p: &dartforge_elements::model::Program,
     v: VariableId,
 ) -> Option<(dartforge_elements::model::UnitId, ast::ExprId)> {
+    if p.variable(v).extension.is_some() {
+        return None;
+    }
+    any_const_initializer(p, v)
+}
+
+/// The unit and initializer of the `const` variable `v`.
+pub(crate) fn any_const_initializer(
+    p: &dartforge_elements::model::Program,
+    v: VariableId,
+) -> Option<(dartforge_elements::model::UnitId, ast::ExprId)> {
     let var = p.variable(v);
-    if !var.const_ || var.extension.is_some() {
+    if !var.const_ {
         return None;
     }
     match var.node {

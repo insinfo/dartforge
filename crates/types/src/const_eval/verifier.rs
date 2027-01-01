@@ -1397,13 +1397,6 @@ impl Verifier<'_, '_> {
                     if let Some(p) = case.pattern {
                         if self.patterns_enabled {
                             self.pattern(a, p);
-                        } else if let PatternKind::Variable { name, .. } = &a.pattern(p).kind
-                            && self.m.body.units[self.unit.0 as usize]
-                                .non_constant_name_patterns
-                                .contains(&p)
-                        {
-                            // The old `case the_name:` (the expression of the `SwitchCase`).
-                            self.report(c::NON_CONSTANT_CASE_EXPRESSION, name.span, Vec::new());
                         } else if let PatternKind::Constant(e) = &a.pattern(p).kind {
                             // `_validateSwitchStatement_nullSafety`.
                             let e = unparenthesize(a, *e);
@@ -1744,34 +1737,6 @@ impl Verifier<'_, '_> {
                     }
                     self.the_default_values.insert(p, v);
                     self.expr(a, e, written_const);
-                }
-            }
-            // `case the_name:` (the parser stores it as a variable): the top-level
-            // constant with that name, for exhaustiveness.
-            PatternKind::Variable {
-                final_: false,
-                var_: false,
-                ty: None,
-                name,
-            } if self.patterns_enabled => {
-                if self.m.body.units[self.unit.0 as usize]
-                    .non_constant_name_patterns
-                    .contains(&p)
-                {
-                    self.report(
-                        c::CONSTANT_PATTERN_WITH_NON_CONSTANT_EXPRESSION,
-                        name.span,
-                        Vec::new(),
-                    );
-                    return;
-                }
-                let program = self.m.program;
-                if let Some(dartforge_elements::model::Element::Variable(v)) = program
-                    .lookup_in_unit(self.unit, name.sym)
-                    .and_then(|b| b.getter)
-                    && let Some(Constant::Value(val)) = self.m.variable_value(v)
-                {
-                    self.the_default_values.insert(p, val);
                 }
             }
             PatternKind::Relational { value, .. } => {

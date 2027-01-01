@@ -932,6 +932,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return self
                         .with_local_consts(outer, |b| b.lower_in_const_context(ast, init));
                 }
+                // `dynamic` and `Never` denote `Type` objects without an element in
+                // the outline. Before the lookups by name below, which would find a
+                // member with that name that is not in the lexical scope: a field or
+                // a static member of a superclass.
+                if self.ctx.get_resolved(self.unit_id, expr_id).is_none() {
+                    let name = self.ctx.symbol_name(sym).to_string();
+                    if let Some(typ) = self.core_type_literal(&name) {
+                        return typ;
+                    }
+                }
                 // `$this` in an interpolation arrives as an identifier.
                 if self.ctx.symbol_name(sym) == "this"
                     && let Some(t) = self.this_param.clone()
@@ -980,13 +990,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return op;
                 }
                 let name_str = self.ctx.symbol_name(sym).to_string();
-                // `dynamic`, `Never` and `Null` are also expressions that
-                // denote `Type` objects. The last two may come through the
-                // normal resolution; this path covers the special names without an
-                // element in the outline, as the JS emitter already does.
-                if let Some(typ) = self.core_type_literal(&name_str) {
-                    return typ;
-                }
                 // Nothing in the lexical scope, the imports or the outline has the
                 // name: the program is invalid (the VM's `Undefined name`). In
                 // the source SDK code, a missing construct.

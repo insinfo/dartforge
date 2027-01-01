@@ -80,3 +80,6 @@ void main() {
   const Holder.checked(4);
   const Holder.redirecting(1);
 }
+=== refused 2
+// The CFE of 3.6.2 accepts the `!` in a constant; 3.14.5 refuses it (UP188).
+T id<T>(T x) => x; const held = id; void main() { final int Function(int) f = id; print([switch (f) { const (held!) => 'y', _ => 'n' }, switch (f) { const (id!) => 'y', _ => 'n' }]); }

@@ -1864,7 +1864,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             let mut case_pattern = None;
             let mut guard = None;
             if self.eat_kw(Keyword::Case) {
-                case_pattern = Some(self.parse_pattern()?);
+                case_pattern =
+                    Some(self.parse_pattern_in(super::patterns::PatternContext::Matching)?);
                 if self.eat_ident("when") {
                     guard = Some(self.parse_expression()?);
                 }
@@ -2246,7 +2247,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                 // The pattern and guard of a `switch` expression case do not read a named
                 // function literal (the `=>` is the case's).
                 let saved = std::mem::replace(&mut self.without_named_function, true);
-                let case_pattern = self.parse_pattern();
+                let case_pattern = self.parse_pattern_in(super::patterns::PatternContext::Matching);
                 self.without_named_function = saved;
                 case_pattern?
             };

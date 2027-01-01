@@ -66,8 +66,6 @@ struct Visitor<'a> {
     scopes: Vec<Vec<usize>>,
     source: &'a str,
     groups: usize,
-    /// Inside a refutable pattern.
-    refutable: bool,
     /// Start (index in `locals`) of a region of shared patterns.
     shared_region: Option<usize>,
     /// The variables of the pattern of the case whose guard is being visited.
@@ -356,10 +354,7 @@ impl<'a> Visitor<'a> {
 
     /// A `case`, `if-case` or switch expression case pattern: refutable.
     fn case_pattern(&mut self, p: PatternId) {
-        let before = self.refutable;
-        self.refutable = true;
         self.declared_pattern(p, None);
-        self.refutable = before;
     }
 
     /// A pattern that declares variables (`var (a, b) = e`, `case`, `if-case`):
@@ -407,17 +402,7 @@ impl<'a> Visitor<'a> {
     fn declare_from_pattern(&mut self, p: PatternId, group: Option<usize>) {
         let ast = self.ast;
         match &ast.pattern(p).kind {
-            PatternKind::Variable {
-                name,
-                final_,
-                var_,
-                ty,
-            } => {
-                // In a refutable pattern, the loose identifier is a constant.
-                if !(self.refutable && !*final_ && !*var_ && ty.is_none()) {
-                    self.declare_pattern_name(*name, group);
-                }
-            }
+            PatternKind::Variable { name, .. } => self.declare_pattern_name(*name, group),
             PatternKind::Or(a, b) => {
                 let before = self.shared_region;
                 self.shared_region = Some(before.unwrap_or(self.locals.len()));
@@ -459,16 +444,7 @@ impl<'a> Visitor<'a> {
     fn read_from_pattern(&mut self, p: PatternId) {
         let ast = self.ast;
         match &ast.pattern(p).kind {
-            PatternKind::Variable {
-                name,
-                final_,
-                var_,
-                ty,
-            } => {
-                if self.refutable && !*final_ && !*var_ && ty.is_none() {
-                    self.refer(*name, true)
-                }
-            }
+            PatternKind::Variable { .. } => {}
             PatternKind::Constant(x) | PatternKind::Relational { value: x, .. } => self.expr(*x),
             PatternKind::Or(a, b) | PatternKind::And(a, b) => {
                 self.read_from_pattern(*a);
@@ -1059,7 +1035,6 @@ fn unused_unfiltered(u: Unit<'_>, interner: &Interner, wildcard: bool) -> Vec<Di
         locals: Vec::new(),
         scopes: vec![Vec::new()],
         groups: 0,
-        refutable: false,
         shared_region: None,
         pattern_start: None,
         guard_vars: Vec::new(),

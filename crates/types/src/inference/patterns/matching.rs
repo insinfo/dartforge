@@ -23,8 +23,8 @@ use super::super::expr::{self, declare_local, infer};
 use super::super::flow::Flow;
 use super::super::members::Search;
 use super::{
-    implicit_name, implicit_named_field, invalid_annotation, never_matches, object_pattern_type,
-    record_pattern_type,
+    constant_shorthands, implicit_name, implicit_named_field, invalid_annotation, never_matches,
+    object_pattern_type, record_pattern_type,
 };
 use crate::resolved::LocalId;
 use crate::table::{Type, TypeId};
@@ -74,6 +74,58 @@ pub(crate) struct Matching {
 /// the promotions (T6.7).
 pub(crate) fn enabled(inf: &BodyInferrer<'_>) -> bool {
     inf.table.preserve_decoration || inf.table.for_compile
+}
+
+/// The type of the constant `e` of a pattern, in the context `t`, the type of the value
+/// that it is compared with. The front end of the compilers converts it no further
+/// (`analyzeConstantPattern`): the name of a generic function is instantiated by the
+/// context, as everywhere; a variable that holds one and the result of `??`, `!` or
+/// `as` are not, and an object with a `call` stays the object.
+fn infer_constant(inf: &mut BodyInferrer<'_>, cx: &mut Body, e: ExprId, t: TypeId) -> TypeId {
+    if !inf.table.for_compile {
+        return infer(inf, cx, e, t);
+    }
+    let mut values = Vec::new();
+    values_of(&inf.program.unit(cx.unit).ast, e, &mut values);
+    let saved = std::mem::replace(&mut cx.unconverted, values);
+    let r = expr::infer_without_implicit_call(inf, cx, e, t);
+    cx.unconverted = saved;
+    r
+}
+
+/// The parts of `e` that give its value, and `e` itself when it is an operation. The
+/// context can also come from the left of a `??`.
+fn values_of(a: &ast::Ast, e: ExprId, values: &mut Vec<ExprId>) {
+    match &a.expr(e).kind {
+        ast::ExprKind::Parenthesized(x) => values_of(a, *x, values),
+        ast::ExprKind::Conditional { then, else_, .. } => {
+            values_of(a, *then, values);
+            values_of(a, *else_, values);
+        }
+        ast::ExprKind::Binary {
+            op: ast::BinaryOp::IfNull,
+            left,
+            right,
+        } => {
+            values.push(e);
+            values_of(a, *left, values);
+            values_of(a, *right, values);
+        }
+        // A constant for the front end of 3.6.2.
+        ast::ExprKind::Unary {
+            op: ast::UnaryOp::NullAssert,
+            operand,
+        } => {
+            values.push(e);
+            values_of(a, *operand, values);
+        }
+        ast::ExprKind::Identifier(_)
+        | ast::ExprKind::Property { .. }
+        | ast::ExprKind::DotShorthand { .. }
+        | ast::ExprKind::As { .. } => values.push(e),
+        // No other constant is a function that a context instantiates.
+        _ => {}
+    }
 }
 
 fn language_patterns(inf: &BodyInferrer<'_>, cx: &Body) -> bool {
@@ -464,16 +516,7 @@ pub(crate) fn declared_variables(
         }
     };
     match &a.pattern(p).kind {
-        PatternKind::Variable {
-            final_,
-            var_,
-            ty,
-            name,
-        } => {
-            if !(cx.refutable_pattern && !*var_ && !*final_ && ty.is_none()) {
-                by(*name, output);
-            }
-        }
+        PatternKind::Variable { name, .. } => by(*name, output),
         PatternKind::Wildcard { .. }
         | PatternKind::Constant(_)
         | PatternKind::Relational { .. } => {}
@@ -695,86 +738,6 @@ pub(crate) fn type_check(
             name,
         } => {
             let (f2, ty, name) = (*f2, *ty, *name);
-            if cx.refutable_pattern && !*var_ && !f2 && ty.is_none() {
-                // `case bound:` is the constant pattern of a `const`: it may match or
-                // not, without information. The name is a `SimpleIdentifier`
-                // (`ConstantPattern`): without an element, `UNDEFINED_IDENTIFIER`.
-                // The name's value as a constant (`_getConstantValue`, 3.6.2
-                // `evaluation.dart:1790-1870`): without `const`, the generic error, which
-                // `ConstantVerifier` reports at the name.
-                let referenced = expr::resolve_name(inf, cx, name.sym, false);
-                let resolved =
-                    match &referenced {
-                        expr::NameRef::Element(el) => Some(crate::resolved::Resolved::Element(*el)),
-                        expr::NameRef::LexicalMember(f, static_) => {
-                            Some(expr::lexical_member_resolved(inf, cx, *f, *static_))
-                        }
-                        expr::NameRef::ConstantEnum(v) => inf.program.variable(*v).class.map(|c| {
-                            crate::resolved::Resolved::Member {
-                                class: c,
-                                member: crate::resolved::MemberRef::Variable(*v),
-                                via_super: false,
-                            }
-                        }),
-                        _ => None,
-                    };
-                if let Some(r) = resolved {
-                    inf.body_types.units[cx.unit.0 as usize]
-                        .pattern_names
-                        .insert(p, r);
-                }
-                let non_constant = match referenced {
-                    expr::NameRef::Local(id) => !cx.local(id).const_,
-                    expr::NameRef::Element(dartforge_elements::model::Element::Variable(v)) => {
-                        !inf.program.variable(v).const_
-                    }
-                    expr::NameRef::Element(dartforge_elements::model::Element::Function(f)) => {
-                        !matches!(
-                            inf.program.function(f).kind,
-                            dartforge_elements::model::FunctionKind::Function
-                        )
-                    }
-                    expr::NameRef::LexicalMember(f, static_) => {
-                        let fe = inf.program.function(f);
-                        match fe.kind {
-                            dartforge_elements::model::FunctionKind::Function => !static_,
-                            dartforge_elements::model::FunctionKind::ImplicitAccessor => {
-                                !static_
-                                    || !fe.variable.is_some_and(|v| inf.program.variable(v).const_)
-                            }
-                            _ => true,
-                        }
-                    }
-                    expr::NameRef::ImplicitThis => true,
-                    _ => false,
-                };
-                if non_constant {
-                    inf.body_types.units[cx.unit.0 as usize]
-                        .non_constant_name_patterns
-                        .insert(p);
-                }
-                match expr::resolve_name(inf, cx, name.sym, false) {
-                    expr::NameRef::None_ => expr::undefined_name_without_this(inf, cx, name),
-                    expr::NameRef::Ambiguous => {
-                        expr::ambiguous_import(inf, cx.unit, None, name);
-                    }
-                    // A type parameter as a constant type literal: outside a `const`
-                    // constructor there is no lexical environment, and `_getConstantValue`
-                    // gives `CONST_TYPE_PARAMETER` at the name (3.6.2
-                    // `evaluation.dart:1847-1859`).
-                    expr::NameRef::TypeParam(_) => {
-                        inf.warning_with_code(
-                            dartforge_diagnostics::codes::compile_time_error::CONST_TYPE_PARAMETER,
-                            name.span,
-                            &[],
-                        );
-                    }
-                    _ => {}
-                }
-                let current = cx.flow.clone();
-                join_not_matched(inf, cx, &current);
-                return;
-            }
             // With `var`, `final` or a type, even in an assignment the pattern is a
             // `DeclaredVariablePattern` (the parser only reports
             // `PATTERN_ASSIGNMENT_DECLARES_VARIABLE`), and
@@ -886,7 +849,7 @@ pub(crate) fn type_check(
                 inf.warning_with_code(w::UNNECESSARY_NAN_COMPARISON_FALSE, pattern_span, &[]);
             }
             let forced = refutable_in_irrefutable(inf, cx, pattern_span);
-            let c = infer(inf, cx, e, t);
+            let c = infer_constant(inf, cx, e, t);
             if forced {
                 cx.forced_refutable = false;
             }
@@ -1177,7 +1140,7 @@ pub(crate) fn type_check(
             }
             for en in entries.iter() {
                 let (key, val) = (en.key, en.value);
-                infer(inf, cx, key, k);
+                infer_constant(inf, cx, key, k);
                 with_subpattern(inf, cx, v, |inf, cx| {
                     type_check(inf, cx, val, final_, assignment, false)
                 });
@@ -1190,6 +1153,7 @@ pub(crate) fn type_check(
             }
         }
         PatternKind::Record { fields } => {
+            constant_shorthands(inf, cx, fields);
             let the_fields: Vec<(Option<ast::Name>, PatternId)> =
                 fields.iter().map(|f| (f.name, f.pattern)).collect();
             // The record's shape: `(Object?, …, {Object? n})`.
@@ -1272,6 +1236,7 @@ pub(crate) fn type_check(
         }
         PatternKind::Object { ty, fields } => {
             let ty = *ty;
+            constant_shorthands(inf, cx, fields);
             let the_fields: Vec<(Option<ast::Name>, PatternId)> =
                 fields.iter().map(|f| (f.name, f.pattern)).collect();
             let obj = object_pattern_type(inf, cx, ty, t);

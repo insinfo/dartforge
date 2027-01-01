@@ -815,7 +815,7 @@ impl<'s, 'i> Parser<'s, 'i> {
         let mut case_pattern = None;
         let mut guard = None;
         if self.eat_kw(Keyword::Case) {
-            case_pattern = Some(self.parse_pattern()?);
+            case_pattern = Some(self.parse_pattern_in(super::patterns::PatternContext::Matching)?);
             if self.eat_ident("when") {
                 guard = Some(self.parse_expression()?);
             }
@@ -1003,7 +1003,7 @@ impl<'s, 'i> Parser<'s, 'i> {
                         let e = self.parse_expression()?;
                         self.push_pattern(start_offset, crate::ast::PatternKind::Constant(e))
                     } else {
-                        self.parse_pattern()?
+                        self.parse_pattern_in(super::patterns::PatternContext::Matching)?
                     };
                 let guard = if self.eat_ident("when") {
                     Some(self.parse_expression()?)

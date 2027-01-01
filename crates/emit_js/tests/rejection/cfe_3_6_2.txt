@@ -7236,3 +7236,130 @@ void main() { for (const x; ;) { break; } }
 void main() { for (const int x; ;) { break; } }
 === refused 1
 void main() { var i = 0; print([for (const x; i < 1; i++) 1]); }
+=== accepted
+enum E { a, b } const x = E.a; int f(E e) { const x = E.b; return switch (e) { x => 1, E.a => 2 }; } void main() => print(f(E.b));
+=== refused 1
+enum E { a, b } const x = E.a; int f(E e) { const x = E.b; return switch (e) { x => 1, E.b => 2 }; } void main() => print(f(E.a));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+enum E { a, b } class C { static const y = E.a; int f(E e) => switch (e) { y => 1 }; } void main() => print(C().f(E.b));
+//! is not exhaustively matched by the switch cases
+=== accepted
+enum E { a, b } const y = E.b; class C { static const y = E.a; int f(E e) => switch (e) { y => 1, E.b => 2 }; } void main() => print(C().f(E.b));
+=== refused 1
+enum E { a, b; int f() => switch (this) { a => 1 }; } void main() => print(E.b.f());
+//! is not exhaustively matched by the switch cases
+=== accepted
+enum E { a, b; int f() => switch (this) { a => 1, b => 2 }; } void main() => print(E.b.f());
+=== refused 1
+import 'dart:core' as core; import 'dart:core'; enum E { a, b } int f(E e) { const x = E.a; switch (e) { case x: return 1; } } void main() => core.print(f(E.b));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+mixin M { static const y = true; int f(bool b) => switch (b) { y => 1 }; } class C with M {} void main() => print(C().f(false));
+//! is not exhaustively matched by the switch cases
+=== refused 1
+int f(Type t) => switch (t) { int => 1 }; void main() => print(f(String));
+//! is not exhaustively matched by the switch cases
+=== accepted
+int f(Type t) => switch (t) { int => 1, _ => 2 }; void main() => print(f(String));
+=== refused 1
+int g() => 1; int f(Function h) => switch (h) { g => 1 }; void main() => print(f(g));
+//! is not exhaustively matched by the switch cases
+=== accepted
+int g() => 1; int f(Function h) => switch (h) { g => 1, _ => 2 }; void main() => print(f(g));
+=== refused 1
+enum E { a, b; static int f(List<E> l) => switch (l) { values => 1 }; } void main() => print(E.f([]));
+//! is not exhaustively matched by the switch cases
+=== accepted
+enum E { a, b; static int f(List<E> l) => switch (l) { values => 1, _ => 2 }; } void main() => print(E.f([]));
+=== refused 1
+extension X on int { static const t = true; int f(bool b) => switch (b) { t => 1 }; } void main() => print(1.f(false));
+//! is not exhaustively matched by the switch cases
+=== accepted
+extension X on int { static const t = true; int f(bool b) => switch (b) { t => 1, false => 2 }; } void main() => print(1.f(false));
+=== accepted
+extension type W(int i) { static const t = true; int f(bool b) => switch (b) { t => 1, false => 2 }; } void main() => print(W(1).f(false));
+=== accepted
+const t = false; int f(bool b) { const t = true; int g(bool b) { const t = false; return switch (b) { t => 1, true => 2 }; } return switch (b) { t => g(b), false => g(b) }; } void main() => print(f(true));
+=== accepted
+const t = false; int f(bool b) { { const t = true; if (b case t) return 3; } return switch (b) { t => 1, true => 2 }; } void main() => print(f(false));
+=== accepted
+enum E { a, b } typedef A = E; int f(Object o) => switch (o) { A => 1, E => 2, _ => 3 }; void main() => print(f(E));
+=== accepted
+const k = (1, true); int f((int, bool) r) { const k = true; return switch (r) { (_, k) => 1, (_, false) => 2 }; } void main() => print(f((1, true)));
+=== refused 1
+int f(bool b) { for (const t = true; ; ) { return switch (b) { t => 1 }; } } void main() => print(f(false));
+//! is not exhaustively matched by the switch cases
+=== accepted
+enum E { a, b } const x = E.a; String f(E e) { const x = E.b; String g() => switch (e) { x => 'local', _ => 'other' }; return g(); } void main() => print([f(E.b), f(E.a)]);
+=== accepted
+const limit = 1; class A { int get limit => 2; } class B extends A { String f(int n) => switch (n) { limit => 'lib', _ => 'other' }; } void main() => print(B().f(1));
+=== accepted
+const y = 1; class A { static const y = 2; } class B extends A { String f(int n) => switch (n) { y => 'lib', _ => 'other' }; } void main() => print([B().f(1), A.y]);
+=== accepted
+const isEven = true; extension X on int { String f(bool b) => switch (b) { isEven => 'yes', _ => 'no' }; } void main() => print(3.f(true));
+=== accepted
+T id<T>(T x) => x; bool f(int Function(int) g) => switch (g) { id => true, _ => false }; void main() => print([f(id), f((x) => x)]);
+=== accepted
+String f(Object o) => switch (o) { dynamic => 'type', _ => 'other' }; void main() => print([f(1), f(dynamic)]);
+=== accepted
+String f(Object o) => switch (o) { Never => 'type', _ => 'other' }; void main() => print([f(1), f(Never)]);
+=== accepted
+const k = 1; bool f(Object o) => switch (o) { {'a': k} => true, _ => false }; void main() => print([f({'a': 1}), f({'a': 2})]);
+=== accepted
+class A { const A(); static const A n = A(); bool f(Object o) => switch (o) { n => true, _ => false }; } void main() => print(const A().f(A.n));
+=== accepted
+const a = 1; void main() { Object o = 1; switch (o) { case a as int: print('cast'); } switch (o) { case a || 2: print('or'); } if (o case a && int b) print(b); if (o case (a)) print('p'); if (o case a!) print('b'); }
+=== refused 1
+class A { int get x => 1; } const x = 1; void main() { Object o = A(); if (o case A(:x)) print('y'); }
+=== refused 1
+class A { int? get x => 1; } const x = 1; void main() { Object o = A(); if (o case A(:x?)) print('y'); }
+=== refused 1
+const x = 1; void main() { Object o = (x: 1); if (o case (:x)) print('y'); }
+=== refused 1
+const when = 1; void main() { Object o = 1; if (o case when) print('y'); }
+=== refused 1
+int g(Type t) => switch (t) { dynamic => 1 }; void main() => print(g(dynamic));
+=== refused 1
+const y = 1; int f(int n) { switch (n) { case y: return 1; } const y = 2; return y; } void main() => print(f(1));
+=== refused 1
+class A<T> { bool f(Object o) => switch (o) { T => true, _ => false }; } void main() => print(A<int>().f(int));
+=== refused 1
+class A { bool f(Object o) => switch (o) { nope => true, _ => false }; } void main() => print(A().f(1));
+=== refused 1
+bool f(Object o, int p) => switch (o) { p => true, _ => false }; void main() => print(f(1, 1));
+=== refused 1
+class A { final q = 1; bool f(Object o) => switch (o) { q => true, _ => false }; } void main() => print(A().f(1));
+=== refused 1
+import 'dart:math' as m; bool f(Object o) => switch (o) { m => true, _ => false }; void main() => print(f(1));
+=== refused 2
+// @dart=2.19
+var a = 1; void main() { var o = 1; switch (o) { case a: print('a'); break; default: print('d'); } }
+=== accepted
+const t = false; List<int> f(bool b) { const t = true; return [for (var n = switch (b) { t => 1, false => 0 }; n > 0; n--) n]; } void main() => print(f(true));
+=== refused 1
+List<int> f(bool b) { var i = 0; return [for (const t = true; i < 1; i++) switch (b) { t => 1 }]; } void main() => print(f(false));
+=== refused 1
+int f(bool b) { const t = true; return switch (b) { t => 1 }; } void main() => print(f(false));
+=== accepted
+const t = false; void main() { var i = 0; var b = i == 0; print([for (const t = true; i < 1; i++) switch (b) { t => 1, false => 2 }]); }
+=== refused 1
+// @dart=2.19
+T id<T>(T x) => x; const top = id; void main() { int Function(int) w = id; switch (w) { case top: break; default: break; } }
+=== accepted
+// @dart=2.19
+T id<T>(T x) => x; void main() { int Function(int) w = id; switch (w) { case id: break; default: break; } }
+=== accepted
+const t = false; void main() { var b = DateTime.now().year > 0; const t = true; print(switch (b) { t => 1, false => 2 }); }
+=== accepted
+const nothing = null; void f(String? s) { switch (s) { case nothing: break; case var v: v = null; } } void main() => f(null);
+=== accepted
+// The CFE of 3.6.2 accepts the `!` in a constant; 3.14.5 refuses it (UP188).
+T id<T>(T x) => x; const held = id; void main() { final int Function(int) f = id; print([switch (f) { const (held!) => 'y', _ => 'n' }, switch (f) { const (id!) => 'y', _ => 'n' }]); }
+=== refused 1
+T id<T>(T x) => x; void main() { final int Function(int) f = id; print(switch (f) { const (id as int Function(int)) => 'y', _ => 'n' }); }
+=== refused 4
+// @dart=2.19
+class C { const C(); int call(int x) => x; }
+const c = C(); void main() { final Function f = c.call;
+switch (f) { case c: print('s'); break; default: print('n'); } }

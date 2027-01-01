@@ -12,7 +12,7 @@
 use dartforge_diagnostics::Diagnostic;
 use dartforge_diagnostics::codes::{compile_time_error as c, warning as w};
 use dartforge_elements::model::{Element, LibraryId, Program, UnitRole};
-use dartforge_frontend::ast::{Combinator, DirectiveKind, ExprKind, PatternKind, TypeKind};
+use dartforge_frontend::ast::{Combinator, DirectiveKind, ExprKind, TypeKind};
 use dartforge_intern::{Interner, SymbolId};
 use std::collections::HashSet;
 
@@ -724,12 +724,6 @@ fn unit_lookups(
             [] => {}
         }
     }
-    // The loose name in a refutable pattern: a constant pattern.
-    for n in pattern_constants(a) {
-        if !dartforge_types::annotations::is_shadowed(a, interner, n.span.start, n.sym) {
-            f(Lookup::Name(n.sym));
-        }
-    }
     // The references of documentation comments, in the scope of the
     // documented declaration.
     let comments = dartforge_frontend::comments::Comments::scan(source);
@@ -1312,91 +1306,6 @@ fn from_deprecated_export(
         }
     }
     any
-}
-
-/// The loose names of refutable patterns (`case x:`, `if (v case x)`): the
-/// constant patterns the parser keeps as an untyped variable.
-fn pattern_constants(a: &dartforge_frontend::ast::Ast) -> Vec<dartforge_frontend::ast::Name> {
-    use dartforge_frontend::ast::{CollectionElement, ListPatternElement, PatternId, StmtKind};
-    let mut roots: Vec<PatternId> = Vec::new();
-    for s in a.stmts.iter() {
-        match &s.kind {
-            StmtKind::Switch { cases, .. } => roots.extend(cases.iter().filter_map(|c| c.pattern)),
-            StmtKind::If {
-                case_pattern: Some(p),
-                ..
-            } => roots.push(*p),
-            _ => {}
-        }
-    }
-    fn from_collection(el: &CollectionElement, roots: &mut Vec<PatternId>) {
-        match el {
-            CollectionElement::If {
-                case_pattern,
-                then,
-                else_,
-                ..
-            } => {
-                roots.extend(case_pattern.iter().copied());
-                from_collection(then, roots);
-                if let Some(x) = else_ {
-                    from_collection(x, roots);
-                }
-            }
-            CollectionElement::For { body, .. } | CollectionElement::ForIn { body, .. } => {
-                from_collection(body, roots)
-            }
-            _ => {}
-        }
-    }
-    for e in a.exprs.iter() {
-        match &e.kind {
-            ExprKind::Switch { cases, .. } => roots.extend(cases.iter().map(|c| c.pattern)),
-            ExprKind::List { elements, .. } | ExprKind::SetOrMap { elements, .. } => {
-                for el in elements.iter() {
-                    from_collection(el, &mut roots);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut v = Vec::new();
-    while let Some(p) = roots.pop() {
-        match &a.pattern(p).kind {
-            PatternKind::Variable {
-                name,
-                final_: false,
-                var_: false,
-                ty: None,
-            } => v.push(*name),
-            PatternKind::Or(l, r) | PatternKind::And(l, r) => roots.extend([*l, *r]),
-            PatternKind::NullCheck(x)
-            | PatternKind::NullAssert(x)
-            | PatternKind::Parenthesized(x)
-            | PatternKind::Cast { pattern: x, .. } => roots.push(*x),
-            PatternKind::List { elements, .. } => {
-                roots.extend(elements.iter().filter_map(|e| match e {
-                    ListPatternElement::Pattern(x) | ListPatternElement::Rest(Some(x)) => Some(*x),
-                    ListPatternElement::Rest(None) => None,
-                }))
-            }
-            PatternKind::Map { entries, .. } => roots.extend(entries.iter().map(|e| e.value)),
-            PatternKind::Record { fields } | PatternKind::Object { fields, .. } => {
-                // A field's `:x` is the variable, not a lookup.
-                for f in fields.iter() {
-                    let sp = a.pattern(f.pattern).span;
-                    let shorthand = f
-                        .name
-                        .is_some_and(|n| n.span.start >= sp.start && n.span.end <= sp.end);
-                    if !shorthand {
-                        roots.push(f.pattern);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    v
 }
 
 /// The documentation comments of the unit, each one with the position for the

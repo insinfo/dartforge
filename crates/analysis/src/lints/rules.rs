@@ -66,8 +66,7 @@ impl LintReport {
 /// `visitDeclaredVariablePattern` visitor guarded by `isFieldNameShortcut`
 /// looks at: the pattern variables outside assignment patterns (where they are
 /// `AssignedVariablePattern`s), except the one that is directly the pattern of
-/// a `:name` field. In a refutable pattern (`case`, `if-case`), a loose name
-/// (without `var`, `final` or a type) is a constant pattern, not a variable.
+/// a `:name` field.
 pub fn pattern_declared_variables(a: &ast::Ast) -> Vec<ast::Name> {
     let mut in_assignment: HashSet<ast::PatternId> = HashSet::new();
     let mut stack: Vec<ast::PatternId> = a
@@ -130,75 +129,13 @@ pub fn pattern_declared_variables(a: &ast::Ast) -> Vec<ast::Name> {
             }
         }
     }
-    // The ranges of the refutable patterns.
-    let mut refutables: Vec<Span> = Vec::new();
-    for s in a.stmts.iter() {
-        match &s.kind {
-            StmtKind::Switch { cases, .. } => refutables.extend(
-                cases
-                    .iter()
-                    .filter_map(|c| c.pattern)
-                    .map(|p| a.pattern(p).span),
-            ),
-            StmtKind::If {
-                case_pattern: Some(p),
-                ..
-            } => refutables.push(a.pattern(*p).span),
-            _ => {}
-        }
-    }
-    fn in_collection(a: &ast::Ast, el: &ast::CollectionElement, out: &mut Vec<Span>) {
-        match el {
-            ast::CollectionElement::If {
-                case_pattern,
-                then,
-                else_,
-                ..
-            } => {
-                out.extend(case_pattern.map(|p| a.pattern(p).span));
-                in_collection(a, then, out);
-                if let Some(x) = else_ {
-                    in_collection(a, x, out);
-                }
-            }
-            ast::CollectionElement::For { body, .. }
-            | ast::CollectionElement::ForIn { body, .. } => in_collection(a, body, out),
-            _ => {}
-        }
-    }
-    for e in a.exprs.iter() {
-        match &e.kind {
-            ast::ExprKind::Switch { cases, .. } => {
-                refutables.extend(cases.iter().map(|c| a.pattern(c.pattern).span))
-            }
-            ast::ExprKind::List { elements, .. } | ast::ExprKind::SetOrMap { elements, .. } => {
-                for el in elements.iter() {
-                    in_collection(a, el, &mut refutables);
-                }
-            }
-            _ => {}
-        }
-    }
     let mut v = Vec::new();
     for (k, p) in a.patterns.iter().enumerate() {
         let id = ast::PatternId(k as u32);
-        if let PatternKind::Variable {
-            name,
-            final_,
-            var_,
-            ty,
-        } = &p.kind
+        if let PatternKind::Variable { name, .. } = &p.kind
             && !in_assignment.contains(&id)
             && !shorthands.contains(&id)
         {
-            let loose = !*final_ && !*var_ && ty.is_none();
-            if loose
-                && refutables
-                    .iter()
-                    .any(|r| r.start <= p.span.start && p.span.end <= r.end)
-            {
-                continue;
-            }
             v.push(*name);
         }
     }

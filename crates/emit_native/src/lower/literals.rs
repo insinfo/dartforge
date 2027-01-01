@@ -1062,7 +1062,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if let Some(p) = case_pattern {
                     let mut linked = std::collections::HashSet::new();
                     let (c, outer) = self.open_match(c, *condition);
-                    let saved = std::mem::replace(&mut self.refutable_pattern, true);
                     self.match_pattern(
                         ast,
                         *p,
@@ -1071,7 +1070,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                         super::patterns::Linkage::Declare,
                         &mut linked,
                     );
-                    self.refutable_pattern = saved;
                     if let Some(g) = guard {
                         let ok = self.lower_expr(ast, *g);
                         let ok = self.to_bool(ok);

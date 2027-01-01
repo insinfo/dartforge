@@ -187,15 +187,6 @@ pub struct UnitBodyTypes {
     /// stores in `DartPatternImpl.matchedValueType` and `ConstantVerifier` reads
     /// (`constant_pattern_never_matches_value_type`).
     pub matched_types: std::collections::HashMap<ast::PatternId, TypeId>,
-    /// Bare-name patterns in a refutable context (the `ConstantPattern` of a
-    /// `SimpleIdentifier`) whose name is not a constant: a local or variable without
-    /// `const`, an instance member, a getter (3.6.2's `_getConstantValue` gives the
-    /// generic error). `ConstantVerifier` reports at the name.
-    pub non_constant_name_patterns: std::collections::HashSet<ast::PatternId>,
-    /// The element of a bare name in a refutable context (the
-    /// `SimpleIdentifier` of the `ConstantPattern`: `case _limite:`), which has
-    /// no `ExprId` in our tree: what the `Resolved` of an identifier would give.
-    pub pattern_names: std::collections::HashMap<ast::PatternId, Resolved>,
     /// The function expressions whose context type was a function type
     /// (`FunctionExpressionImpl.wasFunctionTypeSupplied`, the analyzer's
     /// `FunctionExpressionResolver`: `contextType is FunctionType`), by
@@ -312,8 +303,6 @@ impl UnitBodyTypes {
             pattern_extension_arguments: std::collections::HashMap::new(),
             invalid_patterns: std::collections::HashSet::new(),
             matched_types: std::collections::HashMap::new(),
-            non_constant_name_patterns: std::collections::HashSet::new(),
-            pattern_names: std::collections::HashMap::new(),
             implicit_calls: std::collections::HashSet::new(),
             implicit_call_instantiations: std::collections::HashMap::new(),
             written_functions: std::collections::HashMap::new(),
@@ -354,8 +343,6 @@ impl UnitBodyTypes {
             && self.pattern_extension_arguments.is_empty()
             && self.invalid_patterns.is_empty()
             && self.matched_types.is_empty()
-            && self.non_constant_name_patterns.is_empty()
-            && self.pattern_names.is_empty()
             && self.implicit_calls.is_empty()
             && self.implicit_call_instantiations.is_empty()
             && self.written_functions.is_empty()
