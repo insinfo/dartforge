@@ -14,7 +14,7 @@
 use super::fn_builder::FnBuilder;
 use crate::hir::*;
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
-use dartforge_types::table::Type as T;
+use dartforge_types::table::{Type as T, TypeId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PrimitiveKind {
@@ -457,6 +457,24 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         Some(Operand::Constant(Constant::Null))
     }
 
+    /// `ty` is a non-nullable class that is `of` or extends or implements it, and `of`
+    /// has no type arguments to compare.
+    fn class_below(&self, ty: TypeId, of: TypeId) -> bool {
+        match (self.ctx.table.get(ty), self.ctx.table.get(of)) {
+            (
+                T::Interface {
+                    class,
+                    nullable: false,
+                    ..
+                },
+                T::Interface {
+                    class: of, args, ..
+                },
+            ) => args.is_empty() && super::members::subclass_of(self.ctx, *class, *of),
+            _ => false,
+        }
+    }
+
     /// `list.add(v)` with a list of static type `List<S>` (`S` without type
     /// variables) and a reference element, like the VM's inline `add` once its
     /// type inference knows the list's exact type: in a `_GrowableList` whose
@@ -511,6 +529,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let arg = arguments.args[0].value;
         let arg_ty = self.ctx.get_type(self.unit_id, arg)?;
         if matches!(self.ctx.table.get(arg_ty), T::Dynamic | T::Never) {
+            return None;
+        }
+        // An extension type may show the list as one of a wider element: then only
+        // `add` itself checks the value, unless its type is the element or a class
+        // below it.
+        let shown = self.ctx.get_type_raw(self.unit_id, *recv)?;
+        if matches!(self.ctx.table.get(shown), T::ExtensionType { .. })
+            && arg_ty != element
+            && !self.class_below(arg_ty, element)
+        {
             return None;
         }
         let recipe = self.type_recipe(element);

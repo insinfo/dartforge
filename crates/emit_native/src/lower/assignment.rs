@@ -1125,7 +1125,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     }
                     self.access_fixed = fixed;
                     self.access_proven = proven;
-                    let stored = self.store_indexed(t_op.clone(), i_op.clone(), v.clone(), l);
+                    // In a compound write, the type that `[]` gives is the one that
+                    // `[]=` takes.
+                    let written = match value {
+                        Rhs::Value(_) => None,
+                        Rhs::Expr(e) if !composite => self.ctx.get_type(self.unit_id, e),
+                        _ => self.ctx.get_type(self.unit_id, target),
+                    };
+                    let stored = self.stores_directly(*t, written, &v, l)
+                        && self.store_indexed(t_op.clone(), i_op.clone(), v.clone(), l);
                     self.access_proven = None;
                     self.access_fixed = None;
                     if stored {
