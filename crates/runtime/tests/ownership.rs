@@ -319,9 +319,12 @@ const SCALAR_NATIVES: &[&str] = &[
 
 /// The natives without a result that have a contract, generated the same way.
 const NATIVES_WITHOUT_RESULT: &[&str] = &[
+    "dartforge_native_DartForge_GrowableList_append",
+    "dartforge_native_DartForge_GrowableList_insert",
     "dartforge_native_DartForge_GrowableList_reserve",
-    "dartforge_native_DartForge_List_copy",
+    "dartforge_native_DartForge_List_copyRange",
     "dartforge_native_DartForge_List_fill",
+    "dartforge_native_DartForge_List_fillRange",
     "dartforge_native_DartForge_Timer_cancel",
     "dartforge_native_DartForge_check_future_value",
     "dartforge_native_DartForge_class_transferable",
@@ -349,6 +352,7 @@ const NATIVES_WITHOUT_RESULT: &[&str] = &[
     "dartforge_native_DartForge_sb_write",
     "dartforge_native_DartForge_sb_write_char_code",
     "dartforge_native_DartForge_scheduleImmediate",
+    "dartforge_native_DartForge_set_continuation_type",
     "dartforge_native_DartForge_string_split_by_code",
     "dartforge_native_DartForge_tls_context_alpn",
     "dartforge_native_DartForge_tls_context_set_min_version",

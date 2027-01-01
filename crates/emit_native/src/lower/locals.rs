@@ -159,6 +159,9 @@ pub struct Local {
     /// Offset of the name in the declaration (the key of `capture.rs`); `None` for
     /// those bound by value.
     pub offset: Option<usize>,
+    /// A declared local function, not a variable: a call has the position of the
+    /// name (`positions.rs`).
+    pub function: bool,
     /// A mark separate from the value, since zero/null are legitimate assignments.
     pub late: Option<LateLocal>,
 }
@@ -352,6 +355,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                function: false,
                 late: None,
             },
         );
@@ -425,6 +429,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     finalizable,
                     scope: 0,
                     offset: Some(offset),
+                    function: false,
                     late: None,
                 },
             );
@@ -453,9 +458,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable,
                 scope: 0,
                 offset: Some(offset),
+                function: false,
                 late: None,
             },
         );
+    }
+
+    /// The local `sym`, just declared, is a local function.
+    pub(super) fn mark_local_function(&mut self, sym: SymbolId) {
+        if let Some(local) = self.scopes.last_mut().and_then(|e| e.get_mut(&sym)) {
+            local.function = true;
+        }
     }
 
     /// Enables the `late` semantics. The state of a captured local follows the
@@ -689,6 +702,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             finalizable: origin.finalizable,
             scope: 0,
             offset: None,
+            function: origin.function,
             late,
         }
     }
@@ -712,6 +726,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 finalizable: None,
                 scope: 0,
                 offset: None,
+                function: false,
                 late: None,
             },
         );

@@ -547,26 +547,111 @@ pub extern "C" fn dartforge_native_DartForge_List_fill(list: i64, value: i64) {
     });
 }
 
-/// The overlay's `_copyElements(dest, origin, n)` (`array.dart`): the first `n`
-/// elements of `origin` into the first `n` of `dest`, two core lists (`List.of`,
-/// `toList` and the copies of `_List`/`_GrowableList`). Between lists of the same
-/// shape, the words (with the block barrier on a general one); between different
-/// shapes, element by element (`Heap::list_copy`). `dest` was just created with its
-/// `E`, and `origin` is an `Iterable<E>`: every element fits in the destination; one
-/// that did not fit would decompact it, as through `[]=`.
-#[unsafe(no_mangle)]
-pub extern "C" fn dartforge_native_DartForge_List_copy(dest: i64, origin: i64, n: i64) {
-    let n = usize::try_from(n).unwrap_or(0);
-    if n == 0 {
-        return;
-    }
-    HEAP.with(|heap| {
+/// The overlay's `_List<E>._copyOf(origin, from, n)` and `_GrowableList<E>._copyOf`:
+/// a new list of `E` with the elements `[from, from + n)` of the core list `origin`,
+/// each one already an `E`. One allocation for each object and one copy, under one
+/// borrow of the heap.
+///
+/// # Panics
+/// A range outside `origin`: the overlay checks it.
+fn copy_of(origin: i64, from: i64, n: i64, tuple: i64, cid: i32) -> i64 {
+    let position = |x: i64| usize::try_from(x).expect("overlay bug: negative list position");
+    let (from, n) = (position(from), position(n));
+    // As in `dartforge_native_List_allocate`: the type and its shape first.
+    let ty = tuple_list_type(tuple, Some(i64::from(cid)));
+    let shape = ty.map_or(crate::lists::Element::General, type_list_shape_memo);
+    let list = HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
-        if !heap.is_list(origin) || !heap.is_list(dest) {
-            return;
+        if !heap.has_room(crate::layout::list_words(n)) {
+            return None;
         }
-        let n = n.min(heap.list_len(origin)).min(heap.list_len(dest));
-        heap.list_copy(origin, 0, dest, 0, n);
+        // `origin` is an argument of the native: generated code keeps it rooted.
+        let h = heap.list_of_range(origin, from, n, cid, shape);
+        if let Some(ty) = ty {
+            heap.set_metadata(h, ty + 1);
+        }
+        Some(h)
+    });
+    list.unwrap_or_else(|| {
+        throw_out_of_memory();
+        0
+    })
+}
+
+/// `_List<E>._copyOf(origin, from, n)` ([`copy_of`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_List_copyOf(origin: i64, from: i64, n: i64, tuple: i64) -> i64 {
+    copy_of(origin, from, n, tuple, crate::layout::cid::LIST)
+}
+
+/// `_GrowableList<E>._copyOf(origin, from, n)` ([`copy_of`]).
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_GrowableList_copyOf(origin: i64, from: i64, n: i64, tuple: i64) -> i64 {
+    copy_of(origin, from, n, tuple, crate::layout::cid::GROWABLE_LIST)
+}
+
+/// The overlay's `_copyRange(dest, to, origin, from, n)` (`array.dart`): the elements
+/// `[from, from + n)` of `origin` to `dest` from `to` on (`Heap::list_copy`), each one
+/// already an `E` of `dest`. The two may be the same list.
+///
+/// # Panics
+/// A range outside one of the lists: the overlay checks both.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_List_copyRange(
+    dest: i64,
+    to: i64,
+    origin: i64,
+    from: i64,
+    n: i64,
+) {
+    let position = |x: i64| usize::try_from(x).expect("overlay bug: negative list position");
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .list_copy(origin, position(from), dest, position(to), position(n));
+    });
+}
+
+/// The overlay's `_GrowableList._append(origin)`: `addAll` of another core list, in one
+/// step ([`Heap::list_append`]). `OutOfMemoryError` when the heap has no room for it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_GrowableList_append(this: i64, origin: i64) {
+    if !HEAP.with(|heap| heap.borrow_mut().list_append(this, origin)) {
+        throw_out_of_memory();
+    }
+}
+
+/// The overlay's `_GrowableList._insertList(index, origin)`: `insertAll` of another core
+/// list, in one step ([`Heap::list_insert`]). `OutOfMemoryError` when the heap has no room
+/// for it.
+///
+/// # Panics
+/// An `index` outside the list: the overlay checks it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_GrowableList_insert(
+    this: i64,
+    index: i64,
+    origin: i64,
+) {
+    let index = usize::try_from(index).expect("overlay bug: negative list position");
+    if !HEAP.with(|heap| heap.borrow_mut().list_insert(this, index, origin)) {
+        throw_out_of_memory();
+    }
+}
+
+/// The overlay's `_fillRange(list, start, end, value)` (`array.dart`): `value`, of the
+/// `E` of `list`, in the positions `[start, end)`, which are inside it.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_native_DartForge_List_fillRange(
+    list: i64,
+    start: i64,
+    end: i64,
+    value: i64,
+) {
+    let position = |x: i64| usize::try_from(x).expect("overlay bug: negative list position");
+    let range = position(start)..position(end);
+    HEAP.with(|heap| {
+        heap.borrow_mut()
+            .list_fill_range(list, range, crate::heap::Value::Ref(value));
     });
 }
 
@@ -1008,6 +1093,164 @@ pub extern "C" fn dartforge_list_append(list: i64, v: i64) -> i64 {
             .list_push(list, crate::heap::Value::Ref(v))
     });
     list
+}
+
+/// The `_GrowableList` of a literal under tracing memory: `len` zeroed elements in
+/// the shape `shape` (that of `lists::Element`), which generated code writes in
+/// place, or appends to when `len` is 0. Does not throw; may collect.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_list_literal(len: i64, shape: i64) -> i64 {
+    let len = usize::try_from(len).expect("compiler bug: negative literal length");
+    let shape = crate::lists::Element::from_code(shape).expect("compiler bug: invalid literal shape");
+    HEAP.with(|heap| heap.borrow_mut().new_growable(len, len, shape))
+}
+
+/// The empty literal `<E>[]` of the type `ty` (`List<E>`), already with its type and
+/// with the shared empty storage of its shape, under tracing memory. `cache`, if it is
+/// not null, is the cache of the site (`@df.list_empty`): `ty + 1`, with the metadata of
+/// the list in the high half, and the storage. That one is a root of the heap
+/// ([`Heap::empty_storages`]) and objects do not move, so it holds as long as the area.
+/// Does not throw; may collect.
+///
+/// # Safety
+/// `cache` is null, or points to two writable words of the area of this isolate.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn dartforge_list_empty(cache: *mut i64, ty: i64) -> i64 {
+    let list = HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        heap.new_growable(0, 0, crate::lists::Element::General)
+    });
+    // Stores the type of the class and changes the storage to its shape.
+    dartforge_rti_set(list, ty);
+    if cache.is_null() {
+        return list;
+    }
+    HEAP.with(|heap| {
+        let heap = heap.borrow();
+        let (metadata, storage) = (heap.metadata(list), heap.list_data(list));
+        if (0..i64::from(i32::MAX)).contains(&ty) && heap.empty_storages.contains(&storage) {
+            // SAFETY: the contract above; only the isolate's thread writes the area.
+            unsafe {
+                *cache = (metadata << 32) | (ty + 1);
+                *cache.add(1) = storage;
+            }
+        }
+    });
+    list
+}
+
+/// Room for one more element in the full list of a literal, in its shape: the next
+/// capacity is `(capacity * 2) | 3`, that of `add`. Does not throw; may collect.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_list_literal_grow(list: i64) {
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        let next = (heap.list_capacity(list) * 2) | 3;
+        heap.list_reserve(list, next);
+    });
+}
+
+/// `...source` in the list `list` of a literal, all at once: 1 if `source` is a
+/// core list, whose elements are read without running Dart code; 0, with nothing
+/// done, for any other `Iterable`. Does not throw; may collect.
+#[unsafe(no_mangle)]
+pub extern "C" fn dartforge_list_literal_spread(list: i64, source: i64) -> u8 {
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        if !heap.is_list(source) {
+            return 0;
+        }
+        let (len, n) = (heap.list_len(list), heap.list_len(source));
+        let capacity = heap.list_capacity(list);
+        if len + n > capacity {
+            // The first source gives its exact size, as in the VM (`List.of`).
+            let next = if len == 0 { 0 } else { (capacity * 2) | 3 };
+            heap.list_reserve(list, next.max(len + n));
+        }
+        assert!(heap.list_append(list, source), "the room is there");
+        1
+    })
+}
+
+/// The elements of `list`, the list of a literal just created in a compact shape:
+/// one signed integer of `width` bytes (1, 2, 4 or 8) for each, from `data`, widened
+/// to its word. Neither allocates nor throws.
+///
+/// # Safety
+/// `data` is a constant of the module with `width` bytes for each element of `list`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dartforge_list_literal_words(list: i64, data: *const u8, width: i64) {
+    fn widen<const N: usize>(words: &mut [i64], bytes: &[u8], word: fn([u8; N]) -> i64) {
+        for (w, b) in words.iter_mut().zip(bytes.as_chunks::<N>().0) {
+            *w = word(*b);
+        }
+    }
+    HEAP.with(|heap| {
+        let mut heap = heap.borrow_mut();
+        assert!(
+            heap.list_shape(list) != crate::lists::Element::General,
+            "compiler bug: constant words in a list of references"
+        );
+        let (n, storage) = (heap.list_len(list), heap.list_data(list));
+        let size = usize::try_from(width).expect("compiler bug: negative width");
+        // SAFETY: guaranteed by the caller (a module constant).
+        let bytes = unsafe { std::slice::from_raw_parts(data, n * size) };
+        let words = &mut heap.words_mut(storage)[1..1 + n];
+        match width {
+            1 => widen(words, bytes, |b| i64::from(i8::from_le_bytes(b))),
+            2 => widen(words, bytes, |b| i64::from(i16::from_le_bytes(b))),
+            4 => widen(words, bytes, |b| i64::from(i32::from_le_bytes(b))),
+            8 => widen(words, bytes, i64::from_le_bytes),
+            _ => panic!("compiler bug: constant words of {width} bytes"),
+        }
+    });
+}
+
+#[cfg(test)]
+mod literal_tests {
+    use super::*;
+    use crate::heap::Value;
+    use crate::lists::Element;
+
+    #[test]
+    fn a_literal_grows_and_takes_other_lists_in_its_shape() {
+        let previous = HEAP.with(|h| h.replace(Heap::new(true)));
+        let list = dartforge_list_literal(2, Element::Int.code());
+        HEAP.with(|h| h.borrow_mut().set_runtime_root(0, list));
+        dartforge_list_literal_grow(list);
+        let source = unsafe { dartforge_list_new([7, 8, 9].as_ptr(), 3, 8, 1) };
+        assert_eq!(dartforge_list_literal_spread(list, source), 1);
+        // The elements of another shape: `int`s in a list of references.
+        let general = dartforge_list_literal(0, 0);
+        HEAP.with(|h| h.borrow_mut().set_runtime_root(1, general));
+        assert_eq!(dartforge_list_literal_spread(general, list), 1);
+        let text = HEAP.with(|h| h.borrow_mut().allocate_str("not a list"));
+        assert_eq!(dartforge_list_literal_spread(general, text), 0);
+        HEAP.with(|h| {
+            let heap = h.borrow();
+            assert_eq!(heap.list_shape(list), Element::Int);
+            // That of the growth, `(2 * 2) | 3`: the three elements fit in it.
+            assert_eq!(heap.list_capacity(list), 7);
+            let values: Vec<_> = (0..heap.list_len(list)).map(|i| heap.list_get(list, i)).collect();
+            assert!(matches!(
+                values[..],
+                [Value::Int(0), Value::Int(0), Value::Int(7), Value::Int(8), Value::Int(9)]
+            ));
+            assert_eq!(heap.list_shape(general), Element::General);
+            assert_eq!(heap.list_len(general), 5);
+        });
+        for (width, bytes) in [(1, &[0xff, 7, 0x80][..]), (2, &[0xff, 0xff, 7, 0, 0x80, 0xff])] {
+            let constant = dartforge_list_literal(3, Element::Int.code());
+            unsafe { dartforge_list_literal_words(constant, bytes.as_ptr(), width) };
+            HEAP.with(|h| {
+                let heap = h.borrow();
+                let values: Vec<_> = (0..3).map(|i| heap.list_get(constant, i)).collect();
+                assert!(matches!(values[..], [Value::Int(-1), Value::Int(7), Value::Int(-128)]));
+            });
+        }
+        HEAP.with(|h| { h.replace(previous); });
+    }
 }
 
 #[cfg(test)]

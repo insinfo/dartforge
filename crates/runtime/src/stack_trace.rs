@@ -77,6 +77,18 @@ const SUBSCRIPTION_WITH_ERROR: i64 = 1 << 5;
 const ITERATOR_ON_DATA_TEAROFF: i64 = 1;
 const CONTROLLER_ADD_TEAROFF: i64 = 2;
 
+/// The classes of `dart:async` whose tear-offs lead to their receiver in the awaiter
+/// chain.
+const AWAITER_CLASSES: [&str; 7] = [
+    "_AsyncStarStreamController",
+    "_SyncStreamController",
+    "_StreamController",
+    "_Completer",
+    "_AsyncCompleter",
+    "_SyncCompleter",
+    "_Future",
+];
+
 /// The entries of the recognized tear-offs: `(input, kind)`.
 static TRACE_TEAROFFS: std::sync::Mutex<Vec<(usize, i64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -397,6 +409,13 @@ fn record_marks(r: usize) -> u8 {
 /// function has no link; `Some(None)` if the link is null.
 fn closure_link(ix: &TraceIndex, heap: &crate::heap::Heap, c: i64) -> Option<Option<i64>> {
     let clo = heap.closure(c)?;
+    // The tear-off of a method of a future, of a completer or of a controller: its
+    // receiver (`StackTraceUtils::IsPossibleAwaiterLink`).
+    if TEAROFF_NAMES.with(|m| m.borrow().contains_key(&clo.code)) {
+        let receiver = heap.object(clo.context.0).filter(|_| clo.context.1)?.get(0)?;
+        let receiver = (receiver.1 && receiver.0 != 0).then_some(receiver.0)?;
+        return AWAITER_CLASSES.contains(&class_of(heap, receiver)?.as_str()).then_some(Some(receiver));
+    }
     let f = ix.function(clo.code as usize)?;
     let value = if record_marks(f.rec) & ASYNC_BODY_MARK != 0 {
         // The body's closure: the frame at position 0 of the environment.

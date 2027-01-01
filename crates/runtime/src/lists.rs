@@ -150,6 +150,32 @@ impl RefElements<'_> {
     }
 }
 
+/// A core list, read from its headers ([`Heap::raw_list`]). The pointers are good until
+/// the list changes its storage; what may collect or run Dart code may do that, so the
+/// list is read again after it.
+struct RawList {
+    /// The word of the length.
+    length: *mut i64,
+    len: usize,
+    /// The `_List` with the elements: the list itself, if it is fixed.
+    storage: *mut layout::Header,
+    elements: *mut i64,
+    capacity: usize,
+    shape: Element,
+}
+
+/// The storage is not that of a constant of the image.
+#[inline]
+#[allow(unsafe_code)]
+fn assert_writable(list: &RawList) {
+    // SAFETY: a live block ([`Heap::raw_list`]).
+    let state = unsafe { (*list.storage).state };
+    assert!(
+        state != layout::state::PERMANENT,
+        "compiler bug: write to a static object"
+    );
+}
+
 impl Heap {
     /// A `_List` or `_ImmutableList` (`cid`) of `len` zeroed elements (null, 0, 0.0
     /// or false, depending on the shape).
@@ -539,6 +565,39 @@ impl Heap {
         self.list_compact(h, e);
     }
 
+    /// The core list `h`, read once from its headers; panics (N4) if it is not one.
+    #[inline]
+    #[allow(unsafe_code)]
+    fn raw_list(&self, h: Ref) -> RawList {
+        let list = self.live_block(h);
+        // SAFETY: a live block, whose class is checked before its body is read: word 0 of
+        // a fixed list is its length, and a `_GrowableList` has its length and its
+        // storage, a live fixed list.
+        unsafe {
+            let class = (*list).class_id;
+            assert!(
+                cid::is_list(class),
+                "runtime bug: core list expected (cid {class}, handle {h})"
+            );
+            let (length, storage) = if class == cid::GROWABLE_LIST {
+                let fields = crate::space::fields_of(crate::space::body(list));
+                let storage = (*fields.add(1) - layout::HANDLE_OFFSET) as *mut layout::Header;
+                (fields, storage)
+            } else {
+                (crate::space::fields_of(list), list)
+            };
+            let words = crate::space::fields_of(storage);
+            RawList {
+                length,
+                len: *length as usize,
+                storage,
+                elements: words.wrapping_add(1),
+                capacity: *words as usize,
+                shape: Element::from_flags((*storage).flags),
+            }
+        }
+    }
+
     /// Copies `n` elements from `of[start..]` to `to[dest..]` (with a barrier; `to`
     /// decompacts if an element does not fit its shape). The ranges are within the
     /// lengths; `of` and `to` may be the same list (the copy is `memmove`'s). May
@@ -547,31 +606,201 @@ impl Heap {
         if n == 0 {
             return;
         }
-        let (nd, np) = (self.list_len(of), self.list_len(to));
+        let (source, target) = (self.raw_list(of), self.raw_list(to));
         assert!(
-            start + n <= nd && dest + n <= np,
+            n <= source.len && start <= source.len - n && n <= target.len && dest <= target.len - n,
             "runtime bug: copy outside the lists"
         );
-        let (fd, fp) = (self.list_shape(of), self.list_shape(to));
-        let (ad, ap) = (self.list_data(of), self.list_data(to));
-        if fd == fp {
-            let source: Vec<i64> = self.words(ad)[1 + start..1 + start + n].to_vec();
-            if fp == Element::General {
-                self.write_refs(ap, 1 + dest, &source);
-            } else {
-                self.words_mut(ap)[1 + dest..1 + dest + n].copy_from_slice(&source);
-            }
+        self.list_make_fit(of, start, to, n);
+        self.list_copy_fitting(of, start, to, dest, n);
+    }
+
+    /// Before a copy of `of[start..start + n]` into `to`: the general shape for `to`, if
+    /// one of the elements does not fit the one it has. The shape of `to` changes here or
+    /// not at all, never with the copy half done. May collect.
+    #[allow(unsafe_code)]
+    fn list_make_fit(&mut self, of: Ref, start: usize, to: Ref, n: usize) {
+        let (source, target) = (self.raw_list(of), self.raw_list(to));
+        if target.shape == source.shape || target.shape == Element::General || n == 0 {
             return;
         }
-        // Different shapes: element by element, with whatever boxes and
-        // decompaction of the destination are needed. The values come out first
-        // (the source may be the destination itself, which decompaction swaps).
-        let value_list: Vec<Value> = (0..n).map(|k| self.list_get(of, start + k)).collect();
-        self.list_with_roots(&[of, to], |heap| {
-            for (k, v) in value_list.into_iter().enumerate() {
-                heap.list_write_to_storage(to, dest + k, v);
+        let fits = source.shape == Element::General && {
+            let typed = self.metadata(to) != 0;
+            // SAFETY: the caller checked the range of `of`.
+            (0..n).all(|k| {
+                let r = unsafe { *source.elements.add(start + k) };
+                self.bits_of_ref(target.shape, r, typed).is_some()
+            })
+        };
+        if !fits {
+            self.list_with_roots(&[of, to], |heap| heap.list_decompact(to));
+        }
+    }
+
+    /// The word of `r` in the compact shape `e`, if it holds it. In a list whose type is
+    /// known, which is then one of a non-nullable scalar, null is a position that nobody
+    /// wrote, or one that was cleared: zero.
+    #[inline]
+    fn bits_of_ref(&self, e: Element, r: Ref, typed: bool) -> Option<i64> {
+        if r == 0 {
+            return typed.then_some(0);
+        }
+        e.bits_of(self.value(r))
+    }
+
+    /// The copy of [`Self::list_copy`] after [`Self::list_make_fit`]. The range of `to`
+    /// has only to be inside its storage: the elements that [`Self::list_append`] adds
+    /// come before the length counts them.
+    ///
+    /// Nothing allocates, and so nothing collects, between the moment a pointer is read
+    /// and the last word it is used for. Only a number that needs a box allocates, one at
+    /// a time, with both lists rooted, and the pointers are read again after each one.
+    ///
+    /// That collection keeps the boxes already in place, though the length of `to` does
+    /// not count them yet: a storage is a `_List` whose own length is its capacity, and
+    /// the collector goes through all of it (`space::body_refs`). They live by the storage
+    /// of `to` alone (`of` has numbers, not boxes), and by `Heap::move_refs`, which
+    /// remembers that storage when it is old. Objects do not move. The two lists are never
+    /// the same one here: one list has one shape, and copies its words as they are.
+    #[allow(unsafe_code)]
+    fn list_copy_fitting(&mut self, of: Ref, start: usize, to: Ref, dest: usize, n: usize) {
+        let (source, target) = (self.raw_list(of), self.raw_list(to));
+        assert!(
+            n <= source.capacity
+                && start <= source.capacity - n
+                && n <= target.capacity
+                && dest <= target.capacity - n,
+            "runtime bug: copy outside the storages"
+        );
+        // SAFETY (all below): both ranges were checked against the storages.
+        let from = source.elements.wrapping_add(start);
+        let into = target.elements.wrapping_add(dest);
+        match (source.shape, target.shape) {
+            (Element::General, Element::General) => unsafe {
+                self.move_refs(target.storage, dest, from, n);
+            },
+            (a, b) if a == b => {
+                assert_writable(&target);
+                unsafe { std::ptr::copy(from, into, n) };
             }
-        });
+            // Two shapes are two storages: nothing overlaps from here on.
+            (Element::General, compact) => {
+                assert_writable(&target);
+                for k in 0..n {
+                    // `list_make_fit` saw every one of them fit.
+                    let bits = self.bits_of_ref(compact, unsafe { *from.add(k) }, true);
+                    unsafe { *into.add(k) = bits.expect("the elements fit") };
+                }
+            }
+            (Element::Int, _)
+                if self.arc.as_ref().is_none()
+                    && (0..n).all(|k| layout::smi::of(unsafe { *from.add(k) }).is_some()) =>
+            {
+                // No box and no reference: nothing for the barrier.
+                assert_writable(&target);
+                for k in 0..n {
+                    unsafe { *into.add(k) = (*from.add(k) << 1) | 1 };
+                }
+            }
+            (compact, _) => self.list_with_roots(&[of, to], |heap| {
+                for k in 0..n {
+                    let bits = unsafe { *heap.raw_list(of).elements.add(start + k) };
+                    let boxed = heap.to_ref(compact.value_of(bits));
+                    let storage = heap.raw_list(to).storage;
+                    unsafe { heap.move_refs(storage, dest + k, &boxed, 1) };
+                }
+            }),
+        }
+    }
+
+    /// Room in the `_GrowableList` `to` for `extra` more elements, growing as `add` does.
+    /// `false`, with nothing changed, if the heap has none. May collect.
+    fn list_make_room(&mut self, to: Ref, extra: usize) -> bool {
+        let list = self.raw_list(to);
+        let needed = list.len.saturating_add(extra);
+        if needed <= list.capacity {
+            return true;
+        }
+        let mut capacity = list.capacity;
+        while capacity < needed {
+            capacity = capacity.saturating_mul(2) | 3;
+        }
+        let room = self.has_room(layout::list_words(capacity));
+        if room {
+            self.list_reserve(to, capacity);
+        }
+        room
+    }
+
+    /// `to.addAll(of)`, for the `_GrowableList` `to` and another core list: room, then the
+    /// elements, and the length last. `false`, with nothing changed, if the heap has no
+    /// room for them. May collect.
+    pub fn list_append(&mut self, to: Ref, of: Ref) -> bool {
+        self.list_insert(to, self.raw_list(to).len, of)
+    }
+
+    /// `to.insertAll(index, of)`, as [`Self::list_append`], for an `index` inside `to`.
+    #[allow(unsafe_code)]
+    pub fn list_insert(&mut self, to: Ref, index: usize, of: Ref) -> bool {
+        assert!(
+            of != to && self.list_cid(to) == cid::GROWABLE_LIST,
+            "runtime bug: a list inserted in itself, or in a fixed one"
+        );
+        let n = self.raw_list(of).len;
+        if n == 0 {
+            return true;
+        }
+        if !self.list_make_room(to, n) {
+            return false;
+        }
+        let len = self.raw_list(to).len;
+        assert!(index <= len, "runtime bug: insertion outside the list");
+        self.list_make_fit(of, 0, to, n);
+        if index < len {
+            self.list_copy_fitting(to, index, to, index + n, len - index);
+        }
+        self.list_copy_fitting(of, 0, to, index, n);
+        // SAFETY: field 0 of the live `to`, which is not a reference.
+        unsafe { *self.raw_list(to).length = (len + n) as i64 };
+        true
+    }
+
+    /// A new list of class `cid` (`_GrowableList` or a fixed one) and shape `e`, with
+    /// the elements `[from, from + n)` of `of`, which the caller keeps rooted. May
+    /// collect.
+    #[allow(unsafe_code)]
+    pub fn list_of_range(&mut self, of: Ref, from: usize, n: usize, cid: i32, e: Element) -> Ref {
+        let len = self.raw_list(of).len;
+        assert!(
+            n <= len && from <= len - n,
+            "runtime bug: copy outside the list"
+        );
+        let h = if cid == cid::GROWABLE_LIST {
+            self.new_growable(n, n, e)
+        } else {
+            self.new_list(cid, n, e)
+        };
+        if n == 0 {
+            return h;
+        }
+        let (source, target) = (self.raw_list(of), self.raw_list(h));
+        // SAFETY: a block just made.
+        let state = unsafe { (*target.storage).state };
+        // Straight into a young list: no write barrier, and under ARC no reference
+        // to count.
+        if source.shape == e
+            && (e != Element::General || self.arc.as_ref().is_none())
+            && !matches!(state, layout::state::OLD | layout::state::REMEMBERED)
+        {
+            // SAFETY: both ranges were checked, in two storages (one was just made);
+            // nothing allocates nor collects between the pointers and the copy.
+            unsafe {
+                std::ptr::copy_nonoverlapping(source.elements.add(from), target.elements, n);
+            }
+        } else {
+            self.list_with_roots(&[of, h], |heap| heap.list_copy(of, from, h, 0, n));
+        }
+        h
     }
 
     /// A new `_List` with the elements of `h` (in the same shape). May collect.
@@ -600,17 +829,31 @@ impl Heap {
     /// the compact one does not hold `v`), and the same words into the others — the
     /// same object in every position, as in the VM. May collect.
     pub fn list_fill(&mut self, h: Ref, v: Value) {
-        let n = self.list_len(h);
-        if n == 0 {
+        self.list_fill_range(h, 0..self.list_len(h), v);
+    }
+
+    /// [`Self::list_fill`] of the positions `range`, which are inside the list.
+    pub fn list_fill_range(&mut self, h: Ref, range: std::ops::Range<usize>, v: Value) {
+        assert!(
+            range.end <= self.list_len(h),
+            "runtime bug: fill outside the list"
+        );
+        let end = range.end;
+        if range.is_empty() {
             return;
         }
-        self.list_set(h, 0, v);
+        self.list_set(h, range.start, v);
         let a = self.list_data(h);
-        let w = self.words(a)[1];
+        let w = self.words(a)[1 + range.start];
         if self.list_shape(h) == Element::General {
-            self.write_refs(a, 1, &vec![w; n]);
+            // The same object in every position, a few at a time.
+            let same = [w; 32];
+            for start in range.step_by(same.len()) {
+                let k = same.len().min(end - start);
+                self.write_refs(a, 1 + start, &same[..k]);
+            }
         } else {
-            self.words_mut(a)[1..1 + n].fill(w);
+            self.words_mut(a)[1 + range.start..1 + range.end].fill(w);
         }
     }
 
@@ -763,6 +1006,216 @@ impl Heap {
 #[cfg(test)]
 mod tests_lists {
     use super::*;
+
+    /// A list of `shape` with `n` elements, element `i` being the number `first + i`:
+    /// the `int`s are boxed in the general shape, and every third one is too large for a
+    /// `Smi`.
+    fn numbers(heap: &mut Heap, n: usize, first: i64, shape: Element) -> Ref {
+        let list = heap.new_growable(n, n, shape);
+        let roots = heap.push_owning_frame(1);
+        heap.set_root(roots, 0, list);
+        for i in 0..n {
+            heap.list_set(list, i, number(first + i as i64, shape));
+        }
+        heap.pop_frame(roots);
+        list
+    }
+
+    fn number(x: i64, shape: Element) -> Value {
+        match shape {
+            Element::Double => Value::Double(x as f64 + 0.5),
+            Element::Bool => Value::Bool(x % 2 == 0),
+            _ if x % 3 == 0 => Value::Int(i64::MAX - x),
+            _ => Value::Int(x),
+        }
+    }
+
+    fn all(heap: &Heap, list: Ref) -> Vec<Value> {
+        let value = |i| match heap.list_get(list, i) {
+            Value::Ref(r) if r != 0 => heap.value(r),
+            v => v,
+        };
+        (0..heap.list_len(list)).map(value).collect()
+    }
+
+    /// `n` copies of `first`, `first + 1`, … as [`numbers`] makes them.
+    fn expected(n: usize, first: i64, shape: Element) -> Vec<Value> {
+        (0..n).map(|i| number(first + i as i64, shape)).collect()
+    }
+
+    #[test]
+    fn lists_join_in_every_pair_of_shapes_with_the_old_one_and_the_new_one_young() {
+        let shapes = [Element::General, Element::Int, Element::Double, Element::Bool];
+        for (arc, stress) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (a, b) in shapes.iter().flat_map(|a| shapes.iter().map(move |b| (*a, *b))) {
+                for (len, n) in [(0, 3), (3, 0), (1, 1), (5, 40), (40, 5), (30, 700)] {
+                    if stress && n + len > 50 {
+                        continue;
+                    }
+                    for index in [0, len / 2, len] {
+                        let mut heap = Heap::new(stress);
+                        if arc {
+                            heap.enable_arc();
+                        }
+                        let roots = heap.push_owning_frame(2);
+                        let to = numbers(&mut heap, len, 0, a);
+                        heap.set_root(roots, 0, to);
+                        // `to` is old, `of` is not.
+                        heap.collect();
+                        heap.collect();
+                        let of = numbers(&mut heap, n, 100, b);
+                        heap.set_root(roots, 1, of);
+                        assert!(heap.list_insert(to, index, of));
+                        let mut want = expected(len, 0, a);
+                        want.splice(index..index, expected(n, 100, b));
+                        assert_eq!(all(&heap, to), want);
+                        assert_eq!(all(&heap, of), expected(n, 100, b));
+                        // The new elements live by the barrier, or by their counts.
+                        heap.set_root(roots, 1, 0);
+                        heap.collect();
+                        heap.collect();
+                        assert_eq!(all(&heap, to), want);
+                        // A list only leaves its shape for an element that it cannot hold.
+                        if n > 0 && a != b && a != Element::General && b != Element::General {
+                            assert_eq!(heap.list_shape(to), Element::General);
+                        }
+                        heap.pop_frame(roots);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_boxes_of_a_long_list_outlive_the_collections_of_the_copy_that_makes_them() {
+        // More elements than a page of the space holds, with a collection at each box.
+        const N: usize = layout::PAGE / 8 + 900;
+        for (arc, shape) in [
+            (false, Element::Int),
+            (false, Element::Double),
+            (true, Element::Int),
+            (true, Element::Double),
+        ] {
+            let mut heap = Heap::new(true);
+            if arc {
+                heap.enable_arc();
+            }
+            let roots = heap.push_owning_frame(2);
+            let to = numbers(&mut heap, 7, 0, Element::General);
+            heap.set_root(roots, 0, to);
+            let of = numbers(&mut heap, N, 100, shape);
+            heap.set_root(roots, 1, of);
+            assert!(heap.list_insert(to, 3, of));
+            heap.set_root(roots, 1, 0);
+            heap.collect();
+            heap.collect();
+            let mut want = expected(7, 0, Element::General);
+            want.splice(3..3, expected(N, 100, shape));
+            assert!(all(&heap, to) == want);
+            heap.pop_frame(roots);
+        }
+    }
+
+    #[test]
+    fn a_list_copied_over_itself_has_the_elements_from_before() {
+        for (arc, shape) in [Element::General, Element::Int, Element::Double]
+            .iter()
+            .flat_map(|s| [(false, *s), (true, *s)])
+        {
+            for n in [4, 9, 700] {
+                for (from, to, count) in [(0, 1, n - 1), (1, 0, n - 1), (0, 2, n / 2), (2, 2, 1)] {
+                    let mut heap = Heap::new(false);
+                    if arc {
+                        heap.enable_arc();
+                    }
+                    let roots = heap.push_owning_frame(1);
+                    let list = numbers(&mut heap, n, 0, shape);
+                    heap.set_root(roots, 0, list);
+                    heap.collect();
+                    heap.collect();
+                    heap.list_copy(list, from, list, to, count);
+                    let mut want = expected(n, 0, shape);
+                    want.copy_within(from..from + count, to);
+                    assert_eq!(all(&heap, list), want);
+                    heap.collect();
+                    heap.collect();
+                    assert_eq!(all(&heap, list), want);
+                    heap.pop_frame(roots);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_position_that_nobody_wrote_is_zero_in_the_compact_shape_of_a_typed_list() {
+        let mut heap = Heap::new(true);
+        let roots = heap.push_owning_frame(2);
+        let of = heap.new_growable(3, 3, Element::General);
+        heap.set_root(roots, 0, of);
+        heap.list_set(of, 1, Value::Int(7));
+        for typed in [true, false] {
+            let to = heap.new_growable(0, 0, Element::Int);
+            heap.set_root(roots, 1, to);
+            heap.set_metadata(to, i64::from(typed));
+            assert!(heap.list_append(to, of));
+            let (shape, empty) = if typed {
+                (Element::Int, Value::Int(0))
+            } else {
+                (Element::General, Value::Ref(0))
+            };
+            assert_eq!(heap.list_shape(to), shape);
+            assert_eq!(all(&heap, to), [empty, Value::Int(7), empty]);
+        }
+        heap.pop_frame(roots);
+    }
+
+    #[test]
+    fn a_copy_of_a_range_has_its_elements_in_the_shape_asked_and_outlives_the_source() {
+        for arc in [false, true] {
+            for n in [0, 1, 3, 15, 16, 40, 5000] {
+                for (of, to) in [
+                    (Element::Int, Element::Int),
+                    (Element::Int, Element::General),
+                    (Element::General, Element::General),
+                ] {
+                    for class in [cid::GROWABLE_LIST, cid::LIST] {
+                        let mut heap = Heap::new(true);
+                        if arc {
+                            heap.enable_arc();
+                        }
+                        let roots = heap.push_owning_frame(2);
+                        let source = heap.new_growable(n + 3, n + 7, of);
+                        heap.set_root(roots, 0, source);
+                        for i in 0..n + 3 {
+                            let v = if of == Element::Int {
+                                Value::Int(i64::MAX - i as i64)
+                            } else {
+                                Value::Ref(heap.allocate_str(&format!("text {i}")))
+                            };
+                            heap.list_set(source, i, v);
+                        }
+                        let copy = heap.list_of_range(source, 2, n, class, to);
+                        heap.set_root(roots, 1, copy);
+                        heap.set_root(roots, 0, 0);
+                        heap.collect();
+                        heap.collect();
+                        assert_eq!((heap.class(copy), heap.list_len(copy)), (class, n));
+                        assert_eq!(heap.list_shape(copy), to);
+                        for i in 0..n {
+                            let v = heap.list_get_ref(copy, i);
+                            if of == Element::Int {
+                                assert_eq!(heap.int_of(v), Some(i64::MAX - 2 - i as i64));
+                            } else {
+                                let text = heap.text(v).unwrap().to_dart_string();
+                                assert_eq!(text, format!("text {}", i + 2));
+                            }
+                        }
+                        heap.pop_frame(roots);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn reserve_preserves_shared_reference_edges_and_old_storage() {

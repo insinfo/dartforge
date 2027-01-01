@@ -189,6 +189,9 @@ pub struct FnBuilder<'a, 'c> {
     /// canonical getter builds (`constants.rs`): its plain elements go into the
     /// data without hashing (`literals.rs`, `_dfConstAdd`).
     pub const_source_span: Option<dartforge_diagnostics::Span>,
+    /// How the list literal being built stores its elements (`literals.rs`): `I64`,
+    /// `F64` or `I1` in the compact storage of its type, or `Ref`.
+    pub literal_element: Type,
     /// The application (counted from the base of the chain) whose copy of a
     /// mixin member this function is (`members::applications_of`): `super`
     /// resolves after that application of the mixin. 1 outside a copy.
@@ -248,6 +251,9 @@ pub struct FnBuilder<'a, 'c> {
     pub pointers: std::collections::HashSet<usize>,
     /// The visible direct functions, by the offset of the name.
     pub direct_functions: HashMap<usize, super::direct_functions::Direct>,
+    /// Where each captured local of this closure is declared: its [`super::locals::Local`]
+    /// has no offset here.
+    pub captured_at: HashMap<SymbolId, usize>,
     /// Without direct functions (an `async`/generator body: the `alloca`s become
     /// frame positions, and their address is useless).
     pub without_directs: bool,
@@ -504,6 +510,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             extra_globals: Vec::new(),
             constant_in_progress: None,
             const_source_span: None,
+            literal_element: Type::Ref,
             mixin_application: 1,
             wildcard_formals: HashMap::new(),
             application_of: None,
@@ -523,6 +530,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             assigned: std::collections::HashSet::new(),
             pointers: std::collections::HashSet::new(),
             direct_functions: HashMap::new(),
+            captured_at: HashMap::new(),
             without_directs: false,
             typed_data: None,
             header_caches: std::collections::HashMap::new(),

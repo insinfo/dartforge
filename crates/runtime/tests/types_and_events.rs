@@ -250,6 +250,16 @@ fn list_allocators_preserve_type_argument() {
         let fixed_from_copy = dartforge_native_Internal_makeListFixedLength(unmodifiable_from_copy);
         assert!(dartforge_rti_e(fixed_from_copy, recipe("C200<C201>")) != 0);
 
+        for copy in [
+            dartforge_native_DartForge_List_copyOf(fixed_one, 0, 2, recipe("L<C201>")),
+            dartforge_native_DartForge_List_copyOf(fixed_one, 1, 0, recipe("L<C201>")),
+            dartforge_native_DartForge_GrowableList_copyOf(fixed_one, 1, 1, recipe("L<C201>")),
+            dartforge_native_DartForge_GrowableList_copyOf(fixed_one, 2, 0, recipe("L<C201>")),
+        ] {
+            assert!(dartforge_rti_e(copy, recipe("C200<C201>")) != 0);
+            assert!(dartforge_rti_e(copy, recipe("C200<C202>")) == 0);
+        }
+
         let mutable = dartforge_native_GrowableList_allocate(fixed_one, recipe("L<C201>"));
         assert!(dartforge_rti_e(mutable, recipe("C200<C201>")) != 0);
     });

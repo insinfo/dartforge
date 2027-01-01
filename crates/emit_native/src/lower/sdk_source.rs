@@ -3663,7 +3663,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             variables: false,
         });
         let v = self.coerce(source.clone(), Type::Ref);
-        self.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+        self.at_value(iterable, |s| {
+            s.cast_rti_in(v, rti, super::rti::CastContext::Implicit);
+        });
     }
 
     /// The cast of the source of a `dynamic` spread (`...d`, `...?d`):
