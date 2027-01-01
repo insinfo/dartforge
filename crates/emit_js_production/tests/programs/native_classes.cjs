@@ -18,6 +18,20 @@ const prototypes = {
   FileSystemFileEntry: host('FileSystemFileEntry', entry, {get isFile() { return true; }}),
   unknown: host('SomethingElse', Object.prototype, {}),
 };
+// Interfaces without a global constructor, new for each object.
+const writer = () => Object.create(host('FileWriter', EventTarget.prototype, {get position() { return 7; }}));
+const directory = () => Object.create(host('DirectoryEntry', Object.prototype, {
+  get name() { return 'root'; },
+  getFile(path, options, done) { done(file()); },
+}));
+const files = () => Object.create(host('DOMFileSystem', Object.prototype, {
+  get name() { return 'temporary'; },
+  get root() { return directory(); },
+}));
+const file = () => Object.create(host('FileEntry', Object.prototype, {
+  get filesystem() { return files(); },
+  createWriter(done) { done(writer()); },
+}));
 const frame = vm.runInContext(`
   const define = (type, tag) => { Object.defineProperty(type.prototype, Symbol.toStringTag, {value: tag, configurable: true}); return type; };
   class Node {} define(Node, 'Node');
@@ -33,6 +47,11 @@ globalThis.make = (kind) => {
     case 'plain': return {name: 'plain'};
     case 'bare': return Object.create(null);
     case 'proxy': return new Proxy({}, {});
+    case 'target': return new EventTarget();
+    case 'page target': return new (class Page extends EventTarget {})();
+    case 'writer': return writer();
+    case 'files': return files();
+    case 'file': return file();
     default: return Object.create(prototypes[kind]);
   }
 };

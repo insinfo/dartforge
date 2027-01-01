@@ -9,6 +9,12 @@ use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use rustc_hash::FxHashMap as HashMap;
 
+/// Whether `code`, a primary expression, reads a member (`a.b`, `a[0]`).
+fn is_member_read(code: &str) -> bool {
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    code.ends_with(']') || code.trim_end_matches(name).ends_with('.')
+}
+
 impl<'m, 'a> FnEmitter<'m, 'a> {
     /// `f(args)`, `a.m(args)`, `C.named(args)`, `p.f(args)`…
     pub fn emit_call(
@@ -286,7 +292,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (r, rt, guards)
             }
             _ => {
-                let (fjs, fty) = self.emit_expr(target, None);
+                // Parentheses do not take the receiver away in JavaScript:
+                // `(o.f)(1)` passes `o`, and `called_value` has to see `o.f`.
+                let mut callee = target;
+                while self.ctx.javascript_functions
+                    && self.ctx.production()
+                    && let ExprKind::Parenthesized(inner) = self.expr(callee).kind
+                {
+                    callee = inner;
+                }
+                let (fjs, fty) = self.emit_expr(callee, None);
                 let (r, rt) = self.emit_fn_value_call(&fjs, &fty, arguments, expected);
                 (r, rt, vec![])
             }
@@ -304,6 +319,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Production: `f`, a function value about to be called. Read from a member
+    /// of a Dart object, a list or a library it must not get that object as
+    /// `this` where it may be a plain function of JavaScript, as in dart2js.
+    fn called_value(&self, f: Js) -> Js {
+        if self.ctx.javascript_functions && f.prec == P_PRIMARY && is_member_read(&f.code) {
+            self.without_receiver(f)
+        } else {
+            f
+        }
+    }
+
     /// Call of a function value.
     pub fn emit_fn_value_call(
         &mut self,
@@ -311,6 +337,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         fty: &Ty,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
+    ) -> (Js, Ty) {
+        self.emit_fn_value_call_on(f, fty, arguments, expected, false)
+    }
+
+    /// [`Self::emit_fn_value_call`]; with `on_object`, `f` is the member of a
+    /// JavaScript object, which is called on that object.
+    fn emit_fn_value_call_on(
+        &mut self,
+        f: &Js,
+        fty: &Ty,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+        on_object: bool,
     ) -> (Js, Ty) {
         match fty {
             Ty::Fn {
@@ -322,8 +361,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // A static or a top level of JavaScript.
                 let f = if f.code.starts_with("dart.global.") {
                     self.without_receiver(f.clone())
-                } else {
+                } else if on_object {
                     f.clone()
+                } else {
+                    self.called_value(f.clone())
                 };
                 (
                     Js::prim(format!("{}({})", f.at(P_PRIMARY), all.join(", "))),
@@ -1189,6 +1230,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 let call = if typed_call || on_receiver {
                                     let mut all = targs;
                                     all.extend(args);
+                                    if !self.ctx.is_js_member_kind(&m.kind) {
+                                        getter = self.called_value(getter);
+                                    }
                                     format!("{}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
                                     format!(
@@ -1214,7 +1258,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                             getter = self
                                 .contravariant_read_check(getter, *r, recv_ty, name, &mty, false);
                         }
-                        self.emit_fn_value_call(&getter, &mty, arguments, expected)
+                        let on_object = self.ctx.is_js_member_kind(&m.kind);
+                        self.emit_fn_value_call_on(&getter, &mty, arguments, expected, on_object)
                     }
                 }
             }

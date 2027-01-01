@@ -931,6 +931,23 @@ impl Program {
             )
         })
     }
+    /// Whether a value of a Dart function type can be a plain function of
+    /// JavaScript: a library of the program imports `package:js`,
+    /// `dart:js_util` or `dart:js`. The rules of `dart:js_interop` keep such
+    /// functions in types of their own.
+    pub fn has_javascript_functions(&self) -> bool {
+        let legacy = |library: LibraryId| {
+            matches!(
+                self.library(library).uri.as_str(),
+                "dart:_js_annotations" | "dart:js_util" | "dart:js"
+            )
+        };
+        self.libraries.iter().any(|library| {
+            !library.is_sdk
+                && (library.imports.iter().any(|i| legacy(i.library))
+                    || library.exports.iter().any(|e| legacy(e.library)))
+        })
+    }
     pub fn library(&self, id: LibraryId) -> &Library {
         &self.libraries[id.0 as usize]
     }

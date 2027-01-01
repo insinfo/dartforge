@@ -334,6 +334,7 @@ impl<'a> Constants<'a> {
             "OMIT_IMPLICIT_CHECKS" => Some(Value::Bool(self.omit_implicit_checks.get())),
             "NAMED_SOURCE_NAMES" => Some(Value::Bool(self.named_source_names.get())),
             "WEB_PEERS" => Some(Value::Bool(p.has_web_library())),
+            "JAVASCRIPT_FUNCTIONS" => Some(Value::Bool(p.has_javascript_functions())),
             "MINIFIED" | "LEGACY" | "EXTRA_NULL_SAFETY_CHECKS" | "PRINT_LEGACY_STARS" => {
                 Some(Value::Bool(false))
             }
