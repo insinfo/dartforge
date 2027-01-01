@@ -1055,7 +1055,8 @@ pub fn dartforge_native_ir(program: &Program) -> Result<String, String> {
 
 /// The IR the JIT runs: without static objects (the JIT does not have them,
 /// a generation's memory is freed; docs/NATIVO-ESPACO-UNIFICADO.md §2.11), like
-/// `dartforge run` (`emit_reloadable_ir`). `--jit-aot` links this same IR.
+/// `dartforge run --enable-asserts` (`emit_reloadable_ir_with_flags`). `--jit-aot`
+/// links this same IR.
 pub fn dartforge_native_ir_jit(program: &Program) -> Result<String, String> {
     emit_program_ir(program, true)
 }
@@ -1081,7 +1082,15 @@ fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
                 cpu: None,
             };
             if jit {
-                dartforge_emit_native::emit_reloadable_ir(&entry, &options, None).map(|ir| ir.text)
+                // The oracle is `dart run --enable-asserts`: asked for by name,
+                // because `dartforge run` leaves the asserts off.
+                dartforge_emit_native::emit_reloadable_ir_with_flags(
+                    &entry,
+                    &options,
+                    None,
+                    dartforge_emit_native::DartFlags::DEVELOPMENT,
+                )
+                .map(|ir| ir.text)
             } else {
                 dartforge_emit_native::emit_ir_with_flags(
                     &entry,

@@ -24,6 +24,7 @@ pub mod graph;
 pub mod native_executor;
 #[cfg(feature = "native-generators")]
 pub mod natives;
+pub mod on_disk;
 pub mod oracle;
 pub mod packages;
 pub mod persistence;

@@ -257,6 +257,10 @@ pub struct UnitBodyTypes {
     /// The `x++`/`--x` whose implicit `1` is a `double`: the CFE infers it as a
     /// literal in the context of the operator's parameter (`operator +(double)`).
     pub double_increments: std::collections::HashSet<ast::ExprId>,
+    /// By compound assignment, `++` or `--` whose operator is declared in an
+    /// extension type: the type read from the target, which is the receiver of
+    /// the operator. The target itself has no recorded type when it is a local.
+    pub compound_receivers: std::collections::HashMap<ast::ExprId, TypeId>,
     /// The type that the target of a redirecting factory creates (`B<int>` for
     /// `factory A(int x) = B;`), by the written type: the class with the
     /// written type arguments or the inferred ones. For a backend, those that
@@ -314,6 +318,7 @@ impl UnitBodyTypes {
             field_elements: std::collections::HashMap::new(),
             relational_operators: std::collections::HashMap::new(),
             double_increments: std::collections::HashSet::new(),
+            compound_receivers: std::collections::HashMap::new(),
             redirect_types: std::collections::HashMap::new(),
         }
     }
@@ -354,6 +359,7 @@ impl UnitBodyTypes {
             && self.field_elements.is_empty()
             && self.relational_operators.is_empty()
             && self.double_increments.is_empty()
+            && self.compound_receivers.is_empty()
             && self.redirect_types.is_empty()
     }
 
