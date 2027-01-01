@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // FE44. A parameter `this.x` with no type of its own takes the type of the
 // field, also when nobody wrote that one: it is inferred from the initializer or
 // from the member the field overrides. `super.x` takes that of the parameter

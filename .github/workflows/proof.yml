@@ -34,6 +34,19 @@ env:
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
   DARTFORGE_HEAP_MAX_MB: '256'
 jobs:
+  firefox-messages:
+    name: messages of Firefox
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: firefox --version
+      - run: python3 .ci-firefox/run.py firefox.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: firefox-messages
+          path: firefox.json
   js-build:
     name: js build
     if: inputs.suite == 'all' || inputs.suite == 'js' || startsWith(github.ref_name, 'proof/js-') || startsWith(github.ref_name, 'proof/all-')

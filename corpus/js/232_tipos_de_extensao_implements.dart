@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Tipo de extensão que implementa outro (membro herdado resolvido no
 // declarante) e o tipo da representação; `is`/`as` apagados.
 extension type Base(int v) {

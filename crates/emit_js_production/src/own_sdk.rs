@@ -191,6 +191,11 @@ fn strip_held_texts(
     for (kind, test, value) in [
         (HeldText::ForeignObject, FOREIGN_TEST, "dart.foreign"),
         (
+            HeldText::ForeignObject,
+            "dart.isObjectOfPrimitive(",
+            "dart.foreign",
+        ),
+        (
             HeldText::ReadOnlyView,
             "_native_typed_data.isReadOnlyView(",
             "_native_typed_data.readOnlyView",
@@ -264,6 +269,14 @@ mod held_text_tests {
         );
         assert_eq!(
             strip("a = dart.isForeignObject(this) ? dart.foreignRuntimeType() : b;"),
+            "a = b;"
+        );
+        assert_eq!(
+            super::without_held_text(
+                "a = dart.isObjectOfPrimitive(this) ? dart.foreignObjectType() : b;",
+                "dart.isObjectOfPrimitive(",
+                "dart.foreign",
+            ),
             "a = b;"
         );
         assert_eq!(

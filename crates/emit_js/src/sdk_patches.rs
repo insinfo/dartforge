@@ -41,10 +41,11 @@ use std::path::{Path, PathBuf};
 /// of a subinterface may arrive after one of its superinterface: the marker is
 /// a getter, which looks for the more specific class first. The peers of the
 /// language's own types do not count, as in dart2js, whose table has only the
-/// `@Native` classes.
+/// `@Native` classes. `more` are other keys that the runtime reads the class of
+/// an object with.
 macro_rules! native_class_by_tag {
     () => {
-        r##"((classes, key, install) => {
+        r##"((classes, key, install, ...more) => {
   const unknown = new WeakSet(), tagKey = Symbol.toStringTag;
   const own = (object, name) => Object.prototype.hasOwnProperty.call(object, name);
   const define = (object, name, value) => Object.defineProperty(object, name, {value, writable: true, configurable: true});
@@ -76,12 +77,12 @@ macro_rules! native_class_by_tag {
       define(proto, "constructor", peer);
     }
     install(peer, found);
-    Object.defineProperty(proto, key, {
+    for (const marker of [key, ...more]) Object.defineProperty(proto, marker, {
       get() {
         return this === proto || Object.getPrototypeOf(this) === proto ? found : find(this, proto, found);
       },
       set(value) {
-        define(this, key, value);
+        define(this, marker, value);
       },
       configurable: true
     });
@@ -136,7 +137,7 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
             "/// The native class of an object by its JavaScript tag, or null.\n",
             "final _nativeClassByTag = JS('', r'''",
             native_class_by_tag!(),
-            "(#, #, #)''', _extensionMap, _extensionType, _applyExtension);\n"
+            "(#, #, #, #)''', _extensionMap, _extensionType, _applyExtension, _objectType);\n"
         ),
     ),
     (
@@ -1984,6 +1985,470 @@ String foreignFunctionText(f) {
 }
 "#,
     ),
+    // `runtimeType` of a list is the class of the value, as in dart2js: the
+    // text is `JSArray<int>`, also in the message of a failed cast, and it is
+    // not equal to `List<int>`.
+    (
+        LIST_TYPE,
+        "_internal/js_dev_runtime/private/js_array.dart",
+        "  Type get runtimeType => List<E>;\n",
+        "  Type get runtimeType => JSArray<E>;\n",
+    ),
+    // The values of JavaScript have the interceptor and the text that dart2js
+    // gives them. An error and a `String`, `Number`, `Boolean`, `Symbol` or
+    // `BigInt` object are objects without a class in Dart, with the text of
+    // `String(x)`; in DDC the errors are `NativeError`, `JSRangeError` and
+    // `JSNoSuchMethodError` (a Dart `Error`), and `new String("s")` is a
+    // `JSString` whose `toString` is no `String`. Such an object reads
+    // `_objectType`, which the prototypes of the five primitives do not have:
+    // a primitive value does no more work than before.
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r#"    JS('', '#[#] = #', jsProto, _extensionType, dartExtType);
+"#,
+        r#"    JS('', '#[#] = #', jsProto, _extensionType, dartExtType);
+    if (!JS<bool>('!', r'/^(String|Number|Boolean|Symbol|BigInt)$/.test(#.name)', jsType)) {
+      JS('', '#[#] = #', jsProto, _objectType, dartExtType);
+    }
+"#,
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r#"final _extensionType = JS('', 'Symbol("extensionType")');
+"#,
+        r#"final _extensionType = JS('', 'Symbol("extensionType")');
+
+/// [_extensionType] for an object: a `String` object has none.
+final _objectType = JS('', 'Symbol("objectType")');
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/classes.dart",
+        r#"  if (JS('!', '#[#] != null', obj, _extensionType)) return false;
+
+  // Exclude record types.
+"#,
+        r#"  if (JS('!', '#[#] != null', obj, _objectType)) return false;
+
+  // Exclude record types.
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r#"          (JS('', '#[#]', obj, _extensionType) != null &&
+              !JS('', '#.call(#, #)', hOP, obj, _extensionType))) {
+"#,
+        r#"          (JS('', '#[#]', obj, _objectType) != null &&
+              !JS('', '#.call(#, #)', hOP, obj, _objectType))) {
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/rtti.dart",
+        r#"        if (!JS('', '#.call(#, #)', hOP, obj, _extensionType)) {
+          classRef = JS('', '#[#]', obj, _extensionType);
+        }
+"#,
+        r#"        // Production: only an object can be a prototype.
+        if (JS<bool>('!', 'typeof # != "object"', obj)) {
+          classRef = JS('', '#[#]', obj, _extensionType);
+        } else if (!JS('', '#.call(#, #)', hOP, obj, _objectType)) {
+          classRef = JS('', '#[#]', obj, _objectType);
+        }
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r#"@JsPeerInterface(name: 'Error')
+class NativeError "#,
+        r#"class NativeError "#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r#"@JsPeerInterface(name: 'TypeError')
+class JSNoSuchMethodError "#,
+        r#"class JSNoSuchMethodError "#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r#"@JsPeerInterface(name: 'RangeError')
+class JSRangeError "#,
+        r#"class JSRangeError "#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/js_string.dart",
+        r#"  String toString() => this;
+"#,
+        r#"  // Production: only a `String` object gets here (`dart.str`).
+  String toString() => JS<String>('!', 'String(#)', this);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/js_number.dart",
+        r#"    if (this == 0 && JS<bool>('!', '(1 / #) < 0', this)) {
+      return '-0.0';
+"#,
+        r#"    if (JS<bool>('!', '# === 0 && 1 / # < 0', this, this)) {
+      return '-0.0';
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  if (JS<bool>('!', '# !== void 0', probe)) {
+    return JS('', '#.call(#)', probe, obj);
+  }
+"#,
+        r#"  if (JS<bool>('!', 'typeof # == "function"', probe)) {
+    return JS('', '#.call(#)', probe, obj);
+  }
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  return JS('', '#.toString()', obj);
+"#,
+        r#"  return JS('', 'String(#)', obj);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  final result = JS<bool>('!', '# !== void 0', probe)
+"#,
+        r#"  final result = JS<bool>('!', 'typeof # == "function"', probe)
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"      : JS('', '#.toString()', obj);
+"#,
+        r#"      : JS('', 'String(#)', obj);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  if (JS<bool>('!', '# !== void 0', probe)) {
+    // If this object has a Dart toString method, call it.
+"#,
+        r#"  if (JS<bool>('!', 'typeof # == "function"', probe)) {
+    // If this object has a Dart toString method, call it.
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  var result = JS('', '#.toString()', obj);
+"#,
+        r#"  var result = JS('', 'String(#)', obj);
+"#,
+    ),
+    // The error that Dart code catches when JavaScript throws, as in dart2js
+    // (`unwrapException`): a `TypeError` whose message says that a member of
+    // `null` was read is a `NullError`, one about a missing method is a
+    // `JsNoSuchMethodError` and another one an `UnknownJsTypeError`; a
+    // `RangeError` is an `ArgumentError`. The Dart error is kept in the one of
+    // JavaScript, so that `rethrow` gives the same object. An error that does
+    // not come from a `throw` (a rejected promise) stays as it is.
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"      return dartStackOverflowError;
+    }
+  }
+  // Otherwise return the original object.
+  return error;
+}
+"#,
+        r#"      return dartStackOverflowError;
+    }
+    var dartError = _fromJavaScriptError(error);
+    if (dartError == null) return error;
+    JS('', '#[#] = #', error, _thrownValue, dartError);
+    JS('', '#[#] = #', dartError, _jsError, error);
+    return dartError;
+  }
+  return NullThrownFromJavaScriptException(error);
+}
+
+/// The Dart error of [error], if it is a `TypeError` or a `RangeError`.
+Error? _fromJavaScriptError(Object error) {
+  if (JS<bool>('!', '# instanceof TypeError', error)) {
+    var message = JS<Object?>('', '#.message', error);
+    var missing = JS<Object?>('', '#(#)', _decodeTypeError, message);
+    if (missing == null) {
+      return UnknownJsTypeError(message is String ? message : '');
+    }
+    return JS<bool>('!', '#.length == 0', missing)
+        ? NullError()
+        : JsNoSuchMethodError(message, JS('', '#[0]', missing), JS('', '#[1]', missing));
+  }
+  if (JS<bool>('!', '# instanceof RangeError', error)) {
+    return ArgumentError(JS('', r'''((e) => {
+      try { return String(e).replace(/^RangeError:\s*/, ""); } catch (_) { return null; }
+    })(#)''', error));
+  }
+  return null;
+}
+
+/// `TypeErrorDecoder` of dart2js: what the message of a `TypeError` says, with
+/// the patterns taken from the messages of the engine that runs. `[]` for a
+/// member of `null` or `undefined`, the name of the method and the receiver for
+/// a missing method, `null` for another message. `this` and `arguments` are the
+/// names that no minifier changes. A pattern is the fixed parts of a message,
+/// looked for from the last one: what a greedy `([^]*)` between them matches,
+/// in a time that only grows with the length of the message.
+/// The methods of strings are in brackets: the closed world takes a name after
+/// a dot for a call of any member with it, such as `List.lastIndexOf`.
+final Object _decodeTypeError = JS('!', r'''(() => {
+  const text = {toString: () => "$receiver$"},
+    call = function() { "use strict"; return this.$method$(arguments); },
+    read = function() { "use strict"; return this.$method$; };
+  const patterns = [
+    [call, text],
+    [call, {$method$: null, toString: text.toString}],
+    [call, null],
+    [function() { return null.$method$(arguments); }],
+    [call, void 0],
+    [function() { return (void 0).$method$(arguments); }],
+    [read, null],
+    [read, void 0],
+    [function() { return (void 0).$method$; }]
+  ];
+  for (let i = 0; i < 9; i++) {
+    const [fail, self] = patterns[i];
+    try {
+      fail.call(self);
+    } catch (e) {
+      patterns[i] = String(e.message)["split"](/(\$\w+\$|\b(?:this|arguments)\b)/);
+    }
+  }
+  return (message) => {
+    const m = `${message}`;
+    for (let i = 0; i < 9; i++) {
+      const p = patterns[i], found = {};
+      let end = m.length, k = p.length - 1;
+      for (; k >= 0; k -= 2) {
+        const size = p[k].length,
+          at = k ? m["lastIndexOf"](p[k], end - size) : m["indexOf"](p[0]);
+        if (at < 0 || at + size > end) break;
+        if (p[k + 1] && !(p[k + 1] in found)) found[p[k + 1]] = m["slice"](at + size, end);
+        end = at;
+      }
+      if (k < 0) return i > 1 ? [] : [i ? "call" : found.$method$, found.$receiver$];
+    }
+    return null;
+  };
+})()''');
+
+/// A member of `null` was used in JavaScript.
+class NullError extends TypeError implements NoSuchMethodError {
+  String toString() => 'Null check operator used on a null value';
+}
+
+/// A method that a JavaScript object does not have was called.
+class JsNoSuchMethodError extends Error implements NoSuchMethodError {
+  final Object? _message;
+  final String? _method;
+  final String? _receiver;
+
+  JsNoSuchMethodError(this._message, this._method, this._receiver);
+
+  String toString() {
+    if (_method == null) return 'NoSuchMethodError: $_message';
+    if (_receiver == null) {
+      return "NoSuchMethodError: method not found: '$_method' ($_message)";
+    }
+    return "NoSuchMethodError: "
+        "method not found: '$_method' on '$_receiver' ($_message)";
+  }
+}
+
+/// Another `TypeError` of JavaScript.
+class UnknownJsTypeError extends Error {
+  final String _message;
+
+  UnknownJsTypeError(this._message);
+
+  String toString() => _message.isEmpty ? 'Error' : 'Error: $_message';
+}
+
+/// JavaScript threw `null` or `undefined`.
+class NullThrownFromJavaScriptException implements Exception {
+  final Object? _irritant;
+
+  NullThrownFromJavaScriptException(this._irritant);
+
+  String toString() {
+    String description =
+        JS<bool>('!', '# === null', _irritant) ? 'null' : 'undefined';
+    return "Throw of null ('$description' from JavaScript)";
+  }
+}
+"#,
+    ),
+    // The trace of a value without `stack` is empty.
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"    return _StackTrace.missing(error);
+"#,
+        r#"    return _StackTrace(error);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"      trace = e is NativeError ? e.dartStack() : JS<String>('', '#.stack', e);
+"#,
+        r#"      trace = JS<String?>('', '#.stack', e) ?? '';
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"    if (trace.isEmpty || _jsObjectMissingTrace != null) {
+      String jsToString;
+      try {
+        jsToString = JS('', '"" + #', _jsObjectMissingTrace);
+      } catch (_) {
+        jsToString = '<error converting JS object to string>';
+      }
+      trace = 'Non-error `$jsToString` thrown by JS does not have stack trace.'
+          '\nCaught in Dart at:\n\n$trace';
+    }
+"#,
+        r#"    // Nothing more, as in dart2js 3.6.2.
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"    if (trace.isEmpty || _jsObjectMissingTrace != null) {
+      String jsToString;
+      try {
+        jsToString = JS('', '"" + #', _jsObjectMissingTrace);
+      } catch (_) {
+        jsToString = '<error converting JS object to string>';
+      }
+      trace =
+          'Non-error `$jsToString` thrown by JS does not have stack trace.'
+          '\nCaught in Dart at:\n\n$trace';
+    }
+"#,
+        r#"    // Nothing more, as in dart2js 3.14.5.
+"#,
+    ),
+    // A frozen object can be thrown, and has the same hash code each time. The
+    // code of a class is strict, where the write to such an object throws.
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"          error[#] = this;
+"#,
+        r#"          try { error[#] = this; } catch (_) {}
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        r#"    JS('void', r'#[#] = #', object, dart.identityHashCode_, hash);
+"#,
+        r#"    if (JS<bool>('!', '!Object.isExtensible(#)', object)) return 0;
+    JS('void', r'#[#] = #', object, dart.identityHashCode_, hash);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r#"  int get hashCode => this ? (2 * 3 * 23 * 3761) : (269 * 811);
+"#,
+        r#"  int get hashCode => JS<bool>('!', '#', this) ? (2 * 3 * 23 * 3761) : (269 * 811);
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  return bind(obj, 'toString', null);
+"#,
+        r#"  if (JS<bool>('!', '# instanceof #', obj, JS_CLASS_REF(Object))) {
+    return bind(obj, 'toString', null);
+  }
+  final tear = JS('', '() => String(#)', obj);
+  JS('', '#._boundObject = #', tear, obj);
+  JS('', '#._boundMethod = "toString"', tear);
+  return tear;
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"  return tearoff(obj, null, 'toString');
+"#,
+        r#"  if (JS<bool>('!', '# instanceof #', obj, JS_CLASS_REF(Object))) {
+    return tearoff(obj, null, 'toString');
+  }
+  final tear = JS('', '() => String(#)', obj);
+  JS('', '#._boundObject = #', tear, obj);
+  JS('', '#._boundName = "toString"', tear);
+  JS('', '#._boundMethodTarget = "toString"', tear);
+  return tear;
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/runtime.dart",
+        r#"        LegacyJavaScriptObject,
+"#,
+        r#"        LegacyJavaScriptObject,
+        JSObject,
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        r#"final identityHashCode_ = JS<Object>('!', 'Symbol("_identityHashCode")');
+"#,
+        r#"final identityHashCode_ = JS<Object>('!', 'Symbol("_identityHashCode")');
+
+/// Whether [obj], a value of a primitive type, is an object of JavaScript, such
+/// as `new String("s")`.
+bool isObjectOfPrimitive(obj) => JS<bool>('!', 'typeof # == "object"', obj);
+
+/// The type of an object of JavaScript without a class in Dart.
+Type foreignObjectType() => JSObject;
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/js_string.dart",
+        r#"  Type get runtimeType => String;
+"#,
+        r#"  Type get runtimeType =>
+      dart.isObjectOfPrimitive(this) ? dart.foreignObjectType() : String;
+"#,
+    ),
+    (
+        JS_VALUES,
+        "_internal/js_dev_runtime/private/interceptors.dart",
+        r#"  Type get runtimeType => bool;
+"#,
+        r#"  Type get runtimeType =>
+      dart.isObjectOfPrimitive(this) ? dart.foreignObjectType() : bool;
+"#,
+    ),
     (
         FOREIGN_TEXT,
         "_internal/js_dev_runtime/patch/core_patch.dart",
@@ -2175,6 +2640,12 @@ const NATIVE_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_NATIVE_TEXT");
 
 /// The switch of the type and the texts of JavaScript objects.
 const FOREIGN_TEXT: Option<&str> = Some("DARTFORGE_JSPROD_FOREIGN_TEXT");
+
+/// The switch of the errors and the objects of primitives of JavaScript.
+const JS_VALUES: Option<&str> = Some("DARTFORGE_JSPROD_JS_VALUES");
+
+/// The switch of the runtime type of a list.
+const LIST_TYPE: Option<&str> = Some("DARTFORGE_JSPROD_LIST_TYPE");
 
 /// Whether the patch of `switch` is left out: the switch set to `0`. The
 /// `JSArray` patches are also left out under the experimental fresh-list

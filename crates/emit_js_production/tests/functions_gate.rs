@@ -2,24 +2,18 @@
 //! out its function kinds (`Constants::set_without_functions`); a function
 //! type that only a supertype's argument names restarts the round with
 //! them. Both programs match the VM, with the gate and without it.
+//! The reference is dart2js: the class of a list has another name in the VM.
 
 use std::path::Path;
 use std::process::Command;
 
+#[path = "support/dart2js.rs"]
+mod dart2js;
+
 fn run(name: &str, directory: &Path) -> Vec<u64> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../emit_js/tests/programs/{name}.dart"));
-    let vm = Command::new("dart")
-        .arg("run")
-        .arg(&source)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "{}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-    let expected = String::from_utf8(vm.stdout).unwrap().replace("\r\n", "\n");
+    let expected = dart2js::printed(&source);
     let mut sizes = Vec::new();
     for switch in ["1", "0"] {
         let artifact = directory.join(format!("{name}{switch}.js"));
@@ -58,7 +52,7 @@ fn run(name: &str, directory: &Path) -> Vec<u64> {
 
 #[test]
 #[ignore = "requires Dart 3.6.2 and Node on PATH"]
-fn function_kinds_match_the_vm() {
+fn function_kinds_match_dart2js() {
     let directory = std::env::temp_dir().join(format!(
         "dartforge-functions-gate-{}-{}",
         std::process::id(),

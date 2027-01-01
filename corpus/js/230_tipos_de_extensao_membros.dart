@@ -1,3 +1,4 @@
+// prod-follows-dart2js: the class of a list is `JSArray` in its text.
 // Membros de tipos de extensão (Dart 3.3) apagados: getters, setters,
 // métodos, operadores, construtores (primário, redirecionador, com corpo,
 // factory), estáticos, tearoffs, genéricos e `implements` do tipo de
