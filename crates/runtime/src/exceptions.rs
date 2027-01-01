@@ -260,6 +260,11 @@ fn allocate_range_error(message: &str) -> i64 {
 /// Registers the pending exception; references must be alive and rooted.
 #[unsafe(no_mangle)]
 pub extern "C" fn dartforge_exception_throw(bits: i64, tag: u8) {
+    // The constructor of an error is Dart code and may fail itself, such as at the
+    // end of the stack: no error came out, and its exception is the one to throw.
+    if tag == 3 && bits == 0 && dartforge_exception_pending() != 0 {
+        return;
+    }
     // §13.14: the return addresses of the throw, before any allocation (the
     // explicit stack trace of `Error.throwWithStackTrace` is already the current
     // stack trace).
