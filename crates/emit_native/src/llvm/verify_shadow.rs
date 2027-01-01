@@ -382,8 +382,15 @@ fn check_function(
             }
         }
     }
-    let write_op = |l: &Line<'_>| -> Option<(usize, Option<u32>)> {
+    let write_op = |l: &Line<'_>| -> Option<(std::ops::Range<usize>, Option<u32>)> {
         let t = l.text;
+        // Many slots in a row, zeroed at once.
+        if let Some(run) = t.strip_prefix("call void @llvm.memset.p0.i64(ptr %") {
+            let (first, rest) = run.split_once(", i8 0, i64 ")?;
+            let first = slot_number(first)?;
+            let bytes: usize = rest.split_once(',')?.0.parse().ok()?;
+            return Some((first..first + bytes / 8, None));
+        }
         let rest = t.strip_prefix("store ")?;
         let (value, dest) = rest.rsplit_once(", ptr ")?;
         let dest = dest.split(',').next()?.trim().strip_prefix('%')?;
@@ -394,23 +401,19 @@ fn check_function(
             .last()
             .and_then(|x| x.strip_prefix('%'))
             .and_then(v_number);
-        Some((slot, v))
+        Some((slot..slot + 1, v))
     };
     type Slots = HashMap<usize, u32>;
+    let write = |slots: &mut Slots, l: &Line<'_>| match write_op(l) {
+        Some((written, Some(v))) => slots.extend(written.map(|k| (k, v))),
+        Some((written, None)) => slots.retain(|k, _| !written.contains(k)),
+        None => {}
+    };
     let mut at_entry: Vec<Option<Slots>> = vec![None; n];
     at_entry[0] = Some(HashMap::new());
     let transfer = |b: &Block<'_>, mut s: Slots| -> Slots {
         for l in &b.lines {
-            if let Some((k, v)) = write_op(l) {
-                match v {
-                    Some(v) => {
-                        s.insert(k, v);
-                    }
-                    None => {
-                        s.remove(&k);
-                    }
-                }
-            }
+            write(&mut s, l);
         }
         s
     };
@@ -472,16 +475,7 @@ fn check_function(
                     ));
                 }
             }
-            if let Some((s, v)) = write_op(l) {
-                match v {
-                    Some(v) => {
-                        slots.insert(s, v);
-                    }
-                    None => {
-                        slots.remove(&s);
-                    }
-                }
-            }
+            write(&mut slots, l);
         }
     }
     Ok(())
@@ -566,5 +560,16 @@ mod tests {
         // A leaf is not a collection point.
         let ir = module("b0:\n  %v2 = call i64 @llvm.ctpop.i64(i64 %v1)\n  ret i64 %v1\n");
         assert_eq!(verify(&ir), Ok(()));
+    }
+
+    /// Zeroing many slots at once clears each of them, and no other.
+    #[test]
+    fn slots_zeroed_together_hold_nothing() {
+        for (slot, kept) in [(3, true), (4, false), (23, false), (24, true)] {
+            let ir = module(&format!(
+                "b0:\n  store i64 %v1, ptr %gcs{slot}\n  call void @llvm.memset.p0.i64(ptr %gcs4, i8 0, i64 160, i1 false)\n  %v2 = call i64 @df.lib.g()\n  ret i64 %v1\n"
+            ));
+            assert_eq!(verify(&ir).is_ok(), kept, "{slot}");
+        }
     }
 }

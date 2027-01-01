@@ -324,3 +324,57 @@ jobs:
             progress-*.txt
           retention-days: 7
           if-no-files-found: ignore
+
+  # Proof only: main against a larger change on one Linux machine, time and memory.
+  compare:
+    name: compare ${{ matrix.what }}
+    if: startsWith(github.ref_name, 'proof/native-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [slow, memory]
+    env:
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+      - uses: ./.github/actions/dart
+      # The LLVM of ci.yml's native-unix job.
+      - name: LLVM 22 from apt.llvm.org (libLLVM-22.so)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          . /etc/os-release
+          echo "deb http://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-22 lld-22 llvm-22-dev libpolly-22-dev libzstd-dev
+          prefix=/usr/lib/llvm-22
+          echo "DARTFORGE_CLANG=$prefix/bin/clang" >> "$GITHUB_ENV"
+          echo "DARTFORGE_LLVM_DIR=$prefix" >> "$GITHUB_ENV"
+          echo "LLVM_SYS_221_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "DARTFORGE_LLVM_LINK=shared" >> "$GITHUB_ENV"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/llvm-unix
+      - if: runner.os == 'macOS'
+        id: llvm-dylib
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ${{ runner.temp }}/llvm-dylib
+          key: llvm-dylib-22.1.8-${{ hashFiles('scripts/prelink-llvm-dylib.sh') }}
+      - name: Prelinked libLLVM-22.dylib (macOS)
+        if: runner.os == 'macOS' && steps.llvm-dylib.outputs.cache-hit != 'true'
+        run: bash scripts/prelink-llvm-dylib.sh "$DARTFORGE_LLVM_DIR" "$RUNNER_TEMP/llvm-dylib/libLLVM-22.dylib"
+      - if: runner.os == 'macOS'
+        run: echo "DARTFORGE_LLVM_DYLIB=$RUNNER_TEMP/llvm-dylib/libLLVM-22.dylib" >> "$GITHUB_ENV"
+      - name: Pinned Rust (rust-toolchain.toml)
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          shared-key: ci-unix
+          save-if: 'false'
+      - run: bash .compare/run.sh ${{ matrix.what }}

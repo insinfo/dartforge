@@ -4230,11 +4230,27 @@ impl<'a> LlvmEmitter<'a> {
     /// written, [`roots::Roots::clear_at`]). Not with roots by maps (the SSA
     /// values are not in the frame) nor under ARC (whose slots own their values).
     fn clear_dead_slots(&mut self, dead: &[usize]) {
+        /// The most slots in a row that are zeroed one by one.
+        const MOST_STORES: usize = 16;
         if !self.rooted_set.is_empty() || self.module.arc_memory {
             return;
         }
-        for &slot in dead {
-            writeln!(self.out, "  store i64 0, ptr %gcs{slot}").unwrap();
+        // A function with thousands of variables has thousands of these points, each
+        // with the slots of all that died before it: one call for a run of them.
+        for run in dead.chunk_by(|a, b| a + 1 == *b) {
+            if run.len() > MOST_STORES {
+                writeln!(
+                    self.out,
+                    "  call void @llvm.memset.p0.i64(ptr %gcs{}, i8 0, i64 {}, i1 false)",
+                    run[0],
+                    8 * run.len()
+                )
+                .unwrap();
+                continue;
+            }
+            for slot in run {
+                writeln!(self.out, "  store i64 0, ptr %gcs{slot}").unwrap();
+            }
         }
     }
 
