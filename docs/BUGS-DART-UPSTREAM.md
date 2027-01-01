@@ -151,6 +151,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
 | UP116 | dartdevc | resultado errado sem aviso | chamada dinâmica de um nome que o JavaScript dá a todo objeto (`a.hasOwnProperty('x')`, `f.bind(null)`) chega ao método do JavaScript, em vez de dar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP121 | dartdevc | resultado errado sem aviso | uma função do JavaScript guardada num campo de um objeto Dart recebe esse objeto como `this` ao ser chamada | continua no 3.14.5 | não buscado |
+| UP194 | dartdevc | resultado errado sem aviso | `o.f(1)`, com `f` um campo ou getter de tipo `Function` ou `dynamic` cujo valor não aceita a chamada, roda o `noSuchMethod` de `o` e devolve o resultado dele, em vez de lançar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
 | UP122 | dart2js | resultado errado sem aviso | depois de um objeto de classe desconhecida, um objeto do navegador sem construtor próprio (`DOMFileSystem`) deixa de ser reconhecido por `is` | continua no 3.14.5 | não buscado |
 | UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
 | UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
@@ -3077,6 +3078,33 @@ void main() {
 - **Actual:** in 3.14.5 `dart run` aborts as soon as the loop is optimized, with `flow_graph_compiler.cc: 361: error: expected: src.constant().ptr() != Object::optimized_out().ptr()`. Seen on macOS arm64 and Linux x64, with and without `--enable-asserts`, and with `catch` in place of `finally`.
 - **Notes:** it does not depend on the variables of the function. A loop that counts (`for (var i = 0;; i++) {}`) does not abort. When another isolate kills the one that loops, the result depends on which comes first, the kill or the optimized code.
 - *Origem:* `corpus/native/531` na rodada com a 3.14.5, 01/01/2027.
+
+### UP194
+
+**dartdevc: a call that the value of a getter refuses runs the `noSuchMethod` of the object that has the getter**
+
+```dart
+class A {
+  Function f = () => 'f';
+
+  @override
+  dynamic noSuchMethod(Invocation i) => 'A.noSuchMethod';
+}
+
+void main() {
+  try {
+    print(A().f(1));
+  } on NoSuchMethodError {
+    print('NoSuchMethodError');
+  }
+}
+```
+
+- **Expected:** `NoSuchMethodError`, as on the VM and in dart2js: `A` has the member `f`, and it is the function that does not accept one argument.
+- **Actual:** `A.noSuchMethod`. The same happens with a field or getter of type `dynamic`, with a wrong name of a named argument, with too many type arguments, and with a `null` value.
+- **Notes:** the call is compiled to `dart.dsend(o, 'f', [1])`, and `_checkAndCall` (`ddc_runtime/operations.dart`) reports the refused call to `noSuchMethod(originalTarget, …)`, where `originalTarget` is the object and not the function read from it. `(A().f)(1)`, compiled to `dart.dcall(o.f, [1])`, is right.
+- *Origem:* 01/01/2027, `corpus/js/1265_calls_a_getter_value_refuses`.
+
 
 ## Como repetir
 
