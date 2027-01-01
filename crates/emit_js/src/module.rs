@@ -1148,7 +1148,7 @@ pub(crate) fn emit_library_rest_parts(
             };
             let var = &list.variables[index];
             if v.late && var.initializer.is_none() {
-                let text = late_static(ctx, m, vid, &lvar, &key, name);
+                let text = late_static(ctx, m, vid, None, &lvar, &key, name);
                 if markers {
                     body.push_raw(&format!("//@dartforge:v{}\n{text}//@dartforge:r\n", vid.0));
                 } else {
@@ -2219,10 +2219,16 @@ pub(crate) fn late_accessors(
 /// The definition, on `object`, of the property `key` of a `late` static field
 /// without an initializer: reading it before the first write throws, and so does
 /// a second write of a final one. `name` is the field's in the errors.
+///
+/// `class` is the one whose constructor function `object` is. That function
+/// inherits from the one of the superclass, and the storage of a field with the
+/// same name there would be found as this one's until the first write: it gets
+/// its own, empty, with the definition.
 pub(crate) fn late_static(
     ctx: &Ctx,
     m: &ModState,
     vid: VariableId,
+    class: Option<ClassId>,
     object: &str,
     key: &str,
     name: &str,
@@ -2243,9 +2249,18 @@ pub(crate) fn late_static(
         ctx.late_name(name),
         "",
     );
+    let field = ctx.name(ctx.program.variable(vid).name);
+    let empty = if class.is_some_and(|c| inherits_static_accessor(ctx, c, field)) {
+        match &is_set {
+            Some(set) => format!("{set} = false;\n"),
+            None => format!("{store} = null;\n"),
+        }
+    } else {
+        String::new()
+    };
     let key = js::prop_key(key);
     format!(
-        "dart.copyProperties({object}, {{\n{},\n{}\n}});\n",
+        "{empty}dart.copyProperties({object}, {{\n{},\n{}\n}});\n",
         indent(&format!("get {key}() {{\n{}\n}}", indent(&get))),
         indent(&format!("set {key}(v) {{\n{}\n}}", indent(&set)))
     )
@@ -4341,7 +4356,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if beside_setter {
             accessors.push(getter_beside_setter(&cref, &name, &init));
         } else if v.late && var.initializer.is_none() {
-            w.push_raw(&late_static(ctx, m, vid, &cref, &name, &name));
+            w.push_raw(&late_static(ctx, m, vid, Some(c), &cref, &name, &name));
         } else if let Some(lit) = eager_literal(ctx, &init, key)
             .filter(|_| slot.is_some() || !inherits_static_accessor(ctx, c, ctx.name(v.name)))
         {

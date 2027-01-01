@@ -1267,7 +1267,9 @@ pub(crate) fn emit_static_fields(
         };
         let var = &list.variables[index];
         if v.late && var.initializer.is_none() {
-            w.push_raw(&crate::module::late_static(ctx, m, vid, cref, &name, &name));
+            w.push_raw(&crate::module::late_static(
+                ctx, m, vid, None, cref, &name, &name,
+            ));
             continue;
         }
         let ty = ctx.var_ty(vid);
