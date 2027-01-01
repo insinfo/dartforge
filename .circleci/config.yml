@@ -156,6 +156,19 @@ jobs:
             -p dartforge-intern -p dartforge-world
             -p dartforge-emit-js -p dartforge-emit-js-production
             -p dartforge-dev -p dartforge-ngx-generator -p dartforge-sass
+      # Only for this proof: the same test with the library of Dart 3.14.5, whose known lines are compared by hand.
+      - run:
+          name: changed_sdk with Dart 3.14.5
+          when: always
+          no_output_timeout: 30m
+          command: |
+            curl -sSfL -o /tmp/dart314.zip https://storage.googleapis.com/dart-archive/channels/stable/release/3.14.5/sdk/dartsdk-linux-x64-release.zip
+            mkdir -p /tmp/dart314 /tmp/changed && unzip -q /tmp/dart314.zip -d /tmp/dart314
+            cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture > /tmp/changed/3.6.2.txt 2>&1; echo "3.6.2 exit $?"
+            DARTFORGE_SDK_LIB=/tmp/dart314/dart-sdk/lib cargo test --locked --release -p dartforge-emit-js --test changed_sdk -- --nocapture > /tmp/changed/3.14.5.txt 2>&1 || true
+            tail -60 /tmp/changed/3.14.5.txt; grep '^test result' /tmp/changed/*.txt
+      - store_artifacts:
+          path: /tmp/changed
       - save
 
   # Beside `short`: a test that no longer compiles would only show in the long

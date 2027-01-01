@@ -394,7 +394,7 @@ fn in_non_covariant_position(
     v: Position,
     prof: u32,
 ) -> bool {
-    if prof > 64 {
+    if prof > crate::table::MAX_NESTING {
         return false;
     }
     match table.get(t) {

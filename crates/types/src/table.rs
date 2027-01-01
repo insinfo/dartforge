@@ -106,22 +106,34 @@ pub enum Type {
         nullable: bool,
     },
     /// Promoted type variable `X & B` (`flow-analysis.md`, "promote"): only
-    /// exists as the static type of a promoted read; never nullable.
-    Intersection { param: TypeParamId, bound: TypeId },
+    /// exists as the static type of a promoted read.
+    ///
+    /// `nullable`: the variable is `X?` and the promoted type accepts `null` too (`x is
+    /// int?`, with `T? x`): `bound` keeps its `?`, and the type without the promotion
+    /// is `X?`.
+    Intersection {
+        param: TypeParamId,
+        bound: TypeId,
+        nullable: bool,
+    },
 }
+
+/// How deep a walk over the structure of a type, or up an inheritance chain, goes
+/// before it gives up. Such a walk ends by itself; the limit is there for programs
+/// with cycles that another check reports, and is far above what a real program has.
+pub const MAX_NESTING: u32 = 512;
 
 impl Type {
     /// Tells whether the type was explicitly annotated as nullable with `?`.
     pub fn is_declared_nullable(&self) -> bool {
         match self {
-            Type::Dynamic | Type::Void | Type::Null | Type::Never | Type::Intersection { .. } => {
-                false
-            }
+            Type::Dynamic | Type::Void | Type::Null | Type::Never => false,
             Type::Interface { nullable, .. }
             | Type::Function { nullable, .. }
             | Type::Record { nullable, .. }
             | Type::TypeParameter { nullable, .. }
             | Type::FutureOr { nullable, .. }
+            | Type::Intersection { nullable, .. }
             | Type::ExtensionType { nullable, .. } => *nullable,
         }
     }
@@ -365,9 +377,14 @@ fn remap_type(t: &Type, f: &dyn Fn(TypeId) -> TypeId) -> Type {
             arg: f(*arg),
             nullable: *nullable,
         },
-        Type::Intersection { param, bound } => Type::Intersection {
+        Type::Intersection {
+            param,
+            bound,
+            nullable,
+        } => Type::Intersection {
             param: *param,
             bound: f(*bound),
+            nullable: *nullable,
         },
         other => other.clone(),
     }
@@ -506,7 +523,7 @@ impl TypeTable {
         if self.is_invalid(t) {
             return true;
         }
-        if prof > 32 {
+        if prof > MAX_NESTING {
             return false;
         }
         match self.get(t) {
@@ -659,6 +676,7 @@ impl TypeTable {
         if let Some(id) = self.free_params.pop() {
             self.type_params[id.0 as usize] = data;
             self.param_epochs[id.0 as usize] = self.epoch;
+            self.alias_bounds.remove(&id);
             return id;
         }
         let id = TypeParamId(self.type_params.len() as u32);
@@ -840,13 +858,16 @@ impl TypeTable {
                 param_live[u.0 as usize] = true;
             }
         }
-        stack.extend(
-            self.type_params
-                .iter()
-                .zip(&param_live)
-                .filter(|(_, l)| **l)
-                .flat_map(|(p, _)| std::iter::once(p.bound).chain(p.default_type)),
-        );
+        let types_of = |p: TypeParamId| {
+            let data = &self.type_params[p.0 as usize];
+            let alias = self.alias_bounds.get(&p).copied();
+            [Some(data.bound), data.default_type, alias]
+                .into_iter()
+                .flatten()
+        };
+        for (i, _) in param_live.iter().enumerate().filter(|(_, l)| **l) {
+            stack.extend(types_of(TypeParamId(i as u32)));
+        }
         let mut children: Vec<TypeId> = Vec::new();
         while let Some(t) = stack.pop() {
             let i = t.0 as usize;
@@ -863,9 +884,7 @@ impl TypeTable {
                     && !*l
                 {
                     *l = true;
-                    let data = &self.type_params[p.0 as usize];
-                    stack.push(data.bound);
-                    stack.extend(data.default_type);
+                    stack.extend(types_of(p));
                 }
             };
             match &self.types[i] {
@@ -943,6 +962,8 @@ impl TypeTable {
             })
             .collect();
         self.without_default_type.retain(param_kept);
+        self.alias_bounds.retain(|p, _| param_kept(p));
+        self.alias_bounds.values_mut().for_each(|t| *t = f(*t));
         self.free_params.clear();
         for (i, p) in self.type_params.iter_mut().enumerate() {
             if param_live[i] {
@@ -1036,7 +1057,7 @@ impl TypeTable {
     /// `collectTypeParameters`: the type parameters referenced in `ty` (bounds
     /// of function formals, parameters, return, arguments).
     fn referenced_parameters(&self, ty: TypeId, out: &mut Vec<TypeParamId>, prof: u32) {
-        if prof > 32 {
+        if prof > MAX_NESTING {
             return;
         }
         match self.get(ty) {
@@ -1314,7 +1335,11 @@ impl TypeTable {
                 let name = interner.resolve(self.param(*param).name);
                 format!("{name}{q}")
             }
-            Type::Intersection { param, bound } => {
+            Type::Intersection {
+                param,
+                bound,
+                nullable,
+            } => {
                 // The promoted parameter uses the renamed name, when there is one.
                 let the_name = ren
                     .iter()
@@ -1322,8 +1347,9 @@ impl TypeTable {
                     .find(|(p, _)| p == param)
                     .map(|(_, n)| n.as_str())
                     .unwrap_or(interner.resolve(self.param(*param).name));
+                let q = if *nullable { "?" } else { "" };
                 format!(
-                    "{the_name} & {}",
+                    "{the_name}{q} & {}",
                     self.format_with(*bound, interner, program, style, ren)
                 )
             }
