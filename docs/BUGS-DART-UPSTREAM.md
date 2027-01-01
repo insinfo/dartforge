@@ -124,6 +124,9 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP112 | dartdevc | programa válido que não roda | num `for` com rótulo e um *closure* no inicializador, `continue` com o rótulo dá erro de sintaxe no JavaScript | continua no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
+| UP125 | dart2js | programa válido derruba o compilador | `continue` para o rótulo de um `case`, de dentro de um `try` do mesmo `switch`, com `finally` ou com `catch` | continua no 3.14.5 | — |
+| UP126 | dart2js | programa válido derruba o compilador | chamada dinâmica de um método genérico cujo limite é o parâmetro de tipo da classe, quando o método também é lido como valor | continua no 3.14.5 | — |
+| UP127 | VM | resultado errado sem aviso | `Map.identity`, `Set.identity` e `HashMap` recebidos numa mensagem de isolate não acham as próprias chaves | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2195,6 +2198,88 @@ class G<T> { G.named(); }
 - **Actual:** `dart run` 3.6.2 and 3.14.5 refuse the program: `The static type of the explicit instantiation operand must be a generic function type but is 'Type'.`
 - **Notes:** The reverse also happens. `print(p.G.named<int>);` is accepted through the deferred prefix and prints the same closure. Without `deferred` the front end refuses it (`A constructor tear-off can't have type arguments after the constructor name.`), and `dart analyze` refuses it in both cases.
 - *Origem:* programa sobre a identidade das instanciações por prefixo `deferred` (N83), 31/12/2026.
+
+### UP125
+
+**dart2js: the compiler crashes on a `continue` to a case label from inside a `try` statement.**
+
+```dart
+void main() {
+  switch (int.parse('1')) {
+    case 1:
+      try {
+        continue next;
+      } finally {
+        print('finally');
+      }
+    next:
+    case 2:
+      print('next');
+  }
+}
+```
+
+- **Expected:** Prints `finally` and `next`, as the VM 3.6.2 and 3.14.5 do.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: Null check operator used on a null value", in `KernelSsaGraphBuilder.visitContinueSwitchStatement`, called from `visitTryFinally`.
+- **Notes:** A `try` with a `catch` and no `finally` crashes the same way. `continue` with the label of a loop compiles.
+- *Origem:* 31/12/2026, um programa da rodada 3 (r52). O dartforge compila. Caso: `corpus/js/934`.
+
+### UP126
+
+**dart2js: the compiler crashes on a dynamic call of a generic method whose bound is the type parameter of its class.**
+
+```dart
+class Box<T> {
+  R same<R extends T>(R x) => x;
+}
+
+void main() {
+  final Box<int> box = Box();
+  final dynamic tearOff = box.same;
+  final dynamic receiver = box;
+  print(receiver.same(1));
+}
+```
+
+- **Expected:** Prints `1`, as the VM 3.6.2 and 3.14.5 do.
+- **Actual:** `dart compile js` 3.6.2 and 3.14.5 stop with "The compiler crashed: Null check operator used on a null value", in `LocalsHandler.readThis`, called from `KernelSsaGraphBuilder._computeTypeArgumentDefaultValue` while `_doTryInlineMethod` inlines the call: the default type argument reads `this`, and the function around the call has none.
+- **Notes:** Without the tear-off (`box.same`), the program compiles.
+- *Origem:* 31/12/2026, um programa da rodada 3 (r50).
+
+### UP127
+
+**VM: an identity map or set, or a `HashMap`, received in an isolate message does not find its own keys.**
+
+```dart
+import 'dart:isolate';
+
+class Key {}
+
+void worker(List<Object> message) {
+  final map = message[1] as Map<Key, int>;
+  final set = message[2] as Set<Key>;
+  (message[0] as SendPort).send([
+    map.containsKey(map.keys.first),
+    map[map.keys.first],
+    set.contains(set.first),
+  ]);
+}
+
+void main() async {
+  final port = ReceivePort();
+  await Isolate.spawn(worker, [
+    port.sendPort,
+    Map<Key, int>.identity()..[Key()] = 1,
+    Set<Key>.identity()..add(Key()),
+  ]);
+  print(await port.first);
+}
+```
+
+- **Expected:** `[true, 1, true]`: the message copies the map and its keys, and a key of the copied map is in it.
+- **Actual:** The VM 3.6.2 and 3.14.5 print `[false, null, false]`.
+- **Notes:** The keys have no `hashCode` of their own. The same happens with `HashMap<Key, int>()`, and when the message goes to the isolate that sent it. A map literal and a `SplayTreeMap` with the same keys find them. The lookup of a key fails; the iteration is right.
+- *Origem:* 31/12/2026, um programa da rodada 3 (r75). O dartforge responde o mesmo que a VM.
 
 ## Como repetir
 
