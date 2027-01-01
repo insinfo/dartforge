@@ -27,6 +27,7 @@ pub(crate) mod operands;
 mod representation_constants;
 pub(crate) mod scc;
 mod simplify;
+pub(crate) mod stack_need;
 mod tables;
 
 mod checked_double_roundtrip;
@@ -230,6 +231,7 @@ pub fn table_exceptions(module: &mut Module) {
 /// Optimizes the functions of the module.
 pub fn optimize(module: &mut Module) {
     if disabled() {
+        stack_need::mark(module);
         return;
     }
     in_parallel(&mut module.functions, &|f| {
@@ -237,6 +239,9 @@ pub fn optimize(module: &mut Module) {
         false
     });
     physical_devirtualize::rewrite_getters(module);
+    // After the passes that add functions and direct calls, and before the first one
+    // that drops the check after a call.
+    stack_need::mark(module);
     for _ in 0..3 {
         let do_not_throw = effects::do_not_throw(module);
         in_parallel(&mut module.functions, &|f| {
