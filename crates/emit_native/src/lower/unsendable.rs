@@ -4,6 +4,8 @@
 //! `@vmIsolateUnsendable`), and the mark holds for every class that extends,
 //! mixes in or implements it: a `Future`, a `Completer`, a `Stream`, a `Timer`
 //! or a `Zone`, of the SDK or of the program. `Finalizable` counts as marked.
+//! So does every class that extends `NativeFieldWrapperClass1`, whose field is a pointer
+//! of the runtime that one object owns (an open file, a `SecurityContext`, a zlib filter).
 //! A few objects are refused by what they are instead: `sync*` bodies,
 //! finalizers, dynamic libraries, ports and user tags.
 //!
@@ -43,6 +45,7 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
     }
     let ancestors = ctx.outline.hierarchy.get(c);
     let marked = is_marked(ctx, c)
+        || extends(ctx, c, "dart:nativewrappers", "NativeFieldWrapperClass1")
         || ancestors.is_some_and(|d| d.supertypes.keys().any(|&s| is_marked(ctx, s)));
     if !marked {
         return None;
@@ -53,6 +56,18 @@ pub(super) fn line(ctx: &Context, c: ClassId) -> Option<String> {
         (uri, _) => uri.replace(' ', "%20"),
     };
     Some(format!("U{id} M {uri} {name}\n"))
+}
+
+/// `c` is the class `name` of the SDK library `uri` or extends it.
+fn extends(ctx: &Context, c: ClassId, uri: &str, name: &str) -> bool {
+    std::iter::successors(Some(c), |c| {
+        ctx.program.classes[c.0 as usize].supertype_class
+    })
+    .any(|c| {
+        let class = &ctx.program.classes[c.0 as usize];
+        let library = ctx.program.library(class.library);
+        library.is_sdk && library.uri == uri && ctx.symbol_name(class.name) == name
+    })
 }
 
 /// Class `c` carries the mark itself.

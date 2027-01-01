@@ -144,7 +144,13 @@ pub struct Graph {
 }
 
 /// Why a message cannot be sent.
-pub struct IllegalMessage(pub String);
+pub struct IllegalMessage {
+    /// What `SendPort.send` and the other copies say.
+    pub text: String,
+    /// The object and what `Isolate.exit` says of it: it only checks the message, and the
+    /// VM has another text there.
+    pub at_exit: Option<(i64, String)>,
+}
 
 /// The word `h` (in a `Ref` position) in the graph: immediate, static, by
 /// identity, canonical, or the object's node (reserved now and filled
@@ -223,6 +229,8 @@ thread_local! {
 struct Unsendable {
     /// The description the refusal carries (the VM text).
     text: String,
+    /// What `Isolate.exit` says of the object.
+    at_exit: String,
     /// The refusal only holds while the first field is not `null`.
     while_active: bool,
 }
@@ -232,17 +240,22 @@ struct Unsendable {
 /// the private library suffix and without the retaining path.
 fn register_unsendable_class(class: i64, line: &str) {
     let (kind, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let text = match rest.split_once(' ') {
-        Some((uri, name)) if kind == "M" => format!(
-            "object is unsendable - Library:'{uri}' Class: {name} (see restrictions listed at `SendPort.send()` documentation for more information)\n"
+    let (text, at_exit) = match rest.split_once(' ') {
+        Some((uri, name)) if kind == "M" => (
+            format!(
+                "object is unsendable - Library:'{uri}' Class: {name} (see restrictions listed at `SendPort.send()` documentation for more information)\n"
+            ),
+            // Without a space, as in the VM (`runtime/lib/isolate.cc`).
+            "is unsendable object (see restrictions listed at`SendPort.send()` documentation for more information)".to_string(),
         ),
-        _ => format!("(object is a {rest})\n"),
+        _ => (format!("(object is a {rest})\n"), format!("is a {rest}")),
     };
     NOT_SENDABLE.with(|n| {
         n.borrow_mut().insert(
             class,
             Unsendable {
                 text,
+                at_exit,
                 while_active: kind == "S",
             },
         )
@@ -320,16 +333,20 @@ fn block_node(
             let n = n.borrow();
             let u = n.get(&class_id)?;
             let active = !u.while_active || fields.first().is_some_and(|f| f.0 != 0);
-            active.then(|| u.text.clone())
+            active.then(|| IllegalMessage {
+                text: u.text.clone(),
+                at_exit: Some((h, u.at_exit.clone())),
+            })
         });
-        if let Some(d) = refusal {
-            return Err(IllegalMessage(d));
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
         if transferable_classes().contains(&class_id) {
             if fields.first().is_none_or(|f| f.0 == 0) {
-                return Err(IllegalMessage(
-                    "(TransferableTypedData has been transferred already)\n".to_string(),
-                ));
+                return Err(IllegalMessage {
+                    text: "(TransferableTypedData has been transferred already)\n".to_string(),
+                    at_exit: None,
+                });
             }
             transferred.push(h);
         }
@@ -2212,7 +2229,7 @@ pub extern "C" fn dartforge_native_DartForge_port_send(id: i64, message: i64) ->
             post(id, g);
             0
         }
-        Err(IllegalMessage(d)) => {
+        Err(IllegalMessage { text: d, .. }) => {
             LAST_REJECTION.with(|u| *u.borrow_mut() = d);
             1
         }
