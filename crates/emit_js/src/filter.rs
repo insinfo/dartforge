@@ -132,6 +132,11 @@ pub trait Liveness {
     fn never_instantiated(&self, _c: dartforge_elements::model::ClassId) -> bool {
         false
     }
+    /// A future written by the program may exist: an object of a class of the
+    /// program below `future` (`Future`). Without a filter, always.
+    fn user_futures(&self, _future: ClassId) -> bool {
+        true
+    }
     /// Marks where the statements of each class, top-level function and
     /// variable start (`//@dartforge:c12`, `f34`, `v5`; `r` for what belongs to
     /// the library), so that the production profile groups them by unit of

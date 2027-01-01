@@ -1451,6 +1451,86 @@ void _startMicrotaskLoop() {
         "    future._thenAwait(thenCallback, errorCallback);\n",
         "    future._thenAwaitDynamic(thenCallback, errorCallback);\n",
     ),
+    // JS116. The continuation of an `await` received by the `then` of a future
+    // written by the user takes the type argument of that future, as on the VM
+    // (`_SuspendState._awaitUserDefinedFuture`): `then` cannot cast it to
+    // `Function(dynamic)` nor call it dynamically with a value of another
+    // type. dart2js gives a `(dynamic) => void` and the ill-typed value goes on
+    // (UP51). A library future already guarantees its value: its branch is
+    // the same, and this one is a function of its own. It names the function of
+    // `dart:_runtime`, which the emitter writes in place: the text of the one of
+    // `dart:_internal` calls it, and nothing defines it. At `-O3` and `-O4`, which
+    // drop the implicit checks, the value is not checked, as in dart2js.
+    //
+    // An error that `then` throws leaves the function through the `await`;
+    // on the VM the function has already suspended, so from then on its future
+    // completes at once and not in a microtask (`_SuspendState._handleException`):
+    // the `await` takes the completer of the function, which the `async*` ones do
+    // not have. When `then` has already run the function to its end, and only then
+    // throws, its future has a result: the error goes to one that nobody listens
+    // to, which hands it to the zone.
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    show JS, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF;\n",
+        "    show JS, JS_GET_FLAG, JS_RAW_EXCEPTION, JSExportName, RAW_DART_FUNCTION_REF, TYPE_REF;\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "    object.then(thenCallback, onError: errorCallback);\n",
+        "    _awaitUserFuture(object, thenCallback, errorCallback, completer);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "{\n  _awaitOnObject(object, bodyFunction);\n",
+        "{\n  _awaitOnObject(object, bodyFunction, completer);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "}\n\n  _awaitOnObject(object, bodyFunction);\n",
+        "}\n\n  _awaitOnObject(object, bodyFunction, null);\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "void _awaitOnObject(Object? object, _WrappedAsyncBody bodyFunction) {\n",
+        "void _awaitOnObject(Object? object, _WrappedAsyncBody bodyFunction,\n    _AsyncAwaitCompleter? completer) {\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+        "  if (completer.isCompleted) completer = _AsyncAwaitCompleter();\n  completer.completeError(dart.getThrown(object)!, dart.stackTrace(object));\n",
+    ),
+    (
+        None,
+        "_internal/js_dev_runtime/patch/async_patch.dart",
+        "typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);\n",
+        r#"typedef _WrappedAsyncBody = void Function(int errorCode, Object? result);
+
+/// `await` on a future that is not a [_Future], in the function of [completer].
+void _awaitUserFuture(Future object, Function next, Function onError,
+    _AsyncAwaitCompleter? completer) {
+  try {
+    object.then(
+        unsafeCast(JS_GET_FLAG('OMIT_IMPLICIT_CHECKS')
+            ? next
+            : dart.fn(JS('', '(value) => #(value)', next),
+                dart.extractTypeArguments<Future>(object, _continuationType))),
+        onError: onError);
+  } catch (_) {
+    if (completer != null) completer.isSync = true;
+    rethrow;
+  }
+}
+
+/// The type of the function that continues an `await` on a `Future<T>`.
+Object? _continuationType<T>() => TYPE_REF<dynamic Function(T)>();
+"#,
+    ),
     // In the root zone, `registerBinaryCallback` returns its callback: the
     // body of every `async` invocation was a `dart.fn` closure (with its
     // rti) around the protected step, made through `Zone.current`'s

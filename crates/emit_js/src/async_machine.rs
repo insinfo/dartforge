@@ -47,11 +47,15 @@ type Refusal = &'static str;
 
 /// The text that replaces the generator, from the completer to the
 /// `_asyncStartSync` (the caller writes the head and the prologue).
+///
+/// `user_futures`: each `await` hands over the completer, which only the `await` of
+/// a future written by the program reads (`_awaitUserFuture`, `sdk_patches`).
 pub(crate) fn lower_async(
     body: &str,
     rti: &str,
     outer_text: &str,
     mutable_free: &HashSet<String>,
+    user_futures: bool,
 ) -> Result<String, Refusal> {
     let src = format!("(function*() {{\n{body}}})");
     let allocator = oxc_allocator::Allocator::default();
@@ -130,6 +134,7 @@ pub(crate) fn lower_async(
         loop_depth: 0,
         inline_returns: Vec::new(),
         try_starts: Vec::new(),
+        user_futures,
     };
     // Bindings of the blocks that need states, with their renames, before
     // anything is rendered (a closure may name a binding declared later).
@@ -354,6 +359,8 @@ struct Lower<'s> {
     inline_returns: Vec<InlineReturn>,
     /// Starts of the `try`s that need states, sorted.
     try_starts: Vec<u32>,
+    /// [`lower_async`].
+    user_futures: bool,
 }
 
 /// Where the `return` of an inlined IIFE goes.
@@ -1267,8 +1274,13 @@ impl Lower<'_> {
                     None => "void 0".into(),
                 };
                 let k = self.state();
+                let completer = if self.user_futures {
+                    ", t$completer"
+                } else {
+                    ""
+                };
                 self.emit(&format!(
-                    "t$goto = {k}; return async._asyncAwait({v}, t$body);"
+                    "t$goto = {k}; return async._asyncAwait({v}, t$body{completer});"
                 ));
                 self.reachable = false;
                 self.label(k);
@@ -1867,7 +1879,23 @@ mod tests {
     use super::*;
 
     fn lower(body: &str) -> Result<String, Refusal> {
-        lower_async(body, "|n", "function f(i) {", &HashSet::default())
+        lower_async(body, "|n", "function f(i) {", &HashSet::default(), false)
+    }
+
+    #[test]
+    fn an_await_hands_over_the_completer_when_the_program_writes_futures() {
+        let out = lower_async(
+            "return (yield L$m.leaf(i));\n",
+            "|n",
+            "function f(i) {",
+            &HashSet::default(),
+            true,
+        )
+        .unwrap();
+        assert!(
+            out.contains("return async._asyncAwait(L$m.leaf(i), t$body, t$completer);"),
+            "{out}"
+        );
     }
 
     #[test]

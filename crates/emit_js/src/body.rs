@@ -1896,7 +1896,17 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                         .filter(|n| !own.contains(&n.as_str()))
                         .collect();
                     let outer = format!("{head}\n{prologue}");
-                    match crate::async_machine::lower_async(body, &rti, &outer, &mutable_free) {
+                    let user_futures = match (self.ctx.filter, self.ctx.core.future_class) {
+                        (Some(f), Some(future)) => f.user_futures(future),
+                        _ => true,
+                    };
+                    match crate::async_machine::lower_async(
+                        body,
+                        &rti,
+                        &outer,
+                        &mutable_free,
+                        user_futures,
+                    ) {
                         Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
                         Err(why) => {
                             if dartforge_elements::env_switch!(

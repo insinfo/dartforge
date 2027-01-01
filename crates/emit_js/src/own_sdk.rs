@@ -518,6 +518,7 @@ impl SdkMode {
                 match n {
                     "extensionSymbol" => Some(Intrinsic::ExtensionSymbol),
                     "_jsInstanceOf" => Some(Intrinsic::InstanceOf),
+                    "extractTypeArguments" => Some(Intrinsic::ExtractTypeArguments),
                     _ => None,
                 }
             } else if lib == js_helper {
@@ -2264,6 +2265,24 @@ pub fn js_statement(e: &mut FnEmitter, x: ExprId) -> Option<String> {
     js_text(e, arguments)
 }
 
+/// The top-level function `f` takes `count` type arguments, without bounds to check,
+/// and nothing else.
+fn takes_only_types(ctx: &Ctx, f: FunctionElementId, count: usize) -> bool {
+    let function = ctx.program.function(f);
+    let FunctionRef::Function { unit, function: of } = function.node else {
+        return false;
+    };
+    let node = ctx.program.unit(unit).ast.function(of);
+    function.class.is_none()
+        && function.extension.is_none()
+        && !function.external
+        && function.patched_by.is_none()
+        && !no_reify_generic_fn(ctx, f)
+        && node.type_params.len() == count
+        && node.type_params.iter().all(|p| p.bound.is_none())
+        && (node.parameters.as_ref()).is_some_and(|parameters| parameters.is_empty())
+}
+
 /// The top-level function called by `callee(...)` (`f` or `prefix.f`).
 pub(crate) fn called_function(e: &FnEmitter, callee: ExprId) -> Option<FunctionElementId> {
     match &e.expr(callee).kind {
@@ -2520,30 +2539,38 @@ pub fn emit_intrinsic(
             let Ty::Iface { class, .. } = t else {
                 return None;
             };
-            let cname = e.ctx.class_name(class).to_string();
             let params: Vec<String> = e.ctx.class_params[class.0 as usize]
                 .iter()
                 .map(|p| p.name.clone())
                 .collect();
             let (inst, _) = e.emit_expr(*pos.first()?, None);
-            let (f, _) = e.emit_expr(*pos.get(1)?, None);
+            // A known function that takes only these type arguments: the call is
+            // direct, without its type and the dynamic calls.
+            let callee = *pos.get(1)?;
+            let direct = called_function(e, callee)
+                .is_some_and(|f| takes_only_types(e.ctx, f, params.len()));
+            let f = if direct {
+                foreign_arg(e, callee)
+            } else {
+                e.emit_expr(callee, None).0
+            };
             let tmp = e.temp();
             let extracted: Vec<String> = params
                 .iter()
                 .map(|p| {
                     format!(
                         "dart_rti.evalInInstance({tmp}, {})",
-                        js::string_literal(&format!("{cname}.{p}"))
+                        js::string_literal(&e.ctx.type_var_key(class, p))
                     )
                 })
                 .collect();
+            let call = if direct {
+                format!("{}({})", f.code, extracted.join(", "))
+            } else {
+                format!("dart.dgcall({}, [{}], [])", f.code, extracted.join(", "))
+            };
             Some((
-                Js::prim(format!(
-                    "({tmp} = {}, dart.dgcall({}, [{}], []))",
-                    inst.code,
-                    f.code,
-                    extracted.join(", ")
-                )),
+                Js::prim(format!("({tmp} = {}, {call})", inst.code)),
                 Ty::Dynamic,
             ))
         }

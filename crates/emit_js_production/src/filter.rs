@@ -318,6 +318,14 @@ impl Liveness for Adapter<'_> {
         !self.program.library(class.library).is_sdk
             && self.world.instantiated_subtypes(c).is_empty()
     }
+    fn user_futures(&self, future: ClassId) -> bool {
+        self.stub
+            || self
+                .world
+                .instantiated_subtypes(future)
+                .iter()
+                .any(|&k| !self.program.library(self.program.class(k).library).is_sdk)
+    }
     fn const_bool(
         &self,
         u: dartforge_elements::model::UnitId,
