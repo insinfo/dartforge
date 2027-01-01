@@ -4107,7 +4107,7 @@ impl<'a> Engine<'a> {
             return Constant::Value(self.unknown(typ));
         };
         if fe.factory
-            || (!self.the_inferred.contains(&fe.library) && !self.structural_core_pragma(f))
+            || (!self.the_inferred.contains(&fe.library) && !self.structural_annotation(f))
             || fe.kind == FunctionKind::SyntheticConstructor
                 && self.program.class(k).kind == ClassKind::MixinApplication
         {
@@ -4267,23 +4267,35 @@ impl<'a> Engine<'a> {
         Some((g, t))
     }
 
-    /// Core pragma's two field formals need no SDK body inference. A changed
-    /// body, initializer, default or inheritance keeps the constructor opaque.
-    fn structural_core_pragma(&self, f: FunctionElementId) -> bool {
+    /// The field formals of core's `pragma` and of the interop annotations
+    /// (`JS`, `JSExport`) need no SDK body inference. A changed body,
+    /// initializer, default or inheritance keeps the constructor opaque.
+    fn structural_annotation(&self, f: FunctionElementId) -> bool {
         let function = self.program.function(f);
         let Some(class) = function.class else {
             return false;
         };
         let declaration = self.program.class(class);
-        if Some(function.library) != self.core.core_library
-            || self.interner.resolve(declaration.name) != "pragma"
-            || !function.const_
+        let formals: &[(&str, ast::ParameterKind)] = match (
+            &*self.program.library(function.library).uri,
+            self.interner.resolve(declaration.name),
+        ) {
+            ("dart:core", "pragma") => &[
+                ("name", ast::ParameterKind::Required),
+                ("options", ast::ParameterKind::Optional),
+            ],
+            ("dart:js_interop" | "dart:_js_annotations", "JS" | "JSExport") => {
+                &[("name", ast::ParameterKind::Optional)]
+            }
+            _ => return false,
+        };
+        if !function.const_
             || function.external
             || function.factory
             || declaration.supertype_class != self.core.object_class
             || !declaration.type_params.is_empty()
             || !self.outline.classes[class.0 as usize].mixins.is_empty()
-            || declaration.fields.len() != 2
+            || declaration.fields.len() != formals.len()
         {
             return false;
         }
@@ -4296,18 +4308,20 @@ impl<'a> Engine<'a> {
         if !matches!(constructor.body, ast::FunctionBody::Empty)
             || !constructor.initializers.is_empty()
             || constructor.redirect.is_some()
-            || constructor.parameters.len() != 2
+            || constructor.parameters.len() != formals.len()
         {
             return false;
         }
-        for (parameter, (name, kind)) in constructor.parameters.iter().zip([
-            ("name", ast::ParameterKind::Required),
-            ("options", ast::ParameterKind::Optional),
-        ]) {
+        // A default that is a plain string is the same in every library.
+        let opaque = |value: ast::ExprId| match &self.ast(unit).expr(value).kind {
+            ast::ExprKind::String(s) => s.constant_value().is_none(),
+            _ => true,
+        };
+        for (parameter, &(name, kind)) in constructor.parameters.iter().zip(formals) {
             if !parameter.this_
                 || parameter.super_
                 || parameter.kind != kind
-                || parameter.default_value.is_some()
+                || parameter.default_value.is_some_and(opaque)
                 || parameter
                     .name
                     .is_none_or(|n| self.interner.resolve(n.sym) != name)
@@ -4320,7 +4334,7 @@ impl<'a> Engine<'a> {
             if !variable.final_
                 || variable.static_
                 || variable.late
-                || !matches!(self.interner.resolve(variable.name), "name" | "options")
+                || (formals.iter()).all(|f| f.0 != self.interner.resolve(variable.name))
             {
                 return false;
             }

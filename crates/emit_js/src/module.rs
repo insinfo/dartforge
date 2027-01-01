@@ -383,88 +383,6 @@ pub fn emit(ctx: &Ctx) -> Result<Emitted, Vec<Diagnostic>> {
     emit_filtered(ctx, None)
 }
 
-/// An `external` member outside JS interop is a compile-time error on the
-/// web, as in DDC and dart2js (the CFE's `JsInteropChecks`: "Only JS interop
-/// members may be 'external'."): the VM throws `NoSuchMethodError` when one
-/// runs, and nothing could implement it in JavaScript. Kept to the user
-/// libraries that import nothing of the web interop (`dart:js*`, `dart:_js*`,
-/// `dart:html`, `dart:ui*`, `package:js/`, `package:web/`), where a member
-/// could get its JS meaning from an annotation the emitter does not see, and
-/// to members that are not interop by [`Ctx::is_js_member`] /
-/// [`Ctx::is_js_var`].
-fn check_external_members(ctx: &Ctx, only: Option<&HashSet<u32>>) {
-    let program = ctx.program;
-    let web_free = |lib: LibraryId| {
-        let library = program.library(lib);
-        !ctx.libs[lib.0 as usize].is_sdk
-            && !ctx.js_libs.contains_key(&lib)
-            && library.imports.iter().all(|i| {
-                let uri = &program.library(i.library).uri;
-                ![
-                    "dart:js",
-                    "dart:_js",
-                    "dart:html",
-                    "dart:ui",
-                    "package:js/",
-                    "package:web/",
-                ]
-                .iter()
-                .any(|p| uri.starts_with(p))
-            })
-    };
-    let interop_class = |c: Option<ClassId>| {
-        c.is_some_and(|c| ctx.is_js_class(c) || ctx.interop_ext_types.contains(&c))
-    };
-    let mut found: Vec<(LibraryId, String)> = Vec::new();
-    let index = program.index();
-    let libraries: Vec<usize> = match only {
-        Some(only) => only.iter().map(|l| *l as usize).collect(),
-        None => (0..program.libraries.len()).collect(),
-    };
-    let in_order = |mut ids: Vec<u32>| {
-        ids.sort_unstable();
-        ids
-    };
-    let functions = libraries.iter().flat_map(|l| &index.library_functions[*l]);
-    for i in in_order(functions.map(|f| f.0).collect()) {
-        let fid = dartforge_elements::model::FunctionElementId(i);
-        let f = program.function(fid);
-        if f.external
-            && f.variable.is_none()
-            && f.patched_by.is_none()
-            && web_free(f.library)
-            && !interop_class(f.class)
-            && !ctx.is_js_member(fid)
-        {
-            found.push((f.library, ctx.interner.resolve(f.name).to_string()));
-        }
-    }
-    let variables = libraries.iter().flat_map(|l| &index.library_variables[*l]);
-    for i in in_order(variables.map(|v| v.0).collect()) {
-        let vid = dartforge_elements::model::VariableId(i);
-        let v = program.variable(vid);
-        if v.external && web_free(v.library) && !interop_class(v.class) && !ctx.is_js_var(vid) {
-            found.push((v.library, ctx.interner.resolve(v.name).to_string()));
-        }
-    }
-    for (lib, name) in found {
-        let file = program
-            .library(lib)
-            .units
-            .first()
-            .and_then(|u| program.unit(*u).path.as_ref())
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        ctx.errors.borrow_mut().push(Diagnostic::new(
-            format!(
-                "{}{file}: '{name}': Only JS interop members may be 'external'.",
-                dartforge_types::codes::LANGUAGE_ERROR
-            ),
-            dartforge_diagnostics::Span { start: 0, end: 0 },
-        ));
-    }
-}
-
 /// Like [`emit`], emitting the text only of the modules that contain one of the
 /// libraries in `only` (resident session: the rest stays valid from the previous
 /// compilation). `None` emits everything.
@@ -651,7 +569,6 @@ pub fn emit_with_cache(
     if let Some(c) = &ctx.type_check {
         c.borrow().report();
     }
-    check_external_members(ctx, only);
     let errors = std::mem::take(&mut *ctx.errors.borrow_mut());
     if !errors.is_empty() {
         return Err(errors);

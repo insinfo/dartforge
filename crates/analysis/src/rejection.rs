@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 mod analyzer_only;
+mod interop;
 
 pub use analyzer_only::NOT_IN_THE_CFE;
 
@@ -282,6 +283,7 @@ pub fn errors(a: &mut Analyzed<'_>, typed: Vec<Found>) -> Vec<CompileError> {
     ));
 
     if a.table.web_target {
+        interop::errors(a, &libraries, &mut found);
         // A literal over 64 bits has that error on every target, and only it.
         let too_large: HashSet<(UnitId, usize)> = (found.iter())
             .filter(|(_, d)| named(d, "integer_literal_out_of_range"))

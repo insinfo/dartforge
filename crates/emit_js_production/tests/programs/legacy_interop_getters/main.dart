@@ -5,7 +5,7 @@
 @JS()
 library getters;
 
-import 'annotations.dart';
+import 'package:js/js.dart';
 import 'keys.dart' as k;
 import 'keys.dart' show Names;
 

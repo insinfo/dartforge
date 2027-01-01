@@ -6,7 +6,8 @@
 //! What comes after a line `// lib.dart` is the library `lib.dart` of the program.
 //!
 //! The verdicts of `rejection/specification.txt` are those of the language
-//! specification and of `dart analyze`.
+//! specification and of `dart analyze`; those of `rejection/interop_3_6_2.txt`,
+//! with the messages, are those of dart2js.
 
 use dartforge_elements::model::LibraryId;
 use dartforge_elements::sdk::SdkLayout;
@@ -21,13 +22,18 @@ mod integer_literals;
 /// The errors of `files`, loaded as the roots of one program for the web or for
 /// a native target.
 fn errors(files: &[PathBuf], web: bool) -> Vec<CompileError> {
+    errors_with(files, web, None)
+}
+
+/// [`errors`] with the packages of a `package_config.json`.
+fn errors_with(files: &[PathBuf], web: bool, packages: Option<&Path>) -> Vec<CompileError> {
     let sdk = SdkLayout::load(&SdkLayout::discover().expect("an SDK"), "dartdevc").unwrap();
     let mut interner = dartforge_intern::Interner::new();
     let roots: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
     let (program, load) = dartforge_elements::load::load_lenient_entries(
         &roots,
         &sdk,
-        None,
+        packages,
         &mut interner,
         None,
         None,
@@ -77,6 +83,20 @@ fn check(cases: &str) -> usize {
     let tmp = tempfile::tempdir().unwrap();
     // Errors carry the canonical path of their file.
     let dir = dartforge_elements::config::canonicalize(tmp.path()).unwrap();
+    let packages = dir.join("package_config.json");
+    std::fs::create_dir_all(dir.join("js/lib")).unwrap();
+    // `package:js` 0.7, which only exports the annotations of the SDK.
+    std::fs::write(
+        dir.join("js/lib/js.dart"),
+        "export 'dart:_js_annotations' show JS, anonymous, staticInterop, trustTypes, JSExport;\n\
+         export 'dart:js_util' show allowInterop, allowInteropCaptureThis;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &packages,
+        r#"{"configVersion": 2, "packages": [{"name": "js", "rootUri": "js", "packageUri": "lib/", "languageVersion": "3.1"}]}"#,
+    )
+    .unwrap();
     let mut files = Vec::new();
     let mut verdicts = Vec::new();
     for (i, case) in cases.split("\n=== ").skip(1).enumerate() {
@@ -95,7 +115,7 @@ fn check(cases: &str) -> usize {
         verdicts.push((verdict, source));
     }
     let mut found: HashMap<String, Vec<CompileError>> = HashMap::new();
-    for e in errors(&files, true) {
+    for e in errors_with(&files, true, Some(&packages)) {
         found.entry(e.file.clone()).or_default().push(e);
     }
     let mut wrong = Vec::new();
@@ -114,12 +134,20 @@ fn check(cases: &str) -> usize {
                 .all(|l| ours.iter().any(|e| e.line == l.parse::<usize>().unwrap())),
             _ => panic!("unknown verdict {verdict}"),
         };
-        if !as_expected {
+        // The lines `//!` are messages of the official compiler.
+        let said = (source.lines().filter_map(|l| l.strip_prefix("//! ")))
+            .all(|text| ours.iter().any(|e| e.message.contains(text)));
+        if !as_expected || !said {
             let ours: Vec<String> = ours.iter().map(CompileError::headline).collect();
             wrong.push(format!("{verdict}:\n{source}\nours: {ours:#?}"));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    // `package:js` exports a library that only the SDK's own packages may.
+    if let Some(js) = found.get_mut(&*dir.join("js/lib/js.dart").to_string_lossy()) {
+        js.retain(|e| !rejection::is_internal_library(e));
+    }
+    found.retain(|_, errors| !errors.is_empty());
     assert!(found.is_empty(), "errors outside the cases: {found:#?}");
     verdicts.len()
 }
@@ -134,6 +162,14 @@ fn the_verdicts_are_the_cfes() {
     with_a_large_stack(|| {
         let cases = check(include_str!("rejection/cfe_3_6_2.txt"));
         assert!(cases > 400, "only {cases} cases");
+    });
+}
+
+#[test]
+fn the_rules_of_interop_are_those_of_dart2js() {
+    with_a_large_stack(|| {
+        let cases = check(include_str!("rejection/interop_3_6_2.txt"));
+        assert!(cases > 380, "only {cases} cases");
     });
 }
 

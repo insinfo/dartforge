@@ -1240,13 +1240,13 @@ void main() {}
 === accepted
 void f(Function g) { g(1, 2, 3); }
 void main() {}
-=== missed 1
+=== refused 1
 external int x;
 void main() {}
-=== missed 1
+=== refused 1
 external void f();
 void main() {}
-=== missed 1
+=== refused 1
 class A { external void f(); }
 void main() {}
 === refused 1
@@ -1741,7 +1741,7 @@ import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }
 class B { void set(void f(l.Random x)) {} }
 void main() {}
-=== missed 3
+=== refused 3
 import 'dart:math' deferred as l;
 class A<T> { A(); A.n(); static void m<T>() {} }
 external l.Random f();
