@@ -1898,34 +1898,11 @@ return async._asyncStartSync(t$body, t$completer);\n}}"
                 // (`crate::async_machine`); what it does not handle keeps
                 // the generator. `DARTFORGE_JSPROD_ASYNC_MACHINE=0` keeps
                 // them all.
-                if self.ctx.production()
-                    && !mentions_js_arguments(body)
-                    && dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
-                        .is_none_or(|v| v != "0")
-                {
-                    // Locals of the enclosing functions a closure here may
-                    // share: a value read from one before an `await` is kept.
-                    // Its own parameters change only in its body.
-                    let own = head_parameters(head);
-                    let mutable_free: HashSet<String> = self
-                        .scopes
-                        .iter()
-                        .flat_map(|s| s.values().map(|l| l.js.clone()))
-                        .filter(|n| !own.contains(&n.as_str()))
-                        .collect();
+                if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
                     let outer = format!("{head}\n{prologue}");
-                    match crate::async_machine::lower_async(body, &rti, &outer, &mutable_free) {
-                        Ok(lowered) => return format!("{head}\n{prologue}{lowered}}}"),
-                        Err(why) => {
-                            if dartforge_elements::env_switch!(
-                                "DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG"
-                            )
-                            .is_some()
-                            {
-                                eprintln!("async machine: generator kept ({why}): {head}");
-                            }
-                        }
-                    }
+                    crate::async_machine::lower_async(body, &rti, &outer, mutable_free)
+                }) {
+                    return format!("{head}\n{prologue}{lowered}}}");
                 }
                 format!(
                     "{head}\n{prologue}let t$completer = async._makeAsyncAwaitCompleter({rti});\n\
@@ -1960,6 +1937,30 @@ return async._streamOfController(t$controller);\n}}"
             AsyncKind::SyncStar => {
                 self.m.use_sdk("async");
                 let rti = self.rti(&inner_ty);
+                // Production: the same state machine. The arrows keep `this`,
+                // and the block gives each iterator its own copy of the
+                // parameters that the body writes.
+                if let Some(lowered) = self.state_machine(head, body, |mutable_free| {
+                    let outer = format!("{head}\n{prologue}");
+                    crate::async_machine::lower_sync_star(body, &outer, mutable_free)
+                }) {
+                    let steps = if written.is_empty() {
+                        lowered
+                    } else {
+                        let copies: String = (1..)
+                            .zip(written)
+                            .map(|(i, js)| format!("let t$own${i} = {js};\n"))
+                            .collect();
+                        let own: String = (1..)
+                            .zip(written)
+                            .map(|(i, js)| format!("let {js} = t$own${i};\n"))
+                            .collect();
+                        format!("{copies}{{\n{own}{lowered}}}\n")
+                    };
+                    return format!(
+                        "{head}\n{prologue}return async._makeSyncStarIterable({rti}, () => {{\n{steps}}});\n}}"
+                    );
+                }
                 // They go as arguments of the generator, a copy for each
                 // iterator (JS118).
                 let copies: String = written.iter().map(|js| format!(", {js}")).collect();
@@ -1979,6 +1980,44 @@ return async._makeSyncStarIterable({rti}, () => {{\n\
   }};\n\
 }});\n}}"
                 )
+            }
+        }
+    }
+
+    /// Production: what `lower` makes of the generator `body` of the function
+    /// `head`, a state machine (`crate::async_machine`); `None` keeps the
+    /// generator. `lower` takes the names that code outside the body may write.
+    fn state_machine(
+        &self,
+        head: &str,
+        body: &str,
+        lower: impl FnOnce(&HashSet<String>) -> Result<String, &'static str>,
+    ) -> Option<String> {
+        if !self.ctx.production()
+            || mentions_js_arguments(body)
+            || dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE")
+                .is_some_and(|v| v == "0")
+        {
+            return None;
+        }
+        // Locals of the enclosing functions a closure here may share: a value
+        // read from one before an `await` is kept. Its own parameters change
+        // only in its body.
+        let own = head_parameters(head);
+        let mutable_free: HashSet<String> = self
+            .scopes
+            .iter()
+            .flat_map(|s| s.values().map(|l| l.js.clone()))
+            .filter(|n| !own.contains(&n.as_str()))
+            .collect();
+        match lower(&mutable_free) {
+            Ok(text) => Some(text),
+            Err(why) => {
+                if dartforge_elements::env_switch!("DARTFORGE_JSPROD_ASYNC_MACHINE_DEBUG").is_some()
+                {
+                    eprintln!("async machine: generator kept ({why}): {head}");
+                }
+                None
             }
         }
     }
