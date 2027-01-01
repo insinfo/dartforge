@@ -471,16 +471,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         if f.modifier != AsyncModifier::None {
             // P6: an `async`, `sync*` or `async*` closure — the body becomes a state
-            // machine. The value/element type comes from the return annotation
-            // or from the static type of the closure; without either, `dynamic`.
-            use super::async_sm::AsyncReturn;
-            let ret_val = f.return_type.map(AsyncReturn::Annotation).or_else(|| {
-                typ.and_then(|t| match self.ctx.table.get(t) {
-                    dartforge_types::table::Type::Function { ret, .. } => {
-                        Some(AsyncReturn::Typed(*ret))
-                    }
-                    _ => None,
-                })
+            // machine. The value/element type comes from the static type of the
+            // closure; without one, `dynamic`.
+            let ret_val = typ.and_then(|t| match self.ctx.table.get(t) {
+                dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
+                _ => None,
             });
             b.lower_async_body(
                 ast,
