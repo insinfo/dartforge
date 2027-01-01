@@ -15,6 +15,22 @@
 /// (`block + 2`).
 pub type Ref = i64;
 
+/// The stack that a program gets, in bytes. The VM gives a thread 1 MiB, but its
+/// frames are smaller than ours, those of development above all, where every value
+/// has a place of its own: with the 8 MiB of a main thread on macOS and Linux, a
+/// recursion through `forEach` went 6 700 levels deep, and 9 700 in the VM.
+/// The JIT asks for this size for its thread, the linker for the main thread on
+/// Windows, and the program itself on macOS and Linux (`raise_stack_limit`).
+pub const PROGRAM_STACK: usize = 16 * 1024 * 1024;
+
+/// Slack between the limit that generated code checks
+/// ([`context::STACK_LIMIT`]) and the end of the thread's stack: what the runtime
+/// still uses to build and throw the `StackOverflowError` (the stack trace, the
+/// allocation) and for the native calls of a function that got past its prologue,
+/// with the frames that no prologue checks (`emit_native/src/optimize/stack_need.rs`
+/// bounds them).
+pub const STACK_SLACK: usize = 256 * 1024;
+
 /// The header of every block of the object space (16 bytes, fixed C layout: a
 /// contract with the emitter).
 ///
@@ -84,6 +100,10 @@ pub const ELEMENTS_PER_CARD: usize = 32;
 pub const ELEMENTS_PER_CARD_WORD: usize = 2048;
 /// The first cid of the classes that are not in [`cid::SDK_CLASSES`].
 pub const FIRST_FREE_CID: i64 = 128;
+/// In the map argument of `dartforge_object_new_m`: the map is that of the declared
+/// fields of the class, the same for all its objects. The generated code never
+/// touches the bits of its scalar fields, and `--gc-stress` checks them.
+pub const DECLARED_MAP: i64 = 1 << 32;
 
 const _: () = {
     assert!(N_CLASSES == 89);
@@ -182,6 +202,10 @@ pub mod cid {
     pub const FIRST_VIEW: i32 = 36;
     /// `_UnmodifiableInt8ArrayView` + t.
     pub const FIRST_UNMODIFIABLE_VIEW: i32 = 50;
+    /// The first class id of the shapes of a record with a named field, which the
+    /// emitter numbers (`context::SHAPE_BASE_ID`). Without metadata, the type of such
+    /// an object comes from its fields, as for a [`RECORD`].
+    pub const FIRST_RECORD_SHAPE: i32 = 0x4000_0000;
     pub const BYTE_DATA_VIEW: i32 = 64;
     pub const UNMODIFIABLE_BYTE_DATA_VIEW: i32 = 65;
     /// How many typed list element types (`TYPE_INT8` … `TYPE_FLOAT64X2`).

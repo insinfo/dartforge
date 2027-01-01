@@ -160,6 +160,25 @@ impl TypedList {
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
+    /// Is `ty` a `List<E>` whose elements are never `int`, `double` nor `bool`? Only a
+    /// list of one of the three has a compact storage, and a list of a subtype of `E`
+    /// is not one of them either (`List<Never>` has no element to read).
+    pub(super) fn only_references(&self, ty: Option<TypeId>) -> bool {
+        let Some(T::Interface { args, .. }) = ty.map(|t| self.ctx.table.get(t)) else {
+            return false;
+        };
+        let Some(T::Interface { class, .. }) = args.first().map(|&e| self.ctx.table.get(e)) else {
+            return false;
+        };
+        ["int", "double", "bool"].iter().all(|name| {
+            self.ctx.sdk_class("core", name).is_some_and(|scalar| {
+                super::sdk_source::class_closed_by_modifier(self.ctx, scalar)
+                    && (self.ctx.subtypes(scalar).iter())
+                        .all(|&c| !super::members::subclass_of(self.ctx, c, *class))
+            })
+        })
+    }
+
     /// The fast index path of static type `ty` (non-nullable), if
     /// any.
     pub(super) fn indexable(&self, ty: Option<TypeId>) -> Option<Indexable> {
@@ -944,11 +963,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// after each access, which stays in the block of the read, without a call between
     /// the two (`optimize/arc/derived_set.rs`; growth replaces the storage).
     pub(super) fn list_storage(&mut self, list: &Operand) -> (Operand, Operand) {
-        let a = self.typed_helper(
-            "df.core_storage",
-            vec![(list.clone(), Type::Ref)],
-            Type::I64,
-        );
+        let mut args = vec![(list.clone(), Type::Ref)];
+        let name = match &self.access_class {
+            Some(class) => {
+                args.push((class.clone(), Type::I64));
+                "df.core_storage_of"
+            }
+            None => "df.core_storage",
+        };
+        let a = self.typed_helper(name, args, Type::I64);
         let shape = self.typed_helper("df.core_shape", vec![(a.clone(), Type::I64)], Type::I64);
         let data = self.emit(
             Instruction::Add(a, Operand::Constant(Constant::Int(STORAGE_ELEMENTS))),
@@ -1093,6 +1116,12 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             vec![SHAPE_GENERAL, SHAPE_INT, SHAPE_DOUBLE, SHAPE_BOOL]
         };
         let (data, shape) = self.elements_and_shape(list);
+        // Taken: the slow path of the same access may read other lists.
+        let shape = if std::mem::take(&mut self.access_references) && !scalar {
+            Ok(SHAPE_GENERAL)
+        } else {
+            shape
+        };
         let f = match shape {
             Ok(k) if shapes.contains(&k) => {
                 let v = self.load_in_shape(list, &data, index, k);

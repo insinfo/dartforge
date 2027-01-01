@@ -21,6 +21,8 @@ unsafe extern "C" {
 pub extern "C" fn main() -> i32 {
     #[cfg(windows)]
     let _console = windows_print_console::enter();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    raise_stack_limit();
     // The context of the main thread before any generated prologue (see
     // `dartforge_init`).
     dartforge_context();
@@ -43,6 +45,8 @@ pub extern "C" fn main() -> i32 {
 pub extern "C" fn dartforge_init(input: extern "C" fn(), to_string_fn: extern "C" fn(i64) -> i64) -> i32 {
     #[cfg(windows)]
     let _console = windows_print_console::enter();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    raise_stack_limit();
     // The context of the main thread, before any generated prologue: the
     // production prologue on macOS arm64 reads the `pthread` slot of the
     // context without a null check (`sdk_module::context_in_tsd`), so the key
@@ -721,9 +725,13 @@ pub extern "C" fn dartforge_object_new(class_id: i64, field_count: i64) -> i64 {
 pub extern "C" fn dartforge_object_new_m(class_id: i64, field_count: i64, map: i64) -> i64 {
     let n = usize::try_from(field_count).expect("invalid fields");
     let cid = i32::try_from(class_id).expect("invalid class");
-    let map = u32::try_from(map).expect("reference map beyond 32 bits");
+    let declared = map & crate::layout::DECLARED_MAP != 0;
+    let map = u32::try_from(map & !crate::layout::DECLARED_MAP).expect("reference map beyond 32 bits");
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
+        if declared {
+            heap.declare_map(cid, map);
+        }
         let h = heap.allocate_instance(cid, n);
         // SAFETY: `h` is the handle (`block + HANDLE_OFFSET`) of the block this
         // thread has just allocated and nobody else references yet; its header
@@ -939,8 +947,7 @@ pub extern "C" fn dartforge_equal(a: i64, b: i64) -> u8 {
             (Int(x), Int(y)) => x == y,
             (Bool(x), Bool(y)) => x == y,
             (Double(x), Double(y)) => x == y,
-            (Int(x), Double(y)) => (x as f64) == y,
-            (Double(x), Int(y)) => x == (y as f64),
+            (Int(x), Double(y)) | (Double(y), Int(x)) => order_int_double(x, y) == Some(std::cmp::Ordering::Equal),
             (Ref(x), Ref(y)) => heap.is_string(x) && heap.is_string(y) && heap.strings_equal(x, y),
             _ => false,
         })

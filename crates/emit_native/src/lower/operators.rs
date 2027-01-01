@@ -123,6 +123,38 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         )
     }
 
+    /// `i op d`, by the numerical values: the `int` may have no equal `double`, so
+    /// the comparison after its conversion is enough only when one side is a
+    /// constant that the rounding of the other cannot reach.
+    pub(super) fn compare_int_double(&mut self, op: FCmpOp, i: Operand, d: Operand) -> Operand {
+        const EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
+        let converted = match (&i, &d) {
+            (Operand::Constant(Constant::Int(n)), _) => n.unsigned_abs() <= EXACT as u64,
+            (_, Operand::Constant(Constant::Double(x))) => !x.is_finite() || x.abs() < EXACT,
+            _ => false,
+        };
+        let name = match op {
+            FCmpOp::Eq => "df.int_eq_double",
+            FCmpOp::Lt => "df.int_lt_double",
+            FCmpOp::Le => "df.int_le_double",
+            FCmpOp::Gt => "df.int_gt_double",
+            FCmpOp::Ge => "df.int_ge_double",
+            FCmpOp::Ne => unreachable!("`!=` is the negation of `==`"),
+        };
+        if converted {
+            let x = self.coerce(i, Type::F64);
+            return self.emit(Instruction::FCmp(op, x, d), Type::I1);
+        }
+        self.emit(
+            Instruction::CallRuntime {
+                name: name.to_string(),
+                args: vec![(i, Type::I64), (d, Type::F64)],
+                ret_ty: Type::I1,
+            },
+            Type::I1,
+        )
+    }
+
     /// `a == b`.
     pub(super) fn equal(&mut self, a: Operand, b: Operand) -> Operand {
         let (ta, tb) = (self.operand_type(&a), self.operand_type(&b));
@@ -130,9 +162,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if ta == Type::I64 && tb == Type::I64 {
                 return self.emit(Instruction::ICmp(ICmpOp::Eq, a, b), Type::I1);
             }
-            let x = self.coerce(a, Type::F64);
-            let y = self.coerce(b, Type::F64);
-            return self.emit(Instruction::FCmp(FCmpOp::Eq, x, y), Type::I1);
+            return match (ta, tb) {
+                (Type::I64, _) => self.compare_int_double(FCmpOp::Eq, a, b),
+                (_, Type::I64) => self.compare_int_double(FCmpOp::Eq, b, a),
+                _ => self.emit(Instruction::FCmp(FCmpOp::Eq, a, b), Type::I1),
+            };
         }
         if matches!(ta, Type::I1 | Type::I8) && matches!(tb, Type::I1 | Type::I8) {
             let x = self.coerce(a, Type::I1);
@@ -388,6 +422,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         let in_double = ta == Type::F64 || tb == Type::F64 || matches!(op, BinaryOp::Div);
         if in_double {
+            // `a op b` is `b swapped a`.
+            let order = match op {
+                BinaryOp::Lt => Some((FCmpOp::Lt, FCmpOp::Gt)),
+                BinaryOp::LtEq => Some((FCmpOp::Le, FCmpOp::Ge)),
+                BinaryOp::Gt => Some((FCmpOp::Gt, FCmpOp::Lt)),
+                BinaryOp::GtEq => Some((FCmpOp::Ge, FCmpOp::Le)),
+                _ => None,
+            };
+            if let Some((direct, swapped)) = order
+                && ta != tb
+            {
+                return if ta == Type::I64 {
+                    self.compare_int_double(direct, lop, rop)
+                } else {
+                    self.compare_int_double(swapped, rop, lop)
+                };
+            }
             let a = self.coerce(lop, Type::F64);
             let b = self.coerce(rop, Type::F64);
             let cmp = |b_: &mut Self, c: FCmpOp, x: Operand, y: Operand| {

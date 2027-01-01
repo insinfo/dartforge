@@ -394,9 +394,8 @@ pub struct LlvmEmitter<'a> {
     /// The callers do not check for an exception after a call to one, so its
     /// prologue does not check the stack either: it would return without a value,
     /// and the caller would go on with zero. Such a function is in no cycle of
-    /// calls and runs no Dart code the module does not see, so the few frames
-    /// from it down have to fit the slack under the limit (`STACK_SLACK`,
-    /// `runtime/src/gc_roots.rs`); nothing checks their size yet.
+    /// calls and runs no Dart code the module does not see, and the frames from it
+    /// down fit the slack under the limit (`optimize/stack_need.rs`).
     cannot_throw: std::collections::HashSet<String>,
     /// The `this` of the function being emitted, when its body is direct
     /// ([`Self::direct_body`]).
@@ -1572,8 +1571,15 @@ impl<'a> LlvmEmitter<'a> {
                 .map(|b| b.instructions.len())
                 .sum::<usize>()
                 >= 2000;
+        // A frame larger than a page touches each page in order, so it cannot step
+        // over the guard page of the stack. (Windows always does.)
+        let probes = if crate::target::is_unix() {
+            " \"probe-stack\"=\"inline-asm\""
+        } else {
+            ""
+        };
         let attributes = format!(
-            "{}{}{}{} \"disable-tail-calls\"=\"true\"",
+            "{}{}{}{}{probes} \"disable-tail-calls\"=\"true\"",
             if self.optimize_size { " optsize" } else { "" },
             if no_outline { " \"nooutline\"" } else { "" },
             inline_attribute,
@@ -1714,7 +1720,9 @@ impl<'a> LlvmEmitter<'a> {
         };
         self.has_frame = !self.slots.is_empty() || self.check.is_some();
         self.pending_conditions = pending_conditions(func);
-        self.has_ctx = self.has_frame || Self::requires_explicit_context(func, tab);
+        self.has_ctx = self.has_frame
+            || Self::requires_explicit_context(func, tab)
+            || self.module.checks_deep_stack.contains(&func.symbol);
         // The context parameter: the body that needs the context is `<symbol>$cx`
         // and receives it; `<symbol>` becomes the thunk (after the body).
         self.context_in_parameter = self.has_ctx && self.context_symbols.contains(&func.symbol);
@@ -2660,7 +2668,16 @@ impl<'a> LlvmEmitter<'a> {
                             }
                         };
                         let fresh = self.fresh(&args[0].0);
-                        let known = self.fresh_map(&args[0].0);
+                        // The bit of a field declared as a scalar is always clear: the
+                        // blocks are born with an empty map, the static map follows
+                        // the same representation, and so does every other write to
+                        // the field ([`Self::static_map`]). Nothing to clear.
+                        let scalar = matches!(inst, Instruction::DeclaredFieldCall { declaration, .. }
+                            if is_ref == "0"
+                                && self.static_maps()
+                                && declaration.layout_index == *i as usize
+                                && declaration.storage_type != Type::Ref);
+                        let known = (self.fresh_map(&args[0].0)).or(scalar.then_some(0));
                         let direct = self.direct_body(&args[0].0);
                         if self.module.arc_memory && !fresh {
                             self.emit_nursery_split(v, &only, *i as usize, &sv, &is_ref);
@@ -3105,14 +3122,24 @@ impl<'a> LlvmEmitter<'a> {
                         let f = self.module.table_functions[&(*c as u32)].clone();
                         self.annotate_external(&f, Type::Ptr, &[]);
                         let n = self.coerce(&args[1].0, Type::I64);
-                        let factory = if name == "dartforge_arc_object_owned_v1" {
-                            "dartforge_arc_object_owned_t_v1"
+                        // More fields than the inline allocation takes: the runtime
+                        // writes the static map ([`Self::static_map`]).
+                        let map = match &args[1].0 {
+                            Operand::Constant(Constant::Int(n)) => self.static_map(*c, *n),
+                            _ => None,
+                        };
+                        let (factory, map) = if name == "dartforge_arc_object_owned_v1" {
+                            ("dartforge_arc_object_owned_t_v1", String::new())
+                        } else if let Some(m) = map {
+                            self.fresh_maps.insert(v, m);
+                            let m = i64::from(m) | layout::DECLARED_MAP;
+                            ("dartforge_object_new_mt", format!(" i64 {m},"))
                         } else {
-                            "dartforge_object_new_t"
+                            ("dartforge_object_new_t", String::new())
                         };
                         writeln!(
                             self.out,
-                            "  %v{v} = call i64 @{factory}(i64 {c}, i64 {n}, ptr @{f})"
+                            "  %v{v} = call i64 @{factory}(i64 {c}, i64 {n},{map} ptr @{f})"
                         )
                         .unwrap();
                         let _ = ret_ty;
@@ -4017,9 +4044,101 @@ impl<'a> LlvmEmitter<'a> {
             self.out.push_str(&annotated);
             self.debug_info = Some(dep);
         }
+        // WebAssembly counts the real frames (`wasm_frames.rs`). A function whose
+        // callers expect no failure has none to give: it was under
+        // `UNCHECKED_CHAIN` before the inliner copied others into it.
+        let frame = crate::optimize::stack_need::frame(func);
+        if frame > crate::optimize::stack_need::OWN_FRAME
+            && !wasm
+            && !self.cannot_throw.contains(&func.symbol)
+        {
+            self.emit_large_frame_entry(func, frame, function_start, linkage, &comdat);
+        }
         if self.context_symbols.contains(&func.symbol) {
             self.emit_context_thunk(func, linkage, &comdat);
         }
+    }
+
+    /// The entry of a function whose frame may take up to `frame` bytes, more than
+    /// the slack under the limit holds: it checks the room for all of it and only
+    /// then jumps to the body, just written at `start`, which goes to
+    /// `<symbol>$deep`. The prologue of the body itself would be too late: it
+    /// writes to its frame before any instruction of the function runs.
+    fn emit_large_frame_entry(
+        &mut self,
+        func: &Function,
+        frame: usize,
+        start: usize,
+        linkage: &str,
+        comdat: &str,
+    ) {
+        let suffix = if self.context_in_parameter { "$cx" } else { "" };
+        let (name, deep) = (
+            format!("{}{suffix}", func.symbol),
+            format!("{}$deep{suffix}", func.symbol),
+        );
+        let text = self.out.split_off(start);
+        let define = text.find("define ").expect("the body of the function");
+        let (before, body) = text.split_at(define);
+        let (header, rest) = body.split_once('\n').expect("the header of the body");
+        let mut header = header.replacen(&format!("@{name}("), &format!("@{deep}("), 1);
+        if !comdat.is_empty() {
+            let own = if suffix.is_empty() {
+                comdat.to_string()
+            } else {
+                format!(" comdat($\"{name}\")")
+            };
+            header = header.replacen(&own, &format!(" comdat($\"{deep}\")"), 1);
+            self.comdats.push(deep.clone());
+        }
+        if !header.contains(" noinline") {
+            header = header.replacen(") ", ") noinline ", 1);
+        }
+        write!(self.out, "{before}{header}\n{rest}").unwrap();
+
+        let ret_ty = func.return_ty.llvm_ir();
+        let mut params: Vec<String> = (func.params.iter())
+            .map(|(vid, _, ty)| format!("{} %v{}", ty.llvm_ir(), vid.0))
+            .collect();
+        if self.context_in_parameter {
+            params.insert(0, "ptr %ctx".to_string());
+        }
+        let params = params.join(", ");
+        let own_comdat = match (comdat.is_empty(), suffix) {
+            (true, _) => String::new(),
+            (_, "") => comdat.to_string(),
+            _ => format!(" comdat($\"{name}\")"),
+        };
+        let optsize = if self.optimize_size { " optsize" } else { "" };
+        writeln!(
+            self.out,
+            "define {linkage}{ret_ty} @{name}({params}){optsize}{own_comdat} {{"
+        )
+        .unwrap();
+        let failed = match (self.tab.is_some(), func.return_ty) {
+            (true, _) => "call void @df.throw()\n  unreachable".to_string(),
+            (_, Type::Void) => "ret void".to_string(),
+            (_, _) => format!("ret {ret_ty} zeroinitializer"),
+        };
+        let (result, ret) = if func.return_ty == Type::Void {
+            ("", "ret void".to_string())
+        } else {
+            ("%r = ", format!("ret {ret_ty} %r"))
+        };
+        writeln!(
+            self.out,
+            "  %room = call i64 @dartforge_stack_room(i64 {frame})\n\
+             \x20 %over = icmp eq i64 %room, 0\n\
+             \x20 br i1 %over, label %overflow, label %body\n\
+             overflow:\n\
+             \x20 call void @dartforge_stack_overflow()\n\
+             \x20 {failed}\n\
+             body:\n\
+             \x20 {result}musttail call {ret_ty} @{deep}({params})\n\
+             \x20 {ret}\n\
+             }}\n"
+        )
+        .unwrap();
     }
 
     /// The other half of the pair of [`Self::with_context_parameter`], after the
@@ -6619,8 +6738,9 @@ impl<'a> LlvmEmitter<'a> {
     /// the address of a marker `alloca` stood for the stack pointer: 16 bytes of
     /// frame per activation (`fib`: 0x40 → 0x30, which then fits the pre-indexed
     /// `stp`/`ldp`). The register is read before the `sub sp` of the function:
-    /// the slack of `STACK_SLACK` (`runtime/src/gc_roots.rs`, 256 KiB) covers the
-    /// frame of the function itself. `llvm.sponentry` would do the same but
+    /// the slack of `STACK_SLACK` (`runtime/src/layout.rs`, 256 KiB) covers the
+    /// frame of the function itself, but a large one
+    /// ([`Self::emit_large_frame_entry`]). `llvm.sponentry` would do the same but
     /// crashes the x86-64 Windows backend of LLVM 22.
     fn emit_stack_check(&mut self, func: &Function) {
         let by_tables = self.tab.is_some();
@@ -7059,6 +7179,9 @@ impl<'a> LlvmEmitter<'a> {
             .unwrap();
             return;
         }
+        // The body of what is no object (`ctx + 40`) is set before any generated code
+        // of the thread and never changes: the load is invariant, so a loop over
+        // objects reads it once, whatever it writes.
         // The sign bit enters the mask: a negative is never an object.
         writeln!(o, "  %fxk{v} = and i64 {only}, {OBJECT_MASK}").unwrap();
         writeln!(o, "  %fxo{v} = icmp eq i64 %fxk{v}, 2").unwrap();
@@ -7069,7 +7192,11 @@ impl<'a> LlvmEmitter<'a> {
             "  %fxvp{v} = getelementptr inbounds i8, ptr %ctx, i64 40"
         )
         .unwrap();
-        writeln!(o, "  %fxv{v} = load ptr, ptr %fxvp{v}, align 8").unwrap();
+        writeln!(
+            o,
+            "  %fxv{v} = load ptr, ptr %fxvp{v}, align 8, !invariant.load !{{}}"
+        )
+        .unwrap();
         if self.body_without_outside {
             writeln!(o, "  %fcb{v} = select i1 %fxo{v}, ptr %fxq{v}, ptr %fxv{v}").unwrap();
             writeln!(
@@ -7637,6 +7764,12 @@ impl<'a> LlvmEmitter<'a> {
         }
         // A map 0 is what the zeroed block already has.
         let written_map = map.filter(|m| *m != 0);
+        // What the runtime receives on the slow path: the map of the class says so
+        // (`layout::DECLARED_MAP`), that of a frame is the one of its site.
+        let given_map = match map {
+            Some(m) if explicit.is_none() => Some(i64::from(m) | layout::DECLARED_MAP),
+            _ => written_map.map(i64::from),
+        };
         // The TLAB is by words of the body: `n ≤ TLAB_N` fields take
         // `max(n, 1)` words (no map extension).
         let w = layout::instance_words(n as usize);
@@ -7659,7 +7792,7 @@ impl<'a> LlvmEmitter<'a> {
                 "  %v{v} = call i64 @df.new_instance(ptr %ctx, i64 {}, i64 {size}, i64 {}, i64 {c}, i64 {n}, ptr {t}, i64 {})",
                 layout::context::tlab_cursor(w),
                 header as i64,
-                written_map.unwrap_or(0)
+                given_map.unwrap_or(0)
             )
             .unwrap();
             return;
@@ -7732,7 +7865,7 @@ impl<'a> LlvmEmitter<'a> {
         writeln!(o, "  %th{v} = add i64 %thb{v}, 2").unwrap();
         writeln!(o, "  br label %ao{v}.fim").unwrap();
         writeln!(o, "ao{v}.lento:").unwrap();
-        match (&table, written_map) {
+        match (&table, given_map) {
             (Some(f), Some(m)) => writeln!(
                 o,
                 "  %tl{v} = call i64 @dartforge_object_new_mt(i64 {c}, i64 {n}, i64 {m}, ptr @{f})"
@@ -7852,7 +7985,7 @@ impl<'a> LlvmEmitter<'a> {
     /// Some call of `func` can run Dart code, so a recursion may pass through
     /// it: only then does it need the stack check. A function that only calls
     /// the runtime functions that never run Dart adds one frame, which the
-    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/gc_roots.rs`),
+    /// slack under the limit covers (`STACK_SLACK`, `runtime/src/layout.rs`),
     /// and no cycle of calls can come back to it. A function that stores a
     /// global (an initializer, a constant cache) keeps it too: it runs a
     /// handful of times, and its failure exit is the one that keeps a partial
@@ -9200,7 +9333,7 @@ fn body_helper(per_call: bool, production: bool, without_outside: bool) -> Strin
   %a = add i64 %o, -2
   %q = inttoptr i64 %a to ptr
   %vp = getelementptr inbounds i8, ptr %ctx, i64 40
-  %v = load ptr, ptr %vp, align 8
+  %v = load ptr, ptr %vp, align 8, !invariant.load !{{}}
   %h = select i1 %e, ptr %q, ptr %v
   ret ptr %h
 }}
@@ -9214,7 +9347,7 @@ fn body_helper(per_call: bool, production: bool, without_outside: bool) -> Strin
   %a = add i64 %o, -2
   %q = inttoptr i64 %a to ptr
   %vp = getelementptr inbounds i8, ptr %ctx, i64 40
-  %v = load ptr, ptr %vp, align 8
+  %v = load ptr, ptr %vp, align 8, !invariant.load !{{}}
   %h = select i1 %e, ptr %q, ptr %v
   %fp = getelementptr inbounds i8, ptr %h, i64 1
   %f = load i8, ptr %fp, align 1
@@ -9256,7 +9389,9 @@ object:\n\
   %md = load i32, ptr %mp, align 4\n\
   %cp = getelementptr inbounds i8, ptr %p, i64 {class}\n\
   %cl = load i32, ptr %cp, align 4\n\
-  %rec = icmp eq i32 %cl, {record}\n\
+  %pos = icmp eq i32 %cl, {record}\n\
+  %named = icmp sge i32 %cl, {shapes}\n\
+  %rec = or i1 %pos, %named\n\
   br i1 %rec, label %plain, label %header\n\
 header:\n\
   %mz = zext i32 %md to i64\n\
@@ -9323,6 +9458,7 @@ plain:\n\
         metadata = d(offsets::METADATA),
         class = d(offsets::CLASS),
         record = dartforge_runtime::layout::cid::RECORD,
+        shapes = dartforge_runtime::layout::cid::FIRST_RECORD_SHAPE,
     )
 }
 

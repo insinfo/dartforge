@@ -1915,6 +1915,51 @@ fn stack_check_reads_the_stack_pointer_register() {
     );
 }
 
+/// A frame that the slack under the limit may not hold is checked before the body
+/// takes it: the symbol is an entry that asks for the room and jumps to the body.
+#[test]
+fn a_large_frame_is_checked_before_the_body() {
+    let with_values = |n: u32| {
+        let one = || Operand::Constant(Constant::Int(1));
+        function(
+            "wide",
+            vec![],
+            Type::I64,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: (0..n)
+                    .map(|k| (ValueId(k), Instruction::Add(one(), one()), Type::I64))
+                    .collect(),
+                terminator: Terminator::Return(Some(Operand::Val(ValueId(0)))),
+            }],
+        )
+    };
+    // `optimize/stack_need.rs` marks both: their callers expect a failure.
+    let emit_marked = |f: Function| {
+        let mut m = Module::new();
+        m.checks_deep_stack.insert("wide".into());
+        m.functions.push(f);
+        LlvmEmitter::new(&m).emit_all()
+    };
+    let small = emit_marked(with_values(100));
+    assert!(!small.contains("$deep") && !small.contains("musttail"));
+
+    let ir = emit_marked(with_values(10_000));
+    let entry = body_of(&ir, "wide");
+    let need = entry.find("call i64 @dartforge_stack_room(i64 160256)");
+    let jump = entry.find("musttail call i64 @wide$deep()");
+    assert!(need.is_some() && need < jump, "{entry}");
+    assert!(
+        entry.contains("call void @dartforge_stack_overflow()"),
+        "{entry}"
+    );
+    let header = (ir.lines())
+        .find(|l| l.starts_with("define ") && l.contains("@wide$deep("))
+        .expect("the body");
+    assert!(header.contains(" noinline "), "{header}");
+    assert!(!entry.contains("disable-tail-calls"), "{entry}");
+}
+
 /// A module with class 32001 (`df.mt.C`; two fields: a `Ref` and an `int`,
 /// declared when `declared`) and a function that allocates it inline and writes
 /// field 0 with a `Ref`, field 1 with an `int` and then field 1 with a `Ref`.
@@ -2055,7 +2100,9 @@ fn static_reference_map_at_allocation_and_fresh_stores_without_rmw() {
         "{body}"
     );
     assert!(
-        body.contains("call i64 @dartforge_object_new_mt(i64 32001, i64 2, i64 1, ptr @df.mt.C)"),
+        body.contains(
+            "call i64 @dartforge_object_new_mt(i64 32001, i64 2, i64 4294967297, ptr @df.mt.C)"
+        ),
         "{body}"
     );
     assert!(
@@ -2105,6 +2152,75 @@ fn static_reference_map_at_allocation_and_fresh_stores_without_rmw() {
         "{body}"
     );
     assert!(!body.contains("dartforge_object_new_m"), "{body}");
+}
+
+/// In production, the write of a field declared as a scalar leaves the reference map
+/// alone, and the body of what is no object is an invariant load; a `Ref` field, a
+/// write without the declaration, an index that is not its own, development and ARC
+/// keep the update of the bit.
+#[test]
+fn scalar_field_write_leaves_the_reference_map_alone() {
+    let (p, x) = (ValueId(0), ValueId(1));
+    let module = |storage_type: Type, layout_index: usize, declared: bool| {
+        let is_ref = i64::from(storage_type == Type::Ref);
+        let call = Instruction::CallRuntime {
+            name: "dartforge_object_set".into(),
+            args: vec![
+                (Operand::Val(p), Type::Ref),
+                (Operand::Constant(Constant::Int(1)), Type::I64),
+                (Operand::Val(x), Type::I64),
+                (Operand::Constant(Constant::Int(is_ref)), Type::I8),
+            ],
+            ret_ty: Type::Void,
+        };
+        let declaration = declared.then(|| FieldDeclaration {
+            library_uri: "file:///p.dart".into(),
+            owner: "P".into(),
+            name: "x".into(),
+            is_final: false,
+            is_late: false,
+            layout_index,
+            storage_type,
+        });
+        let mut m = Module::new();
+        m.functions.push(function(
+            "gravar",
+            vec![(p, "o".into(), Type::Ref), (x, "x".into(), Type::I64)],
+            Type::Void,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: vec![(
+                    ValueId(2),
+                    call.with_field_declaration(declaration),
+                    Type::Void,
+                )],
+                terminator: Terminator::Return(None),
+            }],
+        ));
+        m
+    };
+    let emit = |m: &Module, production: bool| {
+        let ir = LlvmEmitter::new(m).with_production(production).emit_all();
+        body_of(&ir, "gravar").to_string()
+    };
+    for scalar in [Type::I64, Type::F64, Type::I1] {
+        let body = emit(&module(scalar, 1, true), true);
+        assert!(body.contains("store i64 %v1, ptr %fg2"), "{body}");
+        assert!(!body.contains("%fm2 = load i32"), "{body}");
+        assert!(
+            body.contains("%fxv2 = load ptr, ptr %fxvp2, align 8, !invariant.load !{}"),
+            "{body}"
+        );
+        for kept in [
+            emit(&module(scalar, 1, true), false),
+            emit(&module(scalar, 0, true), true),
+            emit(&module(scalar, 1, false), true),
+        ] {
+            assert!(kept.contains("%fmc2 = and i32 %fm2, -3"), "{kept}");
+        }
+    }
+    let body = emit(&module(Type::Ref, 1, true), true);
+    assert!(body.contains("%fms2 = or i32 %fm2, 2"), "{body}");
 }
 
 /// `AllocObject` in production: the map of the written fields in one word
