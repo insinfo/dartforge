@@ -732,9 +732,12 @@ impl LlvmEmitter<'_> {
             let params = params.join(", ");
             // A base that never runs Dart has no Dart port to return an owner into
             // the scope: the scope would only cost two runtime calls. One that
-            // never throws needs no pending test either.
+            // never throws needs no pending test either. One that runs Dart only to
+            // build its error opens the scope itself, when it fails.
             let effects = super::externs::effects_of(&base);
-            if !effects.calls_dart {
+            if !effects.calls_dart
+                || dartforge_runtime::arc::NATIVES_SCOPING_THEIR_DART.contains(&base.as_str())
+            {
                 if effects.throws {
                     let _ = write!(
                         self.out,
