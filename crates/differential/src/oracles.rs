@@ -83,6 +83,34 @@ impl OracleSdk {
             format!("{executor}-{}", self.name)
         }
     }
+
+    /// Whether the web comparison reads the `\r\n` of this SDK's `dart run` as `\n`.
+    /// The answers of the second SDK always were read so. Those of the main one are too
+    /// where its VM writes `print` with `\r\n`: on Windows, from 3.13 on (3.6.2 and Node
+    /// write `\n`). The console's line ending is not the program's semantics.
+    fn reads_crlf_as_lf(&self, windows: bool) -> bool {
+        !self.primary || (windows && self.version >= LanguageVersion::new(3, 13))
+    }
+
+    /// The label of the VM's answers. Dartdev's are never reused for the direct VM, whose
+    /// stdio state is another; nor are those a main SDK stored with its `\r\n`.
+    fn vm_label(&self, direct: bool, windows: bool) -> String {
+        self.label(if direct {
+            "dart-direct-ea-v1"
+        } else if self.primary && self.reads_crlf_as_lf(windows) {
+            "dart-ea-lf"
+        } else {
+            "dart-ea"
+        })
+    }
+
+    /// What is compared, and stored, of what the VM wrote.
+    fn vm_answer(&self, mut written: Output, direct: bool, windows: bool) -> Output {
+        if !direct && self.reads_crlf_as_lf(windows) {
+            written.stdout = written.stdout.replace("\r\n", "\n");
+        }
+        written
+    }
 }
 
 /// Where the tools are. Built once per harness run.
@@ -384,26 +412,21 @@ fn experiments_arg(program: &Program) -> Vec<String> {
 /// ([`Environment::oracle`]). Asserts are enabled because DDC (and
 /// DartForge's development mode) enables them.
 pub fn dart_oracle(env: &Environment, program: &Program) -> Output {
-    dart_oracle_entry(env, program, false)
+    dart_oracle_entry(env, program, false, cfg!(windows))
 }
 
 /// Native entries must inherit the VM's untouched stdio descriptors. Dartdev's
 /// `dart run` opens stdout before main and changes Windows print to binary mode.
 pub(crate) fn dart_native_oracle(env: &Environment, program: &Program) -> Output {
-    dart_oracle_entry(env, program, true)
+    dart_oracle_entry(env, program, true, cfg!(windows))
 }
 
-fn dart_oracle_entry(env: &Environment, program: &Program, direct: bool) -> Output {
+fn dart_oracle_entry(env: &Environment, program: &Program, direct: bool, windows: bool) -> Output {
     let sdk = match env.oracle(program) {
         Ok(s) => s,
         Err(e) => return Output::error(e),
     };
-    // Never reuse Dartdev results for the direct VM's different stdio state.
-    let label = sdk.label(if direct {
-        "dart-direct-ea-v1"
-    } else {
-        "dart-ea"
-    });
+    let label = sdk.vm_label(direct, windows);
     let key = cache_key(program);
     let s = match cache_read(env, &label, &key) {
         Some(s) => s,
@@ -422,13 +445,8 @@ fn dart_oracle_entry(env: &Environment, program: &Program, direct: bool) -> Outp
             args.push("--enable-asserts".into());
             args.extend(experiments_arg(program));
             args.push(name);
-            let mut s = run(&sdk.dart(), &args, program.dir(), env.timeout);
-            // The 3.13 VM on Windows writes `print` with `\r\n` (3.6.2 and
-            // Node write `\n`): the console's line ending is not the
-            // program's semantics.
-            if !direct && !sdk.primary {
-                s.stdout = s.stdout.replace("\r\n", "\n");
-            }
+            let s = run(&sdk.dart(), &args, program.dir(), env.timeout);
+            let s = sdk.vm_answer(s, direct, windows);
             cache_write(env, &label, &key, &s);
             s
         }
@@ -1049,21 +1067,21 @@ fn wasm_executor() -> String {
 /// Same 1 GiB stack as [`dartforge_native`]. A panic during emission becomes
 /// an `Err` with its message (without the thread id, which would change from
 /// run to run), to be compared like any other result.
-pub fn dartforge_native_ir(program: &Program) -> Result<String, String> {
-    emit_program_ir(program, false)
+pub fn dartforge_native_ir(env: &Environment, program: &Program) -> Result<String, String> {
+    emit_program_ir(env, program, false)
 }
 
 /// The IR the JIT runs: without static objects (the JIT does not have them,
 /// a generation's memory is freed; docs/NATIVO-ESPACO-UNIFICADO.md §2.11), like
 /// `dartforge run --enable-asserts` (`emit_reloadable_ir_with_flags`). `--jit-aot`
 /// links this same IR.
-pub fn dartforge_native_ir_jit(program: &Program) -> Result<String, String> {
-    emit_program_ir(program, true)
+pub fn dartforge_native_ir_jit(env: &Environment, program: &Program) -> Result<String, String> {
+    emit_program_ir(env, program, true)
 }
 
-fn emit_program_ir(program: &Program, jit: bool) -> Result<String, String> {
+fn emit_program_ir(env: &Environment, program: &Program, jit: bool) -> Result<String, String> {
     let entry = program.entry.clone();
-    let version = required_version(program);
+    let version = program_version(env, program);
     let defines = program.defines.clone();
     std::thread::Builder::new()
         .stack_size(1 << 30)
@@ -1327,7 +1345,7 @@ pub fn dartforge_jit(
 ) -> (Output, crate::report::JitRun) {
     use crate::report::{AotFromSameIr, JitRun};
     let _ = std::fs::create_dir_all(dir);
-    let ir = match dartforge_native_ir_jit(program) {
+    let ir = match dartforge_native_ir_jit(env, program) {
         Ok(ir) => ir,
         Err(e) => {
             // Without the prefix, which hides the `error` the diagnostics start
@@ -1588,6 +1606,74 @@ mod tests {
             assert_eq!(dart_oracle(&env, &program), web);
             std::fs::remove_dir_all(root).unwrap();
         }
+    }
+
+    /// The web answer of a main SDK 3.14 on Windows is compared with `\n`, one stored with
+    /// `\r\n` before that is not reused, and the answer of the direct VM stays as written.
+    #[test]
+    fn the_web_answer_of_a_main_sdk_3_14_has_unix_line_ends_on_windows() {
+        let root = std::env::temp_dir().join(format!(
+            "dartforge-web-line-ends-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sdk = root.join("sdk");
+        std::fs::create_dir_all(sdk.join("bin")).unwrap();
+        std::fs::write(sdk.join("version"), "3.14.5").unwrap();
+        std::fs::write(
+            sdk.join("bin")
+                .join(format!("dart{}", std::env::consts::EXE_SUFFIX)),
+            [],
+        )
+        .unwrap();
+        std::fs::write(root.join("sample.dart"), "void main() {}\n").unwrap();
+        let program = crate::corpus::list(&root, None).pop().unwrap();
+        let runtime = root.join("dart_sdk.js");
+        let oracle = OracleSdk::detect(sdk.clone(), runtime.clone(), true).unwrap();
+        let written = Output {
+            stdout: "value\r\n".into(),
+            stderr: String::new(),
+            code: 0,
+        };
+        let web = Output {
+            stdout: "value\n".into(),
+            ..written.clone()
+        };
+        assert_eq!(oracle.vm_answer(written.clone(), false, true), web);
+        assert_eq!(oracle.vm_answer(written.clone(), true, true), written);
+        assert_eq!(oracle.vm_answer(written.clone(), false, false), written);
+        for (name, primary, expected) in [("3.6.2", true, &written), ("3.13.4", false, &web)] {
+            std::fs::write(sdk.join("version"), name).unwrap();
+            let other = OracleSdk::detect(sdk.clone(), runtime.clone(), primary).unwrap();
+            assert_eq!(&other.vm_answer(written.clone(), false, true), expected);
+            assert_eq!(other.vm_label(false, true), other.label("dart-ea"));
+        }
+        let env = Environment {
+            root: root.clone(),
+            sdk,
+            dart_sdk_js: runtime,
+            sdks: vec![oracle.clone()],
+            dartforge_bin: None,
+            work_dir: root.join("work"),
+            use_cache: true,
+            timeout: Duration::from_secs(1),
+            native_timeout: Duration::from_secs(1),
+            extra_path: Vec::new(),
+            gc_stress: false,
+            optimize: false,
+        };
+        let key = cache_key(&program);
+        cache_write(&env, &oracle.vm_label(false, false), &key, &written);
+        cache_write(&env, &oracle.vm_label(true, true), &key, &written);
+        // No executable SDK: only the old answer could make this one succeed.
+        assert_eq!(dart_oracle_entry(&env, &program, false, true).code, -1);
+        cache_write(&env, &oracle.vm_label(false, true), &key, &web);
+        assert_eq!(dart_oracle_entry(&env, &program, false, true), web);
+        assert_eq!(dart_oracle_entry(&env, &program, true, true), written);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
