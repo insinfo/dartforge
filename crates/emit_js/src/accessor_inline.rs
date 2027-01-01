@@ -889,6 +889,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         r
     }
 
+    /// The body that is written in place checks the member `m` of `target`, that it
+    /// reads: its declared type uses a type parameter of its class in a contravariant
+    /// position ([`FnEmitter::contravariant_read_check`]). The type of the check has
+    /// the type arguments of the object that runs the body. The caller only knows
+    /// those of a static type, so it calls such an accessor (JS336).
+    fn checks_read(&self, target: Option<ExprId>, m: &Member) -> bool {
+        let Some(mut target) = target.filter(|_| self.checks.downcasts) else {
+            return false;
+        };
+        while let ExprKind::Parenthesized(x) = self.expr(target).kind {
+            target = x;
+        }
+        !matches!(self.expr(target).kind, ExprKind::This) && self.contravariant_member(m, true)
+    }
+
     /// The receiver chain of an inlined setter: reads of stable fields only.
     fn inline_stable_chain(&mut self, e: ExprId, recv: &Js, this_ty: &Ty) -> Option<(Js, Ty)> {
         let ast = &self.ctx.program.unit(self.unit).ast;
@@ -923,6 +938,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if m.class != *owner
             || !same_declaration(self.ctx, m.kind, *member)
             || !stable_field(self.ctx, &m)
+            || self.checks_read(target, &m)
         {
             return None;
         }
@@ -1003,6 +1019,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             || !same_declaration(self.ctx, m.kind, member)
             || !matches!(m.kind, MemberKind::Field(_) | MemberKind::Getter(_))
             || self.ctx.is_js_member_kind(&m.kind)
+            || self.checks_read(target, &m)
         {
             return None;
         }

@@ -5166,7 +5166,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// The type of `m`, or without `read` of what the method `m` returns, uses a type
     /// parameter of its class, of the program, in a contravariant position.
-    fn contravariant_member(&self, m: &Member, read: bool) -> bool {
+    pub(crate) fn contravariant_member(&self, m: &Member, read: bool) -> bool {
         if self.ctx.libs[self.ctx.lib_of_class(m.class).0 as usize].is_sdk {
             return false;
         }
