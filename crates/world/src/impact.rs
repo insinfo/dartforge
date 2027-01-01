@@ -372,8 +372,11 @@ fn callee_of(m: &Engine<'_>, ctx: &Context, id: ExprId) -> Callee {
                     .and_then(|b| b.getter)
                 {
                     Some(Element::Function(f)) => Callee::Direct(f),
-                    Some(Element::Class(c)) => constructor(c, ""),
-                    _ => Callee::Untracked,
+                    Some(element) => match class_of_element(m, element) {
+                        Some(c) => constructor(c, ""),
+                        None => Callee::Untracked,
+                    },
+                    None => Callee::Untracked,
                 }
             }
             Some(StaticTarget::Extension(_)) => Callee::Untracked,
@@ -696,7 +699,8 @@ fn class_of_element(m: &Engine<'_>, element: Element) -> Option<ClassId> {
         Element::Typedef(td) => {
             let tt = e.outline.typedefs.get(td.0 as usize)?.target_type;
             match e.table.get(tt) {
-                dartforge_types::table::Type::Interface { class, .. } => Some(*class),
+                dartforge_types::table::Type::Interface { class, .. }
+                | dartforge_types::table::Type::ExtensionType { decl: class, .. } => Some(*class),
                 _ => None,
             }
         }
@@ -2095,8 +2099,8 @@ fn apply_resolved(m: &mut Engine<'_>, r: &Resolved, receiver: Option<ClassId>) {
     }
 }
 
-/// What `prefix` denotes when it is to the left of `.`: a class (statics and
-/// named constructors), an extension (statics) or an import prefix.
+/// What `prefix` denotes when it is to the left of `.`: a class or an alias of one
+/// (statics and named constructors), an extension (statics) or an import prefix.
 fn static_target(m: &Engine<'_>, ctx: &Context, prefix: ExprId) -> Option<StaticTarget> {
     let e = m.e;
     let p = e.program;
@@ -2105,7 +2109,14 @@ fn static_target(m: &Engine<'_>, ctx: &Context, prefix: ExprId) -> Option<Static
     match &ast.expr(prefix).kind {
         ExprKind::Identifier(n) => {
             match body_unit.and_then(|u| u.get_resolved(prefix)) {
-                Some(Resolved::Local(_)) | Some(Resolved::Parameter { .. }) => return None,
+                // They hide a class, an extension or a prefix of the same name.
+                Some(
+                    Resolved::Local(_)
+                    | Resolved::Parameter { .. }
+                    | Resolved::TypeParameter(_)
+                    | Resolved::Member { .. }
+                    | Resolved::ExtensionMember { .. },
+                ) => return None,
                 Some(Resolved::Element(Element::Class(c))) => return Some(StaticTarget::Class(*c)),
                 Some(Resolved::Element(Element::Extension(x))) => {
                     return Some(StaticTarget::Extension(*x));
@@ -2114,34 +2125,23 @@ fn static_target(m: &Engine<'_>, ctx: &Context, prefix: ExprId) -> Option<Static
                 _ => {}
             }
             match p.lookup(ctx.library, n.sym).and_then(|b| b.getter)? {
-                Element::Class(c) => Some(StaticTarget::Class(c)),
                 Element::Extension(x) => Some(StaticTarget::Extension(x)),
                 Element::Prefix(..) => Some(StaticTarget::Prefix(n.sym)),
-                Element::Typedef(td) => {
-                    let tt = e.outline.typedefs.get(td.0 as usize)?.target_type;
-                    match e.table.get(tt) {
-                        dartforge_types::table::Type::Interface { class, .. } => {
-                            Some(StaticTarget::Class(*class))
-                        }
-                        _ => None,
-                    }
-                }
-                Element::Function(_) | Element::Variable(_) => None,
+                element => class_of_element(m, element).map(StaticTarget::Class),
             }
         }
         // `C<int>.new`, `p.C<T>.name`
         ExprKind::TypeArguments { target, .. } => static_target(m, ctx, *target),
         ExprKind::Property { target, name, .. } => {
-            let ExprKind::Identifier(pre) = &ast.expr(*target).kind else {
+            let Some(StaticTarget::Prefix(pre)) = static_target(m, ctx, *target) else {
                 return None;
             };
             match p
-                .lookup_prefixed(ctx.library, pre.sym, name.sym)
+                .lookup_prefixed(ctx.library, pre, name.sym)
                 .and_then(|b| b.getter)?
             {
-                Element::Class(c) => Some(StaticTarget::Class(c)),
                 Element::Extension(x) => Some(StaticTarget::Extension(x)),
-                _ => None,
+                element => class_of_element(m, element).map(StaticTarget::Class),
             }
         }
         _ => None,

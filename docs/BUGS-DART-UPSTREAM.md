@@ -144,6 +144,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP119 | CFE | queda do compilador | `import 'dart:core?q'` ou `import 'dart:core#f'`, programas inválidos, derrubam o compilador em vez de dar o erro de biblioteca que não existe | continua no 3.14.5 | não buscado |
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
+| UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
 
 ## Texto para as issues
 
@@ -2640,6 +2641,34 @@ void main() {
 - **Actual:** in 3.6.2 and 3.14.5 the `null` leaves the `try` and ends the program. So does `undefined`.
 - **Notes:** the clause is compiled as a test of `Object`, which `null` does not pass, and `getThrown` returns the `null` as it is.
 - *Origem:* the case of JS173. Our development profile follows dartdevc; production follows dart2js.
+
+### UP136
+
+**CFE: a factory cannot redirect to a type alias behind an import prefix**
+
+`main.dart`:
+
+```dart
+import 'lib.dart' as p;
+class Source {
+  Source();
+  factory Source.named() = p.Alias.named;
+}
+void main() { print(Source.named().runtimeType); }
+```
+
+`lib.dart`:
+
+```dart
+import 'main.dart';
+typedef Alias = Target;
+class Target implements Source { Target(); Target.named(); }
+```
+
+- **Expected:** Prints `Target`. `dart analyze` 3.6.2 and 3.14.5 finds no error, and the front end accepts both `= p.Target.named` and, with the import without prefix, `= Alias.named`.
+- **Actual:** `dart run` and dart2js 3.6.2 and 3.14.5: `Couldn't find constructor 'p.Alias.named'.` The unnamed constructor (`= p.Alias`), a generic alias and the alias of an extension type fail in the same way.
+- **Notes:** UP30 and UP31 are other defects of the redirection to an alias. We did not look for the cause in the source.
+- *Origem:* investigação do JS237, 01/01/2027.
 
 ## Como repetir
 
