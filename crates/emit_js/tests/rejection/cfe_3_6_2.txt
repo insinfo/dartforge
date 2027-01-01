@@ -198,7 +198,7 @@ void main() {}
 === refused 1
 var f = (@nope int p) {};
 void main() {}
-=== missed 1
+=== refused 1
 void f() { for (@nope var i in []) { i; } }
 void main() {}
 === refused 1
@@ -6287,4 +6287,59 @@ void main() {
   take(free);
   [1].map((e) { return e; });
   [1].forEach((e) { return <int>[].add(e); });
+}
+=== every 5 6 7 8
+class G { const G(); const G.named(); }
+void main() {
+  Object? v = 1;
+  switch (v) {
+    case const G.new: print(1);
+    case [const G.new, _]: print(2);
+  } if (v case const G.new) print(3);
+  print(switch (v) { const G.new || 1 => 1, _ => 2 });
+}
+=== every 5 6 7 8
+const k = 1;
+void main() {
+  var x = 0;
+  final l = [1];
+  for (@k x in l) {}
+  for (@k x = 0; x < 1; x++) {}
+  print([for (@k x in l) x]);
+  for (@k l.first in l) {}
+}
+=== refused 2
+const k = 1;
+void main() { var x = 0; for (@k ; x < 1; x++) {} }
+=== every 6 7 8 9 10 11 12 13 14
+class C { const C(int x); }
+final g = 1;
+void main() {
+  var a = 0;
+  final l = [1];
+  for (@a var y in l) print(y);
+  for (@a int y = 0; y < 1; y++) {}
+  for (@g var y in l) print(y);
+  for (@zz int y = 0; y < 1; y++) {}
+  for (@a var (y, z) in [(1, 2)]) print(y + z);
+  for (@g var (y, z) = (1, 2); y < z; y++) {}
+  print([for (@a var y in l) y]);
+  print({for (@C('') int y = 0; y < 1; y++) y});
+  for (@C(a) int y = 0; y < 1; y++) {}
+}
+=== accepted
+class C { const C([int? x]); static const s = 1; }
+const k = 1;
+void main() async {
+  const c = 2;
+  final l = [1];
+  for (@k var y in l) print(y);
+  for (@c final y in l) print(y);
+  for (@C(c) int y = 0; y < 1; y++) print(y);
+  for (@C.s @C() var (y, z) in [(1, 2)]) print(y + z);
+  for (@Deprecated('x') var (y, z) = (1, 2); y < z; y++) print(y);
+  print([for (@k int y in l) y]);
+  print({for (@c var y = 0; y < 1; y++) y: 1});
+  await for (@k var y in Stream.value(1)) print(y);
+  switch (c as Object) { case const (C.new): print(1); case const C(): print(2); }
 }

@@ -55,6 +55,11 @@ pub struct Ast {
     /// `FunctionDeclaration.metadata`).
     #[serde(default)]
     pub local_metadata: Vec<(StmtId, Box<[Annotation]>)>,
+    /// The metadata of the variables of a classic `for` and of the pattern of a
+    /// `for`, by the start of the first name or of the pattern; that of a
+    /// `for`-`in` variable is in [`ForInTarget::Declared`].
+    #[serde(default)]
+    pub loop_metadata: Vec<(usize, Box<[Annotation]>)>,
     /// The `assert(…)` calls read as an expression
     /// (`parseAssert(Assert.Expression)`): `AstBuilder.endAssert` builds them as
     /// a `FunctionExpressionInvocation` of a `SimpleIdentifier` `assert`, not as
