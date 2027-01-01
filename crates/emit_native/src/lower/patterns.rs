@@ -16,7 +16,7 @@
 //! assignment by pattern, `for-in` with a pattern) are at the end.
 
 use super::fn_builder::FnBuilder;
-use super::locals::Mode;
+use super::locals::{Local, Mode};
 use super::match_cache::Matched;
 use crate::hir::*;
 use dartforge_diagnostics::Span;
@@ -80,12 +80,29 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return;
         }
         if linked.contains(&name_str.sym) {
-            self.write_variable(name_str, val_ref, span);
+            // The left side of `||` declared it. Its cell may not exist on this
+            // path, where that side failed before the variable.
+            match self.lookup_local(name_str.sym) {
+                Some(Local {
+                    mode: Mode::Cell(ptr),
+                    ty,
+                    ..
+                }) => self.start_cell(ptr, ty, val_ref),
+                _ => self.write_variable(name_str, val_ref, span),
+            }
             return;
         }
         let ty = self.local_repr_of(name_str.span.start);
         self.declare_variable(name_str.sym, name_str.span.start, ty, val_ref);
         linked.insert(name_str.sym);
+    }
+
+    /// A new cell with `value`, in representation `ty`, for the local whose cell
+    /// `ptr` holds.
+    fn start_cell(&mut self, ptr: Operand, ty: Type, value: Operand) {
+        let value = self.coerce(value, ty);
+        let cell = self.emit(Instruction::AllocCell { value }, Type::Ref);
+        self.emit(Instruction::Store { ptr, val: cell }, Type::Void);
     }
 
     /// Writes a variable that already exists.
@@ -161,8 +178,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 var_: false,
                 final_: false,
             } if self.ctx.symbol_name(name.sym) != "_" => {
-                !inner.contains(&name.sym)
-                    && plain(self.named_constant(name.sym).map(|(_, t)| t))
+                !inner.contains(&name.sym) && plain(self.named_constant(name.sym).map(|(_, t)| t))
             }
             PatternKind::Variable {
                 ty: _,
@@ -957,14 +973,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let local = case_scopes[i][&name_str].clone();
                     if let Mode::Cell(ptr) = &local.mode {
                         let value = self.read_local(&local);
-                        let cell = self.emit(Instruction::AllocCell { value }, Type::Ref);
-                        self.emit(
-                            Instruction::Store {
-                                ptr: ptr.clone(),
-                                val: cell,
-                            },
-                            Type::Void,
-                        );
+                        self.start_cell(ptr.clone(), local.ty, value);
                     }
                 }
                 self.terminate(Terminator::Branch(bodies[i]));
@@ -999,14 +1008,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     Mode::Cell(ptr) => {
                         // The last case did not run its declarator on this
                         // path: create the cell that the captured body uses.
-                        let cell = self.emit(Instruction::AllocCell { value: val_ref }, Type::Ref);
-                        self.emit(
-                            Instruction::Store {
-                                ptr: ptr.clone(),
-                                val: cell,
-                            },
-                            Type::Void,
-                        );
+                        self.start_cell(ptr.clone(), dest.ty, val_ref);
                     }
                     Mode::Value(_) | Mode::Environment { .. } => {
                         unreachable!("variable declared by case")

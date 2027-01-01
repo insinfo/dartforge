@@ -75,6 +75,10 @@ struct Walk<'x, 'a> {
     /// Local functions that cannot be direct because of their shape (generic,
     /// `async`/generator, optional or named parameter, reads an outer `late`).
     discarded_set: HashSet<FunctionId>,
+    /// The pattern is the right side of a `||`: its variables are those that the
+    /// left side declared, and the lowering has them at the offsets of the left
+    /// (`FnBuilder::link_default`).
+    second_side: bool,
     /// Offsets of the `late` declarations.
     lates: HashSet<usize>,
     /// The initializer of each `late` declaration that has one: a closure
@@ -111,6 +115,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             local_functions: HashMap::new(),
             refs: Vec::new(),
             discarded_set: HashSet::new(),
+            second_side: false,
             lates: HashSet::new(),
             late_inits: HashMap::new(),
             walking_late_inits: HashSet::new(),
@@ -472,7 +477,11 @@ impl<'x, 'a> Walk<'x, 'a> {
             PatternKind::Wildcard { .. } => {}
             PatternKind::Variable { name, .. } => {
                 if declares {
-                    self.declare(*name);
+                    let other = self.second_side
+                        && (self.scopes.last()).is_some_and(|s| s.contains_key(&name.sym));
+                    if !other {
+                        self.declare(*name);
+                    }
                 } else {
                     match self.lookup(name.sym) {
                         Some(d) => {
@@ -498,7 +507,13 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             PatternKind::Constant(e) => self.expr(*e),
             PatternKind::Relational { value, .. } => self.expr(*value),
-            PatternKind::Or(a, b) | PatternKind::And(a, b) => {
+            PatternKind::Or(a, b) => {
+                self.pattern(*a, declares);
+                let outer = std::mem::replace(&mut self.second_side, true);
+                self.pattern(*b, declares);
+                self.second_side = outer;
+            }
+            PatternKind::And(a, b) => {
                 self.pattern(*a, declares);
                 self.pattern(*b, declares);
             }
