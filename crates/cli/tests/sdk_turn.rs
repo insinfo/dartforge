@@ -6,13 +6,14 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn compile(source: &Path, cache: &Path, executable: &Path) -> Child {
+fn compile(source: &Path, cache: &Path, executable: &Path, tell: bool) -> Child {
     Command::new(env!("CARGO_BIN_EXE_dartforge"))
         .arg("compile-native")
         .arg(source)
         .arg("-o")
         .arg(executable)
         .env("DARTFORGE_NATIVE_CACHE", cache)
+        .env("DARTFORGE_TELL_WAIT", if tell { "1" } else { "0" })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -45,13 +46,14 @@ fn a_process_that_dies_gives_its_turn_to_the_next_one() {
         std::thread::sleep(Duration::from_millis(20));
     };
 
-    let mut first = compile(&source, &cache, &executable(0));
+    let mut first = compile(&source, &cache, &executable(0), false);
     while directories(&cache) != (1, 0) {
         assert!(first.try_wait().unwrap().is_none(), "no SDK was generated");
         wait();
     }
-    let mut others = [1, 2].map(|k| compile(&source, &cache, &executable(k)));
-    // Long enough for both of them to say that they wait.
+    // Only the first of them says that it waits.
+    let mut others = [1, 2].map(|k| compile(&source, &cache, &executable(k), k == 1));
+    // Long enough for it to say so.
     let until = Instant::now() + Duration::from_secs(10);
     while Instant::now() < until && directories(&cache) == (1, 0) {
         wait();
@@ -69,7 +71,8 @@ fn a_process_that_dies_gives_its_turn_to_the_next_one() {
         let output = child.wait_with_output().unwrap();
         let text = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "{text}");
-        assert!(text.contains("Waiting for another dartforge"), "{text}");
+        let told = text.contains("Waiting for another dartforge");
+        assert_eq!(told, k == 0, "{text}");
         let program = Command::new(executable(k + 1)).output().unwrap();
         assert_eq!(program.stdout.trim_ascii_end(), b"turn");
     }

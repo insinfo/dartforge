@@ -66,12 +66,23 @@ pub(crate) fn turn(dir: &Path, what: &str) -> Option<std::fs::File> {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(TryLockError::WouldBlock) => {
-                eprintln!("Waiting for another dartforge process to prepare {what}...");
+                if tells_wait() {
+                    eprintln!("Waiting for another dartforge process to prepare {what}...");
+                }
                 return file.lock().is_ok().then_some(file);
             }
             Err(TryLockError::Error(_)) => return None,
         }
     }
+}
+
+/// Whether a process says that it waits for its turn: to a person who looks at a
+/// terminal, or where `DARTFORGE_TELL_WAIT=1` asks for it. Anywhere else the text would be
+/// in what a program run by `dartforge run` writes to its standard error.
+fn tells_wait() -> bool {
+    use std::io::IsTerminal;
+    std::io::stderr().is_terminal()
+        || std::env::var_os("DARTFORGE_TELL_WAIT").is_some_and(|v| v == "1")
 }
 
 /// What tells this machine from the others that use the same cache over a network,
