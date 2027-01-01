@@ -496,7 +496,7 @@ jobs:
       - name: Build dartforge (native, jit)
         run: cargo build --locked --release -p dartforge-cli --features native,jit -p dartforge-jit
       - name: Explicit memory selection in the CLI (AOT, JIT and reload)
-        run: cargo test --locked --release -p dartforge-cli --features native,jit --test memory_cli --test sdk_turn -- --include-ignored
+        run: cargo test --locked --release -p dartforge-cli --features native,jit --test memory_cli --test sdk_turn --test redirecting_factory -- --include-ignored
       - name: Owned return through the native boundary (AOT Unix)
         shell: bash
         run: python3 scripts/prove-arc-aot.py arc_native_port_owned --features embedded-llvm
