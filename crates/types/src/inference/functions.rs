@@ -4302,7 +4302,9 @@ fn closure_returns(
     for &(e, s) in &fc.returned_expressions {
         let error = match fc.modifier {
             AsyncModifier::None => {
-                if matches!(inf.table.get(s), Type::Void) {
+                if matches!(inf.table.get(r), Type::Void) {
+                    !matches!(inf.table.get(s), Type::Void | Type::Dynamic | Type::Null)
+                } else if matches!(inf.table.get(s), Type::Void) {
                     !is_void_dyn(inf, r)
                 } else {
                     !inf.assignable(s, r)
