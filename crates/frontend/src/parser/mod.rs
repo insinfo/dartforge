@@ -482,6 +482,10 @@ pub struct Parser<'s, 'i> {
     /// Nesting depth of expressions/statements, to reject pathological input
     /// before blowing the stack.
     pub(crate) depth: u32,
+    /// How many `expression`s and statements are open, each counted on its own
+    /// ([`MAX_NESTED`]).
+    pub(crate) expression_depth: u32,
+    pub(crate) statement_depth: u32,
     /// Inside an `async`/`async*` body: `await` and `yield` are keywords.
     pub(crate) in_async: bool,
     /// Inside a `sync*`/`async*` body: `yield` is a keyword.
@@ -606,8 +610,15 @@ pub(crate) enum MemberOwner {
     ExtensionType,
 }
 
-/// Nesting limit before a depth diagnostic.
-pub const MAX_DEPTH: u32 = 512;
+/// How many expressions may be open, and how many statements: the limit of the
+/// SDK's parser (`expressionDepth` and `statementDepth`, `parser_impl.dart`).
+pub const MAX_NESTED: u32 = 501;
+
+/// How many levels of any kind may be open. The SDK's parser counts neither
+/// operators, conditionals, assignments, collection elements, types nor
+/// patterns; it stops with its stack. This limit is below what the stack of a
+/// compilation holds.
+pub const MAX_DEPTH: u32 = 5000;
 
 impl<'s, 'i> Parser<'s, 'i> {
     pub(crate) fn new(source: &'s str, tokens: Vec<Token>, interner: &'i mut Interner) -> Self {
@@ -620,6 +631,8 @@ impl<'s, 'i> Parser<'s, 'i> {
             diagnostics: Vec::new(),
             skipped: Vec::new(),
             depth: 0,
+            expression_depth: 0,
+            statement_depth: 0,
             in_async: false,
             in_generator: false,
             in_type_args: 0,
@@ -1203,7 +1216,12 @@ impl<'s, 'i> Parser<'s, 'i> {
 
     /// Enters a nesting level; fails beyond [`MAX_DEPTH`].
     pub(crate) fn enter(&mut self) -> PResult<()> {
-        if self.depth >= MAX_DEPTH {
+        self.enter_below(self.depth, MAX_DEPTH)
+    }
+
+    /// [`Self::enter`] when fewer than `limit` of the `open` ones are.
+    pub(crate) fn enter_below(&mut self, open: u32, limit: u32) -> PResult<()> {
+        if open >= limit || self.depth >= MAX_DEPTH {
             return Err(self.error(codes::parser::STACK_OVERFLOW, &[]));
         }
         self.depth += 1;

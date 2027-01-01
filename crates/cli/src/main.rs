@@ -2,6 +2,7 @@
 use std::{env, path::PathBuf, process::ExitCode};
 mod analyze;
 mod engine;
+mod failure;
 mod format;
 mod jit;
 mod macros;
@@ -25,7 +26,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "native")]
     let args = {
         let mut args = args;
-        native::select_destination(&mut args)?;
+        native::select_destination(&mut args).map_err(failure::usage)?;
         args
     };
     if args.first().is_some_and(|arg| arg == "abi-info") {
@@ -140,7 +141,7 @@ fn command() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
-            ExitCode::FAILURE
+            ExitCode::from(failure::code(&*e))
         }
     }
 }

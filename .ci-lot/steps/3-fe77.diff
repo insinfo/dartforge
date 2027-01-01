@@ -1,0 +1,727 @@
+diff --git a/corpus/js/853_values_of_the_constants_of_the_sdk.dart b/corpus/js/853_values_of_the_constants_of_the_sdk.dart
+new file mode 100644
+index 000000000..7af811ba9
+--- /dev/null
++++ b/corpus/js/853_values_of_the_constants_of_the_sdk.dart
+@@ -0,0 +1,53 @@
++// The constants of the SDK have their values where a constant is evaluated: in
++// an assertion, in a condition and in the text of a constant string.
++import 'dart:convert';
++import 'dart:math';
++
++class Holder {
++  final Object? value;
++  const Holder(this.value);
++}
++
++class Pause {
++  final Duration length;
++  final String kind;
++  const Pause(this.length)
++      : assert(identical(length, Duration.zero) ||
++            identical(length, const Duration(seconds: 1))),
++        kind = identical(length, Duration.zero) ? 'none' : 'one second';
++}
++
++const none = Pause(Duration());
++const second = Pause(Duration(milliseconds: 1000));
++
++const zero = identical(Duration.zero, Duration());
++const nested = identical(Holder(Duration.zero), Holder(Duration()));
++const listed = identical([Duration.zero], [Duration()]);
++const codec = identical(Holder(utf8), Holder(Utf8Codec()));
++const other = identical(Holder(utf8), Holder(latin1));
++const infinite = double.infinity == 1 / 0;
++const mark = unicodeBomCharacterRune == 0xFEFF;
++const day = Duration.secondsPerDay == 86400 ? 'a day' : 1 ~/ 0;
++const angle = pi > 3 && pi < 4;
++const text = '$zero $nested $listed $codec $other $infinite $mark $day $angle';
++
++const names = {
++  Holder(Duration.zero): 'zero',
++  Holder(Duration(seconds: 1)): 'second',
++  Holder(utf8): 'utf8',
++  Holder(json): 'json',
++  Holder(pi): 'pi',
++};
++
++void main() {
++  print(text);
++  print('${none.kind}, ${second.kind}');
++  print('${none.length == Duration.zero} ${second.length.inMilliseconds}');
++  print(names.length);
++  print(names[const Holder(Duration())]);
++  print(names[const Holder(Duration(milliseconds: 1000))]);
++  print(names[const Holder(JsonCodec())]);
++  print(names[const Holder(3.1415926535897932)]);
++  if (nested) print('nested');
++  if (!other) print('not the other');
++}
+diff --git a/crates/dev/src/lib.rs b/crates/dev/src/lib.rs
+index 801038233..ed30e64b4 100644
+--- a/crates/dev/src/lib.rs
++++ b/crates/dev/src/lib.rs
+@@ -674,6 +674,7 @@ impl Session {
+         rel.bodies = t.elapsed();
+ 
+         let t = Instant::now();
++        world.infer_sdk_constants(&self.interner, &mut bodies, &inferred);
+         // Those of the other libraries were judged, and their warnings printed,
+         // by the revision that compiled them.
+         let mut compiled = vec![false; world.program.libraries.len()];
+@@ -701,6 +702,7 @@ impl Session {
+             typed,
+             outline_count,
+         );
++        bodies.drop_sdk_constants();
+         if unsettling {
+             // The emission needs less than the analysis left free.
+             dartforge_allocator::trim();
+diff --git a/crates/dev/src/world.rs b/crates/dev/src/world.rs
+index f03e76596..83f0344ee 100644
+--- a/crates/dev/src/world.rs
++++ b/crates/dev/src/world.rs
+@@ -399,6 +399,27 @@ impl World {
+         }
+     }
+ 
++    /// Infers the constants of the SDK that the libraries `inferred` cite, for
++    /// the evaluation of theirs.
++    pub fn infer_sdk_constants(
++        &mut self,
++        interner: &Interner,
++        bodies: &mut BodyTypes,
++        inferred: &HashSet<LibraryId>,
++    ) {
++        let mut of: Vec<LibraryId> = inferred.iter().copied().collect();
++        of.sort_unstable();
++        dartforge_types::const_eval::infer_sdk_constants(
++            &self.program,
++            interner,
++            &mut self.table,
++            &self.core,
++            &mut self.outline,
++            bodies,
++            &of,
++        );
++    }
++
+     /// Takes back what [`World::lend_cited`] lent.
+     pub fn return_cited(&mut self, bodies: &mut BodyTypes, lent: &[LibraryId]) {
+         for l in lent {
+diff --git a/crates/emit_js/src/lib.rs b/crates/emit_js/src/lib.rs
+index c4856a602..b4567977a 100644
+--- a/crates/emit_js/src/lib.rs
++++ b/crates/emit_js/src/lib.rs
+@@ -1214,7 +1214,7 @@ pub fn compile_with_options<R>(
+     } else {
+         &user_libraries
+     };
+-    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
++    let (mut bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
+         &program,
+         &interner,
+         &mut table,
+@@ -1225,8 +1225,20 @@ pub fn compile_with_options<R>(
+     );
+     rel.phase("body inference", t);
+     // The compile-time errors refuse the program, as with the official
+-    // compilers; they are looked for before pruning. SDK constants remain
+-    // opaque; their public declarations still determine constructor legality.
++    // compilers; they are looked for before pruning. Of the SDK, only the
++    // constants that the program cites are evaluated; the public declarations
++    // determine constructor legality.
++    let t = Instant::now();
++    dartforge_types::const_eval::infer_sdk_constants(
++        &program,
++        &interner,
++        &mut table,
++        &core,
++        &mut outline,
++        &mut bodies,
++        &user_libraries,
++    );
++    rel.phase("constants of the SDK", t);
+     let t = Instant::now();
+     let inferred = user_libraries.iter().copied().collect();
+     let outline_count = outline_diags.len();
+@@ -1251,6 +1263,7 @@ pub fn compile_with_options<R>(
+         typed,
+         outline_count,
+     );
++    bodies.drop_sdk_constants();
+     if language.internal_libraries {
+         errors.retain(|e| !rejection::is_internal_library(e));
+     }
+diff --git a/crates/emit_native/src/lib.rs b/crates/emit_native/src/lib.rs
+index 854230916..56958fbad 100644
+--- a/crates/emit_native/src/lib.rs
++++ b/crates/emit_native/src/lib.rs
+@@ -688,7 +688,7 @@ fn emit_ir_internal(
+         .filter(|(_, lib)| !lib.is_sdk)
+         .map(|(i, _)| dartforge_elements::model::LibraryId(i as u32))
+         .collect();
+-    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
++    let (mut bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
+         &program,
+         &interner,
+         &mut table,
+@@ -697,10 +697,20 @@ fn emit_ir_internal(
+         &user_libraries,
+         true,
+     );
++    dartforge_types::const_eval::infer_sdk_constants(
++        &program,
++        &interner,
++        &mut table,
++        &core,
++        &mut outline,
++        &mut bodies,
++        &user_libraries,
++    );
+     // The compile-time errors refuse the program, as with the official
+     // compilers (`dartforge_analysis::rejection`, the same as the JS compilers');
+     // legality is independent of reachability and of what the lowering supports.
+-    // SDK bodies stay opaque, with their public declarations available.
++    // Of the SDK, whose public declarations are available, only the constants
++    // that the program cites have their bodies.
+     let inferred = user_libraries.iter().copied().collect();
+     let outline_count = outline_diags.len();
+     let typed = outline_units
+@@ -724,6 +734,7 @@ fn emit_ir_internal(
+         typed,
+         outline_count,
+     );
++    bodies.drop_sdk_constants();
+     if !errors.is_empty() {
+         return Err(refusal(&errors, &rejection::summary(&errors)));
+     }
+diff --git a/crates/parity/src/analysis.rs b/crates/parity/src/analysis.rs
+index 15fe72c49..373c06511 100644
+--- a/crates/parity/src/analysis.rs
++++ b/crates/parity/src/analysis.rs
+@@ -906,10 +906,7 @@ impl Resident {
+     ) -> Option<R> {
+         let mut world = self.world.take()?;
+         let last = world.last.take().unwrap_or_else(|| LastBodies {
+-            bodies: dartforge_types::BodyTypes {
+-                units: vec![Default::default(); world.program.units.len()],
+-                used_extensions: Default::default(),
+-            },
++            bodies: dartforge_types::BodyTypes::empty(world.program.units.len()),
+             libraries: Vec::new(),
+         });
+         let World {
+@@ -2979,7 +2976,7 @@ impl Engine {
+         // analyzer resolves the constant initializers of every library at link
+         // time (`ConstantInitializersResolver`) and evaluates them on demand
+         // (`computeConstantValue`); here they are inferred, reporting nothing
+-        // of theirs. The SDK stays opaque (a valid unknown value).
++        // of theirs. Of the SDK, only the constants that they cite are.
+         let mut inferred: HashSet<LibraryId> = own_libs.iter().copied().collect();
+         let frozen_end = program.frozen.map_or(0, |f| f.libraries);
+         if cited.collections != table.collections() {
+@@ -3039,6 +3036,13 @@ impl Engine {
+             }
+         }
+         // Constants (`ConstantVerifier`), reported only on the batch's.
++        if let Some(bodies) = &mut bodies {
++            let mut of: Vec<LibraryId> = inferred.iter().copied().collect();
++            of.sort_unstable();
++            dartforge_types::const_eval::infer_sdk_constants(
++                program, interner, table, core, outline, bodies, &of,
++            );
++        }
+         times.mark("cited constants");
+         if let Some(bodies) = &bodies {
+             // The exhaustiveness on which 3.6.2 throws removes the whole library.
+@@ -3817,6 +3821,9 @@ impl Engine {
+                 }
+             }
+         }
++        if let Some(bodies) = &mut bodies {
++            bodies.drop_sdk_constants();
++        }
+         if keep_bodies
+             && let Some(bodies) = bodies.take()
+             && let Some(world) = kept.world.as_mut()
+diff --git a/crates/types/src/const_eval/citations.rs b/crates/types/src/const_eval/citations.rs
+index 790498547..7a39969b2 100644
+--- a/crates/types/src/const_eval/citations.rs
++++ b/crates/types/src/const_eval/citations.rs
+@@ -12,6 +12,7 @@
+ //! A constructor also has the default values that its `super.x` take from the
+ //! constructors above ([`crate::super_parameters`]).
+ 
++use crate::BodyRef;
+ use crate::resolved::{BodyTypes, MemberRef, Resolved};
+ use crate::super_parameters::{declaration, written_default};
+ use dartforge_diagnostics::Span;
+@@ -43,6 +44,9 @@ pub struct Citations {
+     pending: Vec<Cited>,
+     /// The libraries with every expression looked at from the start.
+     whole: HashSet<LibraryId>,
++    /// The same as `pending`, of the SDK, when the walk is over the SDK
++    /// ([`Citations::of_sdk`]).
++    sdk: Option<Vec<Cited>>,
+ }
+ 
+ impl Citations {
+@@ -53,9 +57,31 @@ impl Citations {
+         interner: &Interner,
+         bodies: &BodyTypes,
+         of: &[LibraryId],
++    ) -> Citations {
++        Citations::walk(program, interner, bodies, of, None)
++    }
++
++    /// The constants of the SDK that the expressions of the libraries `of`
++    /// cite; the walk goes on with [`Citations::follow_sdk`].
++    pub fn of_sdk(
++        program: &Program,
++        interner: &Interner,
++        bodies: &BodyTypes,
++        of: &[LibraryId],
++    ) -> Citations {
++        Citations::walk(program, interner, bodies, of, Some(Vec::new()))
++    }
++
++    fn walk(
++        program: &Program,
++        interner: &Interner,
++        bodies: &BodyTypes,
++        of: &[LibraryId],
++        sdk: Option<Vec<Cited>>,
+     ) -> Citations {
+         let mut c = Citations {
+             whole: of.iter().copied().collect(),
++            sdk,
+             ..Citations::default()
+         };
+         for (i, k) in program.classes.iter().enumerate() {
+@@ -97,8 +123,43 @@ impl Citations {
+     /// Looks at the constants cited so far, whose libraries
+     /// ([`Citations::libraries`]) have their bodies in `bodies`.
+     pub fn follow(&mut self, program: &Program, bodies: &BodyTypes) {
++        let pending = std::mem::take(&mut self.pending);
++        self.follow_each(program, bodies, pending);
++    }
++
++    /// Looks at the constants of the SDK cited so far, whose declarations
++    /// ([`Citations::sdk_pieces`]) have their bodies in `bodies`.
++    pub fn follow_sdk(&mut self, program: &Program, bodies: &BodyTypes) {
++        let pending = self.sdk.as_mut().map(std::mem::take).unwrap_or_default();
++        self.follow_each(program, bodies, pending);
++    }
++
++    /// The declarations of the SDK that hold the constants still to be looked
++    /// at: the initializers and the `const` constructors.
++    pub fn sdk_pieces(&self, program: &Program) -> Vec<BodyRef> {
++        let mut pieces = Vec::new();
++        for cited in self.sdk.iter().flatten() {
++            match *cited {
++                Cited::Variable(v) => pieces.push(BodyRef::Variable(v)),
++                Cited::Default(f, _) => pieces.push(BodyRef::Function(f)),
++                Cited::Class(k) => {
++                    let class = program.class(k);
++                    let constructors = class.constructors().into_iter().map(|(_, f)| f);
++                    let constant = constructors.filter(|&f| program.function(f).const_);
++                    pieces.extend(constant.map(BodyRef::Function));
++                    let fields = (class.fields.iter())
++                        .filter(|&&v| !program.variable(v).static_ && has_initializer(program, v));
++                    let variables = fields.chain(&class.enum_constants);
++                    pieces.extend(variables.map(|&v| BodyRef::Variable(v)));
++                }
++            }
++        }
++        pieces
++    }
++
++    fn follow_each(&mut self, program: &Program, bodies: &BodyTypes, pending: Vec<Cited>) {
+         let mut spans: BTreeMap<u32, Vec<Span>> = BTreeMap::new();
+-        for cited in std::mem::take(&mut self.pending) {
++        for cited in pending {
+             match cited {
+                 Cited::Variable(v) => {
+                     if let Some((u, span)) = variable_span(program, v) {
+@@ -267,12 +328,17 @@ impl Citations {
+ 
+     fn cite(&mut self, program: &Program, cited: Cited) {
+         let lib = library_of(program, cited);
+-        // The SDK is opaque: a valid unknown value.
+-        if !self.whole.contains(&lib)
+-            && !program.library(lib).uri.starts_with("dart:")
+-            && self.seen.insert(cited)
+-        {
+-            self.pending.push(cited);
++        if self.whole.contains(&lib) {
++            return;
++        }
++        // The other walk sees the constants of the SDK.
++        let pending = match (&mut self.sdk, program.library(lib).is_sdk) {
++            (None, false) => &mut self.pending,
++            (Some(sdk), true) => sdk,
++            _ => return,
++        };
++        if self.seen.insert(cited) {
++            pending.push(cited);
+         }
+     }
+ }
+@@ -340,6 +406,10 @@ fn default_span(program: &Program, f: FunctionElementId, i: usize) -> Option<(Un
+     Some((unit, program.unit(unit).ast.expr(value).span))
+ }
+ 
++fn has_initializer(program: &Program, v: VariableId) -> bool {
++    variable_span(program, v).is_some()
++}
++
+ /// Where the initializer of `v` is (of an enum constant, its arguments).
+ fn variable_span(program: &Program, v: VariableId) -> Option<(UnitId, Span)> {
+     let of_list = |u: UnitId, list: &ast::VariableList, index: usize| {
+diff --git a/crates/types/src/const_eval/evaluation.rs b/crates/types/src/const_eval/evaluation.rs
+index d5d45f7b8..cf65ffa7e 100644
+--- a/crates/types/src/const_eval/evaluation.rs
++++ b/crates/types/src/const_eval/evaluation.rs
+@@ -305,7 +305,35 @@ impl<'a> Engine<'a> {
+     }
+ 
+     fn inferred_(&self, u: UnitId) -> bool {
+-        self.the_inferred.contains(&self.program.unit(u).library)
++        let lib = self.program.unit(u).library;
++        // Of the SDK only what was inferred is evaluated ([`Engine::known`]).
++        self.the_inferred.contains(&lib)
++            || (!self.body.sdk_constants.is_empty() && self.program.library(lib).is_sdk)
++    }
++
++    /// Whether the declaration `piece` of the library `lib` has its body: that
++    /// of an inferred library, or one of the SDK that the constants cite.
++    fn known(&self, lib: LibraryId, piece: crate::BodyRef) -> bool {
++        self.the_inferred.contains(&lib) || self.body.sdk_constants.contains(&piece)
++    }
++
++    /// The value `r` of a declaration of the SDK. The SDK is not judged: what
++    /// cannot be evaluated there is unknown, except for an exception that the
++    /// arguments of the program cause.
++    fn of_sdk(&mut self, lib: LibraryId, r: Constant, typ: TypeId, arguments: bool) -> Constant {
++        match r {
++            Constant::Invalid(i)
++                if !self.the_inferred.contains(&lib)
++                    && !(arguments
++                        && i.exception
++                        && self
++                            .the_inferred
++                            .contains(&self.program.unit(i.unit).library)) =>
++            {
++                Constant::Value(self.unknown(typ))
++            }
++            r => r,
++        }
+     }
+ 
+     /// The resolved type of the annotation `ty` written in `u`, when recorded.
+@@ -3754,7 +3782,7 @@ impl<'a> Engine<'a> {
+             let r = Constant::Value(self.unknown(var_type));
+             return Some(r);
+         };
+-        if !self.the_inferred.contains(&lib) {
++        if !self.known(lib, crate::BodyRef::Variable(v)) {
+             // Not known, but the same constant as itself.
+             let mut x = self.unknown(var_type);
+             x.variable = var.const_.then_some(v);
+@@ -3781,9 +3809,10 @@ impl<'a> Engine<'a> {
+         let cx = Ctx::simple(unit_id, lib);
+         let const_ = self.program.variable(v).const_;
+         let saved = std::mem::take(&mut self.creation_args);
+-        let mut r = self.evaluate(&cx, init, const_);
++        let r = self.evaluate(&cx, init, const_);
+         self.creation_args = saved;
+         self.vars_stack.pop();
++        let mut r = self.of_sdk(lib, r, var_type, false);
+         if let Constant::Value(x) = &r
+             && const_
+             && !self.matches_type(x, var_type)
+@@ -3903,7 +3932,7 @@ impl<'a> Engine<'a> {
+         // `evaluation.dart:39-61`); the evaluation exception becomes
+         // `CONST_EVAL_THROWS_EXCEPTION` on it (`:350-376`).
+         let lib = self.program.class(k).library;
+-        if self.the_inferred.contains(&lib)
++        if self.known(lib, crate::BodyRef::Variable(v))
+             && let ast::DeclKind::Enum(en) = &self.ast(unit).decl(decl).kind
+             && let Some(cst) = en.constants.get(index)
+         {
+@@ -4382,7 +4411,8 @@ impl<'a> Engine<'a> {
+             return Constant::Value(self.unknown(typ));
+         };
+         if fe.factory
+-            || (!self.the_inferred.contains(&fe.library) && !self.structural_annotation(f))
++            || (!self.known(fe.library, crate::BodyRef::Function(f))
++                && !self.structural_annotation(f))
+             || fe.kind == FunctionKind::SyntheticConstructor
+                 && self.program.class(k).kind == ClassKind::MixinApplication
+         {
+@@ -4399,7 +4429,7 @@ impl<'a> Engine<'a> {
+             named_args,
+         );
+         self.constructors_in_progress.pop();
+-        r
++        self.of_sdk(fe.library, r, typ, true)
+     }
+ 
+     /// `_valueOf`.
+diff --git a/crates/types/src/const_eval/mod.rs b/crates/types/src/const_eval/mod.rs
+index 3d1fd73b2..93a8cfde7 100644
+--- a/crates/types/src/const_eval/mod.rs
++++ b/crates/types/src/const_eval/mod.rs
+@@ -25,6 +25,7 @@ use dartforge_elements::model::{
+ use dartforge_intern::Interner;
+ use std::collections::HashSet;
+ 
++pub use crate::inference::infer_sdk_constants;
+ pub(crate) use evaluation::forwards_const;
+ pub use exhaustiveness::WitnessPart;
+ pub use verifier::CODES;
+diff --git a/crates/types/src/inference/mod.rs b/crates/types/src/inference/mod.rs
+index 3d7969634..c867e040f 100644
+--- a/crates/types/src/inference/mod.rs
++++ b/crates/types/src/inference/mod.rs
+@@ -293,6 +293,96 @@ pub fn infer_bodies(
+     }
+ }
+ 
++/// Infers the declarations of the SDK whose values the constants of the
++/// libraries `of` read, into the tables of `bodies`, and records them in
++/// [`BodyTypes::sdk_constants`]. `of` are libraries that `bodies` already has.
++/// Nothing is reported: the SDK is not judged. Units of the SDK that have
++/// their tables from an earlier inference are only recorded.
++pub fn infer_sdk_constants(
++    program: &Program,
++    interner: &Interner,
++    table: &mut TypeTable,
++    core: &CoreTypes,
++    outline: &mut crate::resolve::OutlineTypes,
++    bodies: &mut BodyTypes,
++    of: &[LibraryId],
++) {
++    let mut citations =
++        crate::const_eval::citations::Citations::of_sdk(program, interner, bodies, of);
++    let mut pieces = citations.sdk_pieces(program);
++    if pieces.is_empty() {
++        return;
++    }
++    let sdk: Vec<LibraryId> = (0..program.libraries.len() as u32)
++        .map(LibraryId)
++        .filter(|&l| program.library(l).is_sdk)
++        .collect();
++    let ready: Vec<bool> = bodies.units.iter().map(|u| u.has_tables()).collect();
++    let mut inf = BodyInferrer::with_tables(
++        program,
++        interner,
++        table,
++        core,
++        outline,
++        Some(UnitId(u32::MAX)),
++        None,
++    );
++    std::mem::swap(&mut inf.body_types, bodies);
++    inf.only_libraries = Some(sdk.iter().map(|l| l.0).collect());
++    inf.record_locals = true;
++    let mut started = false;
++    while !pieces.is_empty() {
++        for piece in pieces {
++            if !inf.body_types.sdk_constants.insert(piece) {
++                continue;
++            }
++            if unit_of_body(program, piece).is_none_or(|u| ready[u.0 as usize]) {
++                continue;
++            }
++            if !started {
++                started = true;
++                inf.allocate_bodies_of(&sdk);
++                inf.use_retained_sketch();
++                inf.note_formals();
++                inf.complete_field_overrides();
++                inf.infer_overrides();
++                inf.complete_formals();
++            }
++            match piece {
++                BodyRef::Variable(v) => inf.reinfer_variable(v),
++                BodyRef::Function(f) => functions::infer_declared_function(&mut inf, f),
++            }
++        }
++        citations.follow_sdk(program, &inf.body_types);
++        pieces = citations.sdk_pieces(program);
++    }
++    if started {
++        let units = inf.body_types.units.iter().enumerate();
++        let new = units.filter(|(i, u)| u.has_tables() && !ready[*i]);
++        inf.body_types.sdk_constant_units = new.map(|(i, _)| i).collect();
++    }
++    std::mem::swap(&mut inf.body_types, bodies);
++}
++
++/// The unit in which `body` is written; `None` for a synthetic declaration.
++fn unit_of_body(program: &Program, body: BodyRef) -> Option<UnitId> {
++    use dartforge_elements::model::FunctionRef;
++    match body {
++        BodyRef::Variable(v) => match program.variable(v).node {
++            VariableRef::TopLevel { unit, .. }
++            | VariableRef::Field { unit, .. }
++            | VariableRef::EnumConstant { unit, .. } => Some(unit),
++            _ => None,
++        },
++        BodyRef::Function(f) => match program.function(f).node {
++            FunctionRef::Function { unit, .. } | FunctionRef::Constructor { unit, .. } => {
++                Some(unit)
++            }
++            _ => None,
++        },
++    }
++}
++
+ /// What the inference passes over one program share when they run one after
+ /// the other (the analysis engine runs one pass per library): results that
+ /// do not depend on the pass. Without it, each pass recomputed the interfaces
+@@ -715,6 +805,8 @@ impl<'a> BodyInferrer<'a> {
+             body_types: BodyTypes {
+                 units,
+                 used_extensions: std::collections::HashSet::new(),
++                sdk_constants: std::collections::HashSet::new(),
++                sdk_constant_units: Vec::new(),
+             },
+             only_libraries: None,
+             only_mask: Vec::new(),
+diff --git a/crates/types/src/resolved.rs b/crates/types/src/resolved.rs
+index 778084337..b4f9d1105 100644
+--- a/crates/types/src/resolved.rs
++++ b/crates/types/src/resolved.rs
+@@ -484,6 +484,32 @@ pub struct BodyTypes {
+         dartforge_elements::model::LibraryId,
+         dartforge_elements::model::ExtensionId,
+     )>,
++    /// The declarations of the SDK that the constant evaluation may read: the
++    /// constants that the program cites and what they cite in turn
++    /// ([`crate::const_eval::infer_sdk_constants`]). A constant of the SDK that
++    /// is not here is unknown.
++    pub sdk_constants: std::collections::HashSet<crate::BodyRef>,
++    /// The units of the SDK that have tables only for `sdk_constants`.
++    pub(crate) sdk_constant_units: Vec<usize>,
++}
++
++impl BodyTypes {
++    /// The tables of a program of `units` units of which no body was inferred.
++    pub fn empty(units: usize) -> BodyTypes {
++        BodyTypes {
++            units: vec![UnitBodyTypes::default(); units],
++            ..BodyTypes::default()
++        }
++    }
++
++    /// Gives back the tables of the SDK that only the evaluation of constants
++    /// needed.
++    pub fn drop_sdk_constants(&mut self) {
++        self.sdk_constants = Default::default();
++        for unit in std::mem::take(&mut self.sdk_constant_units) {
++            self.units[unit] = UnitBodyTypes::default();
++        }
++    }
+ }
+ 
+ /// A local (variable, parameter or local function) visible at a point of
+diff --git a/crates/types/tests/bodies.rs b/crates/types/tests/bodies.rs
+index 12dcaf94b..09983575e 100644
+--- a/crates/types/tests/bodies.rs
++++ b/crates/types/tests/bodies.rs
+@@ -3772,7 +3772,7 @@ fn diagnostics_in_mode(
+     let (mut outline, _) = resolve_outline(&prog, &interner, &mut table, &core);
+     let entry = prog.entry.expect("the entry library");
+     // As the native compiler: the entry library's bodies, with its locals.
+-    let (bodies, mut diags) = dartforge_types::infer_library_bodies_with_locals(
++    let (mut bodies, mut diags) = dartforge_types::infer_library_bodies_with_locals(
+         &prog,
+         &interner,
+         &mut table,
+@@ -3780,6 +3780,15 @@ fn diagnostics_in_mode(
+         &mut outline,
+         &[entry],
+     );
++    dartforge_types::const_eval::infer_sdk_constants(
++        &prog,
++        &interner,
++        &mut table,
++        &core,
++        &mut outline,
++        &mut bodies,
++        &[entry],
++    );
+     let constants = dartforge_types::const_eval::verify(
+         &prog,
+         &interner,
+@@ -3929,8 +3938,8 @@ fn type_literals_with_arguments_have_their_own_value() {
+ 
+ #[test]
+ fn a_constant_that_is_not_known_is_neither_equal_nor_different() {
+-    // The evaluator does not know the constants of the SDK (`Duration.zero`,
+-    // `utf8`): what depends on one of them stays open.
++    // Constants of the SDK inside others (`Duration.zero`, `utf8`), which the
++    // evaluator may not know.
+     let declarations = "import 'dart:convert';
+         class W { final Object? a; const W(this.a); }
+         enum Pace {
+@@ -3980,6 +3989,56 @@ fn a_constant_that_is_not_known_is_neither_equal_nor_different() {
+     }
+ }
+ 
++#[test]
++fn constants_of_the_sdk_have_their_values() {
++    let declarations = "import 'dart:convert';
++        import 'dart:math';
++        class W { final Object? a; const W(this.a); }
++        class Short {
++          final Duration length;
++          const Short(this.length)
++              : assert(identical(length, Duration.zero) || identical(length, const Duration(seconds: 1)));
++        }";
++    let accepted = format!(
++        "{declarations}
++        const once = Duration.millisecondsPerSecond == 1000 ? 'thousand' : 1 ~/ 0;
++        void main() {{
++          print(const {{W(Duration.zero), W(Duration(seconds: 1)), W(utf8), W(latin1), W(pi), W(3)}});
++          print(const [Short(Duration()), Short(Duration(milliseconds: 1000))]);
++          print(once);
++        }}"
++    );
++    let Some(diags) = constant_diagnostics_of(&accepted) else {
++        return;
++    };
++    assert!(diags.is_empty(), "{diags:?}");
++    for pair in [
++        "W(Duration.zero), W(Duration())",
++        "W(Duration(seconds: 1)), W(Duration(milliseconds: 1000))",
++        "W(utf8), W(Utf8Codec())",
++        "W(double.infinity), W(1 / 0)",
++        "W(double.nan), W(0 / 0)",
++        "W(unicodeBomCharacterRune), W(0xFEFF)",
++        "W(Point(1, 2)), W(Point<int>(1, 2))",
++        "W(Duration.secondsPerDay), W(86400)",
++        "W(Object()), W(Object())",
++    ] {
++        let source = format!("{declarations} void main() {{ print(const {{{pair}}}); }}");
++        let diags = constant_diagnostics_of(&source).unwrap();
++        assert!(
++            code_names(&diags).contains(&"equal_elements_in_const_set"),
++            "{pair}: {diags:?}"
++        );
++    }
++    let source =
++        format!("{declarations} void main() {{ print(const Short(Duration(seconds: 2))); }}");
++    let diags = constant_diagnostics_of(&source).unwrap();
++    assert!(
++        code_names(&diags).contains(&"const_eval_throws_exception"),
++        "{diags:?}"
++    );
++}
++
+ #[test]
+ fn local_annotation_arguments_are_implicit_constant_creations() {
+     // `@C(C(42))` on a local: the argument is resolved as a creation in the

@@ -1214,7 +1214,7 @@ pub fn compile_with_options<R>(
     } else {
         &user_libraries
     };
-    let (bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
+    let (mut bodies, body_diags, body_units) = dartforge_types::infer_library_bodies_with_units(
         &program,
         &interner,
         &mut table,
@@ -1225,8 +1225,20 @@ pub fn compile_with_options<R>(
     );
     rel.phase("body inference", t);
     // The compile-time errors refuse the program, as with the official
-    // compilers; they are looked for before pruning. SDK constants remain
-    // opaque; their public declarations still determine constructor legality.
+    // compilers; they are looked for before pruning. Of the SDK, only the
+    // constants that the program cites are evaluated; the public declarations
+    // determine constructor legality.
+    let t = Instant::now();
+    dartforge_types::const_eval::infer_sdk_constants(
+        &program,
+        &interner,
+        &mut table,
+        &core,
+        &mut outline,
+        &mut bodies,
+        &user_libraries,
+    );
+    rel.phase("constants of the SDK", t);
     let t = Instant::now();
     let inferred = user_libraries.iter().copied().collect();
     let outline_count = outline_diags.len();
@@ -1251,6 +1263,7 @@ pub fn compile_with_options<R>(
         typed,
         outline_count,
     );
+    bodies.drop_sdk_constants();
     if language.internal_libraries {
         errors.retain(|e| !rejection::is_internal_library(e));
     }

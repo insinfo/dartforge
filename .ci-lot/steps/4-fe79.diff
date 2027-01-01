@@ -1,0 +1,468 @@
+diff --git a/corpus/js/856_more_than_500_nested_operators_and_elements.dart b/corpus/js/856_more_than_500_nested_operators_and_elements.dart
+new file mode 100644
+index 000000000..4378db3a1
+--- /dev/null
++++ b/corpus/js/856_more_than_500_nested_operators_and_elements.dart
+@@ -0,0 +1,19 @@
++// More levels than 500 of what the SDK's parser does not count: operators,
++// conditionals, elements of a collection, assignments and patterns.
++
++bool flag = DateTime.now().year > 0;
++
++void main() {
++  print(!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!flag);
++  print(- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - (flag ? 7 : 8));
++  print(!flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : !flag ? 1 : 2);
++  print([if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) if (flag) 3]);
++  var a = 0;
++  print(a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = a = 4);
++  Object? list = 5;
++  for (var i = 0; i < 503; i++) {
++    list = [list];
++  }
++  if (list case [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[final int found]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]) print(found);
++  print(((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((6)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
++}
+diff --git a/crates/formatter/src/syntax/parser/declarations.rs b/crates/formatter/src/syntax/parser/declarations.rs
+index ed817185b..29b879dac 100644
+--- a/crates/formatter/src/syntax/parser/declarations.rs
++++ b/crates/formatter/src/syntax/parser/declarations.rs
+@@ -2064,14 +2064,13 @@ impl Parser<'_> {
+         if self.kw(self.pos, Keyword::Throw) {
+             return self.expression_without_cascade();
+         }
+-        self.enter_()?;
+-        let r = self.precedence(
+-            super::prec::ASSIGNMENT,
+-            true,
+-            super::expressions::ConstCtx::NoneKind,
+-        );
+-        self.leave();
+-        let r = r?;
++        let r = self.in_expression(|p| {
++            p.precedence(
++                super::prec::ASSIGNMENT,
++                true,
++                super::expressions::ConstCtx::NoneKind,
++            )
++        })?;
+         self.without_super(r)?;
+         Ok(r)
+     }
+diff --git a/crates/formatter/src/syntax/parser/expressions.rs b/crates/formatter/src/syntax/parser/expressions.rs
+index 4efc40344..23d340fc6 100644
+--- a/crates/formatter/src/syntax/parser/expressions.rs
++++ b/crates/formatter/src/syntax/parser/expressions.rs
+@@ -110,10 +110,7 @@ fn escape_error(b: &[u8]) -> Option<&'static str> {
+ impl Parser<'_> {
+     /// `parseExpression`.
+     pub(super) fn expression(&mut self) -> R<NodeId> {
+-        self.enter_()?;
+-        let r = self.inner_expression();
+-        self.leave();
+-        r
++        self.in_expression(Self::inner_expression)
+     }
+ 
+     fn inner_expression(&mut self) -> R<NodeId> {
+diff --git a/crates/formatter/src/syntax/parser/mod.rs b/crates/formatter/src/syntax/parser/mod.rs
+index 4c3ba6070..5fc9be4f8 100644
+--- a/crates/formatter/src/syntax/parser/mod.rs
++++ b/crates/formatter/src/syntax/parser/mod.rs
+@@ -48,10 +48,14 @@ use super::tree::{Node, NodeId, Tree};
+ /// Result of the parser functions.
+ type R<T> = Result<T, SyntaxError>;
+ 
+-/// Maximum nesting depth of expressions and statements, like fasta's 500
+-/// (`expressionDepth`/`statementDepth`), which reports `StackOverflow`
+-/// beyond that.
+-const MAX_DEPTH: u32 = 500;
++/// How many expressions may be open, and how many statements, as in the SDK's
++/// parser (`expressionDepth` and `statementDepth`).
++const MAX_NESTED: u32 = 501;
++
++/// How many levels of any kind may be open: the SDK's parser does not count
++/// operators, conditionals, collection elements nor patterns, and this limit is
++/// only what the stack holds.
++const MAX_DEPTH: u32 = 5000;
+ 
+ /// fasta precedences (`token.dart`).
+ mod prec {
+@@ -291,6 +295,8 @@ pub(crate) struct Parser<'f> {
+     /// First use of a feature above the version in effect.
+     version_error: Option<SyntaxError>,
+     depth: u32,
++    expression_depth: u32,
++    statement_depth: u32,
+     /// `isLastPatternAllowedInsideUnaryPattern` do fasta.
+     unary_pattern_ok: bool,
+ }
+@@ -348,6 +354,8 @@ impl<'f> Parser<'f> {
+             version: (3, 6),
+             version_error: None,
+             depth: 0,
++            expression_depth: 0,
++            statement_depth: 0,
+             unary_pattern_ok: false,
+         })
+     }
+@@ -676,7 +684,7 @@ impl<'f> Parser<'f> {
+             self.async_kind,
+             self.loop_,
+             self.functions,
+-            self.depth,
++            (self.depth, self.expression_depth, self.statement_depth),
+             self.unary_pattern_ok,
+         );
+         let r = f(self);
+@@ -687,14 +695,19 @@ impl<'f> Parser<'f> {
+         self.async_kind = async_kind;
+         self.loop_ = loop_;
+         self.functions = functions;
+-        self.depth = prof;
++        (self.depth, self.expression_depth, self.statement_depth) = prof;
+         self.unary_pattern_ok = unary;
+         r.ok().map(|_| reached)
+     }
+ 
+     fn enter_(&mut self) -> R<()> {
++        self.enter_below(self.depth, MAX_DEPTH)
++    }
++
++    /// [`Self::enter_`] when fewer than `limit` of the `open` ones are.
++    fn enter_below(&mut self, open: u32, limit: u32) -> R<()> {
+         self.depth += 1;
+-        if self.depth > MAX_DEPTH {
++        if open >= limit || self.depth > MAX_DEPTH {
+             return Err(self.error("The file has too many nested expressions or statements."));
+         }
+         Ok(())
+@@ -703,6 +716,16 @@ impl<'f> Parser<'f> {
+     fn leave(&mut self) {
+         self.depth -= 1;
+     }
++
++    /// Runs `f` as one more open expression.
++    fn in_expression<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
++        self.enter_below(self.expression_depth, MAX_NESTED)?;
++        self.expression_depth += 1;
++        let r = f(self);
++        self.expression_depth -= 1;
++        self.leave();
++        r
++    }
+ }
+ 
+ /// Only whitespace and comments may appear between two tokens; the
+diff --git a/crates/formatter/src/syntax/parser/statements.rs b/crates/formatter/src/syntax/parser/statements.rs
+index 41faa50ee..1b2a13921 100644
+--- a/crates/formatter/src/syntax/parser/statements.rs
++++ b/crates/formatter/src/syntax/parser/statements.rs
+@@ -10,7 +10,7 @@ use super::super::tree::{Node, NodeId};
+ use super::lookahead::TypeInfo;
+ use super::patterns::PatternCtx;
+ use super::types::MemberKind;
+-use super::{AsyncKind, LoopState, Parser, R};
++use super::{AsyncKind, LoopState, MAX_NESTED, Parser, R};
+ 
+ /// Start of a local declaration: metadata and modifiers already read.
+ pub(super) struct Decl {
+@@ -49,8 +49,10 @@ enum ForStart {
+ impl Parser<'_> {
+     /// `parseStatement`.
+     pub(super) fn statement(&mut self) -> R<NodeId> {
+-        self.enter_()?;
++        self.enter_below(self.statement_depth, MAX_NESTED)?;
++        self.statement_depth += 1;
+         let r = self.statement_x();
++        self.statement_depth -= 1;
+         self.leave();
+         r
+     }
+diff --git a/crates/frontend/src/parser/expressions.rs b/crates/frontend/src/parser/expressions.rs
+index 438c3f978..7334aed3a 100644
+--- a/crates/frontend/src/parser/expressions.rs
++++ b/crates/frontend/src/parser/expressions.rs
+@@ -39,7 +39,7 @@
+ //! In constant patterns (`parse_unary(true)`) a trailing `!` not followed by
+ //! a selector is left to the pattern parser (it is a null-assert pattern),
+ //! exactly as the SDK does with `ConstantPatternContext`.
+-use super::{ComposedGt, ForHeader, PResult, Parser};
++use super::{ComposedGt, ForHeader, MAX_NESTED, PResult, Parser};
+ use crate::ast::{
+     Argument, Arguments, AssignOp, BinaryOp, CollectionElement, CreationKeyword, Expr, ExprId,
+     ExprKind, Function, FunctionKind, Name, StringLit, StringPart, SwitchExprCase, TypeAnnotation,
+@@ -92,6 +92,8 @@ struct Checkpoint {
+     functions: usize,
+     diagnostics: usize,
+     depth: u32,
++    expression_depth: u32,
++    statement_depth: u32,
+     in_async: bool,
+     in_generator: bool,
+     in_type_args: u32,
+@@ -377,7 +379,22 @@ impl<'s, 'i> Parser<'s, 'i> {
+     // -- Lower levels: throw, pattern assignment, assignment ---------------
+ 
+     /// `expression` or `expressionWithoutCascade`, depending on `allow_cascade`.
++    /// Only the first counts for [`MAX_NESTED`], as in the SDK's parser.
+     fn parse_expression_ex(&mut self, allow_cascade: bool) -> PResult<ExprId> {
++        if !allow_cascade {
++            return self.parse_assigned_value(false);
++        }
++        self.enter_below(self.expression_depth, MAX_NESTED)?;
++        self.expression_depth += 1;
++        let result = self.parse_expression_inner(true);
++        self.expression_depth -= 1;
++        self.leave();
++        result
++    }
++
++    /// The right-hand side of an assignment, which is part of the same
++    /// expression for [`MAX_NESTED`].
++    fn parse_assigned_value(&mut self, allow_cascade: bool) -> PResult<ExprId> {
+         self.enter()?;
+         let result = self.parse_expression_inner(allow_cascade);
+         self.leave();
+@@ -412,7 +429,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+             for _ in 0..len {
+                 self.advance();
+             }
+-            let value = self.parse_expression_ex(allow_cascade)?;
++            let value = self.parse_assigned_value(allow_cascade)?;
+             self.check_assignment(left, value);
+             left = self.push(
+                 start,
+@@ -445,7 +462,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+             for _ in 0..len {
+                 self.advance();
+             }
+-            let value = self.parse_expression()?;
++            let value = self.parse_assigned_value(true)?;
+             self.check_assignment(left, value);
+             left = self.push(
+                 start,
+@@ -1411,6 +1428,8 @@ impl<'s, 'i> Parser<'s, 'i> {
+             functions: self.ast.functions.len(),
+             diagnostics: self.diagnostics.len(),
+             depth: self.depth,
++            expression_depth: self.expression_depth,
++            statement_depth: self.statement_depth,
+             in_async: self.in_async,
+             in_generator: self.in_generator,
+             in_type_args: self.in_type_args,
+@@ -1435,6 +1454,8 @@ impl<'s, 'i> Parser<'s, 'i> {
+         self.ast.functions.truncate(checkpoint.functions);
+         self.diagnostics.truncate(checkpoint.diagnostics);
+         self.depth = checkpoint.depth;
++        self.expression_depth = checkpoint.expression_depth;
++        self.statement_depth = checkpoint.statement_depth;
+         self.in_async = checkpoint.in_async;
+         self.in_generator = checkpoint.in_generator;
+         self.in_type_args = checkpoint.in_type_args;
+@@ -3246,6 +3267,35 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn nested_expressions_up_to_the_limit_of_the_sdk() {
++        // The expression itself is one of them. The stack of a test is too
++        // small for this in a debug build.
++        let run = || {
++            let names: &'static mut dartforge_intern::Interner =
++                Box::leak(Box::new(dartforge_intern::Interner::new()));
++            let mut accepted = |src: &str| {
++                let mut p = Parser::new(src, crate::lexer::lex(src).unwrap(), names);
++                let ok = p.parse_expression().is_ok() && p.diagnostics.is_empty();
++                assert!(!ok || (p.depth, p.expression_depth, p.statement_depth) == (0, 0, 0));
++                ok
++            };
++            for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("f(", ")"), ("l[", "]")] {
++                let nested = |n: usize| format!("{}1{}", open.repeat(n), close.repeat(n));
++                assert!(accepted(&nested(500)), "{open}");
++                assert!(!accepted(&nested(501)), "{open}");
++            }
++            for open in ["!", "- ", "t ? 1 : ", "a = ", "a ??= "] {
++                assert!(accepted(&format!("{}1", open.repeat(1500))), "{open}");
++            }
++            assert!(accepted(&format!("[{}1]", "if (t) ".repeat(1500))));
++            assert!(accepted(&format!("{}1", "() => ".repeat(500))));
++            assert!(!accepted(&format!("{}1", "() => ".repeat(501))));
++        };
++        let thread = std::thread::Builder::new().stack_size(1 << 30);
++        thread.spawn(run).unwrap().join().unwrap();
++    }
++
+     #[test]
+     fn depth_limited() {
+         let names: &'static mut dartforge_intern::Interner =
+diff --git a/crates/frontend/src/parser/mod.rs b/crates/frontend/src/parser/mod.rs
+index 571220a86..583c06d18 100644
+--- a/crates/frontend/src/parser/mod.rs
++++ b/crates/frontend/src/parser/mod.rs
+@@ -482,6 +482,10 @@ pub struct Parser<'s, 'i> {
+     /// Nesting depth of expressions/statements, to reject pathological input
+     /// before blowing the stack.
+     pub(crate) depth: u32,
++    /// How many `expression`s and statements are open, each counted on its own
++    /// ([`MAX_NESTED`]).
++    pub(crate) expression_depth: u32,
++    pub(crate) statement_depth: u32,
+     /// Inside an `async`/`async*` body: `await` and `yield` are keywords.
+     pub(crate) in_async: bool,
+     /// Inside a `sync*`/`async*` body: `yield` is a keyword.
+@@ -606,8 +610,15 @@ pub(crate) enum MemberOwner {
+     ExtensionType,
+ }
+ 
+-/// Nesting limit before a depth diagnostic.
+-pub const MAX_DEPTH: u32 = 512;
++/// How many expressions may be open, and how many statements: the limit of the
++/// SDK's parser (`expressionDepth` and `statementDepth`, `parser_impl.dart`).
++pub const MAX_NESTED: u32 = 501;
++
++/// How many levels of any kind may be open. The SDK's parser counts neither
++/// operators, conditionals, assignments, collection elements, types nor
++/// patterns; it stops with its stack. This limit is below what the stack of a
++/// compilation holds.
++pub const MAX_DEPTH: u32 = 5000;
+ 
+ impl<'s, 'i> Parser<'s, 'i> {
+     pub(crate) fn new(source: &'s str, tokens: Vec<Token>, interner: &'i mut Interner) -> Self {
+@@ -620,6 +631,8 @@ impl<'s, 'i> Parser<'s, 'i> {
+             diagnostics: Vec::new(),
+             skipped: Vec::new(),
+             depth: 0,
++            expression_depth: 0,
++            statement_depth: 0,
+             in_async: false,
+             in_generator: false,
+             in_type_args: 0,
+@@ -1203,7 +1216,12 @@ impl<'s, 'i> Parser<'s, 'i> {
+ 
+     /// Enters a nesting level; fails beyond [`MAX_DEPTH`].
+     pub(crate) fn enter(&mut self) -> PResult<()> {
+-        if self.depth >= MAX_DEPTH {
++        self.enter_below(self.depth, MAX_DEPTH)
++    }
++
++    /// [`Self::enter`] when fewer than `limit` of the `open` ones are.
++    pub(crate) fn enter_below(&mut self, open: u32, limit: u32) -> PResult<()> {
++        if open >= limit || self.depth >= MAX_DEPTH {
+             return Err(self.error(codes::parser::STACK_OVERFLOW, &[]));
+         }
+         self.depth += 1;
+diff --git a/crates/frontend/src/parser/patterns.rs b/crates/frontend/src/parser/patterns.rs
+index 5cd4da5a1..3bae5d056 100644
+--- a/crates/frontend/src/parser/patterns.rs
++++ b/crates/frontend/src/parser/patterns.rs
+@@ -1565,9 +1565,14 @@ mod tests {
+ 
+     #[test]
+     fn depth_limit() {
+-        let depth = super::super::MAX_DEPTH as usize + 10;
+-        let src = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+-        let out = pattern(&src);
++        // The stack of a test is too small for the limit in a debug build.
++        let nested = |n: usize| {
++            let run = move || pattern(&format!("{}x{}", "(".repeat(n), ")".repeat(n)));
++            let thread = std::thread::Builder::new().stack_size(1 << 30);
++            std::thread::scope(|s| thread.spawn_scoped(s, run).unwrap().join().unwrap())
++        };
++        assert!(nested(1000).result.is_ok());
++        let out = nested(super::super::MAX_DEPTH as usize + 10);
+         assert!(out.result.is_err());
+         assert!(
+             out.diagnostics
+diff --git a/crates/frontend/src/parser/statements.rs b/crates/frontend/src/parser/statements.rs
+index e21d0c559..4cb40be81 100644
+--- a/crates/frontend/src/parser/statements.rs
++++ b/crates/frontend/src/parser/statements.rs
+@@ -39,7 +39,7 @@
+ //! [`StmtKind::Function`] have no field for it; and
+ //! `for (var (a, b) = e; ...; ...)` (a pattern declaration as the classic
+ //! initializer) does not fit in [`ForInit`] and produces an error.
+-use super::{ForHeader, PResult, ParseError, Parser};
++use super::{ForHeader, MAX_NESTED, PResult, ParseError, Parser};
+ use crate::ast::{
+     Annotation, CatchClause, Expr, ExprKind, ForInTarget, ForInit, Function, FunctionKind, Stmt,
+     StmtId, StmtKind, SwitchCase, TypeId, Variable, VariableList,
+@@ -50,8 +50,10 @@ use dartforge_diagnostics::{Span, codes};
+ impl<'s, 'i> Parser<'s, 'i> {
+     /// Full `statement`, with labels.
+     pub(crate) fn parse_statement(&mut self) -> PResult<StmtId> {
+-        self.enter()?;
++        self.enter_below(self.statement_depth, MAX_NESTED)?;
++        self.statement_depth += 1;
+         let result = self.parse_statement_inner();
++        self.statement_depth -= 1;
+         self.leave();
+         result
+     }
+@@ -1392,7 +1394,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+     pub(crate) fn speculate<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+         let pos = self.pos;
+         let splices = self.splices.len();
+-        let depth = self.depth;
++        let depth = (self.depth, self.expression_depth, self.statement_depth);
+         let diagnostics = self.diagnostics.len();
+         let exprs = self.ast.exprs.len();
+         let stmts = self.ast.stmts.len();
+@@ -1407,7 +1409,7 @@ impl<'s, 'i> Parser<'s, 'i> {
+         let result = f(self);
+         self.undo_splices(splices);
+         self.pos = pos;
+-        self.depth = depth;
++        (self.depth, self.expression_depth, self.statement_depth) = depth;
+         self.diagnostics.truncate(diagnostics);
+         self.ast.exprs.truncate(exprs);
+         self.ast
+@@ -1775,9 +1777,10 @@ mod tests {
+ 
+     #[test]
+     fn depth_limit() {
+-        let depth = super::super::MAX_DEPTH as usize + 10;
+-        let src = format!("{}{}", "{".repeat(depth), "}".repeat(depth));
+-        let out = stmt(&src);
++        let blocks = |n: usize| stmt(&format!("{}{}", "{".repeat(n), "}".repeat(n)));
++        let out = blocks(super::super::MAX_NESTED as usize);
++        assert!(out.result.is_ok() && out.diagnostics.is_empty());
++        let out = blocks(super::super::MAX_NESTED as usize + 1);
+         assert!(out.result.is_ok());
+         assert_eq!(out.diagnostics.len(), 1);
+         assert!(
+diff --git a/crates/frontend/src/parser/types.rs b/crates/frontend/src/parser/types.rs
+index fac05c6c4..a5bf2d4f5 100644
+--- a/crates/frontend/src/parser/types.rs
++++ b/crates/frontend/src/parser/types.rs
+@@ -1942,13 +1942,23 @@ mod tests {
+ 
+     #[test]
+     fn depth_limited() {
+-        let src = format!("{}int{}", "List<".repeat(600), ">".repeat(600));
+-        with_parser(&src, |p| {
+-            assert!(p.parse_type().is_err());
+-            assert!(!p.diagnostics.is_empty());
+-            assert_eq!(p.depth, 0);
+-            assert_eq!(p.in_type_args, 0);
+-        });
++        // Only the stack limits the types, as in the SDK's parser; that of a
++        // test is too small for this in a debug build.
++        let nested = |n: usize, accepted: bool| {
++            let src = format!("{}int{}", "List<".repeat(n), ">".repeat(n));
++            with_parser(&src, |p| {
++                assert_eq!(p.parse_type().is_ok(), accepted, "{n}");
++                assert_eq!(p.diagnostics.is_empty(), accepted, "{n}");
++                assert_eq!(p.depth, 0);
++                assert_eq!(p.in_type_args, 0);
++            });
++        };
++        let run = move || {
++            nested(1000, true);
++            nested(MAX_DEPTH as usize + 10, false);
++        };
++        let thread = std::thread::Builder::new().stack_size(1 << 30);
++        thread.spawn(run).unwrap().join().unwrap();
+     }
+ 
+     // -- type parameters -------------------------------------------------------

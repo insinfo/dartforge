@@ -674,6 +674,7 @@ impl Session {
         rel.bodies = t.elapsed();
 
         let t = Instant::now();
+        world.infer_sdk_constants(&self.interner, &mut bodies, &inferred);
         // Those of the other libraries were judged, and their warnings printed,
         // by the revision that compiled them.
         let mut compiled = vec![false; world.program.libraries.len()];
@@ -701,6 +702,7 @@ impl Session {
             typed,
             outline_count,
         );
+        bodies.drop_sdk_constants();
         if unsettling {
             // The emission needs less than the analysis left free.
             dartforge_allocator::trim();

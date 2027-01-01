@@ -10,6 +10,7 @@
 //! Both commands consume the **same** LLVM IR that `dartforge aot` hands to
 //! Clang (`dartforge_emit_native::emit_ir`). See `docs/JIT.md`.
 #![cfg_attr(not(feature = "jit"), allow(unused))]
+use crate::failure;
 use std::path::{Path, PathBuf};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -233,6 +234,11 @@ fn sdk_library(ir: &str, sdk: Option<&Path>) -> Result<Option<PathBuf>, String> 
 /// phases of the emission and of the JIT (`docs/JIT.md`, «Medição por fase»).
 #[cfg(feature = "jit")]
 pub fn run(args: &[std::ffi::OsString]) -> Outcome {
+    run_program(args).map_err(failure::usage)
+}
+
+#[cfg(feature = "jit")]
+fn run_program(args: &[std::ffi::OsString]) -> Outcome {
     crate::native::set_memory_policy("tracing")?;
     let usage = "usage: dartforge run [--sdk <lib>] [--packages <package_config.json>] [--timings] [--enable-asserts] [--memory=tracing|arc] [-Dname=value] [--language-version x.y] [--enable-experiment=a,b] <input.dart> [--] [<main arguments>…]\n       dartforge run --ir <program.ll> [--timings] [--] [<main arguments>…]\n  --enable-asserts  runs the asserts (off by default, as in `dart run`)";
     let mut language = dartforge_elements::sdk::LanguageOptions::default();
@@ -297,7 +303,10 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
     let flags = jit_flags(enable_asserts);
     program_args.extend(explicit_args);
     if let Some(input) = &input {
-        publish_package_config(input, packages.as_deref())?;
+        publish_package_config(input, packages.as_deref()).map_err(|e| {
+            let name = packages.as_deref().unwrap_or(input).display();
+            failure::compilation(input, format!("Error when reading '{name}': {e}"))
+        })?;
     }
     dartforge_jit::set_arguments(program_args);
     if let Some(input) = &input {
@@ -312,16 +321,19 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
                 packages.as_deref(),
                 &language,
                 flags,
-            )?;
+            )
+            .map_err(|e| failure::run(&input, e))?;
             let times = ir.times;
             (ir.text, Some(times))
         }
         (None, Some(file)) => {
-            let ir = std::fs::read_to_string(&file)
-                .map_err(|e| format!("could not read {}: {e}", file.display()))?;
-            if let (Some(asked), Some(recorded)) =
-                (enable_asserts, dartforge_emit_native::ir_dart_flags(&ir)?)
-                && asked != recorded.enable_asserts
+            let ir = std::fs::read_to_string(&file).map_err(|e| {
+                failure::internal(format!("could not read {}: {e}", file.display()))
+            })?;
+            if let (Some(asked), Some(recorded)) = (
+                enable_asserts,
+                dartforge_emit_native::ir_dart_flags(&ir).map_err(failure::internal)?,
+            ) && asked != recorded.enable_asserts
             {
                 return Err(format!(
                     "{} was compiled with the asserts {}; compile the source again to change them",
@@ -336,9 +348,9 @@ pub fn run(args: &[std::ffi::OsString]) -> Outcome {
     };
     let prepare_ir = prepare_started.map(|started| started.elapsed());
     let sdk_started = timings.then(std::time::Instant::now);
-    let sdk_dll = sdk_library(&ir, sdk.as_deref())?;
+    let sdk_dll = sdk_library(&ir, sdk.as_deref()).map_err(failure::internal)?;
     let sdk_library = sdk_started.map(|started| started.elapsed());
-    let report = dartforge_jit::run_ir_with(&ir, sdk_dll.as_deref())?;
+    let report = dartforge_jit::run_ir_with(&ir, sdk_dll.as_deref()).map_err(failure::internal)?;
     use std::io::Write;
     let _ = std::io::stdout().flush();
     if timings {
@@ -581,6 +593,9 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
                 &language,
                 flags,
             ) {
+                Err(error) if once && generation == 0 => {
+                    return Err(failure::run(&input, error));
+                }
                 Err(error) => {
                     eprintln!("[reload] compilation error:\n{error}");
                     if generation == 0 {
@@ -646,21 +661,20 @@ pub fn reload(args: &[std::ffi::OsString]) -> Outcome {
                 }
             }
         }
-        if let Some(current) = child.as_mut() {
-            if !end_reported && let Some(status) = current.try_wait()? {
-                end_reported = true;
-                let code = status.code().unwrap_or(-1);
-                eprintln!("[reload] generation {generation} ended with code {code}");
-                if once {
-                    if code != 0 {
-                        drop(temp);
-                        std::process::exit(code);
-                    }
-                    return Ok(());
+        if let Some(current) = child.as_mut()
+            && !end_reported
+            && let Some(status) = current.try_wait()?
+        {
+            end_reported = true;
+            let code = status.code().unwrap_or(-1);
+            eprintln!("[reload] generation {generation} ended with code {code}");
+            if once {
+                if code != 0 {
+                    drop(temp);
+                    std::process::exit(code);
                 }
+                return Ok(());
             }
-        } else if once && generation == 0 {
-            return Err("the first compilation failed".into());
         }
         std::thread::sleep(std::time::Duration::from_millis(interval_ms));
     }
@@ -779,7 +793,7 @@ fn live_reload(
                         dartforge_jit::JitSession::new_for_ir_with(&ir.text, sdk_dll.as_deref())?;
                     break (session, ir);
                 }
-                Err(error) if once => return Err(error.into()),
+                Err(error) if once => return Err(failure::run(input, error)),
                 Err(error) => {
                     eprintln!("[reload] compilation error:\n{error}");
                     eprintln!("[reload] no generation running; waiting for the next edit");
