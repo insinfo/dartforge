@@ -145,6 +145,12 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP123 | analyzer | programa inválido aceito | argumentos de tipo escritos num valor de função que pode ser nulo (`f<int>` com `T Function<T>(T)? f`): os compiladores recusam, o `dart analyze` não | continua no 3.14.5 | não buscado |
 | UP139 | dart2js | resultado errado sem aviso | `button.runtimeType == div.runtimeType` dá `true` com `-O1` e `-O2` quando o programa não cita as classes dos dois elementos | continua no 3.14.5 | não achado |
 | UP136 | Compilador comum (CFE) | programa válido recusado | fábrica que redireciona para um alias por um prefixo de import (`= p.Alias.make`): "Couldn't find constructor" | continua no 3.14.5 | — |
+| UP116 | dartdevc | resultado errado sem aviso | chamada dinâmica de um nome que o JavaScript dá a todo objeto (`a.hasOwnProperty('x')`, `f.bind(null)`) chega ao método do JavaScript, em vez de dar `NoSuchMethodError` | continua no 3.14.5 | não buscado |
+| UP121 | dartdevc | resultado errado sem aviso | uma função do JavaScript guardada num campo de um objeto Dart recebe esse objeto como `this` ao ser chamada | continua no 3.14.5 | não buscado |
+| UP122 | dart2js | resultado errado sem aviso | depois de um objeto de classe desconhecida, um objeto do navegador sem construtor próprio (`DOMFileSystem`) deixa de ser reconhecido por `is` | continua no 3.14.5 | não buscado |
+| UP134 | dartdevc | resultado errado sem aviso | onde `FontFaceSet` não é global (Chrome 103), todo `EventTarget` é um `FontFaceSet` | continua no 3.14.5 | não buscado |
+| UP158 | dart2js | resultado errado | uma função do JavaScript criada em outra página (outro objeto global) não pode ser chamada depois de lida de um objeto: `NoSuchMethodError` | continua no 3.14.5 | não buscado |
+| UP172 | dart2js | resultado errado sem aviso | `if` e `!` sobre uma variável `final` de valor `true` de uma biblioteca adiada tomam o outro ramo, depois de carregada | continua no 3.14.5 | não buscado |
 
 ## Texto para as issues
 
@@ -2689,6 +2695,158 @@ class Target implements Source { Target(); Target.named(); }
 - **Notes:** UP30 and UP31 are other defects of the redirection to an alias. We did not look for the cause in the source.
 - *Origem:* investigação do JS237, 01/01/2027.
 
+### UP116
+
+**dartdevc: a dynamic call of a name that JavaScript gives to every object reaches the JavaScript method**
+
+```dart
+class A {}
+
+void main() {
+  final dynamic a = A();
+  final dynamic f = (int x) => x;
+  print(a.hasOwnProperty('x'));
+  print(f.bind(null));
+}
+```
+
+- **Expected:** `NoSuchMethodError` at the first call, as the VM and dart2js throw.
+- **Actual:** `false` and a function, in 3.6.2 and 3.14.5. The same for `valueOf`, `isPrototypeOf`, `propertyIsEnumerable` and `toLocaleString` on any Dart object, and for `apply` on a function. A `noSuchMethod` of the class is not called either.
+- **Notes:** `callMethod` in `ddc_runtime/operations.dart` takes whatever `obj[name]` gives; a comment there says that a missing type should be a missing method, but nothing tests it.
+- *Origem:* JS216, `corpus/js/767_javascript_names_on_dart_objects`, 31/12/2026.
+
+### UP121
+
+**dartdevc: a JavaScript function held by a field of a Dart object is called on that object**
+
+```dart
+import 'dart:js_util';
+
+class Holder {
+  final bool Function(int) f;
+  Holder(this.f);
+}
+
+void main() {
+  final bool Function(int) f = callMethod(globalThis, 'eval',
+      ['(function(a) { "use strict"; return this === undefined; })']);
+  print(f(1));
+  print(Holder(f).f(1));
+  print([1].map(f).first);
+}
+```
+
+- **Expected:** `true` three times, as dart2js prints: a function value has no receiver.
+- **Actual:** `true`, `false`, `false` in 3.6.2 and 3.14.5. The function gets the `Holder`, and in `map` the iterable of the SDK, as `this`. A dynamic call of the field does the same.
+- **Notes:** the compiler writes `h.f(1)`, which is a method call in JavaScript, instead of `(0, h.f)(1)`.
+- *Origem:* JS215, 31/12/2026.
+
+### UP122
+
+**dart2js: after an object of no known class, native objects without a constructor of their own are not recognized**
+
+```dart
+import 'dart:html';
+import 'dart:js_util';
+
+void main() async {
+  final make = (String code) => callMethod<Object>(globalThis, 'eval', ['($code)']);
+  const fileSystem =
+      'Object.create(Object.create(Object.prototype, {[Symbol.toStringTag]: {value: "DOMFileSystem"}}))';
+  print(make(fileSystem) is FileSystem);
+  print(make('Object.create({a: 1})') is FileSystem);
+  print(make(fileSystem) is FileSystem);
+  if (make('1') == 2) await window.requestFileSystem(1);
+}
+```
+
+- **Expected:** `true`, `false`, `true`.
+- **Actual:** `true`, `false`, `false` in 3.6.2 and 3.14.5, in Node with `globalThis.self = globalThis`.
+- **Notes:** the object of the second line inherits its `constructor` from `Object.prototype`, and `getNativeInterceptor` keeps the unknown interceptor on that constructor, which is `Object`. An interface that the page does not show, like that of a file system in Chrome, has no `constructor` of its own either, so its next object finds the kept answer and its tag is not read.
+- *Origem:* JS217, 31/12/2026.
+
+### UP134
+
+**dartdevc: every `EventTarget` is a `FontFaceSet` in a browser where that interface is not a global**
+
+```dart
+import 'dart:html';
+import 'dart:js_util';
+
+void main() {
+  final Object target =
+      callConstructor(getProperty(globalThis, 'EventTarget'), []);
+  print(target is EventTarget);
+  print(target is FontFaceSet);
+}
+```
+
+- **Expected:** `true` and `false`, as dart2js prints.
+- **Actual:** `true` and `true` in 3.6.2 and 3.14.5, in Chrome 103.
+- **Notes:** `polyfill` in `ddc_runtime/runtime.dart` sets `window.FontFaceSet = Object.getPrototypeOf(window.document.fonts).constructor`. Without the global, that prototype has no constructor of its own, and the inherited one is `EventTarget`. `MemoryInfo`, a few lines below, gets a function of its own.
+- *Origem:* JS233, 01/01/2027.
+
+### UP158
+
+**dart2js: a JavaScript function of another page cannot be called once it is torn off**
+
+```dart
+@JS()
+library realm;
+
+import 'package:js/js.dart';
+
+@JS('eval')
+external dynamic eval(String code);
+
+@JS()
+class Box {
+  external int inc(int x);
+}
+
+void main() {
+  // In a page: the same with a function made in an `iframe`.
+  final b = eval(
+      "({inc: require('vm').runInNewContext('(function(x) { return x + 1; })')})") as Box;
+  print(b.inc(41));
+  final f = b.inc;
+  print(f(41));
+}
+```
+
+- **Expected:** `42` twice, as for a function of the same page.
+- **Actual:** `42`, then an error in 3.6.2 and 3.14.5 (`dart compile js`, run with Node): `f.$1 is not a function`, which `catch` gives as a `NoSuchMethodError`.
+- **Notes:** the call is `f.$1(41)`, and the compiler gives `$1` only to the `Function.prototype` of its own page.
+- *Origem:* JS215, 01/01/2027.
+
+### UP172
+
+**dart2js: a condition over a `final` variable of a deferred library takes the other branch**
+
+```dart
+// lib.dart
+final bool on = true;
+
+// main.dart
+import 'lib.dart' deferred as p;
+
+Future<void> main() async {
+  await p.loadLibrary();
+  print(p.on);
+  if (p.on) {
+    print('then');
+  } else {
+    print('else');
+  }
+  print(!p.on);
+}
+```
+
+- **Expected:** `true`, `then`, `false`, as the VM prints.
+- **Actual:** `true`, `else`, `true` in 3.6.2 and 3.14.5, at every level from `-O0` to `-O4`, with no warning. `p.on ? 1 : 2` gives `2` too. With a `const` variable they are right, and so are `&&` and `||`.
+- **Notes:** the value is a constant of the deferred part (`DeferredGlobalConstantValue`), which is a constant and is not the constant `true`, so a condition on it is decided as false while compiling: the function that has only the `if` becomes `checkDeferredIsLoaded("p"); return "else";`.
+- *Origem:* JS265, `corpus/js/1072_constants_of_a_deferred_library`, 01/01/2027.
+
 ## Como repetir
 
 - **VM:** `dart run main.dart`. O UP01 precisa de limite de memória e de tempo:
@@ -2735,3 +2893,10 @@ antes disso.
   resposta e está em `Skip` por causa da
   [#37787](https://github.com/dart-lang/sdk/issues/37787). Caso:
   `corpus/native/536`.
+- **dartdevc 3.6.2 e 3.14.5 (UP133):** `await window.requestFileSystem(10)` lança
+  um erro de tipo no Chrome, porque a classe `DOMFileSystem` não tem construtor
+  global e o objeto fica sem a classe `FileSystem` do `dart:html`; o dart2js
+  acerta. Relatado na [#44314](https://github.com/dart-lang/sdk/issues/44314), e
+  a causa na [#53864](https://github.com/dart-lang/sdk/issues/53864), fechada
+  sem conserto. Por isso os testes oficiais `tests/lib/html/fileapi_*` ficam de
+  fora no dartdevc (`lib_dartdevc.status`).
