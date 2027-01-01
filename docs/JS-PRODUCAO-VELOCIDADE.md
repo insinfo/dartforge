@@ -1922,7 +1922,9 @@ um nome simples ou um campo simples de `this` (não `late`, não sobrescrito,
 não de mixin: `accessor_inline::plain_field`) é lido no lugar, mesmo que o
 corpo o leia duas vezes. Um argumento com efeito, e todos os anteriores a ele,
 vão para um temporário. Também vai para um temporário o argumento que o corpo
-lê depois de uma chamada (exceto `identical`), porque a chamada pode mudar o
+lê depois de código que roda: uma chamada (exceto `identical`) ou a leitura que
+dá a função chamada (um getter, uma variável com valor inicial, o `call` de uma
+extensão, uma função do JavaScript), porque ele pode mudar o
 campo ou, por um closure, a variável. Um argumento que precisaria de *cast*
 mantém a chamada.
 
@@ -2143,6 +2145,10 @@ Os achados se dividem em três grupos:
   para temporários antes.
 - *Caso.* `336_auditoria_c01_inline_body_getter_effect.dart`, que inclui um
   local de quem chama com o mesmo nome do nome de topo que o corpo lê.
+- *Complemento (JS251).* O nome que o corpo chama também é lido, e antes dos
+  argumentos: em `pick(v)`, com `pick` um getter, `v` vai para um temporário. O
+  nome de uma função, classe ou tipo de extensão continua sem rodar nada. Caso
+  `1010_callee_read_before_the_arguments_of_an_inlined_call.dart`.
 
 **c02: *cast* implícito no corpo inlinado** (`call_inline.rs`,
 `inline_top_level_call`).

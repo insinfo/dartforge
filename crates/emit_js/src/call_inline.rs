@@ -9,7 +9,7 @@
 //!   written at the call: the arguments are evaluated once, in order (a
 //!   literal, a plain name or a plain field of `this` is read in place,
 //!   anything else into a temporary, as is an argument the body reads after
-//!   a call), and the body
+//!   something that runs code), and the body
 //!   becomes `c ? lit : e` (`!c && e`, `c || e`). An `if` whose condition the
 //!   world proves `false` (ngx_next's `ngDevModeEnabled && …` in production)
 //!   is left out; any other statement keeps the call. The body is read in the
@@ -43,6 +43,7 @@ use dartforge_frontend::ast::{
     self, ExprId, ExprKind, FunctionBody, ParameterKind, StmtId, StmtKind,
 };
 use dartforge_types::resolved::{MemberRef, Resolved};
+use dartforge_types::table::Type;
 
 /// The most `if (c) return lit;` statements an inlined body may keep.
 const MAX_GUARDS: usize = 2;
@@ -203,10 +204,10 @@ fn core_identical(ctx: &Ctx, unit: UnitId, target: ExprId) -> bool {
         && ctx.program.library(g.library).uri == "dart:core"
 }
 
-/// Marks in `late` the parameters `e` reads after a call has returned
-/// (`called`), in evaluation order: a call may change what a name or a
-/// field holds, so such an argument is read once, before the body.
-/// `identical` changes nothing.
+/// Marks in `late` the parameters `e` reads after code of the program has run
+/// (`called`), in evaluation order: that code may change what a name or a
+/// field holds, so such an argument is read once, before the body. A call
+/// reads what it calls before its arguments. `identical` changes nothing.
 fn reads_after_call(
     ctx: &Ctx,
     unit: UnitId,
@@ -233,6 +234,10 @@ fn reads_after_call(
             reads_after_call(ctx, unit, params, *right, called, late);
         }
         ExprKind::Call { target, arguments } => {
+            if !names_declaration(ctx, unit, *target) {
+                reads_after_call(ctx, unit, params, *target, called, late);
+                *called |= !gives_function(ctx, unit, *target);
+            }
             for a in arguments.args.iter() {
                 reads_after_call(ctx, unit, params, a.value, called, late);
             }
@@ -240,6 +245,40 @@ fn reads_after_call(
         }
         _ => {}
     }
+}
+
+/// `e` names a declaration: reading it runs no code. A function of JavaScript
+/// is a property of the global object, which may be a getter.
+fn names_declaration(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+    let resolved = ctx
+        .bodies
+        .units
+        .get(unit.0 as usize)
+        .and_then(|u| u.get_resolved(e));
+    match resolved {
+        Some(Resolved::Element(Element::Function(f))) => {
+            ctx.program.function(*f).kind == FunctionKind::Function && !ctx.is_js_member(*f)
+        }
+        Some(Resolved::Element(
+            Element::Class(_) | Element::Typedef(_) | Element::Extension(_),
+        )) => true,
+        _ => false,
+    }
+}
+
+/// The value of `e` is a function: calling it reads no `call`, which may be
+/// the getter of an extension.
+fn gives_function(ctx: &Ctx, unit: UnitId, e: ExprId) -> bool {
+    let unit = ctx.bodies.units.get(unit.0 as usize);
+    unit.and_then(|u| u.get_type(e)).is_some_and(|t| {
+        matches!(
+            ctx.table.get(t),
+            Type::Function {
+                nullable: false,
+                ..
+            }
+        )
+    })
 }
 
 /// `e` names a `const` variable: reading it runs no code.
@@ -417,7 +456,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         // reads it (once or more), unless a later argument has an effect
         // (it could assign that name or field): then every argument up to
         // that one goes into a temporary, in order. So does one the body
-        // reads after a call (`late`). Literals have no effect and need no
+        // reads after something that runs code (`late`). Literals have no effect and need no
         // temporary either.
         let pure: Vec<bool> = arguments
             .args
