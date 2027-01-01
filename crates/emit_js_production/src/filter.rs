@@ -54,6 +54,8 @@ pub struct Round<'m> {
     pub named_args: Option<&'m crate::named_args::NamedArgs>,
     /// `--omit-implicit-checks` (`-O3`, `-O4`).
     pub omit_implicit_checks: bool,
+    /// [`dartforge_emit_js::filter::Liveness::host_values`].
+    pub host_values: bool,
     /// `--trust-primitives` (`-O4`).
     pub trust_primitives: bool,
     /// `--omit-late-names` (`-O2` up).
@@ -157,6 +159,35 @@ impl Adapter<'_> {
             }
             _ => false,
         }
+    }
+
+    /// The `==` of an object of class `k` is the one of `Object`: no class or
+    /// mixin that its prototype chain copies or extends declares another.
+    fn inherits_identity(&self, k: ClassId) -> bool {
+        let mut left = vec![k];
+        while let Some(c) = left.pop() {
+            let class = self.program.class(c);
+            let object = Some(class.library) == self.program.core
+                && self.interner.resolve(class.name) == "Object";
+            if object {
+                continue;
+            }
+            // `JSArray` declares one, and it is `identical`.
+            if self.is_indexable_primitive_class(c)
+                && self.interner.resolve(class.name) != "JSString"
+            {
+                return true;
+            }
+            let declares = class.instance_members.iter().any(|(&name, &f)| {
+                self.interner.resolve(name) == "==" && !self.program.function(f).abstract_
+            });
+            if declares {
+                return false;
+            }
+            left.extend(class.supertype_class);
+            left.extend(&class.mixin_classes);
+        }
+        true
     }
 
     /// Every class instantiated below `c` passes `test` or has no instances
@@ -331,6 +362,9 @@ impl Liveness for Adapter<'_> {
     fn omit_implicit_checks(&self) -> bool {
         self.omit_implicit_checks
     }
+    fn host_values(&self) -> bool {
+        self.host_values
+    }
     fn trust_primitives(&self) -> bool {
         self.trust_primitives
     }
@@ -349,6 +383,20 @@ impl Liveness for Adapter<'_> {
                 && self.program.library(self.program.class(k).library).uri
                     == "dart:_native_typed_data"
         })
+    }
+    fn identity_equals(&self, c: ClassId) -> bool {
+        // JavaScript makes objects of the native classes that the world does not
+        // see, and a function of Dart may be one of them. Theirs is left alone.
+        let library = self.program.class(c).library;
+        let native = matches!(
+            self.program.library(library).uri.as_str(),
+            "dart:_interceptors" | "dart:_js_helper" | "dart:_foreign_helper"
+        );
+        // `DARTFORGE_JSPROD_IDENTITY_EQUALS=0` keeps `dart.equals`.
+        !native
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_IDENTITY_EQUALS")
+                .is_none_or(|v| v != "0")
+            && self.instances_all(c, |k| self.inherits_identity(k))
     }
     fn named_table(&self) -> Option<String> {
         self.named_args.filter(|n| n.table).map(|n| n.json())

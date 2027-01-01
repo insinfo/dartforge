@@ -1532,7 +1532,37 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 return value.clone();
             }
         }
-        Js::prim(format!("{}[_as]({})", self.rti(t), value.code))
+        self.as_check(&value.code, t)
+    }
+
+    /// The `as` of a type, without the cases where nothing is checked. In
+    /// production the types that have a function of their own in `dart:_rti`
+    /// call it, as dart2js does: through the type object the check is generic.
+    pub(crate) fn as_check(&self, value: &str, t: &Ty) -> Js {
+        if self.ctx.production()
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_PRIMITIVE_CASTS")
+                .is_none_or(|v| v != "0")
+            && let Ty::Iface {
+                class,
+                args,
+                nullable,
+            } = t
+            && args.is_empty()
+        {
+            let c = Some(*class);
+            let name = [
+                (self.ctx.int_, "Int"),
+                (self.ctx.num_, "Num"),
+                (self.ctx.double_, "Double"),
+                (self.ctx.string_, "String"),
+                (self.ctx.bool_, "Bool"),
+            ];
+            if let Some((_, name)) = name.iter().find(|(k, _)| *k == c) {
+                let q = if *nullable { "Q" } else { "" };
+                return Js::prim(format!("dart_rti._as{name}{q}({value})"));
+            }
+        }
+        Js::prim(format!("{}[_as]({value})", self.rti(t)))
     }
 
     // -----------------------------------------------------------------------

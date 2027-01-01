@@ -5047,7 +5047,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !crate::own_sdk::occurs_covariantly(&declared, &ids, false) {
             return js;
         }
-        Js::prim(format!("{}[_as]({})", self.rti(result), js.code))
+        self.as_check(&js.code, result)
     }
 
     /// `super{access}` read with `this` as the receiver.
@@ -5777,6 +5777,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         )
     }
 
+    /// `recv[i]` of a value whose type is not known.
+    fn dynamic_index(&self, recv: &Js, idx: &Js) -> Js {
+        if self.ctx.production()
+            && dartforge_elements::env_switch!("DARTFORGE_JSPROD_DYNAMIC_INDEX")
+                .is_none_or(|v| v != "0")
+        {
+            return Js::prim(format!(
+                "dart.dindex({}, {})",
+                recv.at(P_ASSIGN),
+                idx.at(P_ASSIGN)
+            ));
+        }
+        Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code))
+    }
+
     /// `recv[i]`; `node` is the index expression in the source, when there is
     /// one (the operator is the one the common resolution recorded for it,
     /// [`Self::access_member`]).
@@ -5788,10 +5803,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         node: Option<ExprId>,
     ) -> (Js, Ty) {
         if recv_ty.is_dynamic() && self.forced_ext.is_none() {
-            return (
-                Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code)),
-                Ty::Dynamic,
-            );
+            return (self.dynamic_index(recv, idx), Ty::Dynamic);
         }
         // `Ext(x)[i]`: the explicit extension's operator.
         let class_member = if self.forced_ext.is_some() {
@@ -5895,10 +5907,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ty,
                     );
                 }
-                (
-                    Js::prim(format!("dart.dsend({}, '_get', [{}])", recv.code, idx.code)),
-                    Ty::Dynamic,
-                )
+                (self.dynamic_index(recv, idx), Ty::Dynamic)
             }
         }
     }
@@ -6537,7 +6546,18 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let prim = ctx.is_js_primitive(&lt.non_null())
             && (ctx.is_js_primitive(&rt.non_null()) || rt.is_dynamic());
         let is_enum = lt.class().is_some_and(|c| ctx.is_enum_class(c));
-        if prim || is_enum {
+        let by_identity = |t: &Ty| {
+            t.class().is_some_and(|c| {
+                !ctx.is_js_primitive(&t.non_null())
+                    && ctx.filter.is_some_and(|f| f.identity_equals(c))
+            })
+        };
+        let object = !is_enum && !prim && by_identity(lt);
+        // JavaScript's `==` converts nothing between two objects or `null`.
+        if object && ln && rn && by_identity(rt) {
+            return Js::new(format!("{} == {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
+        }
+        if prim || is_enum || object {
             if !ln || !rn {
                 return Js::new(format!("{} === {}", l.at(P_EQ), r.at(P_EQ + 1)), P_EQ);
             }
