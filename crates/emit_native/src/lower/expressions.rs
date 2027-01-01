@@ -1599,6 +1599,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if positional_arg || !self.shapes_with_field(prop_name).is_empty() {
                     let name_str = prop_name.to_string();
                     let target = *target;
+                    let receiver = self.ctx.get_type_raw(self.unit_id, target);
+                    if let Some(op) = self.static_record_field(&target_op, prop_name, receiver) {
+                        return op;
+                    }
                     let t2 = target_op.clone();
                     let mut rest = |s: &mut Self| {
                         s.property_without_member(t2.clone(), target, &name_str, expr_id, span)
@@ -1654,7 +1658,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
                     self.access_fixed = self.fixed_list_of(ast, *target);
                     self.access_proven = self.proven_of(ast, *target, Some(*index));
+                    self.access_references =
+                        self.only_references(self.ctx.get_type(self.unit_id, *target));
                     let read_done = self.read_indexed(target_op.clone(), idx_op.clone(), l, repr);
+                    self.access_references = false;
                     self.access_proven = None;
                     self.access_fixed = None;
                     if let Some(r) = read_done {

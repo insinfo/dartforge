@@ -1155,7 +1155,8 @@ pub struct ArcExternalAncestry {
 /// live code can meet (`pruning::prune_rti_table`).
 #[derive(Debug, Default, Clone)]
 pub struct RtiTable {
-    /// The `F` lines of the runtime shapes, read first.
+    /// The `F` lines of the runtime shapes and the `S` lines of the records with
+    /// names, read first.
     pub head: String,
     /// The classes, in table order.
     pub classes: Vec<RtiClass>,

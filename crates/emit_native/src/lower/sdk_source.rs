@@ -145,6 +145,37 @@ pub fn fixed_subtype_cids(ctx: &Context, cid: ClassId) -> (Vec<i64>, bool) {
     (fixed, all)
 }
 
+/// The runs of class ids with every object that is a `cid`, when nothing can add
+/// another: a class of the program in production, whose subtypes the
+/// compilation knows. `None` otherwise (a class of the SDK, a reload). A run may
+/// have the ids of abstract classes of the hierarchy, which no object has.
+fn closed_program_runs(ctx: &Context, cid: ClassId) -> Option<Vec<(i64, i64)>> {
+    let library = ctx.program.classes[cid.0 as usize].library;
+    if !ctx.production || ctx.sdk_library || ctx.program.library(library).is_sdk {
+        return None;
+    }
+    let (mut ids, mut concrete) = (Vec::new(), Vec::new());
+    for &k in ctx.subtypes(cid).iter() {
+        let class = &ctx.program.classes[k.0 as usize];
+        let id = ctx.class_id_of(k).map(i64::from);
+        ids.extend(id);
+        if !(class.modifiers.abstract_
+            || class.modifiers.sealed
+            || super::members::is_mixin(ctx, k))
+        {
+            concrete.push(id?);
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let mut runs = cid_ranges(&ids);
+    runs.retain(|(low, high)| concrete.iter().any(|id| (low..=high).contains(&id)));
+    Some(runs)
+}
+
+/// How many runs of class ids a test compares before the bitmap is as good.
+const MOST_RANGES: usize = 3;
+
 /// The maximal runs of consecutive cids of `cids` (sorted), as `(low, high)`.
 fn cid_ranges(cids: &[i64]) -> Vec<(i64, i64)> {
     let mut ranges: Vec<(i64, i64)> = Vec::new();
@@ -173,7 +204,19 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// the bitmap, which keeps answering for the rest (`ListBase`, the views,
     /// program classes, and whatever a later generation adds). `null`
     /// (`NULL`) never takes the fast path: the caller decides it.
+    ///
+    /// In production every subtype of a class of the program is known, and the
+    /// numbering puts a class next to its subclasses (`context.rs`,
+    /// `by_hierarchy`): the test is a comparison with one run of ids, or with a
+    /// few when interfaces and mixins scatter them. Not under ARC, whose field
+    /// analysis reads the test of the bitmap (`optimize/arc/fields`).
     pub fn subclass_test(&mut self, cls: Operand, c: ClassId, id: u32) -> Operand {
+        if !self.ctx.arc_memory
+            && let Some(runs) = closed_program_runs(self.ctx, c)
+            && runs.len() <= MOST_RANGES
+        {
+            return self.cid_in_ranges(cls, &runs);
+        }
         let (mut fixed, all) = fixed_subtype_cids(self.ctx, c);
         fixed.retain(|&x| x != i64::from(dartforge_runtime::layout::cid::NULL));
         let ranges = cid_ranges(&fixed);
@@ -3958,7 +4001,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
         let since = self.emit(
             Instruction::Sub(
-                cid,
+                cid.clone(),
                 Operand::Constant(Constant::Int(i64::from(
                     dartforge_runtime::layout::cid::LIST,
                 ))),
@@ -4031,7 +4074,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
         self.set_block(fn_body);
         self.emit_safepoint();
+        // The class was checked before the loop and does not change. Under ARC the
+        // storage is read from the list alone (`optimize/arc/derived_set.rs`).
+        self.access_class = (!self.ctx.arc_memory).then_some(cid);
+        self.access_references = self.only_references(self.ctx.get_type(self.unit_id, iterable));
         let x = self.read_list_element(&list, &i, repr);
+        self.access_class = None;
+        self.access_references = false;
         let next = self.emit(
             Instruction::Add(i, Operand::Constant(Constant::Int(1))),
             Type::I64,

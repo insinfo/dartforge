@@ -197,7 +197,7 @@ pub fn pattern_variable_name(
 
 /// First class id of the record shapes with a named field (well above
 /// the ids of the program classes).
-pub const SHAPE_BASE_ID: u32 = 0x4000_0000;
+pub const SHAPE_BASE_ID: u32 = dartforge_runtime::layout::cid::FIRST_RECORD_SHAPE as u32;
 
 /// Escapes a part of a stable symbol: letters, digits and `_` stay; the
 /// rest becomes `$` and two hexadecimal digits per UTF-8 byte. The `.` separates the
@@ -785,6 +785,9 @@ impl<'a> Context<'a> {
             }
         }
         keys.sort();
+        if self.production && self.previous_ids.is_none() {
+            keys = by_hierarchy(program, keys);
+        }
         // Reload (J03): a class the live generation already numbered keeps its
         // id; the new ones come after the largest (never that of one that vanished:
         // an object of it may be alive).
@@ -1366,6 +1369,50 @@ pub fn entry_main(program: &Program, interner: &Interner) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+/// The classes `keys` (sorted by path) in preorder of the hierarchy: each class
+/// right before its subclasses, so the ids of a class and of all of them are
+/// consecutive and `x is C` compares with the two ends of a run
+/// (`FnBuilder::subclass_test`). The parent of a class is its superclass or,
+/// when that is not in `keys`, the first mixin or interface that is; the classes
+/// reached by another way are in another run.
+fn by_hierarchy(
+    program: &Program,
+    keys: Vec<(String, String, usize)>,
+) -> Vec<(String, String, usize)> {
+    let position: std::collections::HashMap<usize, usize> =
+        (keys.iter().enumerate()).map(|(p, k)| (k.2, p)).collect();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); keys.len()];
+    let mut roots = Vec::new();
+    for (p, (_, _, i)) in keys.iter().enumerate() {
+        let class = &program.classes[*i];
+        let parent = (class.supertype_class.iter())
+            .chain(&class.mixin_classes)
+            .chain(&class.interface_classes)
+            .find_map(|c| position.get(&(c.0 as usize)))
+            .filter(|&&q| q != p);
+        match parent {
+            Some(&q) => children[q].push(p),
+            None => roots.push(p),
+        }
+    }
+    let mut order = Vec::with_capacity(keys.len());
+    let mut seen = vec![false; keys.len()];
+    // An invalid program may have a cycle, which no root reaches: its classes
+    // come last.
+    for root in roots.into_iter().chain(0..keys.len()) {
+        let mut stack = vec![root];
+        while let Some(p) = stack.pop() {
+            if std::mem::replace(&mut seen[p], true) {
+                continue;
+            }
+            order.push(p);
+            stack.extend(children[p].iter().rev());
+        }
+    }
+    let mut keys: Vec<_> = keys.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|p| keys[p].take()).collect()
 }
 
 /// See [`Context::mixed_in`].

@@ -2804,6 +2804,10 @@ pub fn register_universe(ctx: &Context, module: &mut Module) {
             table.roots.push(ctx.id_rti(*c));
         }
     }
+    for (k, (positional, names)) in ctx.record_shapes.iter().enumerate() {
+        let class = crate::context::SHAPE_BASE_ID + k as u32;
+        (table.head).push_str(&format!("S{class} {positional} {}\n", names.join(",")));
+    }
     for &c in &classes {
         let id = ctx.id_rti(c);
         let mut entry = RtiClass {

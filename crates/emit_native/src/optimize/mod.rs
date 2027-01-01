@@ -38,6 +38,7 @@ mod physical_devirtualize;
 #[cfg(test)]
 mod pre_prune_tests;
 pub(crate) mod primitive_clamp;
+mod receiver_copies;
 mod scalar_coalesce;
 pub(crate) mod shared_exits;
 mod string_lengths;
@@ -239,6 +240,7 @@ pub fn optimize(module: &mut Module) {
         false
     });
     physical_devirtualize::rewrite_getters(module);
+    receiver_copies::rewrite(module);
     // After the passes that add functions and direct calls, and before the first one
     // that drops the check after a call.
     stack_need::mark(module);

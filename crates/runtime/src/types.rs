@@ -101,6 +101,9 @@ struct Universe {
     /// RTI class of a heap class id that is not the same number (the
     /// runtime's error classes 1000–1012).
     from_heap: HashMap<i64, i64>,
+    /// The shapes of the records with a named field, by heap class: how many
+    /// positional fields, and the names of the others, sorted.
+    record_shapes: HashMap<i32, (usize, std::rc::Rc<[String]>)>,
     rt: RuntimeClasses,
     /// The bounds of the variables of the generic function types being
     /// compared, by level (`Type::Enabled`): those of `S` in `S <: T`.
@@ -170,7 +173,7 @@ fn memo_slot(a: i64, b: i64, c: i64) -> usize {
 /// A key that determines the type of `h` in [`value_type`] without
 /// building it (§2.15): the reified type stored in the object (the metadata, > 0), or,
 /// without it, `-16 - cid` — for every value: `null` and `Smi` by cids 1 and 2,
-/// the others by the header cid. A positional record without metadata has
+/// the others by the header cid. A record without metadata has
 /// no key (its type comes from the fields). `None` also for what is not a
 /// valid value.
 fn value_key(h: i64) -> Option<i64> {
@@ -193,7 +196,8 @@ fn value_key(h: i64) -> Option<i64> {
     if c.metadata != 0 {
         return Some(i64::from(c.metadata));
     }
-    (c.class_id != cid::RECORD).then(|| -16 - i64::from(c.class_id))
+    (c.class_id != cid::RECORD && c.class_id < cid::FIRST_RECORD_SHAPE)
+        .then(|| -16 - i64::from(c.class_id))
 }
 
 thread_local! {
@@ -1320,7 +1324,8 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
     enum Shape {
         Ready(i64),
         Raw(i64),
-        Record(Vec<i64>),
+        /// The fields, how many are positional and the names of the others.
+        Record(Vec<i64>, usize, std::rc::Rc<[String]>),
     }
     let shape = HEAP.with(|heap| {
         let heap = heap.borrow();
@@ -1334,7 +1339,11 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
             cid::BOOL => Shape::Raw(u.rt.bool_),
             cid::ONE_BYTE_STRING | cid::TWO_BYTE_STRING => Shape::Raw(u.rt.string),
             cid::CLOSURE => Shape::Raw(u.rt.function),
-            cid::RECORD => Shape::Record(heap.record(h).map(<[i64]>::to_vec).unwrap_or_default()),
+            cid::RECORD => {
+                let fields = heap.record(h).map(<[i64]>::to_vec).unwrap_or_default();
+                let positional = fields.len();
+                Shape::Record(fields, positional, std::rc::Rc::from([]))
+            }
             // The runtime's internal classes (context, cell, accumulator,
             // `RegExp` program) never reach the program as values.
             cid::CONTEXT | cid::CELL | cid::STRING_ACCUMULATOR | cid::REGEXP_PROGRAM => {
@@ -1345,18 +1354,26 @@ fn ref_type(u: &mut Universe, h: i64) -> i64 {
             // (`_GrowableList`, `_List`, `_ImmutableList`…), as in the VM —
             // raw `List` is not a subtype of `ListBase`, and the SDK's `addAll`
             // converts to it.
-            c => Shape::Raw(u.heap_class(i64::from(c))),
+            c => match u.record_shapes.get(&c) {
+                Some((positional, names)) => {
+                    let object = heap.object(h).expect("record with names");
+                    let fields = object.iter().map(|f| f.0).collect();
+                    Shape::Record(fields, *positional, names.clone())
+                }
+                None => Shape::Raw(u.heap_class(i64::from(c))),
+            },
         }
     });
     match shape {
         Shape::Ready(t) => t,
         Shape::Raw(c) => u.raw_value(c),
-        Shape::Record(fields) => {
-            let pos = fields.into_iter().map(|c| ref_type(u, c)).collect();
-            u.intern(Type::Record {
-                pos,
-                named: Vec::new(),
-            })
+        // The types come from the actual values, as `Record.runtimeType` requires.
+        Shape::Record(fields, positional, names) => {
+            let mut pos: Vec<i64> = fields.into_iter().map(|c| ref_type(u, c)).collect();
+            let named = (names.iter().cloned())
+                .zip(pos.drain(positional..))
+                .collect();
+            u.intern(Type::Record { pos, named })
         }
     }
 }
@@ -1697,10 +1714,11 @@ pub(crate) fn copied_list_type(origin: i64, concrete_class: Option<i64>) -> Opti
 /// The program's RTI registrations in a table (`lower/rti.rs`): one line
 /// per registration — `C<id> <parameters> <name>` (the class name),
 /// `R<id> <recipe>` (a supertype rule), `F<shape> <id>` (the class of
-/// a runtime shape) and `V<id> <digits>` (the variance of each parameter,
-/// `Universe::variances`), `B<id> <uri> <name>` (the declaration, for
-/// `dart:mirrors`) and `U<id> <kind> …` (not sendable in a message) —, read in
-/// order. A large table comes compressed,
+/// a runtime shape), `S<class> <positional> <names>` (the shape of a record with
+/// named fields, whose names come sorted and separated by commas) and `V<id> <digits>`
+/// (the variance of each parameter, `Universe::variances`), `B<id> <uri> <name>` (the
+/// declaration, for `dart:mirrors`) and `U<id> <kind> …` (not sendable in a message) —,
+/// read in order. A large table comes compressed,
 /// to [`dartforge_rti_init_table_compressed`].
 ///
 /// # Safety
@@ -1751,6 +1769,17 @@ fn register_rti_table(bytes: &[u8]) {
                 dartforge_rti_rule(id, model);
             }
             "F" => dartforge_rti_runtime_class(id, b.parse().expect("RTI id")),
+            "S" => {
+                let (positional, names) = b.split_once(' ').expect("record shape");
+                let positional = positional.parse().expect("positional fields");
+                let names = names.split(',').map(str::to_string).collect();
+                let class = i32::try_from(id).expect("class of a record shape");
+                RTI.with(|u| {
+                    let mut u = u.borrow_mut();
+                    u.record_shapes.insert(class, (positional, names));
+                    u.forget_memos();
+                });
+            }
             // The variance of each parameter of a class of the `variance`
             // experiment, one digit per parameter (`Universe::variances`).
             "V" => RTI.with(|u| {
@@ -2163,6 +2192,12 @@ pub extern "C" fn dartforge_rti_named_record(obj: i64, npos: i64, names: i64) {
         u.intern(Type::Record { pos: fields, named })
     });
     dartforge_rti_set(obj, ty);
+}
+
+/// How many positional fields a record of the heap class `class` has and the names
+/// of the others, when the class is the shape of a record with named fields.
+pub(crate) fn record_shape(class: i32) -> Option<(usize, std::rc::Rc<[String]>)> {
+    RTI.with(|u| u.borrow().record_shapes.get(&class).cloned())
 }
 
 /// Text with type arguments for the default `toString` of a value

@@ -725,9 +725,13 @@ pub extern "C" fn dartforge_object_new(class_id: i64, field_count: i64) -> i64 {
 pub extern "C" fn dartforge_object_new_m(class_id: i64, field_count: i64, map: i64) -> i64 {
     let n = usize::try_from(field_count).expect("invalid fields");
     let cid = i32::try_from(class_id).expect("invalid class");
-    let map = u32::try_from(map).expect("reference map beyond 32 bits");
+    let declared = map & crate::layout::DECLARED_MAP != 0;
+    let map = u32::try_from(map & !crate::layout::DECLARED_MAP).expect("reference map beyond 32 bits");
     HEAP.with(|heap| {
         let mut heap = heap.borrow_mut();
+        if declared {
+            heap.declare_map(cid, map);
+        }
         let h = heap.allocate_instance(cid, n);
         // SAFETY: `h` is the handle (`block + HANDLE_OFFSET`) of the block this
         // thread has just allocated and nobody else references yet; its header

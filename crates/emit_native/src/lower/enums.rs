@@ -38,14 +38,18 @@ pub(super) fn certified_enum_constant(
     unit: dartforge_elements::model::UnitId,
     expr: dartforge_frontend::ast::ExprId,
 ) -> Option<(ClassId, usize)> {
-    let variable = match ctx.get_resolved(unit, expr)? {
+    match ctx.get_resolved(unit, expr)? {
         Resolved::Element(Element::Variable(v))
         | Resolved::Member {
             member: MemberRef::Variable(v),
             ..
-        } => *v,
-        _ => return None,
-    };
+        } => certified_enum_variable(ctx, *v),
+        _ => None,
+    }
+}
+
+/// [`certified_enum_constant`] of the variable that a constant names.
+fn certified_enum_variable(ctx: &Context, variable: VariableId) -> Option<(ClassId, usize)> {
     let value = ctx.program.variable(variable);
     let VariableRef::EnumConstant { unit, decl, index } = value.node else {
         return None;
@@ -307,9 +311,33 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         constant: Operand,
         candidate: Operand,
     ) -> Option<Operand> {
+        let class = pattern_enum_class(self.ctx, self.unit_id, expr)?;
+        self.enum_identity_with_constant(class, constant, candidate)
+    }
+
+    /// The enum value that the bare name `sym` of a pattern denotes (`add =>` in a
+    /// `switch` inside the enum), with its index: `None` when the name is a
+    /// local or anything but a direct constant of an enum.
+    pub(super) fn named_enum_constant(
+        &self,
+        sym: dartforge_intern::SymbolId,
+    ) -> Option<(ClassId, usize)> {
+        if self.lookup_local(sym).is_some() {
+            return None;
+        }
+        certified_enum_variable(self.ctx, self.named_variable(sym)?)
+    }
+
+    /// `constant == candidate`, as identity, for a constant of the enum `class`.
+    pub(super) fn enum_identity_with_constant(
+        &mut self,
+        class: ClassId,
+        constant: Operand,
+        candidate: Operand,
+    ) -> Option<Operand> {
         if !self.ctx.enum_pattern_identity_enabled
             || self.operand_type(&constant) != Type::Ref
-            || !enum_identity_operator(self.ctx, pattern_enum_class(self.ctx, self.unit_id, expr)?)
+            || !enum_identity_operator(self.ctx, class)
         {
             return None;
         }

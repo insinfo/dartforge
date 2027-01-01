@@ -100,6 +100,10 @@ pub const ELEMENTS_PER_CARD: usize = 32;
 pub const ELEMENTS_PER_CARD_WORD: usize = 2048;
 /// The first cid of the classes that are not in [`cid::SDK_CLASSES`].
 pub const FIRST_FREE_CID: i64 = 128;
+/// In the map argument of `dartforge_object_new_m`: the map is that of the declared
+/// fields of the class, the same for all its objects. The generated code never
+/// touches the bits of its scalar fields, and `--gc-stress` checks them.
+pub const DECLARED_MAP: i64 = 1 << 32;
 
 const _: () = {
     assert!(N_CLASSES == 89);
@@ -198,6 +202,10 @@ pub mod cid {
     pub const FIRST_VIEW: i32 = 36;
     /// `_UnmodifiableInt8ArrayView` + t.
     pub const FIRST_UNMODIFIABLE_VIEW: i32 = 50;
+    /// The first class id of the shapes of a record with a named field, which the
+    /// emitter numbers (`context::SHAPE_BASE_ID`). Without metadata, the type of such
+    /// an object comes from its fields, as for a [`RECORD`].
+    pub const FIRST_RECORD_SHAPE: i32 = 0x4000_0000;
     pub const BYTE_DATA_VIEW: i32 = 64;
     pub const UNMODIFIABLE_BYTE_DATA_VIEW: i32 = 65;
     /// How many typed list element types (`TYPE_INT8` … `TYPE_FLOAT64X2`).
