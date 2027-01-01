@@ -124,6 +124,7 @@ buscas desse dia só apareceram as *issues* citadas. Buscar de novo antes de abr
 | UP112 | dartdevc | programa válido que não roda | num `for` com rótulo e um *closure* no inicializador, `continue` com o rótulo dá erro de sintaxe no JavaScript | continua no 3.14.5 | não buscado |
 | UP107 | dart2js e dartdevc | laço sem fim | `RegExp(…, unicode: true).allMatches(s, i)`, com `i` no meio de um par substituto e um casamento vazio, não termina; `s.indexOf(r, i)` dá uma posição antes de `i` | continua no 3.14.5 | não buscado |
 | UP109 | dart2js | resultado errado sem aviso | `r.$1<num>(x)`, com `r` do tipo `dynamic` e um registro como valor, perde os argumentos de tipo: a função recebe `dynamic` | continua no 3.14.5 | não buscado |
+| UP110 | dart2js | parada de programa válido | `values` de um mapa com uma chave `NaN` lança `TypeError` ao ser percorrido | corrigido no 3.14.5 | não buscado |
 | UP113 | VM e dart2js | resultado errado sem aviso | um registro comparado com ele mesmo responde `true` sem comparar os campos; com um campo `double.nan`, ou com um `==` que responde `false`, a documentação de `Record.==` pede `false` | continua no 3.14.5 | não buscado |
 | UP114 | Compilador comum (CFE) | programa válido recusado | por prefixo `deferred`, recusa `p.C<int>.named` e aceita `p.C.named<int>`, que é inválido | continua no 3.14.5 | — |
 | UP120 | VM | resultado errado sem aviso | um `int` comparado com um `double` é arredondado antes: `9007199254740993 == 9007199254740992.0` responde `true` e `>` responde `false`; a documentação de `num` pede o valor numérico | continua no 3.14.5 | não buscado |
@@ -2228,6 +2229,21 @@ void main() {
 - **Expected:** `num`, as on the VM.
 - **Actual:** `dart2js` 3.6.2 and 3.14.5 print `dynamic`, with `-O1` and `-O2`.
 - *Origem:* N187, 31/12/2026.
+
+### UP110
+
+**dart2js: iterating the `values` of a map with a `NaN` key throws.**
+
+```dart
+void main() {
+  final m = <double, int>{double.nan: 1};
+  print(m.values.toList());
+}
+```
+
+- **Expected:** `[1]`, as on the VM.
+- **Actual:** compiled by `dart2js` 3.6.2, the program throws "TypeError: null: type 'JSNull' is not a subtype of type 'int'": `JsLinkedHashMap.values` looks each key up again, and a `NaN` is never found. 3.14.5 prints `[1]`.
+- *Origem:* JS199, 31/12/2026.
 
 ### UP113
 
