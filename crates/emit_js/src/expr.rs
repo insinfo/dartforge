@@ -747,7 +747,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             {
                 ty
             }
-            Some(c) if !c.is_dynamic() && c != ty && self.ctx.is_subtype(&c, &ty) => c,
+            Some(c) if !c.is_dynamic() && c != ty && self.ctx.fits_with_check(&c, &ty) => c,
             _ => ty,
         }
     }
@@ -842,6 +842,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
         match expected {
             Some(exp) => {
+                let (js, ty) = self.implicit_call_of_bound(e, js, ty, exp);
                 let whole = !self.uncoerced.remove(&e);
                 let inferred = self.common_implicit_instantiation(e);
                 // `FutureOr<int Function(int)> f = callable;` tears off too.
@@ -895,6 +896,34 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 self.coerce_inferred(js, ty, exp, whole, inferred.as_deref(), node)
             }
             None => (js, ty),
+        }
+    }
+
+    /// The tear-off of `call` that the common inference put around `e`, where the type
+    /// of the value or of the context does not tell it to [`Self::coerce_to`]: a type
+    /// variable bounded by a callable class (`Function g = x`, with `T extends C`), and
+    /// a `FutureOr` of a function type.
+    fn implicit_call_of_bound(&mut self, e: ExprId, js: Js, ty: Ty, expected: &Ty) -> (Js, Ty) {
+        if !matches!(ty, Ty::Param { .. }) && !matches!(expected, Ty::FutureOr { .. }) {
+            return (js, ty);
+        }
+        if !self
+            .ctx
+            .bodies
+            .units
+            .get(self.unit.0 as usize)
+            .is_some_and(|unit| unit.implicit_calls.contains(&e))
+        {
+            return (js, ty);
+        }
+        let ty = self.receiver_ty(e, ty);
+        match self.ctx.lookup_member(&ty, "call", false, self.lib) {
+            Some(m) if matches!(m.kind, MemberKind::Method(_)) => {
+                let method = self.ctx.member_ty(&m);
+                let key = self.member_key_string(&ty, "call");
+                (Js::prim(format!("dart.bind({}, {key})", js.code)), method)
+            }
+            _ => (js, ty),
         }
     }
 
@@ -1157,7 +1186,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             // `null as dynamic`: only a type that may refuse `null` checks it.
             let may_fail = js.code != "null"
                 || matches!(expected, Ty::Param { .. })
-                || !self.ctx.is_subtype(&Ty::Null, expected);
+                || !self.ctx.proves_subtype(&Ty::Null, expected);
             if needs_cast && may_fail && self.checks.downcasts {
                 return (self.as_cast(&js, expected), expected.clone());
             }
@@ -1945,7 +1974,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // Local variable promotion.
                 if let ExprKind::Identifier(n) = &self.expr(*value).kind {
                     if self.lookup_local(n.sym).is_some()
-                        && (self.ctx.is_subtype(&t, &vty) || vty.is_dynamic())
+                        && (self.ctx.proves_subtype(&t, &vty) || vty.is_dynamic())
                     {
                         if *negated {
                             self.negated_promotions.push((n.sym, t.clone()));
@@ -2075,65 +2104,27 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             }
             ExprKind::Await(inner) => {
                 let (v, vty) = self.emit_expr(*inner, None);
-                // A type variable promoted to a future type (`X & Future<A>`)
-                // flattens as that type.
-                let vty = self
-                    .promoted_bound(*inner)
-                    .filter(|b| {
-                        matches!(b, Ty::FutureOr { .. })
-                            || self
-                                .ctx
-                                .future_
-                                .and_then(|f| self.ctx.as_super(b, f))
-                                .is_some()
-                    })
-                    .unwrap_or(vty);
-                let ty = match &vty {
-                    Ty::FutureOr { arg, .. } => (**arg).clone(),
-                    Ty::Iface { .. } => {
-                        match self.ctx.future_.and_then(|f| self.ctx.as_super(&vty, f)) {
-                            Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
-                            None => vty.clone(),
-                        }
+                // The type of the value and whether it must be tested before it is
+                // awaited (the CFE's runtime check type: `await o` with `Object o =
+                // Future<Object?>…` keeps the future).
+                let awaited = self
+                    .ctx
+                    .bodies
+                    .units
+                    .get(self.unit.0 as usize)
+                    .and_then(|u| u.awaits.get(&e).copied());
+                let (ty, needs_check) = match awaited {
+                    Some((t, tested)) => {
+                        let in_scope = self.common_ty_in_scope(t);
+                        // The type comes from the static type of the value, which only
+                        // names the variables of the declarations around it.
+                        debug_assert!(
+                            in_scope.is_some() || !tested,
+                            "the type of an `await` names a type variable out of scope"
+                        );
+                        (in_scope.unwrap_or_else(|| self.ctx.ty_of(t)), tested)
                     }
-                    // `flatten(X)` is that of its bound when the bound is a
-                    // future type (`X extends FutureOr<A>` flattens to `A`).
-                    Ty::Param { .. } => match self.ctx.resolve_param_bound(&vty) {
-                        Ty::FutureOr { arg, .. } => (*arg).clone(),
-                        bound => {
-                            match self.ctx.future_.and_then(|f| self.ctx.as_super(&bound, f)) {
-                                Some(ft) => ft.args().first().cloned().unwrap_or(Ty::Dynamic),
-                                None => vty.clone(),
-                            }
-                        }
-                    },
-                    _ => Ty::Dynamic,
-                };
-                // A value whose static type is not a future is awaited only if
-                // it is a `Future<flatten(S)>` (the CFE's runtime check type):
-                // `await o` with `Object o = Future<Object?>…` keeps the future.
-                let needs_check = match &vty {
-                    Ty::FutureOr { .. } => true,
-                    Ty::Param { .. } => self
-                        .ctx
-                        .future_
-                        .and_then(|f| self.ctx.as_super(&vty, f))
-                        .is_none(),
-                    Ty::Iface { class, .. } => {
-                        self.ctx
-                            .future_
-                            .and_then(|f| self.ctx.as_super(&vty, f))
-                            .is_none()
-                            && ![
-                                self.ctx.int_,
-                                self.ctx.double_,
-                                self.ctx.num_,
-                                self.ctx.bool_,
-                                self.ctx.string_,
-                            ]
-                            .contains(&Some(*class))
-                    }
-                    _ => false,
+                    None => (self.flatten_future(&vty), false),
                 };
                 let v = match self.ctx.future_ {
                     Some(future) if needs_check => {
@@ -3631,16 +3622,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     }
                 }
                 // Special type literals.
-                let special = match n.as_str() {
-                    "dynamic" => Some(Ty::Dynamic),
-                    "Never" => Some(Ty::Never),
-                    _ => None,
-                };
-                if let Some(t) = special {
-                    return (
-                        Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t))),
-                        self.ctx.t_type(),
-                    );
+                if let Some(literal) = self.core_type_literal(&n) {
+                    return literal;
                 }
                 // Nothing in the lexical scope, the imports or the outline has
                 // the name: the program is invalid (the VM's `Undefined name`).
@@ -3651,6 +3634,17 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 (Js::prim(js::ident(&n)), Ty::Dynamic)
             }
         }
+    }
+
+    /// The type literal `dynamic` or `Never`, `dart:core`'s names without an element.
+    fn core_type_literal(&mut self, name: &str) -> Option<(Js, Ty)> {
+        let t = match name {
+            "dynamic" => Ty::Dynamic,
+            "Never" => Ty::Never,
+            _ => return None,
+        };
+        let js = Js::prim(format!("dart_rti.createRuntimeType({})", self.rti(&t)));
+        Some((js, self.ctx.t_type()))
     }
 
     pub fn emit_element_get(&mut self, el: Element, n: &str) -> (Js, Ty) {
@@ -4392,7 +4386,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 continue;
             }
             let on_s = on.subst(&subst);
-            if !self.ctx.is_subtype(recv_nn, &on_s) && !recv_nn.is_dynamic() {
+            if !self.ctx.fits_with_check(recv_nn, &on_s) && !recv_nn.is_dynamic() {
                 continue;
             }
             // The inferred arguments must satisfy the bounds
@@ -4405,7 +4399,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 subst.get(&p.id).is_none_or(|a| {
                     a.is_dynamic()
                         || matches!(a, Ty::Fn { type_params, .. } if !type_params.is_empty())
-                        || self.ctx.is_subtype(a, &p.bound.subst(&subst))
+                        || self.ctx.fits_with_check(a, &p.bound.subst(&subst))
                 })
             });
             if !within_bounds {
@@ -4438,7 +4432,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         .with_tops(&top);
                     let on_s = on_s.with_tops(&top);
                     let order = |a: &Ty, b: &Ty| {
-                        let (ab, ba) = (self.ctx.is_subtype(a, b), self.ctx.is_subtype(b, a));
+                        let (ab, ba) = (
+                            self.ctx.fits_with_check(a, b),
+                            self.ctx.fits_with_check(b, a),
+                        );
                         ab.cmp(&ba)
                     };
                     order(&on_s, &bon)
@@ -5258,10 +5255,10 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         ));
                     }
                     let sym = self.ctx.sym(name)?;
-                    let b = self
-                        .ctx
-                        .program
-                        .lookup_prefixed_in_unit(self.unit, p, sym)?;
+                    let Some(b) = self.ctx.program.lookup_prefixed_in_unit(self.unit, p, sym)
+                    else {
+                        return self.core_type_literal(name);
+                    };
                     let el = b.getter.or(b.setter)?;
                     Some(self.emit_element_get(el, name))
                 }
@@ -5748,9 +5745,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         if !self.checks.downcasts || !self.common_type(index)?.is_dynamic() {
             return None;
         }
-        // `is_subtype` says yes of `dynamic`.
-        let fits =
-            |write: &Ty| read.is_some_and(|r| !r.is_dynamic() && self.ctx.is_subtype(&r, write));
+        let fits = |write: &Ty| read.is_some_and(|r| self.ctx.proves_subtype(&r, write));
         write.filter(|w| !fits(w))
     }
 
@@ -6993,7 +6988,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                         // Promotion by assignment: a `dynamic`/nullable local takes the value's type when compatible.
                         if lty.is_nullable()
                             && !lty.is_dynamic()
-                            && self.ctx.is_subtype(vty, &lty)
+                            && self.ctx.fits_with_check(vty, &lty)
                             && !vty.is_dynamic()
                             && !matches!(vty, Ty::Null)
                         {
@@ -9223,10 +9218,29 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
 
     /// [`Self::factory_redirect_target`] with the effective target's type, in
     /// terms of the redirecting constructor class's type parameters (`C() =
-    /// D<int>` and `D<T>() = E<double, T>` give `E<double, int>`).
+    /// D<int>` and `D<T>() = E<double, T>` give `E<double, int>`). A factory
+    /// that redirects to a deferred library is its own target: its body checks
+    /// that the library is loaded.
     pub fn factory_redirect_target_type(
         &self,
         fid: dartforge_elements::model::FunctionElementId,
+    ) -> Option<(ClassId, String, bool, Ty)> {
+        self.redirect_target_from(fid, false)
+    }
+
+    /// [`Self::factory_redirect_target_type`] for the body of the factory `fid`
+    /// itself, which redirects to a deferred library too.
+    pub(crate) fn factory_body_target(
+        &self,
+        fid: dartforge_elements::model::FunctionElementId,
+    ) -> Option<(ClassId, String, bool, Ty)> {
+        self.redirect_target_from(fid, true)
+    }
+
+    fn redirect_target_from(
+        &self,
+        fid: dartforge_elements::model::FunctionElementId,
+        in_body: bool,
     ) -> Option<(ClassId, String, bool, Ty)> {
         let fid = self.ctx.program.function(fid).patched_by.unwrap_or(fid);
         let f = self.ctx.program.function(fid);
@@ -9238,6 +9252,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
             return None;
         };
         let redirect = ctor.redirect.as_ref()?;
+        if !in_body
+            && dartforge_types::redirection::deferred_prefix(self.ctx.program, unit, redirect)
+                .is_some()
+        {
+            return None;
+        }
         let (class, name) = dartforge_types::redirection::aliased_class_and_constructor(
             self.ctx.program,
             self.ctx.outline,

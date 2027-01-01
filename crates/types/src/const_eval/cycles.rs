@@ -501,7 +501,8 @@ fn redirection_target(
 ) -> Option<FunctionElementId> {
     let program = m.program;
     let r = k.redirect.as_ref()?;
-    let (tgt, ctor) = crate::redirection::class_and_constructor(program, unit, r)?;
+    let (tgt, ctor) =
+        crate::redirection::aliased_class_and_constructor(program, m.outline, m.table, unit, r)?;
     let the_key = match ctor {
         Some(n) => n.sym,
         None => m.interner.lookup("")?,

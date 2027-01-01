@@ -1546,6 +1546,7 @@ fn resolve_directive_uri(
     base: &Path,
     config: Option<&dartforge_elements::PackageConfig>,
 ) -> Option<PathBuf> {
+    let uri = &*dartforge_elements::load::package_address(uri);
     if uri.starts_with("package:") {
         return config?.resolve_package_uri(uri).ok();
     }
@@ -1555,7 +1556,9 @@ fn resolve_directive_uri(
     if let Some(named) = uri_in_package(uri, base, config) {
         return config?.resolve_package_uri(&named).ok();
     }
-    Some(dartforge_elements::load::file_of_uri(base, uri))
+    Some(dartforge_elements::load::file_of_directive(
+        base, uri, false,
+    ))
 }
 
 /// [`resolve_directive_uri`] as a key of the open texts.
@@ -3845,8 +3848,6 @@ impl Engine {
                 Some((lib, rest)) => self.sdk.libraries.get(lib)?.path.parent()?.join(rest),
                 None => self.sdk.libraries.get(name)?.path.clone(),
             }
-        } else if uri.starts_with("package:") {
-            config?.resolve_package_uri(uri).ok()?
         } else {
             resolve_directive_uri(uri, base, config)?
         };
@@ -3923,11 +3924,9 @@ impl Engine {
                     .is_some_and(|d| dartforge_elements::fs_cache::is_file(&d.join(rest))),
                 None => self.sdk_libraries.contains(name),
             }
-        } else if uri.starts_with("package:") {
-            match config.map(|c| c.resolve_package_uri(uri)) {
-                Some(Ok(p)) => dartforge_elements::fs_cache::is_file(&p),
-                _ => false,
-            }
+        } else if dartforge_elements::load::package_address(uri).starts_with("package:") {
+            resolve_directive_uri(uri, base, config)
+                .is_some_and(|p| dartforge_elements::fs_cache::is_file(&p))
         } else if uri.contains(':') {
             // Other schemes (`dart-ext:`, `http:`): out of scope.
             return None;

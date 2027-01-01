@@ -12,6 +12,44 @@ fn identifier_part(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
 
+/// `inside` with the `open` before it and the `close` after it, only whitespace
+/// and comments between them (`<int, /* c */ int /* d */>`).
+pub fn between(source: &str, inside: Span, open: u8, close: u8) -> Option<Span> {
+    let bytes = source.as_bytes();
+    let blank = |b: &u8| b.is_ascii_whitespace();
+    let mut start = inside.start;
+    let mut end = inside.end;
+    let mut comments = None;
+    loop {
+        while start > 0 && bytes.get(start - 1).is_some_and(blank) {
+            start -= 1;
+        }
+        while bytes.get(end).is_some_and(blank) {
+            end += 1;
+        }
+        // A comment may end or start with the delimiter itself (`// <`).
+        let all = comments.get_or_insert_with(|| Comments::scan(source)).all();
+        let before = all.iter().find(|c| {
+            c.start < start
+                && source
+                    .get(c.end..start)
+                    .is_some_and(|t| t.trim().is_empty())
+        });
+        let after = all.iter().find(|c| c.start == end);
+        if before.is_none() && after.is_none() {
+            break;
+        }
+        start = before.map_or(start, |c| c.start);
+        end = after.map_or(end, |c| c.end);
+    }
+    (start > 0 && bytes.get(start - 1) == Some(&open) && bytes.get(end) == Some(&close)).then(
+        || Span {
+            start: start - 1,
+            end: end + 1,
+        },
+    )
+}
+
 /// The comments of a unit, in order.
 pub struct Comments {
     spans: Vec<Span>,
@@ -179,6 +217,29 @@ fn string(b: &[u8], mut i: usize, raw: bool, output: &mut Vec<Span>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delimiters_around_comments() {
+        let find = |source: &str, inside: &str| {
+            let start = source.find(inside).unwrap();
+            let inside = Span {
+                start,
+                end: start + inside.len(),
+            };
+            between(source, inside, b'<', b'>').map(|s| source[s.start..s.end].to_string())
+        };
+        assert_eq!(find("x<int, a>[]", "int, a").as_deref(), Some("<int, a>"));
+        assert_eq!(
+            find("x< /* < */ int, a // >\n >[]", "int, a").as_deref(),
+            Some("< /* < */ int, a // >\n >")
+        );
+        assert_eq!(
+            find("// <\n< // a\n /*b*/ int, a/*c*//*d*/>[]", "int, a").as_deref(),
+            Some("< // a\n /*b*/ int, a/*c*//*d*/>")
+        );
+        assert_eq!(find("// <\nint, a>", "int, a"), None);
+        assert_eq!(find("int, a", "int, a"), None);
+    }
 
     #[test]
     fn strings_have_no_comments() {

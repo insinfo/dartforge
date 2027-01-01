@@ -696,7 +696,8 @@ fn class_of_element(m: &Engine<'_>, element: Element) -> Option<ClassId> {
         Element::Typedef(td) => {
             let tt = e.outline.typedefs.get(td.0 as usize)?.target_type;
             match e.table.get(tt) {
-                dartforge_types::table::Type::Interface { class, .. } => Some(*class),
+                dartforge_types::table::Type::Interface { class, .. }
+                | dartforge_types::table::Type::ExtensionType { decl: class, .. } => Some(*class),
                 _ => None,
             }
         }
