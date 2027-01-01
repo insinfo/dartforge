@@ -5,6 +5,7 @@ use crate::ctx::MemberKind;
 use crate::expr::{ExtensionAccess, ExtensionSite, Guard, IdentTarget};
 use crate::js::{self, Js, P_ASSIGN, P_COMMA, P_PRIMARY};
 use crate::ty::{ParameterTypes, Ty, TyParam};
+use dartforge_elements::js_interop::{IS_JS_ANY, is_a_helper};
 use dartforge_elements::model::{ClassId, Element, FunctionKind};
 use dartforge_frontend::ast::{self, ExprId, ExprKind};
 use rustc_hash::FxHashMap as HashMap;
@@ -1562,7 +1563,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         let (ext, fid, subst) = found?;
         let f = self.ctx.program.function(fid);
         let e = self.ctx.program.extension(ext);
-        if let Some(r) = self.lower_is_a(ext, name, recv, arguments) {
+        if let Some(r) = self.lower_is_a(ext, name, recv, recv_ty, arguments) {
             return Some(r);
         }
         if let (Some(js_name), FunctionKind::Function) =
@@ -2537,43 +2538,55 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
     /// name of their declaration (`JSObject` is `Object`, `JSArray` is
     /// `Array`), `JSAny` is only the null check and `JSTypedArray` the
     /// prototype of `Int8Array`, as DDC 3.6.2 emits them.
+    ///
+    /// Dart 3.14 declares it for any object (`NullableObjectUtilExtension`):
+    /// some types have a function of the library ([`is_a_helper`]), and a
+    /// receiver whose static type is not a JavaScript one is first checked to
+    /// be a JavaScript value.
     pub(crate) fn lower_is_a(
         &mut self,
         ext: dartforge_elements::model::ExtensionId,
         name: &str,
         recv: &Js,
+        recv_ty: &Ty,
         arguments: &ast::Arguments,
     ) -> Option<(Js, Ty)> {
         let e = self.ctx.program.extension(ext);
         if name != "isA"
             || self.ctx.program.library(e.library).uri != "dart:js_interop"
-            || !e
-                .name
-                .is_some_and(|n| self.ctx.name(n) == "JSAnyUtilityExtension")
             || !arguments.args.is_empty()
         {
             return None;
         }
-        // Read the instantiated type before the emitter erases extension types.
-        // An alias can supply both the declaration and the nullability.
-        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
-        let ty = match arguments.type_args.first() {
-            Some(t) => *unit
-                .instantiation(arguments.span.start)
-                .and_then(|args| args.first())
-                .or_else(|| unit.annotation_types.get(t))?,
-            None => self.ctx.core.dynamic_,
-        };
-        let (c, nullable) = match self.ctx.table.get(ty) {
-            dartforge_types::Type::ExtensionType { decl, nullable, .. } => (*decl, *nullable),
-            dartforge_types::Type::Interface {
-                class, nullable, ..
-            } => (*class, *nullable),
+        let of_any_object = match e.name.map(|n| self.ctx.name(n)) {
+            Some("JSAnyUtilityExtension") => false,
+            Some("NullableObjectUtilExtension") => true,
             _ => return None,
         };
+        // Read the instantiated type before the emitter erases extension types.
+        let unit = &self.ctx.bodies.units[self.unit.0 as usize];
+        let (ty, c, nullable) = unit.is_a_type(self.ctx.table, arguments)?;
         let class = self.ctx.program.class(c);
         let dart_name = self.ctx.name(class.name).to_string();
         let from_js_interop = self.ctx.program.library(class.library).uri == "dart:js_interop";
+        if of_any_object
+            && from_js_interop
+            && let Some(helper) = is_a_helper(&dart_name, nullable)
+        {
+            self.m.use_sdk("js_interop");
+            let mut args = Vec::new();
+            if dart_name == "JSExportedDartFunction" {
+                let Ty::Iface { args: of, .. } = self.nominal_extension_type(ty)? else {
+                    return None;
+                };
+                args.push(self.rti(of.first()?));
+            }
+            args.push(recv.at(P_ASSIGN).into_owned());
+            return Some((
+                Js::prim(format!("js_interop.{helper}({})", args.join(", "))),
+                self.ctx.t_bool(),
+            ));
+        }
         // `JSAny`: only the null check (`true` with `JSAny?`).
         if from_js_interop && dart_name == "JSAny" {
             let body = if nullable { "true" } else { "v != null" };
@@ -2646,8 +2659,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 js::string_literal(&js_name)
             ))
         };
-        let test = check("v")?;
+        let mut test = check("v")?;
         self.m.use_sdk("js_interop");
+        let is_js = matches!(recv_ty, Ty::Iface { class, .. } if self.ctx.interop_ext_types.contains(class));
+        if of_any_object && !is_js {
+            test = format!("js_interop.{IS_JS_ANY}(v) && {test}");
+        }
         let body = if nullable {
             format!("v == null || {test}")
         } else {

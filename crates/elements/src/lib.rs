@@ -17,6 +17,7 @@ pub mod frozen;
 pub mod fs_cache;
 pub mod generated;
 pub mod incremental;
+pub mod js_interop;
 pub mod load;
 pub mod model;
 mod order;

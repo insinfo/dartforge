@@ -3,7 +3,7 @@
 //! Every semantic reference in the bodies of functions or initializers is recorded
 //! in the side table [`UnitBodyTypes`], compactly indexed by [`ast::ExprId`].
 
-use crate::table::{TypeId, TypeParamId};
+use crate::table::{Type, TypeId, TypeParamId, TypeTable};
 use dartforge_elements::model::{
     ClassId, Element, ExtensionId, FunctionElementId, LibraryId, VariableId,
 };
@@ -424,6 +424,28 @@ impl UnitBodyTypes {
     /// `offset` (see [`UnitBodyTypes::instantiations`]).
     pub fn instantiation(&self, offset: usize) -> Option<&[TypeId]> {
         self.instantiations.get(&offset).map(|a| &**a)
+    }
+
+    /// The `T` written in `x.isA<T>()` of `dart:js_interop`: the type, its class or
+    /// extension type and whether it takes null. An alias may supply the last two,
+    /// so the name in the source is not enough.
+    pub fn is_a_type(
+        &self,
+        table: &TypeTable,
+        arguments: &ast::Arguments,
+    ) -> Option<(TypeId, ClassId, bool)> {
+        let written = arguments.type_args.first()?;
+        let ty = *self
+            .instantiation(arguments.span.start)
+            .and_then(|args| args.first())
+            .or_else(|| self.annotation_types.get(written))?;
+        match table.get(ty) {
+            Type::ExtensionType { decl, nullable, .. } => Some((ty, *decl, *nullable)),
+            Type::Interface {
+                class, nullable, ..
+            } => Some((ty, *class, *nullable)),
+            _ => None,
+        }
     }
 
     /// Records the type of a local variable declared at `offset`.
