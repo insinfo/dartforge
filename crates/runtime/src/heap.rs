@@ -598,6 +598,9 @@ pub struct Context {
     pub candidates: Slot<std::cell::Cell<*mut i64>>,
     pub n_candidates: Slot<std::cell::Cell<usize>>,
     pub candidates_cap: Slot<std::cell::Cell<usize>>,
+    /// The room on the stack in which any frame is taken to fit
+    /// (`dartforge_stack_room`), set with [`Context::stack_limit`].
+    pub enough_stack: Slot<std::cell::Cell<usize>>,
 }
 
 /// The lookup tables of a thread that the generated code reads through
@@ -726,6 +729,7 @@ thread_local! {
             candidates: Slot::new(std::cell::Cell::new(std::ptr::null_mut())),
             n_candidates: Slot::new(std::cell::Cell::new(0)),
             candidates_cap: Slot::new(std::cell::Cell::new(0)),
+            enough_stack: Slot::new(std::cell::Cell::new(0)),
         }
     };
 }
@@ -8730,7 +8734,18 @@ impl Heap {
                 }
                 !dead(holder)
             });
-            let holders: Vec<Ref> = self.ephemerons.keys().copied().filter(dead).collect();
+            // A dead key takes its entry along, as the discard does for the counted
+            // ones: an entry that was not counted (a small integer as the value, a
+            // young survivor in it) would keep the address of the key, which a new
+            // object can receive.
+            let mut holders: Vec<Ref> = Vec::new();
+            for (holder, entry) in &mut self.ephemerons {
+                if dead(holder) {
+                    holders.push(*holder);
+                } else if dead(&entry.0) {
+                    *entry = (0, 0);
+                }
+            }
             self.attachments.retain_mut(|a| {
                 if matches!(a.action, FinalizerAction::Native(_, _, _)) && dead(&a.owner) {
                     a.owner = 0;
@@ -9924,6 +9939,35 @@ mod arc_no_heap {
         assert!(!alive(&heap, young) && !alive(&heap, old));
         heap.pop_frame(observer);
         heap.pop_frame(owning);
+    }
+
+    /// Nursery mode: an entry that was not counted, because its value is a small
+    /// integer, forgets the key that died. Before, it kept the address of the key,
+    /// and a new object that received the address found the value of the other.
+    #[test]
+    fn nursery_forgets_the_dead_key_of_an_uncounted_ephemeron() {
+        for full in [false, true] {
+            let mut heap = Heap::new(false);
+            heap.verify = true;
+            heap.enable_arc();
+            heap.arc.as_mut().unwrap().check = true;
+            heap.arc.as_mut().unwrap().pure = false;
+            let seven = smi::of(7).unwrap();
+            let owning = heap.push_owning_frame(2);
+            let holder = heap.allocate_str("holder");
+            heap.set_root(owning, 0, holder);
+            let key = heap.allocate_str("key");
+            heap.set_root(owning, 1, key);
+            heap.ephemerons.insert(holder, (key, seven));
+            heap.run_collection(true);
+            heap.run_collection(true);
+            assert_eq!(heap.ephemerons[&holder], (key, seven));
+            heap.set_root(owning, 1, 0);
+            heap.run_collection(!full);
+            assert!(!alive(&heap, key));
+            assert_eq!(heap.ephemerons[&holder], (0, 0), "full {full}");
+            heap.pop_frame(owning);
+        }
     }
 
     /// Nursery mode with aging: an entry of an expando counts its value only when

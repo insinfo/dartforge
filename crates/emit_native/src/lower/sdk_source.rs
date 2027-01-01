@@ -1702,23 +1702,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let (a, b) = (receiver(self, Type::F64), argument(self, 0, Type::F64));
                 self.emit(Instruction::FCmp(FCmpOp::Eq, a, b), Type::I1)
             }
-            // `this == other.toDouble()`.
             "Double_equalToInteger" => {
-                let a = receiver(self, Type::F64);
-                let i = argument(self, 0, Type::I64);
-                let b = self.emit(Instruction::IntToDouble(i), Type::F64);
-                self.emit(Instruction::FCmp(FCmpOp::Eq, a, b), Type::I1)
+                let (a, i) = (receiver(self, Type::F64), argument(self, 0, Type::I64));
+                self.compare_int_double(FCmpOp::Eq, i, a)
             }
             "Double_greaterThan" => {
                 let (a, b) = (receiver(self, Type::F64), argument(self, 0, Type::F64));
                 self.emit(Instruction::FCmp(FCmpOp::Gt, a, b), Type::I1)
             }
-            // `other.toDouble() > this` (swapped, like the `int` ones).
+            // `other > this` (swapped, like the `int` ones).
             "Double_greaterThanFromInteger" => {
-                let a = receiver(self, Type::F64);
-                let i = argument(self, 0, Type::I64);
-                let b = self.emit(Instruction::IntToDouble(i), Type::F64);
-                self.emit(Instruction::FCmp(FCmpOp::Gt, b, a), Type::I1)
+                let (a, i) = (receiver(self, Type::F64), argument(self, 0, Type::I64));
+                self.compare_int_double(FCmpOp::Gt, i, a)
+            }
+            // `this > other`.
+            "Double_greaterThanInteger" => {
+                let (a, i) = (receiver(self, Type::F64), argument(self, 0, Type::I64));
+                self.compare_int_double(FCmpOp::Lt, i, a)
             }
             // `-this` for every value, NaN included: the sign bit (`fneg`).
             "Double_flipSignBit" => {

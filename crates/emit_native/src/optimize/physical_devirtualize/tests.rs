@@ -470,3 +470,26 @@ fn ordinary_nullable_factory_unknown_and_override_boundaries_remain_indirect() {
         assert!(main.blocks.iter().flat_map(|b| &b.instructions).any(|(_, i, _)| matches!(i, Instruction::CallStatic { symbol, .. } if symbol.ends_with("..namedValue"))));
     }).unwrap().join().unwrap();
 }
+
+/// The caller of a getter checks nothing once the call is direct, so its chain is
+/// counted with that call: each function here needs less stack than a check may
+/// leave out (`stack_need`), and the two together need more.
+#[test]
+fn a_call_that_becomes_direct_counts_in_the_stack_of_its_caller() {
+    let mut module = sample();
+    for function in &mut module.functions {
+        let sums = (100..1900).map(|v| {
+            let one = || Operand::Constant(Constant::Int(1));
+            (ValueId(v), Instruction::Add(one(), one()), Type::I64)
+        });
+        function.blocks[0].instructions.extend(sums);
+    }
+    super::super::stack_need::mark(&mut module);
+    assert!(module.checks_deep_stack.is_empty());
+    super::super::optimize(&mut module);
+    assert_eq!(
+        Vec::from_iter(&module.checks_deep_stack),
+        ["caller"],
+        "the call is direct, and the caller checks the stack"
+    );
+}

@@ -1856,6 +1856,45 @@ fn no_stack_check_without_calls_that_run_dart() {
     );
 }
 
+/// A native that runs Dart only to build the error it throws does not bring the
+/// stack check either: the SDK's error constructors never come back to the caller.
+#[test]
+fn no_stack_check_for_a_native_that_only_builds_its_error() {
+    for (native, checks) in [
+        ("dartforge_native_GrowableList_setLength", false),
+        ("dartforge_native_Directory_Exists", true),
+    ] {
+        let v0 = ValueId(0);
+        let f = function(
+            "folha",
+            vec![(v0, "l".to_string(), Type::Ref)],
+            Type::Ref,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: vec![
+                    (ValueId(1), concat(v0, v0), Type::Ref),
+                    (
+                        ValueId(2),
+                        Instruction::CallRuntime {
+                            name: native.into(),
+                            args: vec![
+                                (Operand::Val(v0), Type::Ref),
+                                (Operand::Constant(Constant::Int(0)), Type::I64),
+                            ],
+                            ret_ty: Type::Void,
+                        },
+                        Type::Void,
+                    ),
+                ],
+                terminator: Terminator::Return(Some(Operand::Val(ValueId(1)))),
+            }],
+        );
+        assert!(crate::llvm::externs::effects_of(native).calls_dart);
+        let ir = emit(f);
+        assert_eq!(body_of(&ir, "folha").contains("pilha.estouro:"), checks);
+    }
+}
+
 /// The stack check compares the stack pointer of the entry
 /// (`llvm.read_register`) with `Context::stack_limit`: no marker `alloca` in
 /// the frame.
@@ -1913,6 +1952,51 @@ fn stack_check_reads_the_stack_pointer_register() {
             && line.contains("\"disable-tail-calls\"=\"true\"")),
         "{ir}"
     );
+}
+
+/// A frame that the slack under the limit may not hold is checked before the body
+/// takes it: the symbol is an entry that asks for the room and jumps to the body.
+#[test]
+fn a_large_frame_is_checked_before_the_body() {
+    let with_values = |n: u32| {
+        let one = || Operand::Constant(Constant::Int(1));
+        function(
+            "wide",
+            vec![],
+            Type::I64,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: (0..n)
+                    .map(|k| (ValueId(k), Instruction::Add(one(), one()), Type::I64))
+                    .collect(),
+                terminator: Terminator::Return(Some(Operand::Val(ValueId(0)))),
+            }],
+        )
+    };
+    // `optimize/stack_need.rs` marks both: their callers expect a failure.
+    let emit_marked = |f: Function| {
+        let mut m = Module::new();
+        m.checks_deep_stack.insert("wide".into());
+        m.functions.push(f);
+        LlvmEmitter::new(&m).emit_all()
+    };
+    let small = emit_marked(with_values(100));
+    assert!(!small.contains("$deep") && !small.contains("musttail"));
+
+    let ir = emit_marked(with_values(10_000));
+    let entry = body_of(&ir, "wide");
+    let need = entry.find("call i64 @dartforge_stack_room(i64 160256)");
+    let jump = entry.find("musttail call i64 @wide$deep()");
+    assert!(need.is_some() && need < jump, "{entry}");
+    assert!(
+        entry.contains("call void @dartforge_stack_overflow()"),
+        "{entry}"
+    );
+    let header = (ir.lines())
+        .find(|l| l.starts_with("define ") && l.contains("@wide$deep("))
+        .expect("the body");
+    assert!(header.contains(" noinline "), "{header}");
+    assert!(!entry.contains("disable-tail-calls"), "{entry}");
 }
 
 /// A module with class 32001 (`df.mt.C`; two fields: a `Ref` and an `int`,

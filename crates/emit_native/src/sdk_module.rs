@@ -1544,16 +1544,7 @@ pub fn compiled_sdk_for(
         .map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    if std::fs::rename(&tmp, &dir).is_err() {
-        // Another process finished first: its result stays.
-        let _ = std::fs::remove_dir_all(&tmp);
-        if !dir.join("pronto").is_file() {
-            return Err(format!(
-                "could not install the compiled SDK in {}",
-                dir.display()
-            ));
-        }
-    }
+    crate::cache::install(&tmp, &dir)?;
     prune_old_sdks(&root, &dir);
     Ok(ready(&dir, Some(t0.elapsed())))
 }
@@ -1921,8 +1912,9 @@ mod tests {
         // 26 with `mirrors_patch.dart` (the `reflectClass` of the builders
         // runner, corpus/native/45); 29 with `double.dart`, `integers.dart`
         // and `convert_patch.dart` (JSON, docs/NATIVO-PLANO.md); 30 with
-        // `convert/json.dart` (writing in UTF-8, §13.2).
-        assert_eq!(sdk.replacements.len(), 30);
+        // `convert/json.dart` (writing in UTF-8, §13.2); 31 with
+        // `record_patch.dart` (N218).
+        assert_eq!(sdk.replacements.len(), 31);
         for b in source_libraries() {
             assert!(sdk.library(b).is_some(), "dart:{b} outside the layout");
         }

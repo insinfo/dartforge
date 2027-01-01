@@ -46,6 +46,7 @@ use crate::hir::*;
 use dartforge_diagnostics::Span;
 use dartforge_frontend::ast::{self, FunctionBody};
 use dartforge_intern::SymbolId;
+use dartforge_types::table::TypeId;
 use std::collections::{HashMap, HashSet};
 
 /// Named locals saved in an async closure stub.
@@ -66,15 +67,6 @@ const Q_THIS: usize = 3;
 const Q_ENV: usize = 4;
 const Q_TUPLE: usize = 5;
 const Q_PARAMS: usize = 6;
-
-/// Where the return type of an `async`/`sync*`/`async*` body comes from: the
-/// type (declared, or the static one of a closure) or the annotation of a
-/// local function.
-#[derive(Clone, Copy)]
-pub enum AsyncReturn {
-    Typed(dartforge_types::table::TypeId),
-    Annotation(ast::TypeId),
-}
 
 /// The kind of suspended body: `async`, `sync*` or `async*`.
 ///
@@ -130,6 +122,8 @@ pub struct AsyncState {
     pub raw_return: bool,
     /// The symbolic stack trace (§13.14): the position of each `await`, by state.
     pub waits: Vec<(i64, (u32, u32))>,
+    /// In a generator, the `Iterable<T>` or the `Stream<T>` that it returns.
+    pub stream: Option<TypeId>,
 }
 
 impl<'a, 'c> FnBuilder<'a, 'c> {
@@ -263,32 +257,27 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         (env, named, others)
     }
 
+    /// The type of the values of a suspended body whose return type is `t`: in an
+    /// `async` one, the value type of the `Future` (specification §9 "future value
+    /// type": `Future<T>` and `FutureOr<T>` give `T`); in the generators, the
+    /// element type (§9 "element type"). `None`: `dynamic`.
+    fn suspended_value_type(&self, t: TypeId, ty: BodyType) -> Option<TypeId> {
+        use dartforge_types::table::Type as T;
+        let expected = match ty {
+            BodyType::Async => self.ctx.core.future_class,
+            BodyType::SyncStar => self.ctx.core.iterable_class,
+            BodyType::AsyncStar => self.ctx.core.stream_class,
+        };
+        match self.ctx.table.get(t) {
+            T::Interface { class, args, .. } if Some(*class) == expected => args.first().copied(),
+            T::FutureOr { arg, .. } if ty == BodyType::Async => Some(*arg),
+            _ => None,
+        }
+    }
+
     /// The body of an `async`, `sync*` or `async*` function: this builder is the
     /// stub (parameters and captures already declared); the body becomes
     /// `<symbol>$async` and its uniform entry. Finishes the stub.
-    /// The type of the value/element from the return annotation of a local function
-    /// (`Future<T> f() async`, `Iterable<T> g() sync*`, `FutureOr<T>`).
-    fn async_annotation_value(
-        &self,
-        ast: &ast::Ast,
-        a: ast::TypeId,
-        ty: BodyType,
-    ) -> Option<super::rti::Recipe> {
-        let ast::TypeKind::Named { name, args } = &ast.ty(a).kind else {
-            return None;
-        };
-        let name_str = self.ctx.symbol_name(name.last()?.sym);
-        let expected = match ty {
-            BodyType::Async => name_str == "Future" || name_str == "FutureOr",
-            BodyType::SyncStar => name_str == "Iterable",
-            BodyType::AsyncStar => name_str == "Stream",
-        };
-        if !expected {
-            return None;
-        }
-        self.annotation_recipe(ast.ty(*args.first()?))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn lower_async_body(
         &mut self,
@@ -296,7 +285,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         params: &[ast::Parameter],
         fn_body: &FunctionBody,
         span: Span,
-        ret: Option<AsyncReturn>,
+        ret: Option<TypeId>,
         ty: BodyType,
     ) {
         let (captures, named, parameters) = self.stub_locals();
@@ -312,21 +301,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Type::Ref,
         );
         b.mixin_application = self.mixin_application;
-        // `return e` in an `async` body: `e` against the future value type
-        // (`Future<T>` and `FutureOr<T>` give `T`).
-        if ty == BodyType::Async
-            && let Some(AsyncReturn::Typed(t)) = &ret
-        {
-            b.return_context = match self.ctx.table.get(*t) {
-                dartforge_types::table::Type::Interface { class, args, .. }
-                    if Some(*class) == self.ctx.core.future_class =>
-                {
-                    args.first().copied()
-                }
-                dartforge_types::table::Type::FutureOr { arg, .. } => Some(*arg),
-                _ => None,
-            };
-        }
+        // `return e` and `yield e`: `e` against the value or the element type.
+        b.return_context = ret.and_then(|t| self.suspended_value_type(t, ty));
         let env = Operand::Val(b.add_param("env".to_string(), Type::Ref));
         let iterator = if ty == BodyType::SyncStar {
             Operand::Val(b.add_param("iterador".to_string(), Type::Ref))
@@ -386,6 +362,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             suspensions: Vec::new(),
             raw_return: false,
             waits: Vec::new(),
+            stream: ret.filter(|_| b.return_context.is_some()),
         }));
         // The symbolic stack trace (§13.14): the stub stays out of the stack trace (the VM has
         // a single frame for the function), and the resumed `async` body starts the
@@ -642,31 +619,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 size,
             ));
         }
-        // The `T` of the `Completer<T>`, of the `Iterable<T>` or of the `Stream<T>`: for
-        // `async`, the value type of the declared `Future` (specification §9
-        // "future value type": `Future<T>`/`FutureOr<T>` give `T`); for the
-        // generators, the element type (§9 "element type"). The rest,
-        // `dynamic`.
-        let expected_class = match ty {
-            BodyType::Async => self.ctx.core.future_class,
-            BodyType::SyncStar => self.ctx.core.iterable_class,
-            BodyType::AsyncStar => self.ctx.core.stream_class,
-        };
-        let val_ref: Option<super::rti::Recipe> = match ret {
-            Some(AsyncReturn::Typed(t)) => match self.ctx.table.get(t) {
-                dartforge_types::table::Type::Interface { class, args, .. }
-                    if Some(*class) == expected_class =>
-                {
-                    args.first().map(|a| self.type_recipe(*a))
-                }
-                dartforge_types::table::Type::FutureOr { arg, .. } if ty == BodyType::Async => {
-                    Some(self.type_recipe(*arg))
-                }
-                _ => None,
-            },
-            Some(AsyncReturn::Annotation(a)) => self.async_annotation_value(ast, a, ty),
-            None => None,
-        };
+        // The `T` of the `Completer<T>`, of the `Iterable<T>` or of the `Stream<T>`.
+        let val_ref =
+            (ret.and_then(|t| self.suspended_value_type(t, ty))).map(|t| self.type_recipe(t));
         let arm_tuple = |b: &mut Self| {
             let saved = b.armed_tuple.take();
             if let Some(v) = &val_ref {
@@ -849,6 +804,17 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             return;
         }
         let v = self.lower_expr(ast, e);
+        // The implicit downcast of a `dynamic` value, at the position of the
+        // statement: to the element type, or in a `yield*` to the return type.
+        let state = self.async_state.as_ref().expect("generator body");
+        let target = if star {
+            state.stream
+        } else {
+            self.return_context
+        };
+        if let Some(t) = target.filter(|_| self.dynamic_expression(e)) {
+            self.downcast_dynamic(&v, t);
+        }
         let v = if matches!(self.operand_type(&v), Type::Void) {
             Operand::Constant(Constant::Null)
         } else {
