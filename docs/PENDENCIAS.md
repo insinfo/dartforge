@@ -323,6 +323,7 @@ definição de escopo do produto antes de implementar) · **diferença aceita**
 | JS198 getter chamável lido antes dos argumentos | feito | Ordem errada, em desenvolvimento e em produção: `o.g(x)` lia `g` antes de avaliar `x` quando o getter dá um objeto de uma classe com `call`, ou é `dynamic` e a chamada tem argumentos de tipo. Caso: `corpus/js` 827. |
 | JS204 precedência de uma função escrita no lugar da chamada | feito | Resultado errado sem aviso, só em produção: `if (c) return false; return a || b;`, numa função com `prefer-inline`, virava `!c && a || b`, sem os parênteses de `a || b`, e `f(a, b) && c` perdia os do corpo de `f`. As condições levam agora a sua precedência. Caso: `corpus/js` 833. |
 | JS205 função de uma chamada lida depois do `await` dos argumentos | feito | Resultado errado sem aviso, só em produção: em `f(await x)`, com `f` uma variável de nível superior ou estática, a máquina de estados lia `f` depois do `await`, e uma troca feita nesse meio-tempo mudava a função chamada. Caso: `corpus/js` 834. |
+| JS206 getter escrito no lugar da chamada lê o objeto mais de uma vez | feito | Resultado errado sem aviso, só em produção: `bool get same => a == id;` virava `node.a === node.id`, e o getter `a` podia trocar a variável `node` entre as duas leituras. Só repete agora a leitura quando nada no corpo tem efeito, ou quando o objeto é `this`. Caso: `corpus/js` 843. |
 
 ## Tipos e analisador
 
