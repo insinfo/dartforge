@@ -233,6 +233,9 @@ pub struct Ctx<'a> {
     /// Bounds by type parameter id: the ones this context met, which win over
     /// those of the facts. [`Ctx::bound_of`] reads both.
     param_bounds: RefCell<HashMap<u32, Ty>>,
+    /// The type parameter of the table that a fresh one copies
+    /// ([`Ctx::copy_of_param`]).
+    param_origins: RefCell<HashMap<u32, u32>>,
     /// Their names, as the bounds; [`Ctx::is_param_named`] reads both.
     param_names: RefCell<HashMap<u32, String>>,
     pub next_param_id: RefCell<u32>,
@@ -421,6 +424,7 @@ impl<'a> Ctx<'a> {
             outline,
             bodies,
             param_bounds: RefCell::new(HashMap::default()),
+            param_origins: RefCell::new(HashMap::default()),
             param_names: RefCell::new(HashMap::default()),
             next_param_id: RefCell::new(1 << 30),
             empty_sym: interner.lookup(""),
@@ -2109,13 +2113,16 @@ impl<'a> Ctx<'a> {
             },
             // `X & B` (type variable promotion, only in inference): at runtime
             // it is the variable `X` itself.
-            Type::Intersection { param, .. } => {
+            Type::Intersection {
+                param, nullable, ..
+            } => {
                 let p = *param;
                 let t = self.table.intern_lookup(Type::TypeParameter {
                     param: p,
                     nullable: false,
                 });
                 match t {
+                    Some(t) if *nullable => self.ty_of(t).with_nullable(true),
                     Some(t) => self.ty_of(t),
                     None => Ty::Dynamic,
                 }
@@ -2176,6 +2183,14 @@ impl<'a> Ctx<'a> {
             name: name.to_string(),
             bound: Box::new(bound),
         }
+    }
+
+    /// The fresh parameter `id` stands for `origin`: whether its bound was
+    /// written and its default type are those of `origin`.
+    pub fn copy_of_param(&self, id: u32, origin: u32) {
+        let mut origins = self.param_origins.borrow_mut();
+        let origin = origins.get(&origin).copied().unwrap_or(origin);
+        origins.insert(id, origin);
     }
 
     /// Registers the bound of a type parameter, in this context only.
@@ -2308,7 +2323,7 @@ impl<'a> Ctx<'a> {
             let n = *nullable;
             t = if n { b.with_nullable(true) } else { b };
             guard += 1;
-            if guard > 8 {
+            if guard > 100 {
                 break;
             }
         }
@@ -3559,27 +3574,32 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// `C<dynamic, …>`: the class as a type literal without arguments.
     /// The instantiation to bounds of the type parameters `params` (id and
-    /// bound): no bound (or a top one) is `dynamic`; a bound, with the
+    /// bound): no bound is `dynamic`; a bound, with the
     /// parameters already instantiated substituted, in dependency order;
     /// those left in a bound cycle get the bound with the cycle's parameters
     /// as `dynamic` (the VM's `C` for `class C<T extends num>` is `C<num>`).
+    /// Where the position of a parameter makes it `Never`, the analysis has
+    /// the answer (`TypeParameterData::default_type`).
     pub fn bounds_instantiation(&self, params: &[(u32, Ty)]) -> Vec<Ty> {
-        let top = |t: &Ty| match t {
-            Ty::Dynamic | Ty::Void => true,
-            Ty::Iface {
-                class,
-                nullable: true,
-                ..
-            } => Some(*class) == self.object,
-            _ => false,
-        };
         let ids: Vec<u32> = params.iter().map(|(id, _)| *id).collect();
         let mut done: HashMap<u32, Ty> = HashMap::default();
-        for (id, b) in params {
-            if top(b) {
-                done.insert(*id, Ty::Dynamic);
+        for (id, bound) in params {
+            let origin = self.param_origins.borrow().get(id).copied();
+            match self.table.get_param(TypeParamId(origin.unwrap_or(*id))) {
+                Some(data) => {
+                    if let Some(t) = data.default_type {
+                        done.insert(*id, self.ty_of(t));
+                    } else if !data.explicit {
+                        done.insert(*id, Ty::Dynamic);
+                    }
+                }
+                // A parameter this compiler made up, whose bound may be the
+                // implicit one.
+                None if crate::own_sdk::is_top(self, bound) => {
+                    done.insert(*id, Ty::Dynamic);
+                }
+                None => {}
             }
         }
         loop {
@@ -3615,16 +3635,57 @@ impl<'a> Ctx<'a> {
             .collect()
     }
 
-    pub fn this_ty_default(&self, c: ClassId) -> Ty {
-        let args = self.class_params[c.0 as usize]
+    /// The arguments of the generic type alias `td` written without them.
+    pub fn typedef_defaults(&self, td: dartforge_elements::model::TypedefId) -> Vec<Ty> {
+        let params: Vec<(u32, Ty)> = self.outline.typedefs[td.0 as usize]
+            .type_params
             .iter()
-            .map(|_| Ty::Dynamic)
+            .map(|p| (p.0, self.ty_of(self.table.param(*p).bound)))
+            .collect();
+        self.bounds_instantiation(&params)
+    }
+
+    /// The type `C` of a generic class written without arguments.
+    pub fn this_ty_default(&self, c: ClassId) -> Ty {
+        let params: Vec<_> = self.class_params[c.0 as usize]
+            .iter()
+            .map(|p| (p.id, (*p.bound).clone()))
             .collect();
         Ty::Iface {
             class: c,
-            args,
+            args: self.bounds_instantiation(&params),
             nullable: false,
         }
+    }
+
+    /// The default type arguments of the generic member `fid`, for the calls
+    /// that do not give them (`dynamic`). `keep` tells which type parameters of
+    /// others they may mention; the rest are `dynamic`.
+    pub fn default_type_arguments(
+        &self,
+        fid: FunctionElementId,
+        keep: impl Fn(u32) -> bool,
+    ) -> Vec<Ty> {
+        let params: Vec<TyParam> = self.outline.functions[fid.0 as usize]
+            .type_params
+            .iter()
+            .map(|p| self.ty_param_of(*p))
+            .collect();
+        self.default_arguments(&params, keep)
+    }
+
+    /// [`Self::default_type_arguments`] for the type parameters `params`.
+    pub fn default_arguments(&self, params: &[TyParam], keep: impl Fn(u32) -> bool) -> Vec<Ty> {
+        let bounds: Vec<_> = params.iter().map(|p| (p.id, (*p.bound).clone())).collect();
+        let mut defaults = self.bounds_instantiation(&bounds);
+        for d in &mut defaults {
+            let mut free = Vec::new();
+            d.collect_params(&mut free);
+            if !free.into_iter().all(&keep) {
+                *d = Ty::Dynamic;
+            }
+        }
+        defaults
     }
 
     /// The `this` type of a class: `C<T1..Tn>`.
@@ -3713,12 +3774,13 @@ impl<'a> Ctx<'a> {
     // Approximate subtyping and LUB
     // -----------------------------------------------------------------------
 
-    /// Whether `a` may be used where `b` is expected: a `dynamic` is accepted as
-    /// any type, also inside another one (`List<dynamic>` as `List<int>`). It
-    /// chooses types; it does not prove that a value has the type `b`
-    /// ([`Self::proves_subtype`]).
-    pub fn is_subtype(&self, a: &Ty, b: &Ty) -> bool {
-        self.is_subtype_depth(a, b, 0, false)
+    /// Whether an `a` may be used where a `b` is expected, perhaps after a check
+    /// at run time: a `dynamic` fits any type, also inside another one
+    /// (`List<dynamic>` where a `List<int>` is). It only chooses between types.
+    /// Before leaving out a check, or writing a body where it is called, the
+    /// question is [`Self::proves_subtype`] (JS124, JS141).
+    pub fn fits_with_check(&self, a: &Ty, b: &Ty) -> bool {
+        self.subtype_depth(a, b, 0, false)
     }
 
     /// Whether every value of the static type `a` has the type `b`, by the
@@ -3727,12 +3789,14 @@ impl<'a> Ctx<'a> {
     /// type test, the test of a pattern. "No" may also mean "not known": the
     /// test then stays.
     pub fn proves_subtype(&self, a: &Ty, b: &Ty) -> bool {
-        self.is_subtype_depth(a, b, 0, true)
+        self.subtype_depth(a, b, 0, true)
     }
 
-    fn is_subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
-        if depth > 16 {
-            return !proof;
+    fn subtype_depth(&self, a: &Ty, b: &Ty, depth: u32, proof: bool) -> bool {
+        // A cycle of bounds (`X extends FutureOr<X>`) derives nothing, as in
+        // `dartforge_types::subtyping`: the value is tested at run time.
+        if depth > 24 {
+            return false;
         }
         if a == b {
             return true;
@@ -3743,7 +3807,7 @@ impl<'a> Ctx<'a> {
                 Ty::Iface {
                     class, nullable, ..
                 } => *nullable && Some(*class) == self.object,
-                Ty::FutureOr { arg, .. } => self.is_subtype_depth(a, arg, depth + 1, proof),
+                Ty::FutureOr { arg, .. } => self.subtype_depth(a, arg, depth + 1, proof),
                 _ => false,
             },
             (Ty::Dynamic, _) => true,
@@ -3760,15 +3824,15 @@ impl<'a> Ctx<'a> {
                     return false;
                 }
                 let an = a.non_null();
-                self.is_subtype_depth(&an, arg, depth + 1, proof)
-                    || self.is_subtype_depth(&an, &self.t_future((**arg).clone()), depth + 1, proof)
+                self.subtype_depth(&an, arg, depth + 1, proof)
+                    || self.subtype_depth(&an, &self.t_future((**arg).clone()), depth + 1, proof)
             }
             (Ty::FutureOr { arg, nullable }, b) => {
                 if *nullable && !b.is_nullable() {
                     return false;
                 }
-                self.is_subtype_depth(arg, b, depth + 1, proof)
-                    && self.is_subtype_depth(&self.t_future((**arg).clone()), b, depth + 1, proof)
+                self.subtype_depth(arg, b, depth + 1, proof)
+                    && self.subtype_depth(&self.t_future((**arg).clone()), b, depth + 1, proof)
             }
             (Ty::Param { id, nullable, .. }, b) => {
                 if let Ty::Param {
@@ -3785,7 +3849,7 @@ impl<'a> Ctx<'a> {
                     return false;
                 }
                 let bound = self.bound_of(*id);
-                self.is_subtype_depth(&bound, b, depth + 1, proof)
+                self.subtype_depth(&bound, b, depth + 1, proof)
             }
             (_, Ty::Param { .. }) => false,
             (
@@ -3812,7 +3876,7 @@ impl<'a> Ctx<'a> {
                 sargs
                     .iter()
                     .zip(args2.iter())
-                    .all(|(x, y)| self.is_subtype_depth(x, y, depth + 1, proof))
+                    .all(|(x, y)| self.subtype_depth(x, y, depth + 1, proof))
             }
             (
                 Ty::Iface {
@@ -3864,7 +3928,7 @@ impl<'a> Ctx<'a> {
                 {
                     return false;
                 }
-                if !self.is_subtype_depth(ret, r2, depth + 1, proof) {
+                if !self.subtype_depth(ret, r2, depth + 1, proof) {
                     return false;
                 }
                 if pos.len() > p2.len() || pos.len() + opt.len() < p2.len() + o2.len() {
@@ -3876,14 +3940,14 @@ impl<'a> Ctx<'a> {
                     } else {
                         &opt[i - pos.len()]
                     };
-                    if !self.is_subtype_depth(t2, t1, depth + 1, proof) {
+                    if !self.subtype_depth(t2, t1, depth + 1, proof) {
                         return false;
                     }
                 }
                 for (n, t2, _) in n2 {
                     match named.iter().find(|(m, _, _)| m == n) {
                         Some((_, t1, _)) => {
-                            if !self.is_subtype_depth(t2, t1, depth + 1, proof) {
+                            if !self.subtype_depth(t2, t1, depth + 1, proof) {
                                 return false;
                             }
                         }
@@ -3910,9 +3974,9 @@ impl<'a> Ctx<'a> {
                     && pos
                         .iter()
                         .zip(p2)
-                        .all(|(x, y)| self.is_subtype_depth(x, y, depth + 1, proof))
+                        .all(|(x, y)| self.subtype_depth(x, y, depth + 1, proof))
                     && named.iter().zip(n2).all(|((a, x), (b, y))| {
-                        a == b && self.is_subtype_depth(x, y, depth + 1, proof)
+                        a == b && self.subtype_depth(x, y, depth + 1, proof)
                     })
             }
             (

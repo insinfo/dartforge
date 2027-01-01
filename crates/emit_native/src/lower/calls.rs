@@ -643,36 +643,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     return self.call_function_value(v, &evaluated);
                 }
             }
-            // A record field (with a shape) of function type: `r.f(args)`.
-            if !self.shapes_with_field(m_name).is_empty() {
-                let name = m_name.to_string();
-                let r2 = recv_op.clone();
-                return self.call_record_field(
-                    recv_op,
-                    m_name,
-                    &mut |s: &mut Self| s.evaluate_args(ast, &arguments.args),
-                    &mut |s: &mut Self| {
-                        s.call_without_member(
-                            ast,
-                            expr,
-                            target,
-                            inner_target,
-                            &name,
-                            r2.clone(),
-                            arguments,
-                        )
-                    },
-                );
+            // A record field of function type, named or positional, of a
+            // receiver that is not statically a record: `r.f(args)`.
+            if positional || !self.shapes_with_field(m_name).is_empty() {
+                let evaluated = self.evaluate_args(ast, &arguments.args);
+                let receiver = recv_op.clone();
+                return self.call_record_field(recv_op, m_name, &evaluated, &mut |s: &mut Self| {
+                    s.call_without_member(
+                        inner_target,
+                        m_name,
+                        receiver.clone(),
+                        arguments,
+                        &evaluated,
+                    )
+                });
             }
-            return self.call_without_member(
-                ast,
-                expr,
-                target,
-                inner_target,
-                m_name,
-                recv_op,
-                arguments,
-            );
+            let evaluated = self.evaluate_args(ast, &arguments.args);
+            return self.call_without_member(inner_target, m_name, recv_op, arguments, &evaluated);
         }
 
         // `super(…)` in a member: the superclass's `call` (`super.call(…)`).
@@ -1061,29 +1048,23 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// `target.m(args)` when `m` is not a static member of the type of the target: the
     /// member through the dynamic class (a receiver without a useful type), `f.call(…)`, or
     /// the SDK member through the selector.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn call_without_member(
+    fn call_without_member(
         &mut self,
-        ast: &ast::Ast,
-        expr: &ast::Expr,
-        target: &ExprId,
         inner_target: &ExprId,
         m_name: &str,
         recv_op: Operand,
         arguments: &ast::Arguments,
+        evaluated: &[super::members::Evaluated],
     ) -> Operand {
         // `f.call(…)` on a function value.
         if m_name == "call" && self.is_function_value(*inner_target) {
-            let evaluated = self.evaluate_args(ast, &arguments.args);
             let ty = self.ctx.get_type(self.unit_id, *inner_target);
             if ty == Some(self.ctx.core.dynamic_) {
-                return self.call_member_named_call(recv_op, arguments, &evaluated);
+                return self.call_member_named_call(recv_op, arguments, evaluated);
             }
-            return self.call_function_value(recv_op, &evaluated);
+            return self.call_function_value(recv_op, evaluated);
         }
-
-        let _ = (expr, target);
-        self.method_by_selector(ast, m_name, recv_op, arguments)
+        self.method_by_selector_evaluated(m_name, recv_op, arguments, evaluated)
     }
 
     /// `d.call(…)` with `d` dynamic: a closure is called; any other object is asked

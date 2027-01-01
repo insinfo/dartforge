@@ -906,24 +906,14 @@ fn double_with_short_exponent(d: f64) -> String {
         return out;
     }
 
-    // `Display` uses the short round-trip decimal representation. Here we only
-    // move the point to the exponential form Dart asks for.
-    let decimal = d.abs().to_string();
-    let (mantissa, original_exponent) = match decimal.find(['e', 'E']) {
-        Some(i) => (&decimal[..i], decimal[i + 1..].parse::<i32>().unwrap_or(0)),
-        None => (decimal.as_str(), 0),
-    };
-    let dot_pos = mantissa.find('.').unwrap_or(mantissa.len()) as i32;
-    let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
-    let first = digits.iter().position(|&b| b != b'0').expect("non-zero double");
-    let last_one = digits.iter().rposition(|&b| b != b'0').unwrap();
-    let exponent = dot_pos - first as i32 - 1 + original_exponent;
-    out.push(digits[first] as char);
-    if first < last_one {
+    // The digits of `toString`: `double_shortest.rs` rounds a tie to the even
+    // digit, as the VM does.
+    let mut digits = [0u8; 17];
+    let (n, exponent) = shortest_digits(d.abs(), &mut digits);
+    out.push(char::from(digits[0]));
+    if n > 1 {
         out.push('.');
-        for &b in &digits[first + 1..=last_one] {
-            out.push(b as char);
-        }
+        out.extend(digits[1..n].iter().copied().map(char::from));
     }
     out.push('e');
     out.push(if exponent < 0 { '-' } else { '+' });
@@ -1007,6 +997,11 @@ mod to_string_as_tests {
             (1e-7, "1e-7"),
             (1e20, "1e+20"),
             (0.1 / 3.0, "3.333333333333333e-2"),
+            // Halfway between two shortest candidates: the even digit.
+            (1658206780088562.25, "1.6582067800885622e+15"),
+            (-26829767983277.3125, "-2.6829767983277312e+13"),
+            (5e-324, "5e-324"),
+            (f64::MAX, "1.7976931348623157e+308"),
         ];
         for (value, expected) in cases {
             assert_eq!(double_with_exponent(value, -1), expected, "{value}");
