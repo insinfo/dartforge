@@ -976,10 +976,16 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
-    /// `D` of a dot shorthand: from the context registered for it, otherwise
-    /// from the `expected` type of its own position. Without a declaration,
-    /// records the language error (outside speculative emission).
+    /// `D` of a dot shorthand: the one that the common inference recorded, which
+    /// can be an extension type, erased in the emitter's types; where it does not
+    /// reach, from the context registered for the shorthand, otherwise from the
+    /// `expected` type of its own position. Without a declaration, records the
+    /// language error (outside speculative emission).
     pub(crate) fn shorthand_class(&mut self, e: ExprId, expected: Option<&Ty>) -> Option<ClassId> {
+        let types = self.ctx.bodies.units.get(self.unit.0 as usize);
+        if let Some(Resolved::Element(Element::Class(d))) = types.and_then(|u| u.get_resolved(e)) {
+            return Some(*d);
+        }
         let ctx = match self.shorthand_contexts.get(&e) {
             Some(Some(t)) => Some(t.clone()),
             _ => expected.cloned(),
