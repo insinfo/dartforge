@@ -407,7 +407,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             _ => {}
         }
-        let (ta, tb) = (self.operand_type(&lop), self.operand_type(&rop));
+        let (ta, mut tb) = (self.operand_type(&lop), self.operand_type(&rop));
+        let mut rop = rop;
+        if ta == Type::I64 && tb == Type::F64 && Self::int_operator(op) {
+            // `x & (1.5 as dynamic)`: the conversion of the argument to `int` throws.
+            rop = self.coerce(rop, Type::I64);
+            tb = Type::I64;
+        }
         if !Self::is_numeric_scalar(ta) || !Self::is_numeric_scalar(tb) {
             if admits_smi
                 && Self::smi_op(op)
