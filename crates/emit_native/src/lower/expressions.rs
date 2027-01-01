@@ -1053,17 +1053,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.implicit_argument_cast(*right, &rop);
                 let l_ty = self.ctx.get_type(self.unit_id, *left);
                 let r_ty = self.ctx.get_type(self.unit_id, *right);
-                let unknown = |t: Option<dartforge_types::table::TypeId>| {
-                    t.is_none_or(|t| t == self.ctx.core.dynamic_)
-                };
-                // `String` by the static type; with an unknown type (an uninferred
-                // body, an untyped closure parameter) a `Ref` on the
-                // left of `+`/`*` is a string, as it was before.
-                // With an unknown type, the operator goes to dynamic
-                // dispatch (`dispatch.rs`), which knows how to concatenate strings.
-                let _ = unknown;
-                let text_str = l_ty.is_some_and(|t| self.ctx.is_string(t))
-                    || (matches!(op, BinaryOp::Add) && r_ty.is_some_and(|t| self.ctx.is_string(t)));
+                // `+` and `*` of a `String` by the static type of the receiver. The
+                // type of the right operand says nothing: `+` of any other class
+                // may take a `String`.
+                let text_str = l_ty.is_some_and(|t| self.ctx.is_string(t));
                 // `int?`/`double?` promoted by flow (`if (x != null) x + 1`):
                 // inference does not write the promotion into the type of the read yet,
                 // so the operand arrives as a `Ref` and goes back to the scalar here.
@@ -1110,6 +1103,36 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let r = self.denullify_numeric(*right, rop);
                     (l, r)
                 };
+                // `(1 as dynamic) + 'x'`: the value on the left is known, but its
+                // static type is `dynamic`, so nobody checked the argument. The
+                // entry of the operator has to. Two numbers have an instruction,
+                // except a `double` with an operator of `int` alone.
+                let bits = matches!(
+                    op,
+                    BinaryOp::BitAnd
+                        | BinaryOp::BitOr
+                        | BinaryOp::BitXor
+                        | BinaryOp::Shl
+                        | BinaryOp::Shr
+                        | BinaryOp::UShr
+                );
+                let direct = |t: Type| t == Type::I64 || !bits && Self::is_numeric_scalar(t);
+                if l_ty.is_none_or(|t| t == self.ctx.core.dynamic_)
+                    && !matches!(op, BinaryOp::Eq | BinaryOp::NotEq)
+                    && !(direct(self.operand_type(&lop)) && direct(self.operand_type(&rop)))
+                    && let Some((name_str, _)) = super::dispatch::operator(*op)
+                    && self.all_checked(&[(None, lop.clone())])
+                {
+                    let lop = self.coerce(lop, Type::Ref);
+                    let r = self.call_by_name(
+                        lop,
+                        super::sdk_source::AccessKind::Call,
+                        name_str,
+                        &[(None, rop)],
+                    );
+                    let repr = self.expression_repr(expr_id).unwrap_or(Type::Ref);
+                    return self.coerce(r, repr);
+                }
                 let admits_smi = self.type_admits_smi(l_ty) && self.type_admits_smi(r_ty);
                 self.operate_with_smi(*op, lop, rop, text_str, admits_smi, expr.span)
             }
