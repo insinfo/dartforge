@@ -198,6 +198,23 @@ jobs:
       - store_artifacts:
           path: short-reports
 
+  # Proof only: the tests of the native emitter, with the ignored ones.
+  lot-emit:
+    executor: rust
+    steps:
+      - prepare
+      - restore_cache:
+          keys:
+            - cargo-short-{{ checksum "Cargo.lock" }}-
+      - llvm
+      - run:
+          name: emit_native tests (with the ignored ones)
+          no_output_timeout: 40m
+          command: |
+            export DARTFORGE_TEST_SDK_LIB=$DARTFORGE_SDK_LIB PATH=/usr/lib/llvm-22/bin:$PATH
+            ld.lld --version
+            cargo test --locked --release --no-fail-fast -p dartforge-emit-native --features embedded-llvm -- --include-ignored
+
 workflows:
   tests:
     # Not on the proof/** branches: the credits of the month are few, and
@@ -226,5 +243,4 @@ workflows:
         pattern: ^circle/short-.+$
         value: << pipeline.git.branch >>
     jobs:
-      - short
-      - short-tests
+      - lot-emit

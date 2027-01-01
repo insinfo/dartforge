@@ -1326,6 +1326,9 @@ pub struct Module {
     /// SDK instance bodies: exact formal `this` SSA parameter and its nominal
     /// runtime class. Captured receivers and synthetic adapters are not inferred.
     pub pruning_this_receivers: std::collections::HashMap<String, (ValueId, u32)>,
+    /// The functions that need too much stack for a call without a check
+    /// (`optimize::stack_need`): they check it, so they count as ones that throw.
+    pub checks_deep_stack: std::collections::HashSet<String>,
     pub entry_symbol: Option<String>,
     /// How many parameters `main` declares: with one, it receives the command
     /// line arguments (`List<String>`); the second (`message`, from
@@ -1384,6 +1387,14 @@ pub struct Module {
     /// in the IR (`; df.class …`) so that the next generation of a JIT
     /// reload gives the same id to the same class (J03, `Context::with_previous_ids`).
     pub program_ids: Vec<(u32, String, String)>,
+    /// The record shapes of the program (number of positional fields, names), in
+    /// the order of their ids: written in the IR (`; df.shape …`) so that the next
+    /// generation gives the same id to the same shape (`Context::with_previous_ids`).
+    pub program_shapes: Vec<(usize, Vec<String>)>,
+    /// The constants of the program with a slot in the globals area, only in a
+    /// module of the JIT: the next generation of a reload gives those already read
+    /// their new value (`llvm/refresh.rs`).
+    pub constant_slots: Vec<ConstantSlot>,
     /// The layout of the objects of each program class, for the migration of the
     /// live instances on a JIT reload (J03): `(id, fields before the
     /// declared ones — those of enums —, fields)`, written in the IR as
@@ -1429,6 +1440,33 @@ pub struct Module {
     /// The table that [`Module::start_rti`] registers, by class; `None`
     /// without it.
     pub rti_table: Option<RtiTable>,
+}
+
+/// A constant with a slot ([`Module::constant_slots`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantSlot {
+    /// The symbol of the value; the flag is `<value>$ok`.
+    pub value: String,
+    /// The function that makes the value.
+    pub getter: String,
+    pub kind: ConstantKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstantKind {
+    /// A number or `bool`.
+    Scalar,
+    Object,
+    /// A value of the enum `name`, of class id `class`.
+    Enum {
+        class: u32,
+        name: String,
+    },
+    /// A value that the enum had in an earlier generation.
+    DeletedEnum {
+        class: u32,
+        name: String,
+    },
 }
 
 impl Module {

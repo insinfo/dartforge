@@ -471,16 +471,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         }
         if f.modifier != AsyncModifier::None {
             // P6: an `async`, `sync*` or `async*` closure — the body becomes a state
-            // machine. The value/element type comes from the return annotation
-            // or from the static type of the closure; without either, `dynamic`.
-            use super::async_sm::AsyncReturn;
-            let ret_val = f.return_type.map(AsyncReturn::Annotation).or_else(|| {
-                typ.and_then(|t| match self.ctx.table.get(t) {
-                    dartforge_types::table::Type::Function { ret, .. } => {
-                        Some(AsyncReturn::Typed(*ret))
-                    }
-                    _ => None,
-                })
+            // machine. The value/element type comes from the static type of the
+            // closure; without one, `dynamic`.
+            let ret_val = typ.and_then(|t| match self.ctx.table.get(t) {
+                dartforge_types::table::Type::Function { ret, .. } => Some(*ret),
+                _ => None,
             });
             b.lower_async_body(
                 ast,
@@ -1492,7 +1487,8 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .iter()
             .enumerate()
             .map(|(i, p)| EntryParam {
-                name: p.name.map(|n| self.ctx.symbol_name(n).to_string()),
+                // The one of the call: `x` for `{this._x}` (Dart 3.12).
+                name: p.external_name.map(|n| self.ctx.symbol_name(n).to_string()),
                 kind: p.kind,
                 required: p.kind == ParameterKind::Required || p.required,
                 pattern: DefaultValue::OfFunction(fid, i),
@@ -1996,7 +1992,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2195,12 +2191,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     /// `f<T…>`: the closure of a generic function with the type arguments
     /// fixed (`tuple`, in the environment). The entry builds the tuple and calls the
-    /// function; the reified type is that of the instantiation (`ty`, static).
+    /// function; the reified type is that of the instantiation (`typ`, static).
+    /// `constant`: one object for all of them, when the type arguments have no
+    /// type variables.
     pub fn instantiated_tearoff(
         &mut self,
         fid: usize,
         tuple: &super::rti::Recipe,
         typ: Option<TypeId>,
+        constant: bool,
     ) -> Operand {
         let target = super::symbol_of(self.ctx, fid);
         let symbol_ent = format!("{target}$teari");
@@ -2248,7 +2247,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             self.absorb(e);
         }
         // The tuple goes raw (`I64`), as the entry reads it (`EnvGet` in `I64`).
-        let constant = !tuple.variables;
+        let constant = constant && !tuple.variables;
         let tuple = self.recipe_rti(tuple);
         let tuple = self.coerce(tuple, Type::I64);
         let env = self.emit(
@@ -2338,7 +2337,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2530,7 +2529,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
@@ -2672,7 +2671,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     .map(|(p, v)| {
                         (
                             if p.kind == ParameterKind::Named {
-                                p.name
+                                p.external_name
                             } else {
                                 None
                             },
