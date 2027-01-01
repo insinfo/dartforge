@@ -148,12 +148,12 @@ pub struct IllegalMessage(pub String);
 
 /// The word `h` (in a `Ref` position) in the graph: immediate, static, by
 /// identity, canonical, or the object's node (reserved now and filled
-/// when `h` leaves the stack).
+/// when the turn of `h` in `found` comes, at the same index).
 fn ref_of_handle(
     heap: &Heap,
     h: i64,
     map: &mut crate::hash::HashMap<i64, usize>,
-    stack: &mut Vec<i64>,
+    found: &mut Vec<i64>,
     nodes: &mut Vec<(GNode, i64)>,
     share: bool,
 ) -> GValue {
@@ -192,9 +192,9 @@ fn ref_of_handle(
     }
     let i = nodes.len();
     map.insert(h, i);
-    // Reserves the node; the content is filled when `h` leaves the stack.
+    // Reserves the node; the content is filled when the turn of `h` comes.
     nodes.push((GNode::Accumulator(Vec::new()), 0));
-    stack.push(h);
+    found.push(h);
     GValue::No(i)
 }
 
@@ -406,9 +406,14 @@ fn block_node(
 
 /// Copies the value `root` (a value in a `Ref` position) into a graph.
 /// `share`: the destination is this same isolate.
+///
+/// The objects go level by level, as in the VM (`object_graph_copy.cc`): a program sees
+/// the order in the object that a refusal names and in the `hashCode` calls of
+/// [`redo_copied_indices`], which follows the nodes.
 fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
     let mut map = crate::hash::HashMap::default();
-    let mut stack = Vec::new();
+    // The objects found, in the order of their nodes.
+    let mut found = Vec::new();
     let mut nodes: Vec<(GNode, i64)> = Vec::new();
     let mut types = (!share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
@@ -418,17 +423,17 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             &heap.borrow(),
             root,
             &mut map,
-            &mut stack,
+            &mut found,
             &mut nodes,
             share,
         )
     });
-    while let Some(h) = stack.pop() {
-        let i = map[&h];
+    let mut i = 0;
+    while let Some(&h) = found.get(i) {
         let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
             let heap = heap.borrow();
             let meta = i64::from(heap.header(h).metadata);
-            let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut stack, &mut nodes, share);
+            let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut found, &mut nodes, share);
             let no = block_node(&heap, h, &mut v, &mut transferred)?;
             // The mark of an initializer that is running (an index below -1) stays: it
             // does not run in the copy.
@@ -454,6 +459,7 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
             fields[0] = (GValue::Word(t.export(id)), false);
         }
         nodes[i] = (no, meta);
+        i += 1;
     }
     // Sent `TransferableTypedData` become empty at the source.
     if !transferred.is_empty() {
