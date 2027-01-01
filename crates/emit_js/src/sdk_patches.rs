@@ -1298,6 +1298,31 @@ int _hash20(Object? o1, Object? o2, Object? o3, Object? o4, Object? o5, Object? 
         "    } else if (value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(value);\n    }\n",
         "    } else if (value is Future && value is Future<T>) {\n      assert(!_future._isComplete);\n      _future._chainFuture(value);\n    } else {\n      _future._completeWithValue(unsafeCast<T>(value));\n    }\n",
     ),
+    // The JavaScript error of an exception that has a trace of its own: DDC
+    // writes the trace in `message`. As in dart2js, the message is the text of
+    // the exception and `stack` is the trace, from where the error leaves Dart.
+    (
+        Some("DARTFORGE_JSPROD_TRACE_IN_STACK"),
+        "_internal/js_dev_runtime/private/ddc_runtime/errors.dart",
+        r#"      get message() {
+        return super.message + "\\n    " + #(this[#]) + "\\n";
+      }
+"#,
+        r#"      traceText() {
+        return #(this[#]);
+      }
+"#,
+    ),
+    (
+        Some("DARTFORGE_JSPROD_TRACE_IN_STACK"),
+        "_internal/js_dev_runtime/patch/core_patch.dart",
+        r#"    JS("", "throw #", dart.createErrorWithStack(error, stackTrace));
+"#,
+        r#"    final Object? thrown = dart.createErrorWithStack(error, stackTrace);
+    JS('', '#["traceText"] && (#["stack"] = #["traceText"]())', thrown, thrown, thrown);
+    JS("", "throw #", thrown);
+"#,
+    ),
     // The turn of the microtasks of Dart: a promise catches the error that the
     // program does not, and the page gets `unhandledrejection`. Here the error
     // goes to `window.onerror` before the next turn, as in dart2js. Of a page,
