@@ -346,6 +346,10 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         b.member_class = self.member_class;
         b.in_try_or_local_function = self.in_try_or_local_function;
         b.class_by_tuple = self.class_by_tuple;
+        if self.class_by_tuple {
+            // In a factory there is no `this`, but `T` is the class's.
+            b.enclosing_class = self.enclosing_class;
+        }
         if self.type_tuple.is_some() {
             let t = b.read_position(frame.clone(), Q_TUPLE, Type::I64);
             b.type_tuple = Some(t);

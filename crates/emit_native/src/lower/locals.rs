@@ -214,6 +214,9 @@ pub struct LateInitializer {
     pub names: Rc<Vec<(SymbolId, Local)>>,
     /// The local constants visible at the declaration.
     pub consts: LocalConsts,
+    /// How many entries of `local_params` are visible at the declaration: those
+    /// after them belong to functions inside its scope.
+    pub type_params: usize,
 }
 
 /// Adds to `captures` the locals that the initializers of the `late` ones read:
@@ -512,6 +515,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             expression,
             names: Rc::new(names),
             consts: self.local_consts.clone(),
+            type_params: self.local_params.len(),
         }
     }
 
@@ -529,12 +533,21 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         for (s, l) in init.names.iter() {
             scope.insert(*s, l.clone());
         }
+        // The type parameters of the functions between the declaration and the read
+        // lose their names here; their places in the tuple stay.
+        let params = self.local_params.clone();
+        if let Some(nameless) = self.ctx.interner.lookup("") {
+            for (name, _, _) in self.local_params.iter_mut().skip(init.type_params) {
+                *name = nameless;
+            }
+        }
         let value = match ty {
             Some(t) => self.lower_initializer_of(init.unit, init.expression, t),
             None => self.lower_expr_of(init.unit, init.expression),
         };
         self.scopes = scopes;
         self.local_consts = consts;
+        self.local_params = params;
         value
     }
 
