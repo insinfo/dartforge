@@ -316,6 +316,21 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         }
     }
 
+    /// Production: `f`, a function value about to be called. Read from a member
+    /// of a Dart object, a list or a library it must not get that object as
+    /// `this` where it may be a plain function of JavaScript, as in dart2js.
+    pub(crate) fn called_value(&self, f: Js) -> Js {
+        if self.ctx.javascript_functions
+            && self.ctx.production()
+            && f.prec == P_PRIMARY
+            && js::is_member_reference(&f.code)
+        {
+            Js::prim(format!("(0, {})", f.code))
+        } else {
+            f
+        }
+    }
+
     /// Call of a function value.
     pub fn emit_fn_value_call(
         &mut self,
@@ -323,6 +338,19 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
         fty: &Ty,
         arguments: &ast::Arguments,
         expected: Option<&Ty>,
+    ) -> (Js, Ty) {
+        self.emit_fn_value_call_on(f, fty, arguments, expected, false)
+    }
+
+    /// [`Self::emit_fn_value_call`]; with `on_object`, `f` is the member of a
+    /// JavaScript object, which is called on that object.
+    fn emit_fn_value_call_on(
+        &mut self,
+        f: &Js,
+        fty: &Ty,
+        arguments: &ast::Arguments,
+        expected: Option<&Ty>,
+        on_object: bool,
     ) -> (Js, Ty) {
         match fty {
             Ty::Fn {
@@ -337,7 +365,12 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 // `await`. In a state machine, `o.f(…)` is the call of a
                 // method, which is read after it; `(0, o.f)(…)` is the call of
                 // a value.
-                let callee = if f.code.starts_with("dart.global.") {
+                let callee = if on_object {
+                    // Before the two rules that take the object away: it may be
+                    // a global (`dart.global.o.f`), and with an `await` this is
+                    // the call of a method, which keeps it.
+                    f.at(P_PRIMARY).into_owned()
+                } else if f.code.starts_with("dart.global.") {
                     self.without_receiver(f.clone()).at(P_PRIMARY).into_owned()
                 } else if self.ctx.production()
                     && args.contains("yield")
@@ -345,7 +378,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 {
                     format!("(0, {})", f.at(P_ASSIGN))
                 } else {
-                    f.at(P_PRIMARY).into_owned()
+                    self.called_value(f.clone()).at(P_PRIMARY).into_owned()
                 };
                 (Js::prim(format!("{callee}({args})")), ret)
             }
@@ -1257,6 +1290,9 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                     let mut all = targs;
                                     all.extend(args);
                                     let access = callable.as_ref().map_or("", |(a, _)| a);
+                                    if access.is_empty() && !self.ctx.is_js_member_kind(&m.kind) {
+                                        getter = self.called_value(getter);
+                                    }
                                     format!("{}{access}({})", getter.at(P_PRIMARY), all.join(", "))
                                 } else {
                                     let named = named.map(|n| format!(", {n}")).unwrap_or_default();
@@ -1288,7 +1324,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                                 getter, *r, recv_ty, name, &member, false,
                             );
                         }
-                        self.emit_fn_value_call(&getter, mty, arguments, expected)
+                        let on_object = self.ctx.is_js_member_kind(&m.kind);
+                        self.emit_fn_value_call_on(&getter, mty, arguments, expected, on_object)
                     }
                 }
             }

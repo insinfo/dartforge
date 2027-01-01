@@ -26,6 +26,23 @@ fn legacy_getters_and_later_arguments_match_dart2js() {
     matches_dart2js("legacy_interop_getters_later");
 }
 
+/// Who is `this` for a function of JavaScript, with and without an `await`
+/// among the arguments: the object it is a member of, or nothing at all when
+/// a field, a list or a library of Dart holds it.
+#[test]
+#[ignore = "requires the Dart SDK and Node on PATH"]
+fn legacy_receivers_match_dart2js() {
+    matches_dart2js("legacy_interop_receivers");
+}
+
+/// A function torn off an object of another page is called as one of this page
+/// (dart2js 3.6.2 and 3.14.5 throw `NoSuchMethodError`).
+#[test]
+#[ignore = "requires the Dart SDK and Node on PATH"]
+fn functions_of_another_realm_are_called() {
+    matches_dart2js("legacy_interop_realm");
+}
+
 fn matches_dart2js(name: &str) {
     let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs");
     let program = programs.join(name);

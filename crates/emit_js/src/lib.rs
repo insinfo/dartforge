@@ -1430,6 +1430,8 @@ pub fn write_with_options(
 ///   `operations.dart`, `sdk_patches`);
 /// * a dynamic call of a name that only JavaScript gives to every object, like
 ///   `valueOf`, finds no member of a Dart object, as in dart2js (JS216);
+/// * a function of JavaScript made in another page is a function, although it
+///   is not an `instanceof` the `Function` of this one (JS215);
 /// * `Uri.base` throws where there is no `location`, as in the production profile;
 /// * an object of a host interface whose constructor is not a global, or of
 ///   another frame, gets its native class by its tag, as in dart2js (JS183);
@@ -1568,6 +1570,10 @@ pub fn patch_dart_sdk(text: &str) -> std::borrow::Cow<'_, str> {
         (
             "  let f = obj != null ? obj[symbol] : null;\n",
             "  let f = obj == null || typeof obj == \"function\" && (symbol == \"caller\" || symbol == \"arguments\") && !dart.isJsInterop(obj) ? null : obj[symbol];\n",
+        ),
+        (
+            "  if (!(f instanceof Function)) {\n",
+            "  if (typeof f != \"function\") {\n",
         ),
         (
             "      let value = obj[f];\n      if (value !== void 0) return value;",

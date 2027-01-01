@@ -2403,6 +2403,8 @@ pub fn emit_intrinsic(
                         .is_some_and(|f| f.named_source_table().is_some())
             } else if name == "WEB_PEERS" {
                 e.ctx.production() && e.ctx.program.has_web_library()
+            } else if name == "JAVASCRIPT_FUNCTIONS" {
+                e.ctx.javascript_functions
             } else {
                 SdkMode::flag(&name)?
             };

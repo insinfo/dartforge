@@ -279,6 +279,36 @@ const PATCHES: &[(Option<&str>, &str, &str, &str)] = &[
         "      var value = JS('', '#.#', obj, f);\n",
         "      var value = JS('', 'Object.prototype.hasOwnProperty.call(Object.getPrototypeOf(#), #) ? #[#] : void 0', obj, f, obj, f);\n",
     ),
+    // A function of JavaScript may come from another page, whose `Function` is
+    // not this one. The development profile has the same correction.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "  if (!JS<bool>('!', '# instanceof Function', f)) {\n",
+        "  if (!JS<bool>('!', 'typeof # == \"function\"', f)) {\n",
+    ),
+    // A dynamic call of a field of a Dart object, or of a getter of a list, that
+    // holds a function of JavaScript does not pass that object as `this`, as in
+    // dart2js. Only a program that may have such a function pays for it. The
+    // objects of JavaScript, the browser's among them, are still passed. A call
+    // without `this` does not read the property `apply`, which may be the
+    // function's own. In development the DDC's own call
+    // passes every object, like its typed one.
+    (
+        None,
+        "_internal/js_dev_runtime/private/ddc_runtime/operations.dart",
+        "    return JS('', '#.apply(#, #)', f, obj, args);\n  }\n\n  // Apply type arguments if needed.\n",
+        r##"    if (JS<bool>('!', '# === void 0', obj)) return JS('', '#(...#)', f, args);
+    if (JS_GET_FLAG('JAVASCRIPT_FUNCTIONS') &&
+        JS<bool>('!', '(# instanceof # || Array.isArray(#))', obj, JS_CLASS_REF(Object), obj)) {
+      return JS('', '#(...#)', f, args);
+    }
+    return JS('', '#.apply(#, #)', f, obj, args);
+  }
+
+  // Apply type arguments if needed.
+"##,
+    ),
     // `dart:developer` in production, as in the `developer_patch.dart` of
     // dart2js (3.6.2 and 3.14.5): `inspect` and `log` print nothing, an
     // extension is registered without a debugger attached (twice is an error),

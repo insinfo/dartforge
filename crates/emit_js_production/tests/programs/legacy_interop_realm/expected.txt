@@ -1,0 +1,24 @@
+direct 42
+Function 42
+typed 42
+dynamic 42
+field 42
+typed field 42
+dynamic field 42
+map [42]
+read 42
+record true 42
+record read 1
+direct 42
+Function 42
+typed 42
+dynamic 42
+field 42
+typed field 42
+dynamic field 42
+map [42]
+read 42
+record true 42
+record read 1
+same function in a record true
+own caller 42 true

@@ -76,6 +76,25 @@ impl Js {
     }
 }
 
+/// Whether the expression `code` is a reference to a member (`a.b`, `a[0]`,
+/// `((a.b))`): called as it is, it gives its object to the function as `this`.
+/// Besides a name, only a member in any number of parentheses is a reference,
+/// and a member ends with its name or with `]`. The placeholder of a final
+/// field of `this` (`crate::accessor_inline`) may become `this.f`. The answer
+/// may be yes for a value in parentheses that ends like a member.
+pub fn is_member_reference(code: &str) -> bool {
+    let mut code = code.trim();
+    if code.ends_with(')') {
+        // A call, or a value that is already separated from its object.
+        if !code.starts_with('(') || code.starts_with("(0, ") {
+            return false;
+        }
+        code = code.trim_end_matches([')', ' ']);
+    }
+    let name = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    code.ends_with([']', '\u{1}']) || code.trim_end_matches(name).ends_with(['.', '#'])
+}
+
 /// JS string literal from UTF-16 code units (lone surrogates become `\uXXXX`).
 pub fn string_literal_units(units: impl Iterator<Item = u16>) -> String {
     let mut out = String::with_capacity(16);

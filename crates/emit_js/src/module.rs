@@ -945,7 +945,8 @@ pub(crate) const RECORD_CONSTANT_NAME: &str = "t$constRecord";
 
 /// The tear-off of a constructor that has no function of its own to be: the
 /// one of a generic class, of a named mixin application or of a type alias that
-/// is not a proper rename. `f` makes the closure on the first read of the key
+/// is not a proper rename. An external function of JavaScript that is torn off
+/// is here too (JS215). `f` makes the closure on the first read of the key
 /// `k`, which names the class or alias, its library and the constructor
 /// (`FnEmitter::constant_tear_off`). The table is one for the whole program, on
 /// `dart`: with one per library, the same constant written in two libraries was

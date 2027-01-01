@@ -284,6 +284,11 @@ impl Body<'_> {
                 true
             }
             Expression::ParenthesizedExpression(p) => self.expr(&p.expression),
+            // `(0, o.f)`: the value of `o.f`, to be called without `o`.
+            Expression::SequenceExpression(s) => match detached(s) {
+                Some(e) => self.expr(e),
+                None => false,
+            },
             Expression::ArrayExpression(a) => a.elements.iter().all(|x| match x {
                 ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_) => {
                     false
@@ -430,12 +435,33 @@ fn fused_return(source: &str, body: &FunctionBody<'_>) -> Option<String> {
     }
     let bs = b.span();
     let at = |x: u32| x as usize;
+    let text = &source[at(bs.start)..at(bs.end)];
+    let (start, end) = (
+        at(first.span.start - bs.start),
+        at(first.span.end - bs.start),
+    );
+    // `v()` has no receiver, and `(o.f)()` has.
+    let value = if is_callee(text, start, end) && is_member(a) {
+        "0, "
+    } else {
+        ""
+    };
     let a = &source[at(a.span().start)..at(a.span().end)];
-    Some(format!(
-        "{}({a}){}",
-        &source[at(bs.start)..at(first.span.start)],
-        &source[at(first.span.end)..at(bs.end)]
-    ))
+    Some(format!("{}({value}{a}){}", &text[..start], &text[end..]))
+}
+
+/// The value of `(0, e)`, the form that separates a function from its object.
+fn detached<'b, 'a>(s: &'b oxc_ast::ast::SequenceExpression<'a>) -> Option<&'b Expression<'a>> {
+    match &s.expressions[..] {
+        [Expression::NumericLiteral(_), e] => Some(e),
+        _ => None,
+    }
+}
+
+/// Whether `e`, in parentheses or not, is a member of an object.
+fn is_member(e: &Expression<'_>) -> bool {
+    let e = e.get_inner_expression();
+    e.is_member_expression() || matches!(e, Expression::ChainExpression(_))
 }
 
 /// The leftmost leaf `e` evaluates first, when it is a name.
@@ -443,6 +469,7 @@ fn first_evaluated<'b>(e: &'b Expression<'_>) -> Option<&'b oxc_ast::ast::Identi
     match e {
         Expression::Identifier(i) => Some(i),
         Expression::ParenthesizedExpression(p) => first_evaluated(&p.expression),
+        Expression::SequenceExpression(s) => first_evaluated(detached(s)?),
         Expression::StaticMemberExpression(m) => first_evaluated(&m.object),
         Expression::ComputedMemberExpression(m) => first_evaluated(&m.object),
         Expression::CallExpression(c) => first_evaluated(&c.callee),
@@ -910,6 +937,20 @@ impl<'a> Visit<'a> for Sites<'_> {
             self.covered = it.span.end;
             return;
         }
+        // `pick(o)()` with `pick(o)` inlined as `((o).f)`: the function that the
+        // call returned has no receiver.
+        if let Expression::CallExpression(c) = it.callee.get_inner_expression()
+            && c.span.start >= self.covered
+            && let Some(mut new) = self.inline(c, false)
+        {
+            if dartforge_emit_js::js::is_member_reference(&new) {
+                new = format!("(0, {new})");
+            }
+            self.edits.push((c.span.start, c.span.end, new));
+            self.covered = c.span.end;
+            self.visit_arguments(&it.arguments);
+            return;
+        }
         walk::walk_call_expression(self, it);
     }
 }
@@ -965,6 +1006,10 @@ impl Sites<'_> {
             out.push_str(&d.text[pos as usize..s as usize]);
             let a = args[k].span();
             out.push('(');
+            // `f(1)` of the parameter `f` has no receiver, and `(o.m)(1)` has.
+            if is_callee(&d.text, s as usize, e as usize) && is_member(args[k]) {
+                out.push_str("0, ");
+            }
             out.push_str(&self.source[a.start as usize..a.end as usize]);
             out.push(')');
             pos = e;
@@ -1010,6 +1055,16 @@ impl Sites<'_> {
         out.push(')');
         Some(out)
     }
+}
+
+/// Whether the expression at `start..end` of `text`, in parentheses or not, is
+/// what a call calls (or the argument of a call whose result is called).
+fn is_callee(text: &str, start: usize, end: usize) -> bool {
+    let (mut before, mut after) = (text[..start].trim_end(), text[end..].trim_start());
+    while let (Some(b), Some(a)) = (before.strip_suffix('('), after.strip_prefix(')')) {
+        (before, after) = (b.trim_end(), a.trim_start());
+    }
+    after.starts_with('(')
 }
 
 /// Applies `edits` (sorted, not overlapping) to `source`.
@@ -1336,6 +1391,26 @@ mod tests {
         let src = wrap("f = function(a, b = 1) { return a + b; };\nh(f(x));");
         let out = apply(&src).unwrap();
         assert!(out.contains("h(f(x))"), "{out}");
+    }
+
+    #[test]
+    fn a_called_parameter_has_no_receiver() {
+        let src = wrap("f = function(a, b) { return a(b); };\nh(f(x.m, 1));\nh(f(x, 1));");
+        let out = apply(&src).unwrap();
+        assert!(out.contains("h(((0, x.m)((1))))"), "{out}");
+        assert!(out.contains("h(((x)((1))))"), "{out}");
+    }
+
+    #[test]
+    fn a_called_result_has_no_receiver() {
+        let src = wrap(
+            "f = function(a) { return a.m; };\ng = function(a) { return (0, a.m)(2); };\nk = function(a) { let v = a.m; return v(); };\nh(f(x)(1));\nh(g(x));\nh(k(x));\nh(f(x));",
+        );
+        let out = apply(&src).unwrap();
+        assert!(out.contains("h((0, ((x).m))(1))"), "{out}");
+        assert!(out.contains("h(((0, (x).m)(2)))"), "{out}");
+        assert!(out.contains("((0, (x).m)())"), "{out}");
+        assert!(out.contains("h(((x).m))"), "{out}");
     }
 
     #[test]

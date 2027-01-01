@@ -939,6 +939,29 @@ impl Program {
             )
         })
     }
+    /// Whether a value of a Dart function type can be a plain function of
+    /// JavaScript: a library of the program imports one of those of JavaScript
+    /// interop, or the program has the browser's, whose objects give any value
+    /// of JavaScript to a `dynamic` read. A cast to a function type accepts such
+    /// a function, so the types do not tell.
+    pub fn has_javascript_functions(&self) -> bool {
+        let interop = |library: LibraryId| {
+            matches!(
+                self.library(library).uri.as_str(),
+                "dart:_js_annotations"
+                    | "dart:js_util"
+                    | "dart:js"
+                    | "dart:js_interop"
+                    | "dart:js_interop_unsafe"
+            )
+        };
+        self.has_web_library()
+            || self.libraries.iter().any(|library| {
+                !library.is_sdk
+                    && (library.imports.iter().any(|i| interop(i.library))
+                        || library.exports.iter().any(|e| interop(e.library)))
+            })
+    }
     pub fn library(&self, id: LibraryId) -> &Library {
         &self.libraries[id.0 as usize]
     }

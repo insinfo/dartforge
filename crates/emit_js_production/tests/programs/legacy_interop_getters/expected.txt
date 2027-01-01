@@ -28,4 +28,23 @@ missing with an argument: NoSuchMethodError
 not a function: NoSuchMethodError
 null result: null
 order: this(2,3)
+method: this 1
+tear-off: none 2
+tear-off as a Function: none 3 none 4
+tear-off in JavaScript: this 5
+tear-off in parentheses: none 5
+tear-off as an argument: none 6
+tear-off in map: [none 7, none 8]
+tear-off in a field: none 9
+tear-off in a dynamic field: none 9
+tear-off in a nullable field: none 9
+tear-off in a list: none 10
+tear-off in a static field: none 11
+tear-off in a library: none 12none 13
+getter of the extension: lost(14)
+optional: 1 2 2 3
+optional in map: [1]
+equality: [true, true, true, false, true, true]
+of the library: true 1 true 1 true 1
+of two libraries: [true, true, true, true, true, false, false, 12]
 3

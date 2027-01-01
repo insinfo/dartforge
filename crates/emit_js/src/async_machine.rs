@@ -1433,12 +1433,18 @@ impl Lower<'_> {
                         return Err("callee with yield");
                     }
                     _ => {
-                        // As written: `(0, o.f)(…)` stays in parentheses.
+                        // As written: `(0, o.f)(…)` stays in parentheses. With a
+                        // `yield` in `o` only the value of the sequence comes
+                        // back, `t$res.f`, which would be called on its object.
                         let mut items = vec![&c.callee];
                         items.extend(args.iter().copied());
                         let mut v = self.in_order(&items)?;
                         let f = v.remove(0);
-                        (paren(&f), v)
+                        if crate::js::is_member_reference(&f) {
+                            (format!("(0, {f})"), v)
+                        } else {
+                            (paren(&f), v)
+                        }
                     }
                 };
                 format!("{head}({})", join_args(&values, &spread))
