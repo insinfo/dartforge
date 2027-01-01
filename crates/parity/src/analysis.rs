@@ -1530,7 +1530,7 @@ fn uri_in_package(
     config: Option<&dartforge_elements::PackageConfig>,
 ) -> Option<String> {
     // The package needs no search for the other addresses.
-    if uri.contains(':') || uri.starts_with("//") {
+    if dartforge_elements::load::has_scheme(uri) || uri.starts_with("//") {
         return None;
     }
     let file = base.join("x.dart");
@@ -1546,16 +1546,19 @@ fn resolve_directive_uri(
     base: &Path,
     config: Option<&dartforge_elements::PackageConfig>,
 ) -> Option<PathBuf> {
+    let uri = &*dartforge_elements::load::package_address(uri);
     if uri.starts_with("package:") {
         return config?.resolve_package_uri(uri).ok();
     }
-    if uri.contains(':') {
+    if dartforge_elements::load::has_scheme(uri) {
         return None;
     }
     if let Some(named) = uri_in_package(uri, base, config) {
         return config?.resolve_package_uri(&named).ok();
     }
-    Some(dartforge_elements::load::file_of_uri(base, uri))
+    Some(dartforge_elements::load::file_of_directive(
+        base, uri, false,
+    ))
 }
 
 /// [`resolve_directive_uri`] as a key of the open texts.
@@ -3840,13 +3843,12 @@ impl Engine {
         program: &dartforge_elements::model::Program,
         texts: &HashMap<std::path::PathBuf, String>,
     ) -> Option<String> {
+        let uri = &*dartforge_elements::load::package_address(uri);
         let path = if let Some(name) = uri.strip_prefix("dart:") {
             match name.split_once('/') {
                 Some((lib, rest)) => self.sdk.libraries.get(lib)?.path.parent()?.join(rest),
                 None => self.sdk.libraries.get(name)?.path.clone(),
             }
-        } else if uri.starts_with("package:") {
-            config?.resolve_package_uri(uri).ok()?
         } else {
             resolve_directive_uri(uri, base, config)?
         };
@@ -3888,7 +3890,7 @@ impl Engine {
         {
             return Some(u.uri.clone());
         }
-        if uri.contains(':') {
+        if dartforge_elements::load::has_scheme(uri) {
             return Some(uri.to_string());
         }
         let abs = k.to_string_lossy().replace('\\', "/");
@@ -3912,8 +3914,10 @@ impl Engine {
             // `import ''` resolves to the library itself, which exists.
             return None;
         }
-        let exists = if let Some(name) = uri.strip_prefix("dart:") {
+        let address = dartforge_elements::load::package_address(uri);
+        let exists = if let Some(name) = address.strip_prefix("dart:") {
             match name.split_once('/') {
+                Some((lib, "")) => self.sdk_libraries.contains(lib),
                 // `dart:async/future.dart`: a file next to the `dart:async` library.
                 Some((lib, rest)) => self
                     .sdk
@@ -3923,12 +3927,10 @@ impl Engine {
                     .is_some_and(|d| dartforge_elements::fs_cache::is_file(&d.join(rest))),
                 None => self.sdk_libraries.contains(name),
             }
-        } else if uri.starts_with("package:") {
-            match config.map(|c| c.resolve_package_uri(uri)) {
-                Some(Ok(p)) => dartforge_elements::fs_cache::is_file(&p),
-                _ => false,
-            }
-        } else if uri.contains(':') {
+        } else if address.starts_with("package:") {
+            resolve_directive_uri(uri, base, config)
+                .is_some_and(|p| dartforge_elements::fs_cache::is_file(&p))
+        } else if dartforge_elements::load::has_scheme(uri) {
             // Other schemes (`dart-ext:`, `http:`): out of scope.
             return None;
         } else {
@@ -3939,7 +3941,7 @@ impl Engine {
         if exists {
             return None;
         }
-        let code = if !uri.starts_with("dart:") && is_generated(uri) {
+        let code = if !address.starts_with("dart:") && is_generated(uri) {
             codes::compile_time_error::URI_HAS_NOT_BEEN_GENERATED
         } else {
             codes::compile_time_error::URI_DOES_NOT_EXIST
@@ -3947,7 +3949,7 @@ impl Engine {
         // In a `part` with a relative URI, the analyzer shows the resolved URI
         // (`package:p/a.dart` in a package, `file:///…/a.dart` outside one); in
         // `import`/`export`, the directive's text.
-        if part && !uri.contains(':') {
+        if part && !dartforge_elements::load::has_scheme(uri) {
             if let Some(named) = uri_in_package(uri, base, config) {
                 return Some(Diagnostic::with_code(code, span, [named.as_str()]));
             }

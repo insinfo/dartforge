@@ -3153,6 +3153,7 @@ impl Engine {
 /// `asset:p/x` is `p|x`, a relative path is relative to `from`'s directory.
 /// `None` for another scheme or a path that leaves the package.
 fn resolve_uri(uri: &str, from: &AssetId) -> Option<AssetId> {
+    let uri = &*dartforge_elements::load::package_address(uri);
     if let Some(rest) = uri.strip_prefix("package:") {
         let (p, c) = rest.split_once('/')?;
         return Some(AssetId::new(p, &format!("lib/{c}")));

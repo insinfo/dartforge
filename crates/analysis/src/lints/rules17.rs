@@ -845,10 +845,11 @@ pub fn run(
                 let Some(text) = cfg.uri.constant_value().map(|v| v.to_string_lossy()) else {
                     continue;
                 };
-                let exists = if let Some(name) = text.strip_prefix("dart:") {
+                let address = dartforge_elements::load::package_address(&text);
+                let exists = if let Some(name) = address.strip_prefix("dart:") {
                     let name = name.split('/').next().unwrap_or("");
                     !name.is_empty() && SDK_LIBRARIES.contains(&name)
-                } else if let Some(rest) = text.strip_prefix("package:") {
+                } else if let Some(rest) = address.strip_prefix("package:") {
                     match (rest.split_once('/'), &packages) {
                         (Some((package, rel)), Some(pc)) => pc
                             .package_dirs

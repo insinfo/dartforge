@@ -424,6 +424,15 @@ const CASES: &[AnalyzerCase] = &[
         &[("unused_import", 1, 8, 9), ("uri_does_not_exist", 2, 8, 11)],
     ),
     ("lib/z.dart", "class Z {}\n", &[]),
+    // A `:` after the first `/`, `?` or `#` is no scheme (3.6.2 and 3.14.5).
+    (
+        "uri_colon.dart",
+        "export 'uri_colon.dart#x:y';\nexport './x:y.dart';\nexport 'uri_colon.dart?x:y';\n",
+        &[
+            ("uri_does_not_exist", 1, 8, 20),
+            ("uri_does_not_exist", 2, 8, 12),
+        ],
+    ),
     (
         "privado_lib.dart",
         "class Class {\n  Class._constructor();\n  Class();\n}\n",
