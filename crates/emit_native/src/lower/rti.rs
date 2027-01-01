@@ -427,8 +427,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         self.function_type_params.len().max(class).max(locals)
     }
 
-    /// The names of the type parameters of the enclosing class (in order).
+    /// The names of the type parameters of the enclosing class (in order). None in an
+    /// extension, where that class is the one of the receiver, and its names are out of
+    /// scope.
     pub(super) fn class_params(&self) -> Vec<SymbolId> {
+        if self.this_extension.is_some() {
+            return Vec::new();
+        }
         let Some(c) = self.enclosing_class else {
             return Vec::new();
         };
