@@ -296,7 +296,11 @@ fn references(
                 &text[f + 1..g]
             }
             Some(b'[') => {
-                if let Some((_, k)) = entry_key(&text[f..]) {
+                // `L$x["_#a"]` is the storage of a `late` field: only the accessors
+                // that the field is use it, and nothing defines it before they run.
+                if let Some((_, k)) = entry_key(&text[f..])
+                    && !k.starts_with("_#")
+                {
                     out.insert(format!("{ns}.{k}"));
                 }
                 continue;
@@ -984,7 +988,8 @@ fn resolve_reference(
     }
     // An extension member (`lib["Ext|m"]`, `lib["Ext|get#m"]`, `lib["Ext|set#m"]`,
     // `emit_js` `emit_extension_function`): the member of an extension of `lib`
-    // with that JS name, or of every unnamed one (more live, never less).
+    // with that JS name, or of every unnamed one when the name is that of an
+    // unnamed one (`_extension#0`: more live, never less).
     if let Some((ext_js, key)) = names.split_once('|') {
         let (member, setter) = match key.strip_prefix("get#") {
             Some(m) => (m, false),
@@ -998,9 +1003,11 @@ fn resolve_reference(
             if ext.library != lib {
                 continue;
             }
-            if let Some(n) = ext.name
-                && interner.resolve(n) != ext_js
-            {
+            let named = match ext.name {
+                Some(n) => interner.resolve(n) == ext_js,
+                None => ext_js.starts_with("_extension#"),
+            };
+            if !named {
                 continue;
             }
             let keys = if setter {
@@ -1168,6 +1175,21 @@ mod tests {
             .filter(|x| !d.names.contains(*x))
             .collect();
         assert_eq!(pend, vec!["L$a.z"]);
+    }
+
+    #[test]
+    fn the_storage_of_late_fields_is_no_reference() {
+        let idents: HashSet<&str> = ["L$a"].into_iter().collect();
+        let r = references(
+            "dart.copyProperties(L$a, {\n  get \"E|x\"() { return L$a[\"_#E|x\"]; },\n  get y() { return L$a[\"_#y\"]; }\n});\nL$a.g = function g() { return L$a[\"E|x\"]; };\n",
+            &idents,
+            &HashMap::default(),
+            &HashMap::default(),
+        )
+        .names;
+        let mut names: Vec<&str> = r.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["L$a.E|x", "L$a.g"]);
     }
 
     #[test]

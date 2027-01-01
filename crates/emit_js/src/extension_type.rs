@@ -1266,6 +1266,10 @@ pub(crate) fn emit_static_fields(
             continue;
         };
         let var = &list.variables[index];
+        if v.late && var.initializer.is_none() {
+            w.push_raw(&crate::module::late_static(ctx, m, vid, cref, &name, &name));
+            continue;
+        }
         let ty = ctx.var_ty(vid);
         let mut e = FnEmitter::new(ctx, m, fu, Some(c), true);
         e.in_const = v.const_;
@@ -1280,13 +1284,6 @@ pub(crate) fn emit_static_fields(
                 };
                 format!("{pre}{}return {};", e.w.out, js.code)
             }
-            None if v.late => {
-                m.use_sdk("_internal");
-                format!(
-                    "dart.throw(new _internal.LateError.fieldNI({}));",
-                    js::string_literal(ctx.late_name(&name))
-                )
-            }
             None => "return null;".to_string(),
         };
         if crate::module::static_setter_beside(ctx, c, vid) {
@@ -1294,14 +1291,12 @@ pub(crate) fn emit_static_fields(
             w.line(&getter);
             continue;
         }
-        if !v.late {
-            if let Some(lit) = crate::module::eager_literal(ctx, &init, key) {
-                w.line(&format!("{object}{} = {lit};", js::prop_access(key)));
-                continue;
-            }
+        if let Some(lit) = crate::module::eager_literal(ctx, &init, key) {
+            w.line(&format!("{object}{} = {lit};", js::prop_access(key)));
+            continue;
         }
         let mut entry = format!("get {}() {{\n{}\n}}", js::prop_key(key), indent(&init));
-        if !v.final_ && !v.const_ || v.late && var.initializer.is_none() {
+        if !v.final_ && !v.const_ {
             entry.push_str(&format!(",\nset {}(value) {{}}", js::prop_key(key)));
         }
         lazy.push(entry);

@@ -1147,6 +1147,15 @@ pub(crate) fn emit_library_rest_parts(
                 continue;
             };
             let var = &list.variables[index];
+            if v.late && var.initializer.is_none() {
+                let text = late_static(ctx, m, vid, &lvar, &key, name);
+                if markers {
+                    body.push_raw(&format!("//@dartforge:v{}\n{text}//@dartforge:r\n", vid.0));
+                } else {
+                    body.push_raw(&text);
+                }
+                continue;
+            }
             let ty = ctx.var_ty(vid);
             let mut e2 = FnEmitter::new(ctx, m, fu, None, true);
             e2.current_extension = Some(ext);
@@ -2205,6 +2214,41 @@ pub(crate) fn late_accessors(
         format!("{check}{store} = v;{mark}")
     };
     (getter, setter)
+}
+
+/// The definition, on `object`, of the property `key` of a `late` static field
+/// without an initializer: reading it before the first write throws, and so does
+/// a second write of a final one. `name` is the field's in the errors.
+pub(crate) fn late_static(
+    ctx: &Ctx,
+    m: &ModState,
+    vid: VariableId,
+    object: &str,
+    key: &str,
+    name: &str,
+) -> String {
+    m.use_sdk("_internal");
+    let store = format!("{object}[{}]", js::string_literal(&format!("_#{key}")));
+    let is_set = ctx.is_potentially_nullable(&ctx.var_ty(vid)).then(|| {
+        format!(
+            "{object}[{}]",
+            js::string_literal(&format!("_#{key}#isSet"))
+        )
+    });
+    let (get, set) = late_accessors(
+        &store,
+        is_set.as_deref(),
+        None,
+        ctx.program.variable(vid).final_,
+        ctx.late_name(name),
+        "",
+    );
+    let key = js::prop_key(key);
+    format!(
+        "dart.copyProperties({object}, {{\n{},\n{}\n}});\n",
+        indent(&format!("get {key}() {{\n{}\n}}", indent(&get))),
+        indent(&format!("set {key}(v) {{\n{}\n}}", indent(&set)))
+    )
 }
 
 /// Whether every JavaScript function has a property `name` of its own that is
@@ -4297,32 +4341,7 @@ pub(crate) fn emit_class(ctx: &Ctx, m: &ModState, c: ClassId, w: &mut Writer) {
         if beside_setter {
             accessors.push(getter_beside_setter(&cref, &name, &init));
         } else if v.late && var.initializer.is_none() {
-            m.use_sdk("_internal");
-            let store = format!("{cref}[{}]", js::string_literal(&format!("_#{name}")));
-            let is_set = ctx
-                .is_potentially_nullable(&ty)
-                .then(|| format!("{cref}[{}]", js::string_literal(&format!("_#{name}#isSet"))));
-            let (get, set) = late_accessors(
-                &store,
-                is_set.as_deref(),
-                None,
-                v.final_,
-                ctx.late_name(&name),
-                "",
-            );
-            w.line(&format!(
-                "dart.copyProperties({cref}, {{\n{},\n{}\n}});",
-                indent(&format!(
-                    "get {}() {{\n{}\n}}",
-                    js::prop_key(&name),
-                    indent(&get)
-                )),
-                indent(&format!(
-                    "set {}(v) {{\n{}\n}}",
-                    js::prop_key(&name),
-                    indent(&set)
-                ))
-            ));
+            w.push_raw(&late_static(ctx, m, vid, &cref, &name, &name));
         } else if let Some(lit) = eager_literal(ctx, &init, key)
             .filter(|_| slot.is_some() || !inherits_static_accessor(ctx, c, ctx.name(v.name)))
         {
