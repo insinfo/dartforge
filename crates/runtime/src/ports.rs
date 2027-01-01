@@ -418,6 +418,9 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
     let mut types = (!share).then(MessageTypes::default);
     let mut transferred: Vec<i64> = Vec::new();
     let mut lates: Vec<(usize, i64)> = Vec::new();
+    // The classes of the copied objects, in every format: an isolate that never made a
+    // `ByteData` view has no methods for one either.
+    let mut classes = std::collections::BTreeSet::new();
     let r = HEAP.with(|heap| {
         ref_of_handle(
             &heap.borrow(),
@@ -433,6 +436,7 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
         let r = HEAP.with(|heap| -> Result<(GNode, i64), IllegalMessage> {
             let heap = heap.borrow();
             let meta = i64::from(heap.header(h).metadata);
+            classes.insert(i64::from(heap.header(h).class_id));
             let mut v = |x: i64| ref_of_handle(&heap, x, &mut map, &mut found, &mut nodes, share);
             let no = block_node(&heap, h, &mut v, &mut transferred)?;
             // The mark of an initializer that is running (an index below -1) stays: it
@@ -475,13 +479,6 @@ fn copy_to_graph(root: i64, share: bool) -> Result<Graph, IllegalMessage> {
     let tables = if share {
         Vec::new()
     } else {
-        let classes: std::collections::BTreeSet<i64> = nodes
-            .iter()
-            .filter_map(|(no, _)| match no {
-                GNode::Instance { cid, .. } => Some(i64::from(*cid)),
-                _ => None,
-            })
-            .collect();
         METHODS.with(|m| {
             let m = m.borrow();
             classes
