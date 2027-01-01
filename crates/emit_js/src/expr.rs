@@ -1811,11 +1811,7 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                 let tys: Vec<Ty> = type_args.iter().map(|t| self.resolve_type(*t)).collect();
                 // `C<int>`, `prefix.C<int>` and the same of an alias: the type.
                 let written = match self.type_name(*target) {
-                    Some(Element::Class(c)) => Some(Ty::Iface {
-                        class: c,
-                        args: tys.clone(),
-                        nullable: false,
-                    }),
+                    Some(Element::Class(c)) => Some(self.ctx.denoted_type(c, tys.clone())),
                     // `G<int>` of `typedef G<T> = List<T>`: the aliased type.
                     Some(Element::Typedef(td)) => {
                         let data = &self.ctx.outline.typedefs[td.0 as usize];
@@ -3708,11 +3704,8 @@ impl<'m, 'a> FnEmitter<'m, 'a> {
                     .iter()
                     .map(|p| (p.id, (*p.bound).clone()))
                     .collect();
-                let ty = Ty::Iface {
-                    class: c,
-                    args: self.ctx.bounds_instantiation(&params),
-                    nullable: false,
-                };
+                let args = self.ctx.bounds_instantiation(&params);
+                let ty = self.ctx.denoted_type(c, args);
                 let rti = self.rti(&ty);
                 // SDK mode: a type literal inside `JS()` is the raw rti.
                 if self.in_foreign_js {
