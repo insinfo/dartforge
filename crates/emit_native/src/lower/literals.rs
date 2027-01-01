@@ -1176,6 +1176,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 for &u in updates.iter() {
                     self.lower_expr(ast, u);
                 }
+                self.fence_all(); // see `fence_scopes`
                 self.terminate(Terminator::Branch(head));
                 self.set_block(end);
                 self.close_scope();

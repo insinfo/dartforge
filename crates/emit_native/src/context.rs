@@ -1162,6 +1162,7 @@ impl<'a> Context<'a> {
             self.table,
             &self.outline.hierarchy,
             self.finalizable_class,
+            self.core.future_class,
             ty,
         )
     }
@@ -1171,7 +1172,13 @@ impl<'a> Context<'a> {
         &self,
         cls: dartforge_elements::model::ClassId,
     ) -> Option<bool> {
-        crate::finalizables::classify_class(&self.outline.hierarchy, self.finalizable_class, cls)
+        crate::finalizables::classify_receiver(
+            self.table,
+            &self.outline.hierarchy,
+            self.finalizable_class,
+            self.core.future_class,
+            cls,
+        )
     }
 
     /// Static type of this in the member: the class or the on type of an extension.

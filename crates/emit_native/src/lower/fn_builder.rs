@@ -103,9 +103,13 @@ pub struct FnBuilder<'a, 'c> {
     pub break_targets: Vec<BlockId>,
     pub continue_targets: Vec<BlockId>,
     pub this_param: Option<Operand>,
-    /// Obligation of the static receiver. None requires proof; there is only a capture
-    /// obligation when this_param represents an effective capture.
+    /// Whether the receiver is `Finalizable` and lives up to every way out
+    /// ([`Self::fence_all`]). None requires proof; there is only a capture obligation
+    /// when this_param represents an effective capture.
     pub finalizable_this: Option<bool>,
+    /// The return being written leaves with a pending exception
+    /// ([`Self::return_with_exception`]).
+    leaving_by_exception: bool,
     pub enclosing_class: Option<dartforge_elements::model::ClassId>,
     pub exception_targets: Vec<BlockId>,
     pub finally_scopes: Vec<FinallyScope>,
@@ -469,6 +473,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             continue_targets: Vec::new(),
             this_param: None,
             finalizable_this: None,
+            leaving_by_exception: false,
             enclosing_class: None,
             exception_targets: Vec::new(),
             finally_scopes: Vec::new(),
@@ -728,12 +733,15 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 }
                 // The outline keeps the Dart type even without an offset in the body.
                 self.assign_semantic_type(sym, Some(p.ty));
+            } else {
+                self.hold_unnamed(Some(p.ty), p_ty, Operand::Val(vid));
             }
         }
     }
 
     /// Delivers the function (and the local functions) to the module, with the diagnostics.
     pub fn finish(mut self, module: &mut Module) {
+        self.fence_all(); // a body that ends without `return`
         self.close_stack_trace();
         if let (Some(class), Some(Operand::Val(value))) = (self.enclosing_class, &self.this_param)
             && self
@@ -1182,6 +1190,9 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             && self.async_state.as_ref().is_some_and(|e| !e.raw_return)
         {
             let r = r.clone();
+            if !self.leaving_by_exception {
+                self.fence_all();
+            }
             self.async_return(r);
             return;
         }
@@ -1207,6 +1218,13 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Terminator::Return(Some(_)) => Terminator::Return(None),
             t => t,
         };
+        // After the conversion, which may collect. A suspension leaves no scope.
+        if matches!(term, Terminator::Return(_))
+            && !self.leaving_by_exception
+            && self.async_state.is_none()
+        {
+            self.fence_all();
+        }
         self.terminated_blocks.insert(self.current_block);
         let block = self.current_block;
         if let Some((pos, d)) = self.function_debug_info() {
@@ -1231,6 +1249,16 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         } else {
             Some(self.default_return_operand())
         }
+    }
+
+    /// Leaves the function with the exception that is pending. No fence: see
+    /// [`Self::fence_scopes`], and the block stays the empty exit that
+    /// `optimize/tables.rs` looks for.
+    pub(super) fn return_with_exception(&mut self) {
+        let value = self.default_return_operand_opt();
+        self.leaving_by_exception = true;
+        self.terminate(Terminator::Return(value));
+        self.leaving_by_exception = false;
     }
 
     pub fn route_return(&mut self, ret_val: Option<Operand>) {
@@ -1266,6 +1294,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.func.return_ty
             };
             let val = self.coerce(val, ty_phi);
+            self.fence_all();
             let fin = self.finally_scopes.last_mut().unwrap();
             fin.incoming.push((self.current_block, 1, val));
             let fin_entry = fin.entry_block;
@@ -1289,6 +1318,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// outer `finally`s, if it crosses more). A jump to a target INSIDE
     /// the `try` (the loop of the body itself) does not go through the `finally`.
     pub fn jump(&mut self, is_continue: bool, label: Option<SymbolId>) {
+        self.fence_all();
         self.emit(
             Instruction::CallRuntime {
                 name: "dartforge_exception_clear".to_string(),
@@ -1466,7 +1496,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             });
             let prev = self.current_block;
             self.set_block(unwind_b);
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
             self.set_block(prev);
         }
 
@@ -1495,6 +1525,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     pub fn emit_throw_op(&mut self, ex_op: Operand) -> Operand {
+        self.fence_all();
         self.emit_throw_value(ex_op, None);
         let curr_b = self.current_block;
         if let Some(&exc_target) = self.exception_targets.last() {
@@ -1506,7 +1537,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let fin_entry = fin.entry_block;
             self.terminate(Terminator::Branch(fin_entry));
         } else {
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
         }
 
         let dead = self.new_block();
@@ -1515,6 +1546,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     }
 
     pub fn emit_rethrow(&mut self) -> Operand {
+        self.fence_all();
         if let Some((ex_op, _)) = self.active_catch_stack.last().cloned() {
             // §17.11: the same exception with the same stack trace.
             let stack_trace = self.catch_stack_traces.last().cloned().flatten();
@@ -1530,7 +1562,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let fin_entry = fin.entry_block;
             self.terminate(Terminator::Branch(fin_entry));
         } else {
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
         }
 
         let dead = self.new_block();
@@ -1857,7 +1889,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let fin_entry = fin.entry_block;
             self.terminate(Terminator::Branch(fin_entry));
         } else {
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
         }
 
         self.set_block(normal_div_block);

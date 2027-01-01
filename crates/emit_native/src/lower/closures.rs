@@ -849,6 +849,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     /// Hands to the module (through the `extra_functions` of this function) a function
     /// built separately, with its diagnostics.
     pub fn absorb(&mut self, mut b: FnBuilder<'a, 'c>) {
+        b.fence_all(); // a body that ends without `return`
         b.close_stack_trace();
         self.inline_policies.extend(b.inline_policies);
         self.tearoff_names.extend(b.tearoff_names);

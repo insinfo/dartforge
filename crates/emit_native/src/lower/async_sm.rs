@@ -289,6 +289,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         ty: BodyType,
     ) {
         let (captures, named, parameters) = self.stub_locals();
+        // The parameters that no name of the body reaches go after the others.
+        let unnamed = self.unnamed_locals();
+        let in_frame: Vec<Local> = parameters
+            .iter()
+            .map(|(_, l)| l)
+            .chain(&unnamed)
+            .cloned()
+            .collect();
         let body_symbol = format!("{}$async", self.func.symbol);
         let readable = self.func.name.clone();
 
@@ -320,6 +328,11 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             b.this_param = Some(t);
             b.finalizable_this = self.finalizable_this;
             b.enclosing_class = self.enclosing_class;
+        }
+        for (k, l) in unnamed.iter().enumerate() {
+            let at = Q_PARAMS + parameters.len() + k;
+            let v = b.read_position(frame.clone(), at, l.ty);
+            b.hold_unnamed(l.static_type, l.ty, v);
         }
         if !captures.is_empty() {
             let from_outside = b.read_position(frame.clone(), Q_ENV, Type::Ref);
@@ -481,7 +494,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         // The two passes: locals and temporaries that cross an `await`
         // go into the frame.
         let mut next = b.next_value;
-        let locals_base = Q_PARAMS + parameters.len();
+        let locals_base = Q_PARAMS + in_frame.len();
         let n_locals = convert_allocas(&mut b.func, &frame, locals_base, &mut next);
         let n_temp = save_live(
             &mut b.func,
@@ -604,7 +617,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         if let Some(t) = self.type_tuple.clone() {
             fields[Q_TUPLE] = t;
         }
-        for (k, (_, l)) in parameters.iter().enumerate() {
+        for (k, l) in in_frame.iter().enumerate() {
             let v = self.read_local(l);
             fields[Q_PARAMS + k] = v;
         }
@@ -662,7 +675,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 // The frame of the stub is the template: each `iterator` starts the body
                 // in a new frame, with its parameters (`$new`).
                 let new_symbol = format!("{symbol_ent}$new");
-                self.new_frame_function(&new_symbol, &symbol_ent, &parameters, size);
+                self.new_frame_function(&new_symbol, &symbol_ent, &in_frame, size);
                 let env_s = self.emit(
                     Instruction::AllocEnv {
                         values: vec![frame_s],
@@ -714,7 +727,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         &mut self,
         new_symbol: &str,
         body_symbol_ent: &str,
-        parameters: &[(SymbolId, Local)],
+        parameters: &[Local],
         size: usize,
     ) {
         let readable = self.func.name.clone();
@@ -740,7 +753,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             if self.type_tuple.is_some() {
                 fields[Q_TUPLE] = e.read_position(model.clone(), Q_TUPLE, Type::I64);
             }
-            for (k, (_, l)) in parameters.iter().enumerate() {
+            for (k, l) in parameters.iter().enumerate() {
                 fields[Q_PARAMS + k] = e.read_position(model.clone(), Q_PARAMS + k, l.ty);
             }
             let frame = e.emit(
@@ -1233,7 +1246,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let fin_entry = fin.entry_block;
             self.terminate(Terminator::Branch(fin_entry));
         } else {
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
         }
         let dead = self.new_block();
         self.set_block(dead);

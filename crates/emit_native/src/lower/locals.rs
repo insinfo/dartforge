@@ -30,6 +30,11 @@ use std::rc::Rc;
 pub(super) struct LocalScope {
     pub id: u32,
     locals: HashMap<SymbolId, Local>,
+    /// The names of `locals`, in the order they were bound.
+    order: Vec<SymbolId>,
+    /// `Finalizable` variables that no name reaches any more and that are still in
+    /// scope: two parameters called `_`, the `this.x` in the body of a constructor.
+    unnamed: Vec<Local>,
     /// The local constants visible where the scope was opened: those that come
     /// back when it closes.
     outer_consts: LocalConsts,
@@ -40,8 +45,39 @@ impl LocalScope {
         Self {
             id,
             locals: HashMap::new(),
+            order: Vec::new(),
+            unnamed: Vec::new(),
             outer_consts: LocalConsts::default(),
         }
+    }
+
+    fn bind(&mut self, sym: SymbolId, local: Local) {
+        match self.locals.insert(sym, local) {
+            None => self.order.push(sym),
+            Some(old) => self.keep_unnamed(old),
+        }
+    }
+
+    fn unbind(&mut self, sym: SymbolId) {
+        if let Some(local) = self.locals.remove(&sym) {
+            self.order.retain(|&name| name != sym);
+            self.keep_unnamed(local);
+        }
+    }
+
+    fn keep_unnamed(&mut self, local: Local) {
+        if local.outlives_its_uses() {
+            self.unnamed.push(local);
+        }
+    }
+
+    /// The variables that live to the end of this scope, in a fixed order.
+    fn finalizables(&self) -> impl Iterator<Item = &Local> {
+        let named = self.order.iter().map(move |name| &self.locals[name]);
+        self.unnamed
+            .iter()
+            .chain(named)
+            .filter(|l| l.outlives_its_uses())
     }
 }
 
@@ -115,12 +151,6 @@ impl std::ops::Deref for LocalScope {
     }
 }
 
-impl std::ops::DerefMut for LocalScope {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.locals
-    }
-}
-
 /// Where a visible local lives.
 #[derive(Debug, Clone)]
 pub enum Mode {
@@ -149,8 +179,8 @@ pub struct Local {
     /// like Finalizable. None indicates information not supplied yet; it does not
     /// prove the absence of the obligation. Captures preserve the original TypeId.
     pub static_type: Option<dartforge_types::TypeId>,
-    /// Classification of the lexical obligation. None still requires proof; it does not emit
-    /// nor replace ArcKeepAlive or an owner occurrence.
+    /// Classification of the lexical obligation, which the fences of
+    /// [`FnBuilder::fence_scopes`] fulfil. None still requires proof.
     pub finalizable: Option<bool>,
     /// Scope of this binding, assigned when inserting it into the current body.
     /// Captures preserve the original type, but not the scope of another function.
@@ -164,6 +194,16 @@ pub struct Local {
 }
 
 impl Local {
+    /// The object of the variable lives to the end of its scope (`dart:ffi`,
+    /// `Finalizable`). So does one whose type could not be classified; a variable
+    /// without a static type belongs to the compiler.
+    fn outlives_its_uses(&self) -> bool {
+        self.ty == Type::Ref
+            && self
+                .finalizable
+                .unwrap_or_else(|| self.static_type.is_some())
+    }
+
     /// The variable lives in a heap cell.
     pub(super) fn lives_in_cell(&self) -> bool {
         matches!(
@@ -255,6 +295,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
 
     pub fn close_scope(&mut self) {
         if self.scopes.len() > 1 {
+            self.fence_scopes(self.scopes.len() - 1);
             self.take_scope();
         }
     }
@@ -334,7 +375,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
     fn insert_local(&mut self, sym: SymbolId, mut local: Local) {
         let scope = self.scopes.last_mut().expect("function scope");
         local.scope = scope.id;
-        scope.insert(sym, local);
+        scope.bind(sym, local);
     }
 
     /// A new variable hides a local constant of the same name declared outside.
@@ -493,7 +534,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         };
         let name = self.ctx.symbol_name(sym).to_string();
         let initializer = init.map(|expression| self.late_initializer(sym, expression));
-        if let Some(local) = self.scopes.last_mut().and_then(|e| e.get_mut(&sym)) {
+        if let Some(local) = self.scopes.last_mut().and_then(|e| e.locals.get_mut(&sym)) {
             local.late = Some(LateLocal {
                 initialized: state,
                 cell,
@@ -561,8 +602,14 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         let consts = std::mem::replace(&mut self.local_consts, init.consts.clone());
         self.open_scope();
         let scope = self.scopes.last_mut().expect("scope of the initializer");
+        // A `throw` in the initializer also leaves the scopes it cannot name.
+        scope.unnamed = scopes
+            .iter()
+            .flat_map(LocalScope::finalizables)
+            .cloned()
+            .collect();
         for (s, l) in init.names.iter() {
-            scope.insert(*s, l.clone());
+            scope.bind(*s, l.clone());
         }
         // The type parameters of the functions between the declaration and the read
         // lose their names here; their places in the tuple stay.
@@ -776,7 +823,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             .scopes
             .iter_mut()
             .rev()
-            .find_map(|e| e.get_mut(&sym))
+            .find_map(|e| e.locals.get_mut(&sym))
             .expect("semantic local must be bound");
         local.static_type = ty;
         local.finalizable = finalizable;
@@ -975,6 +1022,26 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             }
             self.define_late_state(late, 1);
         }
+        if local.outlives_its_uses() && !local.lives_in_cell() {
+            // The old object lives up to the assignment. A cell holds it until then.
+            let old = self.read_storage(&local);
+            self.fence_value(old);
+        }
+        self.write_local(sym, local, v)
+    }
+
+    /// Gives its value to the variable of a pattern, in an alternative of `||` other
+    /// than the one that declared it: nothing was written before on this path.
+    pub(super) fn initialize_local(&mut self, sym: SymbolId, value: Operand) {
+        let local = self
+            .lookup_local(sym)
+            .expect("the variable of another alternative");
+        let v = self.coerce(value, local.ty);
+        self.write_local(sym, local, v);
+    }
+
+    /// Writes `v`, already in the representation of `local`, into its storage.
+    fn write_local(&mut self, sym: SymbolId, local: Local, v: Operand) -> Option<Operand> {
         if let Some(c) = self.local_cell(&local) {
             self.emit(
                 Instruction::CellSet {
@@ -998,7 +1065,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             Mode::Value(_) => {
                 // An immutable value rebound in the scope where it lives.
                 for e in self.scopes.iter_mut().rev() {
-                    if let Some(l) = e.get_mut(&sym) {
+                    if let Some(l) = e.locals.get_mut(&sym) {
                         l.mode = Mode::Value(v.clone());
                         break;
                     }
@@ -1038,10 +1105,108 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         );
     }
 
+    /// A parameter that binds no name (`_`) and, if its type is `Finalizable`, lives to
+    /// the end of the function.
+    pub(super) fn hold_unnamed(
+        &mut self,
+        static_type: Option<dartforge_types::TypeId>,
+        ty: Type,
+        value: Operand,
+    ) {
+        let finalizable = static_type.and_then(|t| self.ctx.classify_finalizable(t));
+        let scope = self.scopes.last_mut().expect("function scope");
+        scope.keep_unnamed(Local {
+            mode: Mode::Value(value),
+            ty,
+            static_type,
+            finalizable,
+            scope: scope.id,
+            offset: None,
+            late: None,
+        });
+    }
+
+    /// The parameters of this function that [`Self::hold_unnamed`] kept.
+    pub(super) fn unnamed_locals(&self) -> Vec<Local> {
+        self.scopes
+            .iter()
+            .flat_map(|scope| &scope.unnamed)
+            .cloned()
+            .collect()
+    }
+
     /// Removes a name from every scope (the `this.x` in the body of the constructor).
     pub fn remove_local(&mut self, sym: SymbolId) {
         for e in &mut self.scopes {
-            e.remove(&sym);
+            e.unbind(sym);
+        }
+    }
+
+    /// The value in the storage of `local`: a `late` variable neither runs its
+    /// initializer nor throws, and gives null if it has no value.
+    fn read_storage(&mut self, local: &Local) -> Operand {
+        self.read_local(&Local {
+            late: None,
+            ..local.clone()
+        })
+    }
+
+    /// The object `value` lives up to here: a use without code.
+    fn fence_value(&mut self, value: Operand) {
+        self.emit(
+            Instruction::CallRuntime {
+                name: crate::optimize::arc::KEEP_ALIVE.to_string(),
+                args: vec![(value, Type::Ref)],
+                ret_ty: Type::Void,
+            },
+            Type::Void,
+        );
+    }
+
+    /// The `Finalizable` variables of the scopes from `first` on live up to here, as
+    /// with the `reachabilityFence` of the VM's compiler
+    /// (`pkg/vm/lib/modular/transformations/ffi/finalizable.dart`): on every way out of
+    /// a scope, after the value that leaves with it was evaluated. An exception that
+    /// comes out of a call needs none: the variables are alive at the call, because its
+    /// normal exit reaches a fence. For that a loop also fences before it goes round:
+    /// `while (true)` has no way out. A suspended function needs none either: its
+    /// frame holds the variables.
+    pub(super) fn fence_scopes(&mut self, first: usize) {
+        if self.is_terminated() {
+            return;
+        }
+        let found: Vec<Local> = self.scopes[first..]
+            .iter()
+            .flat_map(LocalScope::finalizables)
+            .cloned()
+            .collect();
+        for local in &found {
+            // The environment or the cell holds the object. The cell is null on a path
+            // that did not run the declaration (`continue` to a labelled
+            // `case var x:`), and so is the value.
+            let holder = match &local.mode {
+                Mode::Environment { env, .. } => env.clone(),
+                _ => match self.local_cell(local) {
+                    Some(cell) => cell,
+                    None => self.read_storage(local),
+                },
+            };
+            self.fence_value(holder);
+        }
+    }
+
+    /// Everything in scope and the receiver live up to here: a way out of the function,
+    /// or a jump.
+    pub(super) fn fence_all(&mut self) {
+        if self.is_terminated() {
+            return;
+        }
+        self.fence_scopes(0);
+        if self.finalizable_this == Some(true)
+            && let Some(this) = self.this_param.clone()
+            && self.operand_type(&this) == Type::Ref
+        {
+            self.fence_value(this);
         }
     }
 

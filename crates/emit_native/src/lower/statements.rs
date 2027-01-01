@@ -326,6 +326,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.set_block(loop_body);
                 self.emit_safepoint();
                 self.lower_body(ast, *body);
+                self.fence_all(); // see `fence_scopes`
                 self.terminate(Terminator::Branch(loop_header));
 
                 self.break_targets.pop();
@@ -357,6 +358,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 self.continue_targets.push(loop_cond);
 
                 self.lower_body(ast, *body);
+                self.fence_all(); // see `fence_scopes`
                 self.terminate(Terminator::Branch(loop_cond));
 
                 self.break_targets.pop();
@@ -780,7 +782,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let u = self.new_block();
             let prev = self.current_block;
             self.set_block(u);
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
             self.set_block(prev);
             u
         };
@@ -933,7 +935,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             } else if let Some(&parent_target) = self.exception_targets.last() {
                 self.terminate(Terminator::Branch(parent_target));
             } else {
-                self.terminate(Terminator::Return(self.default_return_operand_opt()));
+                self.return_with_exception();
             }
         }
 
@@ -997,7 +999,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let p_entry = parent_fin.entry_block;
                 self.terminate(Terminator::Branch(p_entry));
             } else {
-                self.terminate(Terminator::Return(self.default_return_operand_opt()));
+                self.return_with_exception();
             }
 
             // The exception and its stack trace are values of the body, rooted
@@ -1101,7 +1103,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     let p_entry = parent_fin.entry_block;
                     self.terminate(Terminator::Branch(p_entry));
                 } else {
-                    self.terminate(Terminator::Return(self.default_return_operand_opt()));
+                    self.return_with_exception();
                 }
 
                 // The jumps that crossed this `finally` continue.
@@ -1376,6 +1378,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         for &u in updates.iter() {
             self.lower_expr_discarded(ast, u);
         }
+        self.fence_all(); // see `fence_scopes`
         self.terminate(Terminator::Branch(loop_header));
 
         self.break_targets.pop();

@@ -206,6 +206,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 let e = self.coerce(e, Type::Ref);
                 let s = Self::arg(&a, 1);
                 let s = self.coerce(s, Type::Ref);
+                self.fence_all();
                 self.emit_throw_value(e, Some(s));
                 self.branch_to_exception_handler();
                 Some(Operand::Constant(Constant::Null))
@@ -408,7 +409,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
             let fin_entry = fin.entry_block;
             self.terminate(Terminator::Branch(fin_entry));
         } else {
-            self.terminate(Terminator::Return(self.default_return_operand_opt()));
+            self.return_with_exception();
         }
         let dead = self.new_block();
         self.set_block(dead);

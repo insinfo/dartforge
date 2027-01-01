@@ -37,7 +37,12 @@ pub const ARM_BODY_LIMIT: usize = 12;
 const COPIES_CEILING: usize = 256;
 
 fn size(f: &Function) -> usize {
-    f.blocks.iter().map(|b| b.instructions.len() + 1).sum()
+    // A fence of `Finalizable` is a use without code.
+    let fence = |i: &Instruction| matches!(i, Instruction::CallRuntime { name, .. } if name == super::arc::KEEP_ALIVE);
+    f.blocks
+        .iter()
+        .map(|b| b.instructions.iter().filter(|(_, i, _)| !fence(i)).count() + 1)
+        .sum()
 }
 
 /// How far the copies may grow a function: twice its original size, with a

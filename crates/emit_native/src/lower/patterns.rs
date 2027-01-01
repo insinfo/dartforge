@@ -65,7 +65,6 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
         val_ref: Operand,
         linkage: Linkage,
         linked: &mut HashSet<SymbolId>,
-        span: Span,
     ) {
         if linkage == Linkage::Assign {
             // As in the CFE (`hasObservableEffect`): where the program can see
@@ -88,7 +87,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     ty,
                     ..
                 }) => self.start_cell(ptr, ty, val_ref),
-                _ => self.write_variable(name_str, val_ref, span),
+                _ => self.initialize_local(name_str.sym, val_ref),
             }
             return;
         }
@@ -392,7 +391,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                 if linkage == Linkage::Assign {
                     self.downcast_assigned(p, &val_ref);
                 }
-                self.link_default(*name, val_ref, linkage, linked, span);
+                self.link_default(*name, val_ref, linkage, linked);
             }
             PatternKind::Constant(e) => {
                 // `const (e)`: a parenthesized constant expression (the
@@ -1186,6 +1185,7 @@ impl<'a, 'c> FnBuilder<'a, 'c> {
                     self.coerce(r, ty)
                 };
                 if !self.is_terminated() {
+                    self.fence_scopes(self.scopes.len() - 1);
                     entries.push((self.current_block, r));
                     self.terminate(Terminator::Branch(join));
                 }
