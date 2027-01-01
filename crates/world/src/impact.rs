@@ -65,6 +65,7 @@ pub(crate) fn of_function(m: &mut Engine<'_>, f: FunctionElementId) {
         let s = ft.signature;
         m.visit_type(s);
     }
+    native_member_creates(m, Some(f), func.variable);
     match m.function_node(f) {
         FunctionRef::Function { unit, function } => {
             let ctx = Context {
@@ -394,6 +395,7 @@ pub(crate) fn of_variable(m: &mut Engine<'_>, v: VariableId) {
     {
         m.visit_type(t);
     }
+    native_member_creates(m, None, Some(v));
     if let Some((unit, Some(init))) = m.variable_node(v) {
         let ctx = Context {
             unit,
@@ -403,6 +405,21 @@ pub(crate) fn of_variable(m: &mut Engine<'_>, v: VariableId) {
             no_this: var.static_ || var.class.is_none(),
         };
         expr(m, &ctx, init);
+    }
+}
+
+/// The `@Creates` of a live member of a native class
+/// ([`crate::native_member_types`]): the classes the browser hands back.
+fn native_member_creates(m: &mut Engine<'_>, f: Option<FunctionElementId>, v: Option<VariableId>) {
+    let mut created = Vec::new();
+    if let Some(cs) = f.and_then(|f| m.native_member_fns.get(&f)) {
+        created.extend(cs.iter().copied());
+    }
+    if let Some(cs) = v.and_then(|v| m.native_member_vars.get(&v)) {
+        created.extend(cs.iter().copied());
+    }
+    for c in created {
+        m.mark_type(c);
     }
 }
 
@@ -2613,6 +2630,22 @@ fn expr(m: &mut Engine<'_>, ctx: &Context, id: ExprId) {
                 // unrestricted selector, of both kinds.
                 if m.include_sdk && callee.is_some_and(|s| m.e.interner.resolve(s) == "JS") {
                     compared_class_refs(m, ctx, arguments);
+                    // `JS('creates:_Response;', '#.fetch(#, #)', …)`: the
+                    // native classes of the type string come from the
+                    // browser, without a `new` in Dart.
+                    if let Some(a) = arguments.args.first()
+                        && let ExprKind::String(lit) = &ast.expr(a.value).kind
+                        && let Some(spec) = lit.constant_value()
+                    {
+                        for c in crate::native_spec_classes(
+                            &m.e,
+                            &m.natives,
+                            ctx.library,
+                            &spec.to_string_lossy(),
+                        ) {
+                            m.mark_type(c);
+                        }
+                    }
                     if let Some(a) = arguments.args.get(1)
                         && let ExprKind::String(lit) = &ast.expr(a.value).kind
                     {
