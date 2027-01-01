@@ -84,6 +84,7 @@
 3	521_function_as_a_supertype_before_3_0	implicit downcast	the implicit conversion of a `dynamic` value to `Function` is no longer checked
 3	1008_extension_members_as_values_in_a_generic_function	parameter check	default type arguments that break a bound no longer throw `TypeError` in dynamic calls
 3	571_default_type_arguments	parameter check	type arguments that break a bound no longer throw `TypeError` in dynamic calls
+3	1216_implementation_of_a_generic_superclass_and_a_covariant_interface	parameter check	the covariant parameter of an inherited method takes a value of the wrong type, as in dart2js
 3	587_checked_conversion_of_a_constant	implicit downcast	the implicit conversion of a constant of type `dynamic` is no longer checked
 3	590_default_types_by_position	parameter check	default type arguments that break a bound no longer throw `TypeError` in dynamic calls
 3	713_default_types_through_aliases	parameter check	default type arguments that break a bound no longer throw `TypeError` in dynamic calls

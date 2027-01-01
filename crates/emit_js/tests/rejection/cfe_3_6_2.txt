@@ -900,6 +900,17 @@ abstract class I { int get values; }
 abstract class A implements I {}
 abstract class B extends A implements Enum {}
 void main() {}
+=== accepted
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+abstract class S implements Same {}
+abstract class X extends S implements Enum {}
+void main() { print(X); }
+=== accepted
+abstract class Same { bool operator ==(covariant Object? other); int get hashCode; }
+mixin Mx { bool operator ==(Object? other) => true; }
+abstract class S extends Object with Mx implements Same {}
+abstract class X extends S implements Enum {}
+void main() { print(X); }
 === refused 2
 mixin M on Object { int hashCode = 0; }
 enum E with M { a }

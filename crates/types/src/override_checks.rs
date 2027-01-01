@@ -160,9 +160,16 @@ impl Ctx<'_> {
         ))
     }
 
+    /// The class that declares `a`. The owner is another one for the copy of an inherited
+    /// member that an interface gives covariant parameters (`inherit_covariance`).
+    fn declaring_class(&self, a: Finding) -> ClassId {
+        self.program.function(a.function).class.unwrap_or(a.owner)
+    }
+
     /// The type of member `a` as seen by supertype `s` (which inherits or
     /// declares it).
     fn seen_type(&mut self, s: TypeId, a: Finding) -> Option<TypeId> {
+        let owner = self.declaring_class(a);
         // A patch of the SDK gives the body: the signature is that of the public
         // declaration (`DateTime.==`, whose patch takes a `dynamic`).
         let public = self.program.public(a.function);
@@ -170,7 +177,7 @@ impl Ctx<'_> {
         let seen = self
             .outline
             .hierarchy
-            .supertype_of(s, a.owner, self.table, self.core)?;
+            .supertype_of(s, owner, self.table, self.core)?;
         let args = match self.table.get(seen) {
             Type::Interface { args, .. } | Type::ExtensionType { args, .. } => args.clone(),
             _ => return None,
@@ -178,7 +185,7 @@ impl Ctx<'_> {
         let params: Box<[TypeParamId]> = self
             .outline
             .classes
-            .get(a.owner.0 as usize)?
+            .get(owner.0 as usize)?
             .type_params
             .clone();
         if params.len() != args.len() {
@@ -2904,7 +2911,11 @@ pub fn enum_members(
                 {
                     inherited = cx.implemented(s, key, 1);
                 }
-                let Some(a) = inherited else { continue };
+                let Some(mut a) = inherited else { continue };
+                // The analyzer reports the copy of `Object`'s `==` too, the CFE does not.
+                if cx.table.for_compile {
+                    a.owner = cx.declaring_class(a);
+                }
                 if cx.table.for_compile && !is_enum && !extends_concrete_member(program, cid, a) {
                     continue;
                 }
