@@ -1,0 +1,6 @@
+@pragma('vm:never-inline')
+String greeting(String name) => 'hello $name';
+
+class Account {
+  int get next => -1;
+}

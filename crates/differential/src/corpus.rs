@@ -460,6 +460,8 @@ fn number_prefix(name: &str) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
+/// The sources under `dir`: the `.dart` files, and the files without an
+/// extension, which a program may import (`import 'rti';`).
 fn collect_dart_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -468,10 +470,19 @@ fn collect_dart_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let p = e.path();
         if p.is_dir() {
             collect_dart_files(&p, out);
-        } else if p.extension().is_some_and(|e| e == "dart") {
+        } else if p
+            .extension()
+            .map_or(!hidden(&p), |extension| extension == "dart")
+        {
             out.push(p);
         }
     }
+}
+
+/// `.gitignore`, `.DS_Store`: never a library.
+fn hidden(p: &Path) -> bool {
+    p.file_name()
+        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
 /// A program's theme by the numeric prefix of its name (organizes

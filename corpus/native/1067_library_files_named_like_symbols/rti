@@ -1,0 +1,15 @@
+@pragma('vm:never-inline')
+int step(int n) {
+  print('step $n');
+  if (n == 2) throw 'two';
+  return n;
+}
+
+@pragma('vm:never-inline')
+void ping() => print(42);
+
+class Account {
+  final int number;
+  Account(this.number);
+  int get next => number + 1;
+}

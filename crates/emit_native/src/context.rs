@@ -214,6 +214,32 @@ pub fn escape_str(part: &str) -> String {
     s
 }
 
+/// The name of the library whose file is `path`, relative to the directory of
+/// the program: the path, with `/` on any system. A `\` is part of a file's
+/// name outside Windows, and stays.
+///
+/// Two forms get a `./`, which no relative path has of its own, so that two
+/// files never share a name and no file is taken for something else:
+///
+/// * only letters, digits and `_` (`import 'rti';`), which [`escape_str`] does
+///   not change: the symbols of the library would look like one of the
+///   compiler's own families (`df.rti.`, `df.mt.`, `df.specialized.`);
+/// * a `:` (`import 'dart%3Ax.dart';`), which only the name of a `dart:` or
+///   `package:` library has.
+fn relative_library_name(path: &str) -> String {
+    let name = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let plain = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if plain || name.contains(':') {
+        format!("./{name}")
+    } else {
+        name
+    }
+}
+
 impl<'a> Context<'a> {
     /// Program function `f` was left outside the closed world (it becomes a body that
     /// throws). Only functions of program libraries, with a function node
@@ -851,7 +877,8 @@ impl<'a> Context<'a> {
     /// The stable name of a library (P2): `dart:x` and `package:a/b.dart`
     /// as they are; `file:` by the path relative to the directory of the entry
     /// library, with `/` (the same program has the same symbols on
-    /// any machine and checkout).
+    /// any machine and checkout; see [`relative_library_name`]). A file outside
+    /// that directory, or whose path is not UTF-8, keeps its URI.
     pub fn library_name(&self, lib: LibraryId) -> String {
         let l = self.program.library(lib);
         if !l.uri.starts_with("file:") {
@@ -863,8 +890,9 @@ impl<'a> Context<'a> {
             .and_then(|u| self.program.unit(*u).path.clone());
         if let (Some(c), Some(r)) = (path, self.root.as_ref())
             && let Ok(rel) = c.strip_prefix(r)
+            && let Some(rel) = rel.to_str()
         {
-            return rel.to_string_lossy().replace('\\', "/");
+            return relative_library_name(rel);
         }
         l.uri.clone()
     }
@@ -1330,4 +1358,36 @@ fn mixed_in_classes(
         }
     }
     set
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_is_not_named_like_a_family_of_symbols() {
+        for (path, name) in [
+            ("main.dart", "main.dart"),
+            ("sub/rti", "sub/rti"),
+            ("rti", "./rti"),
+            ("_x", "./_x"),
+            ("42", "./42"),
+            ("dart:core.dart", "./dart:core.dart"),
+            ("package:a/b.dart", "./package:a/b.dart"),
+        ] {
+            assert_eq!(relative_library_name(path), name);
+        }
+        for family in ["rti", "mt", "seln", "seld", "img", "arc", "specialized"] {
+            let symbol = format!("df.{}.", escape_str(&relative_library_name(family)));
+            assert!(!symbol.starts_with(&format!("df.{family}.")));
+        }
+    }
+
+    /// Only Windows separates directories with it.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_backslash_is_part_of_the_name_of_a_file() {
+        assert_eq!(relative_library_name("a\\b.dart"), "a\\b.dart");
+        assert_eq!(relative_library_name(".\\foo"), ".\\foo");
+    }
 }
