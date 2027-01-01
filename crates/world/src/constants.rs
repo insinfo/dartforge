@@ -333,7 +333,7 @@ impl<'a> Constants<'a> {
             "DEV_COMPILER" | "SOUND_NULL_SAFETY" => Some(Value::Bool(true)),
             "OMIT_IMPLICIT_CHECKS" => Some(Value::Bool(self.omit_implicit_checks.get())),
             "NAMED_SOURCE_NAMES" => Some(Value::Bool(self.named_source_names.get())),
-            "WEB_PEERS" => Some(Value::Bool(p.has_web_library())),
+            "WEB_PEERS" => Some(Value::Bool(p.needs_native_dispatch())),
             "MINIFIED" | "LEGACY" | "EXTRA_NULL_SAFETY_CHECKS" | "PRINT_LEGACY_STARS" => {
                 Some(Value::Bool(false))
             }

@@ -931,6 +931,31 @@ impl Program {
             )
         })
     }
+    /// Whether foreign prototypes can enter through the DOM or JS interop.
+    /// SDK-internal imports alone do not expose another window to the program.
+    ///
+    /// ```
+    /// use dartforge_elements::model::Program;
+    /// assert!(!Program::default().needs_native_dispatch());
+    /// ```
+    pub fn needs_native_dispatch(&self) -> bool {
+        let interop = |id| {
+            matches!(
+                self.library(id).uri.as_str(),
+                "dart:js" | "dart:js_util" | "dart:js_interop" | "dart:js_interop_unsafe"
+            )
+        };
+        self.has_web_library()
+            || self.libraries.iter().any(|l| {
+                !l.is_sdk
+                    && (l.imports.iter().any(|i| interop(i.library))
+                        || l.exports.iter().any(|e| interop(e.library)))
+            })
+            || self
+                .functions
+                .iter()
+                .any(|f| f.external && !self.library(f.library).is_sdk)
+    }
     pub fn library(&self, id: LibraryId) -> &Library {
         &self.libraries[id.0 as usize]
     }
