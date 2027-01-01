@@ -6167,3 +6167,77 @@ void main() async { var x = 0; dynamic h;
 void main() { var x = 0; dynamic h;
   print([for (x in [1, 2]) 1]);
 }
+=== every 3 4 5 6 7 8 9 10 11 12 15 16 19 21 22 23 24 27 28 32 33
+import 'lib.dart' deferred as d;
+import 'lib.dart' as p;
+@d.C(1)
+@d.C.other(1)
+@d.X(1)
+@d.X.two()
+@d.TC(1)
+@d.G<int>(1)
+@d.G<int>.named(1)
+@d.En.a
+@d.X.k
+@d.c
+@p.C(1)
+class A<
+  @d.c T> {
+  @d.C(1)
+  int f = 0;
+  void m(
+    @d.C.k int p) {}
+}
+void f([Object x = const d.C(3),
+  Object y = d.C(1),
+  Object z = d.C.k]) {
+  @d.c
+  var v = 1;
+  switch (x) {
+    case const d.C(4): print(v);
+    case d.C.k: print(v);
+  }
+}
+void main() {
+  print(const d.X(1));
+  print(const [d.TC(1)]);
+  f();
+}
+// lib.dart
+class C {
+  final int a;
+  const C(this.a);
+  const C.other(this.a);
+  static const k = 4;
+}
+const c = C(0);
+class G<T> {
+  const G(T x);
+  const G.named(T x);
+}
+extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
+enum En { a }
+typedef TC = C;
+=== accepted
+import 'lib.dart' deferred as d;
+import 'lib.dart' as p;
+@p.C(1) @p.c @p.C.k @p.X.two()
+void main() async { await d.loadLibrary(); print(d.C(1).a); print(d.c); g(1); }
+class e { final int d; const e(this.d); static const c = 1; }
+@e(1) @e.c
+void g(int d) { @e(2) var x = d; print(x); }
+// lib.dart
+class C {
+  final int a;
+  const C(this.a);
+  const C.other(this.a);
+  static const k = 4;
+}
+const c = C(0);
+class G<T> {
+  const G(T x);
+  const G.named(T x);
+}
+extension type const X(int i) { const X.two() : i = 2; static const k = 1; }
+enum En { a }
+typedef TC = C;

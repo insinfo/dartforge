@@ -530,17 +530,55 @@ impl Verifier<'_, '_> {
         Some(from_super && !mixin_with_field)
     }
 
+    /// `_checkForInvalidAnnotationFromDeferredLibrary` (`error_verifier.dart`),
+    /// at the first two names; since the analyzer after 3.6, an annotation that
+    /// creates is `CONST_DEFERRED_CLASS`, at the constructor's name.
+    fn deferred_annotation(&mut self, m: &ast::Annotation, prefix: ast::Name, name: ast::Name) {
+        let first = prefix.span.start;
+        let modern = self.m.program.library_reference(self.lib)
+            != dartforge_diagnostics::AnalyzerReference::V3_6;
+        let (code, span) = if modern && m.arguments.is_some() {
+            let end = m.name.last().map_or(name.span.end, |n| n.span.end);
+            let last = (m.type_args.last()).map(|&t| self.m.ast(self.unit).ty(t).span.end);
+            let span = match last {
+                Some(last) if last > end => self.up_to_the_bracket(first, last),
+                _ => Span { start: first, end },
+            };
+            (c::CONST_DEFERRED_CLASS, span)
+        } else {
+            let end = name.span.end;
+            let span = Span { start: first, end };
+            (c::INVALID_ANNOTATION_FROM_DEFERRED_LIBRARY, span)
+        };
+        self.report(code, span, Vec::new());
+    }
+
     /// `ConstantVerifier.visitAnnotation`: the element is a `const` constructor
     /// with an argument list; each argument is evaluated, and one that is not
     /// constant is `CONST_WITH_NON_CONSTANT_ARGUMENT`.
     fn annotation(&mut self, m: &ast::Annotation) {
-        let Some(args) = &m.arguments else { return };
+        let deferred = match &m.name[..] {
+            [p, x, ..] if self.m.deferred_prefix_name(self.unit, p.sym) => Some((*p, *x)),
+            _ => None,
+        };
+        if m.arguments.is_none() && deferred.is_none() {
+            return;
+        }
         let program = self.m.program;
         let interner = self.m.interner;
         let Some(el) = crate::annotations::annotation_element(program, interner, self.unit, m)
         else {
             return;
         };
+        if let Some((p, x)) = deferred
+            && program
+                .lookup_prefixed_in_unit(self.unit, p.sym, x.sym)
+                .and_then(|b| b.getter)
+                == Some(el)
+        {
+            self.deferred_annotation(m, p, x);
+        }
+        let Some(args) = &m.arguments else { return };
         // `super.visitAnnotation`: the creations and the literals inside.
         let a = self.m.ast(self.unit);
         for x in args.args.iter() {

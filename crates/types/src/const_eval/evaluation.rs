@@ -2778,19 +2778,22 @@ impl<'a> Engine<'a> {
         self.deferred_prefix_name(u, n.sym)
     }
 
-    /// [`Self::deferred_prefix`] by the name of the prefix.
+    /// [`Self::deferred_prefix`] by the name of the prefix. A part sees the
+    /// prefixes of the file that includes it, unless it has an import with the
+    /// same one.
     pub(super) fn deferred_prefix_name(&self, u: UnitId, prefix: SymbolId) -> bool {
-        let lib = self.program.unit(u).library;
-        let mut imports = self
-            .program
-            .library(lib)
-            .imports
-            .iter()
-            .filter(|i| i.unit == u && i.prefix == Some(prefix));
-        match (imports.next(), imports.next()) {
-            (Some(i), None) => i.deferred,
-            _ => false,
+        let lib = self.program.library(self.program.unit(u).library);
+        let mut file = Some(u);
+        for _ in 0..lib.units.len() {
+            let Some(unit) = file else { break };
+            let mut imports =
+                (lib.imports.iter()).filter(|i| i.unit == unit && i.prefix == Some(prefix));
+            if let Some(i) = imports.next() {
+                return i.deferred && imports.next().is_none();
+            }
+            file = lib.unit_parents.get(&unit).copied();
         }
+        false
     }
 
     /// `_getDeferredLibraryError` (3.6.2 `evaluation.dart:1873-1933`): the code
