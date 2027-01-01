@@ -2848,3 +2848,37 @@ fn write_moves_the_token_when_the_drop_ends_the_straight_line() {
         "another predecessor reaches the drop"
     );
 }
+
+/// Forty values that die together leave forty slots to zero before the next
+/// collection: one call for the run of them, and a store for each one of a few.
+#[test]
+fn many_dead_slots_are_zeroed_together() {
+    for (count, together) in [(40, true), (12, false)] {
+        let values: Vec<ValueId> = (0..count).map(ValueId).collect();
+        let (object, text) = (ValueId(count), ValueId(count + 1));
+        let all = Instruction::AllocObject {
+            class_id: 32001,
+            fields: values.iter().map(|v| Operand::Val(*v)).collect(),
+        };
+        let params = values.iter().map(|v| (*v, "s".into(), Type::Ref));
+        let ir = emit(function(
+            "f",
+            params.collect(),
+            Type::Ref,
+            vec![BasicBlock {
+                id: BlockId(0),
+                instructions: vec![
+                    (object, all, Type::Ref),
+                    (text, concat(object, values[0]), Type::Ref),
+                ],
+                terminator: Terminator::Return(Some(Operand::Val(text))),
+            }],
+        ));
+        let body = body_of(&ir, "f");
+        let stores = body.matches("store i64 0, ptr %gcs").count();
+        let calls = body.matches("@llvm.memset.p0.i64(ptr %gcs").count();
+        // The first value lives on, and the object takes the slot of another.
+        let expected = if together { (0, 1) } else { (10, 0) };
+        assert_eq!((stores, calls), expected, "{body}");
+    }
+}

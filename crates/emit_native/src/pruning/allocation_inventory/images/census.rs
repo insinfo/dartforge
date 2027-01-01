@@ -178,6 +178,7 @@ pub(crate) fn observe(ir: &str) -> Census {
             .any(|token| *token == Token::Word("asm".into()))
             && line != "module asm \".no_dead_strip __LLVM_StackMaps\""
             && line != crate::sdk_module::MACOS_ARM64_TSD_READ
+            && line != crate::llvm::long_lives::ESCAPE
             && !crate::llvm::object_reads::is_empty_use(line)
         {
             obligations.insert(format!("unreviewed_assembly:{}", index + 1));
@@ -479,13 +480,15 @@ mod tests {
         use crate::hir::Type;
         use crate::llvm::object_reads::{hold, pin};
         let function = |body: &str| format!("define void @f() {{\n{body}\n ret void\n}}\n");
-        for use_ in [hold(), pin(7, Type::I64), pin(8, Type::F64)] {
+        let escape = format!("  {}\n", crate::llvm::long_lives::ESCAPE);
+        for use_ in [hold(), pin(7, Type::I64), pin(8, Type::F64), escape] {
             assert!(observe(&function(&use_)).is_clean(), "{use_}");
             for altered in [
                 use_.replace("sideeffect \"\"", "sideeffect \".pushsection dfimg\""),
                 use_.replace("sideeffect ", "sideeffect alignstack "),
                 use_.replace("nounwind ", ""),
                 use_.replace("%v7", "ptrtoint (ptr @g to i64)"),
+                use_.replace("%df.long", "@g"),
                 use_.replace("\"\"()", "\"~{memory}\"()"),
                 use_.replace("\"r\"", "\"r,~{memory}\""),
                 format!("{} ; asm", use_.trim_end()),

@@ -201,6 +201,14 @@ jobs:
             part: optimized-gc-stress
           - os: ubuntu-latest
             part: optimized-arc
+          # Proof only: every function in parts of two blocks.
+          - { os: ubuntu-latest, part: parts-optimized }
+          - { os: macos-latest, part: parts-optimized }
+          - { os: ubuntu-latest, part: parts-gc-stress }
+          - { os: ubuntu-latest, part: parts-arc }
+          - { os: ubuntu-latest, part: parts-arc-gc-stress }
+          - { os: ubuntu-latest, part: parts-tables }
+          - { os: ubuntu-latest, part: whole-tables }
           # What ci.yml tests of the runtime, the JIT and the native command line.
           - os: ubuntu-latest
             part: runtime
@@ -280,6 +288,12 @@ jobs:
             arc) export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
             optimized) mode='--native --optimize --exec-limit 120' ;;
             optimized-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120' ;;
+            parts-optimized) mode='--native --optimize --exec-limit 120'; export DARTFORGE_LONG_LIVES=2 ;;
+            parts-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120'; export DARTFORGE_LONG_LIVES=2 ;;
+            parts-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_LONG_LIVES=2 DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            parts-arc-gc-stress) mode='--native --optimize --gc-stress --exec-limit 120'; export DARTFORGE_LONG_LIVES=2 DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
+            parts-tables) mode='--native --optimize --exec-limit 120'; export DARTFORGE_LONG_LIVES=2 DARTFORGE_EXCEPTIONS=tables ;;
+            whole-tables) mode='--native --optimize --exec-limit 120'; export DARTFORGE_LONG_LIVES=0 DARTFORGE_EXCEPTIONS=tables ;;
             optimized-arc) mode='--native --optimize --exec-limit 120'; export DARTFORGE_MEMORY=arc DARTFORGE_ARC_CHECK=1 ;;
           esac
           bad=0
@@ -290,6 +304,20 @@ jobs:
             { echo "### ${{ matrix.part }} ${{ matrix.os }} corpus/$s"; echo '```text'; grep -E '^(DartForge |JIT × AOT|FAIL|DART!)' report-$s.txt | cut -c1-300; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
             [ "$c" -le 1 ] && [ -n "$line" ] || { tail -40 report-$s.txt progress-$s.txt; bad=1; }
             sh scripts/check-native-report.sh report-$s.txt | tee -a "$GITHUB_STEP_SUMMARY" || bad=1
+          done
+          exit $bad
+      - name: Two compilations give the same executable
+        if: ${{ !cancelled() && (matrix.part == 'parts-optimized' || matrix.part == 'parts-tables' || matrix.part == 'whole-tables') }}
+        shell: bash
+        run: |
+          [ ${{ matrix.part }} = whole-tables ] && unset DARTFORGE_LONG_LIVES || export DARTFORGE_LONG_LIVES=2
+          [ ${{ matrix.part }} = parts-optimized ] || export DARTFORGE_EXCEPTIONS=tables
+          bad=0
+          for f in corpus/native/{953,955,375}_*.dart corpus/js/478_*.dart; do p=$(basename $f | cut -c1-3)
+            for k in 1 2; do
+              mkdir -p same/$k; DARTFORGE_NATIVE_CACHE=$PWD/same/cache$k DARTFORGE_KEEP_IR=1 ./target/release/dartforge compile-native --optimize $f -o same/$k/p$p > /dev/null || bad=1
+            done
+            cmp same/1/p$p same/2/p$p && echo "$p: the same" || bad=1
           done
           exit $bad
       # See the same step of the js corpus.

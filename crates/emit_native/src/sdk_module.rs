@@ -938,9 +938,10 @@ fn sdk_key_with_overlay(
         h.update(b"effects=check\0");
     }
     // The measurement switches of the emitter (`DARTFORGE_NO_…`, which turn off an
-    // optimization to compare before and after) change the code.
+    // optimization to compare before and after) change the code, and so does the
+    // number of blocks of the parts of a long function (`llvm/long_lives.rs`).
     let mut keys: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_"))
+        .filter(|(k, _)| k.starts_with("DARTFORGE_NO_") || k == "DARTFORGE_LONG_LIVES")
         .chain(std::iter::once((
             "DARTFORGE_PRIMITIVE_MULTIPLY".into(),
             std::env::var("DARTFORGE_PRIMITIVE_MULTIPLY").unwrap_or_else(|_| "1".into()),
@@ -2583,6 +2584,39 @@ mod selected_source_cache_tests {
             }
         }
     }
+    /// An SDK made with other parts for the long functions, for a test, is not the one
+    /// that the next compilation takes.
+    #[test]
+    fn the_parts_of_long_functions_have_their_own_sdk_key() {
+        const OUTPUT: &str = "DARTFORGE_TEST_LONG_LIVES_OUTPUT";
+        let directory = tempfile::tempdir().unwrap();
+        if let Some(output) = std::env::var_os(OUTPUT) {
+            let keys = policy_keys(Path::new(&output).parent().unwrap());
+            std::fs::write(output, serde_json::to_vec(&keys).unwrap()).unwrap();
+            return;
+        }
+        let keys: Vec<serde_json::Value> = [None, Some("2"), Some("0"), None]
+            .into_iter()
+            .enumerate()
+            .map(|(index, parts)| {
+                let output = directory.path().join(index.to_string());
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", "sdk_module::selected_source_cache_tests::the_parts_of_long_functions_have_their_own_sdk_key", "--nocapture"])
+                    .env(OUTPUT, &output).env_remove("DARTFORGE_LONG_LIVES");
+                if let Some(parts) = parts {
+                    command.env("DARTFORGE_LONG_LIVES", parts);
+                }
+                let result = command.output().unwrap();
+                assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+                serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap()
+            })
+            .collect();
+        assert_eq!(keys[0], keys[3]);
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert_ne!(keys[a]["production"], keys[b]["production"]);
+        }
+    }
+
     #[test]
     fn hir_policy_separates_both_sdk_profiles_without_changing_source_keys() {
         const OUTPUT: &str = "DARTFORGE_TEST_HIR_POLICY_OUTPUT";

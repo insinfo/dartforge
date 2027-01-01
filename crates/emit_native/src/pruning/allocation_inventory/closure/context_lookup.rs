@@ -66,6 +66,7 @@ fn opaque_assembly(line: &str) -> bool {
     };
     if !line.contains("asm")
         || line.trim() == REVIEWED_TSD_READ
+        || line.trim() == crate::llvm::long_lives::ESCAPE
         || crate::llvm::object_reads::is_empty_use(line)
     {
         return false;

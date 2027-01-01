@@ -2038,6 +2038,13 @@ pub(crate) fn successors(term: &Terminator) -> Vec<BlockId> {
     }
 }
 
+/// Where each block of `func` is.
+fn positions_of_blocks(func: &Function) -> HashMap<BlockId, usize> {
+    (func.blocks.iter().enumerate())
+        .map(|(i, b)| (b.id, i))
+        .collect()
+}
+
 /// Pass 2: the SSA values live at the entry of a resumption go into the
 /// frame starting at `base` (written after the definition, reread before
 /// each use). Returns how many positions it used.
@@ -2241,21 +2248,20 @@ fn save_live(
         .map(|b| b.id.0)
         .max()
         .map_or(0, |m| m + 1);
+    let index = positions_of_blocks(func);
     // Advance IDs only for existing edges, including at the u32 boundary.
     for ((origin, success, writes), next_block) in on_edges.into_iter().zip(next_block..) {
         let edge = BlockId(next_block);
-        for b in &mut func.blocks {
-            if b.id == origin
-                && let Terminator::CondBranch { else_block, .. } = &mut b.terminator
-            {
-                *else_block = edge;
-            }
-            if b.id == success {
-                for (_, inst, _) in &mut b.instructions {
-                    if let Instruction::Phi { incoming, .. } = inst {
-                        for (of, _) in incoming.iter_mut().filter(|(of, _)| *of == origin) {
-                            *of = edge;
-                        }
+        if let Some(&b) = index.get(&origin)
+            && let Terminator::CondBranch { else_block, .. } = &mut func.blocks[b].terminator
+        {
+            *else_block = edge;
+        }
+        if let Some(&b) = index.get(&success) {
+            for (_, inst, _) in &mut func.blocks[b].instructions {
+                if let Instruction::Phi { incoming, .. } = inst {
+                    for (of, _) in incoming.iter_mut().filter(|(of, _)| *of == origin) {
+                        *of = edge;
                     }
                 }
             }
@@ -2285,8 +2291,10 @@ fn save_live(
             }
         }
     }
+    let index = positions_of_blocks(func);
     for (origin, old, new) in rereads {
-        if let Some(b) = func.blocks.iter_mut().find(|b| b.id == origin) {
+        if let Some(&b) = index.get(&origin) {
+            let b = &mut func.blocks[b];
             let (s, t) = position[&old];
             let read = read_from_frame(frame, s, t, new, next);
             match guard(b) {
