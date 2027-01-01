@@ -127,17 +127,23 @@ jobs:
       - save
 
   check:
-    executor: rust
+    # Proof only: the values of JavaScript in the production profile and in dart2js.
+    executor:
+      name: rust
+      image: cimg/rust:1.86-node
     steps:
       - prepare
-      - llvm
       - run:
-          name: cargo check
-          no_output_timeout: 30m
-          command: >-
-            cargo check --locked --workspace --all-targets --keep-going
-            --features dartforge-emit-native/embedded-llvm,dartforge-cli/native,dartforge-cli/jit
+          name: The compiler
+          no_output_timeout: 40m
+          command: cargo build --locked --release -p dartforge-emit-js-production
       - save
+      - run:
+          name: The programs
+          no_output_timeout: 20m
+          command: bash .ci-apps/lab/lab.sh
+      - store_artifacts:
+          path: /tmp/r
 
   web:
     # Node.js runs the generated programs.

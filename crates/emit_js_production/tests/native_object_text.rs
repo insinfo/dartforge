@@ -243,3 +243,52 @@ fn the_type_of_javascript_objects_is_the_one_of_dart2js() {
         }
     }
 }
+
+/// The program of the corpus, with the values for which DDC, its reference in
+/// development, stops: those of another window and a thrown `null`.
+#[test]
+#[ignore = "requires Dart 3.6.2 and Node on PATH"]
+fn values_of_another_window_and_a_thrown_null_are_those_of_dart2js() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/js");
+    let program = corpus.join("795_values_and_errors_of_javascript.dart");
+    let mut program = std::fs::read_to_string(program).unwrap();
+    for (list, more) in [
+        (
+            "const values = [",
+            r#"
+  'other("({a: 1})")', 'other("new Error(1)")', 'other("new TypeError(1)")',
+  'other("(function f() {})")', 'other("new String(1)")', 'other("Object.create(null)")',"#,
+        ),
+        (
+            "const throwers = [",
+            r#"
+  'throw null', 'throw undefined', 'other("null.x")', 'other("throw new RangeError(1)")',"#,
+        ),
+    ] {
+        assert_eq!(program.matches(list).count(), 1, "{list}");
+        program = program.replace(list, &format!("{list}{more}"));
+    }
+    let directory = Scratch::new("values-of-another-window");
+    let source = directory.0.join("values.dart");
+    std::fs::write(&source, program).unwrap();
+    let prelude = directory.0.join("prelude.cjs");
+    let other =
+        "globalThis.self = globalThis;\nglobalThis.other = require('vm').runInNewContext;\n";
+    std::fs::write(&prelude, other).unwrap();
+    let reference = directory.0.join("reference.js");
+    let output = Command::new("dart")
+        .args(["compile", "js", "-O2", "--no-minify", "--no-source-maps"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&reference)
+        .output()
+        .unwrap();
+    successful(output, "dart2js");
+    let expected = node(&prelude, &reference, "dart2js");
+    assert!(expected.contains("Throw of null ('undefined' from JavaScript)"));
+    for (level, ssa) in [("-O1", "1"), ("-O2", "0"), ("-O3", "1"), ("-O4", "1")] {
+        let artifact = directory.0.join(format!("ours{level}.js"));
+        compile(&source, &artifact, level, ssa, (SWITCH, "1"));
+        assert_eq!(node(&prelude, &artifact, level), expected, "{level}");
+    }
+}

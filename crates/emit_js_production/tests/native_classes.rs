@@ -128,7 +128,7 @@ fn a_program_without_a_web_library_has_no_lookup_by_tag() {
             compile(&source, &artifact, level, "1");
             let text = std::fs::read_to_string(&artifact).unwrap();
             assert_eq!(text.contains("HTML"), with, "{name} {level}");
-            assert_eq!(text.contains("isExtensible"), with, "{name} {level}");
+            assert_eq!(text.contains("WeakSet"), with, "{name} {level}");
         }
     }
 }
